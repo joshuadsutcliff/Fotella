@@ -1,13 +1,20 @@
 //! Integration tests for `grainfold-catalog`.
 //!
-//! The centrepiece is the lossless `.picasa.ini` round-trip. No real sidecar
-//! existed to test against: the Wine Picasa run in the RE phase was stopped
-//! before its first-folder scan wrote any `.picasa.ini` (dossier section 3,
-//! "Picasa's first-run scan followed Wine's default drive links ... Codex
-//! stopped it"), and a confirming scan found none on disk:
+//! The centrepiece is the lossless `.picasa.ini` round-trip. This file tests
+//! against a FIXTURE RECONSTRUCTED from the format strings REA recovered from
+//! the binary, and it is kept because it carries keys, comments, blank lines and
+//! odd spacing that a real sidecar from a short session does not contain.
+//!
+//! Real Picasa-written sidecars now also exist and are tested in
+//! `tests/picasa_real.rs`. That gap was real and closed on 2026-10-16: the RE
+//! phase's Wine run was stopped before its first-folder scan wrote anything
+//! (dossier section 3, "Picasa's first-run scan followed Wine's default drive
+//! links ... Codex stopped it"), and a confirming scan found none on disk:
 //!   find /tmp/codex-picasa-run-20261015/wine11-prefix -iname '.picasa.ini'
 //!   -> (no output)
-//! So the fixture below is reconstructed from the exact format strings REA
+//! The reason was later established: `.picasa.ini` is written on a dirty-object
+//! flush, not on a scan, and the earlier run ended in `taskkill`, which skipped
+//! the flush. The fixture below is still reconstructed from the exact format strings REA
 //! recovered from Picasa3.exe at offsets 0x8a77e8..0x8a78bc
 //! (`[encoding] utf8=1`, `[Picasa] name= description= location= category=
 //! date=%f`, `crop=rect64(%s)`, `star=yes`, `caption=`, `keywords=`,
