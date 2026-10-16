@@ -26,6 +26,7 @@ use std::io::Write;
 ///   - `IIDLIST_...` album membership (modelled only as opaque)
 ///   - `grainfold_future_key` (a key a later version might add)
 ///   - `thirdparty.tool.marker` (something another tool wrote)
+///
 /// If any of these survive a parse+write unchanged, unknown-key fidelity holds.
 const PICASA_INI: &str = "\
 [encoding]\r\n\
@@ -214,10 +215,18 @@ impl Drop for TempDir {
     }
 }
 fn tempdir() -> TempDir {
+    // A per-process atomic counter plus the nanosecond clock. The clock alone
+    // collides when two tests call this in parallel on a fast machine (observed
+    // on an Apple M4: two threads read the same nanosecond and shared a dir),
+    // which cross-contaminated the scan tests. The counter makes each name
+    // unique regardless of clock resolution.
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let mut base = std::env::temp_dir();
     let unique = format!(
-        "grainfold-catalog-test-{}-{}",
+        "grainfold-catalog-test-{}-{}-{}",
         std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()

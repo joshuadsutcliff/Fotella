@@ -1,4 +1,27 @@
-//! `grainfold-image` is not implemented yet.
+//! `grainfold-image`: raster decode and the canonical media extension list.
 //!
-//! See the ratified design in the vault at
-//! `Areas/Work/Projects/Grainfold/Design/2026-10-15-Ratified-Design-and-Build-Plan.md`.
+//! Two deliverables for iteration 2, from the ratified design
+//! (`docs/2026-10-15-Ratified-Design-and-Build-Plan.md`):
+//!
+//! 1. [`ext`]: the canonical media extension list, moved here from
+//!    `grainfold-catalog` as the iteration 1 catalog report requested. This
+//!    crate owns decode, so it owns the question of what grainfold can open.
+//!    `grainfold-catalog` imports [`ext::PHOTO_EXTENSIONS`] from here.
+//! 2. [`decode`]: JPEG and PNG decode via the `image` crate, returning RGBA8.
+//!    RAW and the other wide formats (design section 6) are deferred; their
+//!    extensions are recognised now so the catalog does not drop them.
+//!
+//! Core crates carry no UI dependency (design section 2); this crate holds none.
+//! Decode is a pure function of bytes so it can run on a worker thread or inside
+//! the crash-isolated decoder process the design mandates.
+
+pub mod decode;
+pub mod error;
+pub mod ext;
+
+pub use decode::{decode_bytes, decode_file, DecodedImage};
+pub use error::{ImageError, Result};
+pub use ext::{
+    is_decodable_extension, is_photo_extension, DECODABLE_EXTENSIONS, PHOTO_EXTENSIONS,
+    RASTER_EXTENSIONS, RAW_EXTENSIONS,
+};

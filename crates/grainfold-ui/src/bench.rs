@@ -283,6 +283,9 @@ impl<T> ThumbCache<T> {
 pub struct Options {
     pub bench: bool,
     pub churn: bool,
+    /// Draw the grid with the single custom widget in `photo_grid` instead
+    /// of one `column![image, text]` per cell.
+    pub custom: bool,
 }
 
 impl Options {
@@ -291,11 +294,17 @@ impl Options {
         Options {
             bench: args.iter().any(|a| a == "--bench"),
             churn: args.iter().any(|a| a == "--churn"),
+            custom: args.iter().any(|a| a == "--custom"),
         }
     }
 
     pub fn mode(&self) -> &'static str {
-        if self.churn { "churn" } else { "pooled" }
+        match (self.churn, self.custom) {
+            (false, false) => "pooled",
+            (true, false) => "churn",
+            (false, true) => "pooled-custom",
+            (true, true) => "churn-custom",
+        }
     }
 }
 

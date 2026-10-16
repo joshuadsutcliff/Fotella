@@ -1,13 +1,19 @@
 //! `grainfold-ui`: the UI layer.
 //!
-//! This round holds the toolkit gate spike only. [`grid`] is the toolkit
-//! independent layout maths for the virtualised thumbnail grid, [`bench`] is
-//! the fixed workload and frame statistics shared by the iced spike
-//! (`examples/iced_grid.rs`) and the egui fallback (`examples/egui_grid.rs`),
-//! so neither toolkit can drift from the other's workload.
+//! [`gallery`] is the walking skeleton window: a zoomable grid and a
+//! lightbox. [`photo_grid`] is the grid as one custom iced widget, drawn from
+//! the toolkit independent layout maths in [`grid`]. [`loader`] decodes off
+//! the UI thread through a caller supplied [`loader::Loader`].
+//!
+//! [`bench`] is the iteration 1 toolkit gate workload, shared by the iced
+//! spike (`examples/iced_grid.rs`) and the egui fallback
+//! (`examples/egui_grid.rs`), so neither toolkit can drift from the other's.
 //!
 //! See the ratified design in the vault at
 //! `Areas/Work/Projects/Grainfold/Design/2026-10-15-Ratified-Design-and-Build-Plan.md`.
 
 pub mod bench;
+pub mod gallery;
 pub mod grid;
+pub mod loader;
+pub mod photo_grid;

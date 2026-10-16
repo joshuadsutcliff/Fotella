@@ -1909,11 +1909,18 @@ version = "0.1.0"
 [[package]]
 name = "grainfold-app"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "grainfold-catalog",
+ "grainfold-ui",
+ "image",
+]
 
 [[package]]
 name = "grainfold-catalog"
 version = "0.1.0"
 dependencies = [
+ "grainfold-image",
  "rusqlite",
  "thiserror 1.0.69",
  "walkdir",
@@ -1950,6 +1957,10 @@ version = "0.1.0"
 [[package]]
 name = "grainfold-image"
 version = "0.1.0"
+dependencies = [
+ "image",
+ "thiserror 1.0.69",
+]
 
 [[package]]
 name = "grainfold-legacy"
@@ -1962,6 +1973,11 @@ dependencies = [
 [[package]]
 name = "grainfold-thumb"
 version = "0.1.0"
+dependencies = [
+ "grainfold-image",
+ "image",
+ "thiserror 1.0.69",
+]
 
 [[package]]
 name = "grainfold-ui"

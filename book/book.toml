@@ -1,0 +1,15 @@
+[book]
+title = "grainfold"
+description = "A native, offline-first photo manager in Rust. Technical documentation."
+authors = ["Josh Sutcliff"]
+language = "en"
+src = "src"
+
+[output.html]
+default-theme = "navy"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/joshuadsutcliff/grainfold"
+edit-url-template = "https://github.com/joshuadsutcliff/grainfold/edit/main/book/src/{path}"
+
+[output.html.search]
+enable = true

@@ -4,6 +4,8 @@
 //! zoom slider. `--bench` runs the scripted scroll, zoom and jump phases from
 //! `grainfold_ui::bench`, prints `RESULT` lines and exits. `--churn` gives
 //! every newly visible item a fresh texture instead of reusing a small pool.
+//! `--custom` draws the grid with the single `photo_grid::PhotoGrid` widget
+//! instead of a widget per cell, on the identical script.
 //!
 //! cargo run --release -p grainfold-ui --example iced_grid -- --bench
 //! ICED_PRESENT_MODE=immediate ... measures headroom with vsync off.
@@ -14,6 +16,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use grainfold_ui::bench::{self, Options, Phase, Recorder, Script, Target, ThumbCache};
 use grainfold_ui::grid::GridSpec;
+use grainfold_ui::photo_grid::{CellSource, PhotoGrid, Thumb, Tile};
 use iced::widget::image::Handle;
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::scrollable::Viewport;
@@ -37,6 +40,8 @@ struct Spike {
     /// CPU time and cell count of the most recent `view`, read back on the next frame.
     last_view: Cell<(Duration, usize)>,
     last_update: Duration,
+    /// Captions precomputed for `--custom`, which borrows them at draw time.
+    captions: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +73,7 @@ impl Spike {
             recorder: Recorder::default(),
             last_view: Cell::new((Duration::ZERO, 0)),
             last_update: Duration::ZERO,
+            captions: if opts.custom { (0..bench::ITEM_COUNT).map(bench::caption).collect() } else { Vec::new() },
         }
     }
 
@@ -137,6 +143,13 @@ impl Spike {
     fn view(&self) -> Element<'_, Message> {
         let t0 = Instant::now();
         let g = self.spec();
+        if self.opts.custom {
+            let rows = g.visible_rows(self.viewport.width, self.scroll_y, self.viewport.height, 0);
+            let cells = rows.len() * g.columns(self.viewport.width);
+            let el = self.frame(cells, PhotoGrid::new(g, self).captions(std::env::var_os("GF_NO_CAPTIONS").is_none()).into());
+            self.last_view.set((t0.elapsed(), cells));
+            return el;
+        }
         let width = self.viewport.width;
         let rows = g.visible_rows(width, self.scroll_y, self.viewport.height, bench::OVERSCAN);
         let rh = g.row_height();
@@ -162,7 +175,13 @@ impl Spike {
             grid = grid.push(row_el);
         }
         grid = grid.push(Space::new().height(bottom));
+        let el = self.frame(cells, grid.into());
+        self.last_view.set((t0.elapsed(), cells));
+        el
+    }
 
+    /// Toolbar above a scrollable holding `grid`.
+    fn frame<'a>(&'a self, cells: usize, grid: Element<'a, Message>) -> Element<'a, Message> {
         let toolbar = container(
             row![
                 text("Zoom"),
@@ -180,9 +199,7 @@ impl Spike {
             .width(Length::Fill)
             .height(Length::Fill);
 
-        let el = column![toolbar, body].into();
-        self.last_view.set((t0.elapsed(), cells));
-        el
+        column![toolbar, body].into()
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -191,6 +208,16 @@ impl Spike {
         } else {
             Subscription::none()
         }
+    }
+}
+
+impl CellSource for Spike {
+    fn cell(&self, index: usize) -> Tile {
+        Tile::Ready(Thumb { handle: self.thumb(index), width: bench::THUMB_W, height: bench::THUMB_H })
+    }
+
+    fn caption(&self, index: usize) -> &str {
+        &self.captions[index]
     }
 }
 

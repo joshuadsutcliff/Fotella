@@ -26,12 +26,8 @@ pub use scan::{ScanOptions, ScannedPhoto, Scanner};
 
 /// File extensions grainfold treats as photos during an in-place scan.
 ///
-/// Read from Picasa's own supported-media list in the RE dossier
-/// (`Areas/Work/Projects/PicasaRE/2026-10-15-Picasa-RE-and-Rust-Scope.md`,
-/// section 6): JPEG, BMP, GIF, PNG, TGA, TIF/TIFF, WEBP, PSD, plus camera RAW.
-/// RAW decode lives in `grainfold-image`; here we only recognise the files.
-pub const PHOTO_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "jpe", "bmp", "gif", "png", "tga", "tif", "tiff", "webp", "psd",
-    // common RAW containers; the full list is owned by grainfold-image later
-    "cr2", "cr3", "nef", "arw", "raf", "rw2", "orf", "dng", "pef", "srw",
-];
+/// Iteration 2 moved the authoritative list to `grainfold-image`, which owns
+/// decode and therefore owns the question of what grainfold can open. This is a
+/// re-export so existing callers of `grainfold_catalog::PHOTO_EXTENSIONS` keep
+/// working while there is a single source of truth.
+pub use grainfold_image::PHOTO_EXTENSIONS;

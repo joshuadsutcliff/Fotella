@@ -15,3 +15,7 @@ rusqlite = { version = "=0.40.2", features = ["bundled"] }
 walkdir = "=2.5.0"
 # thiserror: workspace-shared error derive (workspace pin is 1.x).
 thiserror.workspace = true
+# grainfold-image owns the canonical media extension list (iteration 2 moved it
+# there from this crate, as the iteration 1 report asked). The scanner imports
+# PHOTO_EXTENSIONS from it so there is one authoritative list across the team.
+grainfold-image = { path = "../grainfold-image" }

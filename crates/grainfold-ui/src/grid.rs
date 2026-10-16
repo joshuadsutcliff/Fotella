@@ -79,6 +79,46 @@ impl GridSpec {
         let next_row = anchor / next.columns(width);
         (next_row as f32 + frac) * next.row_height()
     }
+
+    /// Top-left corner of item `index` in content coordinates.
+    pub fn cell_origin(&self, width: f32, index: usize) -> (f32, f32) {
+        let cols = self.columns(width);
+        let (row, col) = (index / cols, index % cols);
+        (col as f32 * (self.cell + self.gap), row as f32 * self.row_height())
+    }
+
+    /// Item under content point `(x, y)`, counting the thumbnail and its
+    /// caption but not the gaps between cells.
+    pub fn item_at(&self, width: f32, x: f32, y: f32) -> Option<usize> {
+        if x < 0.0 || y < 0.0 {
+            return None;
+        }
+        let pitch = self.cell + self.gap;
+        let col = (x / pitch).floor() as usize;
+        let row = (y / self.row_height()).floor() as usize;
+        if col >= self.columns(width)
+            || x - col as f32 * pitch >= self.cell
+            || y - row as f32 * self.row_height() >= self.cell + self.caption
+        {
+            return None;
+        }
+        let index = row * self.columns(width) + col;
+        (index < self.item_count).then_some(index)
+    }
+
+    /// Scroll offset that brings item `index` fully into a viewport of height
+    /// `viewport_h` currently at `scroll_y`, moving as little as possible.
+    pub fn scroll_to_reveal(&self, width: f32, index: usize, scroll_y: f32, viewport_h: f32) -> f32 {
+        let (_, top) = self.cell_origin(width, index);
+        let bottom = top + self.cell + self.caption;
+        if top < scroll_y {
+            top
+        } else if bottom > scroll_y + viewport_h {
+            (bottom - viewport_h).max(0.0)
+        } else {
+            scroll_y
+        }
+    }
 }
 
 #[cfg(test)]
@@ -144,5 +184,36 @@ mod tests {
         let y3 = big.anchored_scroll(&small, w, y2);
         let back = small.visible_rows(w, y3, 1.0, 0).start;
         assert!(small.row_items(w, back).start <= anchor);
+    }
+
+    #[test]
+    fn item_at_inverts_cell_origin_and_misses_gaps() {
+        let g = GridSpec { item_count: 25, ..spec(100.0) };
+        let w = 540.0; // 5 columns of 100 + 4 gaps of 8 = 532
+        assert_eq!(g.columns(w), 5);
+        for i in 0..25 {
+            let (x, y) = g.cell_origin(w, i);
+            assert_eq!(g.item_at(w, x + 1.0, y + 1.0), Some(i));
+            assert_eq!(g.item_at(w, x + 99.0, y + 115.0), Some(i));
+        }
+        assert_eq!(g.item_at(w, 103.0, 10.0), None, "horizontal gap");
+        assert_eq!(g.item_at(w, 10.0, 119.0), None, "vertical gap");
+        assert_eq!(g.item_at(w, 535.0, 10.0), None, "past last column");
+        assert_eq!(g.item_at(w, 10.0, 5.0 * 124.0 + 1.0), None, "past last item");
+        assert_eq!(g.item_at(w, -1.0, 10.0), None);
+    }
+
+    #[test]
+    fn scroll_to_reveal_moves_minimally() {
+        let g = spec(100.0);
+        let w = 540.0;
+        let rh = g.row_height();
+        // Already visible: unchanged.
+        assert_eq!(g.scroll_to_reveal(w, 5, 0.0, 500.0), 0.0);
+        // Above the viewport: its row becomes the top.
+        assert_eq!(g.scroll_to_reveal(w, 0, 300.0, 500.0), 0.0);
+        // Below: its bottom edge becomes the viewport bottom.
+        let y = g.scroll_to_reveal(w, 50, 0.0, 500.0);
+        assert_eq!(y, 10.0 * rh + 116.0 - 500.0);
     }
 }

@@ -10,3 +10,10 @@ name = "grainfold"
 path = "src/main.rs"
 
 [dependencies]
+grainfold-catalog = { path = "../grainfold-catalog" }
+grainfold-ui = { path = "../grainfold-ui" }
+anyhow.workspace = true
+# Stopgap decoder for the walking skeleton, behind grainfold_ui::loader::Loader
+# so it can be replaced by grainfold-thumb without touching the UI. Same pin
+# and codec set as grainfold-image, so the graph keeps one `image` version.
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
