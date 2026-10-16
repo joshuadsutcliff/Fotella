@@ -74,3 +74,37 @@ The workspace total is now 106 tests, 0 failures.
 Behaviour when a foreign section sits BETWEEN Picasa's own keys, rather than after them. Only the
 append-after case was exercised. Folder-level `[Picasa]` keys, `crop`, `filters` and albums follow the
 same route and were not captured.
+
+
+## Appendix: the non-interactive route, tested and closed
+
+A parallel lane tried to produce a sidecar without driving the GUI, so that the result would not depend
+on input automation. It failed, and the failure is a useful result rather than a gap, because it rules the
+route out for anyone who tries it again.
+
+What was tested, each ending in a clean close rather than a kill:
+
+- A pre-existing sidecar plus a rescan. Picasa parsed the sidecar into `db3` and left the file
+  byte-identical through startup, indexing and shutdown, sha256 `4396dc9f...a0669e` before and after.
+- A cache-only mutation: a caption rewritten directly in `imagedata_caption.pmp` in `db3`. It stayed in
+  the cache and was never flushed to the folder sidecar.
+- An externally changed sidecar, and a newly added JPEG in a watched folder, both with `touch`. The
+  sidecar stayed byte-identical, and 20 seconds into a live run `thumbindex.db` still had not registered
+  the new file. This Wine build did not deliver a usable live folder watch.
+- A bounded string inventory of `Picasa3.exe` for command-line switches: `/nosplash`, `/register`,
+  `/unregister`, `/reconfig`, `/StiDevice` and disc-burning `option_*` strings, and no scan, rescan,
+  help or sidecar-write switch.
+
+**A hypothesis this falsifies.** The static lane suggested the most promising non-GUI lever was to get a
+change into the `db3` cache and then let Picasa close cleanly, on the theory that shutdown reconciles the
+cache into the folder sidecar. That was tested directly and it does not happen. The cache and the sidecar
+are not reconciled on shutdown.
+
+The conclusion matches the static analysis from the other direction: a write requires a Picasa-originated
+dirty event on the folder or photo object, and no non-interactive input available here creates one. The
+GUI route is the only one that works on this machine.
+
+**Operational note for reuse.** A strict `(deny network*)` sandbox profile stops Wine from starting at all:
+`wineserver: bind: Operation not permitted`. Wine needs a Unix-socket allowance. The working profile keeps
+`(allow network-outbound (to unix-socket))` while denying all other network operations, which still blocks
+Picasa's dead outbound services.
