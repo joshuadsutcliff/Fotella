@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use image::ImageReader;
+use image::{DynamicImage, ImageDecoder, ImageReader};
 
 use crate::error::{ImageError, Result};
 use crate::ext::DECODABLE_EXTENSIONS;
@@ -20,14 +20,30 @@ use crate::ext::DECODABLE_EXTENSIONS;
 /// RGBA8 is chosen because it is what both the thumbnail scaler and the GPU
 /// upload path (wgpu, via iced) want, so there is one conversion at decode time
 /// and none afterwards.
+///
+/// Pixels are always returned in *display order*: the EXIF orientation tag has
+/// already been applied by the decode path, so `width`, `height` and `rgba`
+/// describe the image as a viewer should see it, not as the sensor stored it.
+/// A portrait photo shot on a camera held sideways comes back upright. The raw
+/// EXIF value is preserved in [`DecodedImage::orientation`] for callers that
+/// need to know what transform was applied (for example to avoid applying it a
+/// second time when re-encoding with the metadata intact).
 #[derive(Clone)]
 pub struct DecodedImage {
-    /// Width in pixels.
+    /// Width in pixels, in display order (after orientation is applied).
     pub width: u32,
-    /// Height in pixels.
+    /// Height in pixels, in display order (after orientation is applied).
     pub height: u32,
-    /// Row-major RGBA8 pixels, length `width * height * 4`.
+    /// Row-major RGBA8 pixels in display order, length `width * height * 4`.
     pub rgba: Vec<u8>,
+    /// The EXIF orientation tag (tag 0x112) that was read from the file and
+    /// already applied to `rgba`, as a value in `1..=8`. `1` means no transform,
+    /// and is also the value reported when a file carries no orientation tag or
+    /// the tag was absent/invalid, because an untagged image is displayed as
+    /// stored. See [the EXIF orientation reference][exif].
+    ///
+    /// [exif]: https://web.archive.org/web/20200412005226/https://www.impulseadventure.com/photo/exif-orientation.html
+    pub orientation: u8,
 }
 
 impl std::fmt::Debug for DecodedImage {
@@ -35,6 +51,7 @@ impl std::fmt::Debug for DecodedImage {
         f.debug_struct("DecodedImage")
             .field("width", &self.width)
             .field("height", &self.height)
+            .field("orientation", &self.orientation)
             .field("rgba_len", &self.rgba.len())
             .finish()
     }
@@ -79,6 +96,11 @@ pub fn decode_file(path: impl AsRef<Path>) -> Result<DecodedImage> {
 /// Decode JPEG or PNG bytes already in memory. `path` is used only for error
 /// context. This is the entry point a crash-isolated worker would call with
 /// bytes it read itself.
+///
+/// The returned pixels are in display order: the EXIF orientation tag (if any)
+/// is read from the file and applied here, so every caller gets an upright
+/// image without each having to repeat the orientation dance. The applied
+/// orientation is reported in [`DecodedImage::orientation`].
 pub fn decode_bytes(bytes: &[u8], path: impl Into<PathBuf>) -> Result<DecodedImage> {
     let path = path.into();
     let cursor = std::io::Cursor::new(bytes);
@@ -86,13 +108,31 @@ pub fn decode_bytes(bytes: &[u8], path: impl Into<PathBuf>) -> Result<DecodedIma
         .with_guessed_format()
         .map_err(|e| ImageError::io(&path, e))?;
 
-    let dynimg = reader.decode().map_err(|e| ImageError::decode(&path, e))?;
+    // Decode through an explicit decoder so the EXIF orientation can be read
+    // before the pixels are produced. `ImageReader::decode` does not apply
+    // orientation, which is the whole bug this path exists to fix: the JPEG and
+    // PNG decoders in the `image` crate parse the orientation tag (tag 0x112)
+    // but only `apply_orientation` acts on it.
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|e| ImageError::decode(&path, e))?;
+    // `orientation()` falls back to `Orientation::NoTransforms` when the file
+    // carries no EXIF or the tag is absent/invalid, so an untagged image stays
+    // as stored. We still record its EXIF value (1) for the caller.
+    let orientation = decoder
+        .orientation()
+        .map_err(|e| ImageError::decode(&path, e))?;
+    let mut dynimg =
+        DynamicImage::from_decoder(decoder).map_err(|e| ImageError::decode(&path, e))?;
+    dynimg.apply_orientation(orientation);
+
     let rgba = dynimg.to_rgba8();
     let (width, height) = (rgba.width(), rgba.height());
     Ok(DecodedImage {
         width,
         height,
         rgba: rgba.into_raw(),
+        orientation: orientation.to_exif(),
     })
 }
 
@@ -192,6 +232,140 @@ mod tests {
         let bytes = encode_fixture(4, 4, ImageFormat::Png);
         let img = decode_bytes(&bytes, "actually.jpg").unwrap();
         assert_eq!((img.width, img.height), (4, 4));
+    }
+
+    // ---- EXIF orientation matrix ----
+    //
+    // Eight asymmetric fixtures, one per EXIF orientation value 1..=8, each the
+    // SAME scene stored under a different orientation tag. Decoding every one
+    // must yield the identical canonical (display-order) image. These tests
+    // fail on a decode path that ignores orientation: the untransformed
+    // fixtures for 2..=8 come back rotated or flipped, and both the corner
+    // assertions and the whole-image comparison catch it. The fixture bytes are
+    // built by a hand-written coordinate map (not by the crate's own
+    // `apply_orientation`), so the fixtures are an independent oracle rather
+    // than a tautology against the code under test.
+
+    /// The canonical scene in display order: an asymmetric `W x H` gradient
+    /// where every pixel encodes its own `(x, y)`, so any rotation, flip or
+    /// transpose produces a visibly different buffer. Non-square so a
+    /// width/height swap (orientations 5..=8) cannot hide.
+    fn canonical_display(w: u32, h: u32) -> Vec<[u8; 4]> {
+        let mut px = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                px.push([(x * 37 + 5) as u8, (y * 37 + 5) as u8, 150, 255]);
+            }
+        }
+        px
+    }
+
+    /// A stored-coordinate mapping: `(display_x, display_y, W, H) ->
+    /// (stored_x, stored_y)`. Aliased so clippy's `type_complexity` lint stays
+    /// quiet under `-D warnings`.
+    type CoordMap = fn(u32, u32, u32, u32) -> (u32, u32);
+
+    /// Map a display coordinate to the stored coordinate for EXIF orientation
+    /// `n`, and report the stored dimensions. This is the EXIF orientation
+    /// definition written out directly, independent of the `image` crate.
+    fn stored_dims_and_map(n: u8, w: u32, h: u32) -> (u32, u32, CoordMap) {
+        // Each closure takes (display_x, display_y, W, H) -> (stored_x, stored_y).
+        match n {
+            1 => (w, h, |x, y, _w, _h| (x, y)),
+            2 => (w, h, |x, y, w, _h| (w - 1 - x, y)),
+            3 => (w, h, |x, y, w, h| (w - 1 - x, h - 1 - y)),
+            4 => (w, h, |x, y, _w, h| (x, h - 1 - y)),
+            5 => (h, w, |x, y, _w, _h| (y, x)),
+            6 => (h, w, |x, y, w, _h| (y, w - 1 - x)),
+            7 => (h, w, |x, y, w, h| (h - 1 - y, w - 1 - x)),
+            8 => (h, w, |x, y, _w, h| (h - 1 - y, x)),
+            other => panic!("orientation out of range: {other}"),
+        }
+    }
+
+    /// A little-endian TIFF EXIF chunk carrying exactly one IFD entry, the
+    /// orientation tag (0x112) set to `n`. This is the minimum a decoder needs
+    /// to report an orientation; we build it by hand so no helper crate or
+    /// checked-in blob is required.
+    fn exif_orientation_chunk(n: u16) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(&[0x49, 0x49, 42, 0]); // "II" little-endian, magic 42
+        v.extend_from_slice(&8u32.to_le_bytes()); // IFD0 begins at offset 8
+        v.extend_from_slice(&1u16.to_le_bytes()); // one directory entry
+        v.extend_from_slice(&0x0112u16.to_le_bytes()); // tag: Orientation
+        v.extend_from_slice(&3u16.to_le_bytes()); // type: SHORT
+        v.extend_from_slice(&1u32.to_le_bytes()); // count: 1
+        v.extend_from_slice(&n.to_le_bytes()); // value
+        v.extend_from_slice(&0u16.to_le_bytes()); // pad the 4-byte value field
+        v.extend_from_slice(&0u32.to_le_bytes()); // next IFD: none
+        v
+    }
+
+    /// Encode one fixture: take the canonical display image, write it out in the
+    /// STORED layout for orientation `n`, and tag the PNG with orientation `n`.
+    fn fixture_png(n: u8, w: u32, h: u32) -> Vec<u8> {
+        use image::codecs::png::PngEncoder;
+        use image::{ExtendedColorType, ImageEncoder};
+
+        let display = canonical_display(w, h);
+        let (sw, sh, map) = stored_dims_and_map(n, w, h);
+        let mut stored = vec![0u8; (sw * sh * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let (sx, sy) = map(x, y, w, h);
+                let si = ((sy * sw + sx) * 4) as usize;
+                stored[si..si + 4].copy_from_slice(&display[(y * w + x) as usize]);
+            }
+        }
+        let mut buf = Vec::new();
+        let mut enc = PngEncoder::new(&mut buf);
+        enc.set_exif_metadata(exif_orientation_chunk(n as u16)).unwrap();
+        enc.write_image(&stored, sw, sh, ExtendedColorType::Rgba8).unwrap();
+        buf
+    }
+
+    #[test]
+    fn orientation_tag_is_read_and_reported() {
+        // Every fixture reports the EXIF value it was tagged with.
+        for n in 1u8..=8 {
+            let bytes = fixture_png(n, 2, 3);
+            let img = decode_bytes(&bytes, format!("orient_{n}.png")).unwrap();
+            assert_eq!(img.orientation, n, "decoded orientation must echo the tag");
+        }
+    }
+
+    #[test]
+    fn all_eight_orientations_decode_to_the_same_display_image() {
+        let (w, h) = (2u32, 3u32);
+        let expected = canonical_display(w, h);
+        for n in 1u8..=8 {
+            let bytes = fixture_png(n, w, h);
+            let img = decode_bytes(&bytes, format!("orient_{n}.png")).unwrap();
+
+            // Dimensions must be in display order regardless of how the file
+            // stored them (5..=8 store transposed).
+            assert_eq!(
+                (img.width, img.height),
+                (w, h),
+                "orientation {n}: dimensions must be display-order"
+            );
+
+            // Whole-image equality: every pixel must land where the canonical
+            // display image has it. This is the orientation matrix assertion.
+            let got: Vec<[u8; 4]> = img
+                .rgba
+                .chunks_exact(4)
+                .map(|c| [c[0], c[1], c[2], c[3]])
+                .collect();
+            assert_eq!(got, expected, "orientation {n}: pixels not in display order");
+
+            // The explicit corner assertion the task calls for: display (0,0).
+            assert_eq!(
+                &img.rgba[0..4],
+                &expected[0][..],
+                "orientation {n}: top-left corner pixel wrong"
+            );
+        }
     }
 
     /// Minimal unique temp dir without pulling a dev-dependency. Uses a

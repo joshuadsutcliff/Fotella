@@ -131,3 +131,132 @@ fn changed_mtime_misses_and_regenerates() {
     std::fs::remove_dir_all(&photos_dir).ok();
     std::fs::remove_dir_all(&cache_dir).ok();
 }
+
+// ---- EXIF orientation matrix for the thumbnail pipeline ----
+//
+// Eight asymmetric fixtures, one per EXIF orientation value 1..=8, all the same
+// scene stored under a different orientation tag. `grainfold_thumb::generate`
+// decodes through `grainfold-image` (which applies orientation) and scales, so
+// a correct pipeline produces the identical display-order thumbnail for every
+// fixture. These tests fail on a pipeline that forwards raw stored pixels: the
+// 2..=8 fixtures come out rotated or flipped. The box edge is chosen larger
+// than the image so `fit_box` does not scale, which keeps pixels exact and lets
+// us assert corners and whole-image equality rather than fuzzy colours.
+
+/// Canonical display-order scene: an asymmetric, non-square gradient where
+/// every pixel encodes its own `(x, y)`.
+fn canonical_display(w: u32, h: u32) -> Vec<[u8; 4]> {
+    let mut px = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            px.push([(x * 37 + 5) as u8, (y * 37 + 5) as u8, 150, 255]);
+        }
+    }
+    px
+}
+
+/// A stored-coordinate mapping: `(display_x, display_y, W, H) ->
+/// (stored_x, stored_y)`. Aliased so clippy's `type_complexity` lint stays
+/// quiet under `-D warnings`.
+type CoordMap = fn(u32, u32, u32, u32) -> (u32, u32);
+
+/// Display -> stored coordinate map and stored dimensions for EXIF orientation
+/// `n`, written out from the EXIF definition (independent of the image crate).
+fn stored_dims_and_map(n: u8, w: u32, h: u32) -> (u32, u32, CoordMap) {
+    match n {
+        1 => (w, h, |x, y, _w, _h| (x, y)),
+        2 => (w, h, |x, y, w, _h| (w - 1 - x, y)),
+        3 => (w, h, |x, y, w, h| (w - 1 - x, h - 1 - y)),
+        4 => (w, h, |x, y, _w, h| (x, h - 1 - y)),
+        5 => (h, w, |x, y, _w, _h| (y, x)),
+        6 => (h, w, |x, y, w, _h| (y, w - 1 - x)),
+        7 => (h, w, |x, y, w, h| (h - 1 - y, w - 1 - x)),
+        8 => (h, w, |x, y, _w, h| (h - 1 - y, x)),
+        other => panic!("orientation out of range: {other}"),
+    }
+}
+
+/// Minimal little-endian TIFF EXIF chunk with a single orientation entry.
+fn exif_orientation_chunk(n: u16) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(&[0x49, 0x49, 42, 0]);
+    v.extend_from_slice(&8u32.to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes());
+    v.extend_from_slice(&0x0112u16.to_le_bytes());
+    v.extend_from_slice(&3u16.to_le_bytes());
+    v.extend_from_slice(&1u32.to_le_bytes());
+    v.extend_from_slice(&n.to_le_bytes());
+    v.extend_from_slice(&0u16.to_le_bytes());
+    v.extend_from_slice(&0u32.to_le_bytes());
+    v
+}
+
+/// Write one orientation fixture PNG to `dir` and return its path.
+fn write_fixture(dir: &Path, n: u8, w: u32, h: u32) -> PathBuf {
+    use image::codecs::png::PngEncoder;
+    use image::{ExtendedColorType, ImageEncoder};
+
+    let display = canonical_display(w, h);
+    let (sw, sh, map) = stored_dims_and_map(n, w, h);
+    let mut stored = vec![0u8; (sw * sh * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let (sx, sy) = map(x, y, w, h);
+            let si = ((sy * sw + sx) * 4) as usize;
+            stored[si..si + 4].copy_from_slice(&display[(y * w + x) as usize]);
+        }
+    }
+    let mut buf = Vec::new();
+    let mut enc = PngEncoder::new(&mut buf);
+    enc.set_exif_metadata(exif_orientation_chunk(n as u16)).unwrap();
+    enc.write_image(&stored, sw, sh, ExtendedColorType::Rgba8)
+        .unwrap();
+    let path = dir.join(format!("orient_{n}.png"));
+    std::fs::write(&path, buf).unwrap();
+    path
+}
+
+#[test]
+fn thumbnails_are_correctly_oriented_for_all_eight_values() {
+    let dir = tmp_dir("orient");
+    // 3x5 scene, box edge 16 so fit_box never scales (both sides <= 16): the
+    // thumbnail keeps full resolution and exact pixels.
+    let (w, h) = (3u32, 5u32);
+    let box_edge = 16u32;
+    let expected = canonical_display(w, h);
+
+    for n in 1u8..=8 {
+        let path = write_fixture(dir.as_path(), n, w, h);
+        let thumb = grainfold_thumb::generate(&path, box_edge).unwrap();
+
+        // Dimensions must be display-order even though 5..=8 store transposed.
+        assert_eq!(
+            (thumb.width, thumb.height),
+            (w, h),
+            "orientation {n}: thumbnail dimensions must be display-order"
+        );
+
+        // Decode the thumbnail PNG back. It carries no EXIF tag, so this returns
+        // exactly the pixels the pipeline produced, in display order.
+        let back = grainfold_image::decode_bytes(&thumb.png, "thumb.png").unwrap();
+        assert_eq!((back.width, back.height), (w, h));
+
+        let got: Vec<[u8; 4]> = back
+            .rgba
+            .chunks_exact(4)
+            .map(|c| [c[0], c[1], c[2], c[3]])
+            .collect();
+        assert_eq!(
+            got, expected,
+            "orientation {n}: thumbnail pixels not in display order"
+        );
+        // Explicit corner pixel assertion the task calls for: display (0,0).
+        assert_eq!(
+            &back.rgba[0..4],
+            &expected[0][..],
+            "orientation {n}: thumbnail top-left corner wrong"
+        );
+    }
+
+    std::fs::remove_dir_all(dir.as_path()).ok();
+}

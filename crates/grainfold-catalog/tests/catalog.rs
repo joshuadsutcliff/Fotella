@@ -231,8 +231,9 @@ fn prune_missing_drops_vanished_files_only() {
     assert_eq!(idx.count().unwrap(), 2);
 
     // A file disappears between scans. Before prune, the stale row survives.
+    // The root is still available, so prune is allowed to run.
     fs::remove_file(&gone).unwrap();
-    let dropped = idx.prune_missing().unwrap();
+    let dropped = idx.prune_missing(&[dir.path()]).unwrap();
     assert_eq!(dropped, vec![gone.to_string_lossy().into_owned()]);
     assert_eq!(idx.count().unwrap(), 1, "index converges to what is on disk");
     assert_eq!(
@@ -241,8 +242,53 @@ fn prune_missing_drops_vanished_files_only() {
         "only the vanished file was dropped"
     );
     // Re-running prune with nothing missing is a no-op.
-    assert!(idx.prune_missing().unwrap().is_empty());
+    assert!(idx.prune_missing(&[dir.path()]).unwrap().is_empty());
     assert_eq!(idx.count().unwrap(), 1);
+}
+
+#[test]
+fn prune_missing_refuses_when_a_root_is_unavailable() {
+    // Two photos indexed under a root that is then taken away, standing in for
+    // an unmounted external volume. Every indexed path now reads as absent, so
+    // an unguarded prune would delete the whole index. The root guard must
+    // refuse instead and leave every row intact.
+    let dir = tempdir();
+    let a = dir.path().join("a.jpg");
+    let b = dir.path().join("b.jpg");
+    write_file(&a, b"aaa");
+    write_file(&b, b"bbb");
+    let photos = Scanner::with_defaults().scan(dir.path()).unwrap();
+    let mut idx = CatalogIndex::open_in_memory().unwrap();
+    idx.upsert_all(&photos).unwrap();
+    assert_eq!(idx.count().unwrap(), 2);
+
+    // Case 1: the root is renamed/moved away (it no longer exists at the path).
+    let renamed = dir.path().with_extension("moved-away");
+    fs::rename(dir.path(), &renamed).unwrap();
+    assert!(!dir.path().exists(), "root path is gone, mimicking an unmount");
+    let err = idx.prune_missing(&[dir.path()]).unwrap_err();
+    assert!(
+        matches!(err, grainfold_catalog::CatalogError::RootUnavailable { .. }),
+        "an unavailable root must be refused, got {err:?}"
+    );
+    assert_eq!(
+        idx.count().unwrap(),
+        2,
+        "nothing may be deleted when a root is unavailable"
+    );
+
+    // Case 2: the root path exists but is a file, not a directory. Still
+    // unavailable, still refused.
+    let file_root = renamed.join("a.jpg");
+    assert!(file_root.is_file());
+    let err = idx.prune_missing(&[&file_root]).unwrap_err();
+    assert!(
+        matches!(err, grainfold_catalog::CatalogError::RootUnavailable { .. }),
+        "a non-directory root must be refused, got {err:?}"
+    );
+    assert_eq!(idx.count().unwrap(), 2, "index still intact");
+
+    fs::remove_dir_all(&renamed).ok();
 }
 
 #[test]
@@ -268,12 +314,32 @@ fn prune_to_paths_reconciles_index_to_the_scanned_set() {
 
     // Reconciling to the same set again drops nothing.
     assert!(idx.prune_to_paths(&keep).unwrap().is_empty());
+}
 
-    // Reconciling to an empty set clears the index (a rescan of an emptied dir).
-    let mut all = idx.prune_to_paths(Vec::<String>::new()).unwrap();
-    all.sort();
-    assert_eq!(all, keep);
-    assert_eq!(idx.count().unwrap(), 0);
+#[test]
+fn prune_to_paths_refuses_an_empty_keep_set() {
+    // An empty keep set means the scan produced nothing, which is a failed or
+    // interrupted scan far more often than a library that was genuinely emptied.
+    // Honouring it would wipe the index, so it must be refused and the index
+    // left intact.
+    let dir = tempdir();
+    write_file(&dir.path().join("a.jpg"), b"aaa");
+    write_file(&dir.path().join("b.jpg"), b"bbb");
+    let photos = Scanner::with_defaults().scan(dir.path()).unwrap();
+    let mut idx = CatalogIndex::open_in_memory().unwrap();
+    idx.upsert_all(&photos).unwrap();
+    assert_eq!(idx.count().unwrap(), 2);
+
+    let err = idx.prune_to_paths(Vec::<String>::new()).unwrap_err();
+    assert!(
+        matches!(err, grainfold_catalog::CatalogError::EmptyKeepSet),
+        "an empty keep set must be refused, got {err:?}"
+    );
+    assert_eq!(
+        idx.count().unwrap(),
+        2,
+        "an empty keep set must leave the index untouched"
+    );
 }
 
 // ---- minimal tempdir helper (no external dev-dependency) ----

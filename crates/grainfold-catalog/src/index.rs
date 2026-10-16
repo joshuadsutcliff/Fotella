@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
 
-use crate::error::Result;
+use crate::error::{CatalogError, Result};
 use crate::scan::ScannedPhoto;
 
 /// A SQLite-backed, rebuildable photo index.
