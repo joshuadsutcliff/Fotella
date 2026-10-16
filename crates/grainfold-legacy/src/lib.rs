@@ -1216,7 +1216,7 @@ mod tests {
         fs::write(dir.join("imagedata_width.pmp"), IMAGEDATA_WIDTH_PMP).unwrap();
         fs::write(dir.join("imagedata_caption.pmp"), IMAGEDATA_CAPTION_PMP).unwrap();
         fs::write(dir.join("imagedata_edit_width.pmp"), IMAGEDATA_EDIT_WIDTH_PMP).unwrap();
-        fs::write(dir.join("imagedata_0"), &[0xcd, 0xcc, 0xcc, 0x3f]).unwrap();
+        fs::write(dir.join("imagedata_0"), [0xcd, 0xcc, 0xcc, 0x3f]).unwrap();
 
         let db = PmpDatabase::open_dir(&dir).expect("open db3 dir");
         assert_eq!(db.tables.len(), 2);
