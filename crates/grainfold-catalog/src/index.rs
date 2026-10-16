@@ -146,11 +146,37 @@ impl CatalogIndex {
     /// library. Pruning makes a rescan converge: the index reflects what is on
     /// disk now, not the union of everything ever seen.
     ///
-    /// Existence is tested with [`Path::exists`], which follows symlinks. A row
-    /// is dropped only when its file is genuinely gone, never on a transient
-    /// read error, so an unreadable-but-present file is kept rather than
-    /// silently forgotten.
-    pub fn prune_missing(&mut self) -> Result<Vec<String>> {
+    /// # Fail-safe on an unavailable root
+    ///
+    /// Existence is tested with [`Path::exists`], which follows symlinks. That
+    /// test cannot tell "the file was deleted" from "the volume holding it is
+    /// not mounted": both read as absent. An unmounted external drive, or a
+    /// catalog root that was renamed or removed, would therefore make every
+    /// photo beneath it look gone and be pruned, destroying the index for files
+    /// that are merely offline.
+    ///
+    /// To prevent that, the caller passes the catalog roots, and this method
+    /// refuses to prune anything if any root is *unavailable*. A root is
+    /// unavailable when its path does not exist or is not a directory
+    /// (tested with [`Path::is_dir`], which follows symlinks, so a mount point
+    /// whose volume is absent fails the test). On an unavailable root this
+    /// returns [`CatalogError::RootUnavailable`] and deletes nothing, so the
+    /// index survives intact until the volume is back. An individual file that
+    /// is unreadable but present is still kept: only genuine absence under an
+    /// available root drops a row.
+    ///
+    /// `roots` is normally the configured library roots. Passing an empty slice
+    /// prunes against the live filesystem with no root guard, which is only safe
+    /// when the caller knows every indexed path lives on always-present storage.
+    pub fn prune_missing(&mut self, roots: &[impl AsRef<Path>]) -> Result<Vec<String>> {
+        for root in roots {
+            let root = root.as_ref();
+            if !root.is_dir() {
+                return Err(CatalogError::RootUnavailable {
+                    root: root.to_path_buf(),
+                });
+            }
+        }
         let existing = self.all_paths()?;
         let gone: Vec<String> = existing
             .into_iter()
@@ -173,6 +199,19 @@ impl CatalogIndex {
     /// Paths are compared exactly as stored. The caller is responsible for
     /// passing paths in the same form the scanner produced (the scanner and the
     /// index both use the walk's own path text), so this does not canonicalise.
+    ///
+    /// # Fail-safe on an empty keep set
+    ///
+    /// An empty keep set is rejected with [`CatalogError::EmptyKeepSet`] and
+    /// nothing is deleted. This is an error, not a no-op, because the two cases
+    /// an empty set could represent are not equally likely: a scan that
+    /// genuinely found every file deleted is rare, while a scan that produced
+    /// nothing because it failed, was cancelled, or ran against an unmounted
+    /// root is common. Treating the empty set as authoritative would wipe the
+    /// whole index on the strength of a failed scan. Returning an error forces
+    /// the caller to decide; a caller that truly wants an empty index should
+    /// drop and rebuild it explicitly rather than reach that state through a
+    /// prune.
     pub fn prune_to_paths<I, S>(&mut self, keep: I) -> Result<Vec<String>>
     where
         I: IntoIterator<Item = S>,
@@ -180,6 +219,9 @@ impl CatalogIndex {
     {
         use std::collections::HashSet;
         let keep: HashSet<String> = keep.into_iter().map(|s| s.as_ref().to_string()).collect();
+        if keep.is_empty() {
+            return Err(CatalogError::EmptyKeepSet);
+        }
         let gone: Vec<String> = self
             .all_paths()?
             .into_iter()
