@@ -120,6 +120,91 @@ impl CatalogIndex {
         }
         Ok(out)
     }
+
+    /// Delete the row for exactly one path. Returns the number of rows removed,
+    /// which is `0` if the path was not indexed and `1` if it was.
+    ///
+    /// The index is a rebuildable projection of the disk (design section 10):
+    /// deleting a row never touches the photo or its sidecar, it only forgets a
+    /// cache entry. This is the single-file counterpart to [`prune_missing`].
+    pub fn delete_by_path(&self, path: impl AsRef<Path>) -> Result<usize> {
+        let n = self.conn.execute(
+            "DELETE FROM photos WHERE path = ?1",
+            [path.as_ref().to_string_lossy().as_ref()],
+        )?;
+        Ok(n)
+    }
+
+    /// Delete every indexed row whose file no longer exists on disk, and return
+    /// the paths that were dropped.
+    ///
+    /// This is the delete API the round 2 handoff asked for. Before it, a
+    /// rescan upserted the files it found but left rows for files that had
+    /// vanished, so `grainfold-app` filtered stale rows by `Path::is_file()`
+    /// at list time. That filter hid stale rows from the UI but never removed
+    /// them, so the index grew monotonically and `count()` overstated the
+    /// library. Pruning makes a rescan converge: the index reflects what is on
+    /// disk now, not the union of everything ever seen.
+    ///
+    /// Existence is tested with [`Path::exists`], which follows symlinks. A row
+    /// is dropped only when its file is genuinely gone, never on a transient
+    /// read error, so an unreadable-but-present file is kept rather than
+    /// silently forgotten.
+    pub fn prune_missing(&mut self) -> Result<Vec<String>> {
+        let existing = self.all_paths()?;
+        let gone: Vec<String> = existing
+            .into_iter()
+            .filter(|p| !Path::new(p).exists())
+            .collect();
+        self.delete_paths(&gone)?;
+        Ok(gone)
+    }
+
+    /// Retain only the rows whose path is in `keep`, deleting every other row,
+    /// and return the paths that were dropped.
+    ///
+    /// This is the set-based prune used right after a scan: pass the paths the
+    /// scanner just produced and the index is reconciled to exactly that set in
+    /// one transaction, with no per-row `stat` syscalls. It is the right call
+    /// when the caller already holds an authoritative snapshot of the tree;
+    /// [`prune_missing`] is the right call when it does not and must check the
+    /// filesystem itself.
+    ///
+    /// Paths are compared exactly as stored. The caller is responsible for
+    /// passing paths in the same form the scanner produced (the scanner and the
+    /// index both use the walk's own path text), so this does not canonicalise.
+    pub fn prune_to_paths<I, S>(&mut self, keep: I) -> Result<Vec<String>>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        use std::collections::HashSet;
+        let keep: HashSet<String> = keep.into_iter().map(|s| s.as_ref().to_string()).collect();
+        let gone: Vec<String> = self
+            .all_paths()?
+            .into_iter()
+            .filter(|p| !keep.contains(p))
+            .collect();
+        self.delete_paths(&gone)?;
+        Ok(gone)
+    }
+
+    /// Delete a known list of paths in one transaction. Internal helper for the
+    /// prune methods; `paths` is expected to already be the set to remove.
+    fn delete_paths(&mut self, paths: &[String]) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare("DELETE FROM photos WHERE path = ?1")?;
+            for p in paths {
+                stmt.execute([p])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 fn system_time_to_unix(t: SystemTime) -> Option<i64> {

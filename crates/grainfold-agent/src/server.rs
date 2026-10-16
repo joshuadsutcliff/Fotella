@@ -7,7 +7,10 @@ use rmcp::{
     },
     tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler,
 };
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use crate::{
     AgentError, CatalogReadModel, ChangeProposal, ConfirmedChangeSink, ExplicitConfirmation,
@@ -36,8 +39,21 @@ pub struct AgentServer {
 
 #[tool_router]
 impl AgentServer {
+    /// Construct a server with a process-local queue, primarily for tests and
+    /// hosts that supply persistence elsewhere.
     pub fn new(index: CatalogIndex) -> Self {
         Self::with_parts(CatalogReadModel::new(index), ProposalQueue::default())
+    }
+
+    /// Construct a server backed by a durable proposal queue.
+    pub fn with_durable_queue(
+        index: CatalogIndex,
+        proposal_path: impl AsRef<Path>,
+    ) -> Result<Self, AgentError> {
+        Ok(Self::with_parts(
+            CatalogReadModel::new(index),
+            ProposalQueue::open(proposal_path)?,
+        ))
     }
 
     pub fn with_parts(catalog: CatalogReadModel, proposals: ProposalQueue) -> Self {

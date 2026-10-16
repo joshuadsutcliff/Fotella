@@ -12,8 +12,12 @@ path = "src/main.rs"
 [dependencies]
 grainfold-catalog = { path = "../grainfold-catalog" }
 grainfold-ui = { path = "../grainfold-ui" }
+# The packed thumbnail cache, behind the gallery's Loader seam (src/thumbs.rs).
+grainfold-thumb = { path = "../grainfold-thumb" }
+# Decodes the PNG bytes the thumbnail cache hands back.
+grainfold-image = { path = "../grainfold-image" }
 anyhow.workspace = true
-# Stopgap decoder for the walking skeleton, behind grainfold_ui::loader::Loader
-# so it can be replaced by grainfold-thumb without touching the UI. Same pin
-# and codec set as grainfold-image, so the graph keeps one `image` version.
+# Orientation-aware decode (src/decode.rs), since grainfold-image does not
+# apply the EXIF orientation yet, and the fast PNG encode for cache inserts. Same pin and codec set as grainfold-image, so the graph
+# keeps one `image` version.
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }

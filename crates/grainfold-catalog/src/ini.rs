@@ -322,4 +322,41 @@ impl PicasaIni {
             }
         }
     }
+
+    /// Remove the first `key` entry from `section`, preserving every other
+    /// line, and return `true` if a line was removed.
+    ///
+    /// This is the surgical counterpart to [`set`](Self::set): it drops exactly
+    /// the one targeted `key=value` line inside the named section and touches
+    /// nothing else, so unknown siblings, comments, blank lines and other
+    /// sections ride through untouched. It is needed so a caller can clear a
+    /// key it previously wrote without leaving a dangling `key=` behind, which
+    /// is what the non-destructive edit layer needs when an edit is undone.
+    pub fn remove(&mut self, section: &str, key: &str) -> bool {
+        let mut in_section = false;
+        let mut target: Option<usize> = None;
+        for (i, line) in self.lines.iter().enumerate() {
+            match line {
+                Line::Section { name, .. } => {
+                    if in_section {
+                        // Left the section without finding the key.
+                        break;
+                    }
+                    in_section = name == section;
+                }
+                Line::Entry { key: k, .. } if in_section && k.trim() == key => {
+                    target = Some(i);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        match target {
+            Some(i) => {
+                self.lines.remove(i);
+                true
+            }
+            None => false,
+        }
+    }
 }

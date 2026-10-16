@@ -2,10 +2,12 @@
 //!
 //! The walking skeleton. The folder is scanned through `grainfold-catalog`,
 //! written to the rebuildable SQLite index, read back from the index, and
-//! handed to the `grainfold-ui` gallery. The index lives in the user cache
-//! directory, never inside the photo folder.
+//! handed to the `grainfold-ui` gallery. Thumbnails come from the
+//! `grainfold-thumb` packed cache. The index and the thumbnail cache live in
+//! the user cache directory, never inside the photo folder.
 
 mod decode;
+mod thumbs;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,11 +17,18 @@ use anyhow::{bail, Context, Result};
 use grainfold_catalog::{CatalogIndex, Scanner};
 use grainfold_ui::gallery::{self, Entry};
 
-const USAGE: &str = "usage: grainfold <folder> [--index <file.sqlite>] [--workers <n>] [--smoke]";
+use crate::thumbs::ThumbLoader;
+
+const USAGE: &str =
+    "usage: grainfold <folder> [--index <file.sqlite>] [--thumbs <dir>] [--workers <n>] [--smoke]";
+/// Must match the edge the gallery requests thumbnails at, or every request
+/// bypasses the cache.
+const THUMB_EDGE: u32 = gallery::THUMB_EDGE;
 
 struct Args {
     folder: PathBuf,
     index: Option<PathBuf>,
+    thumbs: Option<PathBuf>,
     workers: Option<usize>,
     smoke: bool,
 }
@@ -27,12 +36,14 @@ struct Args {
 fn parse_args() -> Result<Args> {
     let mut folder = None;
     let mut index = None;
+    let mut thumbs = None;
     let mut workers = None;
     let mut smoke = false;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--index" => index = Some(PathBuf::from(it.next().context(USAGE)?)),
+            "--thumbs" => thumbs = Some(PathBuf::from(it.next().context(USAGE)?)),
             "--workers" => workers = Some(it.next().context(USAGE)?.parse().context("--workers")?),
             "--smoke" => smoke = true,
             "-h" | "--help" => {
@@ -44,7 +55,7 @@ fn parse_args() -> Result<Args> {
             _ => bail!("{USAGE}"),
         }
     }
-    Ok(Args { folder: folder.context(USAGE)?, index, workers, smoke })
+    Ok(Args { folder: folder.context(USAGE)?, index, thumbs, workers, smoke })
 }
 
 fn main() -> Result<()> {
@@ -56,22 +67,44 @@ fn main() -> Result<()> {
     if !root.is_dir() {
         bail!("{} is not a folder", root.display());
     }
+    let tag = format!("{:016x}", fnv1a(root.to_string_lossy().as_bytes()));
     let index_path = match args.index {
         Some(p) => p,
-        None => default_index_path(&root)?,
+        None => cache_dir()?.join(format!("index-{tag}.sqlite")),
+    };
+    let thumbs_dir = match args.thumbs {
+        Some(p) => p,
+        None => cache_dir()?.join(format!("thumbs-{tag}")),
     };
 
     let entries = scan_and_index(&root, &index_path)?;
     let workers = args.workers.unwrap_or_else(default_workers);
     println!("decode workers: {workers}");
 
+    let t = Instant::now();
+    let loader = Arc::new(
+        ThumbLoader::open(&thumbs_dir, THUMB_EDGE)
+            .with_context(|| format!("cannot open thumbnail cache {}", thumbs_dir.display()))?,
+    );
+    println!(
+        "thumbnail cache {} opened in {:.1} ms",
+        thumbs_dir.display(),
+        t.elapsed().as_secs_f64() * 1e3
+    );
+
     gallery::run(gallery::Config {
         title: format!("grainfold: {} ({} photos)", root.display(), entries.len()),
         entries,
-        loader: Arc::new(decode::ImageLoader),
+        loader: loader.clone(),
         workers,
         smoke: args.smoke,
     })?;
+
+    let s = loader.finish().context("cannot flush thumbnail cache")?;
+    println!(
+        "thumbnail cache: {} hits, {} misses, {} generated, {} failed, {} entries",
+        s.hits, s.misses, s.generated, s.failed, s.entries
+    );
     Ok(())
 }
 
@@ -113,9 +146,10 @@ fn entries_from_index(root: &Path, paths: &[String]) -> Vec<Entry> {
         .collect()
 }
 
-/// One index per library root, under the user cache directory. The index is
-/// rebuildable, so a name collision or a lost file only costs a rescan.
-fn default_index_path(root: &Path) -> Result<PathBuf> {
+/// The user cache directory. One index and one thumbnail cache per library
+/// root go here; both are rebuildable, so a name collision or a lost file only
+/// costs a rescan.
+fn cache_dir() -> Result<PathBuf> {
     let cache = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| {
@@ -124,10 +158,10 @@ fn default_index_path(root: &Path) -> Result<PathBuf> {
                 if cfg!(target_os = "macos") { h.join("Library/Caches") } else { h.join(".cache") }
             })
         })
-        .context("no HOME or XDG_CACHE_HOME to place the index in; pass --index")?;
+        .context("no HOME or XDG_CACHE_HOME to place the cache in; pass --index and --thumbs")?;
     let dir = cache.join("grainfold");
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    Ok(dir.join(format!("index-{:016x}.sqlite", fnv1a(root.to_string_lossy().as_bytes()))))
+    Ok(dir)
 }
 
 /// FNV-1a, so the index file name for a folder is stable across builds.

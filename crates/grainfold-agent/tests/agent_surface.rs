@@ -6,8 +6,9 @@ use std::{
 };
 
 use grainfold_agent::{
-    AgentServer, ChangeProposal, ConfirmedChangeSink, ExplicitConfirmation, ListAssetsParams,
-    ProposalStatus, ProposeChangeParams, ProposedChange, MCP_TOOL_NAMES,
+    AgentServer, CatalogReadModel, ChangeProposal, ConfirmedChangeSink, EditSuggestion,
+    ExplicitConfirmation, ListAssetsParams, ProposalQueue, ProposalStatus, ProposeChangeParams,
+    ProposedChange, MCP_TOOL_NAMES,
 };
 use grainfold_catalog::{CatalogIndex, ScannedPhoto};
 use rmcp::handler::server::wrapper::Parameters;
@@ -32,6 +33,29 @@ impl ScratchFile {
 impl Drop for ScratchFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+    }
+}
+
+struct ScratchDirectory(PathBuf);
+
+impl ScratchDirectory {
+    fn new() -> Self {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "grainfold-agent-queue-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for ScratchDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -236,4 +260,95 @@ fn proposed_change_schema_has_only_review_safe_variants() {
     ] {
         assert!(schema.contains(safe_edit), "missing safe edit: {safe_edit}");
     }
+}
+
+#[test]
+fn out_of_bounds_edit_is_rejected_before_queueing() {
+    let (server, _file) = server_with_one_asset();
+    let asset = first_asset(&server);
+    let result = server.propose_change(Parameters(ProposeChangeParams {
+        asset_id: asset.asset_id,
+        asset_revision: asset.revision,
+        change: ProposedChange::SuggestEdit {
+            edit: EditSuggestion::Crop {
+                left: 0.8,
+                top: 0.0,
+                right: 0.2,
+                bottom: 1.0,
+            },
+        },
+        rationale: "Invalid crop must not enter review.".into(),
+        provenance: None,
+    }));
+    assert!(result.is_err());
+    assert!(server.proposals().list(true).unwrap().is_empty());
+}
+
+#[test]
+fn durable_queue_survives_reopen_and_keeps_confirmation() {
+    let directory = ScratchDirectory::new();
+    let queue_path = directory.0.join("proposals.json");
+    let file = ScratchFile::new();
+    let metadata = fs::metadata(&file.0).unwrap();
+    let index = CatalogIndex::open_in_memory().unwrap();
+    index
+        .upsert(&ScannedPhoto {
+            path: file.0.clone(),
+            size: metadata.len(),
+            modified: metadata.modified().ok(),
+            extension: "jpg".into(),
+        })
+        .unwrap();
+    let server = AgentServer::with_parts(
+        CatalogReadModel::new(index),
+        ProposalQueue::open(&queue_path).unwrap(),
+    );
+    let asset = first_asset(&server);
+    let proposed = server
+        .propose_change(Parameters(ProposeChangeParams {
+            asset_id: asset.asset_id,
+            asset_revision: asset.revision,
+            change: ProposedChange::SetRating { stars: 4 },
+            rationale: "Candidate rating.".into(),
+            provenance: None,
+        }))
+        .unwrap()
+        .0;
+    let sink = RecordingSink::default();
+    server
+        .confirm_and_apply(
+            &proposed.proposal.proposal_id,
+            ExplicitConfirmation::new("local-user", 1_760_000_000_100).unwrap(),
+            &sink,
+        )
+        .unwrap();
+    drop(server);
+
+    let reopened = ProposalQueue::open(&queue_path).unwrap();
+    assert!(reopened.list(false).unwrap().is_empty());
+    let all = reopened.list(true).unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].proposal_id, proposed.proposal.proposal_id);
+    assert_eq!(all[0].status, ProposalStatus::Confirmed);
+    assert_eq!(
+        all[0].confirmation.as_ref().unwrap().confirmed_by,
+        "local-user"
+    );
+}
+
+#[test]
+fn durable_queue_rejects_unknown_format_version() {
+    let directory = ScratchDirectory::new();
+    let queue_path = directory.0.join("proposals.json");
+    fs::write(
+        &queue_path,
+        br#"{"format_version":99,"next_id":0,"proposals":{}}"#,
+    )
+    .unwrap();
+
+    let error = match ProposalQueue::open(queue_path) {
+        Ok(_) => panic!("unknown queue format was accepted"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("format version 99"));
 }

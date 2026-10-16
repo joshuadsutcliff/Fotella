@@ -199,6 +199,83 @@ fn index_is_rebuildable_and_upserts_not_duplicates() {
     assert_eq!(paths.len(), 2);
 }
 
+#[test]
+fn delete_by_path_forgets_one_row_and_is_idempotent() {
+    let dir = tempdir();
+    write_file(&dir.path().join("x.jpg"), b"aaa");
+    write_file(&dir.path().join("y.jpeg"), b"bbbbb");
+    let photos = Scanner::with_defaults().scan(dir.path()).unwrap();
+    let mut idx = CatalogIndex::open_in_memory().unwrap();
+    idx.upsert_all(&photos).unwrap();
+    assert_eq!(idx.count().unwrap(), 2);
+
+    let x = dir.path().join("x.jpg");
+    assert_eq!(idx.delete_by_path(&x).unwrap(), 1, "existing row removed");
+    assert_eq!(idx.count().unwrap(), 1);
+    // Deleting again removes nothing; the index never touched the file.
+    assert_eq!(idx.delete_by_path(&x).unwrap(), 0, "already gone");
+    assert_eq!(idx.count().unwrap(), 1);
+    assert!(x.exists(), "delete_by_path must never touch the photo on disk");
+}
+
+#[test]
+fn prune_missing_drops_vanished_files_only() {
+    let dir = tempdir();
+    let keep = dir.path().join("keep.jpg");
+    let gone = dir.path().join("gone.jpg");
+    write_file(&keep, b"aaa");
+    write_file(&gone, b"bbb");
+    let photos = Scanner::with_defaults().scan(dir.path()).unwrap();
+    let mut idx = CatalogIndex::open_in_memory().unwrap();
+    idx.upsert_all(&photos).unwrap();
+    assert_eq!(idx.count().unwrap(), 2);
+
+    // A file disappears between scans. Before prune, the stale row survives.
+    fs::remove_file(&gone).unwrap();
+    let dropped = idx.prune_missing().unwrap();
+    assert_eq!(dropped, vec![gone.to_string_lossy().into_owned()]);
+    assert_eq!(idx.count().unwrap(), 1, "index converges to what is on disk");
+    assert_eq!(
+        idx.all_paths().unwrap(),
+        vec![keep.to_string_lossy().into_owned()],
+        "only the vanished file was dropped"
+    );
+    // Re-running prune with nothing missing is a no-op.
+    assert!(idx.prune_missing().unwrap().is_empty());
+    assert_eq!(idx.count().unwrap(), 1);
+}
+
+#[test]
+fn prune_to_paths_reconciles_index_to_the_scanned_set() {
+    let dir = tempdir();
+    write_file(&dir.path().join("a.jpg"), b"aaa");
+    write_file(&dir.path().join("b.jpg"), b"bbb");
+    write_file(&dir.path().join("c.jpg"), b"ccc");
+    let photos = Scanner::with_defaults().scan(dir.path()).unwrap();
+    let mut idx = CatalogIndex::open_in_memory().unwrap();
+    idx.upsert_all(&photos).unwrap();
+    assert_eq!(idx.count().unwrap(), 3);
+
+    // Simulate a later scan that saw only a.jpg and c.jpg (b was removed).
+    let keep = vec![
+        dir.path().join("a.jpg").to_string_lossy().into_owned(),
+        dir.path().join("c.jpg").to_string_lossy().into_owned(),
+    ];
+    let mut dropped = idx.prune_to_paths(&keep).unwrap();
+    dropped.sort();
+    assert_eq!(dropped, vec![dir.path().join("b.jpg").to_string_lossy().into_owned()]);
+    assert_eq!(idx.count().unwrap(), 2);
+
+    // Reconciling to the same set again drops nothing.
+    assert!(idx.prune_to_paths(&keep).unwrap().is_empty());
+
+    // Reconciling to an empty set clears the index (a rescan of an emptied dir).
+    let mut all = idx.prune_to_paths(Vec::<String>::new()).unwrap();
+    all.sort();
+    assert_eq!(all, keep);
+    assert_eq!(idx.count().unwrap(), 0);
+}
+
 // ---- minimal tempdir helper (no external dev-dependency) ----
 
 struct TempDir {

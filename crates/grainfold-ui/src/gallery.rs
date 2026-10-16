@@ -17,7 +17,7 @@ use iced::keyboard::{self, key::Named, Key};
 use iced::widget::image::Handle;
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::{button, center, column, container, image, opaque, row, scrollable, slider, stack, text};
-use iced::{Color, ContentFit, Element, Length, Size, Subscription, Task};
+use iced::{window, Color, ContentFit, Element, Length, Size, Subscription, Task};
 
 use crate::grid::GridSpec;
 use crate::loader::{Decoded, Loaded, Loader, Pipeline};
@@ -29,8 +29,9 @@ const CELL_MAX: f32 = 256.0;
 const CELL_DEFAULT: f32 = 160.0;
 const GAP: f32 = 8.0;
 const CAPTION_H: f32 = 16.0;
-/// Thumbnails are decoded to the largest cell size so zooming never refetches.
-const THUMB_EDGE: u32 = CELL_MAX as u32;
+/// Thumbnails are requested at the largest cell size so zooming never
+/// refetches. A caching [`Loader`] should cache at exactly this edge.
+pub const THUMB_EDGE: u32 = CELL_MAX as u32;
 /// Lightbox images are decoded to fit a large display, not at full sensor size.
 const FULL_EDGE: u32 = 2560;
 /// Rows beyond the viewport, each side, that are prefetched and kept.
@@ -97,7 +98,8 @@ enum Message {
     Visible(Visible),
     Zoom(f32),
     Press(Press),
-    Loaded(Arc<Loaded>),
+    /// A frame is due while thumbnails are pending: drain finished ones.
+    Frame,
     Full(usize, Arc<Result<Decoded, String>>),
     Key(keyboard::Event),
     Step(isize),
@@ -108,6 +110,12 @@ struct Gallery {
     config: Config,
     slots: Vec<Slot>,
     pipeline: Pipeline,
+    /// Loader results, drained once per frame rather than one message per
+    /// result: each message costs an `update` and a `view`, which bounded a
+    /// warm-cache load at one thumbnail per 0.45 ms.
+    results: mpsc::UnboundedReceiver<Loaded>,
+    /// Slots marked `Pending` and not yet answered.
+    pending: usize,
     cell: f32,
     visible: Visible,
     selected: Option<usize>,
@@ -129,6 +137,8 @@ impl Gallery {
             config,
             slots: vec![Slot::Empty; n],
             pipeline,
+            results: rx,
+            pending: 0,
             cell: CELL_DEFAULT,
             visible: Visible::default(),
             selected: None,
@@ -138,7 +148,7 @@ impl Gallery {
             failed: 0,
             smoke,
         };
-        (g, Task::stream(rx).map(|l| Message::Loaded(Arc::new(l))))
+        (g, Task::none())
     }
 
     fn spec(&self) -> GridSpec {
@@ -163,8 +173,13 @@ impl Gallery {
                 Task::none()
             }
             Message::Press(Press::Open(i)) => self.open(i),
-            Message::Loaded(l) => {
-                self.on_loaded(Arc::unwrap_or_clone(l))
+            Message::Frame => {
+                let batch: Vec<Loaded> = std::iter::from_fn(|| self.results.try_recv().ok()).collect();
+                if batch.is_empty() {
+                    Task::none()
+                } else {
+                    self.on_loaded(batch)
+                }
             }
             Message::Full(i, r) => {
                 if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.index == i) {
@@ -272,6 +287,7 @@ impl Gallery {
         for &i in &todo {
             self.slots[i] = Slot::Pending;
         }
+        self.pending += todo.len();
         if !todo.is_empty() {
             self.pipeline.request(&todo, window);
         }
@@ -295,18 +311,21 @@ impl Gallery {
         }
     }
 
-    fn on_loaded(&mut self, l: Loaded) -> Task<Message> {
-        match l {
-            Loaded::Done(i, Ok(d)) => {
-                self.slots[i] = Slot::Ready(to_thumb(d));
-                self.ready += 1;
+    fn on_loaded(&mut self, batch: Vec<Loaded>) -> Task<Message> {
+        self.pending = self.pending.saturating_sub(batch.len());
+        for l in batch {
+            match l {
+                Loaded::Done(i, Ok(d)) => {
+                    self.slots[i] = Slot::Ready(to_thumb(d));
+                    self.ready += 1;
+                }
+                Loaded::Done(i, Err(e)) => {
+                    eprintln!("thumbnail failed: {}: {e}", self.config.entries[i].path.display());
+                    self.slots[i] = Slot::Failed;
+                    self.failed += 1;
+                }
+                Loaded::Skipped(i) => self.slots[i] = Slot::Empty,
             }
-            Loaded::Done(i, Err(e)) => {
-                eprintln!("thumbnail failed: {}: {e}", self.config.entries[i].path.display());
-                self.slots[i] = Slot::Failed;
-                self.failed += 1;
-            }
-            Loaded::Skipped(i) => self.slots[i] = Slot::Empty,
         }
         match self.smoke {
             Some(SmokeStep::FirstScreen) => {
@@ -420,7 +439,12 @@ impl Gallery {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        keyboard::listen().map(Message::Key)
+        let keys = keyboard::listen().map(Message::Key);
+        if self.pending == 0 {
+            keys
+        } else {
+            Subscription::batch([keys, window::frames().map(|_| Message::Frame)])
+        }
     }
 }
 

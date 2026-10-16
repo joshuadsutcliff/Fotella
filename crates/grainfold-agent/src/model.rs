@@ -3,7 +3,7 @@ use grainfold_ai_core::{
 };
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use std::path::PathBuf;
 use thiserror::Error;
 
 pub const MAX_PAGE_SIZE: u32 = 100;
@@ -66,31 +66,40 @@ pub struct ReadAssetOutput {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProposedChange {
-    SetCaption {
-        caption: String,
-    },
-    AddKeywords {
-        keywords: Vec<String>,
-    },
-    SetRating {
-        stars: u8,
-    },
-    SuggestEdit {
-        operation: EditOperation,
-        parameters: Value,
-    },
+    SetCaption { caption: String },
+    AddKeywords { keywords: Vec<String> },
+    SetRating { stars: u8 },
+    SuggestEdit { edit: EditSuggestion },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum EditOperation {
-    Rotate,
-    Crop,
-    Straighten,
-    Exposure,
-    Contrast,
-    WhiteBalance,
-    Saturation,
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum EditSuggestion {
+    Rotate {
+        quarter_turns: i8,
+    },
+    Crop {
+        left: f32,
+        top: f32,
+        right: f32,
+        bottom: f32,
+    },
+    Straighten {
+        degrees: f32,
+    },
+    Exposure {
+        stops: f32,
+    },
+    Contrast {
+        amount: f32,
+    },
+    WhiteBalance {
+        kelvin: u16,
+        tint: f32,
+    },
+    Saturation {
+        amount: f32,
+    },
 }
 
 impl ProposedChange {
@@ -116,9 +125,49 @@ impl ProposedChange {
             Self::SetRating { stars } if *stars > 5 => Err(AgentError::InvalidProposal(
                 "rating must be between zero and five".into(),
             )),
+            Self::SuggestEdit { edit } => edit.validate(),
             _ => Ok(()),
         }
     }
+}
+
+impl EditSuggestion {
+    fn validate(&self) -> Result<(), AgentError> {
+        let valid = match self {
+            Self::Rotate { quarter_turns } => (-3..=3).contains(quarter_turns),
+            Self::Crop {
+                left,
+                top,
+                right,
+                bottom,
+            } => {
+                [left, top, right, bottom]
+                    .into_iter()
+                    .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
+                    && left < right
+                    && top < bottom
+            }
+            Self::Straighten { degrees } => finite_in(*degrees, -45.0, 45.0),
+            Self::Exposure { stops } => finite_in(*stops, -5.0, 5.0),
+            Self::Contrast { amount } | Self::Saturation { amount } => {
+                finite_in(*amount, -1.0, 1.0)
+            }
+            Self::WhiteBalance { kelvin, tint } => {
+                (2_000..=50_000).contains(kelvin) && finite_in(*tint, -1.0, 1.0)
+            }
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(AgentError::InvalidProposal(
+                "edit suggestion is outside its local safety bounds".into(),
+            ))
+        }
+    }
+}
+
+fn finite_in(value: f32, minimum: f32, maximum: f32) -> bool {
+    value.is_finite() && (minimum..=maximum).contains(&value)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -340,6 +389,20 @@ pub enum AgentError {
     CatalogLockPoisoned,
     #[error("proposal queue lock was poisoned")]
     ProposalLockPoisoned,
+    #[error("proposal queue I/O failed for {path}: {source}")]
+    ProposalIo {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("proposal queue JSON is invalid at {path}: {source}")]
+    ProposalDecode {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("unsupported proposal queue format version {0}")]
+    UnsupportedProposalFormat(u32),
     #[error("invalid cursor: {0}")]
     InvalidCursor(String),
     #[error("page size must be between 1 and {MAX_PAGE_SIZE}")]

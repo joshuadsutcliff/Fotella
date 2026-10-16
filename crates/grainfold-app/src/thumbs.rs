@@ -1,0 +1,267 @@
+//! The gallery's [`Loader`], backed by the `grainfold-thumb` packed cache.
+//!
+//! Thumbnail requests at the cache edge are answered from the pack when the
+//! photo's path and mtime match, and generated, inserted and returned when
+//! they do not, so a second launch over an unchanged folder decodes no JPEGs.
+//! Any other edge (the lightbox) bypasses the cache: the pack has no eviction,
+//! and full-screen images would grow it without bound.
+//!
+//! The cache is one `ThumbCache` behind a mutex, so the pack keeps a single
+//! writer while the gallery's own worker threads do the decoding. The lock is
+//! held for one pack read or one pack append, never across a decode. We use
+//! the gallery's `Pipeline` threads rather than `ThumbPool`, because the
+//! pipeline serves the newest request first and skips cells the user has
+//! scrolled past, and `ThumbPool` is a plain FIFO.
+//!
+//! On a miss the source goes through [`decode`], which applies the EXIF
+//! orientation that `grainfold_thumb::generate` does not and shrinks with
+//! `image`'s area filter, then is stored as a fast-compressed PNG. That is not
+//! `grainfold_thumb::thumbnail_from_rgba`'s Lanczos3 pass: on the 1,127-photo
+//! corpus at 9 threads, Lanczos3 from a 512 px pre-shrink took 2,733 to
+//! 2,772 ms against 1,837 to 1,905 ms for this path, for the same PNG size.
+
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+use grainfold_thumb::{ThumbCache, ThumbError, ThumbKey, Thumbnail};
+use grainfold_ui::loader::{Decoded, Loader};
+
+use crate::decode::decode;
+
+/// Inserts between index flushes, so a crash mid-way through a cold run loses
+/// at most this many thumbnails. Each flush rewrites 36 bytes per entry.
+const FLUSH_EVERY: usize = 256;
+
+pub struct ThumbLoader {
+    edge: u32,
+    state: Mutex<State>,
+}
+
+struct State {
+    cache: ThumbCache,
+    unflushed: usize,
+    generated: u64,
+    failed: u64,
+}
+
+/// What the cache did over one run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Summary {
+    pub hits: u64,
+    pub misses: u64,
+    pub generated: u64,
+    pub failed: u64,
+    pub entries: usize,
+}
+
+impl ThumbLoader {
+    /// Open the cache in `dir` for thumbnails of `edge` pixels. A cache whose
+    /// files are corrupt is deleted and started again: it is rebuildable.
+    pub fn open(dir: &Path, edge: u32) -> Result<ThumbLoader, ThumbError> {
+        let cache = match ThumbCache::open(dir) {
+            Err(ThumbError::CorruptCache(why)) => {
+                eprintln!("thumbnail cache in {} is corrupt ({why}); rebuilding", dir.display());
+                for f in ["thumbs.pack", "thumbs.idx"] {
+                    let _ = std::fs::remove_file(dir.join(f));
+                }
+                ThumbCache::open(dir)?
+            }
+            r => r?,
+        };
+        Ok(ThumbLoader { edge, state: Mutex::new(State { cache, unflushed: 0, generated: 0, failed: 0 }) })
+    }
+
+    /// Flush the cache index and report what happened.
+    pub fn finish(&self) -> Result<Summary, ThumbError> {
+        let mut s = self.lock();
+        s.cache.flush()?;
+        s.unflushed = 0;
+        let (hits, misses) = s.cache.stats();
+        Ok(Summary { hits, misses, generated: s.generated, failed: s.failed, entries: s.cache.len() })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        // A panic elsewhere cannot leave the cache half-updated in a way that
+        // matters: the worst case is one thumbnail missing from the index.
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn cached(&self, path: &Path, max_edge: u32) -> Result<Decoded, String> {
+        let modified = std::fs::metadata(path).and_then(|m| m.modified()).map_err(|e| e.to_string())?;
+        let key = ThumbKey::new(path, Some(modified), self.edge);
+
+        // A pack read error or undecodable bytes count as a miss and regenerate.
+        // The lookup is its own statement so the guard drops before the PNG
+        // decode: in edition 2021 an `if let` scrutinee's temporaries live to
+        // the end of the block, which serialised every hit on the lock.
+        let hit = self.lock().cache.get(&key);
+        if let Ok(Some(t)) = hit {
+            if let Ok(d) = from_png(&t.png, path) {
+                return Ok(d);
+            }
+        }
+
+        let made = decode(path, max_edge).and_then(|d| {
+            let png = to_png(&d)?;
+            Ok((Thumbnail { width: d.width, height: d.height, png }, d))
+        });
+        let (thumb, out) = match made {
+            Ok(t) => t,
+            Err(e) => {
+                self.lock().failed += 1;
+                return Err(e);
+            }
+        };
+
+        let mut s = self.lock();
+        s.generated += 1;
+        match s.cache.insert(key, &thumb) {
+            Ok(()) => s.unflushed += 1,
+            Err(e) => eprintln!("thumbnail cache insert failed for {}: {e}", path.display()),
+        }
+        if s.unflushed >= FLUSH_EVERY {
+            if let Err(e) = s.cache.flush() {
+                eprintln!("thumbnail cache flush failed: {e}");
+            }
+            s.unflushed = 0;
+        }
+        Ok(out)
+    }
+}
+
+impl Loader for ThumbLoader {
+    fn load(&self, path: &Path, max_edge: u32) -> Result<Decoded, String> {
+        if max_edge == self.edge {
+            self.cached(path, max_edge)
+        } else {
+            decode(path, max_edge)
+        }
+    }
+}
+
+fn to_png(d: &Decoded) -> Result<Vec<u8>, String> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::ImageEncoder;
+    let mut png = Vec::new();
+    PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive)
+        .write_image(&d.rgba, d.width, d.height, image::ExtendedColorType::Rgba8)
+        .map_err(|e| e.to_string())?;
+    Ok(png)
+}
+
+fn from_png(png: &[u8], path: &Path) -> Result<Decoded, String> {
+    let d = grainfold_image::decode_bytes(png, path).map_err(|e| e.to_string())?;
+    Ok(Decoded { width: d.width, height: d.height, rgba: d.rgba })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn tempdir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("gf-thumbs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn summary(l: &ThumbLoader) -> Summary {
+        l.finish().unwrap()
+    }
+
+    #[test]
+    fn a_miss_generates_and_a_reopened_cache_hits() {
+        let dir = tempdir("hit");
+        let photo = dir.join("wide.png");
+        image::RgbaImage::from_pixel(1000, 500, image::Rgba([10, 20, 30, 255])).save(&photo).unwrap();
+        let cache = dir.join("cache");
+
+        let l = ThumbLoader::open(&cache, 256).unwrap();
+        let d = l.load(&photo, 256).unwrap();
+        assert_eq!((d.width, d.height), (256, 128));
+        assert_eq!(summary(&l), Summary { hits: 0, misses: 1, generated: 1, failed: 0, entries: 1 });
+        drop(l);
+
+        let l = ThumbLoader::open(&cache, 256).unwrap();
+        let again = l.load(&photo, 256).unwrap();
+        assert_eq!((again.width, again.height), (256, 128));
+        assert_eq!(again.rgba, d.rgba, "the hit returns the pixels the miss produced");
+        assert_eq!(summary(&l), Summary { hits: 1, misses: 0, generated: 0, failed: 0, entries: 1 });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_changed_file_regenerates() {
+        let dir = tempdir("mtime");
+        let photo = dir.join("a.png");
+        image::RgbaImage::new(300, 300).save(&photo).unwrap();
+        let l = ThumbLoader::open(&dir.join("cache"), 256).unwrap();
+        l.load(&photo, 256).unwrap();
+        let later = std::fs::metadata(&photo).unwrap().modified().unwrap() + std::time::Duration::from_secs(5);
+        std::fs::File::options().write(true).open(&photo).unwrap().set_modified(later).unwrap();
+        l.load(&photo, 256).unwrap();
+        let s = summary(&l);
+        assert_eq!((s.misses, s.generated, s.entries), (2, 2, 2));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn other_edges_bypass_the_cache_and_failures_are_errors() {
+        let dir = tempdir("bypass");
+        let photo = dir.join("big.png");
+        image::RgbaImage::new(3000, 1500).save(&photo).unwrap();
+        let bad = dir.join("bad.jpg");
+        std::fs::write(&bad, b"not a jpeg").unwrap();
+        let l = ThumbLoader::open(&dir.join("cache"), 256).unwrap();
+
+        let full = l.load(&photo, 2560).unwrap();
+        assert_eq!((full.width, full.height), (2560, 1280));
+        assert!(l.load(&bad, 256).is_err());
+        assert!(l.load(&dir.join("missing.jpg"), 256).is_err());
+        assert_eq!(summary(&l), Summary { hits: 0, misses: 1, generated: 0, failed: 1, entries: 0 });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn exif_orientation_is_applied_before_caching() {
+        let dir = tempdir("orient");
+        let photo = dir.join("rotated.jpg");
+        let mut jpeg = Vec::new();
+        image::RgbImage::new(64, 32)
+            .write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+            .unwrap();
+        // APP1 Exif with one big-endian IFD0 entry: Orientation (0x0112) = 6,
+        // rotate 90 degrees clockwise to display.
+        let tiff: &[u8] = &[
+            b'M', b'M', 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let mut app1 = b"Exif\0\0".to_vec();
+        app1.extend_from_slice(tiff);
+        let len = (app1.len() + 2) as u16;
+        let mut out = jpeg[..2].to_vec();
+        out.extend_from_slice(&[0xff, 0xe1]);
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(&app1);
+        out.extend_from_slice(&jpeg[2..]);
+        std::fs::write(&photo, out).unwrap();
+
+        let cache = dir.join("cache");
+        let l = ThumbLoader::open(&cache, 256).unwrap();
+        let d = l.load(&photo, 256).unwrap();
+        assert_eq!((d.width, d.height), (32, 64), "portrait after rotation");
+        drop(l);
+        let d = ThumbLoader::open(&cache, 256).unwrap().load(&photo, 256).unwrap();
+        assert_eq!((d.width, d.height), (32, 64), "the cached thumbnail is already rotated");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_corrupt_cache_is_rebuilt() {
+        let dir = tempdir("corrupt");
+        std::fs::write(dir.join("thumbs.pack"), b"garbage, not a pack header").unwrap();
+        let l = ThumbLoader::open(&dir, 256).unwrap();
+        assert_eq!(summary(&l).entries, 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

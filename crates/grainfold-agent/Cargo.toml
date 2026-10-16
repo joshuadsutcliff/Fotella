@@ -8,8 +8,9 @@ rust-version = "1.88"
 [dependencies]
 grainfold-ai-core = { path = "../grainfold-ai-core" }
 grainfold-catalog = { path = "../grainfold-catalog" }
-rmcp = { version = "=3.5.1", default-features = false, features = ["macros", "server"] }
+rmcp = { version = "=3.5.1", default-features = false, features = ["macros", "server", "transport-io"] }
 schemars = "=1.2.3"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio = { version = "=1.53.3", features = ["macros", "rt"] }
