@@ -1,0 +1,263 @@
+---
+type: note
+date: 2026-10-15
+status: active
+project: Grainfold
+tags: [work, reference, planning]
+---
+
+# grainfold: ratified Rust design and build plan
+
+The council unanimously ratified this design on 2026-10-15. Companion to
+[[2026-10-15-Picasa-RE-and-Rust-Scope]], which records the reverse engineering, and to
+[[NexusSystemMonitor]] for the shared method.
+
+## How it was ratified
+
+Four agents each proposed a design from a distinct angle, the coordinator merged them, and the merged text
+went through three votes because unanimous agreement was required on one identical document.
+
+| Round | Codex | Kiro | Antigravity | Claude Code |
+|---|---|---|---|---|
+| 1, on the merge | DISAGREE, 6 fixes | DISAGREE, 1 fix | AGREE, 3 conditions | DISAGREE, 3 fixes |
+| 2, on the corrected text | DISAGREE, 2 defects | AGREE | AGREE | DISAGREE, 1 defect |
+| 3, on the final text | AGREE | AGREE | AGREE | AGREE |
+
+Two things are worth recording about that process. The largest single correction came from Kiro against its
+own earlier number: the effort estimate was revised upward from 6 to 9 engineer-months to 11 to 15, because
+the earlier figure predated the RAW, video, AI and cloud subsystems being added to scope. And in round 2,
+Codex and Claude Code independently found the same two places where a fix had been applied to one sentence
+and not its counterpart, which is exactly the class of error a second read catches and a single pass does
+not.
+
+Recorded positions from the rounds: Kiro withdrew its own incorrect count of 39 `.fen` dialogs and its
+precondition that no `.pmp` reader start before the widths were proven. Antigravity withdrew its caveat that
+the codecs still needed decompiling. Claude Code withdrew its proposed deferral of the legacy importer,
+which the width proof lifted.
+
+## The name
+
+The product is **grainfold**, chosen unanimously by the council on 2026-10-15 after Josh ruled that the name
+must not be Picasa or derived from it. Four names were proposed, three of which were preferred, and
+`grainfold` took three votes with the fourth agent moving to it as its second choice. The crate prefix is
+`grainfold-`, the CLI command is `grainfold`, and the repository and this folder share the name.
+
+Discarded on hard evidence: `sable`, `larch`, `spry`, `lumen`, `halide` and `aperture` are all occupied on
+crates.io, checked 2026-10-15 with
+`curl -s -o /dev/null -w '%{http_code}' https://crates.io/api/v1/crates/<name>`, which returned 200 for each
+and 404 for `grainfold`, `stills`, `viewbox`, `lightproof` and `albumen`. `stills` was the runner up and
+Claude Code's first preference; it was rejected because in film and video a still is a frame pulled from
+footage, which would mislead in a product that plays video.
+
+Recorded against the name by the council, and carried here rather than hidden: `grainfold.com` and
+`grainfold.org` are held by unrelated parties, so search ownership is not clean, real trademark clearance in
+USPTO and EUIPO classes 9 and 42 is required before any public launch, and the compound has no inherent
+photographic meaning so it has to be taught.
+
+## Contents
+
+The ratified text follows, unaltered from the version all four agents voted on.
+
+---
+
+# grainfold: consolidated Rust design, for ratification
+
+Built by the coordinator from four proposals: Claude Code on architecture and Picasa-parity UI, Codex on
+the AI layer, Kiro CLI on modern feature parity and the build plan, Antigravity on media, integrations and
+the face model. This document is the thing being voted on. Every item is either AGREED, meaning all four
+proposed it or nobody objected, or OPEN, meaning the council must settle it now.
+
+## 0. Facts settled since the proposals were written
+
+- **The `.pmp` element widths are proven, not inferred.** A second REA sweep decompiled every codec. Tag 3 is
+  1 byte, tag 5 is 2, tags 1 and 7 are 4, tags 2 and 4 are 8, and tags 0 and 6 are strings. The dispatcher
+  routes each tag through a thread-safety wrapper, which is why its call targets differ from the codec
+  addresses. The count is stored as `(count << 1) | flag`. This closes the only inferred part of the data
+  model, so **the `.pmp` importer no longer has a blocking unknown** and Claude Code's conditional deferral
+  is lifted.
+- **A count in the brief was wrong.** The payload holds 46 `.fen` dialogs, not 39, sampled 2026-10-15 with
+  `find payload -iname '*.fen' | wc -l`. Claude Code caught it. About 22 of the 46 serve dead services by
+  Claude Code's classification, so the re-authoring load is roughly two dozen dialogs, not 46.
+- **OPEN, raised by Claude Code:** the width proof establishes the element strides, but whether the 4-byte
+  count written to disk is the raw count or the shifted `(count << 1) | flag` form is **not** established.
+  A misread doubles or halves every column. Verify against a real `.pmp` before the importer relies on
+  either reading. This is the last ambiguity in the container format.
+
+## 1. Product shape
+
+A native, offline-first photo manager in Rust that mirrors Picasa's interface and workflow, modernised,
+with an optional AI layer. Josh's framing is explicit: AI is **supplemental**. With every model disabled the
+product must still scan, index, search, edit, export and migrate a legacy Picasa library.
+
+## 2. Workspace
+
+AGREED crates: `grainfold-catalog`, `grainfold-image`, `grainfold-edit`, `grainfold-thumb`, `grainfold-faces`, `grainfold-geo`,
+`grainfold-ui`, `grainfold-export`, `grainfold-app`. Added by review: **`grainfold-fen`** owns the re-authored dialog
+interpreter, since section 4 adopts one and no crate claimed it. The `.picasa.ini` lossless round-trip lives
+in `grainfold-catalog`, and the read-only `.pmp` reader lives in a separate `grainfold-legacy` crate so the legacy
+container logic can be deleted once migration is done. Added by the AI proposal: `grainfold-ai-core`, `grainfold-ai-local`,
+`grainfold-ai-cloud`, and `grainfold-agent` later. Added by the media proposal: `grainfold-video`, `grainfold-cloud`.
+
+AGREED principle: core crates carry no UI dependency, and decoders run in crash-isolated processes so a
+malformed image cannot take down the application. Antigravity adds the transport requirement: frames cross
+that boundary by `IOSurface` Mach ports on macOS and shared memory elsewhere, never through byte pipes.
+
+## 3. OPEN DECISION 1, the UI stack
+
+- Claude Code recommends **iced**, gated by a two-week spike that must demonstrate the virtualised grid at
+  scale, with **egui** as the named fallback, and **gpui** deferred until Zed ships a stable standalone crate.
+- The original dossier hedged between egui and gpui or slint.
+- Antigravity's video plan assumes **wgpu** underneath, which iced and egui both allow.
+
+Vote: adopt iced, gated by the spike, with egui as the recorded fallback. Say AGREE or DISAGREE with a
+reason.
+
+## 4. OPEN DECISION 2, layout fidelity
+
+- AGREED: mirror the Picasa layout. Tier 1 parity means the tri-pane shell, the Photo Tray, the folder-header
+  grid, the zoom slider, 1up and 2up, and the keyboard shortcuts.
+- AGREED: do **not** decode the `.yt` skin codec and do **not** ship Google's bitmaps, fonts or strings.
+- Claude Code proposes a `.fen`-style dialog interpreter with content re-authored by us. 46 dialogs exist.
+- Antigravity proposes preserving the working Wine 11 install as a **dynamic reference oracle** for
+  comparing behaviour, moved out of `/tmp` with the `Z: -> /` mapping removed. Codex specifies the
+  containment: keep one hashed, immutable master copy of the installation, and run disposable copies with
+  networking blocked, `Z: -> /` removed before launch, and no host folder links. The installation is
+  unsigned, so it is evidence held at a known risk, not a trusted tool.
+
+Vote: adopt both, that is a re-authored dialog interpreter plus a preserved **dynamic** reference oracle,
+subject to the containment in the bullet above. Raised by Codex, Antigravity and Claude Code.
+
+## 5. OPEN DECISION 3, the theming engine
+
+- Claude Code: a theme token engine shipping Classic, Light and Dark.
+- Antigravity: four presets, Classic Light, Dark, Pro 18 percent grey and OLED Black, with OS auto-switching
+  and TOML customisation.
+
+Vote: adopt the four-preset token engine with TOML customisation and OS auto-switching. This supersedes the
+three-theme version.
+
+## 6. Photo, RAW and video pipeline
+
+AGREED: XMP writeback is in scope for metadata and face tags, using an XML library plus `little_exif` for
+the EXIF write path.
+
+AGREED: a float, colour-managed RAW pipeline rather than Picasa's 8-bit path, with `rawler` primary and
+`libraw` bindings as fallback for exotic sensors. Wide formats via `image`, `zune-jpeg`, `libheif-rs` for
+HEIC and AVIF including HDR gain maps, and `jxl-oxide` for JPEG XL.
+
+AGREED: a built-in video player in `grainfold-video` using `ffmpeg-next` with hardware decode through
+VideoToolbox into `wgpu`, audio through `cpal`, covering MP4, MOV, MKV, HEVC, AV1 and more, with basic trim
+and export. A full timeline editor is deferred.
+
+## 7. Faces
+
+AGREED: cut Picasa's 2006 EBGM engine, `Red.dll` and `red.cfg`, outright. Replace with an Apache-2.0 local
+ONNX pipeline running through `ort` using the **CoreML execution provider, with the Neural Engine used
+where supported**, **YuNet** for detection and **AuraFace-v1** for embeddings, with `usearch` and HDBSCAN for
+clustering, preserving Picasa's manual face box and unnamed-versus-ignored workflow. Per Codex, the Neural
+Engine is not a separate execution provider, so the application must report which processor it actually
+used rather than claiming one, and must retain CPU fallback.
+
+## 8. Cloud, network and storage
+
+AGREED: `opendal` backs Google Drive v3 and the applicable Synology backends. PhotoKit and iCloud are
+**not** `opendal` targets, because PhotoKit is a framework API rather than a filesystem: both get native
+macOS bridges. Immich-style sync and LAN sharing on top.
+
+IMPORTANT CORRECTION from the media proposal, refined by Codex: Google Photos **removed full-library read
+scopes on 2025-03-31**, so background full-library read sync is impossible, while Library API access
+remains for media the application itself created. Use the Google Photos Picker API plus a Takeout importer
+for bulk ingest, and append only for upload. The ratified design must not promise read sync.
+
+Also from Codex, and independently from Claude Code: `opendal` covers Google Drive and the applicable
+Synology backends, but it does not provide PhotoKit or iCloud semantics. PhotoKit is a framework API rather
+than a filesystem, so it needs its own native macOS bridge and is not an `opendal` backend. Reading
+`Photos.sqlite` directly is prohibited.
+
+## 9. The AI layer
+
+AGREED: AI is optional infrastructure. AI output is a rebuildable cache, never library truth. Every derived
+record carries asset revision, model and weight digest, preprocessing version, prompt version, confidence,
+runtime, timestamp and user disposition. Changing an embedding model creates a new index generation swapped
+atomically.
+
+AGREED local runtimes: ONNX Runtime via `ort` for vision, `mistral.rs` for text and vision-language,
+`llama.cpp` via `llama-server` as a sidecar, Ollama as a user-managed endpoint, and Candle kept for
+experiments only. Ship `mistral.rs` first and add adapters from measured demand.
+
+AGREED cloud: cloud AI is **off by default**, with per-data-class consent, request and monthly budgets,
+credentials in the macOS keychain, visible usage accounting, and fallback constrained to the user's own
+provider and privacy allowlists. One internal capability contract with native adapters for OpenRouter,
+Anthropic, OpenAI and Google. OpenRouter keeps its own adapter so model pricing, fallback routing and zero-retention filters
+survive. Capabilities are discovered and cached, never inferred from a model name. Structured output is
+validated against local JSON Schemas, and proposed edits get local bounds checks and previews. Default to
+sending generated previews rather than originals.
+
+AGREED features, all review-queued: natural language search that renders as editable, explainable filter
+chips; auto tags and captions written only after acceptance; culling and ranking; duplicate and near
+duplicate detection; face naming; edit suggestions.
+
+AGREED interface: a stable MCP read surface plus confirmation-gated proposal tools, so agents such as Codex
+and Antigravity can read the library and propose changes but can never act autonomously.
+
+CUT: autonomous edits, deletion, publishing, album reorganisation or background upload. Generative fill and
+image generation. Cloud face recognition or uploading face crops.
+
+## 10. Legacy migration
+
+AGREED: read `.pmp`, `.picasa.ini` and `contacts.xml` so an existing user keeps stars, captions, keywords,
+crops, albums and face names. `.picasa.ini` writer must be custom and lossless, not a generic INI crate.
+`.picasaoriginals` is honoured. SQLite is a rebuildable index only, and sidecars remain authoritative.
+**Write** support for `.pmp` is cut. Reading the legacy thumbnail block store is cut because thumbnails are
+rebuildable, and because the record layout inside a block is still undecoded, while face identity maps
+through `contacts.xml` paired with `.picasa.ini` `rect64` hashes and `.pmp` `personalbumrecs`.
+
+OPEN, raised by Codex and Antigravity together: face name migration is **not** settled by the proven
+`.pmp` widths. Before promising it, the mapping among `contacts.xml`, `personalbumrecs`, the rectangles and
+filenames must be proven separately. Recorded as an open item, not as a deliverable.
+
+## 11. Cut outright
+
+Picasa Web Albums, Google Plus, Blogger, TiVo, Gmail and FTP upload, and online print ordering, all dead.
+Gift CDs, backup-to-disc sets and the screen saver. Picasa's EBGM engine. Decoding `.yt`. Writing `.pmp`.
+Picasa's 52 compiled native filters and the Picnik graphs, replaced by a modern filter set.
+
+## 12. Deferred past 1.0
+
+Movie Maker transitions and multi-page posters. Exotic collage modes beyond Pile, Grid and Contact Sheet.
+Google Earth KML and KMZ export. The justified grid and Survey view. gpui.
+
+## 13. Build sequence and effort
+
+1. Walking skeleton: in-place scan, SQLite index, virtualised grid, lightbox, JPEG display. 4 to 6 weeks.
+2. Catalogue correctness: `.picasa.ini` round-trip, non-destructive op list, migration. Adds 6 to 8 weeks.
+3. Editing and export: tuning maths, modern filters, export and print. Part of the above overlap.
+4. Media: RAW float pipeline, wide formats, the video player and `grainfold-video`.
+5. Faces: detect, embed, cluster, naming workflow.
+6. AI: provenance, jobs and privacy first, then semantic search and duplicates, then tags, captions and
+   culling, then cloud adapters.
+7. Cloud and network: `opendal` VFS and the provider integrations.
+
+Total for a credible **modern** 1.0 including float RAW, the video player, faces, AI and cloud: **11 to 15
+engineer-months**. A strict **Picasa-parity** 1.0, meaning walking skeleton, catalogue correctness, editing
+and RAW, and faces, is **7 to 9 engineer-months**. Cloud and network is the softest estimate of the set.
+
+This supersedes the earlier 6 to 9 figure, which was Kiro's own pre-revision number carried into the merge
+before those four subsystems existed. Both Kiro and Codex independently identified that as an error, and
+Kiro stated that the earlier number already assumed no AI, no float RAW, no video and no cloud, so
+describing the modern layer as additive on top of it was double counting.
+
+## 13a. Release gates carried from review
+
+- Confirm the licences of the YuNet and AuraFace-v1 models before release. The design states Apache-2.0 and
+  Claude Code recorded that it had not verified it.
+- Verify the `.pmp` count encoding against a real file before the importer ships.
+- Prove the face-name mapping among `contacts.xml`, `personalbumrecs`, rectangles and filenames before
+  promising face-name migration.
+- The Wine reference oracle is unsigned software held at a recorded risk, never on the shipping path.
+
+## 14. The vote
+
+Vote AGREE or DISAGREE on this document as a whole. If you DISAGREE, state precisely which numbered section
+and what change makes it acceptable. Unanimity is required before any code is written. Silence is not
+agreement.

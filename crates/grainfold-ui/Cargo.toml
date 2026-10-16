@@ -1,0 +1,20 @@
+[package]
+name = "grainfold-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# Adopted toolkit, gated by the grid spike. Held to the 0.14 minor because
+# iced breaks API between minors; Cargo.lock resolves 0.14.0.
+iced = { version = "0.14", features = ["image"] }
+# Same `Bytes` iced_core uses (not re-exported), so thumbnail pixels are
+# shared with `image::Handle::from_rgba` without a copy. Resolves 1.12.1.
+bytes = "1"
+
+[dev-dependencies]
+# The recorded fallback, used only by examples/egui_grid.rs so it never
+# enters the library's dependency graph. Held to 0.37; resolves 0.37.0.
+eframe = "0.37"
+egui = "0.37"

@@ -1,0 +1,233 @@
+//! Integration tests for `grainfold-catalog`.
+//!
+//! The centrepiece is the lossless `.picasa.ini` round-trip. No real sidecar
+//! existed to test against: the Wine Picasa run in the RE phase was stopped
+//! before its first-folder scan wrote any `.picasa.ini` (dossier section 3,
+//! "Picasa's first-run scan followed Wine's default drive links ... Codex
+//! stopped it"), and a confirming scan found none on disk:
+//!   find /tmp/codex-picasa-run-20261015/wine11-prefix -iname '.picasa.ini'
+//!   -> (no output)
+//! So the fixture below is reconstructed from the exact format strings REA
+//! recovered from Picasa3.exe at offsets 0x8a77e8..0x8a78bc
+//! (`[encoding] utf8=1`, `[Picasa] name= description= location= category=
+//! date=%f`, `crop=rect64(%s)`, `star=yes`, `caption=`, `keywords=`,
+//! `filters=`, `rotate(%d)`, `redeye=1;`, `IIDLIST_%s=%s`). It is deliberately
+//! loaded with keys the parser does NOT model, plus comments, blank lines, odd
+//! spacing and a face `rect64`, which is what proves the writer is lossless
+//! rather than merely re-emitting the keys it understands.
+
+use grainfold_catalog::{CatalogIndex, PicasaIni, ScanOptions, Scanner};
+use std::fs;
+use std::io::Write;
+
+/// A realistic Picasa sidecar, CRLF line endings as Picasa writes under Windows.
+/// Contains modelled keys AND keys this crate has no accessor for:
+///   - `redo`, `moddate`, `backuphash` (real Picasa keys we do not model)
+///   - `IIDLIST_...` album membership (modelled only as opaque)
+///   - `grainfold_future_key` (a key a later version might add)
+///   - `thirdparty.tool.marker` (something another tool wrote)
+/// If any of these survive a parse+write unchanged, unknown-key fidelity holds.
+const PICASA_INI: &str = "\
+[encoding]\r\n\
+utf8=1\r\n\
+\r\n\
+; hand-added comment that must survive\r\n\
+[Picasa]\r\n\
+name=Summer Trip\r\n\
+description=\r\n\
+location=Lisbon\r\n\
+category=\r\n\
+date=44563.000000\r\n\
+P2category=0\r\n\
+\r\n\
+[IMG_0001.JPG]\r\n\
+star=yes\r\n\
+caption=Alfama rooftops\r\n\
+keywords=travel,portugal,sunset\r\n\
+crop=rect64(3a8b1c40e2f09d55)\r\n\
+rotate=rotate(1)\r\n\
+redeye=1;\r\n\
+filters=enhance=1;crop=1;\r\n\
+faces=rect64(1234ffff0000aaaa),a1b2c3d4e5f60718\r\n\
+backuphash=5f2e1a\r\n\
+moddate=44563.512000\r\n\
+IIDLIST_abc=1\r\n\
+grainfold_future_key=we_do_not_model_this_yet\r\n\
+thirdparty.tool.marker={weird:value=with=equals}\r\n\
+\r\n\
+[IMG_0002.CR2]\r\n\
+star=no\r\n\
+redo=;\r\n";
+
+#[test]
+fn picasa_ini_round_trips_byte_for_byte_with_unknown_keys() {
+    let doc = PicasaIni::parse(PICASA_INI);
+    let out = doc.to_string_lossless();
+    assert_eq!(
+        out, PICASA_INI,
+        "lossless writer must reproduce the input exactly, unknown keys included"
+    );
+}
+
+#[test]
+fn unknown_keys_are_individually_preserved() {
+    let doc = PicasaIni::parse(PICASA_INI);
+    let img1 = doc.section("IMG_0001.JPG").expect("section present");
+
+    // Keys the crate has no typed accessor for are still readable and intact.
+    assert_eq!(img1.get("grainfold_future_key"), Some("we_do_not_model_this_yet"));
+    assert_eq!(img1.get("thirdparty.tool.marker"), Some("{weird:value=with=equals}"));
+    assert_eq!(img1.get("backuphash"), Some("5f2e1a"));
+    assert_eq!(img1.get("IIDLIST_abc"), Some("1"));
+
+    // Modelled keys read correctly too.
+    assert_eq!(img1.get("star"), Some("yes"));
+    assert_eq!(img1.get("caption"), Some("Alfama rooftops"));
+    assert_eq!(img1.get("crop"), Some("rect64(3a8b1c40e2f09d55)"));
+
+    // A value containing '=' is not truncated at the first '='.
+    assert_eq!(doc.section("IMG_0002.CR2").unwrap().get("redo"), Some(";"));
+}
+
+#[test]
+fn surgical_edit_preserves_all_other_bytes() {
+    let mut doc = PicasaIni::parse(PICASA_INI);
+    // Change exactly one modelled value and prove nothing else moved.
+    doc.set("IMG_0001.JPG", "star", "no");
+    let out = doc.to_string_lossless();
+
+    // The edited line changed...
+    assert!(out.contains("star=no\r\n"));
+    // ...the previous value is gone...
+    assert!(!out.contains("star=yes\r\n"));
+    // ...and every unknown key is still exactly where it was.
+    assert!(out.contains("grainfold_future_key=we_do_not_model_this_yet\r\n"));
+    assert!(out.contains("thirdparty.tool.marker={weird:value=with=equals}\r\n"));
+    assert!(out.contains("; hand-added comment that must survive\r\n"));
+    assert!(out.contains("faces=rect64(1234ffff0000aaaa),a1b2c3d4e5f60718\r\n"));
+
+    // The only textual difference from the original is the one value.
+    let diffs: Vec<_> = out
+        .lines()
+        .zip(PICASA_INI.lines())
+        .filter(|(a, b)| a != b)
+        .collect();
+    assert_eq!(diffs.len(), 1, "exactly one line should differ: {diffs:?}");
+}
+
+#[test]
+fn adding_a_new_key_appends_without_disturbing_unknowns() {
+    let mut doc = PicasaIni::parse(PICASA_INI);
+    doc.set("IMG_0001.JPG", "colorlabel", "red");
+    let out = doc.to_string_lossless();
+    assert!(out.contains("colorlabel=red"));
+    // Unknown keys that were already in that section are untouched.
+    assert!(out.contains("grainfold_future_key=we_do_not_model_this_yet"));
+    // Re-parsing the written doc still sees everything.
+    let doc2 = PicasaIni::parse(&out);
+    let s = doc2.section("IMG_0001.JPG").unwrap();
+    assert_eq!(s.get("colorlabel"), Some("red"));
+    assert_eq!(s.get("grainfold_future_key"), Some("we_do_not_model_this_yet"));
+}
+
+#[test]
+fn lf_only_file_round_trips_as_lf() {
+    let lf = "[Picasa]\nname=x\nunknown=keep\n";
+    let doc = PicasaIni::parse(lf);
+    assert_eq!(doc.to_string_lossless(), lf);
+}
+
+#[test]
+fn empty_document_can_be_built_from_scratch() {
+    let mut doc = PicasaIni::default();
+    doc.set("Picasa", "name", "New Album");
+    let out = doc.to_string_lossless();
+    assert_eq!(out, "[Picasa]\r\nname=New Album\r\n");
+}
+
+#[test]
+fn scanner_indexes_photos_in_place_and_honours_exclusions() {
+    let dir = tempdir();
+    let root = dir.path();
+
+    // Lay out a small tree: two photos, one non-photo, one excluded dir.
+    write_file(&root.join("a.jpg"), b"not really a jpeg");
+    write_file(&root.join("notes.txt"), b"ignore me");
+    fs::create_dir(root.join("sub")).unwrap();
+    write_file(&root.join("sub/b.PNG"), b"png bytes");
+    // A Picasa scratch dir that must be pruned.
+    fs::create_dir(root.join("#db3")).unwrap();
+    write_file(&root.join("#db3/imagedata_token.pmp"), b"should not be indexed");
+    // A hidden sidecar file sits in the tree but is not a photo.
+    write_file(&root.join(".picasa.ini"), PICASA_INI.as_bytes());
+
+    let scanner = Scanner::new(ScanOptions::default());
+    let mut found = scanner.scan(root).unwrap();
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+
+    let names: Vec<String> = found
+        .iter()
+        .map(|p| p.path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["a.jpg", "b.PNG"], "only photos, excluded dir pruned");
+
+    // Sizes come through so the index has real stat.
+    assert!(found.iter().all(|p| p.size > 0));
+}
+
+#[test]
+fn index_is_rebuildable_and_upserts_not_duplicates() {
+    let dir = tempdir();
+    write_file(&dir.path().join("x.jpg"), b"aaa");
+    write_file(&dir.path().join("y.jpeg"), b"bbbbb");
+
+    let scanner = Scanner::with_defaults();
+    let photos = scanner.scan(dir.path()).unwrap();
+
+    let mut idx = CatalogIndex::open_in_memory().unwrap();
+    let n = idx.upsert_all(&photos).unwrap();
+    assert_eq!(n, 2);
+    assert_eq!(idx.count().unwrap(), 2);
+
+    // Re-scanning and re-upserting the same tree does not duplicate rows:
+    // the index is a rebuildable projection of the scan, keyed on path.
+    idx.upsert_all(&photos).unwrap();
+    assert_eq!(idx.count().unwrap(), 2, "upsert must be idempotent on path");
+
+    let paths = idx.all_paths().unwrap();
+    assert_eq!(paths.len(), 2);
+}
+
+// ---- minimal tempdir helper (no external dev-dependency) ----
+
+struct TempDir {
+    path: std::path::PathBuf,
+}
+impl TempDir {
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+fn tempdir() -> TempDir {
+    let mut base = std::env::temp_dir();
+    let unique = format!(
+        "grainfold-catalog-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    base.push(unique);
+    fs::create_dir_all(&base).unwrap();
+    TempDir { path: base }
+}
+fn write_file(path: &std::path::Path, bytes: &[u8]) {
+    let mut f = fs::File::create(path).unwrap();
+    f.write_all(bytes).unwrap();
+}
