@@ -23,7 +23,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use grainfold_thumb::{ThumbCache, ThumbError, ThumbKey, Thumbnail};
-use grainfold_ui::loader::{Decoded, Loader};
+use grainfold_ui::loader::{Decoded, Loader, PhotoInfo};
 
 /// Inserts between index flushes, so a crash mid-way through a cold run loses
 /// at most this many thumbnails. Each flush rewrites 36 bytes per entry.
@@ -134,6 +134,42 @@ impl Loader for ThumbLoader {
             decode(path, max_edge)
         }
     }
+
+    fn info(&self, path: &Path) -> PhotoInfo {
+        photo_info(path)
+    }
+}
+
+/// The photo's display-order pixel size from its header and its camera
+/// fields from its EXIF block. Reads headers only; nothing is decoded.
+pub fn photo_info(path: &Path) -> PhotoInfo {
+    let exif = std::fs::File::open(path)
+        .ok()
+        .and_then(|f| exif::Reader::new().read_from_container(&mut std::io::BufReader::new(f)).ok());
+    // A quarter-turned orientation swaps the stored width and height.
+    let turned = exif.as_ref().and_then(|e| e.get_field(exif::Tag::Orientation, exif::In::PRIMARY)).and_then(|f| f.value.get_uint(0)).is_some_and(|o| (5..=8).contains(&o));
+    let dimensions = image::image_dimensions(path).ok().map(|(w, h)| if turned { (h, w) } else { (w, h) });
+    let camera = exif.map(|e| {
+        const SHOWN: [(exif::Tag, &str); 7] = [
+            (exif::Tag::Make, "Make"),
+            (exif::Tag::Model, "Model"),
+            (exif::Tag::DateTimeOriginal, "Taken"),
+            (exif::Tag::ExposureTime, "Exposure"),
+            (exif::Tag::FNumber, "Aperture"),
+            (exif::Tag::PhotographicSensitivity, "ISO"),
+            (exif::Tag::FocalLength, "Focal length"),
+        ];
+        SHOWN
+            .iter()
+            .filter_map(|&(tag, label)| {
+                let f = e.get_field(tag, exif::In::PRIMARY)?;
+                let v = f.display_value().with_unit(&e).to_string();
+                let v = v.trim_matches('"').trim().to_owned();
+                (!v.is_empty()).then(|| (label.to_owned(), v))
+            })
+            .collect()
+    });
+    PhotoInfo { dimensions, camera }
 }
 
 /// Decode `path` to display-order RGBA8 no larger than `max_edge` on either
@@ -292,6 +328,22 @@ mod tests {
         std::fs::write(dir.join("thumbs.pack"), b"garbage, not a pack header").unwrap();
         let l = ThumbLoader::open(&dir, 256).unwrap();
         assert_eq!(summary(&l).entries, 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn photo_info_reads_the_header_size_and_the_camera_fields() {
+        let dir = tempdir("info");
+        let jpeg = crate::fixtures::write_photo(&dir, "cam.jpg").unwrap();
+        let info = photo_info(&jpeg);
+        assert_eq!(info.dimensions, Some((64, 48)));
+        let camera = info.camera.expect("the fixture carries EXIF");
+        assert!(camera.contains(&("Make".to_owned(), "GrainfoldCam".to_owned())), "{camera:?}");
+        // A plain PNG has no EXIF block at all, which the camera box reports.
+        let plain = dir.join("plain.png");
+        image::RgbaImage::new(5, 3).save(&plain).unwrap();
+        assert_eq!(photo_info(&plain), PhotoInfo { dimensions: Some((5, 3)), camera: None });
+        assert_eq!(photo_info(&dir.join("missing.jpg")), PhotoInfo::default());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -28,6 +28,25 @@ pub struct Decoded {
 /// Called from worker threads, never from the UI thread.
 pub trait Loader: Send + Sync + 'static {
     fn load(&self, path: &Path, max_edge: u32) -> Result<Decoded, String>;
+
+    /// What the status bar and the camera box show for `path`: its pixel
+    /// size from the file header and its camera fields, without a decode.
+    /// The default knows nothing.
+    fn info(&self, _path: &Path) -> PhotoInfo {
+        PhotoInfo::default()
+    }
+}
+
+/// One photo's facts read from its file, for the status bar and the Edit
+/// screen's camera box.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PhotoInfo {
+    /// Pixel size, if the header could be read.
+    pub dimensions: Option<(u32, u32)>,
+    /// Camera fields as (label, value), in display order. `None` when the
+    /// file carries no EXIF block; empty when it has one with none of the
+    /// fields shown.
+    pub camera: Option<Vec<(String, String)>>,
 }
 
 /// A worker's answer for one requested item.

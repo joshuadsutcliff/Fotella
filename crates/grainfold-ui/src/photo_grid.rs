@@ -7,6 +7,11 @@
 //! `scrollable`, uses the `viewport` iced passes to `draw` to cull, and emits
 //! the visible thumbnails and captions straight to the renderer. Clicks are
 //! mapped back to an item through [`GridSpec::item_at`].
+//!
+//! Each section's header is drawn here too, as Picasa lays out a folder's:
+//! icon, title and date, a row of the folder's actions, a description prompt
+//! and a right-aligned toggle. An action with no engine behind it is drawn
+//! disabled, and hovering it shows why, drawn by the grid itself.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,7 +26,7 @@ use iced::advanced::{Clipboard, Shell};
 use iced::alignment::Vertical;
 use iced::widget::image::Handle;
 use iced::{
-    border, Border, Color, Element, Event, Length, Pixels, Point, Radians, Rectangle, Size,
+    border, Border, Color, Element, Event, Font, Length, Pixels, Point, Radians, Rectangle, Size,
 };
 
 use crate::grid::Sections;
@@ -55,9 +60,69 @@ pub trait CellSource {
     fn quarter_turns(&self, _index: usize) -> u8 {
         0
     }
-    /// The label drawn in section `section`'s header band.
-    fn header(&self, _section: usize) -> String {
-        String::new()
+    /// What section `section`'s header band shows.
+    fn header(&self, _section: usize) -> SectionHeader {
+        SectionHeader::default()
+    }
+}
+
+/// One section header: a folder's title, date line, actions, description
+/// prompt and right-aligned toggle.
+#[derive(Debug, Clone, Default)]
+pub struct SectionHeader {
+    pub title: String,
+    pub detail: String,
+    pub actions: Vec<HeaderAction>,
+    pub prompt: String,
+    /// Why the prompt cannot be edited.
+    pub prompt_why: &'static str,
+    pub right: Option<HeaderAction>,
+}
+
+/// A header action. Every one is disabled, with `why` shown on hover.
+#[derive(Debug, Clone)]
+pub struct HeaderAction {
+    pub label: &'static str,
+    pub why: &'static str,
+}
+
+/// Where a header's parts sit inside its band, so drawing and hovering agree.
+struct HeaderBoxes {
+    actions: Vec<Rectangle>,
+    prompt: Rectangle,
+    right: Rectangle,
+}
+
+impl SectionHeader {
+    fn boxes(&self, band: Rectangle) -> HeaderBoxes {
+        let mut x = band.x + 4.0;
+        let actions = self
+            .actions
+            .iter()
+            .map(|a| {
+                let w = 16.0 + a.label.len() as f32 * 6.6;
+                let r = Rectangle { x, y: band.y + 46.0, width: w, height: 22.0 };
+                x += w + 4.0;
+                r
+            })
+            .collect();
+        HeaderBoxes {
+            actions,
+            prompt: Rectangle { x: band.x + 4.0, y: band.y + 74.0, width: 140.0, height: 18.0 },
+            right: Rectangle { x: band.x + band.width - 96.0, y: band.y + 4.0, width: 90.0, height: 34.0 },
+        }
+    }
+
+    /// The reason under `p`, if `p` is over a disabled part.
+    fn why_at(&self, band: Rectangle, p: Point) -> Option<&'static str> {
+        let b = self.boxes(band);
+        b.actions
+            .iter()
+            .zip(&self.actions)
+            .find(|(r, _)| r.contains(p))
+            .map(|(_, a)| a.why)
+            .or_else(|| (b.prompt.contains(p) && !self.prompt_why.is_empty()).then_some(self.prompt_why))
+            .or_else(|| self.right.as_ref().filter(|_| b.right.contains(p)).map(|a| a.why))
     }
 }
 
@@ -190,9 +255,14 @@ const CAPTION_PX: f32 = 11.0;
 const STRIP: Color = Color::from_rgb(0.85, 0.25, 0.2);
 const BADGE_W: f32 = 40.0;
 const BADGE_H: f32 = 15.0;
-const HEADER_PX: f32 = 13.0;
+const TITLE_PX: f32 = 17.0;
+const HEADER_PX: f32 = 12.0;
 const HEADER: Color = Color::from_rgb(0.88, 0.88, 0.9);
+const HEADER_FAINT: Color = Color::from_rgb(0.55, 0.55, 0.58);
+const HEADER_OFF: Color = Color::from_rgb(0.42, 0.42, 0.45);
 const HEADER_RULE: Color = Color::from_rgb(0.3, 0.3, 0.33);
+const FOLDER: Color = Color::from_rgb(0.86, 0.74, 0.48);
+const TIP: Color = Color::from_rgb(0.2, 0.2, 0.22);
 
 /// Shape a caption once, left aligned and unbounded, so the same paragraph
 /// serves every cell size and the grid centres it itself.
@@ -211,9 +281,68 @@ fn shape<P: text::Paragraph>(caption: &str, font: P::Font) -> P {
 }
 const CAPTION: Color = Color::from_rgb(0.75, 0.75, 0.75);
 
+/// Draw `content` with its top-left at `at`, unclipped beyond `clip`.
+fn label<R: text::Renderer<Font = Font>>(renderer: &mut R, content: &str, at: Point, px: f32, font: Font, color: Color, clip: Rectangle) {
+    renderer.fill_text(
+        Text {
+            content: content.to_owned(),
+            bounds: Size::new(f32::INFINITY, px * 1.5),
+            size: Pixels(px),
+            line_height: text::LineHeight::default(),
+            font,
+            align_x: text::Alignment::Left,
+            align_y: Vertical::Top,
+            shaping: text::Shaping::Basic,
+            wrapping: text::Wrapping::None,
+        },
+        at,
+        color,
+        clip,
+    );
+}
+
+/// Draw a section header into `band`.
+fn draw_header<R: renderer::Renderer + text::Renderer<Font = Font>>(renderer: &mut R, h: &SectionHeader, band: Rectangle, font: Font) {
+    let boxes = h.boxes(band);
+    // A folder icon: a tab over a body.
+    let tab = Rectangle { x: band.x + 6.0, y: band.y + 7.0, width: 12.0, height: 5.0 };
+    let body = Rectangle { x: band.x + 4.0, y: band.y + 11.0, width: 28.0, height: 21.0 };
+    renderer.fill_quad(Quad { bounds: tab, border: border::rounded(1), ..Quad::default() }, FOLDER);
+    renderer.fill_quad(Quad { bounds: body, border: border::rounded(2), ..Quad::default() }, FOLDER);
+    // The default face has no bold cut; a bold request falls back to a
+    // monospace face, so the title is set larger instead, in the same face.
+    label(renderer, &h.title, Point::new(band.x + 40.0, band.y + 4.0), TITLE_PX, font, HEADER, band);
+    label(renderer, &h.detail, Point::new(band.x + 40.0, band.y + 26.0), 11.0, font, HEADER_FAINT, band);
+    let off = Border { color: HEADER_RULE, width: 1.0, radius: 3.0.into() };
+    for (r, a) in boxes.actions.iter().zip(&h.actions) {
+        renderer.fill_quad(Quad { bounds: *r, border: off, ..Quad::default() }, Color::TRANSPARENT);
+        label(renderer, a.label, Point::new(r.x + 8.0, r.y + 4.0), HEADER_PX, font, HEADER_OFF, band);
+    }
+    label(renderer, &h.prompt, Point::new(boxes.prompt.x, boxes.prompt.y), HEADER_PX, font, HEADER_FAINT, band);
+    if let Some(a) = &h.right {
+        let r = boxes.right;
+        label(renderer, a.label, Point::new(r.x + 10.0, r.y), 11.0, font, HEADER_OFF, band);
+        let toggle = Rectangle { x: r.x + 44.0, y: r.y + 17.0, width: 40.0, height: 14.0 };
+        renderer.fill_quad(Quad { bounds: toggle, border: off, ..Quad::default() }, Color::TRANSPARENT);
+    }
+    let rule = Rectangle { x: band.x, y: band.y + band.height - 4.0, width: band.width, height: 1.0 };
+    renderer.fill_quad(Quad { bounds: rule, ..Quad::default() }, HEADER_RULE);
+}
+
+/// A hover reason, drawn beside the cursor over everything else.
+fn draw_tip<R: renderer::Renderer + text::Renderer<Font = Font>>(renderer: &mut R, why: &str, at: Point, font: Font) {
+    let w = 16.0 + why.len() as f32 * 6.4;
+    let r = Rectangle { x: at.x + 12.0, y: at.y + 16.0, width: w, height: 22.0 };
+    renderer.fill_quad(
+        Quad { bounds: r, border: Border { color: HEADER_RULE, width: 1.0, radius: 3.0.into() }, ..Quad::default() },
+        TIP,
+    );
+    label(renderer, why, Point::new(r.x + 8.0, r.y + 4.0), HEADER_PX, font, HEADER, r);
+}
+
 impl<Message, Theme, R> Widget<Message, Theme, R> for PhotoGrid<'_, Message>
 where
-    R: renderer::Renderer + core_image::Renderer<Handle = Handle> + text::Renderer,
+    R: renderer::Renderer + core_image::Renderer<Handle = Handle> + text::Renderer<Font = Font>,
 {
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Shrink)
@@ -239,33 +368,22 @@ where
         _theme: &Theme,
         _style: &renderer::Style,
         layout: Layout<'_>,
-        _cursor: mouse::Cursor,
+        cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
         let b = layout.bounds();
         let s = &self.spec;
         let g = &s.spec;
         let font = renderer.default_font();
+        let mut tip = None;
+        let hover = cursor.position().filter(|p| viewport.contains(*p));
         for h in s.visible_headers(b.width, viewport.y - b.y, viewport.height) {
             let band = Rectangle { x: b.x, y: b.y + h.y, width: b.width, height: s.header };
-            renderer.fill_text(
-                Text {
-                    content: self.source.header(h.section),
-                    bounds: band.size(),
-                    size: Pixels(HEADER_PX),
-                    line_height: text::LineHeight::default(),
-                    font,
-                    align_x: text::Alignment::Left,
-                    align_y: Vertical::Center,
-                    shaping: text::Shaping::Basic,
-                    wrapping: text::Wrapping::None,
-                },
-                Point::new(band.x + 2.0, band.center_y() - 3.0),
-                HEADER,
-                band,
-            );
-            let rule = Rectangle { x: b.x, y: band.y + band.height - 7.0, width: b.width, height: 1.0 };
-            renderer.fill_quad(Quad { bounds: rule, ..Quad::default() }, HEADER_RULE);
+            let header = self.source.header(h.section);
+            draw_header(renderer, &header, band, font);
+            if let Some(p) = hover.filter(|p| band.contains(*p)) {
+                tip = header.why_at(band, p).map(|why| (why, p));
+            }
         }
         let mut captions = tree.state.downcast_ref::<State<R::Paragraph>>().captions.borrow_mut();
         let mut drawn = 0;
@@ -340,6 +458,9 @@ where
             }
         }
         captions.end_frame(drawn);
+        if let Some((why, p)) = tip {
+            draw_tip(renderer, why, p, font);
+        }
     }
 
     fn update(
@@ -360,6 +481,13 @@ where
             if state.visible != Some(v) {
                 state.visible = Some(v);
                 shell.publish(on_visible(v));
+            }
+        }
+        // Header hover reasons are drawn by the grid, so moving anywhere over
+        // it must repaint, to draw a reason or to clear one.
+        if let Event::Mouse(mouse::Event::CursorMoved { .. }) = event {
+            if cursor.position_over(b).is_some() {
+                shell.request_redraw();
             }
         }
         let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event else {
@@ -402,7 +530,7 @@ where
 
 impl<'a, Message: 'a, Theme, R> From<PhotoGrid<'a, Message>> for Element<'a, Message, Theme, R>
 where
-    R: renderer::Renderer + core_image::Renderer<Handle = Handle> + text::Renderer + 'a,
+    R: renderer::Renderer + core_image::Renderer<Handle = Handle> + text::Renderer<Font = Font> + 'a,
 {
     fn from(grid: PhotoGrid<'a, Message>) -> Self {
         Element::new(grid)

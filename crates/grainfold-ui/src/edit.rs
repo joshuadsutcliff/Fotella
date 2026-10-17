@@ -69,7 +69,9 @@ pub fn export_album(store: &dyn EditStore, plan: &[(PathBuf, MetadataChoice)]) -
 /// The library shell verbs (`folder`, `search`, `rotate`, `hold`, `clear`,
 /// `library`) drive the same handlers as the shell's controls, so the left
 /// panel, the search field, the rotate buttons and the photo tray can be
-/// checked headlessly too.
+/// checked headlessly too. The Edit screen verbs (`open`, `tab`, `back`,
+/// `edit`) do the same for the Edit screen, and `stay` ends a script with the
+/// window left open, for screenshots.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EditStep {
     /// Open the lightbox on this item; later steps act on it.
@@ -107,6 +109,48 @@ pub enum EditStep {
     /// Print the library shell's state: folders, what the lightbox shows,
     /// the tray, and the current photo's rotation.
     Library,
+    /// Switch the Edit screen's sidebar to this tab
+    /// (`tab=basic|tuning|effects`).
+    Tab(EditTab),
+    /// Press Back to Library: leave the Edit screen for the grid.
+    Back,
+    /// Print the Edit screen's state: the tab, which of its controls are
+    /// enabled and which are disabled, and why.
+    Edit,
+    /// End the script and leave the window open instead of exiting.
+    Stay,
+}
+
+/// The Edit screen's sidebar tabs that have content. Picasa 3.9 shows two
+/// more effects pages after these; grainfold draws them disabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EditTab {
+    #[default]
+    BasicFixes,
+    Tuning,
+    Effects,
+}
+
+impl EditTab {
+    pub const ALL: [EditTab; 3] = [EditTab::BasicFixes, EditTab::Tuning, EditTab::Effects];
+
+    /// The tab's label, as Picasa names it.
+    pub fn label(self) -> &'static str {
+        match self {
+            EditTab::BasicFixes => "Basic Fixes",
+            EditTab::Tuning => "Tuning",
+            EditTab::Effects => "Effects",
+        }
+    }
+
+    /// The script's name for the tab.
+    pub fn key(self) -> &'static str {
+        match self {
+            EditTab::BasicFixes => "basic",
+            EditTab::Tuning => "tuning",
+            EditTab::Effects => "effects",
+        }
+    }
 }
 
 /// Which way a Rotate button turns the photo.
@@ -134,6 +178,14 @@ impl EditStep {
                 None if t == "hold" => Ok(EditStep::Hold),
                 None if t == "clear" => Ok(EditStep::Clear),
                 None if t == "library" => Ok(EditStep::Library),
+                None if t == "back" => Ok(EditStep::Back),
+                None if t == "edit" => Ok(EditStep::Edit),
+                None if t == "stay" => Ok(EditStep::Stay),
+                Some(("tab", v)) => EditTab::ALL
+                    .into_iter()
+                    .find(|tab| tab.key() == v)
+                    .map(EditStep::Tab)
+                    .ok_or_else(|| format!("bad tab {v}")),
                 Some(("folder", "all")) => Ok(EditStep::Folder(None)),
                 Some(("folder", v)) => v.parse().map(|n| EditStep::Folder(Some(n))).map_err(|_| format!("bad folder {v}")),
                 Some(("search", v)) => Ok(EditStep::Search(v.to_owned())),
@@ -193,6 +245,20 @@ mod tests {
         );
         assert!(EditStep::parse_script("rotate=up").is_err());
         assert!(EditStep::parse_script("folder=x").is_err());
+        assert_eq!(
+            EditStep::parse_script("open=3,tab=tuning,tab=effects,tab=basic,edit,back,library,stay").unwrap(),
+            [
+                EditStep::Open(3),
+                EditStep::Tab(EditTab::Tuning),
+                EditStep::Tab(EditTab::Effects),
+                EditStep::Tab(EditTab::BasicFixes),
+                EditStep::Edit,
+                EditStep::Back,
+                EditStep::Library,
+                EditStep::Stay
+            ]
+        );
+        assert!(EditStep::parse_script("tab=filters").is_err());
     }
 
     /// Records each export's choice; `bad.png` fails to load, `odd.png` fails

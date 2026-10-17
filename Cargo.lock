@@ -1980,6 +1980,7 @@ dependencies = [
  "grainfold-thumb",
  "grainfold-ui",
  "image",
+ "kamadak-exif",
 ]
 
 [[package]]
