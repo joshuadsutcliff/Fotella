@@ -15,6 +15,10 @@ image = { version = "=0.25.10", default-features = false, features = ["jpeg", "p
 # generated directly. This exact version is already in the image/png tree.
 crc32fast = "=1.5.2"
 
+# PNG permits compressed XMP iTXt packets. This exact version is already in
+# the image/png tree and lets CarryFrom preserve those packets too.
+flate2 = "=1.1.10"
+
 [dev-dependencies]
 # Tests read the exported field through an independent EXIF parser.
 kamadak-exif = "=0.6.1"

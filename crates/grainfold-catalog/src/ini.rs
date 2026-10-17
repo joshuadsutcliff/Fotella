@@ -117,12 +117,37 @@ impl PicasaIni {
     /// Parse `.picasa.ini` text. Never fails on content: anything that is not a
     /// section header or `key=value` is preserved as a blank or comment line.
     pub fn parse(text: &str) -> Self {
-        let newline = if text.contains("\r\n") {
-            Newline::Crlf
+        // Line-ending detection, per the council's ratified decision
+        // (docs/reviews/2026-10-17-decision-sidecar-line-endings.md):
+        // `.picasa.ini` is a Win32 wire format whose canonical writer emits
+        // CRLF, so CRLF is the default for any input with no line ending to
+        // detect. Treat a zero-byte or zero-newline input as "no ending
+        // detected" and default to CRLF; only when the input actually contains
+        // a newline do we preserve what we saw, so the byte-exact round-trip
+        // invariant still holds for every existing file on disk.
+        let newline = if text.contains('\n') {
+            if text.contains("\r\n") {
+                Newline::Crlf
+            } else {
+                Newline::Lf
+            }
         } else {
-            Newline::Lf
+            Newline::Crlf
         };
         let trailing_newline = text.ends_with('\n');
+
+        // An empty input is an empty document with no lines. Without this guard
+        // `split('\n')` yields a single "" element that would become a stray
+        // leading `Blank` line, so a sidecar created from nothing would open
+        // with a blank line before its first section header. A created sidecar
+        // must begin directly with its first header.
+        if text.is_empty() {
+            return PicasaIni {
+                lines: Vec::new(),
+                newline,
+                trailing_newline,
+            };
+        }
 
         // Split on \n, then strip a trailing \r so both CRLF and LF work. We do
         // not use lines() because it discards the final-newline distinction.
@@ -358,5 +383,45 @@ impl PicasaIni {
             }
             None => false,
         }
+    }
+
+    /// Remove the header line of `section` if the section exists and has no
+    /// `key=value` entries left, returning `true` if a header was removed.
+    ///
+    /// This is the surgical cleanup the non-destructive edit layer needs: when
+    /// grainfold empties its own section (for example an undo back to no
+    /// edits), the now-empty `[grainfold.edit:<file>]` or `[grainfold.undo:...]`
+    /// header should not be left behind. It removes exactly the one header line
+    /// of a section whose body carries no entries, so it never touches a
+    /// section that still holds keys, and it leaves comments, blank lines and
+    /// every other section untouched. A section that still has any `Entry` is
+    /// left alone, so this can never drop a Picasa section with keys in it.
+    pub fn remove_section_if_empty(&mut self, section: &str) -> bool {
+        // Locate the header and the half-open body range [header+1, end).
+        let mut header: Option<usize> = None;
+        let mut end = self.lines.len();
+        for (i, line) in self.lines.iter().enumerate() {
+            match (line, header) {
+                (Line::Section { name, .. }, None) if name == section => header = Some(i),
+                (Line::Section { .. }, Some(_)) => {
+                    end = i;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let h = match header {
+            Some(h) => h,
+            None => return false,
+        };
+        // Refuse to remove the header if the body still holds any entry.
+        let has_entry = self.lines[h + 1..end]
+            .iter()
+            .any(|l| matches!(l, Line::Entry { .. }));
+        if has_entry {
+            return false;
+        }
+        self.lines.remove(h);
+        true
     }
 }

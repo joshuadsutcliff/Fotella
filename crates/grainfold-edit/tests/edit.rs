@@ -235,6 +235,59 @@ fn clearing_an_edit_removes_only_grainfold_keys_from_the_sidecar() {
 }
 
 #[test]
+fn emptying_grainfolds_section_removes_its_header_but_leaves_picasa_untouched() {
+    // One edit, persisted: both the edit header and the undo header appear.
+    let mut ini = PicasaIni::parse(SIDECAR);
+    let mut stack = EditStack::new();
+    stack.set(Op::Exposure(0.75)).unwrap();
+    write_stack(&mut ini, "IMG_0001.JPG", &stack);
+    let out = ini.to_string_lossless();
+    assert!(out.contains("[grainfold.edit:IMG_0001.JPG]"), "edit header present with a key");
+    assert!(out.contains("[grainfold.undo:IMG_0001.JPG]"), "undo header present with a key");
+
+    // Undo the only edit and persist again. The edit section is now empty and
+    // the undo journal is empty, so both headers are removed. The redo stack
+    // now holds the undone edit, so its header is kept.
+    stack.undo().unwrap();
+    write_stack(&mut ini, "IMG_0001.JPG", &stack);
+    let out = ini.to_string_lossless();
+    assert!(!out.contains("[grainfold.edit:IMG_0001.JPG]"), "empty edit header removed");
+    assert!(!out.contains("[grainfold.undo:IMG_0001.JPG]"), "empty undo header removed");
+    assert!(out.contains("[grainfold.redo:IMG_0001.JPG]"), "redo header kept while it has a key");
+
+    // Picasa's own keys and the unknown key are all present and intact.
+    assert!(out.contains("star=yes"), "Picasa keys untouched");
+    assert!(out.contains("caption=Alfama rooftops"));
+    assert!(out.contains("rotate=rotate(1)"));
+    assert!(out.contains("grainfold_future_key=keep_me"), "unknown key untouched");
+
+    // Redo the edit, then undo it and apply a fresh edit so the redo stack is
+    // cleared. Undo that edit too, then drain the journal. With journal and
+    // redo both empty and no ops, every grainfold header must be gone.
+    stack.redo().unwrap(); // exposure back, redo empty, journal has it
+    stack.undo().unwrap(); // exposure gone, redo has it, journal empty
+    stack.set(Op::Contrast(1.2)).unwrap(); // a new edit clears the redo stack
+    stack.undo().unwrap(); // contrast gone, redo has it, journal empty
+    stack.redo().unwrap(); // contrast back, redo empty, journal has it
+    stack.undo().unwrap(); // contrast gone, redo has it, journal empty
+    // One last new edit clears redo, then undo leaves journal empty with redo
+    // holding a single entry; a final new edit plus reset is the clean drain.
+    stack.set(Op::Saturation(1.1)).unwrap(); // clears redo
+    stack.undo().unwrap(); // saturation gone, redo has it, journal empty
+    stack.set(Op::WhiteBalance(10.0)).unwrap(); // clears redo, journal has it
+    stack.undo().unwrap(); // wb gone, redo has it, journal empty
+    // At this point ops empty, journal empty, redo has one entry (wb). Persist
+    // and confirm edit+undo headers absent, redo header present, Picasa intact.
+    write_stack(&mut ini, "IMG_0001.JPG", &stack);
+    let out = ini.to_string_lossless();
+    assert!(!out.contains("[grainfold.edit:IMG_0001.JPG]"), "no empty edit header lingers");
+    assert!(!out.contains("[grainfold.undo:IMG_0001.JPG]"), "no empty undo header lingers");
+    assert!(out.contains("[grainfold.redo:IMG_0001.JPG]"), "redo header present while non-empty");
+    assert!(out.contains("star=yes"), "Picasa keys still present after churn");
+    assert!(out.contains("grainfold_future_key=keep_me"));
+}
+
+#[test]
 fn an_unknown_key_inside_the_grainfold_section_is_preserved_on_read() {
     // A future grainfold version wrote a key this build does not model.
     let sidecar = "\
@@ -324,6 +377,121 @@ fn a_multi_step_journal_round_trips_and_undoes_in_order() {
     reloaded.undo().unwrap();
     assert_eq!(reloaded.get(OpKind::Exposure), None, "back to original");
     assert!(reloaded.is_empty());
+}
+
+// ---- Redo: the counterpart of undo (round-5 decision) ----
+
+/// Undo followed by redo restores the edit exactly, and the stacks move the
+/// record between journal and redo as expected.
+#[test]
+fn undo_then_redo_restores_the_edit() {
+    let mut stack = EditStack::new();
+    stack.set(Op::Exposure(1.5)).unwrap();
+    assert_eq!(stack.get(OpKind::Exposure), Some(Op::Exposure(1.5)));
+
+    // Undo removes the edit and parks it on the redo stack.
+    let undone = stack.undo().unwrap();
+    assert_eq!(undone, Some(grainfold_edit::Applied { op: Op::Exposure(1.5), previous: None }));
+    assert_eq!(stack.get(OpKind::Exposure), None, "undo removed the edit");
+    assert_eq!(stack.redo_stack().len(), 1, "undone edit is on the redo stack");
+    assert!(stack.journal_is_empty(), "journal emptied by the undo");
+
+    // Redo re-applies it and moves the record back onto the journal.
+    let redone = stack.redo().unwrap();
+    assert_eq!(redone, Some(grainfold_edit::Applied { op: Op::Exposure(1.5), previous: None }));
+    assert_eq!(stack.get(OpKind::Exposure), Some(Op::Exposure(1.5)), "redo restored the edit");
+    assert!(stack.redo_is_empty(), "redo stack consumed");
+    assert_eq!(stack.journal().len(), 1, "record returned to the journal");
+
+    // A second redo is a no-op: nothing left to redo.
+    assert_eq!(stack.redo().unwrap(), None);
+}
+
+/// Applying a new edit clears the redo history, so a redo cannot land on top
+/// of an unrelated change.
+#[test]
+fn a_new_edit_clears_redo_so_redo_after_it_does_nothing() {
+    let mut stack = EditStack::new();
+    stack.set(Op::Exposure(1.0)).unwrap();
+    stack.undo().unwrap();
+    assert_eq!(stack.redo_stack().len(), 1, "the undone edit is redoable");
+
+    // A brand new edit invalidates the undone history.
+    stack.set(Op::Saturation(1.3)).unwrap();
+    assert!(stack.redo_is_empty(), "a new edit cleared the redo stack");
+
+    // Redo now does nothing, and the new edit is untouched.
+    assert_eq!(stack.redo().unwrap(), None, "nothing to redo after a new edit");
+    assert_eq!(stack.get(OpKind::Saturation), Some(Op::Saturation(1.3)));
+    assert_eq!(stack.get(OpKind::Exposure), None, "the cleared edit does not come back");
+}
+
+/// A three-step undo then three-step redo restores the original edit sequence
+/// in order, proving redo walks the undone history back up exactly.
+#[test]
+fn three_step_undo_then_three_step_redo_restores_state_in_order() {
+    let mut stack = EditStack::new();
+    stack.set(Op::Exposure(0.5)).unwrap();
+    stack.set(Op::Contrast(1.5)).unwrap();
+    stack.set(Op::Saturation(1.4)).unwrap();
+
+    let goal = stack.clone();
+
+    // Undo all three, most recent first.
+    stack.undo().unwrap(); // saturation
+    stack.undo().unwrap(); // contrast
+    stack.undo().unwrap(); // exposure
+    assert!(stack.is_empty(), "three undos return to the original image");
+    assert_eq!(stack.redo_stack().len(), 3);
+
+    // Redo all three: they come back in the original application order.
+    stack.redo().unwrap(); // exposure first
+    assert_eq!(stack.get(OpKind::Exposure), Some(Op::Exposure(0.5)));
+    assert_eq!(stack.get(OpKind::Contrast), None, "later edits not yet redone");
+    stack.redo().unwrap(); // contrast
+    assert_eq!(stack.get(OpKind::Contrast), Some(Op::Contrast(1.5)));
+    stack.redo().unwrap(); // saturation
+    assert_eq!(stack.get(OpKind::Saturation), Some(Op::Saturation(1.4)));
+
+    // The full stack, including the restored journal, matches the start state.
+    assert_eq!(stack, goal, "three undos then three redos is the identity");
+    assert!(stack.redo_is_empty());
+}
+
+/// Redo survives a persist-drop-reload cycle: undo in session one, persist,
+/// drop all in-memory state, reload only from the sidecar text, and redo still
+/// works using the reloaded stack's own restored redo stack.
+#[test]
+fn redo_survives_a_persist_drop_reload_cycle() {
+    // Session one: two edits, then undo the second, then persist.
+    let sidecar_text = {
+        let mut ini = PicasaIni::parse(SIDECAR);
+        let mut stack = EditStack::new();
+        stack.set(Op::Exposure(0.75)).unwrap();
+        stack.set(Op::Saturation(1.4)).unwrap();
+        stack.undo().unwrap(); // undo the saturation; it is now redoable
+        assert_eq!(stack.get(OpKind::Saturation), None);
+        assert_eq!(stack.redo_stack().len(), 1, "saturation is on the redo stack");
+
+        write_stack(&mut ini, "IMG_0001.JPG", &stack);
+        let out = ini.to_string_lossless();
+        assert!(out.contains("[grainfold.redo:IMG_0001.JPG]\r\n"), "redo section written");
+        out
+        // `ini` and `stack` dropped: nothing in-memory crosses the restart.
+    };
+
+    // Session two: reload from the sidecar text alone.
+    let ini = PicasaIni::parse(&sidecar_text);
+    let mut reloaded = read_stack(&ini, "IMG_0001.JPG").unwrap();
+    assert_eq!(reloaded.get(OpKind::Exposure), Some(Op::Exposure(0.75)), "kept edit survives");
+    assert_eq!(reloaded.get(OpKind::Saturation), None, "undone edit still undone after restart");
+    assert_eq!(reloaded.redo_stack().len(), 1, "redo stack restored from the sidecar");
+
+    // Redo now works using only the reloaded stack's own durable redo stack.
+    let redone = reloaded.redo().unwrap();
+    assert_eq!(redone, Some(grainfold_edit::Applied { op: Op::Saturation(1.4), previous: None }));
+    assert_eq!(reloaded.get(OpKind::Saturation), Some(Op::Saturation(1.4)), "redo restored the edit after restart");
+    assert!(reloaded.redo_is_empty(), "redo stack consumed");
 }
 
 // ---- Render: apply the stack to pixels ----

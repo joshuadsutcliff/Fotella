@@ -1,9 +1,26 @@
 use std::{
     fs,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
+
+/// Per-process counter so two test threads that read the same clock value still get distinct scratch
+/// paths. The clock alone is not unique: on this machine parallel threads have been observed reading the
+/// identical nanosecond, which silently shares a temp file between tests and cross-contaminates them.
+static SCRATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn scratch_suffix() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let sequence = SCRATCH_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{nanos}-{sequence}", std::process::id())
+}
 
 use grainfold_agent::{
     AgentServer, CatalogReadModel, ChangeProposal, ConfirmedChangeSink, EditSuggestion,
@@ -17,14 +34,7 @@ struct ScratchFile(PathBuf);
 
 impl ScratchFile {
     fn new() -> Self {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "grainfold-agent-{}-{unique}.jpg",
-            std::process::id()
-        ));
+        let path = std::env::temp_dir().join(format!("grainfold-agent-{}.jpg", scratch_suffix()));
         fs::write(&path, b"catalog fixture").unwrap();
         Self(path)
     }
@@ -40,14 +50,7 @@ struct ScratchDirectory(PathBuf);
 
 impl ScratchDirectory {
     fn new() -> Self {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "grainfold-agent-queue-{}-{unique}",
-            std::process::id()
-        ));
+        let path = std::env::temp_dir().join(format!("grainfold-agent-queue-{}", scratch_suffix()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }

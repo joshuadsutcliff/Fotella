@@ -415,3 +415,83 @@ fn write_file(path: &std::path::Path, bytes: &[u8]) {
     let mut f = fs::File::create(path).unwrap();
     f.write_all(bytes).unwrap();
 }
+
+// ---- Line endings: CRLF default, preserve detected endings (round-5) ----
+
+/// A document built from scratch (parsed from empty, then given a section) is
+/// CRLF and begins directly with its first section header, with no leading
+/// blank line. CRLF is the format's canonical writer and a created sidecar
+/// must be indistinguishable from one Picasa wrote.
+#[test]
+fn a_document_built_from_scratch_is_crlf_with_no_leading_blank_line() {
+    let mut ini = PicasaIni::parse("");
+    ini.set("encoding", "utf8", "1");
+    let out = ini.to_string_lossless();
+    assert_eq!(out, "[encoding]\r\nutf8=1\r\n", "CRLF, no leading blank line");
+    assert!(!out.starts_with('\r') && !out.starts_with('\n'), "no leading blank line");
+    assert!(out.contains("\r\n"), "new content is CRLF");
+}
+
+/// Parsing an empty string yields a CRLF document (zero-byte input is "no
+/// ending detected" and defaults to CRLF, not LF).
+#[test]
+fn parsing_an_empty_string_yields_crlf() {
+    let mut ini = PicasaIni::parse("");
+    ini.set("Picasa", "name", "Album");
+    assert!(ini.to_string_lossless().contains("name=Album\r\n"), "empty parse defaults to CRLF");
+}
+
+/// Zero-newline input (a single line with no terminator) is also "no ending
+/// detected" and defaults to CRLF on write.
+#[test]
+fn zero_newline_input_defaults_to_crlf() {
+    let mut ini = PicasaIni::parse("[Picasa]");
+    ini.set("Picasa", "name", "Album");
+    let out = ini.to_string_lossless();
+    assert!(out.contains("[Picasa]\r\nname=Album"), "zero-newline input writes new content CRLF");
+}
+
+/// An existing LF-only file still round-trips as LF: a detected ending is
+/// preserved whenever the input contains at least one newline.
+#[test]
+fn an_existing_lf_file_round_trips_as_lf() {
+    let lf = "[encoding]\nutf8=1\n[IMG.JPG]\nstar=yes\n";
+    let ini = PicasaIni::parse(lf);
+    assert_eq!(ini.to_string_lossless(), lf, "LF file round-trips byte-exact as LF");
+    // And a new key added to it inherits the file's LF ending.
+    let mut ini2 = PicasaIni::parse(lf);
+    ini2.set("IMG.JPG", "caption", "hi");
+    let out = ini2.to_string_lossless();
+    assert!(out.contains("caption=hi\n"), "added key uses the file's LF ending");
+    assert!(!out.contains("\r\n"), "no CRLF leaks into an LF file");
+}
+
+/// An existing CRLF file is preserved byte-exact.
+#[test]
+fn an_existing_crlf_file_is_preserved() {
+    let crlf = "[encoding]\r\nutf8=1\r\n[IMG.JPG]\r\nstar=yes\r\n";
+    let ini = PicasaIni::parse(crlf);
+    assert_eq!(ini.to_string_lossless(), crlf, "CRLF file round-trips byte-exact");
+}
+
+/// remove_section_if_empty drops an empty section header while leaving a
+/// section that still has keys, and every other section, untouched.
+#[test]
+fn remove_section_if_empty_drops_only_truly_empty_sections() {
+    let text = "[Picasa]\r\nname=Album\r\n[grainfold.edit:IMG.JPG]\r\n[other]\r\nk=v\r\n";
+    let mut ini = PicasaIni::parse(text);
+    // The grainfold.edit section has a header but no entries: it is removable.
+    assert!(ini.remove_section_if_empty("grainfold.edit:IMG.JPG"), "empty section removed");
+    let out = ini.to_string_lossless();
+    assert!(!out.contains("[grainfold.edit:IMG.JPG]"), "empty header gone");
+    assert!(out.contains("[Picasa]"), "Picasa section kept");
+    assert!(out.contains("name=Album"), "Picasa key kept");
+    assert!(out.contains("[other]"), "other section kept");
+    assert!(out.contains("k=v"), "other key kept");
+
+    // A section that still holds a key is never removed.
+    assert!(!ini.remove_section_if_empty("Picasa"), "section with a key is not removed");
+    assert!(ini.to_string_lossless().contains("name=Album"));
+    // An absent section is a no-op.
+    assert!(!ini.remove_section_if_empty("nope"), "absent section is a no-op");
+}

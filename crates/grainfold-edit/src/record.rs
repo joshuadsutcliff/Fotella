@@ -58,6 +58,7 @@ pub struct Applied {
 pub struct EditStack {
     ops: Vec<Op>,
     journal: Vec<Applied>,
+    redo: Vec<Applied>,
 }
 
 impl EditStack {
@@ -66,6 +67,7 @@ impl EditStack {
         EditStack {
             ops: Vec::new(),
             journal: Vec::new(),
+            redo: Vec::new(),
         }
     }
 
@@ -114,6 +116,10 @@ impl EditStack {
         }
         let applied = Applied { op, previous };
         self.journal.push(applied);
+        // A new edit invalidates any undone history: a subsequent redo must not
+        // land on top of an unrelated change. This is standard editor
+        // behaviour and keeps the redo stack meaningful.
+        self.redo.clear();
         Ok(applied)
     }
 
@@ -157,10 +163,74 @@ impl EditStack {
         match self.journal.pop() {
             Some(applied) => {
                 self.restore(&applied)?;
+                // Remember the undone edit so it can be re-applied by redo.
+                self.redo.push(applied);
                 Ok(Some(applied))
             }
             None => Ok(None),
         }
+    }
+
+    /// Redo the most recently undone edit, re-applying it and moving it back
+    /// onto the undo journal. Returns the record that was redone, or `None` if
+    /// the redo stack is empty (nothing to redo). Calling [`redo`](Self::redo)
+    /// repeatedly walks back up the undone history in reverse order, so a
+    /// three-step undo followed by three redos restores the original sequence
+    /// exactly.
+    ///
+    /// Applying the redone edit means re-installing `applied.op` into its slot.
+    /// It is the counterpart of [`undo`](Self::undo): where undo restores the
+    /// `previous` value and parks the record on the redo stack, redo restores
+    /// the `op` value and parks the record back on the journal. A new
+    /// [`set`](Self::set) clears the redo stack, so redo can never re-apply an
+    /// edit that a later change has invalidated.
+    ///
+    /// Redo is durable in the same way undo is: the redo stack is persisted to
+    /// the sidecar and rebuilt on load (see the module docs), so a user who
+    /// undoes, closes the app and reopens can still redo.
+    pub fn redo(&mut self) -> Result<Option<Applied>> {
+        match self.redo.pop() {
+            Some(applied) => {
+                self.reapply(&applied)?;
+                self.journal.push(applied);
+                Ok(Some(applied))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Re-install the `op` captured in an [`Applied`] record into its slot,
+    /// re-applying exactly that edit. The counterpart of
+    /// [`restore`](Self::restore): restore installs `previous`, reapply
+    /// installs `op`. It touches ops only, not the journal or redo stack, so
+    /// [`redo`](Self::redo) composes it with the stack bookkeeping.
+    fn reapply(&mut self, applied: &Applied) -> Result<()> {
+        let kind = applied.op.kind();
+        self.ops.retain(|o| o.kind() != kind);
+        if !applied.op.is_identity() {
+            self.ops.push(applied.op.validate()?);
+            self.canonicalize();
+        }
+        Ok(())
+    }
+
+    /// The redo stack in application order (oldest-undone first, so the last
+    /// element is the next edit a [`redo`](Self::redo) will re-apply). This is
+    /// what the sidecar persists for redo and what a reload restores.
+    pub fn redo_stack(&self) -> &[Applied] {
+        &self.redo
+    }
+
+    /// Whether the redo stack is empty (nothing to redo).
+    pub fn redo_is_empty(&self) -> bool {
+        self.redo.is_empty()
+    }
+
+    /// Replace the redo stack wholesale, used by the sidecar reader to
+    /// reinstate a persisted redo history on load, so [`redo`](Self::redo)
+    /// resumes exactly where it left off before the restart.
+    pub fn set_redo(&mut self, redo: Vec<Applied>) {
+        self.redo = redo;
     }
 
     /// The durable undo journal in chronological order (oldest first). Each

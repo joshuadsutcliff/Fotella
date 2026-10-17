@@ -48,6 +48,12 @@ pub const EDIT_SECTION_PREFIX: &str = "grainfold.edit:";
 /// edit section, e.g. `grainfold.undo:IMG_0001.JPG`.
 pub const UNDO_SECTION_PREFIX: &str = "grainfold.undo:";
 
+/// The section-name prefix grainfold writes its redo stack under, beside the
+/// edit and undo sections, e.g. `grainfold.redo:IMG_0001.JPG`. Redo is the
+/// counterpart of undo and persists the same way, so a user who undoes, closes
+/// the app and reopens can still redo (round-5 decision).
+pub const REDO_SECTION_PREFIX: &str = "grainfold.redo:";
+
 /// The marker used in a serialised journal entry for a `previous` of `None`
 /// (the slot was at its identity before the edit).
 const NO_PREVIOUS: &str = "~";
@@ -60,6 +66,11 @@ pub fn edit_section(filename: &str) -> String {
 /// The section name grainfold uses for `filename`'s undo journal.
 pub fn undo_section(filename: &str) -> String {
     format!("{UNDO_SECTION_PREFIX}{filename}")
+}
+
+/// The section name grainfold uses for `filename`'s redo stack.
+pub fn redo_section(filename: &str) -> String {
+    format!("{REDO_SECTION_PREFIX}{filename}")
 }
 
 /// Serialise one [`Applied`] record to the compact `<kind>:<new>:<prev>` form a
@@ -125,20 +136,21 @@ pub fn read_stack(ini: &PicasaIni, filename: &str) -> Result<EditStack> {
     // Restore the undo journal, entries in index order so chronology is kept.
     let journal = read_journal(ini, filename)?;
     stack.set_journal(journal);
+    // Restore the redo stack the same way, so redo survives a restart.
+    let redo = read_indexed_section(ini, &redo_section(filename))?;
+    stack.set_redo(redo);
     Ok(stack)
 }
 
-/// Read and reconstruct the undo journal for `filename`, oldest entry first.
-/// Entries are keyed by their chronological index; we sort numerically so the
-/// journal order is stable regardless of the sidecar's physical key order.
-fn read_journal(ini: &PicasaIni, filename: &str) -> Result<Vec<Applied>> {
-    let section_name = undo_section(filename);
-    let section = match ini.section(&section_name) {
+/// Read and reconstruct an index-keyed section of [`Applied`] records, oldest
+/// entry first. Entries are keyed by their position; we sort numerically so the
+/// order is stable regardless of the sidecar's physical key order. Shared by
+/// the undo journal and the redo stack, which serialise identically.
+fn read_indexed_section(ini: &PicasaIni, section_name: &str) -> Result<Vec<Applied>> {
+    let section = match ini.section(section_name) {
         Some(s) => s,
         None => return Ok(Vec::new()),
     };
-    // Collect (index, value) for keys that are a bare integer, then sort by
-    // index so chronological order survives any reordering of the lines.
     let mut indexed: Vec<(usize, &str)> = Vec::new();
     for (key, value) in section.entries() {
         if let Ok(i) = key.trim().parse::<usize>() {
@@ -146,11 +158,16 @@ fn read_journal(ini: &PicasaIni, filename: &str) -> Result<Vec<Applied>> {
         }
     }
     indexed.sort_by_key(|(i, _)| *i);
-    let mut journal = Vec::with_capacity(indexed.len());
+    let mut out = Vec::with_capacity(indexed.len());
     for (_, value) in indexed {
-        journal.push(parse_applied(value)?);
+        out.push(parse_applied(value)?);
     }
-    Ok(journal)
+    Ok(out)
+}
+
+/// Read and reconstruct the undo journal for `filename`, oldest entry first.
+fn read_journal(ini: &PicasaIni, filename: &str) -> Result<Vec<Applied>> {
+    read_indexed_section(ini, &undo_section(filename))
 }
 
 /// Write `stack` into `ini` for `filename`, replacing grainfold's edit keys in
@@ -180,36 +197,53 @@ pub fn write_stack(ini: &mut PicasaIni, filename: &str, stack: &EditStack) {
     }
 
     write_journal(ini, filename, stack);
+    write_redo(ini, filename, stack);
+
+    // Do not leave an empty grainfold header behind when its last key is gone
+    // (for example an undo back to no edits, or an exhausted redo stack). This
+    // removes only a grainfold section whose body is now empty; a section that
+    // still holds keys, and every Picasa section, is left untouched.
+    ini.remove_section_if_empty(&section_name);
+    ini.remove_section_if_empty(&undo_section(filename));
+    ini.remove_section_if_empty(&redo_section(filename));
 }
 
-/// Persist the stack's undo journal to the `grainfold.undo:<file>` section,
-/// one numbered entry per [`Applied`] record. Any stale entries left over from
-/// a longer prior journal (for example after an `undo` shortened it) are
-/// removed, so the section reflects exactly the current history.
+/// Persist the stack's undo journal to the `grainfold.undo:<file>` section.
 fn write_journal(ini: &mut PicasaIni, filename: &str, stack: &EditStack) {
-    let section_name = undo_section(filename);
-    let journal = stack.journal();
+    write_indexed_section(ini, &undo_section(filename), stack.journal());
+}
 
-    // Write the current journal entries under their chronological index.
-    for (i, applied) in journal.iter().enumerate() {
-        ini.set(&section_name, &i.to_string(), &serialize_applied(applied));
+/// Persist the stack's redo stack to the `grainfold.redo:<file>` section, so
+/// redo survives a restart exactly as the undo journal does.
+fn write_redo(ini: &mut PicasaIni, filename: &str, stack: &EditStack) {
+    write_indexed_section(ini, &redo_section(filename), stack.redo_stack());
+}
+
+/// Persist a slice of [`Applied`] records to `section_name`, one numbered entry
+/// per record. Any stale entries left over from a longer prior list (for
+/// example after an undo or redo shortened it) are removed, so the section
+/// reflects exactly the current state. When the list is empty the section is
+/// emptied of its numbered keys entirely, so an exhausted history leaves no
+/// residue behind. Shared by the undo journal and the redo stack.
+fn write_indexed_section(ini: &mut PicasaIni, section_name: &str, entries: &[Applied]) {
+    // Write the current entries under their chronological index.
+    for (i, applied) in entries.iter().enumerate() {
+        ini.set(section_name, &i.to_string(), &serialize_applied(applied));
     }
 
-    // Remove any higher-numbered entries a previous, longer journal left behind.
-    // We keep probing upward until a key is absent; journals only grow by one
-    // per edit, so a bounded sweep past the current length is enough. Scan the
-    // existing section to find the real maximum rather than guessing.
+    // Remove any higher-numbered entries a previous, longer list left behind.
+    // Scan the existing section for numbered keys past the current length.
     let mut stale: Vec<String> = Vec::new();
-    if let Some(section) = ini.section(&section_name) {
+    if let Some(section) = ini.section(section_name) {
         for (key, _) in section.entries() {
             if let Ok(i) = key.trim().parse::<usize>() {
-                if i >= journal.len() {
+                if i >= entries.len() {
                     stale.push(key.trim().to_string());
                 }
             }
         }
     }
     for key in stale {
-        ini.remove(&section_name, &key);
+        ini.remove(section_name, &key);
     }
 }

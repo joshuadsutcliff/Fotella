@@ -4,15 +4,18 @@
 use std::error::Error;
 use std::fmt;
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
+use flate2::read::ZlibDecoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader};
 
 const JPEG_XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+const JPEG_EXTENDED_XMP_HEADER: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
 const PNG_XMP_KEYWORD: &[u8] = b"XML:com.adobe.xmp";
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 /// The file format to encode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -66,6 +69,13 @@ pub enum ExportError {
         /// Underlying image or container error.
         source: image::ImageError,
     },
+    /// XMP was present in the source but could not be carried safely.
+    XmpRead {
+        /// Source photo containing the packet.
+        path: PathBuf,
+        /// Why the packet could not be read completely.
+        reason: &'static str,
+    },
     /// An XMP packet cannot be represented by the selected output container.
     XmpEncode {
         /// Requested output format.
@@ -109,6 +119,9 @@ impl fmt::Display for ExportError {
             Self::MetadataRead { path, source } => {
                 write!(f, "reading metadata from {}: {source}", path.display())
             }
+            Self::XmpRead { path, reason } => {
+                write!(f, "reading XMP from {}: {reason}", path.display())
+            }
             Self::XmpEncode { format, reason } => {
                 write!(f, "encoding XMP in {format:?} export: {reason}")
             }
@@ -125,6 +138,7 @@ impl Error for ExportError {
             Self::Io { source, .. } => Some(source),
             Self::InvalidBufferLength { .. }
             | Self::DestinationExists { .. }
+            | Self::XmpRead { .. }
             | Self::XmpEncode { .. } => None,
         }
     }
@@ -198,8 +212,12 @@ pub fn export_rgba_with_metadata(
 }
 
 fn read_metadata(path: &Path) -> Result<Metadata, ExportError> {
-    let reader = ImageReader::open(path)
-        .and_then(ImageReader::with_guessed_format)
+    let bytes = std::fs::read(path).map_err(|source| ExportError::MetadataRead {
+        path: path.to_owned(),
+        source: image::ImageError::IoError(source),
+    })?;
+    let reader = ImageReader::new(Cursor::new(&bytes))
+        .with_guessed_format()
         .map_err(|source| ExportError::MetadataRead {
             path: path.to_owned(),
             source: image::ImageError::IoError(source),
@@ -210,19 +228,237 @@ fn read_metadata(path: &Path) -> Result<Metadata, ExportError> {
             path: path.to_owned(),
             source,
         })?;
-    let exif = decoder
+    let mut exif = decoder
         .exif_metadata()
         .map_err(|source| ExportError::MetadataRead {
             path: path.to_owned(),
             source,
         })?;
-    let xmp = decoder
-        .xmp_metadata()
-        .map_err(|source| ExportError::MetadataRead {
-            path: path.to_owned(),
-            source,
-        })?;
+    if let Some(exif) = &mut exif {
+        normalize_exif_orientation(exif);
+    }
+    let xmp = read_xmp_packet(&bytes).map_err(|reason| ExportError::XmpRead {
+        path: path.to_owned(),
+        reason,
+    })?;
     Ok(Metadata { exif, xmp })
+}
+
+// Grainfold exports display-order pixels, so retaining a camera-storage
+// orientation would make conforming viewers rotate those pixels a second time.
+fn normalize_exif_orientation(exif: &mut [u8]) {
+    let Some(header) = exif.get(..8) else {
+        return;
+    };
+    let little_endian = match &header[..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return,
+    };
+    let read_u16 = |bytes: &[u8]| {
+        let bytes: [u8; 2] = bytes.try_into().expect("two-byte slice");
+        if little_endian {
+            u16::from_le_bytes(bytes)
+        } else {
+            u16::from_be_bytes(bytes)
+        }
+    };
+    let read_u32 = |bytes: &[u8]| {
+        let bytes: [u8; 4] = bytes.try_into().expect("four-byte slice");
+        if little_endian {
+            u32::from_le_bytes(bytes)
+        } else {
+            u32::from_be_bytes(bytes)
+        }
+    };
+    if read_u16(&header[2..4]) != 42 {
+        return;
+    }
+    let Ok(ifd_offset) = usize::try_from(read_u32(&header[4..8])) else {
+        return;
+    };
+    let Some(entry_count_bytes) = exif.get(ifd_offset..ifd_offset.saturating_add(2)) else {
+        return;
+    };
+    let entry_count = usize::from(read_u16(entry_count_bytes));
+
+    for index in 0..entry_count {
+        let Some(entry_offset) = index
+            .checked_mul(12)
+            .and_then(|size| ifd_offset.checked_add(2 + size))
+        else {
+            return;
+        };
+        let Some(entry) = exif.get(entry_offset..entry_offset.saturating_add(12)) else {
+            return;
+        };
+        if read_u16(&entry[..2]) != 0x0112 || read_u32(&entry[4..8]) != 1 {
+            continue;
+        }
+        let field_type = read_u16(&entry[2..4]);
+        let value = match field_type {
+            1 => &[1, 0, 0, 0][..],
+            3 if little_endian => &[1, 0, 0, 0][..],
+            3 => &[0, 1, 0, 0][..],
+            4 if little_endian => &[1, 0, 0, 0][..],
+            4 => &[0, 0, 0, 1][..],
+            _ => return,
+        };
+        exif[entry_offset + 8..entry_offset + 12].copy_from_slice(value);
+        return;
+    }
+}
+
+fn read_xmp_packet(bytes: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
+    if bytes.starts_with(&[0xff, 0xd8]) {
+        read_jpeg_xmp(bytes)
+    } else if bytes.starts_with(PNG_SIGNATURE) {
+        read_png_xmp(bytes)
+    } else {
+        Ok(None)
+    }
+}
+
+fn read_jpeg_xmp(jpeg: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
+    let mut offset = 2;
+    let mut xmp = None;
+    let mut has_extended_xmp = false;
+
+    while offset < jpeg.len() {
+        if jpeg[offset] != 0xff {
+            return Err("invalid JPEG marker sequence");
+        }
+        while jpeg.get(offset) == Some(&0xff) {
+            offset += 1;
+        }
+        let marker = *jpeg.get(offset).ok_or("truncated JPEG marker")?;
+        offset += 1;
+        if marker == 0xda || marker == 0xd9 {
+            break;
+        }
+        if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+            continue;
+        }
+
+        let length_bytes = jpeg
+            .get(offset..offset + 2)
+            .ok_or("truncated JPEG segment length")?;
+        let length = usize::from(u16::from_be_bytes(
+            length_bytes.try_into().expect("two-byte slice"),
+        ));
+        if length < 2 {
+            return Err("invalid JPEG segment length");
+        }
+        let payload_start = offset + 2;
+        let payload_end = offset
+            .checked_add(length)
+            .filter(|end| *end <= jpeg.len())
+            .ok_or("truncated JPEG segment")?;
+        let payload = &jpeg[payload_start..payload_end];
+        if marker == 0xe1 {
+            if let Some(packet) = payload.strip_prefix(JPEG_XMP_HEADER) {
+                if xmp.replace(packet.to_vec()).is_some() {
+                    return Err("multiple standard JPEG XMP packets");
+                }
+            } else if payload.starts_with(JPEG_EXTENDED_XMP_HEADER) {
+                has_extended_xmp = true;
+            }
+        }
+        offset = payload_end;
+    }
+
+    if has_extended_xmp {
+        return Err("Extended XMP is present and cannot be carried without loss");
+    }
+    Ok(xmp)
+}
+
+fn read_png_xmp(png: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
+    let mut offset = PNG_SIGNATURE.len();
+    let mut xmp = None;
+    while offset.checked_add(12).ok_or("PNG chunk offset overflow")? <= png.len() {
+        let length =
+            u32::from_be_bytes(png[offset..offset + 4].try_into().expect("four-byte slice"))
+                as usize;
+        let chunk_end = offset
+            .checked_add(12)
+            .and_then(|end| end.checked_add(length))
+            .filter(|end| *end <= png.len())
+            .ok_or("truncated PNG chunk")?;
+        let chunk_type = &png[offset + 4..offset + 8];
+        let data = &png[offset + 8..offset + 8 + length];
+
+        let mut crc = crc32fast::Hasher::new();
+        crc.update(chunk_type);
+        crc.update(data);
+        let stored_crc = u32::from_be_bytes(
+            png[offset + 8 + length..chunk_end]
+                .try_into()
+                .expect("four-byte slice"),
+        );
+        if crc.finalize() != stored_crc {
+            return Err("PNG chunk has an invalid CRC");
+        }
+
+        if chunk_type == b"iTXt" {
+            if let Some(packet) = parse_png_itxt_xmp(data)? {
+                if xmp.replace(packet).is_some() {
+                    return Err("multiple PNG XMP packets");
+                }
+            }
+        }
+        offset = chunk_end;
+        if chunk_type == b"IEND" {
+            break;
+        }
+    }
+    Ok(xmp)
+}
+
+fn parse_png_itxt_xmp(data: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
+    let keyword_end = data
+        .iter()
+        .position(|byte| *byte == 0)
+        .ok_or("PNG iTXt keyword is not terminated")?;
+    if &data[..keyword_end] != PNG_XMP_KEYWORD {
+        return Ok(None);
+    }
+    let fields = data
+        .get(keyword_end + 1..)
+        .ok_or("truncated PNG XMP iTXt fields")?;
+    let (&compression_flag, fields) = fields
+        .split_first()
+        .ok_or("missing PNG XMP compression flag")?;
+    let (&compression_method, fields) = fields
+        .split_first()
+        .ok_or("missing PNG XMP compression method")?;
+    if compression_method != 0 {
+        return Err("unsupported PNG XMP compression method");
+    }
+    let language_end = fields
+        .iter()
+        .position(|byte| *byte == 0)
+        .ok_or("PNG XMP language tag is not terminated")?;
+    let fields = &fields[language_end + 1..];
+    let translated_end = fields
+        .iter()
+        .position(|byte| *byte == 0)
+        .ok_or("PNG XMP translated keyword is not terminated")?;
+    let text = &fields[translated_end + 1..];
+
+    let packet = match compression_flag {
+        0 => text.to_vec(),
+        1 => {
+            let mut packet = Vec::new();
+            ZlibDecoder::new(text)
+                .read_to_end(&mut packet)
+                .map_err(|_| "invalid compressed PNG XMP packet")?;
+            packet
+        }
+        _ => return Err("invalid PNG XMP compression flag"),
+    };
+    std::str::from_utf8(&packet).map_err(|_| "PNG XMP packet is not valid UTF-8")?;
+    Ok(Some(packet))
 }
 
 fn validate_buffer(width: u32, height: u32, rgba: &[u8]) -> Result<(), ExportError> {
@@ -330,16 +566,10 @@ fn insert_png_xmp(png: &mut Vec<u8>, xmp: &[u8]) -> Result<(), ExportError> {
         reason: "packet exceeds the PNG chunk size limit",
     })?;
 
-    let iend = png.len().checked_sub(12).ok_or(ExportError::XmpEncode {
+    let idat = find_png_chunk(png, b"IDAT").ok_or(ExportError::XmpEncode {
         format: ExportFormat::Png,
-        reason: "encoder produced a truncated PNG",
+        reason: "encoder produced a PNG without an IDAT chunk",
     })?;
-    if png.get(iend + 4..iend + 8) != Some(b"IEND") {
-        return Err(ExportError::XmpEncode {
-            format: ExportFormat::Png,
-            reason: "encoder produced a PNG without a terminal IEND chunk",
-        });
-    }
 
     let mut chunk = Vec::with_capacity(data.len() + 12);
     chunk.extend_from_slice(&data_len.to_be_bytes());
@@ -349,8 +579,24 @@ fn insert_png_xmp(png: &mut Vec<u8>, xmp: &[u8]) -> Result<(), ExportError> {
     crc.update(b"iTXt");
     crc.update(&data);
     chunk.extend_from_slice(&crc.finalize().to_be_bytes());
-    png.splice(iend..iend, chunk);
+    png.splice(idat..idat, chunk);
     Ok(())
+}
+
+fn find_png_chunk(png: &[u8], wanted: &[u8; 4]) -> Option<usize> {
+    let mut offset: usize = 8;
+    while offset.checked_add(12)? <= png.len() {
+        let length = u32::from_be_bytes(png.get(offset..offset + 4)?.try_into().ok()?) as usize;
+        let chunk_end = offset.checked_add(12)?.checked_add(length)?;
+        if chunk_end > png.len() {
+            return None;
+        }
+        if png.get(offset + 4..offset + 8) == Some(wanted) {
+            return Some(offset);
+        }
+        offset = chunk_end;
+    }
+    None
 }
 
 #[cfg(test)]
@@ -401,11 +647,16 @@ mod tests {
         exif.extend_from_slice(b"II");
         exif.extend_from_slice(&42_u16.to_le_bytes());
         exif.extend_from_slice(&8_u32.to_le_bytes());
-        exif.extend_from_slice(&1_u16.to_le_bytes());
+        exif.extend_from_slice(&2_u16.to_le_bytes());
+        exif.extend_from_slice(&0x0112_u16.to_le_bytes());
+        exif.extend_from_slice(&3_u16.to_le_bytes());
+        exif.extend_from_slice(&1_u32.to_le_bytes());
+        exif.extend_from_slice(&6_u16.to_le_bytes());
+        exif.extend_from_slice(&0_u16.to_le_bytes());
         exif.extend_from_slice(&0x0132_u16.to_le_bytes());
         exif.extend_from_slice(&2_u16.to_le_bytes());
         exif.extend_from_slice(&(EXIF_DATE.len() as u32).to_le_bytes());
-        exif.extend_from_slice(&26_u32.to_le_bytes());
+        exif.extend_from_slice(&38_u32.to_le_bytes());
         exif.extend_from_slice(&0_u32.to_le_bytes());
         exif.extend_from_slice(EXIF_DATE);
         exif
@@ -434,9 +685,39 @@ mod tests {
         segment.extend_from_slice(JPEG_XMP_HEADER);
         segment.extend_from_slice(XMP_PACKET);
         bytes.splice(2..2, segment);
-        eprintln!("source head: {:02x?}", &bytes[..80.min(bytes.len())]);
         std::fs::write(&path, bytes).unwrap();
-        eprintln!("source xmp: {:?}", read_xmp(&path).as_ref().map(Vec::len));
+        path
+    }
+
+    fn png_source_with_compressed_xmp_after_pixels(dir: &TempDir) -> PathBuf {
+        let path = dir.join("source-after-idat.png");
+        let (width, height, rgba) = fixture();
+        let mut bytes = Vec::new();
+        let mut encoder = PngEncoder::new(&mut bytes);
+        encoder.set_exif_metadata(exif_date_chunk()).unwrap();
+        encoder
+            .write_image(&rgba, width, height, ExtendedColorType::Rgba8)
+            .unwrap();
+
+        let mut compressor =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        compressor.write_all(XMP_PACKET).unwrap();
+        let compressed = compressor.finish().unwrap();
+        let mut data = Vec::new();
+        data.extend_from_slice(PNG_XMP_KEYWORD);
+        data.extend_from_slice(&[0, 1, 0, 0, 0]);
+        data.extend_from_slice(&compressed);
+        let mut chunk = Vec::new();
+        chunk.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(b"iTXt");
+        chunk.extend_from_slice(&data);
+        let mut crc = crc32fast::Hasher::new();
+        crc.update(b"iTXt");
+        crc.update(&data);
+        chunk.extend_from_slice(&crc.finalize().to_be_bytes());
+        let iend = find_png_chunk(&bytes, b"IEND").unwrap();
+        bytes.splice(iend..iend, chunk);
+        std::fs::write(&path, bytes).unwrap();
         path
     }
 
@@ -452,6 +733,8 @@ mod tests {
             }
             value => panic!("expected ASCII EXIF date bytes, got {value:?}"),
         }
+        let orientation = exif.get_field(Tag::Orientation, In::PRIMARY).unwrap();
+        assert_eq!(orientation.value.get_uint(0), Some(1));
     }
 
     fn read_xmp(path: &Path) -> Option<Vec<u8>> {
@@ -517,6 +800,63 @@ mod tests {
             assert_exif_date(&path);
             assert_eq!(read_xmp(&path).as_deref(), Some(XMP_PACKET));
         }
+    }
+
+    #[test]
+    fn carries_compressed_png_xmp_found_after_pixel_data() {
+        let dir = TempDir::new();
+        let source = png_source_with_compressed_xmp_after_pixels(&dir);
+        let path = dir.join("carried.jpg");
+        let (width, height, rgba) = fixture();
+
+        export_rgba_with_metadata(
+            width,
+            height,
+            &rgba,
+            ExportFormat::Jpeg,
+            &path,
+            MetadataPolicy::CarryFrom(&source),
+        )
+        .unwrap();
+
+        assert_exif_date(&path);
+        assert_eq!(read_xmp(&path).as_deref(), Some(XMP_PACKET));
+    }
+
+    #[test]
+    fn extended_jpeg_xmp_returns_an_error_instead_of_losing_bytes() {
+        let dir = TempDir::new();
+        let source = source_with_metadata(&dir);
+        let mut bytes = std::fs::read(&source).unwrap();
+        let payload_len = JPEG_EXTENDED_XMP_HEADER.len() + 40;
+        let mut segment = Vec::new();
+        segment.extend_from_slice(&[0xff, 0xe1]);
+        segment.extend_from_slice(&((payload_len + 2) as u16).to_be_bytes());
+        segment.extend_from_slice(JPEG_EXTENDED_XMP_HEADER);
+        segment.extend_from_slice(&[0; 40]);
+        bytes.splice(2..2, segment);
+        std::fs::write(&source, bytes).unwrap();
+        let path = dir.join("must-not-exist.jpg");
+        let (width, height, rgba) = fixture();
+
+        let error = export_rgba_with_metadata(
+            width,
+            height,
+            &rgba,
+            ExportFormat::Jpeg,
+            &path,
+            MetadataPolicy::CarryFrom(&source),
+        )
+        .unwrap_err();
+
+        assert!(matches!(
+            error,
+            ExportError::XmpRead {
+                reason: "Extended XMP is present and cannot be carried without loss",
+                ..
+            }
+        ));
+        assert!(!path.exists());
     }
 
     #[test]
