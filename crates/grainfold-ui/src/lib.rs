@@ -1,7 +1,8 @@
 //! `grainfold-ui`: the UI layer.
 //!
-//! [`gallery`] is the walking skeleton window: a zoomable grid and a
-//! lightbox, with an exposure edit, undo and export behind the
+//! [`gallery`] is the library window, laid out as Picasa's: menu bar,
+//! toolbar, folder list beside a folder-grouped grid, photo tray and output
+//! buttons, and a lightbox with an exposure edit, undo and export behind the
 //! [`edit::EditStore`] seam. [`photo_grid`] is the grid as one custom iced widget, drawn from
 //! the toolkit independent layout maths in [`grid`]. [`loader`] decodes off
 //! the UI thread through a caller supplied [`loader::Loader`].

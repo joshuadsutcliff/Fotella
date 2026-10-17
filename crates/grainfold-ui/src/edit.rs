@@ -65,7 +65,12 @@ pub fn export_album(store: &dyn EditStore, plan: &[(PathBuf, MetadataChoice)]) -
 /// One step of a scripted edit run, for verifying the edit path end to end
 /// without a person at the mouse. The script runs against the first photo
 /// unless it starts with [`EditStep::Open`].
-#[derive(Debug, Clone, Copy, PartialEq)]
+///
+/// The library shell verbs (`folder`, `search`, `rotate`, `hold`, `clear`,
+/// `library`) drive the same handlers as the shell's controls, so the left
+/// panel, the search field, the rotate buttons and the photo tray can be
+/// checked headlessly too.
+#[derive(Debug, Clone, PartialEq)]
 pub enum EditStep {
     /// Open the lightbox on this item; later steps act on it.
     Open(usize),
@@ -87,6 +92,30 @@ pub enum EditStep {
     Unmark(usize),
     /// Press Export Album and wait for every file, printing one line each.
     Album,
+    /// Select folder n in the left panel (`folder=<n>`), or every folder
+    /// (`folder=all`), filtering the lightbox.
+    Folder(Option<usize>),
+    /// Type this into the search field; `search=` clears it.
+    Search(String),
+    /// Press Rotate Left (`rotate=left`) or Rotate Right (`rotate=right`) on
+    /// the current photo.
+    Rotate(RotateDir),
+    /// Press Hold: keep the current photo in the photo tray.
+    Hold,
+    /// Press Clear: empty the photo tray.
+    Clear,
+    /// Print the library shell's state: folders, what the lightbox shows,
+    /// the tray, and the current photo's rotation.
+    Library,
+}
+
+/// Which way a Rotate button turns the photo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RotateDir {
+    /// Counter-clockwise, a quarter turn.
+    Left,
+    /// Clockwise, a quarter turn.
+    Right,
 }
 
 impl EditStep {
@@ -102,6 +131,14 @@ impl EditStep {
                 None if t == "redo" => Ok(EditStep::Redo),
                 None if t == "export" => Ok(EditStep::Export),
                 None if t == "album" => Ok(EditStep::Album),
+                None if t == "hold" => Ok(EditStep::Hold),
+                None if t == "clear" => Ok(EditStep::Clear),
+                None if t == "library" => Ok(EditStep::Library),
+                Some(("folder", "all")) => Ok(EditStep::Folder(None)),
+                Some(("folder", v)) => v.parse().map(|n| EditStep::Folder(Some(n))).map_err(|_| format!("bad folder {v}")),
+                Some(("search", v)) => Ok(EditStep::Search(v.to_owned())),
+                Some(("rotate", "left")) => Ok(EditStep::Rotate(RotateDir::Left)),
+                Some(("rotate", "right")) => Ok(EditStep::Rotate(RotateDir::Right)),
                 Some(("open", v)) => v.parse().map(EditStep::Open).map_err(|_| format!("bad index {v}")),
                 Some(("mark", v)) => v.parse().map(EditStep::Mark).map_err(|_| format!("bad index {v}")),
                 Some(("unmark", v)) => v.parse().map(EditStep::Unmark).map_err(|_| format!("bad index {v}")),
@@ -139,6 +176,23 @@ mod tests {
         );
         assert!(EditStep::parse_script("metadata=maybe").is_err());
         assert!(EditStep::parse_script("mark=x").is_err());
+        assert_eq!(
+            EditStep::parse_script("folder=1,folder=all,search=beach,search=,rotate=left,rotate=right,hold,clear,library")
+                .unwrap(),
+            [
+                EditStep::Folder(Some(1)),
+                EditStep::Folder(None),
+                EditStep::Search("beach".into()),
+                EditStep::Search(String::new()),
+                EditStep::Rotate(RotateDir::Left),
+                EditStep::Rotate(RotateDir::Right),
+                EditStep::Hold,
+                EditStep::Clear,
+                EditStep::Library
+            ]
+        );
+        assert!(EditStep::parse_script("rotate=up").is_err());
+        assert!(EditStep::parse_script("folder=x").is_err());
     }
 
     /// Records each export's choice; `bad.png` fails to load, `odd.png` fails

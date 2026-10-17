@@ -7,6 +7,11 @@
 //! the user cache directory, never inside the photo folder. Edits are the
 //! exception by design: they live in the folder's `.picasa.ini` (src/edits.rs).
 //!
+//! The gallery shows the photos grouped folder by folder (see [`library`]),
+//! so `--edit-script`'s `open=<n>` and `mark=<n>` count in that order: the
+//! newest folder's photos first. For a single folder that is file name order,
+//! the same as the index's.
+//!
 //! `--album-check` runs without a window: it exports the whole album twice
 //! into `grainfold-exports/`, rescanning before and after each pass, and fails
 //! if an export was ever indexed or exported again as a photo.
@@ -16,20 +21,22 @@ mod edits;
 mod fixtures;
 mod thumbs;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use anyhow::{bail, Context, Result};
 use grainfold_catalog::{CatalogIndex, Scanner};
 use grainfold_ui::edit::{export_album, EditStep, MetadataChoice};
-use grainfold_ui::gallery::{self, Entry};
+use grainfold_ui::gallery::{self, Entry, Folder};
 
 use crate::edits::SidecarEdits;
 use crate::thumbs::ThumbLoader;
 
 const USAGE: &str = "usage: grainfold <folder> [--index <file.sqlite>] [--thumbs <dir>] [--workers <n>] [--smoke] \
-     [--album-check] [--edit-script open=<n>,show,exposure=<stops>,undo,redo,export,metadata=keep|strip,mark=<n>,unmark=<n>,album]";
+     [--album-check] [--edit-script open=<n>,show,exposure=<stops>,undo,redo,export,metadata=keep|strip,mark=<n>,unmark=<n>,album,\
+     folder=<n>|all,search=<text>,rotate=left|right,hold,clear,library]";
 /// Must match the edge the gallery requests thumbnails at, or every request
 /// bypasses the cache.
 const THUMB_EDGE: u32 = gallery::THUMB_EDGE;
@@ -97,7 +104,7 @@ fn main() -> Result<()> {
         None => cache_dir()?.join(format!("thumbs-{tag}")),
     };
 
-    let entries = scan_and_index(&root, &index_path)?;
+    let (entries, folders) = library(&root, scan_and_index(&root, &index_path)?);
     let workers = args.workers.unwrap_or_else(default_workers);
     println!("decode workers: {workers}");
 
@@ -115,6 +122,7 @@ fn main() -> Result<()> {
     gallery::run(gallery::Config {
         title: format!("grainfold: {} ({} photos)", root.display(), entries.len()),
         entries,
+        folders,
         loader: loader.clone(),
         edits: Arc::new(SidecarEdits),
         workers,
@@ -153,6 +161,31 @@ fn scan_and_index(root: &Path, index_path: &Path) -> Result<Vec<Entry>> {
         index_path.display()
     );
     Ok(entries)
+}
+
+/// Group the photos folder by folder for the gallery: the newest folder
+/// first, then by path, and each folder's photos in file name order. A
+/// folder's date is its newest photo's modification time, since grainfold
+/// reads no capture dates yet; a folder with no readable time sorts last.
+fn library(root: &Path, entries: Vec<Entry>) -> (Vec<Entry>, Vec<Folder>) {
+    let mut dirs: BTreeMap<PathBuf, (Option<SystemTime>, Vec<Entry>)> = BTreeMap::new();
+    for e in entries {
+        let dir = e.path.parent().unwrap_or(root).to_path_buf();
+        let modified = std::fs::metadata(&e.path).and_then(|m| m.modified()).ok();
+        let slot = dirs.entry(dir).or_default();
+        slot.0 = slot.0.max(modified);
+        slot.1.push(e);
+    }
+    let mut dirs: Vec<_> = dirs.into_iter().collect();
+    dirs.sort_by(|(a, (da, _)), (b, (db, _))| db.cmp(da).then_with(|| a.cmp(b)));
+    let (mut entries, mut folders) = (Vec::new(), Vec::new());
+    for (path, (date, photos)) in dirs {
+        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let start = entries.len();
+        entries.extend(photos);
+        folders.push(Folder { name, path, date, range: start..entries.len() });
+    }
+    (entries, folders)
 }
 
 /// What one pass of the album check saw and wrote.
@@ -398,6 +431,30 @@ mod tests {
         assert_eq!(all.len(), 2 + 4 + 2, "{all:?}");
         std::fs::remove_dir_all(&root).unwrap();
         let _ = std::fs::remove_file(&index);
+    }
+
+    #[test]
+    fn library_groups_folders_newest_first() {
+        let root = tempdir("library");
+        for d in ["old", "new"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        // In path order the root's photos sit either side of the folders'.
+        for f in ["a.png", "new/c.png", "new/d.png", "old/e.png", "z.png"] {
+            write_png(&root.join(f), 2, 2);
+        }
+        let at = |secs| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        for (f, t) in [("a.png", 2_000), ("z.png", 1_000), ("new/c.png", 3_000), ("new/d.png", 5_000), ("old/e.png", 500)] {
+            std::fs::File::options().write(true).open(root.join(f)).unwrap().set_modified(at(t)).unwrap();
+        }
+        let index = root.join("index.sqlite");
+        let (entries, folders) = library(&root, scan_and_index(&root, &index).unwrap());
+        let names: Vec<_> = entries.iter().map(|e| e.caption.as_str()).collect();
+        assert_eq!(names, ["c.png", "d.png", "a.png", "z.png", "e.png"]);
+        let got: Vec<_> = folders.iter().map(|f| (f.name.as_str(), f.range.clone(), f.date)).collect();
+        let root_name = root.file_name().unwrap().to_str().unwrap();
+        assert_eq!(got, [("new", 0..2, Some(at(5_000))), (root_name, 2..4, Some(at(2_000))), ("old", 4..5, Some(at(500)))]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

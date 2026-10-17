@@ -121,9 +121,248 @@ impl GridSpec {
     }
 }
 
+/// A grid split into sections, each drawn under a header band: the
+/// lightbox's folder grouping. Positions run across sections in order, so
+/// section `k` holds the `lens[k]` positions after every earlier section's.
+/// Each section starts a fresh row. One section with no header is exactly
+/// the plain [`GridSpec`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sections {
+    /// Cell geometry. `item_count` is ignored; the sections own the counts.
+    pub spec: GridSpec,
+    /// Height of each section's header band.
+    pub header: f32,
+    /// Items in each section, in order. Empty sections take no space.
+    pub lens: Vec<usize>,
+}
+
+/// One section placed at a width.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placed {
+    pub section: usize,
+    /// First position in the section.
+    pub start: usize,
+    pub len: usize,
+    /// Top of the header band.
+    pub y: f32,
+    /// Top of the first thumbnail row, `y + header`.
+    pub body: f32,
+    /// Bottom of the last row.
+    pub end: f32,
+}
+
+impl From<GridSpec> for Sections {
+    fn from(spec: GridSpec) -> Sections {
+        Sections { spec, header: 0.0, lens: vec![spec.item_count] }
+    }
+}
+
+impl Sections {
+    pub fn item_count(&self) -> usize {
+        self.lens.iter().sum()
+    }
+
+    pub fn columns(&self, width: f32) -> usize {
+        self.spec.columns(width)
+    }
+
+    fn section_spec(&self, len: usize) -> GridSpec {
+        GridSpec { item_count: len, ..self.spec }
+    }
+
+    /// Every non-empty section with its geometry at `width`, top to bottom.
+    pub fn placed(&self, width: f32) -> impl Iterator<Item = Placed> + '_ {
+        let (mut start, mut y) = (0, 0.0);
+        self.lens.iter().enumerate().filter_map(move |(section, &len)| {
+            if len == 0 {
+                return None;
+            }
+            let body = y + self.header;
+            let end = body + self.section_spec(len).content_height(width);
+            let p = Placed { section, start, len, y, body, end };
+            (start, y) = (start + len, end);
+            Some(p)
+        })
+    }
+
+    fn containing(&self, width: f32, pos: usize) -> Option<Placed> {
+        self.placed(width).find(|p| (p.start..p.start + p.len).contains(&pos))
+    }
+
+    pub fn content_height(&self, width: f32) -> f32 {
+        self.placed(width).last().map_or(0.0, |p| p.end)
+    }
+
+    /// Positions on rows intersecting `[scroll_y, scroll_y + viewport_h)`,
+    /// widened by `overscan` rows each side within every section it touches.
+    pub fn visible_items(&self, width: f32, scroll_y: f32, viewport_h: f32, overscan: usize) -> Range<usize> {
+        let pad = overscan as f32 * self.spec.row_height();
+        let (lo, hi) = (scroll_y - pad, scroll_y + viewport_h + pad);
+        let mut out: Option<Range<usize>> = None;
+        for p in self.placed(width).filter(|p| p.end > lo && p.body < hi) {
+            let g = self.section_spec(p.len);
+            let rows = g.visible_rows(width, scroll_y - p.body, viewport_h, overscan);
+            if rows.is_empty() {
+                continue;
+            }
+            let r = p.start + g.row_items(width, rows.start).start..p.start + g.row_items(width, rows.end - 1).end;
+            out = Some(out.map_or(r.clone(), |o| o.start.min(r.start)..o.end.max(r.end)));
+        }
+        out.unwrap_or(0..0)
+    }
+
+    /// Headers whose band intersects the viewport.
+    pub fn visible_headers(&self, width: f32, scroll_y: f32, viewport_h: f32) -> impl Iterator<Item = Placed> + '_ {
+        self.placed(width).filter(move |p| p.body > scroll_y && p.y < scroll_y + viewport_h)
+    }
+
+    /// Top-left corner of the cell at `pos`, in content coordinates.
+    pub fn cell_origin(&self, width: f32, pos: usize) -> (f32, f32) {
+        match self.containing(width, pos) {
+            Some(p) => {
+                let (x, y) = self.section_spec(p.len).cell_origin(width, pos - p.start);
+                (x, p.body + y)
+            }
+            None => (0.0, self.content_height(width)),
+        }
+    }
+
+    /// Position under content point `(x, y)`, or `None` over a header or gap.
+    pub fn item_at(&self, width: f32, x: f32, y: f32) -> Option<usize> {
+        let p = self.placed(width).find(|p| y >= p.body && y < p.end)?;
+        self.section_spec(p.len).item_at(width, x, y - p.body).map(|i| p.start + i)
+    }
+
+    /// Scroll offset that brings `pos` fully into view, moving as little as
+    /// possible. A cell on a section's first row brings its header too.
+    pub fn scroll_to_reveal(&self, width: f32, pos: usize, scroll_y: f32, viewport_h: f32) -> f32 {
+        let (_, mut top) = self.cell_origin(width, pos);
+        let bottom = top + self.spec.cell + self.spec.caption;
+        if let Some(p) = self.containing(width, pos) {
+            if pos - p.start < self.columns(width) {
+                top = p.y;
+            }
+        }
+        if top < scroll_y {
+            top
+        } else if bottom > scroll_y + viewport_h {
+            (bottom - viewport_h).max(0.0)
+        } else {
+            scroll_y
+        }
+    }
+
+    /// Scroll offset after a zoom from `self` to `next` that keeps the item at
+    /// the top of the viewport at the top, at the same fraction of its row.
+    pub fn anchored_scroll(&self, next: &Sections, width: f32, scroll_y: f32) -> f32 {
+        let anchor = self.visible_items(width, scroll_y, 1.0, 0).start;
+        if self.item_count() == 0 {
+            return 0.0;
+        }
+        let (_, y) = self.cell_origin(width, anchor);
+        let frac = (scroll_y - y) / self.spec.row_height();
+        let (_, ny) = next.cell_origin(width, anchor);
+        (ny + frac * next.spec.row_height()).max(0.0)
+    }
+
+    /// The position one row up or down from `pos`, keeping its column where
+    /// the next row is long enough, crossing into the neighbouring section at
+    /// a section's edge, and staying put at either end of the grid.
+    pub fn vertical(&self, width: f32, pos: usize, down: bool) -> usize {
+        let cols = self.columns(width);
+        let placed: Vec<Placed> = self.placed(width).collect();
+        let Some(k) = placed.iter().position(|p| (p.start..p.start + p.len).contains(&pos)) else { return pos };
+        let p = placed[k];
+        let (i, col) = (pos - p.start, (pos - p.start) % cols);
+        if down {
+            if i / cols + 1 < p.len.div_ceil(cols) {
+                p.start + (i + cols).min(p.len - 1)
+            } else {
+                placed.get(k + 1).map_or(pos, |n| n.start + col.min(n.len - 1))
+            }
+        } else if i >= cols {
+            pos - cols
+        } else {
+            placed.get(k.wrapping_sub(1)).map_or(pos, |n| {
+                let last_row = (n.len - 1) / cols * cols;
+                n.start + (last_row + col).min(n.len - 1)
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sections(lens: &[usize]) -> Sections {
+        Sections { spec: GridSpec { item_count: 0, cell: 100.0, gap: 8.0, caption: 16.0 }, header: 30.0, lens: lens.to_vec() }
+    }
+
+    #[test]
+    fn sections_stack_headers_and_rows() {
+        let s = sections(&[7, 0, 3]);
+        let w = 540.0; // 5 columns
+        let placed: Vec<Placed> = s.placed(w).collect();
+        assert_eq!(placed.len(), 2, "the empty section takes no space");
+        assert_eq!((placed[0].y, placed[0].body, placed[0].end), (0.0, 30.0, 30.0 + 2.0 * 124.0));
+        assert_eq!((placed[1].section, placed[1].start, placed[1].y), (2, 7, 278.0));
+        assert_eq!(s.content_height(w), 278.0 + 30.0 + 124.0);
+        assert_eq!(s.item_count(), 10);
+    }
+
+    #[test]
+    fn section_item_at_inverts_cell_origin_and_misses_headers() {
+        let s = sections(&[7, 3]);
+        let w = 540.0;
+        for pos in 0..10 {
+            let (x, y) = s.cell_origin(w, pos);
+            assert_eq!(s.item_at(w, x + 1.0, y + 1.0), Some(pos), "pos {pos}");
+        }
+        assert_eq!(s.cell_origin(w, 7), (0.0, 308.0), "a section starts a fresh row under its header");
+        assert_eq!(s.item_at(w, 10.0, 5.0), None, "first header");
+        assert_eq!(s.item_at(w, 10.0, 290.0), None, "second header");
+        assert_eq!(s.item_at(w, 300.0, 200.0), None, "past the short last row");
+    }
+
+    #[test]
+    fn visible_items_span_sections() {
+        let s = sections(&[7, 3]);
+        let w = 540.0;
+        assert_eq!(s.visible_items(w, 0.0, 100.0, 0), 0..5);
+        assert_eq!(s.visible_items(w, 200.0, 200.0, 0), 5..10);
+        assert_eq!(s.visible_items(w, 1e6, 100.0, 0), 0..0);
+        assert_eq!(s.visible_headers(w, 0.0, 300.0).count(), 2);
+        assert_eq!(s.visible_headers(w, 100.0, 50.0).count(), 0);
+    }
+
+    #[test]
+    fn vertical_moves_cross_sections_and_clamp() {
+        let s = sections(&[7, 3]);
+        let w = 540.0;
+        assert_eq!(s.vertical(w, 1, true), 6);
+        assert_eq!(s.vertical(w, 4, true), 6, "short next row clamps to its last item");
+        assert_eq!(s.vertical(w, 6, true), 8, "last row steps into the next section, same column");
+        assert_eq!(s.vertical(w, 9, true), 9, "bottom of the grid stays put");
+        assert_eq!(s.vertical(w, 8, false), 6, "first row steps up into the previous section's last row");
+        assert_eq!(s.vertical(w, 9, false), 6);
+        assert_eq!(s.vertical(w, 2, false), 2);
+    }
+
+    #[test]
+    fn one_headerless_section_matches_the_plain_grid() {
+        let g = GridSpec { item_count: 25, cell: 100.0, gap: 8.0, caption: 16.0 };
+        let s = Sections::from(g);
+        let w = 540.0;
+        assert_eq!(s.content_height(w), g.content_height(w));
+        for i in 0..25 {
+            assert_eq!(s.cell_origin(w, i), g.cell_origin(w, i));
+        }
+        assert_eq!(s.scroll_to_reveal(w, 20, 0.0, 300.0), g.scroll_to_reveal(w, 20, 0.0, 300.0));
+        let big = Sections::from(GridSpec { cell: 200.0, ..g });
+        let y = s.anchored_scroll(&big, w, 3.0 * g.row_height());
+        assert!(big.visible_items(w, y, 1.0, 0).contains(&15));
+    }
 
     fn spec(cell: f32) -> GridSpec {
         GridSpec { item_count: 50_000, cell, gap: 8.0, caption: 16.0 }

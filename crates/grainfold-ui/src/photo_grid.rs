@@ -24,7 +24,7 @@ use iced::{
     border, Border, Color, Element, Event, Length, Pixels, Point, Radians, Rectangle, Size,
 };
 
-use crate::grid::GridSpec;
+use crate::grid::Sections;
 
 /// A decoded thumbnail ready for the GPU, with its pixel size so the grid can
 /// letterbox it inside the square cell.
@@ -50,6 +50,15 @@ pub trait CellSource {
     fn marked(&self, _index: usize) -> bool {
         false
     }
+    /// Clockwise quarter turns to draw this cell's thumbnail at, for a
+    /// rotation stored in the photo's edits but not baked into its pixels.
+    fn quarter_turns(&self, _index: usize) -> u8 {
+        0
+    }
+    /// The label drawn in section `section`'s header band.
+    fn header(&self, _section: usize) -> String {
+        String::new()
+    }
 }
 
 /// The part of the grid on screen, in grid content coordinates. The widget
@@ -70,7 +79,7 @@ pub enum Press {
 }
 
 pub struct PhotoGrid<'a, Message> {
-    spec: GridSpec,
+    spec: Sections,
     source: &'a dyn CellSource,
     selected: Option<usize>,
     on_press: Option<Box<dyn Fn(Press) -> Message + 'a>>,
@@ -79,14 +88,16 @@ pub struct PhotoGrid<'a, Message> {
 }
 
 impl<'a, Message> PhotoGrid<'a, Message> {
-    pub fn new(spec: GridSpec, source: &'a dyn CellSource) -> Self {
+    pub fn new(spec: impl Into<Sections>, source: &'a dyn CellSource) -> Self {
+        let spec: Sections = spec.into();
+        let captions = spec.spec.caption > 0.0;
         PhotoGrid {
             spec,
             source,
             selected: None,
             on_press: None,
             on_visible: None,
-            captions: spec.caption > 0.0,
+            captions,
         }
     }
 
@@ -115,7 +126,7 @@ impl<'a, Message> PhotoGrid<'a, Message> {
     /// Fit `w x h` inside the square at `(x, y)`, centred, never upscaled
     /// beyond the cell.
     fn fit(&self, x: f32, y: f32, w: u32, h: u32) -> Rectangle {
-        let c = self.spec.cell;
+        let c = self.spec.spec.cell;
         let s = (c / w.max(1) as f32).min(c / h.max(1) as f32);
         let (dw, dh) = (w as f32 * s, h as f32 * s);
         Rectangle { x: x + (c - dw) / 2.0, y: y + (c - dh) / 2.0, width: dw, height: dh }
@@ -179,6 +190,9 @@ const CAPTION_PX: f32 = 11.0;
 const STRIP: Color = Color::from_rgb(0.85, 0.25, 0.2);
 const BADGE_W: f32 = 40.0;
 const BADGE_H: f32 = 15.0;
+const HEADER_PX: f32 = 13.0;
+const HEADER: Color = Color::from_rgb(0.88, 0.88, 0.9);
+const HEADER_RULE: Color = Color::from_rgb(0.3, 0.3, 0.33);
 
 /// Shape a caption once, left aligned and unbounded, so the same paragraph
 /// serves every cell size and the grid centres it itself.
@@ -229,14 +243,35 @@ where
         viewport: &Rectangle,
     ) {
         let b = layout.bounds();
-        let g = &self.spec;
-        let rows = g.visible_rows(b.width, viewport.y - b.y, viewport.height, 0);
+        let s = &self.spec;
+        let g = &s.spec;
         let font = renderer.default_font();
+        for h in s.visible_headers(b.width, viewport.y - b.y, viewport.height) {
+            let band = Rectangle { x: b.x, y: b.y + h.y, width: b.width, height: s.header };
+            renderer.fill_text(
+                Text {
+                    content: self.source.header(h.section),
+                    bounds: band.size(),
+                    size: Pixels(HEADER_PX),
+                    line_height: text::LineHeight::default(),
+                    font,
+                    align_x: text::Alignment::Left,
+                    align_y: Vertical::Center,
+                    shaping: text::Shaping::Basic,
+                    wrapping: text::Wrapping::None,
+                },
+                Point::new(band.x + 2.0, band.center_y() - 3.0),
+                HEADER,
+                band,
+            );
+            let rule = Rectangle { x: b.x, y: band.y + band.height - 7.0, width: b.width, height: 1.0 };
+            renderer.fill_quad(Quad { bounds: rule, ..Quad::default() }, HEADER_RULE);
+        }
         let mut captions = tree.state.downcast_ref::<State<R::Paragraph>>().captions.borrow_mut();
         let mut drawn = 0;
-        for r in rows {
-            for i in g.row_items(b.width, r) {
-                let (cx, cy) = g.cell_origin(b.width, i);
+        {
+            for i in s.visible_items(b.width, viewport.y - b.y, viewport.height, 0) {
+                let (cx, cy) = s.cell_origin(b.width, i);
                 let (x, y) = (b.x + cx, b.y + cy);
                 let square = Rectangle { x, y, width: g.cell, height: g.cell };
                 if self.selected == Some(i) {
@@ -250,7 +285,7 @@ where
                         core_image::Image {
                             handle: t.handle.clone(),
                             filter_method: FilterMethod::Linear,
-                            rotation: Radians(0.0),
+                            rotation: Radians(f32::from(self.source.quarter_turns(i) % 4) * std::f32::consts::FRAC_PI_2),
                             border_radius: border::Radius::default(),
                             opacity: 1.0,
                             snap: true,
