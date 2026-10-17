@@ -1,4 +1,5 @@
-//! Encode edited RGBA8 pixels as a new JPEG or PNG file.
+//! Encode edited RGBA8 pixels as a new JPEG or PNG file, with an explicit
+//! per-photo metadata policy.
 
 use std::error::Error;
 use std::fmt;
@@ -8,7 +9,10 @@ use std::path::{Path, PathBuf};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
-use image::{ExtendedColorType, ImageEncoder};
+use image::{ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader};
+
+const JPEG_XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+const PNG_XMP_KEYWORD: &[u8] = b"XML:com.adobe.xmp";
 
 /// The file format to encode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -18,6 +22,15 @@ pub enum ExportFormat {
     Jpeg,
     /// Lossless RGBA PNG.
     Png,
+}
+
+/// Select which source metadata is attached to one exported photo.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MetadataPolicy<'a> {
+    /// Write pixels only, with no EXIF or XMP payload.
+    Strip,
+    /// Copy EXIF and XMP from this JPEG or PNG source.
+    CarryFrom(&'a Path),
 }
 
 /// A recoverable export failure.
@@ -45,6 +58,20 @@ pub enum ExportError {
         format: ExportFormat,
         /// Underlying codec error.
         source: image::ImageError,
+    },
+    /// Metadata could not be read from the selected source photo.
+    MetadataRead {
+        /// Source photo whose metadata was requested.
+        path: PathBuf,
+        /// Underlying image or container error.
+        source: image::ImageError,
+    },
+    /// An XMP packet cannot be represented by the selected output container.
+    XmpEncode {
+        /// Requested output format.
+        format: ExportFormat,
+        /// Why the packet could not be represented.
+        reason: &'static str,
     },
     /// The destination could not be created or written.
     Io {
@@ -79,6 +106,12 @@ impl fmt::Display for ExportError {
             Self::Encode { format, source } => {
                 write!(f, "encoding {format:?} export: {source}")
             }
+            Self::MetadataRead { path, source } => {
+                write!(f, "reading metadata from {}: {source}", path.display())
+            }
+            Self::XmpEncode { format, reason } => {
+                write!(f, "encoding XMP in {format:?} export: {reason}")
+            }
             Self::Io { path, source } => write!(f, "writing {}: {source}", path.display()),
         }
     }
@@ -88,10 +121,19 @@ impl Error for ExportError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Encode { source, .. } => Some(source),
+            Self::MetadataRead { source, .. } => Some(source),
             Self::Io { source, .. } => Some(source),
-            Self::InvalidBufferLength { .. } | Self::DestinationExists { .. } => None,
+            Self::InvalidBufferLength { .. }
+            | Self::DestinationExists { .. }
+            | Self::XmpEncode { .. } => None,
         }
     }
+}
+
+#[derive(Default)]
+struct Metadata {
+    exif: Option<Vec<u8>>,
+    xmp: Option<Vec<u8>>,
 }
 
 /// Write an RGBA8 image to a new file.
@@ -106,8 +148,33 @@ pub fn export_rgba(
     format: ExportFormat,
     path: &Path,
 ) -> Result<(), ExportError> {
+    export_rgba_with_metadata(width, height, rgba, format, path, MetadataPolicy::Strip)
+}
+
+/// Write an RGBA8 image to a new file under a per-photo metadata policy.
+///
+/// [`MetadataPolicy::CarryFrom`] reads EXIF and standard XMP from a JPEG or PNG
+/// source. Missing EXIF or XMP is valid and leaves that payload absent. A
+/// present payload is either written or reported as an error; it is never
+/// silently dropped.
+///
+/// The destination uses the operating system's exclusive-create operation in
+/// both modes. If anything already occupies `path`, this function returns
+/// [`ExportError::DestinationExists`] without changing its contents.
+pub fn export_rgba_with_metadata(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    format: ExportFormat,
+    path: &Path,
+    metadata: MetadataPolicy<'_>,
+) -> Result<(), ExportError> {
     validate_buffer(width, height, rgba)?;
-    let encoded = encode_rgba(width, height, rgba, format)?;
+    let metadata = match metadata {
+        MetadataPolicy::Strip => Metadata::default(),
+        MetadataPolicy::CarryFrom(source) => read_metadata(source)?,
+    };
+    let encoded = encode_rgba(width, height, rgba, format, &metadata)?;
 
     let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(file) => file,
@@ -128,6 +195,34 @@ pub fn export_rgba(
         path: path.to_owned(),
         source,
     })
+}
+
+fn read_metadata(path: &Path) -> Result<Metadata, ExportError> {
+    let reader = ImageReader::open(path)
+        .and_then(ImageReader::with_guessed_format)
+        .map_err(|source| ExportError::MetadataRead {
+            path: path.to_owned(),
+            source: image::ImageError::IoError(source),
+        })?;
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|source| ExportError::MetadataRead {
+            path: path.to_owned(),
+            source,
+        })?;
+    let exif = decoder
+        .exif_metadata()
+        .map_err(|source| ExportError::MetadataRead {
+            path: path.to_owned(),
+            source,
+        })?;
+    let xmp = decoder
+        .xmp_metadata()
+        .map_err(|source| ExportError::MetadataRead {
+            path: path.to_owned(),
+            source,
+        })?;
+    Ok(Metadata { exif, xmp })
 }
 
 fn validate_buffer(width: u32, height: u32, rgba: &[u8]) -> Result<(), ExportError> {
@@ -152,11 +247,19 @@ fn encode_rgba(
     height: u32,
     rgba: &[u8],
     format: ExportFormat,
+    metadata: &Metadata,
 ) -> Result<Vec<u8>, ExportError> {
     let mut encoded = Vec::new();
     let result = match format {
         ExportFormat::Png => {
-            PngEncoder::new(&mut encoded).write_image(rgba, width, height, ExtendedColorType::Rgba8)
+            let mut encoder = PngEncoder::new(&mut encoded);
+            if let Some(exif) = &metadata.exif {
+                encoder
+                    .set_exif_metadata(exif.clone())
+                    .map_err(image::ImageError::Unsupported)
+                    .map_err(|source| ExportError::Encode { format, source })?;
+            }
+            encoder.write_image(rgba, width, height, ExtendedColorType::Rgba8)
         }
         ExportFormat::Jpeg => {
             let (pixels, remainder) = rgba.as_chunks::<4>();
@@ -165,23 +268,97 @@ fn encode_rgba(
                 .iter()
                 .flat_map(|pixel| pixel[..3].iter().copied())
                 .collect();
-            JpegEncoder::new_with_quality(&mut encoded, 90).encode(
-                &rgb,
-                width,
-                height,
-                ExtendedColorType::Rgb8,
-            )
+            let mut encoder = JpegEncoder::new_with_quality(&mut encoded, 90);
+            if let Some(exif) = &metadata.exif {
+                encoder
+                    .set_exif_metadata(exif.clone())
+                    .map_err(image::ImageError::Unsupported)
+                    .map_err(|source| ExportError::Encode { format, source })?;
+            }
+            encoder.encode(&rgb, width, height, ExtendedColorType::Rgb8)
         }
     };
 
     result.map_err(|source| ExportError::Encode { format, source })?;
+    if let Some(xmp) = &metadata.xmp {
+        match format {
+            ExportFormat::Jpeg => insert_jpeg_xmp(&mut encoded, xmp)?,
+            ExportFormat::Png => insert_png_xmp(&mut encoded, xmp)?,
+        }
+    }
     Ok(encoded)
+}
+
+fn insert_jpeg_xmp(jpeg: &mut Vec<u8>, xmp: &[u8]) -> Result<(), ExportError> {
+    let payload_len =
+        JPEG_XMP_HEADER
+            .len()
+            .checked_add(xmp.len())
+            .ok_or(ExportError::XmpEncode {
+                format: ExportFormat::Jpeg,
+                reason: "packet length overflow",
+            })?;
+    let segment_len = payload_len
+        .checked_add(2)
+        .and_then(|len| u16::try_from(len).ok())
+        .ok_or(ExportError::XmpEncode {
+            format: ExportFormat::Jpeg,
+            reason: "packet exceeds one standard JPEG APP1 segment",
+        })?;
+
+    let mut segment = Vec::with_capacity(payload_len + 4);
+    segment.extend_from_slice(&[0xff, 0xe1]);
+    segment.extend_from_slice(&segment_len.to_be_bytes());
+    segment.extend_from_slice(JPEG_XMP_HEADER);
+    segment.extend_from_slice(xmp);
+    jpeg.splice(2..2, segment);
+    Ok(())
+}
+
+fn insert_png_xmp(png: &mut Vec<u8>, xmp: &[u8]) -> Result<(), ExportError> {
+    std::str::from_utf8(xmp).map_err(|_| ExportError::XmpEncode {
+        format: ExportFormat::Png,
+        reason: "packet is not valid UTF-8 for a PNG iTXt chunk",
+    })?;
+
+    let mut data = Vec::with_capacity(PNG_XMP_KEYWORD.len() + 5 + xmp.len());
+    data.extend_from_slice(PNG_XMP_KEYWORD);
+    data.extend_from_slice(&[0, 0, 0, 0, 0]);
+    data.extend_from_slice(xmp);
+    let data_len = u32::try_from(data.len()).map_err(|_| ExportError::XmpEncode {
+        format: ExportFormat::Png,
+        reason: "packet exceeds the PNG chunk size limit",
+    })?;
+
+    let iend = png.len().checked_sub(12).ok_or(ExportError::XmpEncode {
+        format: ExportFormat::Png,
+        reason: "encoder produced a truncated PNG",
+    })?;
+    if png.get(iend + 4..iend + 8) != Some(b"IEND") {
+        return Err(ExportError::XmpEncode {
+            format: ExportFormat::Png,
+            reason: "encoder produced a PNG without a terminal IEND chunk",
+        });
+    }
+
+    let mut chunk = Vec::with_capacity(data.len() + 12);
+    chunk.extend_from_slice(&data_len.to_be_bytes());
+    chunk.extend_from_slice(b"iTXt");
+    chunk.extend_from_slice(&data);
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(b"iTXt");
+    crc.update(&data);
+    chunk.extend_from_slice(&crc.finalize().to_be_bytes());
+    png.splice(iend..iend, chunk);
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use exif::{In, Tag, Value};
     use image::ImageReader;
+    use std::io::BufReader;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
@@ -216,6 +393,75 @@ mod tests {
         )
     }
 
+    const EXIF_DATE: &[u8] = b"2026:10:17 12:34:56\0";
+    const XMP_PACKET: &[u8] = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:description>Known caption bytes</dc:description></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+
+    fn exif_date_chunk() -> Vec<u8> {
+        let mut exif = Vec::new();
+        exif.extend_from_slice(b"II");
+        exif.extend_from_slice(&42_u16.to_le_bytes());
+        exif.extend_from_slice(&8_u32.to_le_bytes());
+        exif.extend_from_slice(&1_u16.to_le_bytes());
+        exif.extend_from_slice(&0x0132_u16.to_le_bytes());
+        exif.extend_from_slice(&2_u16.to_le_bytes());
+        exif.extend_from_slice(&(EXIF_DATE.len() as u32).to_le_bytes());
+        exif.extend_from_slice(&26_u32.to_le_bytes());
+        exif.extend_from_slice(&0_u32.to_le_bytes());
+        exif.extend_from_slice(EXIF_DATE);
+        exif
+    }
+
+    fn source_with_metadata(dir: &TempDir) -> PathBuf {
+        let path = dir.join("source.jpg");
+        let (width, height, rgba) = fixture();
+        let (pixels, remainder) = rgba.as_chunks::<4>();
+        assert!(remainder.is_empty());
+        let rgb: Vec<u8> = pixels
+            .iter()
+            .flat_map(|pixel| pixel[..3].iter().copied())
+            .collect();
+        let mut bytes = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut bytes, 90);
+        encoder.set_exif_metadata(exif_date_chunk()).unwrap();
+        encoder
+            .encode(&rgb, width, height, ExtendedColorType::Rgb8)
+            .unwrap();
+
+        let payload_len = JPEG_XMP_HEADER.len() + XMP_PACKET.len();
+        let mut segment = Vec::new();
+        segment.extend_from_slice(&[0xff, 0xe1]);
+        segment.extend_from_slice(&((payload_len + 2) as u16).to_be_bytes());
+        segment.extend_from_slice(JPEG_XMP_HEADER);
+        segment.extend_from_slice(XMP_PACKET);
+        bytes.splice(2..2, segment);
+        eprintln!("source head: {:02x?}", &bytes[..80.min(bytes.len())]);
+        std::fs::write(&path, bytes).unwrap();
+        eprintln!("source xmp: {:?}", read_xmp(&path).as_ref().map(Vec::len));
+        path
+    }
+
+    fn assert_exif_date(path: &Path) {
+        let file = std::fs::File::open(path).unwrap();
+        let exif = exif::Reader::new()
+            .read_from_container(&mut BufReader::new(file))
+            .unwrap();
+        let field = exif.get_field(Tag::DateTime, In::PRIMARY).unwrap();
+        match &field.value {
+            Value::Ascii(values) => {
+                assert_eq!(values.as_slice(), [&EXIF_DATE[..EXIF_DATE.len() - 1]])
+            }
+            value => panic!("expected ASCII EXIF date bytes, got {value:?}"),
+        }
+    }
+
+    fn read_xmp(path: &Path) -> Option<Vec<u8>> {
+        let reader = ImageReader::open(path)
+            .unwrap()
+            .with_guessed_format()
+            .unwrap();
+        reader.into_decoder().unwrap().xmp_metadata().unwrap()
+    }
+
     #[test]
     fn refuses_to_overwrite_an_existing_file() {
         let dir = TempDir::new();
@@ -245,6 +491,116 @@ mod tests {
 
         assert_eq!(decoded.dimensions(), (width, height));
         assert_eq!(decoded.into_raw(), rgba);
+    }
+
+    #[test]
+    fn carries_known_exif_and_xmp_bytes_into_both_formats() {
+        let dir = TempDir::new();
+        let source = source_with_metadata(&dir);
+        let (width, height, rgba) = fixture();
+
+        for (name, format) in [
+            ("carried.png", ExportFormat::Png),
+            ("carried.jpg", ExportFormat::Jpeg),
+        ] {
+            let path = dir.join(name);
+            export_rgba_with_metadata(
+                width,
+                height,
+                &rgba,
+                format,
+                &path,
+                MetadataPolicy::CarryFrom(&source),
+            )
+            .unwrap();
+
+            assert_exif_date(&path);
+            assert_eq!(read_xmp(&path).as_deref(), Some(XMP_PACKET));
+        }
+    }
+
+    #[test]
+    fn strip_omits_exif_and_xmp_from_the_same_source() {
+        let dir = TempDir::new();
+        let source = source_with_metadata(&dir);
+        let (width, height, rgba) = fixture();
+        let carried = dir.join("carried.png");
+        let stripped = dir.join("stripped.png");
+
+        export_rgba_with_metadata(
+            width,
+            height,
+            &rgba,
+            ExportFormat::Png,
+            &carried,
+            MetadataPolicy::CarryFrom(&source),
+        )
+        .unwrap();
+        export_rgba_with_metadata(
+            width,
+            height,
+            &rgba,
+            ExportFormat::Png,
+            &stripped,
+            MetadataPolicy::Strip,
+        )
+        .unwrap();
+
+        assert_exif_date(&carried);
+        assert_eq!(read_xmp(&carried).as_deref(), Some(XMP_PACKET));
+        let file = std::fs::File::open(&stripped).unwrap();
+        assert!(
+            exif::Reader::new()
+                .read_from_container(&mut BufReader::new(file))
+                .is_err(),
+            "stripped output unexpectedly contains EXIF"
+        );
+        assert_eq!(read_xmp(&stripped), None);
+    }
+
+    #[test]
+    fn png_pixels_round_trip_exactly_under_both_metadata_policies() {
+        let dir = TempDir::new();
+        let source = source_with_metadata(&dir);
+        let (width, height, rgba) = fixture();
+
+        for (name, policy) in [
+            ("strip.png", MetadataPolicy::Strip),
+            ("carry.png", MetadataPolicy::CarryFrom(source.as_path())),
+        ] {
+            let path = dir.join(name);
+            export_rgba_with_metadata(width, height, &rgba, ExportFormat::Png, &path, policy)
+                .unwrap();
+            let decoded = ImageReader::open(&path)
+                .unwrap()
+                .decode()
+                .unwrap()
+                .to_rgba8();
+            assert_eq!(decoded.into_raw(), rgba, "pixel mismatch for {name}");
+        }
+    }
+
+    #[test]
+    fn carry_from_refuses_to_overwrite_an_existing_file() {
+        let dir = TempDir::new();
+        let source = source_with_metadata(&dir);
+        let path = dir.join("existing.png");
+        let sentinel = b"destination must survive";
+        std::fs::write(&path, sentinel).unwrap();
+        let (width, height, rgba) = fixture();
+
+        let error = export_rgba_with_metadata(
+            width,
+            height,
+            &rgba,
+            ExportFormat::Png,
+            &path,
+            MetadataPolicy::CarryFrom(&source),
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, ExportError::DestinationExists { path: p } if p == path));
+        assert_eq!(std::fs::read(&path).unwrap(), sentinel);
     }
 
     #[test]
