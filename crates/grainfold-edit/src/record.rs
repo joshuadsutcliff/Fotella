@@ -27,6 +27,38 @@
 use crate::error::Result;
 use crate::op::{Op, OpKind};
 
+/// Whether an export of this photo should carry the original's descriptive
+/// metadata through, or strip it.
+///
+/// This is a per-photo privacy choice, not a per-session one (round-7 decision
+/// 2): a user who marks a photo to strip location and caption data before
+/// sharing it expects that choice to outlive the app being closed, because a
+/// silently lost mark can ship the very data the user believed removed. The
+/// mark therefore persists in the photo's sidecar alongside its edit stack.
+///
+/// [`Carry`](Self::Carry) is the default and means "export with the original's
+/// EXIF, XMP and IPTC intact"; it is never written to the sidecar, since
+/// absence already means carry and writing a `keep` would churn every sidecar
+/// for nothing. [`Strip`](Self::Strip) means "remove the descriptive and
+/// locating metadata on export" and is the only value ever persisted.
+///
+/// Note (inference): ICC colour profiles are deliberately *not* governed by
+/// this choice. ICC is colour interpretation, not personal metadata, so it
+/// survives under both policies; stripping it would shift how the export
+/// renders, a regression the user never asked for. That survival is enforced
+/// in the exporter, not here; this enum only records the user's descriptive
+/// metadata choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExportMetadata {
+    /// Carry the original's descriptive metadata (EXIF, XMP, IPTC) through on
+    /// export. The default, and never persisted to the sidecar.
+    #[default]
+    Carry,
+    /// Strip the original's descriptive and locating metadata on export. The
+    /// only value persisted; its presence in the sidecar is the strip mark.
+    Strip,
+}
+
 /// A record of one applied edit: the operation now in force and the value it
 /// replaced. `previous` is `None` when the slot was empty (at identity) before.
 ///
@@ -59,6 +91,7 @@ pub struct EditStack {
     ops: Vec<Op>,
     journal: Vec<Applied>,
     redo: Vec<Applied>,
+    export_metadata: ExportMetadata,
 }
 
 impl EditStack {
@@ -68,6 +101,7 @@ impl EditStack {
             ops: Vec::new(),
             journal: Vec::new(),
             redo: Vec::new(),
+            export_metadata: ExportMetadata::Carry,
         }
     }
 
@@ -231,6 +265,34 @@ impl EditStack {
     /// resumes exactly where it left off before the restart.
     pub fn set_redo(&mut self, redo: Vec<Applied>) {
         self.redo = redo;
+    }
+
+    /// The photo's export metadata choice: whether an export carries the
+    /// original's descriptive metadata or strips it. Defaults to
+    /// [`ExportMetadata::Carry`].
+    ///
+    /// This is a per-photo privacy fact, persisted to the sidecar beside the
+    /// edit stack (round-7 decision 2), so the UI can read it back after a
+    /// restart with no new plumbing: it rides the same
+    /// [`read_stack`](crate::read_stack)/[`write_stack`](crate::write_stack)
+    /// path as the ops, journal and redo stack.
+    pub fn export_metadata(&self) -> ExportMetadata {
+        self.export_metadata
+    }
+
+    /// Whether this photo is marked to strip its descriptive metadata on
+    /// export. Convenience for `self.export_metadata() == ExportMetadata::Strip`.
+    pub fn is_strip_marked(&self) -> bool {
+        self.export_metadata == ExportMetadata::Strip
+    }
+
+    /// Set the photo's export metadata choice. Setting
+    /// [`ExportMetadata::Strip`] marks the photo; setting
+    /// [`ExportMetadata::Carry`] (the default) clears the mark. Only the
+    /// non-default `Strip` is ever persisted, so clearing the mark removes the
+    /// key from the sidecar rather than writing a `keep`.
+    pub fn set_export_metadata(&mut self, value: ExportMetadata) {
+        self.export_metadata = value;
     }
 
     /// The durable undo journal in chronological order (oldest first). Each

@@ -656,3 +656,175 @@ fn apply_is_safe_on_a_mismatched_buffer() {
     assert_eq!((ow, oh), (4, 4));
     assert_eq!(out, vec![0u8; 10]);
 }
+
+// ---- Per-photo strip mark persistence (round-7 decision 2) ----
+//
+// The strip mark is a per-photo privacy fact, not a per-session one, so it must
+// survive the app closing. It persists as `export_metadata=strip` inside the
+// existing `[grainfold.edit:<file>]` section; absence means carry, and we never
+// write a `keep`.
+
+use grainfold_edit::{ExportMetadata, EXPORT_METADATA_KEY};
+
+#[test]
+fn marking_a_photo_writes_exactly_the_expected_strip_line_and_stays_crlf() {
+    // No prior edits at all: a bare sidecar, then a strip mark on its own.
+    let mut ini = PicasaIni::parse(SIDECAR);
+    let mut stack = EditStack::new();
+    assert_eq!(stack.export_metadata(), ExportMetadata::Carry, "default is carry");
+    assert!(!stack.is_strip_marked());
+
+    stack.set_export_metadata(ExportMetadata::Strip);
+    assert!(stack.is_strip_marked());
+    write_stack(&mut ini, "IMG_0001.JPG", &stack);
+    let out = ini.to_string_lossless();
+
+    // The mark lives inside the edit section, keyed exactly as specified, and
+    // the sidecar is still CRLF (that decision is closed).
+    assert!(out.contains("[grainfold.edit:IMG_0001.JPG]\r\n"), "edit header present");
+    assert!(
+        out.contains(&format!("{EXPORT_METADATA_KEY}=strip\r\n")),
+        "the strip mark is written as export_metadata=strip with a CRLF:\n{out}"
+    );
+    assert!(!out.contains('\n') || out.contains("\r\n"), "no lone LF");
+    assert!(!out.replace("\r\n", "").contains('\n'), "every newline is a CRLF");
+
+    // Picasa's own keys are untouched by the mark.
+    assert!(out.contains("star=yes\r\n"));
+    assert!(out.contains("caption=Alfama rooftops\r\n"));
+    assert!(out.contains("grainfold_future_key=keep_me\r\n"));
+
+    // It reads back as a strip mark.
+    let reparsed = PicasaIni::parse(&out);
+    let back = read_stack(&reparsed, "IMG_0001.JPG").unwrap();
+    assert_eq!(back.export_metadata(), ExportMetadata::Strip);
+    assert_eq!(back, stack, "a persist/reload round-trip is exact");
+}
+
+#[test]
+fn unmarking_removes_the_key_rather_than_writing_keep() {
+    let mut ini = PicasaIni::parse(SIDECAR);
+    let mut stack = EditStack::new();
+    stack.set_export_metadata(ExportMetadata::Strip);
+    write_stack(&mut ini, "IMG_0001.JPG", &stack);
+    assert!(ini.to_string_lossless().contains("export_metadata=strip"));
+
+    // Unmark: back to carry. The key must be gone, and no `keep` written.
+    stack.set_export_metadata(ExportMetadata::Carry);
+    write_stack(&mut ini, "IMG_0001.JPG", &stack);
+    let out = ini.to_string_lossless();
+    assert!(!out.contains("export_metadata"), "the key is removed, not left dangling:\n{out}");
+    assert!(!out.contains("export_metadata=keep"), "we never write export_metadata=keep");
+
+    // With no ops and no mark, the empty edit header is gone too.
+    assert!(!out.contains("[grainfold.edit:IMG_0001.JPG]"), "empty edit header removed");
+    // Picasa keys survive the churn.
+    assert!(out.contains("star=yes\r\n"));
+    assert!(out.contains("grainfold_future_key=keep_me\r\n"));
+
+    let back = read_stack(&PicasaIni::parse(&out), "IMG_0001.JPG").unwrap();
+    assert_eq!(back.export_metadata(), ExportMetadata::Carry);
+}
+
+#[test]
+fn a_never_marked_photo_leaves_the_sidecar_byte_exact() {
+    // Opening a folder and doing nothing must not modify any sidecar: a stack
+    // that was never marked and never edited writes nothing.
+    let ini = PicasaIni::parse(SIDECAR);
+    let mut ini2 = ini.clone();
+    let stack = read_stack(&ini, "IMG_0001.JPG").unwrap();
+    assert_eq!(stack.export_metadata(), ExportMetadata::Carry, "absence reads as carry");
+    write_stack(&mut ini2, "IMG_0001.JPG", &stack);
+    let out = ini2.to_string_lossless();
+    assert_eq!(out, SIDECAR, "no mark means no export_metadata key and no change");
+    assert!(!out.contains("export_metadata"), "no key appears for an unmarked photo");
+}
+
+#[test]
+fn the_strip_mark_survives_a_persist_drop_reload_cycle() {
+    // Session one: mark, persist, throw away all in-memory state.
+    let sidecar_text = {
+        let mut ini = PicasaIni::parse(SIDECAR);
+        let mut stack = EditStack::new();
+        stack.set(Op::Exposure(0.5)).unwrap();
+        stack.set_export_metadata(ExportMetadata::Strip);
+        write_stack(&mut ini, "IMG_0001.JPG", &stack);
+        let out = ini.to_string_lossless();
+        assert!(out.contains("export_metadata=strip\r\n"));
+        out
+        // `ini` and `stack` dropped here.
+    };
+
+    // Session two (a fresh "process"): reload only from the sidecar text.
+    let reloaded = read_stack(&PicasaIni::parse(&sidecar_text), "IMG_0001.JPG").unwrap();
+    assert_eq!(reloaded.export_metadata(), ExportMetadata::Strip, "mark read back by a fresh process");
+    assert_eq!(reloaded.get(OpKind::Exposure), Some(Op::Exposure(0.5)), "the edit is intact too");
+}
+
+#[test]
+fn marking_does_not_disturb_edit_undo_redo_exif_xmp_iptc_or_picasa_keys() {
+    // A rich sidecar: Picasa keys, a future grainfold key, and grainfold's own
+    // edit, undo and redo sections produced by a real edit-then-undo.
+    let mut ini = PicasaIni::parse(SIDECAR);
+    let mut stack = EditStack::new();
+    stack.set(Op::Exposure(0.75)).unwrap();
+    stack.set(Op::Contrast(1.2)).unwrap();
+    stack.undo().unwrap(); // contrast now on the redo stack
+    write_stack(&mut ini, "IMG_0001.JPG", &stack);
+    let before = ini.to_string_lossless();
+    assert!(before.contains("[grainfold.undo:IMG_0001.JPG]"), "undo section present");
+    assert!(before.contains("[grainfold.redo:IMG_0001.JPG]"), "redo section present");
+
+    // Now add a strip mark and rewrite. Nothing else should move.
+    stack.set_export_metadata(ExportMetadata::Strip);
+    write_stack(&mut ini, "IMG_0001.JPG", &stack);
+    let after = ini.to_string_lossless();
+
+    // The only difference is the new export_metadata line inside the edit
+    // section. Everything else is byte-identical.
+    assert!(after.contains("export_metadata=strip\r\n"));
+    let after_without_mark = after.replace("export_metadata=strip\r\n", "");
+    assert_eq!(after_without_mark, before, "the mark is the only change:\n{after}");
+
+    // Picasa keys (standing in for EXIF/XMP/IPTC in the sidecar) are intact.
+    assert!(after.contains("star=yes\r\n"));
+    assert!(after.contains("caption=Alfama rooftops\r\n"));
+    assert!(after.contains("rotate=rotate(1)\r\n"), "Picasa's own rotate key untouched");
+    assert!(after.contains("grainfold_future_key=keep_me\r\n"));
+
+    // The edit, undo and redo state all read back unchanged alongside the mark.
+    let back = read_stack(&PicasaIni::parse(&after), "IMG_0001.JPG").unwrap();
+    assert_eq!(back.get(OpKind::Exposure), Some(Op::Exposure(0.75)));
+    assert_eq!(back.get(OpKind::Contrast), None, "contrast is still undone");
+    assert_eq!(back.journal().len(), 1, "undo journal unchanged");
+    assert_eq!(back.redo_stack().len(), 1, "redo stack unchanged");
+    assert_eq!(back.export_metadata(), ExportMetadata::Strip);
+}
+
+#[test]
+fn an_unmarked_mark_on_an_edited_photo_does_not_add_the_key() {
+    // A photo with a real edit but no strip mark: the edit section exists but
+    // carries no export_metadata key, so carry stays implicit.
+    let mut ini = PicasaIni::parse(SIDECAR);
+    let mut stack = EditStack::new();
+    stack.set(Op::Exposure(0.5)).unwrap();
+    write_stack(&mut ini, "IMG_0001.JPG", &stack);
+    let out = ini.to_string_lossless();
+    assert!(out.contains("[grainfold.edit:IMG_0001.JPG]\r\n"), "edit header present for the op");
+    assert!(out.contains("exposure=0.5\r\n"));
+    assert!(!out.contains("export_metadata"), "no mark means no key even with an edit present");
+}
+
+#[test]
+fn a_non_strip_value_reads_as_carry_and_never_strips() {
+    // Inference-guarded behaviour: a hand-edited or future value other than
+    // `strip` must read as carry, so a lost or garbled mark can never silently
+    // strip metadata the user did not ask to drop.
+    let sidecar = "\
+[grainfold.edit:IMG_0001.JPG]\r\n\
+exposure=0.5\r\n\
+export_metadata=keep\r\n";
+    let back = read_stack(&PicasaIni::parse(sidecar), "IMG_0001.JPG").unwrap();
+    assert_eq!(back.export_metadata(), ExportMetadata::Carry, "a non-strip value is carry");
+    assert_eq!(back.get(OpKind::Exposure), Some(Op::Exposure(0.5)), "the edit still parses");
+}

@@ -14,8 +14,12 @@ use image::{ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader};
 
 const JPEG_XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 const JPEG_EXTENDED_XMP_HEADER: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
+const JPEG_ICC_HEADER: &[u8] = b"ICC_PROFILE\0";
+const JPEG_IPTC_HEADER: &[u8] = b"Photoshop 3.0\0";
 const PNG_XMP_KEYWORD: &[u8] = b"XML:com.adobe.xmp";
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+const DEFAULT_ICC_PROFILE_NAME: &[u8] = b"ICC Profile";
+const MAX_JPEG_ICC_CHUNK: usize = u16::MAX as usize - 2 - 14;
 const EXPORT_MARKER_CONTENT: &[u8] = b"grainfold-exports v1\n";
 
 /// Directory under an album root where Grainfold writes exported photos.
@@ -38,9 +42,9 @@ pub enum ExportFormat {
 /// Select which source metadata is attached to one exported photo.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MetadataPolicy<'a> {
-    /// Write pixels only, with no EXIF or XMP payload.
-    Strip,
-    /// Copy EXIF and XMP from this JPEG or PNG source.
+    /// Keep the source ICC profile while omitting descriptive metadata.
+    Strip(&'a Path),
+    /// Copy the source ICC profile and descriptive metadata.
     CarryFrom(&'a Path),
 }
 
@@ -91,6 +95,34 @@ pub enum ExportError {
         /// Why the packet could not be represented.
         reason: &'static str,
     },
+    /// An ICC profile was present but could not be read safely.
+    IccRead {
+        /// Source photo containing the profile.
+        path: PathBuf,
+        /// Why the profile could not be reconstructed.
+        reason: &'static str,
+    },
+    /// An ICC profile cannot be represented by the selected output container.
+    IccEncode {
+        /// Requested output format.
+        format: ExportFormat,
+        /// Why the profile could not be represented.
+        reason: &'static str,
+    },
+    /// IPTC data was present but could not be read safely.
+    IptcRead {
+        /// Source photo containing the data.
+        path: PathBuf,
+        /// Why the data could not be read completely.
+        reason: &'static str,
+    },
+    /// IPTC data cannot be represented by the selected output container.
+    IptcEncode {
+        /// Requested output format.
+        format: ExportFormat,
+        /// Why the data could not be represented.
+        reason: &'static str,
+    },
     /// The destination could not be created or written.
     Io {
         /// Destination path.
@@ -133,6 +165,18 @@ impl fmt::Display for ExportError {
             Self::XmpEncode { format, reason } => {
                 write!(f, "encoding XMP in {format:?} export: {reason}")
             }
+            Self::IccRead { path, reason } => {
+                write!(f, "reading ICC profile from {}: {reason}", path.display())
+            }
+            Self::IccEncode { format, reason } => {
+                write!(f, "encoding ICC profile in {format:?} export: {reason}")
+            }
+            Self::IptcRead { path, reason } => {
+                write!(f, "reading IPTC from {}: {reason}", path.display())
+            }
+            Self::IptcEncode { format, reason } => {
+                write!(f, "encoding IPTC in {format:?} export: {reason}")
+            }
             Self::Io { path, source } => write!(f, "writing {}: {source}", path.display()),
         }
     }
@@ -147,7 +191,11 @@ impl Error for ExportError {
             Self::InvalidBufferLength { .. }
             | Self::DestinationExists { .. }
             | Self::XmpRead { .. }
-            | Self::XmpEncode { .. } => None,
+            | Self::XmpEncode { .. }
+            | Self::IccRead { .. }
+            | Self::IccEncode { .. }
+            | Self::IptcRead { .. }
+            | Self::IptcEncode { .. } => None,
         }
     }
 }
@@ -195,6 +243,13 @@ pub fn ensure_export_directory(album_root: &Path) -> Result<PathBuf, ExportError
 struct Metadata {
     exif: Option<Vec<u8>>,
     xmp: Option<Vec<u8>>,
+    icc: Option<IccProfile>,
+    iptc: Vec<Vec<u8>>,
+}
+
+struct IccProfile {
+    name: Vec<u8>,
+    data: Vec<u8>,
 }
 
 /// Write an RGBA8 image to a new file.
@@ -209,15 +264,16 @@ pub fn export_rgba(
     format: ExportFormat,
     path: &Path,
 ) -> Result<(), ExportError> {
-    export_rgba_with_metadata(width, height, rgba, format, path, MetadataPolicy::Strip)
+    validate_buffer(width, height, rgba)?;
+    write_encoded(width, height, rgba, format, path, &Metadata::default())
 }
 
 /// Write an RGBA8 image to a new file under a per-photo metadata policy.
 ///
-/// [`MetadataPolicy::CarryFrom`] reads EXIF and standard XMP from a JPEG or PNG
-/// source. Missing EXIF or XMP is valid and leaves that payload absent. A
-/// present payload is either written or reported as an error; it is never
-/// silently dropped.
+/// Both policies preserve the source ICC color profile. `CarryFrom` also reads
+/// EXIF, standard XMP, and JPEG Photoshop APP13 IPTC. `Strip` omits those
+/// descriptive payloads. A present payload is either written or reported as an
+/// error; it is never silently dropped.
 ///
 /// The destination uses the operating system's exclusive-create operation in
 /// both modes. If anything already occupies `path`, this function returns
@@ -232,10 +288,21 @@ pub fn export_rgba_with_metadata(
 ) -> Result<(), ExportError> {
     validate_buffer(width, height, rgba)?;
     let metadata = match metadata {
-        MetadataPolicy::Strip => Metadata::default(),
-        MetadataPolicy::CarryFrom(source) => read_metadata(source)?,
+        MetadataPolicy::Strip(source) => read_metadata(source, false)?,
+        MetadataPolicy::CarryFrom(source) => read_metadata(source, true)?,
     };
-    let encoded = encode_rgba(width, height, rgba, format, &metadata)?;
+    write_encoded(width, height, rgba, format, path, &metadata)
+}
+
+fn write_encoded(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    format: ExportFormat,
+    path: &Path,
+    metadata: &Metadata,
+) -> Result<(), ExportError> {
+    let encoded = encode_rgba(width, height, rgba, format, metadata)?;
 
     let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(file) => file,
@@ -258,11 +325,21 @@ pub fn export_rgba_with_metadata(
     })
 }
 
-fn read_metadata(path: &Path) -> Result<Metadata, ExportError> {
+fn read_metadata(path: &Path, carry_descriptive: bool) -> Result<Metadata, ExportError> {
     let bytes = std::fs::read(path).map_err(|source| ExportError::MetadataRead {
         path: path.to_owned(),
         source: image::ImageError::IoError(source),
     })?;
+    let icc = read_icc_profile(&bytes).map_err(|reason| ExportError::IccRead {
+        path: path.to_owned(),
+        reason,
+    })?;
+    if !carry_descriptive {
+        return Ok(Metadata {
+            icc,
+            ..Metadata::default()
+        });
+    }
     let reader = ImageReader::new(Cursor::new(&bytes))
         .with_guessed_format()
         .map_err(|source| ExportError::MetadataRead {
@@ -288,7 +365,16 @@ fn read_metadata(path: &Path) -> Result<Metadata, ExportError> {
         path: path.to_owned(),
         reason,
     })?;
-    Ok(Metadata { exif, xmp })
+    let iptc = read_jpeg_iptc(&bytes).map_err(|reason| ExportError::IptcRead {
+        path: path.to_owned(),
+        reason,
+    })?;
+    Ok(Metadata {
+        exif,
+        xmp,
+        icc,
+        iptc,
+    })
 }
 
 // Grainfold exports display-order pixels, so retaining a camera-storage
@@ -354,6 +440,190 @@ fn normalize_exif_orientation(exif: &mut [u8]) {
         exif[entry_offset + 8..entry_offset + 12].copy_from_slice(value);
         return;
     }
+}
+
+fn read_icc_profile(bytes: &[u8]) -> Result<Option<IccProfile>, &'static str> {
+    if bytes.starts_with(&[0xff, 0xd8]) {
+        read_jpeg_icc(bytes)
+    } else if bytes.starts_with(PNG_SIGNATURE) {
+        read_png_icc(bytes)
+    } else {
+        Ok(None)
+    }
+}
+
+fn read_jpeg_icc(jpeg: &[u8]) -> Result<Option<IccProfile>, &'static str> {
+    let segments = read_jpeg_segments(jpeg)?;
+    let mut chunks: Vec<Option<Vec<u8>>> = Vec::new();
+
+    for (marker, payload) in segments {
+        if marker != 0xe2 || !payload.starts_with(JPEG_ICC_HEADER) {
+            continue;
+        }
+        let sequence = usize::from(*payload.get(12).ok_or("truncated JPEG ICC header")?);
+        let count = usize::from(*payload.get(13).ok_or("truncated JPEG ICC header")?);
+        if sequence == 0 || count == 0 || sequence > count {
+            return Err("invalid JPEG ICC chunk numbering");
+        }
+        if chunks.is_empty() {
+            chunks.resize_with(count, || None);
+        } else if chunks.len() != count {
+            return Err("inconsistent JPEG ICC chunk count");
+        }
+        if chunks[sequence - 1]
+            .replace(payload[14..].to_vec())
+            .is_some()
+        {
+            return Err("duplicate JPEG ICC chunk sequence number");
+        }
+    }
+
+    if chunks.is_empty() {
+        return Ok(None);
+    }
+    if chunks.iter().any(Option::is_none) {
+        return Err("incomplete JPEG ICC profile");
+    }
+    let size = chunks
+        .iter()
+        .map(|chunk| chunk.as_ref().expect("checked above").len())
+        .try_fold(0_usize, usize::checked_add)
+        .ok_or("JPEG ICC profile length overflow")?;
+    let mut data = Vec::with_capacity(size);
+    for chunk in chunks {
+        data.extend_from_slice(&chunk.expect("checked above"));
+    }
+    Ok(Some(IccProfile {
+        name: DEFAULT_ICC_PROFILE_NAME.to_vec(),
+        data,
+    }))
+}
+
+fn read_png_icc(png: &[u8]) -> Result<Option<IccProfile>, &'static str> {
+    let mut offset = PNG_SIGNATURE.len();
+    let mut profile = None;
+    while offset.checked_add(12).ok_or("PNG chunk offset overflow")? <= png.len() {
+        let length =
+            u32::from_be_bytes(png[offset..offset + 4].try_into().expect("four-byte slice"))
+                as usize;
+        let chunk_end = offset
+            .checked_add(12)
+            .and_then(|end| end.checked_add(length))
+            .filter(|end| *end <= png.len())
+            .ok_or("truncated PNG chunk")?;
+        let chunk_type = &png[offset + 4..offset + 8];
+        let data = &png[offset + 8..offset + 8 + length];
+        validate_png_crc(png, offset, length, chunk_type, data, chunk_end)?;
+
+        if chunk_type == b"iCCP" {
+            if profile.is_some() {
+                return Err("multiple PNG iCCP chunks");
+            }
+            let name_end = data
+                .iter()
+                .position(|byte| *byte == 0)
+                .ok_or("PNG iCCP profile name is not terminated")?;
+            if name_end == 0 || name_end > 79 {
+                return Err("invalid PNG iCCP profile name length");
+            }
+            let compression = *data
+                .get(name_end + 1)
+                .ok_or("missing PNG iCCP compression method")?;
+            if compression != 0 {
+                return Err("unsupported PNG iCCP compression method");
+            }
+            let compressed = data
+                .get(name_end + 2..)
+                .ok_or("truncated PNG iCCP profile")?;
+            let mut decoded = Vec::new();
+            ZlibDecoder::new(compressed)
+                .read_to_end(&mut decoded)
+                .map_err(|_| "invalid compressed PNG ICC profile")?;
+            profile = Some(IccProfile {
+                name: data[..name_end].to_vec(),
+                data: decoded,
+            });
+        }
+        offset = chunk_end;
+        if chunk_type == b"IEND" {
+            break;
+        }
+    }
+    Ok(profile)
+}
+
+fn read_jpeg_iptc(jpeg: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
+    if !jpeg.starts_with(&[0xff, 0xd8]) {
+        return Ok(Vec::new());
+    }
+    Ok(read_jpeg_segments(jpeg)?
+        .into_iter()
+        .filter(|(marker, payload)| *marker == 0xed && payload.starts_with(JPEG_IPTC_HEADER))
+        .map(|(_, payload)| payload.to_vec())
+        .collect())
+}
+
+fn read_jpeg_segments(jpeg: &[u8]) -> Result<Vec<(u8, &[u8])>, &'static str> {
+    if !jpeg.starts_with(&[0xff, 0xd8]) {
+        return Ok(Vec::new());
+    }
+    let mut segments = Vec::new();
+    let mut offset = 2;
+    while offset < jpeg.len() {
+        if jpeg[offset] != 0xff {
+            return Err("invalid JPEG marker sequence");
+        }
+        while jpeg.get(offset) == Some(&0xff) {
+            offset += 1;
+        }
+        let marker = *jpeg.get(offset).ok_or("truncated JPEG marker")?;
+        offset += 1;
+        if marker == 0xda || marker == 0xd9 {
+            break;
+        }
+        if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+            continue;
+        }
+        let length_bytes = jpeg
+            .get(offset..offset + 2)
+            .ok_or("truncated JPEG segment length")?;
+        let length = usize::from(u16::from_be_bytes(
+            length_bytes.try_into().expect("two-byte slice"),
+        ));
+        if length < 2 {
+            return Err("invalid JPEG segment length");
+        }
+        let payload_start = offset + 2;
+        let payload_end = offset
+            .checked_add(length)
+            .filter(|end| *end <= jpeg.len())
+            .ok_or("truncated JPEG segment")?;
+        segments.push((marker, &jpeg[payload_start..payload_end]));
+        offset = payload_end;
+    }
+    Ok(segments)
+}
+
+fn validate_png_crc(
+    png: &[u8],
+    offset: usize,
+    length: usize,
+    chunk_type: &[u8],
+    data: &[u8],
+    chunk_end: usize,
+) -> Result<(), &'static str> {
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(chunk_type);
+    crc.update(data);
+    let stored_crc = u32::from_be_bytes(
+        png[offset + 8 + length..chunk_end]
+            .try_into()
+            .expect("four-byte slice"),
+    );
+    if crc.finalize() != stored_crc {
+        return Err("PNG chunk has an invalid CRC");
+    }
+    Ok(())
 }
 
 fn read_xmp_packet(bytes: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
@@ -532,6 +802,12 @@ fn encode_rgba(
     format: ExportFormat,
     metadata: &Metadata,
 ) -> Result<Vec<u8>, ExportError> {
+    if format == ExportFormat::Png && !metadata.iptc.is_empty() {
+        return Err(ExportError::IptcEncode {
+            format,
+            reason: "JPEG Photoshop APP13 IPTC has no lossless PNG mapping",
+        });
+    }
     let mut encoded = Vec::new();
     let result = match format {
         ExportFormat::Png => {
@@ -563,6 +839,15 @@ fn encode_rgba(
     };
 
     result.map_err(|source| ExportError::Encode { format, source })?;
+    if let Some(icc) = &metadata.icc {
+        match format {
+            ExportFormat::Jpeg => insert_jpeg_icc(&mut encoded, &icc.data)?,
+            ExportFormat::Png => insert_png_icc(&mut encoded, icc)?,
+        }
+    }
+    if !metadata.iptc.is_empty() {
+        insert_jpeg_iptc(&mut encoded, &metadata.iptc)?;
+    }
     if let Some(xmp) = &metadata.xmp {
         match format {
             ExportFormat::Jpeg => insert_jpeg_xmp(&mut encoded, xmp)?,
@@ -570,6 +855,115 @@ fn encode_rgba(
         }
     }
     Ok(encoded)
+}
+
+fn insert_jpeg_icc(jpeg: &mut Vec<u8>, profile: &[u8]) -> Result<(), ExportError> {
+    let chunk_count = profile.len().div_ceil(MAX_JPEG_ICC_CHUNK).max(1);
+    let chunk_count_u8 = u8::try_from(chunk_count).map_err(|_| ExportError::IccEncode {
+        format: ExportFormat::Jpeg,
+        reason: "profile exceeds the JPEG ICC limit of 255 APP2 segments",
+    })?;
+    let mut segments = Vec::new();
+    for (index, chunk) in profile.chunks(MAX_JPEG_ICC_CHUNK).enumerate() {
+        append_jpeg_icc_segment(&mut segments, index, chunk_count_u8, chunk)?;
+    }
+    if profile.is_empty() {
+        append_jpeg_icc_segment(&mut segments, 0, 1, &[])?;
+    }
+    jpeg.splice(2..2, segments);
+    Ok(())
+}
+
+fn append_jpeg_icc_segment(
+    segments: &mut Vec<u8>,
+    index: usize,
+    chunk_count: u8,
+    chunk: &[u8],
+) -> Result<(), ExportError> {
+    let sequence = u8::try_from(index + 1).map_err(|_| ExportError::IccEncode {
+        format: ExportFormat::Jpeg,
+        reason: "profile exceeds the JPEG ICC limit of 255 APP2 segments",
+    })?;
+    let segment_len = u16::try_from(2 + JPEG_ICC_HEADER.len() + 2 + chunk.len()).map_err(|_| {
+        ExportError::IccEncode {
+            format: ExportFormat::Jpeg,
+            reason: "ICC chunk exceeds one JPEG APP2 segment",
+        }
+    })?;
+    segments.extend_from_slice(&[0xff, 0xe2]);
+    segments.extend_from_slice(&segment_len.to_be_bytes());
+    segments.extend_from_slice(JPEG_ICC_HEADER);
+    segments.extend_from_slice(&[sequence, chunk_count]);
+    segments.extend_from_slice(chunk);
+    Ok(())
+}
+
+fn insert_jpeg_iptc(jpeg: &mut Vec<u8>, payloads: &[Vec<u8>]) -> Result<(), ExportError> {
+    let mut segments = Vec::new();
+    for payload in payloads {
+        let segment_len = payload
+            .len()
+            .checked_add(2)
+            .and_then(|length| u16::try_from(length).ok())
+            .ok_or(ExportError::IptcEncode {
+                format: ExportFormat::Jpeg,
+                reason: "payload exceeds one JPEG APP13 segment",
+            })?;
+        segments.extend_from_slice(&[0xff, 0xed]);
+        segments.extend_from_slice(&segment_len.to_be_bytes());
+        segments.extend_from_slice(payload);
+    }
+    jpeg.splice(2..2, segments);
+    Ok(())
+}
+
+fn insert_png_icc(png: &mut Vec<u8>, profile: &IccProfile) -> Result<(), ExportError> {
+    if profile.name.is_empty()
+        || profile.name.len() > 79
+        || profile.name.contains(&0)
+        || profile.name.first() == Some(&b' ')
+        || profile.name.last() == Some(&b' ')
+    {
+        return Err(ExportError::IccEncode {
+            format: ExportFormat::Png,
+            reason: "invalid PNG iCCP profile name",
+        });
+    }
+    let mut compressor =
+        flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    compressor
+        .write_all(&profile.data)
+        .map_err(|_| ExportError::IccEncode {
+            format: ExportFormat::Png,
+            reason: "could not compress the ICC profile",
+        })?;
+    let compressed = compressor.finish().map_err(|_| ExportError::IccEncode {
+        format: ExportFormat::Png,
+        reason: "could not finish compressing the ICC profile",
+    })?;
+    let mut data = Vec::with_capacity(profile.name.len() + 2 + compressed.len());
+    data.extend_from_slice(&profile.name);
+    data.extend_from_slice(&[0, 0]);
+    data.extend_from_slice(&compressed);
+    let data_len = u32::try_from(data.len()).map_err(|_| ExportError::IccEncode {
+        format: ExportFormat::Png,
+        reason: "profile exceeds the PNG chunk size limit",
+    })?;
+    let idat = find_png_chunk(png, b"IDAT").ok_or(ExportError::IccEncode {
+        format: ExportFormat::Png,
+        reason: "encoder produced a PNG without an IDAT chunk",
+    })?;
+
+    let mut chunk = Vec::with_capacity(data.len() + 12);
+    chunk.extend_from_slice(&data_len.to_be_bytes());
+    chunk.extend_from_slice(b"iCCP");
+    chunk.extend_from_slice(&data);
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(b"iCCP");
+    crc.update(&data);
+    chunk.extend_from_slice(&crc.finalize().to_be_bytes());
+    png.splice(idat..idat, chunk);
+    Ok(())
 }
 
 fn insert_jpeg_xmp(jpeg: &mut Vec<u8>, xmp: &[u8]) -> Result<(), ExportError> {
@@ -688,6 +1082,12 @@ mod tests {
 
     const EXIF_DATE: &[u8] = b"2026:10:17 12:34:56\0";
     const XMP_PACKET: &[u8] = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:description>Known caption bytes</dc:description></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    const IPTC_PAYLOAD: &[u8] =
+        b"Photoshop 3.0\08BIM\x04\x04\0\0\0\0\0\x0c\x1c\x02\x78\0\x07caption";
+
+    fn icc_profile() -> Vec<u8> {
+        (0..1024).map(|index| (index % 251) as u8).collect()
+    }
 
     fn exif_date_chunk() -> Vec<u8> {
         let mut exif = Vec::new();
@@ -732,6 +1132,39 @@ mod tests {
         segment.extend_from_slice(JPEG_XMP_HEADER);
         segment.extend_from_slice(XMP_PACKET);
         bytes.splice(2..2, segment);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn jpeg_source_with_all_metadata(dir: &TempDir) -> PathBuf {
+        let path = source_with_metadata(dir);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let mut segments = Vec::new();
+        append_jpeg_icc_segment(&mut segments, 0, 1, &icc_profile()).unwrap();
+        let iptc_len = u16::try_from(IPTC_PAYLOAD.len() + 2).unwrap();
+        segments.extend_from_slice(&[0xff, 0xed]);
+        segments.extend_from_slice(&iptc_len.to_be_bytes());
+        segments.extend_from_slice(IPTC_PAYLOAD);
+        bytes.splice(2..2, segments);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn png_source_with_icc(dir: &TempDir) -> PathBuf {
+        let path = dir.join("source-icc.png");
+        let (width, height, rgba) = fixture();
+        let mut bytes = Vec::new();
+        PngEncoder::new(&mut bytes)
+            .write_image(&rgba, width, height, ExtendedColorType::Rgba8)
+            .unwrap();
+        insert_png_icc(
+            &mut bytes,
+            &IccProfile {
+                name: b"Test profile".to_vec(),
+                data: icc_profile(),
+            },
+        )
+        .unwrap();
         std::fs::write(&path, bytes).unwrap();
         path
     }
@@ -790,6 +1223,16 @@ mod tests {
             .with_guessed_format()
             .unwrap();
         reader.into_decoder().unwrap().xmp_metadata().unwrap()
+    }
+
+    fn read_icc(path: &Path) -> Option<Vec<u8>> {
+        read_icc_profile(&std::fs::read(path).unwrap())
+            .unwrap()
+            .map(|profile| profile.data)
+    }
+
+    fn read_iptc(path: &Path) -> Vec<Vec<u8>> {
+        read_jpeg_iptc(&std::fs::read(path).unwrap()).unwrap()
     }
 
     #[test]
@@ -954,34 +1397,23 @@ mod tests {
     }
 
     #[test]
-    fn strip_omits_exif_and_xmp_from_the_same_source() {
+    fn strip_keeps_icc_and_omits_exif_xmp_and_iptc() {
         let dir = TempDir::new();
-        let source = source_with_metadata(&dir);
+        let source = jpeg_source_with_all_metadata(&dir);
         let (width, height, rgba) = fixture();
-        let carried = dir.join("carried.png");
-        let stripped = dir.join("stripped.png");
+        let stripped = dir.join("stripped.jpg");
 
         export_rgba_with_metadata(
             width,
             height,
             &rgba,
-            ExportFormat::Png,
-            &carried,
-            MetadataPolicy::CarryFrom(&source),
-        )
-        .unwrap();
-        export_rgba_with_metadata(
-            width,
-            height,
-            &rgba,
-            ExportFormat::Png,
+            ExportFormat::Jpeg,
             &stripped,
-            MetadataPolicy::Strip,
+            MetadataPolicy::Strip(&source),
         )
         .unwrap();
 
-        assert_exif_date(&carried);
-        assert_eq!(read_xmp(&carried).as_deref(), Some(XMP_PACKET));
+        assert_eq!(read_icc(&stripped), Some(icc_profile()));
         let file = std::fs::File::open(&stripped).unwrap();
         assert!(
             exif::Reader::new()
@@ -990,6 +1422,111 @@ mod tests {
             "stripped output unexpectedly contains EXIF"
         );
         assert_eq!(read_xmp(&stripped), None);
+        assert!(read_iptc(&stripped).is_empty());
+    }
+
+    #[test]
+    fn jpeg_icc_is_byte_identical_under_strip() {
+        let dir = TempDir::new();
+        let source = jpeg_source_with_all_metadata(&dir);
+        let output = dir.join("icc-strip.jpg");
+        let (width, height, rgba) = fixture();
+
+        export_rgba_with_metadata(
+            width,
+            height,
+            &rgba,
+            ExportFormat::Jpeg,
+            &output,
+            MetadataPolicy::Strip(&source),
+        )
+        .unwrap();
+
+        assert_eq!(read_icc(&output), read_icc(&source));
+        assert_eq!(read_icc(&output), Some(icc_profile()));
+    }
+
+    #[test]
+    fn iptc_is_carried_or_stripped_according_to_policy() {
+        let dir = TempDir::new();
+        let source = jpeg_source_with_all_metadata(&dir);
+        let carried = dir.join("iptc-carried.jpg");
+        let stripped = dir.join("iptc-stripped.jpg");
+        let (width, height, rgba) = fixture();
+
+        export_rgba_with_metadata(
+            width,
+            height,
+            &rgba,
+            ExportFormat::Jpeg,
+            &carried,
+            MetadataPolicy::CarryFrom(&source),
+        )
+        .unwrap();
+        export_rgba_with_metadata(
+            width,
+            height,
+            &rgba,
+            ExportFormat::Jpeg,
+            &stripped,
+            MetadataPolicy::Strip(&source),
+        )
+        .unwrap();
+
+        assert_eq!(read_iptc(&carried), vec![IPTC_PAYLOAD.to_vec()]);
+        assert_eq!(read_icc(&carried), Some(icc_profile()));
+        assert!(read_iptc(&stripped).is_empty());
+        assert_eq!(read_icc(&stripped), Some(icc_profile()));
+    }
+
+    #[test]
+    fn png_iccp_is_byte_identical_under_both_policies() {
+        let dir = TempDir::new();
+        let source = png_source_with_icc(&dir);
+        let (width, height, rgba) = fixture();
+
+        for (name, policy) in [
+            ("icc-strip.png", MetadataPolicy::Strip(source.as_path())),
+            ("icc-carry.png", MetadataPolicy::CarryFrom(source.as_path())),
+        ] {
+            let output = dir.join(name);
+            export_rgba_with_metadata(width, height, &rgba, ExportFormat::Png, &output, policy)
+                .unwrap();
+            assert_eq!(read_icc(&output), Some(icc_profile()));
+        }
+    }
+
+    #[test]
+    fn jpeg_icc_profiles_are_split_and_reassembled_without_loss() {
+        let dir = TempDir::new();
+        let source = source_with_metadata(&dir);
+        let large_profile: Vec<u8> = (0..(MAX_JPEG_ICC_CHUNK * 2 + 17))
+            .map(|index| (index % 251) as u8)
+            .collect();
+        let mut source_bytes = std::fs::read(&source).unwrap();
+        insert_jpeg_icc(&mut source_bytes, &large_profile).unwrap();
+        std::fs::write(&source, source_bytes).unwrap();
+        let output = dir.join("large-icc.jpg");
+        let (width, height, rgba) = fixture();
+
+        export_rgba_with_metadata(
+            width,
+            height,
+            &rgba,
+            ExportFormat::Jpeg,
+            &output,
+            MetadataPolicy::Strip(&source),
+        )
+        .unwrap();
+
+        assert_eq!(read_icc(&output).as_deref(), Some(large_profile.as_slice()));
+        let output_bytes = std::fs::read(&output).unwrap();
+        let segment_count = read_jpeg_segments(&output_bytes)
+            .unwrap()
+            .into_iter()
+            .filter(|(marker, payload)| *marker == 0xe2 && payload.starts_with(JPEG_ICC_HEADER))
+            .count();
+        assert_eq!(segment_count, 3);
     }
 
     #[test]
@@ -999,7 +1536,7 @@ mod tests {
         let (width, height, rgba) = fixture();
 
         for (name, policy) in [
-            ("strip.png", MetadataPolicy::Strip),
+            ("strip.png", MetadataPolicy::Strip(source.as_path())),
             ("carry.png", MetadataPolicy::CarryFrom(source.as_path())),
         ] {
             let path = dir.join(name);

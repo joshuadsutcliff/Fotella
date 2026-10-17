@@ -15,11 +15,13 @@
 //! photo. The exporter refuses to overwrite, so a race with another writer
 //! costs a number, never a photo.
 //!
-//! [`MetadataChoice::Keep`] carries the original's EXIF and XMP through
-//! `MetadataPolicy::CarryFrom`; [`MetadataChoice::Strip`] writes pixels only.
-//! If the metadata cannot be carried the export fails with that reason. It is
-//! never retried stripped, because that would silently drop what the user
-//! asked to keep.
+//! [`MetadataChoice::Keep`] carries the original's EXIF, XMP, IPTC and ICC
+//! profile through `MetadataPolicy::CarryFrom`; [`MetadataChoice::Strip`]
+//! drops EXIF, XMP and IPTC through `MetadataPolicy::Strip` but still carries
+//! the ICC profile, because a stripped export must not shift colour. If the
+//! metadata cannot be carried the export fails with that reason. It is never
+//! retried stripped, because that would silently drop what the user asked to
+//! keep.
 
 use std::path::{Path, PathBuf};
 
@@ -72,7 +74,7 @@ impl EditStore for SidecarEdits {
         };
         let policy = match metadata {
             MetadataChoice::Keep => MetadataPolicy::CarryFrom(photo),
-            MetadataChoice::Strip => MetadataPolicy::Strip,
+            MetadataChoice::Strip => MetadataPolicy::Strip(photo),
         };
         for n in 1..=EXPORT_NAMES {
             let suffix = if n == 1 { String::new() } else { format!("-{n}") };
@@ -80,13 +82,32 @@ impl EditStore for SidecarEdits {
             match export_rgba_with_metadata(width, height, &rgba, format, &out, policy) {
                 Ok(()) => return Ok(out),
                 Err(ExportError::DestinationExists { .. }) => continue,
-                Err(e @ (ExportError::MetadataRead { .. } | ExportError::XmpRead { .. } | ExportError::XmpEncode { .. })) => {
-                    return Err(format!("{e}; not exported, so no metadata is lost. Mark it to strip to export it without"))
-                }
-                Err(e) => return Err(e.to_string()),
+                Err(e) => return Err(explain(&e, metadata)),
             }
         }
         Err(format!("{EXPORT_NAMES} exports of {stem} already exist"))
+    }
+}
+
+/// The message the user sees for a failed export. A metadata failure says the
+/// photo was not exported, so nothing was lost, and offers stripping only where
+/// stripping would help: the colour profile is kept under both choices, so an
+/// ICC failure is not escaped by stripping.
+fn explain(e: &ExportError, metadata: MetadataChoice) -> String {
+    use ExportError::*;
+    match e {
+        IccRead { .. } | IccEncode { .. } => format!(
+            "{e}; not exported, so no metadata is lost. The colour profile is kept even when stripping, so stripping will not help"
+        ),
+        MetadataRead { .. } | XmpRead { .. } | XmpEncode { .. } | IptcRead { .. } | IptcEncode { .. } => {
+            match metadata {
+                MetadataChoice::Keep => {
+                    format!("{e}; not exported, so no metadata is lost. Mark it to strip to export it without")
+                }
+                MetadataChoice::Strip => format!("{e}; not exported, so no metadata is lost"),
+            }
+        }
+        _ => e.to_string(),
     }
 }
 
@@ -247,5 +268,29 @@ mod tests {
         assert!(err.contains("not exported"), "{err}");
         assert!(!dir.join(EXPORT_DIR_NAME).join("a-grainfold.png").exists(), "no stripped copy was written instead");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn icc_and_iptc_failures_say_nothing_was_exported_and_offer_strip_only_where_it_helps() {
+        use MetadataChoice::{Keep, Strip};
+        let path = PathBuf::from("a.jpg");
+        let reason = "truncated";
+        let format = ExportFormat::Jpeg;
+        let icc = [ExportError::IccRead { path: path.clone(), reason }, ExportError::IccEncode { format, reason }];
+        let iptc = [ExportError::IptcRead { path, reason }, ExportError::IptcEncode { format, reason }];
+        for e in &icc {
+            for choice in [Keep, Strip] {
+                let msg = explain(e, choice);
+                assert!(msg.contains("not exported, so no metadata is lost"), "{msg}");
+                assert!(msg.contains("ICC") && msg.contains("stripping will not help"), "{msg}");
+            }
+        }
+        for e in &iptc {
+            let keep = explain(e, Keep);
+            assert!(keep.contains("IPTC") && keep.contains("not exported, so no metadata is lost"), "{keep}");
+            assert!(keep.contains("Mark it to strip"), "{keep}");
+            let strip = explain(e, Strip);
+            assert!(strip.contains("not exported") && !strip.contains("Mark it to strip"), "{strip}");
+        }
     }
 }

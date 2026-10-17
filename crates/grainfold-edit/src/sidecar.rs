@@ -37,7 +37,7 @@ use grainfold_catalog::PicasaIni;
 
 use crate::error::{EditError, Result};
 use crate::op::{Op, OpKind};
-use crate::record::{Applied, EditStack};
+use crate::record::{Applied, EditStack, ExportMetadata};
 
 /// The section-name prefix grainfold writes its edit stack under. The photo's
 /// file name is appended, e.g. `grainfold.edit:IMG_0001.JPG`, so each photo in
@@ -57,6 +57,18 @@ pub const REDO_SECTION_PREFIX: &str = "grainfold.redo:";
 /// The marker used in a serialised journal entry for a `previous` of `None`
 /// (the slot was at its identity before the edit).
 const NO_PREVIOUS: &str = "~";
+
+/// The key, inside the `[grainfold.edit:<file>]` section, under which the
+/// per-photo export metadata choice is persisted (round-7 decision 2). Only the
+/// non-default [`ExportMetadata::Strip`] is ever written, as `export_metadata=strip`;
+/// absence of the key means [`ExportMetadata::Carry`], so an unmarked photo
+/// adds nothing to its sidecar. The key lives in the existing edit section
+/// rather than a section of its own, per the coordinator's settled naming.
+pub const EXPORT_METADATA_KEY: &str = "export_metadata";
+
+/// The value written under [`EXPORT_METADATA_KEY`] when a photo is marked to
+/// strip its descriptive metadata on export.
+const EXPORT_METADATA_STRIP: &str = "strip";
 
 /// The section name grainfold uses for `filename`'s edit stack.
 pub fn edit_section(filename: &str) -> String {
@@ -121,10 +133,21 @@ fn parse_applied(value: &str) -> Result<Applied> {
 pub fn read_stack(ini: &PicasaIni, filename: &str) -> Result<EditStack> {
     let section_name = edit_section(filename);
     let mut ops: Vec<Op> = Vec::new();
+    let mut export_metadata = ExportMetadata::Carry;
     if let Some(section) = ini.section(&section_name) {
         for (key, value) in section.entries() {
-            if let Some(kind) = OpKind::from_key(key.trim()) {
+            let key = key.trim();
+            if let Some(kind) = OpKind::from_key(key) {
                 ops.push(Op::parse(kind, value)?);
+            } else if key == EXPORT_METADATA_KEY {
+                // The per-photo strip mark (round-7 decision 2). Only `strip`
+                // is ever written; absence means carry. Inference: any value
+                // other than exactly `strip` is read as carry rather than
+                // treated as an error, so a hand-edited or future value can
+                // never silently strip metadata the user did not ask to drop.
+                if value.trim() == EXPORT_METADATA_STRIP {
+                    export_metadata = ExportMetadata::Strip;
+                }
             }
             // A key we do not recognise inside our own section is left for a
             // future version; read_stack ignores it and the lossless writer
@@ -132,6 +155,7 @@ pub fn read_stack(ini: &PicasaIni, filename: &str) -> Result<EditStack> {
         }
     }
     let mut stack = EditStack::from_ops(ops)?;
+    stack.set_export_metadata(export_metadata);
 
     // Restore the undo journal, entries in index order so chronology is kept.
     let journal = read_journal(ini, filename)?;
@@ -193,6 +217,19 @@ pub fn write_stack(ini: &mut PicasaIni, filename: &str, stack: &EditStack) {
     for kind in OpKind::ALL {
         if stack.get(kind).is_none() {
             ini.remove(&section_name, kind.key());
+        }
+    }
+
+    // Persist the per-photo strip mark (round-7 decision 2) in the same edit
+    // section. Only the non-default `Strip` is written; `Carry` removes the
+    // key so an unmarked photo adds nothing and a cleared mark leaves no
+    // residue. We never write `keep`, which would churn every sidecar.
+    match stack.export_metadata() {
+        ExportMetadata::Strip => {
+            ini.set(&section_name, EXPORT_METADATA_KEY, EXPORT_METADATA_STRIP);
+        }
+        ExportMetadata::Carry => {
+            ini.remove(&section_name, EXPORT_METADATA_KEY);
         }
     }
 
