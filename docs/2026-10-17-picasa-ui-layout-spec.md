@@ -14,6 +14,60 @@ lives in the bottom status bar, not under the photo. Basic Fixes also contains R
 The point of matching Picasa is not nostalgia. Its layout is a solved information architecture, and matching it
 makes every test comparison meaningful.
 
+## Scale, alignment and sizing
+
+Josh, 2026-10-17: "Look at the scale, alignment, and overall sizing of the Picasa UI... Make sure they're
+user-friendly and dynamic in scale, based on resolution and window sizing."
+
+Measured from the captures at 2560 by 1440, which is the reference geometry. These are observations, not
+guesses, and every one of them is a ratio rather than a fixed pixel count so it can scale.
+
+| Element | Measured at 2560x1440 | Ratio | Scaling rule |
+|---|---|---|---|
+| Left rail width | 245 px | 9.6 percent of width | clamp to 180 to 360 px |
+| Menu bar plus toolbar height | 105 px | 7.3 percent of height | clamp to 72 to 132 px |
+| Folder header height | 125 px | 8.7 percent of height | clamp to 96 to 160 px |
+| Bottom facts strip | 115 px | 8.0 percent of height | clamp to 84 to 148 px |
+| Bottom tray row | 95 px | 6.6 percent of height | clamp to 72 to 124 px |
+| Main canvas width | 2315 px | 90.4 percent of width | 100 percent minus the rail |
+
+Rules that follow from those numbers, and that a fixed layout gets wrong:
+
+1. **One scale factor, computed once per resize.** Derive it from the shorter window dimension against the
+   2560x1440 reference, then clamp it so the interface never collapses on a small window or turns cartoonish on
+   a 6K display. Every band, row height, glyph and padding multiplies that factor. No element carries an
+   independent magic number.
+2. **Ratios before pixels.** A band is a share of the window, clamped, not a constant. The rail's 9.6 percent and
+   the two bottom rows' 6.6 and 8.0 percent are the starting points.
+3. **Typography scales with the factor, in steps.** Three or four discrete sizes, not continuous, so text stays
+   crisp. Body, secondary, header, and the folder title.
+4. **Alignment is a shared grid.** Left edges of the rail rows, the folder title, the first thumbnail column and
+   the facts strip text all sit on one gutter. Vertical rhythm comes from one row unit.
+5. **Nothing truncates silently.** Where a label does not fit, it ellipsises with the full text on hover.
+6. **Test at three sizes, not one.** A small laptop window, the 2560x1440 reference, and a large display. A layout
+   that only looks right at the capture size has not been made dynamic.
+
+## Palette
+
+Josh, 2026-10-17: "The palette should match Picasa."
+
+The captures show a pale grey interface, not a dark one: a light grey canvas, white or very light grey panels, a
+blue selection highlight, a muted blue strip, and green primary action buttons (Share). Sample the exact values
+from the captures rather than approximating from this paragraph, and record the sampled hex values in the theme
+module so they can be checked.
+
+This supersedes the earlier dark-surface non-goal. A dark theme may return later as a user option; Picasa parity
+comes first.
+
+## Button presentation
+
+Josh, 2026-10-17: "Buttons should be icons by default, with text togglable in toolbar settings menu."
+
+- Icons by default, matching the captures.
+- A **toolbar settings menu** toggles text labels on and off, applied live.
+- The same menu carries the filename-caption toggle.
+- Both preferences persist across restarts.
+
 ## Library screen
 
 Reading the outer frame, top to bottom.
@@ -151,4 +205,4 @@ album export, zoom, selection, navigation, folder filtering.
 
 - No web services, no Google account, no Picnik.
 - No new image maths. Building a control is not building the engine.
-- No theming beyond the existing dark surface.
+- No user-selectable themes yet. The Picasa palette is the only palette; a dark option can come later.
