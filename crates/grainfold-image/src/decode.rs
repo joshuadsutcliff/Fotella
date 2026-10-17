@@ -354,9 +354,9 @@ mod tests {
             // display image has it. This is the orientation matrix assertion.
             let got: Vec<[u8; 4]> = img
                 .rgba
-                .chunks_exact(4)
-                .map(|c| [c[0], c[1], c[2], c[3]])
-                .collect();
+                .as_chunks::<4>()
+                .0
+                .to_vec();
             assert_eq!(got, expected, "orientation {n}: pixels not in display order");
 
             // The explicit corner assertion the task calls for: display (0,0).

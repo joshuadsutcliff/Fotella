@@ -6,3 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# `image` supplies the two output codecs required by this crate. Keep the
+# dependency pinned and its feature set narrow so export behavior cannot drift
+# with an unrelated resolver update.
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }

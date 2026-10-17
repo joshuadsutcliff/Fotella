@@ -612,44 +612,40 @@ pub fn read_pmp_bytes(bytes: &[u8]) -> Result<PmpColumn, PmpError> {
         PmpTypeTag::U16 => {
             validate_fixed_payload_len(PmpTypeTag::U16, header.element_count, 2, payload.len())?;
             let mut vec = Vec::with_capacity(count);
-            for chunk in payload.chunks_exact(2) {
-                vec.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+            for chunk in payload.as_chunks::<2>().0 {
+                vec.push(u16::from_le_bytes(*chunk));
             }
             PmpColumnValues::U16(vec)
         }
         PmpTypeTag::U32 => {
             validate_fixed_payload_len(PmpTypeTag::U32, header.element_count, 4, payload.len())?;
             let mut vec = Vec::with_capacity(count);
-            for chunk in payload.chunks_exact(4) {
-                vec.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+            for chunk in payload.as_chunks::<4>().0 {
+                vec.push(u32::from_le_bytes(*chunk));
             }
             PmpColumnValues::U32(vec)
         }
         PmpTypeTag::U32Alt => {
             validate_fixed_payload_len(PmpTypeTag::U32Alt, header.element_count, 4, payload.len())?;
             let mut vec = Vec::with_capacity(count);
-            for chunk in payload.chunks_exact(4) {
-                vec.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+            for chunk in payload.as_chunks::<4>().0 {
+                vec.push(u32::from_le_bytes(*chunk));
             }
             PmpColumnValues::U32Alt(vec)
         }
         PmpTypeTag::F64 => {
             validate_fixed_payload_len(PmpTypeTag::F64, header.element_count, 8, payload.len())?;
             let mut vec = Vec::with_capacity(count);
-            for chunk in payload.chunks_exact(8) {
-                vec.push(f64::from_le_bytes([
-                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-                ]));
+            for chunk in payload.as_chunks::<8>().0 {
+                vec.push(f64::from_le_bytes(*chunk));
             }
             PmpColumnValues::F64(vec)
         }
         PmpTypeTag::U64 => {
             validate_fixed_payload_len(PmpTypeTag::U64, header.element_count, 8, payload.len())?;
             let mut vec = Vec::with_capacity(count);
-            for chunk in payload.chunks_exact(8) {
-                vec.push(u64::from_le_bytes([
-                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-                ]));
+            for chunk in payload.as_chunks::<8>().0 {
+                vec.push(u64::from_le_bytes(*chunk));
             }
             PmpColumnValues::U64(vec)
         }

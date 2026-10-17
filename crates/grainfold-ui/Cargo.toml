@@ -12,6 +12,9 @@ iced = { version = "0.14", features = ["image", "advanced"] }
 # Same `Bytes` iced_core uses (not re-exported), so thumbnail pixels are
 # shared with `image::Handle::from_rgba` without a copy. Resolves 1.12.1.
 bytes = "1"
+# The edit stack the lightbox edits and `apply`, which renders its preview.
+# No file IO: the sidecar and export sit behind `edit::EditStore`.
+grainfold-edit = { path = "../grainfold-edit" }
 
 [dev-dependencies]
 # The recorded fallback, used only by examples/egui_grid.rs so it never

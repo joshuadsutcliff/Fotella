@@ -11,13 +11,23 @@
 //! account, including the read-only evidence, is in
 //! `docs/reviews/2026-10-16-criterion-1-real-sidecar.md`.
 //!
+//! What "adding a caption" actually did to the sidecar is the surprising part, and worth stating
+//! because an earlier assumption had it wrong: for a JPEG, Picasa does NOT write a `caption=` key
+//! to the sidecar. It embeds the caption inside the image as XMP (`dc:description`) and IPTC
+//! (`Caption-Abstract`) and writes a `backuphash=` entry to the sidecar instead. The
+//! `after_caption` fixture bears this out: it carries `star=yes` and `backuphash=12061` and has
+//! no `caption=` line (see `every_picasa_written_sidecar_round_trips_byte_for_byte`). So the
+//! sidecar change from adding a caption is the appearance of `backuphash=`, not a `caption=` key.
+//!
 //! The fixtures are marked `-text` in `.gitattributes` so git cannot normalise their CRLF.
 
 use grainfold_catalog::PicasaIni;
 
 /// Written by Picasa after `photo_1.jpg` was starred. 25 bytes.
 const AFTER_STAR: &[u8] = include_bytes!("fixtures/picasa_written_after_star.ini");
-/// Written by Picasa after a caption was added to `photo_1.jpg`. 43 bytes.
+/// Written by Picasa after a caption was added to `photo_1.jpg`. 43 bytes. For a JPEG the caption
+/// is embedded in the image as XMP/IPTC, so this sidecar gains a `backuphash=` entry rather than a
+/// `caption=` key: it is `star=yes` plus `backuphash=12061`, with no caption line.
 const AFTER_CAPTION: &[u8] = include_bytes!("fixtures/picasa_written_after_caption.ini");
 /// Written by Picasa when it rewrote a file that already carried a grainfold edit section, after
 /// `photo_2.jpg` was rotated. 139 bytes.
@@ -47,6 +57,32 @@ fn every_picasa_written_sidecar_round_trips_byte_for_byte() {
             "{name} did not round-trip byte for byte against a Picasa-authored sidecar"
         );
     }
+}
+
+#[test]
+fn adding_a_jpeg_caption_writes_backuphash_not_a_caption_key() {
+    // The corrected assumption: for a JPEG, Picasa embeds the caption in the image as XMP/IPTC
+    // and records a backuphash in the sidecar, rather than writing a `caption=` key. The real
+    // after_caption fixture proves it: it gains `backuphash=` relative to after_star and carries
+    // no `caption=` line.
+    let caption = text(AFTER_CAPTION);
+    assert!(
+        !caption.contains("caption="),
+        "a real JPEG caption must NOT appear as a sidecar caption= key"
+    );
+    let doc = PicasaIni::parse(caption);
+    let section = doc.section("photo_1.jpg").expect("photo_1.jpg section");
+    assert_eq!(section.get("caption"), None, "no caption key in the sidecar");
+    assert_eq!(
+        section.get("backuphash"),
+        Some("12061"),
+        "adding a caption added a backuphash entry to the sidecar"
+    );
+
+    // And it is strictly after_star plus the backuphash line: starring wrote star=yes, captioning
+    // added backuphash, nothing else changed.
+    assert!(text(AFTER_STAR).contains("star=yes"));
+    assert_eq!(section.get("star"), Some("yes"));
 }
 
 #[test]

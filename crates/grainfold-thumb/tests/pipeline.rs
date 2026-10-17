@@ -241,11 +241,7 @@ fn thumbnails_are_correctly_oriented_for_all_eight_values() {
         let back = grainfold_image::decode_bytes(&thumb.png, "thumb.png").unwrap();
         assert_eq!((back.width, back.height), (w, h));
 
-        let got: Vec<[u8; 4]> = back
-            .rgba
-            .chunks_exact(4)
-            .map(|c| [c[0], c[1], c[2], c[3]])
-            .collect();
+        let got: Vec<[u8; 4]> = back.rgba.as_chunks::<4>().0.to_vec();
         assert_eq!(
             got, expected,
             "orientation {n}: thumbnail pixels not in display order"

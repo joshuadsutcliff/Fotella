@@ -4,9 +4,10 @@
 //! written to the rebuildable SQLite index, read back from the index, and
 //! handed to the `grainfold-ui` gallery. Thumbnails come from the
 //! `grainfold-thumb` packed cache. The index and the thumbnail cache live in
-//! the user cache directory, never inside the photo folder.
+//! the user cache directory, never inside the photo folder. Edits are the
+//! exception by design: they live in the folder's `.picasa.ini` (src/edits.rs).
 
-mod decode;
+mod edits;
 mod thumbs;
 
 use std::path::{Path, PathBuf};
@@ -15,12 +16,14 @@ use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use grainfold_catalog::{CatalogIndex, Scanner};
+use grainfold_ui::edit::EditStep;
 use grainfold_ui::gallery::{self, Entry};
 
+use crate::edits::SidecarEdits;
 use crate::thumbs::ThumbLoader;
 
-const USAGE: &str =
-    "usage: grainfold <folder> [--index <file.sqlite>] [--thumbs <dir>] [--workers <n>] [--smoke]";
+const USAGE: &str = "usage: grainfold <folder> [--index <file.sqlite>] [--thumbs <dir>] [--workers <n>] [--smoke] \
+     [--edit-script show,exposure=<stops>,undo,export]";
 /// Must match the edge the gallery requests thumbnails at, or every request
 /// bypasses the cache.
 const THUMB_EDGE: u32 = gallery::THUMB_EDGE;
@@ -31,6 +34,7 @@ struct Args {
     thumbs: Option<PathBuf>,
     workers: Option<usize>,
     smoke: bool,
+    edit_script: Vec<EditStep>,
 }
 
 fn parse_args() -> Result<Args> {
@@ -39,6 +43,7 @@ fn parse_args() -> Result<Args> {
     let mut thumbs = None;
     let mut workers = None;
     let mut smoke = false;
+    let mut edit_script = Vec::new();
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -46,6 +51,9 @@ fn parse_args() -> Result<Args> {
             "--thumbs" => thumbs = Some(PathBuf::from(it.next().context(USAGE)?)),
             "--workers" => workers = Some(it.next().context(USAGE)?.parse().context("--workers")?),
             "--smoke" => smoke = true,
+            "--edit-script" => {
+                edit_script = EditStep::parse_script(&it.next().context(USAGE)?).map_err(anyhow::Error::msg)?
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -55,7 +63,7 @@ fn parse_args() -> Result<Args> {
             _ => bail!("{USAGE}"),
         }
     }
-    Ok(Args { folder: folder.context(USAGE)?, index, thumbs, workers, smoke })
+    Ok(Args { folder: folder.context(USAGE)?, index, thumbs, workers, smoke, edit_script })
 }
 
 fn main() -> Result<()> {
@@ -96,8 +104,10 @@ fn main() -> Result<()> {
         title: format!("grainfold: {} ({} photos)", root.display(), entries.len()),
         entries,
         loader: loader.clone(),
+        edits: Arc::new(SidecarEdits),
         workers,
         smoke: args.smoke,
+        edit_script: args.edit_script,
     })?;
 
     let s = loader.finish().context("cannot flush thumbnail cache")?;

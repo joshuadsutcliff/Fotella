@@ -22,6 +22,24 @@
 //! loaded with keys the parser does NOT model, plus comments, blank lines, odd
 //! spacing and a face `rect64`, which is what proves the writer is lossless
 //! rather than merely re-emitting the keys it understands.
+//!
+//! # Caption caveat (corrected 2026-10-17)
+//!
+//! The `caption=%s` format string exists in the binary, but recovering a
+//! format string is not proof that Picasa writes that key to the sidecar for a
+//! given file type. For a JPEG, Picasa does NOT persist the caption as a
+//! sidecar `caption=` line: it embeds the caption *inside the image* as XMP
+//! (`dc:description`) and IPTC (`Caption-Abstract`), and writes a
+//! `backuphash=` entry to the sidecar pointing at the pre-edit backup instead.
+//! The real Picasa-written JPEG fixtures in `tests/picasa_real.rs` bear this
+//! out: `picasa_written_after_caption.ini` carries `star=yes` and
+//! `backuphash=12061` and NO `caption=` key after a caption was added. The
+//! `caption=Alfama rooftops` line in the reconstructed fixture below is
+//! therefore a synthetic stress key for exercising the lossless writer, not a
+//! faithful model of what Picasa writes to a JPEG's sidecar. The fixture is
+//! kept as-is on purpose: whether or not a real JPEG sidecar would carry the
+//! key, the writer must round-trip it byte for byte, which is the property
+//! under test here.
 
 use grainfold_catalog::{CatalogIndex, PicasaIni, ScanOptions, Scanner};
 use std::fs;
@@ -35,6 +53,13 @@ use std::io::Write;
 ///   - `thirdparty.tool.marker` (something another tool wrote)
 ///
 /// If any of these survive a parse+write unchanged, unknown-key fidelity holds.
+///
+/// NOTE on `caption=Alfama rooftops` below: this is a synthetic stress key, not
+/// a faithful model of real JPEG behaviour. Picasa does not write `caption=` to
+/// a JPEG's sidecar; it embeds the caption in the image as XMP/IPTC and writes
+/// `backuphash=` to the sidecar instead (see the file-level caption caveat and
+/// the real fixtures in `tests/picasa_real.rs`). The line is kept so the
+/// lossless writer is exercised against a `caption=` key regardless.
 const PICASA_INI: &str = "\
 [encoding]\r\n\
 utf8=1\r\n\

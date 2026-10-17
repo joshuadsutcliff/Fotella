@@ -1,7 +1,8 @@
 //! `grainfold-ui`: the UI layer.
 //!
 //! [`gallery`] is the walking skeleton window: a zoomable grid and a
-//! lightbox. [`photo_grid`] is the grid as one custom iced widget, drawn from
+//! lightbox, with an exposure edit, undo and export behind the
+//! [`edit::EditStore`] seam. [`photo_grid`] is the grid as one custom iced widget, drawn from
 //! the toolkit independent layout maths in [`grid`]. [`loader`] decodes off
 //! the UI thread through a caller supplied [`loader::Loader`].
 //!
@@ -13,6 +14,7 @@
 //! `Areas/Work/Projects/Grainfold/Design/2026-10-15-Ratified-Design-and-Build-Plan.md`.
 
 pub mod bench;
+pub mod edit;
 pub mod gallery;
 pub mod grid;
 pub mod loader;

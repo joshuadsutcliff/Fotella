@@ -248,3 +248,243 @@ vignette=0.3\r\n";
     // And the lossless writer still has it.
     assert!(ini.to_string_lossless().contains("vignette=0.3"));
 }
+
+// ---- Durable undo across a simulated restart ----
+
+/// The round-4 decision-1 property: an edit and its undo history survive an app
+/// restart. We apply an op, persist the stack to a sidecar, drop *all*
+/// in-memory state (the stack and the Applied record), reload only from the
+/// sidecar text, and then successfully undo using the reloaded stack's own
+/// journal. No in-memory handle is carried across the "restart".
+#[test]
+fn undo_survives_a_persist_drop_reload_cycle() {
+    // Session one: edit exposure, persist to the sidecar, then throw the stack
+    // away entirely. The only thing that crosses the restart is the ini text.
+    let sidecar_text = {
+        let mut ini = PicasaIni::parse(SIDECAR);
+        let mut stack = EditStack::new();
+        stack.set(Op::Exposure(0.75)).unwrap();
+        assert_eq!(stack.get(OpKind::Exposure), Some(Op::Exposure(0.75)));
+        assert_eq!(stack.journal().len(), 1, "the edit was journalled");
+        write_stack(&mut ini, "IMG_0001.JPG", &stack);
+        let out = ini.to_string_lossless();
+        // The journal is persisted in its own section beside the edit state.
+        assert!(out.contains("[grainfold.undo:IMG_0001.JPG]\r\n"), "undo section written");
+        assert!(out.contains("exposure=0.75\r\n"), "edit state written");
+        out
+        // `ini` and `stack` are dropped here: no in-memory undo state remains.
+    };
+
+    // Session two: a fresh process parses the sidecar from scratch.
+    let ini = PicasaIni::parse(&sidecar_text);
+    let mut reloaded = read_stack(&ini, "IMG_0001.JPG").unwrap();
+
+    // The edit is still there after the restart.
+    assert_eq!(reloaded.get(OpKind::Exposure), Some(Op::Exposure(0.75)));
+    // And so is the undo history: the journal was restored from the sidecar.
+    assert_eq!(reloaded.journal().len(), 1, "journal restored after reload");
+
+    // Undo now works using only the reloaded stack's own durable journal.
+    let undone = reloaded.undo().unwrap();
+    assert_eq!(undone, Some(grainfold_edit::Applied {
+        op: Op::Exposure(0.75),
+        previous: None,
+    }));
+    assert_eq!(reloaded.get(OpKind::Exposure), None, "undo removed the edit");
+    assert!(reloaded.journal_is_empty(), "journal is empty after undoing its only entry");
+
+    // A second undo is a no-op: nothing left to undo.
+    assert_eq!(reloaded.undo().unwrap(), None);
+}
+
+/// A multi-step journal survives the reload with its chronology intact, and
+/// undo peels edits back in reverse order exactly as it would in one session.
+#[test]
+fn a_multi_step_journal_round_trips_and_undoes_in_order() {
+    let mut ini = PicasaIni::parse(SIDECAR);
+    let mut stack = EditStack::new();
+    stack.set(Op::Exposure(0.5)).unwrap();
+    stack.set(Op::Exposure(1.5)).unwrap(); // replaces, previous = 0.5
+    stack.set(Op::Saturation(1.4)).unwrap();
+    write_stack(&mut ini, "IMG_0001.JPG", &stack);
+
+    // Drop and reload.
+    let out = ini.to_string_lossless();
+    let reparsed = PicasaIni::parse(&out);
+    let mut reloaded = read_stack(&reparsed, "IMG_0001.JPG").unwrap();
+    assert_eq!(reloaded, stack, "full stack incl. journal round-trips");
+    assert_eq!(reloaded.journal().len(), 3);
+
+    // Undo the saturation (most recent), then the exposure change (1.5 -> 0.5).
+    reloaded.undo().unwrap();
+    assert_eq!(reloaded.get(OpKind::Saturation), None);
+    assert_eq!(reloaded.get(OpKind::Exposure), Some(Op::Exposure(1.5)));
+    reloaded.undo().unwrap();
+    assert_eq!(reloaded.get(OpKind::Exposure), Some(Op::Exposure(0.5)));
+    reloaded.undo().unwrap();
+    assert_eq!(reloaded.get(OpKind::Exposure), None, "back to original");
+    assert!(reloaded.is_empty());
+}
+
+// ---- Render: apply the stack to pixels ----
+
+use grainfold_edit::apply;
+
+/// Build a small asymmetric RGBA8 gradient so geometry changes are detectable.
+fn gradient(w: u32, h: u32) -> Vec<u8> {
+    let mut buf = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            buf.push((x * 10 + 1) as u8);
+            buf.push((y * 10 + 1) as u8);
+            buf.push(100);
+            buf.push(255);
+        }
+    }
+    buf
+}
+
+#[test]
+fn a_no_op_stack_is_the_identity() {
+    let (w, h) = (6, 4);
+    let src = gradient(w, h);
+    let (ow, oh, out) = apply(&EditStack::new(), w, h, &src);
+    assert_eq!((ow, oh), (w, h), "no-op keeps dimensions");
+    assert_eq!(out, src, "no-op returns the input pixels unchanged");
+}
+
+#[test]
+fn rotate_90_and_270_swap_dimensions_180_keeps_them() {
+    let (w, h) = (6, 4);
+    let src = gradient(w, h);
+
+    let mut s90 = EditStack::new();
+    s90.set(Op::Rotate(Rotate::Cw90)).unwrap();
+    let (w90, h90, _) = apply(&s90, w, h, &src);
+    assert_eq!((w90, h90), (h, w), "90 degrees swaps width and height");
+
+    let mut s180 = EditStack::new();
+    s180.set(Op::Rotate(Rotate::Cw180)).unwrap();
+    let (w180, h180, b180) = apply(&s180, w, h, &src);
+    assert_eq!((w180, h180), (w, h), "180 degrees keeps dimensions");
+
+    let mut s270 = EditStack::new();
+    s270.set(Op::Rotate(Rotate::Cw270)).unwrap();
+    let (w270, h270, _) = apply(&s270, w, h, &src);
+    assert_eq!((w270, h270), (h, w), "270 degrees swaps width and height");
+
+    // 180 twice is the identity, proving the remap is exact, not merely sized.
+    let (_, _, back) = apply(&s180, w180, h180, &b180);
+    assert_eq!(back, src, "rotating 180 twice returns the original pixels");
+
+    // The top-left of a 90-degree rotate is the source's bottom-left corner.
+    let (rw, _rh, r90) = apply(&s90, w, h, &src);
+    let bottom_left = {
+        let i = (((h - 1) * w) * 4) as usize;
+        &src[i..i + 4]
+    };
+    assert_eq!(&r90[0..4], bottom_left, "Cw90 top-left is the source bottom-left");
+    assert_eq!(rw, h);
+}
+
+#[test]
+fn crop_changes_dimensions_to_the_cropped_rectangle() {
+    let (w, h) = (10, 10);
+    let src = gradient(w, h);
+    let mut stack = EditStack::new();
+    // Crop the centre half: (0.25,0.25) size (0.5,0.5) -> 5x5 of a 10x10 image.
+    stack
+        .set(Op::Crop(CropRect { x: 0.25, y: 0.25, w: 0.5, h: 0.5 }))
+        .unwrap();
+    let (cw, ch, out) = apply(&stack, w, h, &src);
+    assert_eq!((cw, ch), (5, 5), "crop shrinks to the cropped rectangle");
+    assert_eq!(out.len() as u32, cw * ch * 4);
+    // Top-left of the crop is source pixel (3, 3) because 0.25*10 rounds to 3
+    // (round-half-to-even on .5 lands differently, so assert the actual mapping).
+    let sx = (0.25f32 * 10.0).round() as u32;
+    let sy = (0.25f32 * 10.0).round() as u32;
+    let si = ((sy * w + sx) * 4) as usize;
+    assert_eq!(&out[0..4], &src[si..si + 4], "crop origin maps to the right source pixel");
+}
+
+#[test]
+fn straighten_grows_the_canvas_to_the_rotated_bounding_box() {
+    let (w, h) = (20, 10);
+    let src = gradient(w, h);
+    let mut stack = EditStack::new();
+    stack.set(Op::Straighten(15.0)).unwrap();
+    let (sw, sh, out) = apply(&stack, w, h, &src);
+    assert!(sw >= w && sh >= h, "straighten grows the canvas: {sw}x{sh} vs {w}x{h}");
+    assert_eq!(out.len() as u32, sw * sh * 4);
+    // A corner the source cannot cover is transparent fill.
+    assert_eq!(out[3], 0, "exposed corner is transparent after straighten");
+}
+
+#[test]
+fn tone_and_colour_ops_change_pixels_without_resizing() {
+    let (w, h) = (8, 8);
+    let src = gradient(w, h);
+
+    for op in [
+        Op::Exposure(1.0),
+        Op::Contrast(1.5),
+        Op::WhiteBalance(80.0),
+        Op::Saturation(0.0),
+    ] {
+        let mut stack = EditStack::new();
+        stack.set(op).unwrap();
+        let (ow, oh, out) = apply(&stack, w, h, &src);
+        assert_eq!((ow, oh), (w, h), "{op:?} must not resize");
+        assert_ne!(out, src, "{op:?} must change at least some pixels");
+    }
+
+    // Exposure +1 stop doubles a mid value and saturates a bright one.
+    let mut expo = EditStack::new();
+    expo.set(Op::Exposure(1.0)).unwrap();
+    let (_, _, out) = apply(&expo, w, h, &src);
+    // src pixel (1,0) red is 1*10+1 = 11; doubled -> 22. Pixel (1,0) is index
+    // 1, so its red byte is at offset 4 in the RGBA buffer.
+    let i = 4usize;
+    assert_eq!(out[i], 22, "exposure +1 stop doubles the red channel");
+
+    // Saturation 0 makes every channel equal the pixel's luma (greyscale).
+    let mut desat = EditStack::new();
+    desat.set(Op::Saturation(0.0)).unwrap();
+    let (_, _, g) = apply(&desat, w, h, &src);
+    for px in g.as_chunks::<4>().0 {
+        assert_eq!(px[0], px[1], "greyscale: R == G");
+        assert_eq!(px[1], px[2], "greyscale: G == B");
+    }
+}
+
+#[test]
+fn geometry_runs_before_tone_so_crop_then_rotate_compose() {
+    // A stack with crop + rotate + exposure applies geometry first (rotate then
+    // crop per canonical order) then tone, and the result is sized by the
+    // geometry alone.
+    let (w, h) = (12, 8);
+    let src = gradient(w, h);
+    let mut stack = EditStack::new();
+    stack.set(Op::Rotate(Rotate::Cw90)).unwrap(); // 12x8 -> 8x12
+    stack
+        .set(Op::Crop(CropRect { x: 0.0, y: 0.0, w: 0.5, h: 0.5 }))
+        .unwrap(); // -> 4x6
+    stack.set(Op::Exposure(0.0)).unwrap(); // identity, dropped by the stack
+    let (ow, oh, out) = apply(&stack, w, h, &src);
+    assert_eq!((ow, oh), (4, 6), "rotate then crop: 12x8 -> 8x12 -> 4x6");
+    assert_eq!(out.len() as u32, ow * oh * 4);
+}
+
+#[test]
+fn apply_is_safe_on_a_mismatched_buffer() {
+    // A buffer whose length does not match the dimensions is returned as-is
+    // rather than panicking, so a bad caller cannot crash the render.
+    let stack = {
+        let mut s = EditStack::new();
+        s.set(Op::Rotate(Rotate::Cw90)).unwrap();
+        s
+    };
+    let (ow, oh, out) = apply(&stack, 4, 4, &[0u8; 10]);
+    assert_eq!((ow, oh), (4, 4));
+    assert_eq!(out, vec![0u8; 10]);
+}

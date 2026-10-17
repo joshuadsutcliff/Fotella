@@ -13,20 +13,17 @@
 //! pipeline serves the newest request first and skips cells the user has
 //! scrolled past, and `ThumbPool` is a plain FIFO.
 //!
-//! On a miss the source goes through [`decode`], which applies the EXIF
-//! orientation that `grainfold_thumb::generate` does not and shrinks with
-//! `image`'s area filter, then is stored as a fast-compressed PNG. That is not
-//! `grainfold_thumb::thumbnail_from_rgba`'s Lanczos3 pass: on the 1,127-photo
-//! corpus at 9 threads, Lanczos3 from a 512 px pre-shrink took 2,733 to
-//! 2,772 ms against 1,837 to 1,905 ms for this path, for the same PNG size.
+//! On a miss the source goes through [`decode`]: `grainfold_image::decode_file`
+//! returns display-order pixels with the EXIF orientation applied, and this
+//! module shrinks them with `image`'s area filter and stores a fast-compressed
+//! PNG. That is not `grainfold_thumb::thumbnail_from_rgba`'s Lanczos3 pass,
+//! which measured about 45 percent slower on the 1,127-photo corpus.
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use grainfold_thumb::{ThumbCache, ThumbError, ThumbKey, Thumbnail};
 use grainfold_ui::loader::{Decoded, Loader};
-
-use crate::decode::decode;
 
 /// Inserts between index flushes, so a crash mid-way through a cold run loses
 /// at most this many thumbnails. Each flush rewrites 36 bytes per entry.
@@ -137,6 +134,19 @@ impl Loader for ThumbLoader {
             decode(path, max_edge)
         }
     }
+}
+
+/// Decode `path` to display-order RGBA8 no larger than `max_edge` on either
+/// side. Smaller images are not upscaled.
+pub fn decode(path: &Path, max_edge: u32) -> Result<Decoded, String> {
+    let d = grainfold_image::decode_file(path).map_err(|e| e.to_string())?;
+    if d.width <= max_edge && d.height <= max_edge {
+        return Ok(Decoded { width: d.width, height: d.height, rgba: d.rgba });
+    }
+    let img = image::RgbaImage::from_raw(d.width, d.height, d.rgba).ok_or("decoded buffer has the wrong length")?;
+    // DynamicImage::thumbnail keeps the aspect ratio; imageops::thumbnail does not.
+    let small = image::DynamicImage::ImageRgba8(img).thumbnail(max_edge, max_edge).into_rgba8();
+    Ok(Decoded { width: small.width(), height: small.height(), rgba: small.into_raw() })
 }
 
 fn to_png(d: &Decoded) -> Result<Vec<u8>, String> {
@@ -253,6 +263,26 @@ mod tests {
         drop(l);
         let d = ThumbLoader::open(&cache, 256).unwrap().load(&photo, 256).unwrap();
         assert_eq!((d.width, d.height), (32, 64), "the cached thumbnail is already rotated");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn decode_downscales_to_the_edge_and_reports_failures() {
+        let dir = tempdir("decode");
+        let p = dir.join("wide.png");
+        image::RgbaImage::new(1000, 500).save(&p).unwrap();
+        let d = decode(&p, 256).unwrap();
+        assert_eq!((d.width, d.height), (256, 128));
+        assert_eq!(d.rgba.len(), 256 * 128 * 4);
+        // Small images are not upscaled, and u32::MAX means full size.
+        let d = decode(&p, 4096).unwrap();
+        assert_eq!((d.width, d.height), (1000, 500));
+        assert_eq!((decode(&p, u32::MAX).unwrap().width), 1000);
+
+        let bad = dir.join("bad.jpg");
+        std::fs::write(&bad, b"not a jpeg").unwrap();
+        assert!(decode(&bad, 256).is_err());
+        assert!(decode(&dir.join("missing.jpg"), 256).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

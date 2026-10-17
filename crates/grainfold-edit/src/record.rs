@@ -9,9 +9,20 @@
 //!
 //! This is why [`set`](EditStack::set) returns an [`Applied`] record carrying
 //! both the new operation and the value that was there before. A UI keeps those
-//! records to drive undo/redo; the sidecar keeps only the current stack,
-//! because the sidecar is durability (design: `.picasa.ini` is the durability
-//! path), not an undo journal.
+//! records to drive undo/redo.
+//!
+//! # Durable undo (round-4 decision 1)
+//!
+//! The undo history used to live only in memory, held by the UI, so closing
+//! the app lost it: a reopened photo kept its *current* edit but could no
+//! longer be undone. Josh's round-4 decision makes undo survive a restart. The
+//! stack therefore keeps its own [`Applied`] journal in a `journal` field, and
+//! the sidecar persists it under a `[grainfold.undo:<file>]` section beside the
+//! `[grainfold.edit:<file>]` state section. A reload reconstructs both: the
+//! current stack from the edit section and the journal from the undo section,
+//! so [`undo`](EditStack::undo) works immediately after the app is reopened.
+//! `.picasa.ini` stays the single durability path (design sections 6 and 10);
+//! the journal is simply a second section in the same sidecar, not a new file.
 
 use crate::error::Result;
 use crate::op::{Op, OpKind};
@@ -36,15 +47,26 @@ pub struct Applied {
 /// Invariant: at most one [`Op`] per [`OpKind`], and no identity ops are
 /// stored. Setting an op to its identity removes it, so a reset stack is empty
 /// and serialises to nothing.
+///
+/// The stack also carries a durable undo `journal`: every [`set`](Self::set)
+/// pushes the [`Applied`] record it produced, and [`undo`](Self::undo) pops the
+/// last one and reverses it. The journal is persisted to and restored from the
+/// sidecar (see the module docs), so undo survives an app restart. Two stacks
+/// compare equal when both their ops and their journals match, so a reload
+/// round-trip can be asserted exactly.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EditStack {
     ops: Vec<Op>,
+    journal: Vec<Applied>,
 }
 
 impl EditStack {
     /// An empty stack: the photo is shown exactly as decoded.
     pub fn new() -> Self {
-        EditStack { ops: Vec::new() }
+        EditStack {
+            ops: Vec::new(),
+            journal: Vec::new(),
+        }
     }
 
     /// Whether the stack has no operations (the photo is unedited).
@@ -71,11 +93,15 @@ impl EditStack {
     /// Set an operation, validating it against its local bounds first.
     ///
     /// Returns an [`Applied`] record carrying the value that was replaced, so
-    /// the caller can undo. If `op` is at its identity it is not stored and the
-    /// slot is cleared, so a reset leaves no residue. Setting the same kind
-    /// again replaces in place, keeping at most one op per kind. Ops are kept
-    /// in canonical [`OpKind::ALL`] order internally, so two stacks with the
-    /// same operations compare equal regardless of the order they were set in.
+    /// the caller can undo. The same record is also pushed onto the stack's
+    /// durable undo [`journal`](Self::journal), so [`undo`](Self::undo) can
+    /// reverse it later even after the stack has been persisted and reloaded.
+    /// If `op` is at its identity it is not stored and the slot is cleared, so
+    /// a reset leaves no residue, but the journal still records the transition
+    /// so the identity set can itself be undone. Setting the same kind again
+    /// replaces in place, keeping at most one op per kind. Ops are kept in
+    /// canonical [`OpKind::ALL`] order internally, so two stacks with the same
+    /// operations compare equal regardless of the order they were set in.
     pub fn set(&mut self, op: Op) -> Result<Applied> {
         let op = op.validate()?;
         let kind = op.kind();
@@ -86,7 +112,9 @@ impl EditStack {
             self.ops.push(op);
             self.canonicalize();
         }
-        Ok(Applied { op, previous })
+        let applied = Applied { op, previous };
+        self.journal.push(applied);
+        Ok(applied)
     }
 
     /// Reorder the internal op list into canonical [`OpKind::ALL`] order.
@@ -98,6 +126,11 @@ impl EditStack {
     /// Restore the slot to the `previous` value captured in an [`Applied`]
     /// record, undoing exactly that edit. Because the original value is stored,
     /// this is lossless and needs no inverse operation.
+    ///
+    /// This operates on the stack's *ops* only; it does not touch the journal,
+    /// so a caller holding an [`Applied`] in memory can replay history exactly
+    /// as before. To undo the most recent edit using the stack's own durable
+    /// journal (the path that survives a restart), use [`undo`](Self::undo).
     pub fn restore(&mut self, applied: &Applied) -> Result<()> {
         let kind = applied.op.kind();
         self.ops.retain(|o| o.kind() != kind);
@@ -108,6 +141,46 @@ impl EditStack {
             }
         }
         Ok(())
+    }
+
+    /// Undo the most recent edit using the stack's own durable journal, popping
+    /// its last [`Applied`] record and restoring the prior value. Returns the
+    /// record that was undone, or `None` if the journal is empty (nothing to
+    /// undo).
+    ///
+    /// This is the durable-undo entry point: because the journal is persisted
+    /// to the sidecar and rebuilt on load, `undo` works immediately after the
+    /// app is closed and reopened, with no in-memory state carried across the
+    /// restart. It is implemented on top of [`restore`](Self::restore) so the
+    /// reversal maths is shared and stays lossless.
+    pub fn undo(&mut self) -> Result<Option<Applied>> {
+        match self.journal.pop() {
+            Some(applied) => {
+                self.restore(&applied)?;
+                Ok(Some(applied))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// The durable undo journal in chronological order (oldest first). Each
+    /// entry is an [`Applied`] record produced by a [`set`](Self::set). This is
+    /// what the sidecar persists and what a reload restores.
+    pub fn journal(&self) -> &[Applied] {
+        &self.journal
+    }
+
+    /// Whether the undo journal is empty (nothing to undo).
+    pub fn journal_is_empty(&self) -> bool {
+        self.journal.is_empty()
+    }
+
+    /// Replace the undo journal wholesale, used by the sidecar reader to
+    /// reinstate a persisted journal on load. The ops themselves come from the
+    /// edit section; this reinstates the history so [`undo`](Self::undo) picks
+    /// up exactly where it left off before the restart.
+    pub fn set_journal(&mut self, journal: Vec<Applied>) {
+        self.journal = journal;
     }
 
     /// Clear an operation of the given kind, returning what was there.
@@ -124,11 +197,16 @@ impl EditStack {
 
     /// Build a stack from an iterator of operations, validating each and
     /// keeping the last one set for any repeated kind.
+    ///
+    /// Reconstruction is not a user edit, so it does not populate the undo
+    /// journal: the sidecar reader rebuilds the ops with this and then restores
+    /// the persisted journal separately via [`set_journal`](Self::set_journal).
     pub fn from_ops<I: IntoIterator<Item = Op>>(ops: I) -> Result<Self> {
         let mut stack = EditStack::new();
         for op in ops {
             stack.set(op)?;
         }
+        stack.journal.clear();
         Ok(stack)
     }
 }

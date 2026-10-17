@@ -5,13 +5,21 @@
 //! the selection in the grid and step through photos in the lightbox. Escape
 //! closes it. Thumbnails and full images are decoded by a [`Loader`] on
 //! worker threads; this module only turns finished pixels into GPU handles.
+//!
+//! The lightbox edits exposure. Dragging the slider re-renders the preview
+//! with [`grainfold_edit::apply`] on a worker thread, at most one render in
+//! flight; releasing it records one undo journal entry and saves through the
+//! [`EditStore`]. Undo (the button or Cmd/Ctrl+Z) pops that journal, which
+//! the store persists, so it still works after a restart.
 
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
 use bytes::Bytes;
+use grainfold_edit::{EditStack, Op, OpKind};
 use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, key::Named, Key};
 use iced::widget::image::Handle;
@@ -19,6 +27,7 @@ use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::{button, center, column, container, image, opaque, row, scrollable, slider, stack, text};
 use iced::{window, Color, ContentFit, Element, Length, Size, Subscription, Task};
 
+use crate::edit::{EditStep, EditStore};
 use crate::grid::GridSpec;
 use crate::loader::{Decoded, Loaded, Loader, Pipeline};
 use crate::photo_grid::{CellSource, PhotoGrid, Press, Thumb, Tile, Visible};
@@ -53,12 +62,19 @@ pub struct Config {
     pub title: String,
     pub entries: Vec<Entry>,
     pub loader: Arc<dyn Loader>,
+    /// Where the lightbox reads, saves and exports edits.
+    pub edits: Arc<dyn EditStore>,
     /// Decode threads for thumbnails.
     pub workers: usize,
     /// Scripted run for verification: wait for the first screen, open the
     /// lightbox on item 0, step once, then load every thumbnail, print
     /// `SMOKE` timing lines and exit.
     pub smoke: bool,
+    /// Scripted edit run for verification: open the lightbox on item 0, run
+    /// these steps in order, printing an `EDIT` line for each, and exit. An
+    /// `open=<n>` step moves to item n instead.
+    /// Empty for a normal run.
+    pub edit_script: Vec<EditStep>,
 }
 
 /// Open the gallery window. Blocks until it is closed.
@@ -89,8 +105,26 @@ enum SmokeStep {
 
 struct Lightbox {
     index: usize,
+    /// Tags worker results, so a render or export for a lightbox since closed
+    /// or reopened is dropped.
+    serial: u64,
+    /// The rendered preview, edits applied.
     image: Option<Result<Thumb, String>>,
     opened: Instant,
+    /// The decoded photo before edits, kept to re-render the preview.
+    base: Option<Arc<Decoded>>,
+    /// The stored stack, or why it could not be read. Editing is off on an
+    /// error, so a sidecar grainfold cannot parse is never written over.
+    stack: Result<EditStack, String>,
+    /// The slider, in stops. Differs from the stack only mid-drag.
+    exposure: f32,
+    rendering: bool,
+    /// The slider moved while a render was in flight; render again after it.
+    dirty: bool,
+    exporting: bool,
+    status: String,
+    /// Mean RGB of the last rendered preview, reported by the edit script.
+    mean: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -100,10 +134,19 @@ enum Message {
     Press(Press),
     /// A frame is due while thumbnails are pending: drain finished ones.
     Frame,
-    Full(usize, Arc<Result<Decoded, String>>),
+    Full(u64, Arc<Result<Decoded, String>>),
     Key(keyboard::Event),
     Step(isize),
     Close,
+    /// The exposure slider moved, in stops.
+    Exposure(f32),
+    /// The exposure slider was released: record and save the edit.
+    CommitExposure,
+    /// A preview render finished, with its mean RGB. `None` if the worker died.
+    Rendered(u64, Option<Arc<(Decoded, f64)>>),
+    Undo,
+    Export,
+    Exported(u64, Result<PathBuf, String>),
 }
 
 struct Gallery {
@@ -124,6 +167,9 @@ struct Gallery {
     ready: usize,
     failed: usize,
     smoke: Option<SmokeStep>,
+    /// Remaining steps of a scripted edit run, if this is one.
+    script: Option<VecDeque<EditStep>>,
+    serial: u64,
 }
 
 impl Gallery {
@@ -133,7 +179,8 @@ impl Gallery {
         let pipeline = Pipeline::new(paths, config.loader.clone(), THUMB_EDGE, config.workers, tx);
         let n = config.entries.len();
         let smoke = config.smoke.then_some(SmokeStep::FirstScreen);
-        let g = Gallery {
+        let script = (!config.edit_script.is_empty()).then(|| config.edit_script.iter().copied().collect());
+        let mut g = Gallery {
             config,
             slots: vec![Slot::Empty; n],
             pipeline,
@@ -147,8 +194,18 @@ impl Gallery {
             ready: 0,
             failed: 0,
             smoke,
+            script,
+            serial: 0,
         };
-        (g, Task::none())
+        let task = match g.script.as_mut().map(|s| s.front().copied()) {
+            Some(Some(EditStep::Open(i))) if i < n => {
+                g.script.as_mut().map(VecDeque::pop_front);
+                g.open(i)
+            }
+            Some(_) if n > 0 => g.open(0),
+            _ => Task::none(),
+        };
+        (g, task)
     }
 
     fn spec(&self) -> GridSpec {
@@ -181,22 +238,220 @@ impl Gallery {
                     self.on_loaded(batch)
                 }
             }
-            Message::Full(i, r) => {
-                if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.index == i) {
-                    lb.image = Some(Arc::unwrap_or_clone(r).map(to_thumb));
-                    if let Some(step) = self.smoke {
-                        let ms = lb.opened.elapsed().as_secs_f64() * 1e3;
-                        let ok = lb.image.as_ref().is_some_and(Result::is_ok);
-                        println!("SMOKE lightbox index={i} ok={ok} ms={ms:.1}");
-                        return self.smoke_next(step);
+            Message::Full(serial, r) => {
+                let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.serial == serial) else {
+                    return Task::none();
+                };
+                let i = lb.index;
+                let ok = match Arc::unwrap_or_clone(r) {
+                    Ok(d) => {
+                        lb.base = Some(Arc::new(d));
+                        true
                     }
+                    Err(e) => {
+                        lb.image = Some(Err(e));
+                        false
+                    }
+                };
+                if let Some(step) = self.smoke {
+                    let ms = lb.opened.elapsed().as_secs_f64() * 1e3;
+                    println!("SMOKE lightbox index={i} ok={ok} ms={ms:.1}");
+                    return Task::batch([self.render(), self.smoke_next(step)]);
                 }
-                Task::none()
+                if !ok && self.script.is_some() {
+                    println!("EDIT error=could-not-open-photo");
+                    return iced::exit();
+                }
+                self.render()
             }
-            Message::Key(keyboard::Event::KeyPressed { key, .. }) => self.on_key(&key),
+            Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                let undo = matches!(&key, Key::Character(c) if c.as_str() == "z");
+                if undo && modifiers.command() && self.lightbox.is_some() {
+                    self.undo()
+                } else {
+                    self.on_key(&key)
+                }
+            }
             Message::Key(_) => Task::none(),
             Message::Step(d) => self.step(d),
             Message::Close => self.close(),
+            Message::Exposure(stops) => {
+                let Some(lb) = self.lightbox.as_mut() else { return Task::none() };
+                // Two decimals, so the sidecar stores 0.7 rather than 0.70000005.
+                lb.exposure = (stops * 100.0).round() / 100.0;
+                self.render()
+            }
+            Message::CommitExposure => {
+                self.commit();
+                Task::none()
+            }
+            Message::Rendered(serial, r) => {
+                let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.serial == serial) else {
+                    return Task::none();
+                };
+                lb.rendering = false;
+                match r {
+                    Some(r) => {
+                        let (d, mean) = Arc::unwrap_or_clone(r);
+                        lb.image = Some(Ok(to_thumb(d)));
+                        lb.mean = mean;
+                    }
+                    None => lb.image = Some(Err("preview render thread died".into())),
+                }
+                if lb.dirty {
+                    return self.render();
+                }
+                self.script_idle()
+            }
+            Message::Undo => self.undo(),
+            Message::Export => self.export(),
+            Message::Exported(serial, r) => {
+                let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.serial == serial) else {
+                    return Task::none();
+                };
+                lb.exporting = false;
+                lb.status = match r {
+                    Ok(p) => format!("Exported to {}", p.display()),
+                    Err(e) => format!("Export failed: {e}"),
+                };
+                if self.script.is_some() {
+                    println!("EDIT export status={:?}", lb.status);
+                }
+                self.script_idle()
+            }
+        }
+    }
+
+    /// Re-render the lightbox preview from the decoded base, the stored stack
+    /// and the slider. At most one render runs; a slider move during it marks
+    /// the preview dirty and the next render starts when this one lands.
+    fn render(&mut self) -> Task<Message> {
+        let Some(lb) = self.lightbox.as_mut() else { return Task::none() };
+        let Some(base) = lb.base.clone() else { return Task::none() };
+        if lb.rendering {
+            lb.dirty = true;
+            return Task::none();
+        }
+        lb.rendering = true;
+        lb.dirty = false;
+        let mut preview = lb.stack.clone().unwrap_or_default();
+        if exposure_of(&preview) != lb.exposure {
+            // The slider range is the op's bounds, so this cannot fail.
+            let _ = preview.set(Op::Exposure(lb.exposure));
+        }
+        let serial = lb.serial;
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let (width, height, rgba) = grainfold_edit::apply(&preview, base.width, base.height, &base.rgba);
+            let mean = mean_rgb(&rgba);
+            let _ = tx.send(Arc::new((Decoded { width, height, rgba }, mean)));
+        });
+        Task::perform(rx, move |r| Message::Rendered(serial, r.ok()))
+    }
+
+    /// Record the slider as one undoable edit and save it, if it moved.
+    fn commit(&mut self) {
+        let Some(lb) = self.lightbox.as_mut() else { return };
+        let Ok(stack) = lb.stack.as_mut() else { return };
+        if exposure_of(stack) == lb.exposure {
+            return;
+        }
+        let path = &self.config.entries[lb.index].path;
+        lb.status = match stack.set(Op::Exposure(lb.exposure)) {
+            Err(e) => format!("Could not apply exposure: {e}"),
+            Ok(_) => match self.config.edits.save(path, stack) {
+                Ok(()) => format!("Saved exposure {:+.2} EV", lb.exposure),
+                Err(e) => format!("Could not save the edit: {e}"),
+            },
+        };
+    }
+
+    fn undo(&mut self) -> Task<Message> {
+        // A drag not yet released is an edit too; record it so undo reverts it.
+        self.commit();
+        let Some(lb) = self.lightbox.as_mut() else { return Task::none() };
+        let Ok(stack) = lb.stack.as_mut() else { return Task::none() };
+        let path = &self.config.entries[lb.index].path;
+        lb.status = match stack.undo() {
+            Ok(None) => "Nothing to undo".into(),
+            Err(e) => format!("Could not undo: {e}"),
+            Ok(Some(a)) => match self.config.edits.save(path, stack) {
+                Ok(()) => format!("Undid {}", a.op.kind().key()),
+                Err(e) => format!("Undid {}, but could not save: {e}", a.op.kind().key()),
+            },
+        };
+        lb.exposure = exposure_of(stack);
+        self.render()
+    }
+
+    fn export(&mut self) -> Task<Message> {
+        self.commit();
+        let Some(lb) = self.lightbox.as_mut() else { return Task::none() };
+        let Ok(stack) = lb.stack.clone() else { return Task::none() };
+        if lb.exporting {
+            return Task::none();
+        }
+        lb.exporting = true;
+        lb.status = "Exporting".into();
+        let (serial, path, edits) = (lb.serial, self.config.entries[lb.index].path.clone(), self.config.edits.clone());
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(edits.export(&path, &stack));
+        });
+        Task::perform(rx, move |r| {
+            Message::Exported(serial, r.unwrap_or_else(|_| Err("export thread died".into())))
+        })
+    }
+
+    /// Run the next scripted edit step once nothing is in flight.
+    fn script_idle(&mut self) -> Task<Message> {
+        let busy = self.lightbox.as_ref().is_none_or(|lb| lb.rendering || lb.exporting || lb.image.is_none());
+        if self.script.is_none() || busy {
+            return Task::none();
+        }
+        let Some(step) = self.script.as_mut().and_then(VecDeque::pop_front) else {
+            println!("EDIT done");
+            return iced::exit();
+        };
+        match step {
+            EditStep::Show => {
+                if let Some(lb) = &self.lightbox {
+                    let (ops, journal) = match &lb.stack {
+                        Ok(s) => (format!("{:?}", s.ops()), s.journal().len()),
+                        Err(e) => (format!("unreadable: {e}"), 0),
+                    };
+                    println!(
+                        "EDIT show photo={} exposure={:+.2} ops={ops} journal={journal} preview_mean={:.2}",
+                        self.config.entries[lb.index].caption,
+                        lb.exposure,
+                        lb.mean
+                    );
+                }
+                self.script_idle()
+            }
+            EditStep::Exposure(stops) => {
+                let t = self.update(Message::Exposure(stops));
+                self.commit();
+                self.print_status("exposure");
+                t
+            }
+            EditStep::Undo => {
+                let t = self.undo();
+                self.print_status("undo");
+                t
+            }
+            EditStep::Export => self.export(),
+            EditStep::Open(i) if i < self.config.entries.len() => self.open(i),
+            EditStep::Open(i) => {
+                println!("EDIT error=no-item-{i}");
+                iced::exit()
+            }
+        }
+    }
+
+    fn print_status(&self, step: &str) {
+        if let Some(lb) = &self.lightbox {
+            println!("EDIT {step} status={:?}", lb.status);
         }
     }
 
@@ -236,20 +491,43 @@ impl Gallery {
     }
 
     fn open(&mut self, index: usize) -> Task<Message> {
+        self.commit();
         self.selected = Some(index);
-        self.lightbox = Some(Lightbox { index, image: None, opened: Instant::now() });
+        self.serial += 1;
+        let serial = self.serial;
+        let path = self.config.entries[index].path.clone();
+        let stack = self.config.edits.load(&path);
+        let status = match &stack {
+            Ok(_) => String::new(),
+            Err(e) => format!("Editing is off for this photo: {e}"),
+        };
+        let exposure = stack.as_ref().map_or(0.0, exposure_of);
+        self.lightbox = Some(Lightbox {
+            index,
+            serial,
+            image: None,
+            opened: Instant::now(),
+            base: None,
+            stack,
+            exposure,
+            rendering: false,
+            dirty: false,
+            exporting: false,
+            status,
+            mean: 0.0,
+        });
         let (tx, rx) = oneshot::channel();
         let loader = self.config.loader.clone();
-        let path = self.config.entries[index].path.clone();
         std::thread::spawn(move || {
             let _ = tx.send(loader.load(&path, FULL_EDGE));
         });
         Task::perform(rx, move |r| {
-            Message::Full(index, Arc::new(r.unwrap_or_else(|_| Err("loader thread died".into()))))
+            Message::Full(serial, Arc::new(r.unwrap_or_else(|_| Err("loader thread died".into()))))
         })
     }
 
     fn close(&mut self) -> Task<Message> {
+        self.commit();
         let Some(lb) = self.lightbox.take() else { return Task::none() };
         let g = self.spec();
         let y = g.scroll_to_reveal(self.visible.width, lb.index, self.visible.top, self.visible.height);
@@ -431,7 +709,27 @@ impl Gallery {
             text(format!("{}  ({} of {})", entry.caption, lb.index + 1, self.config.entries.len())),
         ]
         .spacing(12);
-        container(column![container(bar).padding(8), body])
+        let editable = lb.stack.as_ref().ok();
+        let mut tools = row![].spacing(12).align_y(iced::Alignment::Center);
+        if let Some(stack) = editable {
+            let b = OpKind::Exposure.bounds().expect("exposure is a scalar op");
+            let can_undo = !stack.journal_is_empty() || exposure_of(stack) != lb.exposure;
+            tools = tools
+                .push(text("Exposure"))
+                .push(
+                    slider(b.min..=b.max, lb.exposure, Message::Exposure)
+                        .step(0.05f32)
+                        .on_release(Message::CommitExposure)
+                        .width(240),
+                )
+                .push(text(format!("{:+.2} EV", lb.exposure)))
+                .push(button("Undo").on_press_maybe(can_undo.then_some(Message::Undo)))
+                .push(button("Export").on_press_maybe(
+                    (!lb.exporting && lb.base.is_some()).then_some(Message::Export),
+                ));
+        }
+        tools = tools.push(text(lb.status.clone()));
+        container(column![container(bar).padding(8), container(tools).padding([0, 8]), body])
             .width(Length::Fill)
             .height(Length::Fill)
             .style(|_| container::Style::default().background(Color::from_rgb(0.05, 0.05, 0.05)))
@@ -464,6 +762,24 @@ impl CellSource for Gallery {
 
 fn spec(items: usize, cell: f32) -> GridSpec {
     GridSpec { item_count: items, cell, gap: GAP, caption: CAPTION_H }
+}
+
+/// The stack's exposure in stops, 0 when it has none.
+fn exposure_of(stack: &EditStack) -> f32 {
+    match stack.get(OpKind::Exposure) {
+        Some(Op::Exposure(stops)) => stops,
+        _ => 0.0,
+    }
+}
+
+/// Mean of the R, G and B channels over an RGBA8 buffer, 0 when empty.
+fn mean_rgb(rgba: &[u8]) -> f64 {
+    let px = rgba.len() / 4;
+    if px == 0 {
+        return 0.0;
+    }
+    let sum: u64 = rgba.as_chunks::<4>().0.iter().map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2])).sum();
+    sum as f64 / (px * 3) as f64
 }
 
 fn to_thumb(d: Decoded) -> Thumb {
