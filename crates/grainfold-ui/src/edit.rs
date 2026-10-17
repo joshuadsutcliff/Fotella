@@ -2,7 +2,8 @@
 //!
 //! The gallery owns the interaction: an exposure slider whose preview is
 //! rendered with [`grainfold_edit::apply`], one undo journal entry per
-//! gesture, an undo button and an export button. Everything that touches a
+//! gesture, undo and redo buttons, an export button, and album export.
+//! Every export carries a [`MetadataChoice`]. Everything that touches a
 //! file sits behind [`EditStore`], which `grainfold-app` supplies, the same
 //! way [`Loader`](crate::loader::Loader) keeps decode out of this crate. That
 //! keeps the user's `.picasa.ini` and the export codecs out of the UI layer.
@@ -10,6 +11,16 @@
 use std::path::{Path, PathBuf};
 
 use grainfold_edit::EditStack;
+
+/// Whether an export keeps the source photo's EXIF and XMP or writes pixels
+/// only. Keep is the default: losing a date, camera and location by accident
+/// is worse than keeping them, and stripping is a deliberate choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MetadataChoice {
+    #[default]
+    Keep,
+    Strip,
+}
 
 /// Reads, saves and exports a photo's non-destructive edit stack.
 ///
@@ -23,8 +34,32 @@ pub trait EditStore: Send + Sync + 'static {
     /// Persist `stack`, journal included, for `photo`.
     fn save(&self, photo: &Path, stack: &EditStack) -> Result<(), String>;
     /// Render `stack` over `photo` at full resolution and write it to a new
-    /// file, never over an existing one. Returns the path written.
-    fn export(&self, photo: &Path, stack: &EditStack) -> Result<PathBuf, String>;
+    /// file, never over an existing one, with or without the source's
+    /// metadata. A metadata failure under [`MetadataChoice::Keep`] is an error,
+    /// never a silent strip. Returns the path written.
+    fn export(&self, photo: &Path, stack: &EditStack, metadata: MetadataChoice) -> Result<PathBuf, String>;
+}
+
+/// One photo's outcome in an album export.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlbumResult {
+    pub photo: PathBuf,
+    pub metadata: MetadataChoice,
+    /// The file written, or why this photo was not exported.
+    pub outcome: Result<PathBuf, String>,
+}
+
+/// Export every photo in `plan` with its own edits and its own metadata
+/// choice. A failure is recorded and the run moves on to the next photo, so
+/// one bad file never costs the rest of the album.
+pub fn export_album(store: &dyn EditStore, plan: &[(PathBuf, MetadataChoice)]) -> Vec<AlbumResult> {
+    plan.iter()
+        .map(|(photo, metadata)| AlbumResult {
+            photo: photo.clone(),
+            metadata: *metadata,
+            outcome: store.load(photo).and_then(|stack| store.export(photo, &stack, *metadata)),
+        })
+        .collect()
 }
 
 /// One step of a scripted edit run, for verifying the edit path end to end
@@ -40,12 +75,23 @@ pub enum EditStep {
     Exposure(f32),
     /// Press Undo.
     Undo,
+    /// Press Redo.
+    Redo,
     /// Press Export and wait for the file to be written.
     Export,
+    /// Set the "Keep metadata" toggle: `metadata=keep` or `metadata=strip`.
+    Metadata(MetadataChoice),
+    /// Mark item n to have its metadata stripped on export.
+    Mark(usize),
+    /// Clear item n's strip mark.
+    Unmark(usize),
+    /// Press Export Album and wait for every file, printing one line each.
+    Album,
 }
 
 impl EditStep {
-    /// Parse a comma separated script such as `open=1,show,exposure=1.5,export`.
+    /// Parse a comma separated script such as `open=1,show,exposure=1.5,export`
+    /// or `metadata=keep,mark=0,mark=2,album`.
     pub fn parse_script(s: &str) -> Result<Vec<EditStep>, String> {
         s.split(',')
             .map(str::trim)
@@ -53,8 +99,14 @@ impl EditStep {
             .map(|t| match t.split_once('=') {
                 None if t == "show" => Ok(EditStep::Show),
                 None if t == "undo" => Ok(EditStep::Undo),
+                None if t == "redo" => Ok(EditStep::Redo),
                 None if t == "export" => Ok(EditStep::Export),
+                None if t == "album" => Ok(EditStep::Album),
                 Some(("open", v)) => v.parse().map(EditStep::Open).map_err(|_| format!("bad index {v}")),
+                Some(("mark", v)) => v.parse().map(EditStep::Mark).map_err(|_| format!("bad index {v}")),
+                Some(("unmark", v)) => v.parse().map(EditStep::Unmark).map_err(|_| format!("bad index {v}")),
+                Some(("metadata", "keep")) => Ok(EditStep::Metadata(MetadataChoice::Keep)),
+                Some(("metadata", "strip")) => Ok(EditStep::Metadata(MetadataChoice::Strip)),
                 Some(("exposure", v)) => v.parse().map(EditStep::Exposure).map_err(|_| format!("bad exposure {v}")),
                 _ => Err(format!("unknown edit step {t}")),
             })
@@ -73,6 +125,55 @@ mod tests {
             [EditStep::Open(2), EditStep::Show, EditStep::Exposure(1.5), EditStep::Undo, EditStep::Export]
         );
         assert!(EditStep::parse_script("exposure=lots").is_err());
-        assert!(EditStep::parse_script("redo").is_err());
+        assert_eq!(
+            EditStep::parse_script("undo,redo,metadata=strip,metadata=keep,mark=0,unmark=2,album").unwrap(),
+            [
+                EditStep::Undo,
+                EditStep::Redo,
+                EditStep::Metadata(MetadataChoice::Strip),
+                EditStep::Metadata(MetadataChoice::Keep),
+                EditStep::Mark(0),
+                EditStep::Unmark(2),
+                EditStep::Album
+            ]
+        );
+        assert!(EditStep::parse_script("metadata=maybe").is_err());
+        assert!(EditStep::parse_script("mark=x").is_err());
+    }
+
+    /// Records each export's choice; `bad.png` fails to load, `odd.png` fails
+    /// to export.
+    struct Fake(std::sync::Mutex<Vec<(PathBuf, MetadataChoice)>>);
+
+    impl EditStore for Fake {
+        fn load(&self, photo: &Path) -> Result<EditStack, String> {
+            if photo.ends_with("bad.png") { Err("unreadable sidecar".into()) } else { Ok(EditStack::new()) }
+        }
+        fn save(&self, _: &Path, _: &EditStack) -> Result<(), String> {
+            Ok(())
+        }
+        fn export(&self, photo: &Path, _: &EditStack, metadata: MetadataChoice) -> Result<PathBuf, String> {
+            self.0.lock().unwrap().push((photo.to_owned(), metadata));
+            if photo.ends_with("odd.png") { Err("no metadata".into()) } else { Ok(photo.with_extension("out")) }
+        }
+    }
+
+    #[test]
+    fn album_export_keeps_going_past_failures_and_passes_each_choice() {
+        use MetadataChoice::{Keep, Strip};
+        let plan: Vec<(PathBuf, MetadataChoice)> =
+            [("a.png", Keep), ("bad.png", Strip), ("odd.png", Keep), ("d.png", Strip)]
+                .map(|(p, m)| (PathBuf::from(p), m))
+                .into();
+        let store = Fake(Default::default());
+        let r = export_album(&store, &plan);
+        let outcomes: Vec<_> = r.iter().map(|r| r.outcome.is_ok()).collect();
+        assert_eq!(outcomes, [true, false, false, true], "every photo is attempted");
+        assert_eq!(r[3].outcome, Ok(PathBuf::from("d.out")));
+        assert_eq!(
+            *store.0.lock().unwrap(),
+            [(PathBuf::from("a.png"), Keep), (PathBuf::from("odd.png"), Keep), (PathBuf::from("d.png"), Strip)]
+        );
+        assert!(export_album(&store, &[]).is_empty());
     }
 }

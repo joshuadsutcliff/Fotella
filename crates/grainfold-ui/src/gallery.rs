@@ -9,8 +9,16 @@
 //! The lightbox edits exposure. Dragging the slider re-renders the preview
 //! with [`grainfold_edit::apply`] on a worker thread, at most one render in
 //! flight; releasing it records one undo journal entry and saves through the
-//! [`EditStore`]. Undo (the button or Cmd/Ctrl+Z) pops that journal, which
-//! the store persists, so it still works after a restart.
+//! [`EditStore`]. Undo (the button or Cmd/Ctrl+Z) pops that journal and Redo
+//! (the button, Cmd/Ctrl+Shift+Z or Cmd/Ctrl+Y) replays it; the store
+//! persists both, so they still work after a restart.
+//!
+//! Export metadata: the toolbar's "Keep metadata on export" box, on by
+//! default, decides whether exports carry the photo's EXIF and XMP. Each photo
+//! can also be marked to strip (M in the grid, or the box in the lightbox);
+//! a marked cell carries a STRIP badge. Export Album writes every photo,
+//! stripping the marked ones and keeping the rest, and reports each file.
+//! Marks last for the session; they are not written to the sidecar.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -24,10 +32,12 @@ use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, key::Named, Key};
 use iced::widget::image::Handle;
 use iced::widget::operation::{self, AbsoluteOffset};
-use iced::widget::{button, center, column, container, image, opaque, row, scrollable, slider, stack, text};
+use iced::widget::{
+    button, center, checkbox, column, container, image, opaque, row, scrollable, slider, stack, text,
+};
 use iced::{window, Color, ContentFit, Element, Length, Size, Subscription, Task};
 
-use crate::edit::{EditStep, EditStore};
+use crate::edit::{export_album, AlbumResult, EditStep, EditStore, MetadataChoice};
 use crate::grid::GridSpec;
 use crate::loader::{Decoded, Loaded, Loader, Pipeline};
 use crate::photo_grid::{CellSource, PhotoGrid, Press, Thumb, Tile, Visible};
@@ -145,8 +155,15 @@ enum Message {
     /// A preview render finished, with its mean RGB. `None` if the worker died.
     Rendered(u64, Option<Arc<(Decoded, f64)>>),
     Undo,
+    Redo,
     Export,
     Exported(u64, Result<PathBuf, String>),
+    /// The "Keep metadata on export" box changed.
+    KeepMetadata(bool),
+    /// Set or clear one photo's strip mark.
+    MarkStrip(usize, bool),
+    ExportAlbum,
+    AlbumDone(Vec<AlbumResult>),
 }
 
 struct Gallery {
@@ -170,6 +187,12 @@ struct Gallery {
     /// Remaining steps of a scripted edit run, if this is one.
     script: Option<VecDeque<EditStep>>,
     serial: u64,
+    /// The "Keep metadata on export" box. Off strips every export.
+    keep_metadata: bool,
+    /// Per photo: strip its metadata on export even when keeping is on.
+    strip: Vec<bool>,
+    album_running: bool,
+    album_status: String,
 }
 
 impl Gallery {
@@ -196,6 +219,10 @@ impl Gallery {
             smoke,
             script,
             serial: 0,
+            keep_metadata: true,
+            strip: vec![false; n],
+            album_running: false,
+            album_status: String::new(),
         };
         let task = match g.script.as_mut().map(|s| s.front().copied()) {
             Some(Some(EditStep::Open(i))) if i < n => {
@@ -265,9 +292,17 @@ impl Gallery {
                 self.render()
             }
             Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-                let undo = matches!(&key, Key::Character(c) if c.as_str() == "z");
-                if undo && modifiers.command() && self.lightbox.is_some() {
+                let ch = |s: &str| matches!(&key, Key::Character(c) if c.eq_ignore_ascii_case(s));
+                let edit_key = modifiers.command() && self.lightbox.is_some();
+                if edit_key && ch("z") && !modifiers.shift() {
                     self.undo()
+                } else if edit_key && (ch("z") || ch("y")) {
+                    self.redo()
+                } else if ch("m") && !modifiers.command() && self.lightbox.is_none() {
+                    if let Some(i) = self.selected {
+                        self.strip[i] = !self.strip[i];
+                    }
+                    Task::none()
                 } else {
                     self.on_key(&key)
                 }
@@ -304,7 +339,42 @@ impl Gallery {
                 self.script_idle()
             }
             Message::Undo => self.undo(),
+            Message::Redo => self.redo(),
             Message::Export => self.export(),
+            Message::KeepMetadata(keep) => {
+                self.keep_metadata = keep;
+                Task::none()
+            }
+            Message::MarkStrip(i, on) => {
+                self.strip[i] = on;
+                Task::none()
+            }
+            Message::ExportAlbum => self.export_album(),
+            Message::AlbumDone(results) => {
+                self.album_running = false;
+                let failed: Vec<String> = results
+                    .iter()
+                    .filter_map(|r| r.outcome.as_ref().err().map(|e| format!("{}: {e}", file_name(&r.photo))))
+                    .collect();
+                self.album_status = format!(
+                    "Album: {} exported, {} failed{}{}",
+                    results.len() - failed.len(),
+                    failed.len(),
+                    if failed.is_empty() { "" } else { ". " },
+                    failed.join("; ")
+                );
+                // One line per photo either way; a scripted run tags them EDIT.
+                let tag = if self.script.is_some() { "EDIT album" } else { "ALBUM" };
+                for r in &results {
+                    let (photo, m) = (file_name(&r.photo), format!("{:?}", r.metadata).to_lowercase());
+                    match &r.outcome {
+                        Ok(out) => println!("{tag} photo={photo} metadata={m} ok={}", out.display()),
+                        Err(e) => println!("{tag} photo={photo} metadata={m} failed={e:?}"),
+                    }
+                }
+                println!("{tag} status={:?}", self.album_status);
+                self.script_idle()
+            }
             Message::Exported(serial, r) => {
                 let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.serial == serial) else {
                     return Task::none();
@@ -384,8 +454,65 @@ impl Gallery {
         self.render()
     }
 
+    fn redo(&mut self) -> Task<Message> {
+        let Some(lb) = self.lightbox.as_mut() else { return Task::none() };
+        let Ok(stack) = lb.stack.as_mut() else { return Task::none() };
+        if exposure_of(stack) != lb.exposure {
+            // An unreleased drag is a new edit, which would clear the redo
+            // history; redo is offered only once it is released.
+            lb.status = "Nothing to redo".into();
+            return Task::none();
+        }
+        let path = &self.config.entries[lb.index].path;
+        lb.status = match stack.redo() {
+            Ok(None) => "Nothing to redo".into(),
+            Err(e) => format!("Could not redo: {e}"),
+            Ok(Some(a)) => match self.config.edits.save(path, stack) {
+                Ok(()) => format!("Redid {}", a.op.kind().key()),
+                Err(e) => format!("Redid {}, but could not save: {e}", a.op.kind().key()),
+            },
+        };
+        lb.exposure = exposure_of(stack);
+        self.render()
+    }
+
+    /// How photo `i` is exported: stripped if keeping is off or it is marked.
+    fn metadata_for(&self, i: usize) -> MetadataChoice {
+        if !self.keep_metadata || self.strip[i] { MetadataChoice::Strip } else { MetadataChoice::Keep }
+    }
+
+    /// Export every photo in the folder on one worker thread, each with its
+    /// own edits and metadata choice.
+    fn export_album(&mut self) -> Task<Message> {
+        if self.album_running || self.config.entries.is_empty() {
+            return Task::none();
+        }
+        // An unreleased drag on the open photo belongs in the album too.
+        self.commit();
+        let plan: Vec<(PathBuf, MetadataChoice)> =
+            self.config.entries.iter().enumerate().map(|(i, e)| (e.path.clone(), self.metadata_for(i))).collect();
+        self.album_running = true;
+        self.album_status = format!("Exporting album of {}", plan.len());
+        let edits = self.config.edits.clone();
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(export_album(edits.as_ref(), &plan));
+        });
+        Task::perform(rx, |r| {
+            Message::AlbumDone(r.unwrap_or_else(|_| {
+                vec![AlbumResult {
+                    photo: PathBuf::from("album"),
+                    metadata: MetadataChoice::Keep,
+                    outcome: Err("album export thread died".into()),
+                }]
+            }))
+        })
+    }
+
     fn export(&mut self) -> Task<Message> {
         self.commit();
+        let Some(i) = self.lightbox.as_ref().map(|lb| lb.index) else { return Task::none() };
+        let metadata = self.metadata_for(i);
         let Some(lb) = self.lightbox.as_mut() else { return Task::none() };
         let Ok(stack) = lb.stack.clone() else { return Task::none() };
         if lb.exporting {
@@ -393,10 +520,10 @@ impl Gallery {
         }
         lb.exporting = true;
         lb.status = "Exporting".into();
-        let (serial, path, edits) = (lb.serial, self.config.entries[lb.index].path.clone(), self.config.edits.clone());
+        let (serial, path, edits) = (lb.serial, self.config.entries[i].path.clone(), self.config.edits.clone());
         let (tx, rx) = oneshot::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(edits.export(&path, &stack));
+            let _ = tx.send(edits.export(&path, &stack, metadata));
         });
         Task::perform(rx, move |r| {
             Message::Exported(serial, r.unwrap_or_else(|_| Err("export thread died".into())))
@@ -405,7 +532,8 @@ impl Gallery {
 
     /// Run the next scripted edit step once nothing is in flight.
     fn script_idle(&mut self) -> Task<Message> {
-        let busy = self.lightbox.as_ref().is_none_or(|lb| lb.rendering || lb.exporting || lb.image.is_none());
+        let busy = self.album_running
+            || self.lightbox.as_ref().is_none_or(|lb| lb.rendering || lb.exporting || lb.image.is_none());
         if self.script.is_none() || busy {
             return Task::none();
         }
@@ -416,15 +544,21 @@ impl Gallery {
         match step {
             EditStep::Show => {
                 if let Some(lb) = &self.lightbox {
-                    let (ops, journal) = match &lb.stack {
-                        Ok(s) => (format!("{:?}", s.ops()), s.journal().len()),
-                        Err(e) => (format!("unreadable: {e}"), 0),
+                    let (ops, journal, redo) = match &lb.stack {
+                        Ok(s) => (format!("{:?}", s.ops()), s.journal().len(), s.redo_stack().len()),
+                        Err(e) => (format!("unreadable: {e}"), 0, 0),
                     };
+                    let marked: Vec<&str> = (0..self.strip.len())
+                        .filter(|&i| self.strip[i])
+                        .map(|i| self.config.entries[i].caption.as_str())
+                        .collect();
                     println!(
-                        "EDIT show photo={} exposure={:+.2} ops={ops} journal={journal} preview_mean={:.2}",
+                        "EDIT show photo={} exposure={:+.2} ops={ops} journal={journal} redo={redo} preview_mean={:.2} \
+                         keep_metadata={} strip_marked={marked:?}",
                         self.config.entries[lb.index].caption,
                         lb.exposure,
-                        lb.mean
+                        lb.mean,
+                        self.keep_metadata
                     );
                 }
                 self.script_idle()
@@ -440,9 +574,25 @@ impl Gallery {
                 self.print_status("undo");
                 t
             }
+            EditStep::Redo => {
+                let t = self.redo();
+                self.print_status("redo");
+                t
+            }
             EditStep::Export => self.export(),
+            EditStep::Metadata(m) => {
+                self.keep_metadata = m == MetadataChoice::Keep;
+                println!("EDIT metadata keep_metadata={}", self.keep_metadata);
+                self.script_idle()
+            }
+            EditStep::Mark(i) | EditStep::Unmark(i) if i < self.strip.len() => {
+                self.strip[i] = matches!(step, EditStep::Mark(_));
+                println!("EDIT mark photo={} strip={}", self.config.entries[i].caption, self.strip[i]);
+                self.script_idle()
+            }
+            EditStep::Album => self.export_album(),
             EditStep::Open(i) if i < self.config.entries.len() => self.open(i),
-            EditStep::Open(i) => {
+            EditStep::Open(i) | EditStep::Mark(i) | EditStep::Unmark(i) => {
                 println!("EDIT error=no-item-{i}");
                 iced::exit()
             }
@@ -668,13 +818,32 @@ impl Gallery {
             self.ready,
             self.failed
         );
+        let marked = self.strip.iter().filter(|&&s| s).count();
+        let n = self.config.entries.len();
+        let (album_label, metadata_note) = match (self.keep_metadata, marked) {
+            (false, _) => (format!("Export album ({n}, all stripped)"), "Exports strip all metadata".to_owned()),
+            (true, 0) => (format!("Export album ({n})"), "Exports keep metadata".to_owned()),
+            (true, m) => (format!("Export album ({n}, {m} stripped)"), format!("{m} marked STRIP")),
+        };
+        let mark_selected = self.selected.map(|i| {
+            let on = self.strip[i];
+            button(if on { "Unmark strip (M)" } else { "Mark to strip (M)" }).on_press(Message::MarkStrip(i, !on))
+        });
         let toolbar = container(
             row![
                 text("Zoom"),
                 slider(CELL_MIN..=CELL_MAX, self.cell, Message::Zoom).width(240),
                 text(status),
+                checkbox(self.keep_metadata).label("Keep metadata on export").on_toggle(Message::KeepMetadata),
+                text(metadata_note),
             ]
-            .spacing(12),
+            .push(mark_selected.unwrap_or_else(|| button("Mark to strip (M)")))
+            .push(button(text(album_label)).on_press_maybe(
+                (!self.album_running && n > 0).then_some(Message::ExportAlbum),
+            ))
+            .push(text(self.album_status.clone()))
+            .spacing(12)
+            .align_y(iced::Alignment::Center),
         )
         .padding(8);
         let grid = scrollable(
@@ -714,6 +883,13 @@ impl Gallery {
         if let Some(stack) = editable {
             let b = OpKind::Exposure.bounds().expect("exposure is a scalar op");
             let can_undo = !stack.journal_is_empty() || exposure_of(stack) != lb.exposure;
+            // An unreleased drag would clear the redo history when recorded.
+            let can_redo = !stack.redo_is_empty() && exposure_of(stack) == lb.exposure;
+            let i = lb.index;
+            let metadata = match self.metadata_for(i) {
+                MetadataChoice::Keep => "metadata kept",
+                MetadataChoice::Strip => "metadata stripped",
+            };
             tools = tools
                 .push(text("Exposure"))
                 .push(
@@ -724,7 +900,9 @@ impl Gallery {
                 )
                 .push(text(format!("{:+.2} EV", lb.exposure)))
                 .push(button("Undo").on_press_maybe(can_undo.then_some(Message::Undo)))
-                .push(button("Export").on_press_maybe(
+                .push(button("Redo").on_press_maybe(can_redo.then_some(Message::Redo)))
+                .push(checkbox(self.strip[i]).label("Strip this photo's metadata").on_toggle(move |on| Message::MarkStrip(i, on)))
+                .push(button(text(format!("Export ({metadata})"))).on_press_maybe(
                     (!lb.exporting && lb.base.is_some()).then_some(Message::Export),
                 ));
         }
@@ -758,6 +936,14 @@ impl CellSource for Gallery {
     fn caption(&self, index: usize) -> &str {
         &self.config.entries[index].caption
     }
+
+    fn marked(&self, index: usize) -> bool {
+        self.strip[index] || !self.keep_metadata
+    }
+}
+
+fn file_name(p: &std::path::Path) -> String {
+    p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 fn spec(items: usize, cell: f32) -> GridSpec {

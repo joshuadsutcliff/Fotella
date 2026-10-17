@@ -9,15 +9,21 @@
 //!
 //! Export decodes the original at full resolution, applies the stack and
 //! writes `<stem>-grainfold.<ext>` beside it, or `<stem>-grainfold-2.<ext>`
-//! and so on when that name is taken. `export_rgba` refuses to overwrite, so
+//! and so on when that name is taken. The exporter refuses to overwrite, so
 //! a race with another writer costs a number, never a photo.
+//!
+//! [`MetadataChoice::Keep`] carries the original's EXIF and XMP through
+//! `MetadataPolicy::CarryFrom`; [`MetadataChoice::Strip`] writes pixels only.
+//! If the metadata cannot be carried the export fails with that reason. It is
+//! never retried stripped, because that would silently drop what the user
+//! asked to keep.
 
 use std::path::{Path, PathBuf};
 
 use grainfold_catalog::PicasaIni;
 use grainfold_edit::EditStack;
-use grainfold_export::{export_rgba, ExportError, ExportFormat};
-use grainfold_ui::edit::EditStore;
+use grainfold_export::{export_rgba_with_metadata, ExportError, ExportFormat, MetadataPolicy};
+use grainfold_ui::edit::{EditStore, MetadataChoice};
 
 use crate::thumbs::decode;
 
@@ -47,7 +53,7 @@ impl EditStore for SidecarEdits {
             })
     }
 
-    fn export(&self, photo: &Path, stack: &EditStack) -> Result<PathBuf, String> {
+    fn export(&self, photo: &Path, stack: &EditStack, metadata: MetadataChoice) -> Result<PathBuf, String> {
         let d = decode(photo, u32::MAX)?;
         let (width, height, rgba) = grainfold_edit::apply(stack, d.width, d.height, &d.rgba);
         let stem = photo.file_stem().ok_or("photo has no file name")?.to_string_lossy();
@@ -57,12 +63,19 @@ impl EditStore for SidecarEdits {
             "jpeg" => (ExportFormat::Jpeg, "jpeg"),
             _ => (ExportFormat::Jpeg, "jpg"),
         };
+        let policy = match metadata {
+            MetadataChoice::Keep => MetadataPolicy::CarryFrom(photo),
+            MetadataChoice::Strip => MetadataPolicy::Strip,
+        };
         for n in 1..=EXPORT_NAMES {
             let suffix = if n == 1 { String::new() } else { format!("-{n}") };
             let out = photo.with_file_name(format!("{stem}-grainfold{suffix}.{ext}"));
-            match export_rgba(width, height, &rgba, format, &out) {
+            match export_rgba_with_metadata(width, height, &rgba, format, &out, policy) {
                 Ok(()) => return Ok(out),
                 Err(ExportError::DestinationExists { .. }) => continue,
+                Err(e @ (ExportError::MetadataRead { .. } | ExportError::XmpRead { .. } | ExportError::XmpEncode { .. })) => {
+                    return Err(format!("{e}; not exported, so no metadata is lost. Mark it to strip to export it without"))
+                }
                 Err(e) => return Err(e.to_string()),
             }
         }
@@ -156,15 +169,72 @@ mod tests {
         let mut stack = EditStack::new();
         stack.set(Op::Exposure(1.0)).unwrap();
 
-        let first = SidecarEdits.export(&p, &stack).unwrap();
+        let first = SidecarEdits.export(&p, &stack, MetadataChoice::Keep).unwrap();
         assert_eq!(first, dir.join("a-grainfold.png"));
-        let second = SidecarEdits.export(&p, &stack).unwrap();
+        let second = SidecarEdits.export(&p, &stack, MetadataChoice::Strip).unwrap();
         assert_eq!(second, dir.join("a-grainfold-2.png"), "an existing export is skipped, not replaced");
         assert_eq!(std::fs::read(&p).unwrap(), source, "the source photo is unchanged");
 
         let out = grainfold_image::decode_file(&first).unwrap();
         assert_eq!((out.width, out.height), (40, 20));
         assert!(out.rgba[0] > 60, "one stop brighter, got {}", out.rgba[0]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// EXIF and XMP of an image file, read back through the decoder.
+    fn metadata(path: &Path) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        use image::ImageDecoder;
+        let mut d = image::ImageReader::open(path).unwrap().with_guessed_format().unwrap().into_decoder().unwrap();
+        (d.exif_metadata().unwrap(), d.xmp_metadata().unwrap())
+    }
+
+    #[test]
+    fn album_export_strips_only_the_marked_photos_and_never_overwrites() {
+        use grainfold_ui::edit::export_album;
+        use MetadataChoice::{Keep, Strip};
+        let dir = tempdir("album");
+        let names = ["a.jpg", "b.jpg", "c.jpg", "d.png"];
+        let photos: Vec<PathBuf> = names.iter().map(|n| crate::fixtures::write_photo(&dir, n).unwrap()).collect();
+        // A taken name is numbered past, not replaced.
+        std::fs::write(dir.join("b-grainfold.jpg"), b"someone else's").unwrap();
+        let mut stack = EditStack::new();
+        stack.set(Op::Exposure(0.5)).unwrap();
+        SidecarEdits.save(&photos[0], &stack).unwrap();
+
+        for marks in [[false; 4], [false, true, false, true], [true; 4]] {
+            let plan: Vec<_> =
+                photos.iter().zip(marks).map(|(p, m)| (p.clone(), if m { Strip } else { Keep })).collect();
+            for (r, marked) in export_album(&SidecarEdits, &plan).iter().zip(marks) {
+                let out = r.outcome.as_ref().unwrap();
+                let (exif, xmp) = metadata(out);
+                if marked {
+                    assert!(exif.is_none() && xmp.is_none(), "{} kept metadata", out.display());
+                } else {
+                    let exif = exif.unwrap_or_else(|| panic!("{} lost its EXIF", out.display()));
+                    assert!(exif.windows(19).any(|w| w == crate::fixtures::DATE), "the date survives");
+                    assert!(xmp.unwrap().windows(7).any(|w| w == b"Grainfo"), "the caption survives");
+                }
+            }
+        }
+        assert_eq!(std::fs::read(dir.join("b-grainfold.jpg")).unwrap(), b"someone else's");
+        assert!(dir.join("b-grainfold-4.jpg").is_file() && !dir.join("b-grainfold-5.jpg").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn keeping_metadata_that_cannot_be_read_fails_and_writes_nothing() {
+        let dir = tempdir("unreadable");
+        // Decodes as a PNG, but its XMP is marked compressed and is not valid
+        // zlib, so it cannot be carried.
+        let p = photo(&dir, "a.png");
+        let mut bytes = std::fs::read(&p).unwrap();
+        let iend = bytes.len() - 12;
+        bytes.splice(iend..iend, crate::fixtures::png_chunk(b"iTXt", b"XML:com.adobe.xmp\0\x01\0\0\0not zlib"));
+        std::fs::write(&p, &bytes).unwrap();
+
+        let err = SidecarEdits.export(&p, &EditStack::new(), MetadataChoice::Keep).unwrap_err();
+        assert!(err.contains("not exported"), "{err}");
+        assert!(!dir.join("a-grainfold.png").exists(), "no stripped copy was written instead");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

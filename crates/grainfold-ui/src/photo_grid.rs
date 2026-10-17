@@ -46,6 +46,10 @@ pub enum Tile {
 pub trait CellSource {
     fn cell(&self, index: usize) -> Tile;
     fn caption(&self, index: usize) -> &str;
+    /// Draw this cell's STRIP badge: its export will drop the metadata.
+    fn marked(&self, _index: usize) -> bool {
+        false
+    }
 }
 
 /// The part of the grid on screen, in grid content coordinates. The widget
@@ -172,6 +176,9 @@ const PLACEHOLDER: Color = Color::from_rgb(0.18, 0.18, 0.19);
 const FAILED: Color = Color::from_rgb(0.35, 0.12, 0.12);
 const SELECTED: Color = Color::from_rgb(0.25, 0.55, 0.95);
 const CAPTION_PX: f32 = 11.0;
+const STRIP: Color = Color::from_rgb(0.85, 0.25, 0.2);
+const BADGE_W: f32 = 40.0;
+const BADGE_H: f32 = 15.0;
 
 /// Shape a caption once, left aligned and unbounded, so the same paragraph
 /// serves every cell size and the grid centres it itself.
@@ -259,6 +266,30 @@ where
                         Quad { bounds: square, border: Border::default(), ..Quad::default() },
                         FAILED,
                     ),
+                }
+                if self.source.marked(i) {
+                    renderer.fill_quad(
+                        Quad { bounds: square, border: Border { color: STRIP, width: 2.0, radius: 0.0.into() }, ..Quad::default() },
+                        Color::TRANSPARENT,
+                    );
+                    let badge = Rectangle { x: x + 2.0, y: y + 2.0, width: BADGE_W.min(g.cell), height: BADGE_H };
+                    renderer.fill_quad(Quad { bounds: badge, border: border::rounded(2), ..Quad::default() }, STRIP);
+                    renderer.fill_text(
+                        Text {
+                            content: "STRIP".to_owned(),
+                            bounds: badge.size(),
+                            size: Pixels(CAPTION_PX),
+                            line_height: text::LineHeight::default(),
+                            font,
+                            align_x: text::Alignment::Center,
+                            align_y: Vertical::Center,
+                            shaping: text::Shaping::Basic,
+                            wrapping: text::Wrapping::None,
+                        },
+                        badge.center(),
+                        Color::WHITE,
+                        badge,
+                    );
                 }
                 if self.captions {
                     let p = captions.get(i, self.source.caption(i), font);

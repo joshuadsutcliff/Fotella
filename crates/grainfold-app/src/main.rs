@@ -8,6 +8,8 @@
 //! exception by design: they live in the folder's `.picasa.ini` (src/edits.rs).
 
 mod edits;
+#[cfg(test)]
+mod fixtures;
 mod thumbs;
 
 use std::path::{Path, PathBuf};
@@ -23,7 +25,7 @@ use crate::edits::SidecarEdits;
 use crate::thumbs::ThumbLoader;
 
 const USAGE: &str = "usage: grainfold <folder> [--index <file.sqlite>] [--thumbs <dir>] [--workers <n>] [--smoke] \
-     [--edit-script show,exposure=<stops>,undo,export]";
+     [--edit-script open=<n>,show,exposure=<stops>,undo,redo,export,metadata=keep|strip,mark=<n>,unmark=<n>,album]";
 /// Must match the edge the gallery requests thumbnails at, or every request
 /// bypasses the cache.
 const THUMB_EDGE: u32 = gallery::THUMB_EDGE;
