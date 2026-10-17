@@ -16,6 +16,14 @@ const JPEG_XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 const JPEG_EXTENDED_XMP_HEADER: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
 const PNG_XMP_KEYWORD: &[u8] = b"XML:com.adobe.xmp";
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+const EXPORT_MARKER_CONTENT: &[u8] = b"grainfold-exports v1\n";
+
+/// Directory under an album root where Grainfold writes exported photos.
+pub const EXPORT_DIR_NAME: &str = "grainfold-exports";
+
+/// Marker that distinguishes Grainfold's export directory from a user folder
+/// with the same name.
+pub const EXPORT_MARKER_NAME: &str = ".grainfold-exports";
 
 /// The file format to encode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -142,6 +150,45 @@ impl Error for ExportError {
             | Self::XmpEncode { .. } => None,
         }
     }
+}
+
+/// Return the marked export directory for an album, creating it when needed.
+///
+/// The marker is created exclusively, so an existing marker is never replaced
+/// or changed. The returned path is always
+/// `<album_root>/grainfold-exports`.
+pub fn ensure_export_directory(album_root: &Path) -> Result<PathBuf, ExportError> {
+    let export_directory = album_root.join(EXPORT_DIR_NAME);
+    std::fs::create_dir_all(&export_directory).map_err(|source| ExportError::Io {
+        path: export_directory.clone(),
+        source,
+    })?;
+
+    let marker = export_directory.join(EXPORT_MARKER_NAME);
+    let mut marker_file = match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker)
+    {
+        Ok(file) => file,
+        Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Ok(export_directory);
+        }
+        Err(source) => {
+            return Err(ExportError::Io {
+                path: marker,
+                source,
+            });
+        }
+    };
+    marker_file
+        .write_all(EXPORT_MARKER_CONTENT)
+        .map_err(|source| ExportError::Io {
+            path: marker,
+            source,
+        })?;
+
+    Ok(export_directory)
 }
 
 #[derive(Default)]
@@ -757,6 +804,53 @@ mod tests {
 
         assert!(matches!(error, ExportError::DestinationExists { path: p } if p == path));
         assert_eq!(std::fs::read(&path).unwrap(), sentinel);
+    }
+
+    #[test]
+    fn export_directory_is_created_with_marker_and_is_idempotent() {
+        let album = TempDir::new();
+
+        let first = ensure_export_directory(&album.0).unwrap();
+        let marker = first.join(EXPORT_MARKER_NAME);
+        assert_eq!(first, album.join(EXPORT_DIR_NAME));
+        assert_eq!(std::fs::read(&marker).unwrap(), EXPORT_MARKER_CONTENT);
+
+        let second = ensure_export_directory(&album.0).unwrap();
+        assert_eq!(second, first);
+        assert_eq!(std::fs::read(marker).unwrap(), EXPORT_MARKER_CONTENT);
+    }
+
+    #[test]
+    fn pre_existing_marker_is_not_overwritten() {
+        let album = TempDir::new();
+        let export_directory = album.join(EXPORT_DIR_NAME);
+        std::fs::create_dir(&export_directory).unwrap();
+        let marker = export_directory.join(EXPORT_MARKER_NAME);
+        let sentinel = b"existing marker belongs to the caller\n";
+        std::fs::write(&marker, sentinel).unwrap();
+
+        let returned = ensure_export_directory(&album.0).unwrap();
+
+        assert_eq!(returned, export_directory);
+        assert_eq!(std::fs::read(marker).unwrap(), sentinel);
+    }
+
+    #[test]
+    fn successive_numbered_exports_in_export_directory_are_distinct() {
+        let album = TempDir::new();
+        let export_directory = ensure_export_directory(&album.0).unwrap();
+        let first = export_directory.join("photo-grainfold.jpg");
+        let second = export_directory.join("photo-grainfold-2.jpg");
+        let (width, height, rgba) = fixture();
+
+        export_rgba(width, height, &rgba, ExportFormat::Jpeg, &first).unwrap();
+        let error = export_rgba(width, height, &rgba, ExportFormat::Jpeg, &first).unwrap_err();
+        assert!(matches!(error, ExportError::DestinationExists { path } if path == first));
+        export_rgba(width, height, &rgba, ExportFormat::Jpeg, &second).unwrap();
+
+        assert!(first.is_file());
+        assert!(second.is_file());
+        assert_ne!(first, second);
     }
 
     #[test]

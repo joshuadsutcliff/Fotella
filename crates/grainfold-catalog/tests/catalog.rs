@@ -495,3 +495,161 @@ fn remove_section_if_empty_drops_only_truly_empty_sections() {
     // An absent section is a no-op.
     assert!(!ini.remove_section_if_empty("nope"), "absent section is a no-op");
 }
+
+// ---- Export directory detection and scan pruning (round-6) ----
+//
+// The defect: exports landed beside their originals, so the next scan indexed
+// them as new photos, and a second export re-exported the first export's
+// outputs (`beach-grainfold-grainfold.jpg`). The fix identifies the export
+// directory by a MARKER FILE, never by name, so a scan skips a real export
+// directory but still scans a user's own folder that merely shares the name.
+//
+// Contract (fixed by the coordinator, not to be changed here):
+//   directory name : grainfold-exports
+//   marker file    : .grainfold-exports
+//   marker 1st line: grainfold-exports v1
+//
+// Failure behaviour chosen in grainfold-catalog: FAIL OPEN. A missing,
+// unreadable, non-UTF-8, empty or mismatched marker makes is_export_directory
+// return false, so the directory is scanned. Hiding a user's real photos (which
+// failing closed would do) is worse than re-scanning one directory with a
+// damaged marker.
+
+use grainfold_catalog::is_export_directory;
+
+/// The exact marker contents the export writer produces (contract).
+const EXPORT_MARKER: &[u8] = b"grainfold-exports v1\n";
+
+fn make_export_dir(parent: &std::path::Path) -> std::path::PathBuf {
+    let dir = parent.join("grainfold-exports");
+    fs::create_dir_all(&dir).unwrap();
+    write_file(&dir.join(".grainfold-exports"), EXPORT_MARKER);
+    dir
+}
+
+/// A marked export directory is detected and its contents are skipped by a scan.
+#[test]
+fn marked_export_directory_is_skipped_by_scan() {
+    let dir = tempdir();
+    let root = dir.path();
+
+    // A real library photo at the root.
+    write_file(&root.join("original.jpg"), b"camera bytes");
+
+    // A marked export directory holding a previous export's output.
+    let exports = make_export_dir(root);
+    write_file(&exports.join("original-grainfold.jpg"), b"exported bytes");
+
+    assert!(is_export_directory(&exports), "marker present: is an export dir");
+
+    let photos = Scanner::with_defaults().scan(root).unwrap();
+    let names: Vec<String> = photos
+        .iter()
+        .map(|p| p.path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["original.jpg"], "export output must not be indexed");
+}
+
+/// A directory with the same NAME but no marker is a user's ordinary folder and
+/// must still be scanned; its photos are indexed.
+#[test]
+fn same_name_without_marker_is_still_scanned() {
+    let dir = tempdir();
+    let root = dir.path();
+
+    // A user's own folder that merely shares the name, with NO marker.
+    let lookalike = root.join("grainfold-exports");
+    fs::create_dir_all(&lookalike).unwrap();
+    write_file(&lookalike.join("holiday.jpg"), b"a real photo the user put here");
+
+    assert!(
+        !is_export_directory(&lookalike),
+        "name alone, no marker: NOT an export dir"
+    );
+
+    let photos = Scanner::with_defaults().scan(root).unwrap();
+    let names: Vec<String> = photos
+        .iter()
+        .map(|p| p.path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["holiday.jpg"], "unmarked lookalike must be scanned");
+}
+
+/// The marker is detected at a NESTED depth, not only at the scan root, so an
+/// album buried several levels down still has its export directory pruned.
+#[test]
+fn marker_is_detected_at_nested_depth() {
+    let dir = tempdir();
+    let root = dir.path();
+
+    // library/2026/beach/<photos> plus a nested export directory.
+    let album = root.join("library").join("2026").join("beach");
+    fs::create_dir_all(&album).unwrap();
+    write_file(&album.join("beach.jpg"), b"original");
+
+    let exports = make_export_dir(&album);
+    write_file(&exports.join("beach-grainfold.jpg"), b"first export");
+    // Simulate what the OLD bug produced, to prove it is never re-indexed.
+    write_file(&exports.join("beach-grainfold-grainfold.jpg"), b"double export");
+
+    assert!(is_export_directory(&exports), "nested marker is detected");
+
+    let photos = Scanner::with_defaults().scan(root).unwrap();
+    let names: Vec<String> = photos
+        .iter()
+        .map(|p| p.path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["beach.jpg"], "nested export dir pruned, only original indexed");
+}
+
+/// A malformed, empty, or wrong-content marker FAILS OPEN: the directory is not
+/// treated as an export directory, so it is scanned and its photos indexed.
+/// This is the deliberate choice to never hide a user's photos.
+#[test]
+fn malformed_or_wrong_marker_fails_open_and_is_scanned() {
+    let dir = tempdir();
+    let root = dir.path();
+
+    // Case 1: a file exists but its first line is wrong.
+    let wrong = root.join("wrong-marker");
+    fs::create_dir_all(&wrong).unwrap();
+    write_file(&wrong.join(".grainfold-exports"), b"not the marker\n");
+    write_file(&wrong.join("w.jpg"), b"photo under wrong marker");
+    assert!(!is_export_directory(&wrong), "wrong first line fails open");
+
+    // Case 2: an empty marker file.
+    let empty = root.join("empty-marker");
+    fs::create_dir_all(&empty).unwrap();
+    write_file(&empty.join(".grainfold-exports"), b"");
+    write_file(&empty.join("e.jpg"), b"photo under empty marker");
+    assert!(!is_export_directory(&empty), "empty marker fails open");
+
+    // Case 3: no marker at all.
+    let none = root.join("no-marker");
+    fs::create_dir_all(&none).unwrap();
+    write_file(&none.join("n.jpg"), b"photo with no marker");
+    assert!(!is_export_directory(&none), "absent marker fails open");
+
+    let photos = Scanner::with_defaults().scan(root).unwrap();
+    let mut names: Vec<String> = photos
+        .iter()
+        .map(|p| p.path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec!["e.jpg", "n.jpg", "w.jpg"],
+        "every failing-open directory is scanned; no photo is hidden"
+    );
+}
+
+/// A CRLF-terminated marker (as a Windows writer might produce) is still
+/// detected: only the first line is compared and a trailing CR is tolerated.
+#[test]
+fn crlf_terminated_marker_is_detected() {
+    let dir = tempdir();
+    let exports = dir.path().join("grainfold-exports");
+    fs::create_dir_all(&exports).unwrap();
+    write_file(&exports.join(".grainfold-exports"), b"grainfold-exports v1\r\n");
+    assert!(is_export_directory(&exports), "CRLF marker is detected");
+}

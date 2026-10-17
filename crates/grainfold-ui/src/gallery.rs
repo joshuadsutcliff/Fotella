@@ -356,8 +356,14 @@ impl Gallery {
                     .iter()
                     .filter_map(|r| r.outcome.as_ref().err().map(|e| format!("{}: {e}", file_name(&r.photo))))
                     .collect();
+                // Name where the files went, so the user can find them.
+                let into = results
+                    .iter()
+                    .find_map(|r| r.outcome.as_ref().ok().and_then(|out| out.parent()))
+                    .map(|dir| format!(" to {}", dir.display()))
+                    .unwrap_or_default();
                 self.album_status = format!(
-                    "Album: {} exported, {} failed{}{}",
+                    "Album: {} exported{into}, {} failed{}{}",
                     results.len() - failed.len(),
                     failed.len(),
                     if failed.is_empty() { "" } else { ". " },

@@ -22,7 +22,7 @@ pub mod scan;
 pub use error::{CatalogError, Result};
 pub use index::CatalogIndex;
 pub use ini::{PicasaIni, Section};
-pub use scan::{ScanOptions, ScannedPhoto, Scanner};
+pub use scan::{is_export_directory, ScanOptions, ScannedPhoto, Scanner};
 
 /// File extensions grainfold treats as photos during an in-place scan.
 ///

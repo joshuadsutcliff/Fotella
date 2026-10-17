@@ -8,9 +8,12 @@
 //! mid-save leaves the old sidecar whole rather than half written.
 //!
 //! Export decodes the original at full resolution, applies the stack and
-//! writes `<stem>-grainfold.<ext>` beside it, or `<stem>-grainfold-2.<ext>`
-//! and so on when that name is taken. The exporter refuses to overwrite, so
-//! a race with another writer costs a number, never a photo.
+//! writes `<stem>-grainfold.<ext>` into the album's marked export directory,
+//! `<album>/grainfold-exports/`, or `<stem>-grainfold-2.<ext>` and so on when
+//! that name is taken. Never beside the original: the scanner prunes the
+//! marked directory, so an export is never indexed, or exported again, as a
+//! photo. The exporter refuses to overwrite, so a race with another writer
+//! costs a number, never a photo.
 //!
 //! [`MetadataChoice::Keep`] carries the original's EXIF and XMP through
 //! `MetadataPolicy::CarryFrom`; [`MetadataChoice::Strip`] writes pixels only.
@@ -22,7 +25,9 @@ use std::path::{Path, PathBuf};
 
 use grainfold_catalog::PicasaIni;
 use grainfold_edit::EditStack;
-use grainfold_export::{export_rgba_with_metadata, ExportError, ExportFormat, MetadataPolicy};
+use grainfold_export::{
+    ensure_export_directory, export_rgba_with_metadata, ExportError, ExportFormat, MetadataPolicy,
+};
 use grainfold_ui::edit::{EditStore, MetadataChoice};
 
 use crate::thumbs::decode;
@@ -57,6 +62,8 @@ impl EditStore for SidecarEdits {
         let d = decode(photo, u32::MAX)?;
         let (width, height, rgba) = grainfold_edit::apply(stack, d.width, d.height, &d.rgba);
         let stem = photo.file_stem().ok_or("photo has no file name")?.to_string_lossy();
+        let album = photo.parent().ok_or("photo has no folder")?;
+        let exports = ensure_export_directory(album).map_err(|e| e.to_string())?;
         let ext = photo.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         let (format, ext) = match ext.as_str() {
             "png" => (ExportFormat::Png, "png"),
@@ -69,7 +76,7 @@ impl EditStore for SidecarEdits {
         };
         for n in 1..=EXPORT_NAMES {
             let suffix = if n == 1 { String::new() } else { format!("-{n}") };
-            let out = photo.with_file_name(format!("{stem}-grainfold{suffix}.{ext}"));
+            let out = exports.join(format!("{stem}-grainfold{suffix}.{ext}"));
             match export_rgba_with_metadata(width, height, &rgba, format, &out, policy) {
                 Ok(()) => return Ok(out),
                 Err(ExportError::DestinationExists { .. }) => continue,
@@ -107,6 +114,7 @@ fn read_ini(sidecar: &Path) -> Result<PicasaIni, String> {
 mod tests {
     use super::*;
     use grainfold_edit::Op;
+    use grainfold_export::EXPORT_DIR_NAME;
 
     fn tempdir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("gf-edits-{name}-{}", std::process::id()));
@@ -170,9 +178,11 @@ mod tests {
         stack.set(Op::Exposure(1.0)).unwrap();
 
         let first = SidecarEdits.export(&p, &stack, MetadataChoice::Keep).unwrap();
-        assert_eq!(first, dir.join("a-grainfold.png"));
+        let exports = dir.join(EXPORT_DIR_NAME);
+        assert_eq!(first, exports.join("a-grainfold.png"), "into the export directory, not beside the photo");
         let second = SidecarEdits.export(&p, &stack, MetadataChoice::Strip).unwrap();
-        assert_eq!(second, dir.join("a-grainfold-2.png"), "an existing export is skipped, not replaced");
+        assert_eq!(second, exports.join("a-grainfold-2.png"), "an existing export is skipped, not replaced");
+        assert!(!dir.join("a-grainfold.png").exists());
         assert_eq!(std::fs::read(&p).unwrap(), source, "the source photo is unchanged");
 
         let out = grainfold_image::decode_file(&first).unwrap();
@@ -195,8 +205,9 @@ mod tests {
         let dir = tempdir("album");
         let names = ["a.jpg", "b.jpg", "c.jpg", "d.png"];
         let photos: Vec<PathBuf> = names.iter().map(|n| crate::fixtures::write_photo(&dir, n).unwrap()).collect();
-        // A taken name is numbered past, not replaced.
-        std::fs::write(dir.join("b-grainfold.jpg"), b"someone else's").unwrap();
+        // A taken name in the export directory is numbered past, not replaced.
+        let exports = ensure_export_directory(&dir).unwrap();
+        std::fs::write(exports.join("b-grainfold.jpg"), b"someone else's").unwrap();
         let mut stack = EditStack::new();
         stack.set(Op::Exposure(0.5)).unwrap();
         SidecarEdits.save(&photos[0], &stack).unwrap();
@@ -216,8 +227,8 @@ mod tests {
                 }
             }
         }
-        assert_eq!(std::fs::read(dir.join("b-grainfold.jpg")).unwrap(), b"someone else's");
-        assert!(dir.join("b-grainfold-4.jpg").is_file() && !dir.join("b-grainfold-5.jpg").exists());
+        assert_eq!(std::fs::read(exports.join("b-grainfold.jpg")).unwrap(), b"someone else's");
+        assert!(exports.join("b-grainfold-4.jpg").is_file() && !exports.join("b-grainfold-5.jpg").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -234,7 +245,7 @@ mod tests {
 
         let err = SidecarEdits.export(&p, &EditStack::new(), MetadataChoice::Keep).unwrap_err();
         assert!(err.contains("not exported"), "{err}");
-        assert!(!dir.join("a-grainfold.png").exists(), "no stripped copy was written instead");
+        assert!(!dir.join(EXPORT_DIR_NAME).join("a-grainfold.png").exists(), "no stripped copy was written instead");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

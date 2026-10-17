@@ -6,6 +6,10 @@
 //! `grainfold-thumb` packed cache. The index and the thumbnail cache live in
 //! the user cache directory, never inside the photo folder. Edits are the
 //! exception by design: they live in the folder's `.picasa.ini` (src/edits.rs).
+//!
+//! `--album-check` runs without a window: it exports the whole album twice
+//! into `grainfold-exports/`, rescanning before and after each pass, and fails
+//! if an export was ever indexed or exported again as a photo.
 
 mod edits;
 #[cfg(test)]
@@ -18,14 +22,14 @@ use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use grainfold_catalog::{CatalogIndex, Scanner};
-use grainfold_ui::edit::EditStep;
+use grainfold_ui::edit::{export_album, EditStep, MetadataChoice};
 use grainfold_ui::gallery::{self, Entry};
 
 use crate::edits::SidecarEdits;
 use crate::thumbs::ThumbLoader;
 
 const USAGE: &str = "usage: grainfold <folder> [--index <file.sqlite>] [--thumbs <dir>] [--workers <n>] [--smoke] \
-     [--edit-script open=<n>,show,exposure=<stops>,undo,redo,export,metadata=keep|strip,mark=<n>,unmark=<n>,album]";
+     [--album-check] [--edit-script open=<n>,show,exposure=<stops>,undo,redo,export,metadata=keep|strip,mark=<n>,unmark=<n>,album]";
 /// Must match the edge the gallery requests thumbnails at, or every request
 /// bypasses the cache.
 const THUMB_EDGE: u32 = gallery::THUMB_EDGE;
@@ -36,6 +40,7 @@ struct Args {
     thumbs: Option<PathBuf>,
     workers: Option<usize>,
     smoke: bool,
+    album_check: bool,
     edit_script: Vec<EditStep>,
 }
 
@@ -45,6 +50,7 @@ fn parse_args() -> Result<Args> {
     let mut thumbs = None;
     let mut workers = None;
     let mut smoke = false;
+    let mut album_check = false;
     let mut edit_script = Vec::new();
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -53,6 +59,7 @@ fn parse_args() -> Result<Args> {
             "--thumbs" => thumbs = Some(PathBuf::from(it.next().context(USAGE)?)),
             "--workers" => workers = Some(it.next().context(USAGE)?.parse().context("--workers")?),
             "--smoke" => smoke = true,
+            "--album-check" => album_check = true,
             "--edit-script" => {
                 edit_script = EditStep::parse_script(&it.next().context(USAGE)?).map_err(anyhow::Error::msg)?
             }
@@ -65,7 +72,7 @@ fn parse_args() -> Result<Args> {
             _ => bail!("{USAGE}"),
         }
     }
-    Ok(Args { folder: folder.context(USAGE)?, index, thumbs, workers, smoke, edit_script })
+    Ok(Args { folder: folder.context(USAGE)?, index, thumbs, workers, smoke, album_check, edit_script })
 }
 
 fn main() -> Result<()> {
@@ -82,6 +89,9 @@ fn main() -> Result<()> {
         Some(p) => p,
         None => cache_dir()?.join(format!("index-{tag}.sqlite")),
     };
+    if args.album_check {
+        return run_album_check(&root, &index_path);
+    }
     let thumbs_dir = match args.thumbs {
         Some(p) => p,
         None => cache_dir()?.join(format!("thumbs-{tag}")),
@@ -143,6 +153,94 @@ fn scan_and_index(root: &Path, index_path: &Path) -> Result<Vec<Entry>> {
         index_path.display()
     );
     Ok(entries)
+}
+
+/// What one pass of the album check saw and wrote.
+struct AlbumPass {
+    /// Photos the scanner found in the folder.
+    scanned: usize,
+    /// Rows in the catalog index after this pass's scan.
+    indexed: u64,
+    /// The photos listed back from the index, which the export ran over.
+    photos: Vec<PathBuf>,
+    written: Vec<PathBuf>,
+    failed: Vec<String>,
+}
+
+/// Scan, index and export the whole album `passes` times, keeping every
+/// photo's metadata, then scan and index once more, so there are `passes + 1`
+/// reports and the last writes nothing. Each pass's export runs over a fresh
+/// scan, the way a user reopening the folder would.
+fn album_check(root: &Path, index_path: &Path, passes: usize) -> Result<Vec<AlbumPass>> {
+    let mut reports = Vec::new();
+    for pass in 0..=passes {
+        let photos: Vec<PathBuf> = scan_and_index(root, index_path)?.into_iter().map(|e| e.path).collect();
+        let scanned = Scanner::with_defaults().scan(root)?.len();
+        let indexed = CatalogIndex::open(index_path)?.count()?;
+        let (mut written, mut failed) = (Vec::new(), Vec::new());
+        if pass < passes {
+            let plan: Vec<_> = photos.iter().map(|p| (p.clone(), MetadataChoice::Keep)).collect();
+            for r in export_album(&SidecarEdits, &plan) {
+                match r.outcome {
+                    Ok(out) => written.push(out),
+                    Err(e) => failed.push(format!("{}: {e}", r.photo.display())),
+                }
+            }
+        }
+        reports.push(AlbumPass { scanned, indexed, photos, written, failed });
+    }
+    Ok(reports)
+}
+
+/// Why the album check failed, or `None` if every pass saw the same photos
+/// and wrote one export per photo, none of them an export of an export.
+fn album_check_failure(reports: &[AlbumPass]) -> Option<String> {
+    let first = reports.first()?;
+    for (n, r) in reports.iter().enumerate().map(|(i, r)| (i + 1, r)) {
+        if (r.scanned, r.indexed) != (first.scanned, first.indexed) {
+            return Some(format!(
+                "pass {n} scanned {} and indexed {}, pass 1 scanned {} and indexed {}",
+                r.scanned, r.indexed, first.scanned, first.indexed
+            ));
+        }
+        if r.photos != first.photos {
+            return Some(format!("pass {n} exported a different set of photos than pass 1"));
+        }
+        if !r.failed.is_empty() {
+            return Some(format!("pass {n} failed: {}", r.failed.join("; ")));
+        }
+        if let Some(bad) = r.written.iter().find(|w| w.to_string_lossy().contains("-grainfold-grainfold")) {
+            return Some(format!("pass {n} exported an export: {}", bad.display()));
+        }
+        if n < reports.len() && r.written.len() != r.photos.len() {
+            return Some(format!("pass {n} wrote {} files for {} photos", r.written.len(), r.photos.len()));
+        }
+    }
+    None
+}
+
+/// `--album-check`: two album exports with a rescan around each, no window.
+fn run_album_check(root: &Path, index_path: &Path) -> Result<()> {
+    let reports = album_check(root, index_path, 2)?;
+    for (n, r) in reports.iter().enumerate().map(|(i, r)| (i + 1, r)) {
+        println!(
+            "ALBUMCHECK pass={n} scanned={} indexed={} exported={} failed={}",
+            r.scanned,
+            r.indexed,
+            r.written.len(),
+            r.failed.len()
+        );
+        for w in &r.written {
+            println!("ALBUMCHECK pass={n} wrote {}", w.display());
+        }
+    }
+    match album_check_failure(&reports) {
+        None => {
+            println!("ALBUMCHECK ok: {} photos, unchanged across {} scans", reports[0].scanned, reports.len());
+            Ok(())
+        }
+        Some(why) => bail!("ALBUMCHECK failed: {why}"),
+    }
 }
 
 /// Index rows under `root` whose file still exists, captioned by file name.
@@ -223,6 +321,83 @@ mod tests {
         assert_eq!(second.len(), 1);
         assert_eq!(CatalogIndex::open(&index).unwrap().count().unwrap(), 2);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Every file under `dir`, at any depth.
+    fn files(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() { out.extend(files(&p)) } else { out.push(p) }
+        }
+        out
+    }
+
+    /// The acceptance test for exports landing in the album's scanned folder.
+    /// Set `GRAINFOLD_CAMERA_JPEG` to a real camera JPEG to run it on that;
+    /// otherwise it runs on the synthetic EXIF and XMP fixture.
+    #[test]
+    fn two_album_exports_add_no_photos_and_never_export_an_export() {
+        use grainfold_export::{EXPORT_DIR_NAME, EXPORT_MARKER_NAME};
+        let root = tempdir("album-twice");
+        let beach = match std::env::var_os("GRAINFOLD_CAMERA_JPEG") {
+            Some(src) => {
+                println!("camera JPEG: {}", PathBuf::from(&src).display());
+                std::fs::copy(&src, root.join("beach.jpg")).unwrap();
+                root.join("beach.jpg")
+            }
+            None => {
+                println!("camera JPEG: none, GRAINFOLD_CAMERA_JPEG unset; using the synthetic fixture");
+                fixtures::write_photo(&root, "beach.jpg").unwrap()
+            }
+        };
+        // A nested album gets its own export directory, pruned the same way.
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        fixtures::write_photo(&root.join("sub"), "b.png").unwrap();
+        let index = std::env::temp_dir().join(format!("gf-app-album-twice-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&index);
+
+        let reports = album_check(&root, &index, 2).unwrap();
+        for (n, r) in reports.iter().enumerate() {
+            println!("pass {} scanned={} indexed={} wrote={:?}", n + 1, r.scanned, r.indexed, r.written);
+        }
+        assert_eq!(album_check_failure(&reports), None);
+
+        // Rescanned three times, counted three times, the same two photos.
+        let counts: Vec<_> = reports.iter().map(|r| (r.scanned, r.indexed)).collect();
+        assert_eq!(counts, [(2, 2); 3], "an export was indexed as a photo");
+        let originals = vec![beach.clone(), root.join("sub/b.png")];
+        for r in &reports {
+            let mut photos = r.photos.clone();
+            photos.sort();
+            assert_eq!(photos, originals, "the export saw only the originals");
+        }
+
+        // Pass 1 writes the plain name, pass 2 numbers past it, both in the
+        // marked export directory inside each photo's own folder.
+        let exports = root.join(EXPORT_DIR_NAME);
+        let mut written: Vec<_> = reports.iter().flat_map(|r| r.written.clone()).collect();
+        written.sort();
+        assert_eq!(
+            written,
+            [
+                exports.join("beach-grainfold-2.jpg"),
+                exports.join("beach-grainfold.jpg"),
+                root.join("sub").join(EXPORT_DIR_NAME).join("b-grainfold-2.png"),
+                root.join("sub").join(EXPORT_DIR_NAME).join("b-grainfold.png"),
+            ]
+        );
+        assert!(exports.join(EXPORT_MARKER_NAME).is_file());
+
+        // On disk: two originals, four exports, two markers. Nothing beside the
+        // originals, nothing exported twice.
+        let all = files(&root);
+        assert!(all.iter().all(|f| !f.to_string_lossy().contains("-grainfold-grainfold")), "{all:?}");
+        let beside: Vec<_> = all.iter().filter(|f| f.parent() == Some(&root)).collect();
+        assert_eq!(beside, [&beach], "nothing was written beside the original");
+        assert_eq!(all.len(), 2 + 4 + 2, "{all:?}");
+        std::fs::remove_dir_all(&root).unwrap();
+        let _ = std::fs::remove_file(&index);
     }
 
     #[test]

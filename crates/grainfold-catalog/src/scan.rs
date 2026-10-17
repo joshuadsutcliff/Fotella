@@ -19,6 +19,63 @@ use walkdir::WalkDir;
 use crate::error::{CatalogError, Result};
 use crate::PHOTO_EXTENSIONS;
 
+/// Name of the marker file that identifies a grainfold export directory.
+///
+/// Mirrors `grainfold_export::EXPORT_MARKER_NAME`. It is duplicated here rather
+/// than taken as a dependency on `grainfold-export`: the catalog scanner is a
+/// foundation crate and `grainfold-export` sits above it, so depending upward
+/// would invert the layering (and risk a cycle). The round-6 contract fixes
+/// both the name and the marker's first line, so the constant is stable.
+const EXPORT_MARKER_NAME: &str = ".grainfold-exports";
+
+/// The exact first line the marker file must carry to count as an export
+/// directory. The marker's full contents are `grainfold-exports v1\n`; we match
+/// only the first line so a future writer may append further lines (a version
+/// block, a timestamp) without breaking detection.
+const EXPORT_MARKER_FIRST_LINE: &str = "grainfold-exports v1";
+
+/// True only if `dir` is a grainfold export directory, identified by the marker
+/// file it contains rather than by its name.
+///
+/// A directory is an export directory when it contains a readable file named
+/// `.grainfold-exports` whose first line is exactly `grainfold-exports v1`. A
+/// directory that merely has the name `grainfold-exports` but no valid marker
+/// is NOT an export directory and returns `false`, so a user's own unrelated
+/// folder of that name is still scanned normally (council decision, Sol's
+/// refinement).
+///
+/// # Failure behaviour: fail OPEN
+///
+/// If the marker is absent, unreadable (a permissions error), not valid UTF-8,
+/// empty, or its first line does not match, this returns `false`: the directory
+/// is treated as ordinary and will be scanned.
+///
+/// The council framed the choice explicitly. Failing CLOSED (treating a
+/// directory as an export directory, and therefore skipping it, whenever the
+/// marker cannot be confirmed) would hide a user's photos the moment a marker
+/// went unreadable or got truncated. Failing OPEN keeps those photos visible;
+/// the only cost is that a genuine export directory with a corrupted marker is
+/// re-scanned, which at worst re-introduces the duplicate-export bug for that
+/// one damaged directory. Hiding a user's real photos is the worse outcome, so
+/// detection fails open. This function therefore never returns an error and
+/// never panics on I/O; every failure path resolves to `false`.
+pub fn is_export_directory(dir: &Path) -> bool {
+    let marker = dir.join(EXPORT_MARKER_NAME);
+    // read_to_string fails (returning Err, hence `false`) on a missing file, a
+    // permissions error, or non-UTF-8 content. All of these fail open.
+    let contents = match std::fs::read_to_string(&marker) {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    // Compare the first line only, trimming a trailing CR so a CRLF-written
+    // marker still matches. `lines()` yields nothing for an empty string, so an
+    // empty marker fails open as required.
+    match contents.lines().next() {
+        Some(first) => first.trim_end_matches('\r') == EXPORT_MARKER_FIRST_LINE,
+        None => false,
+    }
+}
+
 /// Options controlling an in-place scan.
 #[derive(Debug, Clone)]
 pub struct ScanOptions {
@@ -110,8 +167,12 @@ impl Scanner {
 
     /// Scan `root` in place, returning every recognised photo. Directories on
     /// the exclusion list are pruned before descent, so their contents are
-    /// never read. Unreadable entries surface as an error rather than being
-    /// silently skipped, so a permissions problem is a finding, not a gap.
+    /// never read. Grainfold export directories are also pruned at any depth,
+    /// identified by their marker file (see [`is_export_directory`]) rather than
+    /// by name, so a user's own folder that merely shares the name
+    /// `grainfold-exports` is still scanned. Unreadable entries surface as an
+    /// error rather than being silently skipped, so a permissions problem is a
+    /// finding, not a gap.
     pub fn scan(&self, root: impl AsRef<Path>) -> Result<Vec<ScannedPhoto>> {
         let root = root.as_ref();
         let mut out = Vec::new();
@@ -119,7 +180,19 @@ impl Scanner {
         let walker = WalkDir::new(root)
             .follow_links(self.options.follow_symlinks)
             .into_iter()
-            .filter_entry(|e| !self.options.is_excluded_dir(e));
+            .filter_entry(|e| {
+                // Prune excluded names and marked export directories before
+                // descent. `is_export_directory` only inspects directories, so
+                // guard the (slightly more expensive) marker read behind a
+                // directory check to avoid a stat-and-read per file.
+                if self.options.is_excluded_dir(e) {
+                    return false;
+                }
+                if e.file_type().is_dir() && is_export_directory(e.path()) {
+                    return false;
+                }
+                true
+            });
 
         for entry in walker {
             let entry = entry.map_err(|e| {
