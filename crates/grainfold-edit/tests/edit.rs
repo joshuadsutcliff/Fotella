@@ -25,7 +25,12 @@ fn scalar_ops_enforce_their_local_bounds() {
     // Out-of-bounds values are rejected with the op named and the bound given.
     assert_eq!(
         Op::Exposure(6.0).validate(),
-        Err(EditError::OutOfBounds { op: "exposure", value: 6.0, min: -5.0, max: 5.0 })
+        Err(EditError::OutOfBounds {
+            op: "exposure",
+            value: 6.0,
+            min: -5.0,
+            max: 5.0
+        })
     );
     assert!(matches!(
         Op::Contrast(2.5).validate(),
@@ -33,7 +38,10 @@ fn scalar_ops_enforce_their_local_bounds() {
     ));
     assert!(matches!(
         Op::Straighten(90.0).validate(),
-        Err(EditError::OutOfBounds { op: "straighten", .. })
+        Err(EditError::OutOfBounds {
+            op: "straighten",
+            ..
+        })
     ));
     // NaN and infinity never pass a bound.
     assert!(Op::Saturation(f32::NAN).validate().is_err());
@@ -62,14 +70,49 @@ fn clamp_collapses_non_finite_to_identity_and_pins_the_range() {
 
 #[test]
 fn crop_rectangle_validation() {
-    assert!(CropRect { x: 0.1, y: 0.1, w: 0.5, h: 0.5 }.validate().is_ok());
+    assert!(CropRect {
+        x: 0.1,
+        y: 0.1,
+        w: 0.5,
+        h: 0.5
+    }
+    .validate()
+    .is_ok());
     assert!(CropRect::FULL.validate().is_ok());
     assert!(CropRect::FULL.is_full());
     // Zero area, negative origin, and past-the-edge are all rejected.
-    assert!(CropRect { x: 0.0, y: 0.0, w: 0.0, h: 0.5 }.validate().is_err());
-    assert!(CropRect { x: -0.1, y: 0.0, w: 0.5, h: 0.5 }.validate().is_err());
-    assert!(CropRect { x: 0.6, y: 0.0, w: 0.5, h: 0.5 }.validate().is_err());
-    assert!(CropRect { x: f32::NAN, y: 0.0, w: 0.5, h: 0.5 }.validate().is_err());
+    assert!(CropRect {
+        x: 0.0,
+        y: 0.0,
+        w: 0.0,
+        h: 0.5
+    }
+    .validate()
+    .is_err());
+    assert!(CropRect {
+        x: -0.1,
+        y: 0.0,
+        w: 0.5,
+        h: 0.5
+    }
+    .validate()
+    .is_err());
+    assert!(CropRect {
+        x: 0.6,
+        y: 0.0,
+        w: 0.5,
+        h: 0.5
+    }
+    .validate()
+    .is_err());
+    assert!(CropRect {
+        x: f32::NAN,
+        y: 0.0,
+        w: 0.5,
+        h: 0.5
+    }
+    .validate()
+    .is_err());
 }
 
 #[test]
@@ -116,11 +159,23 @@ fn ops_are_returned_in_canonical_pipeline_order() {
     stack.set(Op::Saturation(1.2)).unwrap();
     stack.set(Op::Rotate(Rotate::Cw90)).unwrap();
     stack.set(Op::Exposure(0.5)).unwrap();
-    stack.set(Op::Crop(CropRect { x: 0.0, y: 0.0, w: 0.8, h: 0.8 })).unwrap();
+    stack
+        .set(Op::Crop(CropRect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.8,
+            h: 0.8,
+        }))
+        .unwrap();
     let kinds: Vec<OpKind> = stack.ops().iter().map(|o| o.kind()).collect();
     assert_eq!(
         kinds,
-        vec![OpKind::Rotate, OpKind::Crop, OpKind::Exposure, OpKind::Saturation]
+        vec![
+            OpKind::Rotate,
+            OpKind::Crop,
+            OpKind::Exposure,
+            OpKind::Saturation
+        ]
     );
 }
 
@@ -128,7 +183,12 @@ fn ops_are_returned_in_canonical_pipeline_order() {
 fn op_value_serialisation_round_trips_through_parse() {
     let cases = [
         Op::Rotate(Rotate::Cw270),
-        Op::Crop(CropRect { x: 0.125, y: 0.25, w: 0.5, h: 0.5 }),
+        Op::Crop(CropRect {
+            x: 0.125,
+            y: 0.25,
+            w: 0.5,
+            h: 0.5,
+        }),
         Op::Straighten(-3.5),
         Op::Exposure(1.25),
         Op::Contrast(0.75),
@@ -171,7 +231,14 @@ fn stack_round_trips_through_the_lossless_sidecar_writer() {
 
     let mut stack = EditStack::new();
     stack.set(Op::Exposure(0.75)).unwrap();
-    stack.set(Op::Crop(CropRect { x: 0.1, y: 0.1, w: 0.8, h: 0.8 })).unwrap();
+    stack
+        .set(Op::Crop(CropRect {
+            x: 0.1,
+            y: 0.1,
+            w: 0.8,
+            h: 0.8,
+        }))
+        .unwrap();
     stack.set(Op::Rotate(Rotate::Cw90)).unwrap();
 
     write_stack(&mut ini, "IMG_0001.JPG", &stack);
@@ -180,7 +247,10 @@ fn stack_round_trips_through_the_lossless_sidecar_writer() {
     // Picasa's own keys and the unknown key are all untouched.
     assert!(out.contains("star=yes\r\n"));
     assert!(out.contains("caption=Alfama rooftops\r\n"));
-    assert!(out.contains("rotate=rotate(1)\r\n"), "Picasa's own rotate key is left alone");
+    assert!(
+        out.contains("rotate=rotate(1)\r\n"),
+        "Picasa's own rotate key is left alone"
+    );
     assert!(out.contains("backuphash=5f2e1a\r\n"));
     assert!(out.contains("grainfold_future_key=keep_me\r\n"));
 
@@ -223,13 +293,19 @@ fn clearing_an_edit_removes_only_grainfold_keys_from_the_sidecar() {
     write_stack(&mut ini, "IMG_0001.JPG", &stack);
     let out = ini.to_string_lossless();
     assert!(out.contains("exposure=0.75"), "kept edit survives");
-    assert!(!out.contains("saturation="), "cleared edit leaves no dangling key");
+    assert!(
+        !out.contains("saturation="),
+        "cleared edit leaves no dangling key"
+    );
 
     // Reset the whole stack: grainfold keys vanish, Picasa keys remain.
     stack.reset();
     write_stack(&mut ini, "IMG_0001.JPG", &stack);
     let out = ini.to_string_lossless();
-    assert!(!out.contains("exposure="), "reset clears all grainfold edits");
+    assert!(
+        !out.contains("exposure="),
+        "reset clears all grainfold edits"
+    );
     assert!(out.contains("star=yes"), "Picasa keys are never touched");
     assert!(out.contains("grainfold_future_key=keep_me"));
 }
@@ -242,8 +318,14 @@ fn emptying_grainfolds_section_removes_its_header_but_leaves_picasa_untouched() 
     stack.set(Op::Exposure(0.75)).unwrap();
     write_stack(&mut ini, "IMG_0001.JPG", &stack);
     let out = ini.to_string_lossless();
-    assert!(out.contains("[grainfold.edit:IMG_0001.JPG]"), "edit header present with a key");
-    assert!(out.contains("[grainfold.undo:IMG_0001.JPG]"), "undo header present with a key");
+    assert!(
+        out.contains("[grainfold.edit:IMG_0001.JPG]"),
+        "edit header present with a key"
+    );
+    assert!(
+        out.contains("[grainfold.undo:IMG_0001.JPG]"),
+        "undo header present with a key"
+    );
 
     // Undo the only edit and persist again. The edit section is now empty and
     // the undo journal is empty, so both headers are removed. The redo stack
@@ -251,15 +333,27 @@ fn emptying_grainfolds_section_removes_its_header_but_leaves_picasa_untouched() 
     stack.undo().unwrap();
     write_stack(&mut ini, "IMG_0001.JPG", &stack);
     let out = ini.to_string_lossless();
-    assert!(!out.contains("[grainfold.edit:IMG_0001.JPG]"), "empty edit header removed");
-    assert!(!out.contains("[grainfold.undo:IMG_0001.JPG]"), "empty undo header removed");
-    assert!(out.contains("[grainfold.redo:IMG_0001.JPG]"), "redo header kept while it has a key");
+    assert!(
+        !out.contains("[grainfold.edit:IMG_0001.JPG]"),
+        "empty edit header removed"
+    );
+    assert!(
+        !out.contains("[grainfold.undo:IMG_0001.JPG]"),
+        "empty undo header removed"
+    );
+    assert!(
+        out.contains("[grainfold.redo:IMG_0001.JPG]"),
+        "redo header kept while it has a key"
+    );
 
     // Picasa's own keys and the unknown key are all present and intact.
     assert!(out.contains("star=yes"), "Picasa keys untouched");
     assert!(out.contains("caption=Alfama rooftops"));
     assert!(out.contains("rotate=rotate(1)"));
-    assert!(out.contains("grainfold_future_key=keep_me"), "unknown key untouched");
+    assert!(
+        out.contains("grainfold_future_key=keep_me"),
+        "unknown key untouched"
+    );
 
     // Redo the edit, then undo it and apply a fresh edit so the redo stack is
     // cleared. Undo that edit too, then drain the journal. With journal and
@@ -270,20 +364,32 @@ fn emptying_grainfolds_section_removes_its_header_but_leaves_picasa_untouched() 
     stack.undo().unwrap(); // contrast gone, redo has it, journal empty
     stack.redo().unwrap(); // contrast back, redo empty, journal has it
     stack.undo().unwrap(); // contrast gone, redo has it, journal empty
-    // One last new edit clears redo, then undo leaves journal empty with redo
-    // holding a single entry; a final new edit plus reset is the clean drain.
+                           // One last new edit clears redo, then undo leaves journal empty with redo
+                           // holding a single entry; a final new edit plus reset is the clean drain.
     stack.set(Op::Saturation(1.1)).unwrap(); // clears redo
     stack.undo().unwrap(); // saturation gone, redo has it, journal empty
     stack.set(Op::WhiteBalance(10.0)).unwrap(); // clears redo, journal has it
     stack.undo().unwrap(); // wb gone, redo has it, journal empty
-    // At this point ops empty, journal empty, redo has one entry (wb). Persist
-    // and confirm edit+undo headers absent, redo header present, Picasa intact.
+                           // At this point ops empty, journal empty, redo has one entry (wb). Persist
+                           // and confirm edit+undo headers absent, redo header present, Picasa intact.
     write_stack(&mut ini, "IMG_0001.JPG", &stack);
     let out = ini.to_string_lossless();
-    assert!(!out.contains("[grainfold.edit:IMG_0001.JPG]"), "no empty edit header lingers");
-    assert!(!out.contains("[grainfold.undo:IMG_0001.JPG]"), "no empty undo header lingers");
-    assert!(out.contains("[grainfold.redo:IMG_0001.JPG]"), "redo header present while non-empty");
-    assert!(out.contains("star=yes"), "Picasa keys still present after churn");
+    assert!(
+        !out.contains("[grainfold.edit:IMG_0001.JPG]"),
+        "no empty edit header lingers"
+    );
+    assert!(
+        !out.contains("[grainfold.undo:IMG_0001.JPG]"),
+        "no empty undo header lingers"
+    );
+    assert!(
+        out.contains("[grainfold.redo:IMG_0001.JPG]"),
+        "redo header present while non-empty"
+    );
+    assert!(
+        out.contains("star=yes"),
+        "Picasa keys still present after churn"
+    );
     assert!(out.contains("grainfold_future_key=keep_me"));
 }
 
@@ -322,7 +428,10 @@ fn undo_survives_a_persist_drop_reload_cycle() {
         write_stack(&mut ini, "IMG_0001.JPG", &stack);
         let out = ini.to_string_lossless();
         // The journal is persisted in its own section beside the edit state.
-        assert!(out.contains("[grainfold.undo:IMG_0001.JPG]\r\n"), "undo section written");
+        assert!(
+            out.contains("[grainfold.undo:IMG_0001.JPG]\r\n"),
+            "undo section written"
+        );
         assert!(out.contains("exposure=0.75\r\n"), "edit state written");
         out
         // `ini` and `stack` are dropped here: no in-memory undo state remains.
@@ -339,12 +448,22 @@ fn undo_survives_a_persist_drop_reload_cycle() {
 
     // Undo now works using only the reloaded stack's own durable journal.
     let undone = reloaded.undo().unwrap();
-    assert_eq!(undone, Some(grainfold_edit::Applied {
-        op: Op::Exposure(0.75),
-        previous: None,
-    }));
-    assert_eq!(reloaded.get(OpKind::Exposure), None, "undo removed the edit");
-    assert!(reloaded.journal_is_empty(), "journal is empty after undoing its only entry");
+    assert_eq!(
+        undone,
+        Some(grainfold_edit::Applied {
+            op: Op::Exposure(0.75),
+            previous: None,
+        })
+    );
+    assert_eq!(
+        reloaded.get(OpKind::Exposure),
+        None,
+        "undo removed the edit"
+    );
+    assert!(
+        reloaded.journal_is_empty(),
+        "journal is empty after undoing its only entry"
+    );
 
     // A second undo is a no-op: nothing left to undo.
     assert_eq!(reloaded.undo().unwrap(), None);
@@ -391,15 +510,35 @@ fn undo_then_redo_restores_the_edit() {
 
     // Undo removes the edit and parks it on the redo stack.
     let undone = stack.undo().unwrap();
-    assert_eq!(undone, Some(grainfold_edit::Applied { op: Op::Exposure(1.5), previous: None }));
+    assert_eq!(
+        undone,
+        Some(grainfold_edit::Applied {
+            op: Op::Exposure(1.5),
+            previous: None
+        })
+    );
     assert_eq!(stack.get(OpKind::Exposure), None, "undo removed the edit");
-    assert_eq!(stack.redo_stack().len(), 1, "undone edit is on the redo stack");
+    assert_eq!(
+        stack.redo_stack().len(),
+        1,
+        "undone edit is on the redo stack"
+    );
     assert!(stack.journal_is_empty(), "journal emptied by the undo");
 
     // Redo re-applies it and moves the record back onto the journal.
     let redone = stack.redo().unwrap();
-    assert_eq!(redone, Some(grainfold_edit::Applied { op: Op::Exposure(1.5), previous: None }));
-    assert_eq!(stack.get(OpKind::Exposure), Some(Op::Exposure(1.5)), "redo restored the edit");
+    assert_eq!(
+        redone,
+        Some(grainfold_edit::Applied {
+            op: Op::Exposure(1.5),
+            previous: None
+        })
+    );
+    assert_eq!(
+        stack.get(OpKind::Exposure),
+        Some(Op::Exposure(1.5)),
+        "redo restored the edit"
+    );
     assert!(stack.redo_is_empty(), "redo stack consumed");
     assert_eq!(stack.journal().len(), 1, "record returned to the journal");
 
@@ -421,9 +560,17 @@ fn a_new_edit_clears_redo_so_redo_after_it_does_nothing() {
     assert!(stack.redo_is_empty(), "a new edit cleared the redo stack");
 
     // Redo now does nothing, and the new edit is untouched.
-    assert_eq!(stack.redo().unwrap(), None, "nothing to redo after a new edit");
+    assert_eq!(
+        stack.redo().unwrap(),
+        None,
+        "nothing to redo after a new edit"
+    );
     assert_eq!(stack.get(OpKind::Saturation), Some(Op::Saturation(1.3)));
-    assert_eq!(stack.get(OpKind::Exposure), None, "the cleared edit does not come back");
+    assert_eq!(
+        stack.get(OpKind::Exposure),
+        None,
+        "the cleared edit does not come back"
+    );
 }
 
 /// A three-step undo then three-step redo restores the original edit sequence
@@ -447,7 +594,11 @@ fn three_step_undo_then_three_step_redo_restores_state_in_order() {
     // Redo all three: they come back in the original application order.
     stack.redo().unwrap(); // exposure first
     assert_eq!(stack.get(OpKind::Exposure), Some(Op::Exposure(0.5)));
-    assert_eq!(stack.get(OpKind::Contrast), None, "later edits not yet redone");
+    assert_eq!(
+        stack.get(OpKind::Contrast),
+        None,
+        "later edits not yet redone"
+    );
     stack.redo().unwrap(); // contrast
     assert_eq!(stack.get(OpKind::Contrast), Some(Op::Contrast(1.5)));
     stack.redo().unwrap(); // saturation
@@ -471,11 +622,18 @@ fn redo_survives_a_persist_drop_reload_cycle() {
         stack.set(Op::Saturation(1.4)).unwrap();
         stack.undo().unwrap(); // undo the saturation; it is now redoable
         assert_eq!(stack.get(OpKind::Saturation), None);
-        assert_eq!(stack.redo_stack().len(), 1, "saturation is on the redo stack");
+        assert_eq!(
+            stack.redo_stack().len(),
+            1,
+            "saturation is on the redo stack"
+        );
 
         write_stack(&mut ini, "IMG_0001.JPG", &stack);
         let out = ini.to_string_lossless();
-        assert!(out.contains("[grainfold.redo:IMG_0001.JPG]\r\n"), "redo section written");
+        assert!(
+            out.contains("[grainfold.redo:IMG_0001.JPG]\r\n"),
+            "redo section written"
+        );
         out
         // `ini` and `stack` dropped: nothing in-memory crosses the restart.
     };
@@ -483,14 +641,36 @@ fn redo_survives_a_persist_drop_reload_cycle() {
     // Session two: reload from the sidecar text alone.
     let ini = PicasaIni::parse(&sidecar_text);
     let mut reloaded = read_stack(&ini, "IMG_0001.JPG").unwrap();
-    assert_eq!(reloaded.get(OpKind::Exposure), Some(Op::Exposure(0.75)), "kept edit survives");
-    assert_eq!(reloaded.get(OpKind::Saturation), None, "undone edit still undone after restart");
-    assert_eq!(reloaded.redo_stack().len(), 1, "redo stack restored from the sidecar");
+    assert_eq!(
+        reloaded.get(OpKind::Exposure),
+        Some(Op::Exposure(0.75)),
+        "kept edit survives"
+    );
+    assert_eq!(
+        reloaded.get(OpKind::Saturation),
+        None,
+        "undone edit still undone after restart"
+    );
+    assert_eq!(
+        reloaded.redo_stack().len(),
+        1,
+        "redo stack restored from the sidecar"
+    );
 
     // Redo now works using only the reloaded stack's own durable redo stack.
     let redone = reloaded.redo().unwrap();
-    assert_eq!(redone, Some(grainfold_edit::Applied { op: Op::Saturation(1.4), previous: None }));
-    assert_eq!(reloaded.get(OpKind::Saturation), Some(Op::Saturation(1.4)), "redo restored the edit after restart");
+    assert_eq!(
+        redone,
+        Some(grainfold_edit::Applied {
+            op: Op::Saturation(1.4),
+            previous: None
+        })
+    );
+    assert_eq!(
+        reloaded.get(OpKind::Saturation),
+        Some(Op::Saturation(1.4)),
+        "redo restored the edit after restart"
+    );
     assert!(reloaded.redo_is_empty(), "redo stack consumed");
 }
 
@@ -551,7 +731,11 @@ fn rotate_90_and_270_swap_dimensions_180_keeps_them() {
         let i = (((h - 1) * w) * 4) as usize;
         &src[i..i + 4]
     };
-    assert_eq!(&r90[0..4], bottom_left, "Cw90 top-left is the source bottom-left");
+    assert_eq!(
+        &r90[0..4],
+        bottom_left,
+        "Cw90 top-left is the source bottom-left"
+    );
     assert_eq!(rw, h);
 }
 
@@ -562,7 +746,12 @@ fn crop_changes_dimensions_to_the_cropped_rectangle() {
     let mut stack = EditStack::new();
     // Crop the centre half: (0.25,0.25) size (0.5,0.5) -> 5x5 of a 10x10 image.
     stack
-        .set(Op::Crop(CropRect { x: 0.25, y: 0.25, w: 0.5, h: 0.5 }))
+        .set(Op::Crop(CropRect {
+            x: 0.25,
+            y: 0.25,
+            w: 0.5,
+            h: 0.5,
+        }))
         .unwrap();
     let (cw, ch, out) = apply(&stack, w, h, &src);
     assert_eq!((cw, ch), (5, 5), "crop shrinks to the cropped rectangle");
@@ -572,7 +761,11 @@ fn crop_changes_dimensions_to_the_cropped_rectangle() {
     let sx = (0.25f32 * 10.0).round() as u32;
     let sy = (0.25f32 * 10.0).round() as u32;
     let si = ((sy * w + sx) * 4) as usize;
-    assert_eq!(&out[0..4], &src[si..si + 4], "crop origin maps to the right source pixel");
+    assert_eq!(
+        &out[0..4],
+        &src[si..si + 4],
+        "crop origin maps to the right source pixel"
+    );
 }
 
 #[test]
@@ -582,7 +775,10 @@ fn straighten_grows_the_canvas_to_the_rotated_bounding_box() {
     let mut stack = EditStack::new();
     stack.set(Op::Straighten(15.0)).unwrap();
     let (sw, sh, out) = apply(&stack, w, h, &src);
-    assert!(sw >= w && sh >= h, "straighten grows the canvas: {sw}x{sh} vs {w}x{h}");
+    assert!(
+        sw >= w && sh >= h,
+        "straighten grows the canvas: {sw}x{sh} vs {w}x{h}"
+    );
     assert_eq!(out.len() as u32, sw * sh * 4);
     // A corner the source cannot cover is transparent fill.
     assert_eq!(out[3], 0, "exposed corner is transparent after straighten");
@@ -635,7 +831,12 @@ fn geometry_runs_before_tone_so_crop_then_rotate_compose() {
     let mut stack = EditStack::new();
     stack.set(Op::Rotate(Rotate::Cw90)).unwrap(); // 12x8 -> 8x12
     stack
-        .set(Op::Crop(CropRect { x: 0.0, y: 0.0, w: 0.5, h: 0.5 }))
+        .set(Op::Crop(CropRect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.5,
+            h: 0.5,
+        }))
         .unwrap(); // -> 4x6
     stack.set(Op::Exposure(0.0)).unwrap(); // identity, dropped by the stack
     let (ow, oh, out) = apply(&stack, w, h, &src);
@@ -671,7 +872,11 @@ fn marking_a_photo_writes_exactly_the_expected_strip_line_and_stays_crlf() {
     // No prior edits at all: a bare sidecar, then a strip mark on its own.
     let mut ini = PicasaIni::parse(SIDECAR);
     let mut stack = EditStack::new();
-    assert_eq!(stack.export_metadata(), ExportMetadata::Carry, "default is carry");
+    assert_eq!(
+        stack.export_metadata(),
+        ExportMetadata::Carry,
+        "default is carry"
+    );
     assert!(!stack.is_strip_marked());
 
     stack.set_export_metadata(ExportMetadata::Strip);
@@ -681,13 +886,19 @@ fn marking_a_photo_writes_exactly_the_expected_strip_line_and_stays_crlf() {
 
     // The mark lives inside the edit section, keyed exactly as specified, and
     // the sidecar is still CRLF (that decision is closed).
-    assert!(out.contains("[grainfold.edit:IMG_0001.JPG]\r\n"), "edit header present");
+    assert!(
+        out.contains("[grainfold.edit:IMG_0001.JPG]\r\n"),
+        "edit header present"
+    );
     assert!(
         out.contains(&format!("{EXPORT_METADATA_KEY}=strip\r\n")),
         "the strip mark is written as export_metadata=strip with a CRLF:\n{out}"
     );
     assert!(!out.contains('\n') || out.contains("\r\n"), "no lone LF");
-    assert!(!out.replace("\r\n", "").contains('\n'), "every newline is a CRLF");
+    assert!(
+        !out.replace("\r\n", "").contains('\n'),
+        "every newline is a CRLF"
+    );
 
     // Picasa's own keys are untouched by the mark.
     assert!(out.contains("star=yes\r\n"));
@@ -713,11 +924,20 @@ fn unmarking_removes_the_key_rather_than_writing_keep() {
     stack.set_export_metadata(ExportMetadata::Carry);
     write_stack(&mut ini, "IMG_0001.JPG", &stack);
     let out = ini.to_string_lossless();
-    assert!(!out.contains("export_metadata"), "the key is removed, not left dangling:\n{out}");
-    assert!(!out.contains("export_metadata=keep"), "we never write export_metadata=keep");
+    assert!(
+        !out.contains("export_metadata"),
+        "the key is removed, not left dangling:\n{out}"
+    );
+    assert!(
+        !out.contains("export_metadata=keep"),
+        "we never write export_metadata=keep"
+    );
 
     // With no ops and no mark, the empty edit header is gone too.
-    assert!(!out.contains("[grainfold.edit:IMG_0001.JPG]"), "empty edit header removed");
+    assert!(
+        !out.contains("[grainfold.edit:IMG_0001.JPG]"),
+        "empty edit header removed"
+    );
     // Picasa keys survive the churn.
     assert!(out.contains("star=yes\r\n"));
     assert!(out.contains("grainfold_future_key=keep_me\r\n"));
@@ -733,11 +953,21 @@ fn a_never_marked_photo_leaves_the_sidecar_byte_exact() {
     let ini = PicasaIni::parse(SIDECAR);
     let mut ini2 = ini.clone();
     let stack = read_stack(&ini, "IMG_0001.JPG").unwrap();
-    assert_eq!(stack.export_metadata(), ExportMetadata::Carry, "absence reads as carry");
+    assert_eq!(
+        stack.export_metadata(),
+        ExportMetadata::Carry,
+        "absence reads as carry"
+    );
     write_stack(&mut ini2, "IMG_0001.JPG", &stack);
     let out = ini2.to_string_lossless();
-    assert_eq!(out, SIDECAR, "no mark means no export_metadata key and no change");
-    assert!(!out.contains("export_metadata"), "no key appears for an unmarked photo");
+    assert_eq!(
+        out, SIDECAR,
+        "no mark means no export_metadata key and no change"
+    );
+    assert!(
+        !out.contains("export_metadata"),
+        "no key appears for an unmarked photo"
+    );
 }
 
 #[test]
@@ -757,8 +987,16 @@ fn the_strip_mark_survives_a_persist_drop_reload_cycle() {
 
     // Session two (a fresh "process"): reload only from the sidecar text.
     let reloaded = read_stack(&PicasaIni::parse(&sidecar_text), "IMG_0001.JPG").unwrap();
-    assert_eq!(reloaded.export_metadata(), ExportMetadata::Strip, "mark read back by a fresh process");
-    assert_eq!(reloaded.get(OpKind::Exposure), Some(Op::Exposure(0.5)), "the edit is intact too");
+    assert_eq!(
+        reloaded.export_metadata(),
+        ExportMetadata::Strip,
+        "mark read back by a fresh process"
+    );
+    assert_eq!(
+        reloaded.get(OpKind::Exposure),
+        Some(Op::Exposure(0.5)),
+        "the edit is intact too"
+    );
 }
 
 #[test]
@@ -772,8 +1010,14 @@ fn marking_does_not_disturb_edit_undo_redo_exif_xmp_iptc_or_picasa_keys() {
     stack.undo().unwrap(); // contrast now on the redo stack
     write_stack(&mut ini, "IMG_0001.JPG", &stack);
     let before = ini.to_string_lossless();
-    assert!(before.contains("[grainfold.undo:IMG_0001.JPG]"), "undo section present");
-    assert!(before.contains("[grainfold.redo:IMG_0001.JPG]"), "redo section present");
+    assert!(
+        before.contains("[grainfold.undo:IMG_0001.JPG]"),
+        "undo section present"
+    );
+    assert!(
+        before.contains("[grainfold.redo:IMG_0001.JPG]"),
+        "redo section present"
+    );
 
     // Now add a strip mark and rewrite. Nothing else should move.
     stack.set_export_metadata(ExportMetadata::Strip);
@@ -784,12 +1028,18 @@ fn marking_does_not_disturb_edit_undo_redo_exif_xmp_iptc_or_picasa_keys() {
     // section. Everything else is byte-identical.
     assert!(after.contains("export_metadata=strip\r\n"));
     let after_without_mark = after.replace("export_metadata=strip\r\n", "");
-    assert_eq!(after_without_mark, before, "the mark is the only change:\n{after}");
+    assert_eq!(
+        after_without_mark, before,
+        "the mark is the only change:\n{after}"
+    );
 
     // Picasa keys (standing in for EXIF/XMP/IPTC in the sidecar) are intact.
     assert!(after.contains("star=yes\r\n"));
     assert!(after.contains("caption=Alfama rooftops\r\n"));
-    assert!(after.contains("rotate=rotate(1)\r\n"), "Picasa's own rotate key untouched");
+    assert!(
+        after.contains("rotate=rotate(1)\r\n"),
+        "Picasa's own rotate key untouched"
+    );
     assert!(after.contains("grainfold_future_key=keep_me\r\n"));
 
     // The edit, undo and redo state all read back unchanged alongside the mark.
@@ -810,9 +1060,15 @@ fn an_unmarked_mark_on_an_edited_photo_does_not_add_the_key() {
     stack.set(Op::Exposure(0.5)).unwrap();
     write_stack(&mut ini, "IMG_0001.JPG", &stack);
     let out = ini.to_string_lossless();
-    assert!(out.contains("[grainfold.edit:IMG_0001.JPG]\r\n"), "edit header present for the op");
+    assert!(
+        out.contains("[grainfold.edit:IMG_0001.JPG]\r\n"),
+        "edit header present for the op"
+    );
     assert!(out.contains("exposure=0.5\r\n"));
-    assert!(!out.contains("export_metadata"), "no mark means no key even with an edit present");
+    assert!(
+        !out.contains("export_metadata"),
+        "no mark means no key even with an edit present"
+    );
 }
 
 #[test]
@@ -825,6 +1081,14 @@ fn a_non_strip_value_reads_as_carry_and_never_strips() {
 exposure=0.5\r\n\
 export_metadata=keep\r\n";
     let back = read_stack(&PicasaIni::parse(sidecar), "IMG_0001.JPG").unwrap();
-    assert_eq!(back.export_metadata(), ExportMetadata::Carry, "a non-strip value is carry");
-    assert_eq!(back.get(OpKind::Exposure), Some(Op::Exposure(0.5)), "the edit still parses");
+    assert_eq!(
+        back.export_metadata(),
+        ExportMetadata::Carry,
+        "a non-strip value is carry"
+    );
+    assert_eq!(
+        back.get(OpKind::Exposure),
+        Some(Op::Exposure(0.5)),
+        "the edit still parses"
+    );
 }

@@ -182,7 +182,10 @@ mod tests {
         let p = Path::new("/photos/a.jpg");
         let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
         let t1 = SystemTime::UNIX_EPOCH + Duration::from_secs(2000);
-        assert_ne!(ThumbKey::new(p, Some(t0), 256), ThumbKey::new(p, Some(t1), 256));
+        assert_ne!(
+            ThumbKey::new(p, Some(t0), 256),
+            ThumbKey::new(p, Some(t1), 256)
+        );
     }
 
     #[test]
@@ -204,7 +207,10 @@ mod tests {
 
     #[test]
     fn key_byte_round_trip() {
-        let k = ThumbKey { hi: 0x0123_4567_89ab_cdef, lo: 0xfedc_ba98_7654_3210 };
+        let k = ThumbKey {
+            hi: 0x0123_4567_89ab_cdef,
+            lo: 0xfedc_ba98_7654_3210,
+        };
         assert_eq!(ThumbKey::from_bytes(k.to_bytes()), k);
     }
 
@@ -222,8 +228,7 @@ mod tests {
         let w = 400u32;
         let h = 200u32;
         let rgba = vec![200u8; (w * h * 4) as usize];
-        let thumb =
-            thumbnail_from_rgba(&rgba, w, h, 100, Path::new("x.png")).unwrap();
+        let thumb = thumbnail_from_rgba(&rgba, w, h, 100, Path::new("x.png")).unwrap();
         assert_eq!((thumb.width, thumb.height), (100, 50));
         assert!(!thumb.png.is_empty());
         // The PNG must itself decode back to those dimensions.

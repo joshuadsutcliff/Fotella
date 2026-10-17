@@ -108,8 +108,14 @@ fn unknown_keys_are_individually_preserved() {
     let img1 = doc.section("IMG_0001.JPG").expect("section present");
 
     // Keys the crate has no typed accessor for are still readable and intact.
-    assert_eq!(img1.get("grainfold_future_key"), Some("we_do_not_model_this_yet"));
-    assert_eq!(img1.get("thirdparty.tool.marker"), Some("{weird:value=with=equals}"));
+    assert_eq!(
+        img1.get("grainfold_future_key"),
+        Some("we_do_not_model_this_yet")
+    );
+    assert_eq!(
+        img1.get("thirdparty.tool.marker"),
+        Some("{weird:value=with=equals}")
+    );
     assert_eq!(img1.get("backuphash"), Some("5f2e1a"));
     assert_eq!(img1.get("IIDLIST_abc"), Some("1"));
 
@@ -160,7 +166,10 @@ fn adding_a_new_key_appends_without_disturbing_unknowns() {
     let doc2 = PicasaIni::parse(&out);
     let s = doc2.section("IMG_0001.JPG").unwrap();
     assert_eq!(s.get("colorlabel"), Some("red"));
-    assert_eq!(s.get("grainfold_future_key"), Some("we_do_not_model_this_yet"));
+    assert_eq!(
+        s.get("grainfold_future_key"),
+        Some("we_do_not_model_this_yet")
+    );
 }
 
 #[test]
@@ -190,7 +199,10 @@ fn scanner_indexes_photos_in_place_and_honours_exclusions() {
     write_file(&root.join("sub/b.PNG"), b"png bytes");
     // A Picasa scratch dir that must be pruned.
     fs::create_dir(root.join("#db3")).unwrap();
-    write_file(&root.join("#db3/imagedata_token.pmp"), b"should not be indexed");
+    write_file(
+        &root.join("#db3/imagedata_token.pmp"),
+        b"should not be indexed",
+    );
     // A hidden sidecar file sits in the tree but is not a photo.
     write_file(&root.join(".picasa.ini"), PICASA_INI.as_bytes());
 
@@ -202,7 +214,11 @@ fn scanner_indexes_photos_in_place_and_honours_exclusions() {
         .iter()
         .map(|p| p.path.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names, vec!["a.jpg", "b.PNG"], "only photos, excluded dir pruned");
+    assert_eq!(
+        names,
+        vec!["a.jpg", "b.PNG"],
+        "only photos, excluded dir pruned"
+    );
 
     // Sizes come through so the index has real stat.
     assert!(found.iter().all(|p| p.size > 0));
@@ -247,7 +263,10 @@ fn delete_by_path_forgets_one_row_and_is_idempotent() {
     // Deleting again removes nothing; the index never touched the file.
     assert_eq!(idx.delete_by_path(&x).unwrap(), 0, "already gone");
     assert_eq!(idx.count().unwrap(), 1);
-    assert!(x.exists(), "delete_by_path must never touch the photo on disk");
+    assert!(
+        x.exists(),
+        "delete_by_path must never touch the photo on disk"
+    );
 }
 
 #[test]
@@ -267,7 +286,11 @@ fn prune_missing_drops_vanished_files_only() {
     fs::remove_file(&gone).unwrap();
     let dropped = idx.prune_missing(&[dir.path()]).unwrap();
     assert_eq!(dropped, vec![gone.to_string_lossy().into_owned()]);
-    assert_eq!(idx.count().unwrap(), 1, "index converges to what is on disk");
+    assert_eq!(
+        idx.count().unwrap(),
+        1,
+        "index converges to what is on disk"
+    );
     assert_eq!(
         idx.all_paths().unwrap(),
         vec![keep.to_string_lossy().into_owned()],
@@ -297,7 +320,10 @@ fn prune_missing_refuses_when_a_root_is_unavailable() {
     // Case 1: the root is renamed/moved away (it no longer exists at the path).
     let renamed = dir.path().with_extension("moved-away");
     fs::rename(dir.path(), &renamed).unwrap();
-    assert!(!dir.path().exists(), "root path is gone, mimicking an unmount");
+    assert!(
+        !dir.path().exists(),
+        "root path is gone, mimicking an unmount"
+    );
     let err = idx.prune_missing(&[dir.path()]).unwrap_err();
     assert!(
         matches!(err, grainfold_catalog::CatalogError::RootUnavailable { .. }),
@@ -341,7 +367,10 @@ fn prune_to_paths_reconciles_index_to_the_scanned_set() {
     ];
     let mut dropped = idx.prune_to_paths(&keep).unwrap();
     dropped.sort();
-    assert_eq!(dropped, vec![dir.path().join("b.jpg").to_string_lossy().into_owned()]);
+    assert_eq!(
+        dropped,
+        vec![dir.path().join("b.jpg").to_string_lossy().into_owned()]
+    );
     assert_eq!(idx.count().unwrap(), 2);
 
     // Reconciling to the same set again drops nothing.
@@ -427,8 +456,14 @@ fn a_document_built_from_scratch_is_crlf_with_no_leading_blank_line() {
     let mut ini = PicasaIni::parse("");
     ini.set("encoding", "utf8", "1");
     let out = ini.to_string_lossless();
-    assert_eq!(out, "[encoding]\r\nutf8=1\r\n", "CRLF, no leading blank line");
-    assert!(!out.starts_with('\r') && !out.starts_with('\n'), "no leading blank line");
+    assert_eq!(
+        out, "[encoding]\r\nutf8=1\r\n",
+        "CRLF, no leading blank line"
+    );
+    assert!(
+        !out.starts_with('\r') && !out.starts_with('\n'),
+        "no leading blank line"
+    );
     assert!(out.contains("\r\n"), "new content is CRLF");
 }
 
@@ -438,7 +473,10 @@ fn a_document_built_from_scratch_is_crlf_with_no_leading_blank_line() {
 fn parsing_an_empty_string_yields_crlf() {
     let mut ini = PicasaIni::parse("");
     ini.set("Picasa", "name", "Album");
-    assert!(ini.to_string_lossless().contains("name=Album\r\n"), "empty parse defaults to CRLF");
+    assert!(
+        ini.to_string_lossless().contains("name=Album\r\n"),
+        "empty parse defaults to CRLF"
+    );
 }
 
 /// Zero-newline input (a single line with no terminator) is also "no ending
@@ -448,7 +486,10 @@ fn zero_newline_input_defaults_to_crlf() {
     let mut ini = PicasaIni::parse("[Picasa]");
     ini.set("Picasa", "name", "Album");
     let out = ini.to_string_lossless();
-    assert!(out.contains("[Picasa]\r\nname=Album"), "zero-newline input writes new content CRLF");
+    assert!(
+        out.contains("[Picasa]\r\nname=Album"),
+        "zero-newline input writes new content CRLF"
+    );
 }
 
 /// An existing LF-only file still round-trips as LF: a detected ending is
@@ -457,12 +498,19 @@ fn zero_newline_input_defaults_to_crlf() {
 fn an_existing_lf_file_round_trips_as_lf() {
     let lf = "[encoding]\nutf8=1\n[IMG.JPG]\nstar=yes\n";
     let ini = PicasaIni::parse(lf);
-    assert_eq!(ini.to_string_lossless(), lf, "LF file round-trips byte-exact as LF");
+    assert_eq!(
+        ini.to_string_lossless(),
+        lf,
+        "LF file round-trips byte-exact as LF"
+    );
     // And a new key added to it inherits the file's LF ending.
     let mut ini2 = PicasaIni::parse(lf);
     ini2.set("IMG.JPG", "caption", "hi");
     let out = ini2.to_string_lossless();
-    assert!(out.contains("caption=hi\n"), "added key uses the file's LF ending");
+    assert!(
+        out.contains("caption=hi\n"),
+        "added key uses the file's LF ending"
+    );
     assert!(!out.contains("\r\n"), "no CRLF leaks into an LF file");
 }
 
@@ -471,7 +519,11 @@ fn an_existing_lf_file_round_trips_as_lf() {
 fn an_existing_crlf_file_is_preserved() {
     let crlf = "[encoding]\r\nutf8=1\r\n[IMG.JPG]\r\nstar=yes\r\n";
     let ini = PicasaIni::parse(crlf);
-    assert_eq!(ini.to_string_lossless(), crlf, "CRLF file round-trips byte-exact");
+    assert_eq!(
+        ini.to_string_lossless(),
+        crlf,
+        "CRLF file round-trips byte-exact"
+    );
 }
 
 /// remove_section_if_empty drops an empty section header while leaving a
@@ -481,19 +533,31 @@ fn remove_section_if_empty_drops_only_truly_empty_sections() {
     let text = "[Picasa]\r\nname=Album\r\n[grainfold.edit:IMG.JPG]\r\n[other]\r\nk=v\r\n";
     let mut ini = PicasaIni::parse(text);
     // The grainfold.edit section has a header but no entries: it is removable.
-    assert!(ini.remove_section_if_empty("grainfold.edit:IMG.JPG"), "empty section removed");
+    assert!(
+        ini.remove_section_if_empty("grainfold.edit:IMG.JPG"),
+        "empty section removed"
+    );
     let out = ini.to_string_lossless();
-    assert!(!out.contains("[grainfold.edit:IMG.JPG]"), "empty header gone");
+    assert!(
+        !out.contains("[grainfold.edit:IMG.JPG]"),
+        "empty header gone"
+    );
     assert!(out.contains("[Picasa]"), "Picasa section kept");
     assert!(out.contains("name=Album"), "Picasa key kept");
     assert!(out.contains("[other]"), "other section kept");
     assert!(out.contains("k=v"), "other key kept");
 
     // A section that still holds a key is never removed.
-    assert!(!ini.remove_section_if_empty("Picasa"), "section with a key is not removed");
+    assert!(
+        !ini.remove_section_if_empty("Picasa"),
+        "section with a key is not removed"
+    );
     assert!(ini.to_string_lossless().contains("name=Album"));
     // An absent section is a no-op.
-    assert!(!ini.remove_section_if_empty("nope"), "absent section is a no-op");
+    assert!(
+        !ini.remove_section_if_empty("nope"),
+        "absent section is a no-op"
+    );
 }
 
 // ---- Export directory detection and scan pruning (round-6) ----
@@ -540,14 +604,21 @@ fn marked_export_directory_is_skipped_by_scan() {
     let exports = make_export_dir(root);
     write_file(&exports.join("original-grainfold.jpg"), b"exported bytes");
 
-    assert!(is_export_directory(&exports), "marker present: is an export dir");
+    assert!(
+        is_export_directory(&exports),
+        "marker present: is an export dir"
+    );
 
     let photos = Scanner::with_defaults().scan(root).unwrap();
     let names: Vec<String> = photos
         .iter()
         .map(|p| p.path.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names, vec!["original.jpg"], "export output must not be indexed");
+    assert_eq!(
+        names,
+        vec!["original.jpg"],
+        "export output must not be indexed"
+    );
 }
 
 /// A directory with the same NAME but no marker is a user's ordinary folder and
@@ -560,7 +631,10 @@ fn same_name_without_marker_is_still_scanned() {
     // A user's own folder that merely shares the name, with NO marker.
     let lookalike = root.join("grainfold-exports");
     fs::create_dir_all(&lookalike).unwrap();
-    write_file(&lookalike.join("holiday.jpg"), b"a real photo the user put here");
+    write_file(
+        &lookalike.join("holiday.jpg"),
+        b"a real photo the user put here",
+    );
 
     assert!(
         !is_export_directory(&lookalike),
@@ -572,7 +646,11 @@ fn same_name_without_marker_is_still_scanned() {
         .iter()
         .map(|p| p.path.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names, vec!["holiday.jpg"], "unmarked lookalike must be scanned");
+    assert_eq!(
+        names,
+        vec!["holiday.jpg"],
+        "unmarked lookalike must be scanned"
+    );
 }
 
 /// The marker is detected at a NESTED depth, not only at the scan root, so an
@@ -590,7 +668,10 @@ fn marker_is_detected_at_nested_depth() {
     let exports = make_export_dir(&album);
     write_file(&exports.join("beach-grainfold.jpg"), b"first export");
     // Simulate what the OLD bug produced, to prove it is never re-indexed.
-    write_file(&exports.join("beach-grainfold-grainfold.jpg"), b"double export");
+    write_file(
+        &exports.join("beach-grainfold-grainfold.jpg"),
+        b"double export",
+    );
 
     assert!(is_export_directory(&exports), "nested marker is detected");
 
@@ -599,7 +680,11 @@ fn marker_is_detected_at_nested_depth() {
         .iter()
         .map(|p| p.path.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names, vec!["beach.jpg"], "nested export dir pruned, only original indexed");
+    assert_eq!(
+        names,
+        vec!["beach.jpg"],
+        "nested export dir pruned, only original indexed"
+    );
 }
 
 /// A malformed, empty, or wrong-content marker FAILS OPEN: the directory is not
@@ -650,6 +735,9 @@ fn crlf_terminated_marker_is_detected() {
     let dir = tempdir();
     let exports = dir.path().join("grainfold-exports");
     fs::create_dir_all(&exports).unwrap();
-    write_file(&exports.join(".grainfold-exports"), b"grainfold-exports v1\r\n");
+    write_file(
+        &exports.join(".grainfold-exports"),
+        b"grainfold-exports v1\r\n",
+    );
     assert!(is_export_directory(&exports), "CRLF marker is detected");
 }

@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# grainfold-core owns the persisted performance contract. Using it here makes
+# worker and cache constructors consume the same settings the UI edits.
+grainfold-core = { path = "../grainfold-core" }
 # grainfold-image decodes JPEG/PNG to RGBA8; the thumbnail pipeline scales that
 # down. Reusing it keeps one decode path across the workspace.
 grainfold-image = { path = "../grainfold-image" }

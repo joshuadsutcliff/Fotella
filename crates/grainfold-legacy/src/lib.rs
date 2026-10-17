@@ -159,7 +159,9 @@ pub enum PmpError {
     InvalidTypeTag(u32),
 
     /// Header type tag at offset `0x04` (`field_10`) disagrees with column type tag at offset `0x0c`.
-    #[error("PMP header type tag mismatch: field_10=0x{field_10:08x} != type_tag=0x{type_tag:08x}")]
+    #[error(
+        "PMP header type tag mismatch: field_10=0x{field_10:08x} != type_tag=0x{type_tag:08x}"
+    )]
     HeaderTagMismatch {
         /// Dword at offset `0x04`.
         field_10: u32,
@@ -571,13 +573,14 @@ fn validate_fixed_payload_len(
     stride: usize,
     actual_bytes: usize,
 ) -> Result<usize, PmpError> {
-    let expected_bytes = (element_count as usize)
-        .checked_mul(stride)
-        .ok_or(PmpError::ElementCountOverflow {
-            tag,
-            count: element_count,
-            max_elements: tag.max_elements(),
-        })?;
+    let expected_bytes =
+        (element_count as usize)
+            .checked_mul(stride)
+            .ok_or(PmpError::ElementCountOverflow {
+                tag,
+                count: element_count,
+                max_elements: tag.max_elements(),
+            })?;
     if actual_bytes != expected_bytes {
         return Err(PmpError::PayloadLengthMismatch {
             tag,
@@ -810,70 +813,318 @@ pub struct KnownColumnSpec {
 /// Complete schema table recovered from `Picasa3.exe` constructors (`0x412780` and `0x415800`).
 pub const KNOWN_PMP_COLUMNS: &[KnownColumnSpec] = &[
     // imagedata columns (registered at VA 0x412780..0x412f25)
-    KnownColumnSpec { table: "imagedata", column: "parent", type_tag: PmpTypeTag::U32 },
-    KnownColumnSpec { table: "imagedata", column: "name", type_tag: PmpTypeTag::String },
-    KnownColumnSpec { table: "imagedata", column: "filetype", type_tag: PmpTypeTag::U32 },
-    KnownColumnSpec { table: "imagedata", column: "fileflags", type_tag: PmpTypeTag::U32 },
-    KnownColumnSpec { table: "imagedata", column: "size", type_tag: PmpTypeTag::U64 },
-    KnownColumnSpec { table: "imagedata", column: "creation", type_tag: PmpTypeTag::F64 },
-    KnownColumnSpec { table: "imagedata", column: "modified", type_tag: PmpTypeTag::F64 },
-    KnownColumnSpec { table: "imagedata", column: "updated", type_tag: PmpTypeTag::F64 },
-    KnownColumnSpec { table: "imagedata", column: "width", type_tag: PmpTypeTag::U32 },
-    KnownColumnSpec { table: "imagedata", column: "height", type_tag: PmpTypeTag::U32 },
-    KnownColumnSpec { table: "imagedata", column: "rotate", type_tag: PmpTypeTag::String },
-    KnownColumnSpec { table: "imagedata", column: "crop64", type_tag: PmpTypeTag::U64 },
-    KnownColumnSpec { table: "imagedata", column: "flipped", type_tag: PmpTypeTag::String },
-    KnownColumnSpec { table: "imagedata", column: "edit_width", type_tag: PmpTypeTag::U32Alt },
-    KnownColumnSpec { table: "imagedata", column: "edit_height", type_tag: PmpTypeTag::U32Alt },
-    KnownColumnSpec { table: "imagedata", column: "caption", type_tag: PmpTypeTag::String },
-    KnownColumnSpec { table: "imagedata", column: "filters", type_tag: PmpTypeTag::String },
-    KnownColumnSpec { table: "imagedata", column: "text", type_tag: PmpTypeTag::String },
-    KnownColumnSpec { table: "imagedata", column: "textactive", type_tag: PmpTypeTag::U8 },
-    KnownColumnSpec { table: "imagedata", column: "tags", type_tag: PmpTypeTag::PooledString },
-    KnownColumnSpec { table: "imagedata", column: "edited", type_tag: PmpTypeTag::U8 },
-    KnownColumnSpec { table: "imagedata", column: "revertable", type_tag: PmpTypeTag::U8 },
-    KnownColumnSpec { table: "imagedata", column: "originslow", type_tag: PmpTypeTag::U64 },
-    KnownColumnSpec { table: "imagedata", column: "originfast", type_tag: PmpTypeTag::U64 },
-    KnownColumnSpec { table: "imagedata", column: "uid64", type_tag: PmpTypeTag::U64 },
-    KnownColumnSpec { table: "imagedata", column: "aliasparents", type_tag: PmpTypeTag::U32 },
-    KnownColumnSpec { table: "imagedata", column: "lat", type_tag: PmpTypeTag::F64 },
-    KnownColumnSpec { table: "imagedata", column: "long", type_tag: PmpTypeTag::F64 },
-    KnownColumnSpec { table: "imagedata", column: "colorspace", type_tag: PmpTypeTag::U8 },
-    KnownColumnSpec { table: "imagedata", column: "avgcolor", type_tag: PmpTypeTag::U32 },
-    KnownColumnSpec { table: "imagedata", column: "personalbumid", type_tag: PmpTypeTag::U32 },
-    KnownColumnSpec { table: "imagedata", column: "suggestionpersonalbumid", type_tag: PmpTypeTag::U32 },
-    KnownColumnSpec { table: "imagedata", column: "facequality", type_tag: PmpTypeTag::U32 },
-    KnownColumnSpec { table: "imagedata", column: "facerect", type_tag: PmpTypeTag::U64 },
-    KnownColumnSpec { table: "imagedata", column: "deferredface", type_tag: PmpTypeTag::String },
-    KnownColumnSpec { table: "imagedata", column: "deferredregion", type_tag: PmpTypeTag::String },
-    KnownColumnSpec { table: "imagedata", column: "facerectdata", type_tag: PmpTypeTag::String },
-    KnownColumnSpec { table: "imagedata", column: "personalbumrecs", type_tag: PmpTypeTag::U32 },
-    KnownColumnSpec { table: "imagedata", column: "personalbumrecvalues", type_tag: PmpTypeTag::U32 },
-    KnownColumnSpec { table: "imagedata", column: "personalbumrecs2", type_tag: PmpTypeTag::U32 },
-    KnownColumnSpec { table: "imagedata", column: "personalbumrecvalues2", type_tag: PmpTypeTag::U32 },
-    KnownColumnSpec { table: "imagedata", column: "peoplealbumchecksum", type_tag: PmpTypeTag::U16 },
-    KnownColumnSpec { table: "imagedata", column: "tagdate", type_tag: PmpTypeTag::F64 },
-    KnownColumnSpec { table: "imagedata", column: "fdbhash", type_tag: PmpTypeTag::U32 },
-    KnownColumnSpec { table: "imagedata", column: "backuphash", type_tag: PmpTypeTag::U16 },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "parent",
+        type_tag: PmpTypeTag::U32,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "name",
+        type_tag: PmpTypeTag::String,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "filetype",
+        type_tag: PmpTypeTag::U32,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "fileflags",
+        type_tag: PmpTypeTag::U32,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "size",
+        type_tag: PmpTypeTag::U64,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "creation",
+        type_tag: PmpTypeTag::F64,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "modified",
+        type_tag: PmpTypeTag::F64,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "updated",
+        type_tag: PmpTypeTag::F64,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "width",
+        type_tag: PmpTypeTag::U32,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "height",
+        type_tag: PmpTypeTag::U32,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "rotate",
+        type_tag: PmpTypeTag::String,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "crop64",
+        type_tag: PmpTypeTag::U64,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "flipped",
+        type_tag: PmpTypeTag::String,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "edit_width",
+        type_tag: PmpTypeTag::U32Alt,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "edit_height",
+        type_tag: PmpTypeTag::U32Alt,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "caption",
+        type_tag: PmpTypeTag::String,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "filters",
+        type_tag: PmpTypeTag::String,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "text",
+        type_tag: PmpTypeTag::String,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "textactive",
+        type_tag: PmpTypeTag::U8,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "tags",
+        type_tag: PmpTypeTag::PooledString,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "edited",
+        type_tag: PmpTypeTag::U8,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "revertable",
+        type_tag: PmpTypeTag::U8,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "originslow",
+        type_tag: PmpTypeTag::U64,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "originfast",
+        type_tag: PmpTypeTag::U64,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "uid64",
+        type_tag: PmpTypeTag::U64,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "aliasparents",
+        type_tag: PmpTypeTag::U32,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "lat",
+        type_tag: PmpTypeTag::F64,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "long",
+        type_tag: PmpTypeTag::F64,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "colorspace",
+        type_tag: PmpTypeTag::U8,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "avgcolor",
+        type_tag: PmpTypeTag::U32,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "personalbumid",
+        type_tag: PmpTypeTag::U32,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "suggestionpersonalbumid",
+        type_tag: PmpTypeTag::U32,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "facequality",
+        type_tag: PmpTypeTag::U32,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "facerect",
+        type_tag: PmpTypeTag::U64,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "deferredface",
+        type_tag: PmpTypeTag::String,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "deferredregion",
+        type_tag: PmpTypeTag::String,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "facerectdata",
+        type_tag: PmpTypeTag::String,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "personalbumrecs",
+        type_tag: PmpTypeTag::U32,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "personalbumrecvalues",
+        type_tag: PmpTypeTag::U32,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "personalbumrecs2",
+        type_tag: PmpTypeTag::U32,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "personalbumrecvalues2",
+        type_tag: PmpTypeTag::U32,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "peoplealbumchecksum",
+        type_tag: PmpTypeTag::U16,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "tagdate",
+        type_tag: PmpTypeTag::F64,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "fdbhash",
+        type_tag: PmpTypeTag::U32,
+    },
+    KnownColumnSpec {
+        table: "imagedata",
+        column: "backuphash",
+        type_tag: PmpTypeTag::U16,
+    },
     // catdata columns (registered at VA 0x415800..0x4158c0)
-    KnownColumnSpec { table: "catdata", column: "name", type_tag: PmpTypeTag::String },
-    KnownColumnSpec { table: "catdata", column: "catpri", type_tag: PmpTypeTag::U8 },
-    KnownColumnSpec { table: "catdata", column: "state", type_tag: PmpTypeTag::U8 },
+    KnownColumnSpec {
+        table: "catdata",
+        column: "name",
+        type_tag: PmpTypeTag::String,
+    },
+    KnownColumnSpec {
+        table: "catdata",
+        column: "catpri",
+        type_tag: PmpTypeTag::U8,
+    },
+    KnownColumnSpec {
+        table: "catdata",
+        column: "state",
+        type_tag: PmpTypeTag::U8,
+    },
     // albumdata columns (registered at VA 0x4158c0..0x415d50)
-    KnownColumnSpec { table: "albumdata", column: "token", type_tag: PmpTypeTag::String },
-    KnownColumnSpec { table: "albumdata", column: "name", type_tag: PmpTypeTag::String },
-    KnownColumnSpec { table: "albumdata", column: "filename", type_tag: PmpTypeTag::String },
-    KnownColumnSpec { table: "albumdata", column: "date", type_tag: PmpTypeTag::F64 },
-    KnownColumnSpec { table: "albumdata", column: "category", type_tag: PmpTypeTag::U32 },
-    KnownColumnSpec { table: "albumdata", column: "unread", type_tag: PmpTypeTag::U8 },
-    KnownColumnSpec { table: "albumdata", column: "description", type_tag: PmpTypeTag::String },
-    KnownColumnSpec { table: "albumdata", column: "location", type_tag: PmpTypeTag::String },
-    KnownColumnSpec { table: "albumdata", column: "music", type_tag: PmpTypeTag::String },
-    KnownColumnSpec { table: "albumdata", column: "uid", type_tag: PmpTypeTag::String },
-    KnownColumnSpec { table: "albumdata", column: "hascollage", type_tag: PmpTypeTag::U8 },
-    KnownColumnSpec { table: "albumdata", column: "inisync", type_tag: PmpTypeTag::U64 },
-    KnownColumnSpec { table: "albumdata", column: "albumcontactids", type_tag: PmpTypeTag::U64 },
-    KnownColumnSpec { table: "albumdata", column: "albumpeoplechecksum", type_tag: PmpTypeTag::U32 },
+    KnownColumnSpec {
+        table: "albumdata",
+        column: "token",
+        type_tag: PmpTypeTag::String,
+    },
+    KnownColumnSpec {
+        table: "albumdata",
+        column: "name",
+        type_tag: PmpTypeTag::String,
+    },
+    KnownColumnSpec {
+        table: "albumdata",
+        column: "filename",
+        type_tag: PmpTypeTag::String,
+    },
+    KnownColumnSpec {
+        table: "albumdata",
+        column: "date",
+        type_tag: PmpTypeTag::F64,
+    },
+    KnownColumnSpec {
+        table: "albumdata",
+        column: "category",
+        type_tag: PmpTypeTag::U32,
+    },
+    KnownColumnSpec {
+        table: "albumdata",
+        column: "unread",
+        type_tag: PmpTypeTag::U8,
+    },
+    KnownColumnSpec {
+        table: "albumdata",
+        column: "description",
+        type_tag: PmpTypeTag::String,
+    },
+    KnownColumnSpec {
+        table: "albumdata",
+        column: "location",
+        type_tag: PmpTypeTag::String,
+    },
+    KnownColumnSpec {
+        table: "albumdata",
+        column: "music",
+        type_tag: PmpTypeTag::String,
+    },
+    KnownColumnSpec {
+        table: "albumdata",
+        column: "uid",
+        type_tag: PmpTypeTag::String,
+    },
+    KnownColumnSpec {
+        table: "albumdata",
+        column: "hascollage",
+        type_tag: PmpTypeTag::U8,
+    },
+    KnownColumnSpec {
+        table: "albumdata",
+        column: "inisync",
+        type_tag: PmpTypeTag::U64,
+    },
+    KnownColumnSpec {
+        table: "albumdata",
+        column: "albumcontactids",
+        type_tag: PmpTypeTag::U64,
+    },
+    KnownColumnSpec {
+        table: "albumdata",
+        column: "albumpeoplechecksum",
+        type_tag: PmpTypeTag::U32,
+    },
 ];
 
 /// Returns the expected `PmpTypeTag` for a known `(table, column)` pair, if present in Picasa's schema.
@@ -1035,15 +1286,17 @@ mod tests {
         assert_eq!(caption.header.element_count, 7);
         assert_eq!(
             caption.values.as_strings(),
-            Some(&[
-                "".to_owned(),
-                "".to_owned(),
-                "".to_owned(),
-                "".to_owned(),
-                "".to_owned(),
-                "".to_owned(),
-                "First photo".to_owned(),
-            ][..])
+            Some(
+                &[
+                    "".to_owned(),
+                    "".to_owned(),
+                    "".to_owned(),
+                    "".to_owned(),
+                    "".to_owned(),
+                    "".to_owned(),
+                    "First photo".to_owned(),
+                ][..]
+            )
         );
 
         let album_names = read_pmp_bytes(ALBUMDATA_NAME_PMP).expect("parse albumdata_name.pmp");
@@ -1051,16 +1304,18 @@ mod tests {
         assert_eq!(album_names.header.element_count, 8);
         assert_eq!(
             album_names.values.as_strings(),
-            Some(&[
-                "Starred Photos".to_owned(),
-                "Screensaver".to_owned(),
-                "Recently Updated".to_owned(),
-                "Emailed".to_owned(),
-                "Uploaded".to_owned(),
-                "Unnamed".to_owned(),
-                "Search results".to_owned(),
-                "test_album".to_owned(),
-            ][..])
+            Some(
+                &[
+                    "Starred Photos".to_owned(),
+                    "Screensaver".to_owned(),
+                    "Recently Updated".to_owned(),
+                    "Emailed".to_owned(),
+                    "Uploaded".to_owned(),
+                    "Unnamed".to_owned(),
+                    "Search results".to_owned(),
+                    "test_album".to_owned(),
+                ][..]
+            )
         );
 
         // Tag 6 (PooledString, `0x13320006`): identical wire format on disk (`FUN_009975d0` / `FUN_006d1a80`).
@@ -1075,15 +1330,9 @@ mod tests {
         let pooled = read_pmp_bytes(&pooled_bytes).expect("parse pooled string column");
         assert_eq!(pooled.header.type_tag, PmpTypeTag::PooledString);
         assert_eq!(pooled.len(), 3);
-        assert_eq!(
-            pooled.get(0),
-            Some(PmpValueRef::PooledString("sunset"))
-        );
+        assert_eq!(pooled.get(0), Some(PmpValueRef::PooledString("sunset")));
         assert_eq!(pooled.get(1), Some(PmpValueRef::PooledString("")));
-        assert_eq!(
-            pooled.get(2),
-            Some(PmpValueRef::PooledString("mountain"))
-        );
+        assert_eq!(pooled.get(2), Some(PmpValueRef::PooledString("mountain")));
     }
 
     #[test]
@@ -1150,7 +1399,10 @@ mod tests {
 
         // width has 9 rows, backuphash has 8 rows, caption has 7 rows.
         assert_eq!(table.row_count(), 9);
-        assert_eq!(table.get("caption", 6), Some(PmpValueRef::String("First photo")));
+        assert_eq!(
+            table.get("caption", 6),
+            Some(PmpValueRef::String("First photo"))
+        );
         assert_eq!(table.get("caption", 7), None);
         assert_eq!(table.get("backuphash", 7), Some(PmpValueRef::U16(54321)));
         assert_eq!(table.get("backuphash", 8), None);
@@ -1204,14 +1456,19 @@ mod tests {
             ("catdata", "catpri")
         );
 
-        let dir = std::env::temp_dir().join(format!("grainfold_legacy_test_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("grainfold_legacy_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 
         fs::write(dir.join("catdata_catpri.pmp"), CATDATA_CATPRI_PMP).unwrap();
         fs::write(dir.join("imagedata_width.pmp"), IMAGEDATA_WIDTH_PMP).unwrap();
         fs::write(dir.join("imagedata_caption.pmp"), IMAGEDATA_CAPTION_PMP).unwrap();
-        fs::write(dir.join("imagedata_edit_width.pmp"), IMAGEDATA_EDIT_WIDTH_PMP).unwrap();
+        fs::write(
+            dir.join("imagedata_edit_width.pmp"),
+            IMAGEDATA_EDIT_WIDTH_PMP,
+        )
+        .unwrap();
         fs::write(dir.join("imagedata_0"), [0xcd, 0xcc, 0xcc, 0x3f]).unwrap();
 
         let db = PmpDatabase::open_dir(&dir).expect("open db3 dir");
@@ -1221,7 +1478,10 @@ mod tests {
         assert_eq!(img.row_count(), 9);
         assert_eq!(img.get("width", 8), Some(PmpValueRef::U32(64)));
         assert_eq!(img.get("edit_width", 8), Some(PmpValueRef::U32Alt(0)));
-        assert_eq!(img.get("caption", 6), Some(PmpValueRef::String("First photo")));
+        assert_eq!(
+            img.get("caption", 6),
+            Some(PmpValueRef::String("First photo"))
+        );
 
         let cat = db.table("catdata").expect("catdata table");
         assert_eq!(cat.row_count(), 9);

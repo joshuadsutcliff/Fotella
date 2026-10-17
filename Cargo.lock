@@ -2000,6 +2000,11 @@ version = "0.1.0"
 [[package]]
 name = "grainfold-core"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "system-memory",
+]
 
 [[package]]
 name = "grainfold-edit"
@@ -2051,6 +2056,7 @@ dependencies = [
 name = "grainfold-thumb"
 version = "0.1.0"
 dependencies = [
+ "grainfold-core",
  "grainfold-image",
  "image",
  "thiserror 1.0.69",
@@ -2847,6 +2853,12 @@ name = "lru"
 version = "0.16.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f66e8d5d03f609abc3a39e6f08e4164ebf1447a732906d39eb9b99b7919ef39"
+
+[[package]]
+name = "mach2"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
 name = "malloc_buf"
@@ -4806,6 +4818,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "system-memory"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88dacda984ff27f17acf59515fe709fbf81bb94183d86fae891a245ae1827497"
+dependencies = [
+ "errno",
+ "libc",
+ "mach2",
+ "rustc_version",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

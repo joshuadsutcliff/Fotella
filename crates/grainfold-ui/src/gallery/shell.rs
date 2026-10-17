@@ -3,7 +3,13 @@
 //! beside the grid) and the status bar (a blue facts strip over the selection
 //! tray and the photo actions). The Edit screen swaps the toolbar and the
 //! body for its own (see [`super::edit_screen`]); the menu bar and the status
-//! bar stay. An open menu and the About box are layers over the bands.
+//! bar stay. An open menu, the toolbar settings menu and the About box are
+//! layers over the bands.
+//!
+//! Every size comes from the gallery's [`Metrics`], every colour from
+//! [`theme`]. Buttons are icons, drawn by [`crate::icons`], with their name
+//! on hover; the toolbar settings menu (the gear at the toolbar's right end)
+//! turns text labels on beside them.
 //!
 //! The honesty rule decides every control here: one with an engine behind it
 //! is enabled; one without is drawn disabled, with the reason on hover.
@@ -11,40 +17,28 @@
 use iced::widget::image::FilterMethod;
 use iced::widget::tooltip::Position;
 use iced::widget::{
-    button, column, container, image, mouse_area, opaque, row, rule, scrollable, slider, space, stack, text,
-    text_input, tooltip,
+    button, column, container, image, mouse_area, opaque, row, scrollable, slider, space, stack, text, text_input,
+    tooltip,
 };
 use iced::{mouse, Alignment, Color, ContentFit, Element, Length, Radians, Rotation};
 
-use super::{
-    date_label, file_name, photos, Gallery, MenuId, Message, Slot, CELL_DEFAULT, CELL_MAX, CELL_MIN, GRID_ID,
-};
+use super::{date_label, file_name, photos, Gallery, MenuId, Message, Slot, CELL_DEFAULT, CELL_MAX, CELL_MIN, GRID_ID};
 use crate::edit::RotateDir;
-use crate::photo_grid::PhotoGrid;
+use crate::icons::{icon, Glyph};
+use crate::metrics::Metrics;
+use crate::photo_grid::{HeaderStyle, PhotoGrid};
+use crate::theme;
 
-/// The menu bar's height; an open menu drops from below it.
-const MENU_H: f32 = 26.0;
-/// Each menu title's width, so an open menu can drop from under its title.
-const MENU_W: f32 = 58.0;
-const MENU_PAD: f32 = 6.0;
-const MENU_LIST_W: f32 = 300.0;
-const TRAY_THUMB: f32 = 44.0;
-/// The tray row's height; its vertical rule would otherwise fill the window.
-const TRAY_H: f32 = 76.0;
 /// The selection tray's share of the status bar, per `library-photo-tray.png`.
 const TRAY_SHARE: f32 = 0.3;
-
-pub(super) const FAINT: Color = Color::from_rgb(0.55, 0.55, 0.58);
-pub(super) const BAND: Color = Color::from_rgb(0.13, 0.13, 0.14);
-pub(super) const PANEL: Color = Color::from_rgb(0.10, 0.10, 0.11);
-/// The muted blue of Picasa's facts strip.
-const STRIP: Color = Color::from_rgb(0.24, 0.38, 0.52);
 
 pub(super) const NO_ALBUMS: &str = "Albums have no model yet";
 pub(super) const NO_WEB: &str = "grainfold has no web services";
 const NO_STARS: &str = "Stars have no model yet";
 const NO_PEOPLE: &str = "No face recognition yet";
 const NO_PLACES: &str = "No places yet; geotags are not read";
+const NO_TAGS: &str = "Tags have no model yet";
+const NO_INFO: &str = "The properties panel is not built yet";
 
 const MENUS: [(MenuId, &str); 8] = [
     (MenuId::File, "File"),
@@ -58,25 +52,34 @@ const MENUS: [(MenuId, &str); 8] = [
 ];
 
 impl Gallery {
+    pub(super) fn m(&self) -> &Metrics {
+        &self.metrics
+    }
+
     pub(super) fn view(&self) -> Element<'_, Message> {
+        let m = self.m();
         let (top, body) = match &self.lightbox {
             Some(lb) => (self.edit_nav(lb), self.edit_body(lb)),
             None => (self.toolbar(), self.body()),
         };
-        let shell = column![
-            self.menu_bar(),
-            rule::horizontal(1),
-            top,
-            rule::horizontal(1),
-            body,
-            self.status_bar()
-        ];
+        let shell = column![self.menu_bar(), self.rule(), top, self.rule(), body, self.status_bar()];
         let mut layers = stack![shell].width(Length::Fill).height(Length::Fill);
-        if let Some(m) = self.menu {
-            let at = MENUS.iter().position(|(id, _)| *id == m).unwrap_or(0) as f32 * MENU_W + MENU_PAD;
+        if let Some(menu) = self.menu {
+            let list = opaque(self.menu_list(menu));
+            let placed: Element<'_, Message> = if menu == MenuId::Settings {
+                // Dropped from the gear, right-aligned under the toolbar.
+                column![
+                    space().height(m.menu_h + m.toolbar_h + 1.0),
+                    row![space().width(Length::Fill), list, space().width(m.gutter)]
+                ]
+                .into()
+            } else {
+                let at = MENUS.iter().position(|(id, _)| *id == menu).unwrap_or(0) as f32 * m.menu_w + m.gutter;
+                column![space().height(m.menu_h), row![space().width(at), list]].into()
+            };
             layers = layers
                 .push(mouse_area(space().width(Length::Fill).height(Length::Fill)).on_press(Message::Menu(None)))
-                .push(column![space().height(MENU_H), row![space().width(at), opaque(self.menu_list(m))]]);
+                .push(placed);
         }
         if self.about {
             layers = layers.push(opaque(
@@ -84,19 +87,22 @@ impl Gallery {
                     container(
                         container(
                             column![
-                                text("grainfold").size(22),
-                                text(format!("Version {}", env!("CARGO_PKG_VERSION"))),
+                                text("grainfold").size(m.text.title + 4.0),
+                                text(format!("Version {}", env!("CARGO_PKG_VERSION"))).size(m.text.body),
                                 text("A photo organiser after Picasa 3.9. Edits live in .picasa.ini beside your photos.")
-                                    .size(13),
-                                button("Close").on_press(Message::About(false)),
+                                    .size(m.text.small),
+                                button(text("Close").size(m.text.body))
+                                    .style(theme::raised)
+                                    .padding([m.pad * 0.5, m.pad * 2.0])
+                                    .on_press(Message::About(false)),
                             ]
-                            .spacing(10),
+                            .spacing(m.pad * 2.0),
                         )
-                        .padding(20)
-                        .style(container::bordered_box),
+                        .padding(m.gutter * 2.0)
+                        .style(theme::popup),
                     )
                     .center(Length::Fill)
-                    .style(|_| container::Style::default().background(Color::from_rgba(0.0, 0.0, 0.0, 0.5))),
+                    .style(|_| container::Style::default().background(Color::from_rgba(0.0, 0.0, 0.0, 0.35))),
                 )
                 .on_press(Message::About(false)),
             ));
@@ -104,16 +110,26 @@ impl Gallery {
         layers.into()
     }
 
+    /// A one-pixel line in Picasa's rule grey.
+    pub(super) fn rule(&self) -> Element<'_, Message> {
+        container(space().width(Length::Fill).height(self.m().hairline)).style(theme::fill(theme::RULE)).into()
+    }
+
     fn menu_bar(&self) -> Element<'_, Message> {
+        let m = self.m();
         let titles = MENUS.iter().map(|&(id, name)| {
-            button(text(name).size(13).width(Length::Fill).center())
-                .width(MENU_W)
-                .padding([4, 0])
-                .style(if self.menu == Some(id) { button::secondary } else { button::text })
+            button(text(name).size(m.text.body).width(Length::Fill).center())
+                .width(m.menu_w)
+                .height(Length::Fill)
+                .padding(0)
+                .style(if self.menu == Some(id) { theme::tool_on } else { theme::tool })
                 .on_press(Message::Menu(Some(id)))
                 .into()
         });
-        band(row(titles).padding([0.0, MENU_PAD]).height(MENU_H).align_y(Alignment::Center), BAND)
+        band(
+            row(titles).padding([0.0, m.gutter]).height(m.menu_h).align_y(Alignment::Center),
+            theme::MENU_BAR,
+        )
     }
 
     /// Each menu's items in the order the menu captures show them. Folder,
@@ -121,7 +137,7 @@ impl Gallery {
     /// context menu and are marked so in the layout spec. grainfold's own
     /// additions (album export, the metadata choice, undo and redo, full
     /// screen) sit with the group they belong to.
-    fn menu_list(&self, m: MenuId) -> Element<'_, Message> {
+    fn menu_list(&self, menu: MenuId) -> Element<'_, Message> {
         let n = self.config.entries.len();
         let (undo, redo) = self.history_state();
         let current = self.current();
@@ -133,27 +149,35 @@ impl Gallery {
             (false, Some(_)) => (!self.album_running).then_some(Message::ExportTray),
             (false, None) => None,
         };
-        let rotate = |dir| (if in_edit { editable } else { matches!(self.picked, Some(Ok(_))) }).then_some(Message::Rotate(dir));
-        let items: Vec<Element<'_, Message>> = match m {
+        let rotate = |dir| {
+            (if in_edit { editable } else { matches!(self.picked, Some(Ok(_))) }).then_some(Message::Rotate(dir))
+        };
+        let item = |label: &str, on: Option<Message>, why: &'static str| self.item(label, on, why);
+        let sep = || self.separator();
+        let items: Vec<Element<'_, Message>> = match menu {
             MenuId::File => vec![
                 item("New Album...    Ctrl+N", None, NO_ALBUMS),
-                separator(),
+                sep(),
                 item("Add Folder to Picasa...", None, "grainfold shows the folder it was opened on"),
                 item("Add File to Picasa...    Ctrl+O", None, "grainfold shows the folder it was opened on"),
                 item("Import From...    Ctrl+M", None, "No import engine yet"),
                 item("Import from Picasa Web Albums...", None, NO_WEB),
-                separator(),
+                sep(),
                 item("Open File(s) in an Editor    Ctrl+Shift+O", None, "No external editor hand-off yet"),
-                separator(),
+                sep(),
                 item("Move to New Folder...", None, "Moving photos is not built yet"),
                 item("Rename...    F2", None, "Renaming photos is not built yet"),
-                separator(),
+                sep(),
                 item("Save    Ctrl+S", None, "Edits save themselves to .picasa.ini as you make them"),
                 item("Revert", None, "No revert yet; Undo walks back one edit at a time"),
-                separator(),
+                sep(),
                 item("Save As...", None, "Use Export Picture to Folder"),
                 item("Save a Copy", None, "Use Export Picture to Folder"),
-                item("Export Picture to Folder...", export_one, if in_edit { "Editing is off for this photo" } else { no_pick }),
+                item(
+                    "Export Picture to Folder...",
+                    export_one,
+                    if in_edit { "Editing is off for this photo" } else { no_pick },
+                ),
                 item(
                     &format!("Export Album ({n})"),
                     (!self.album_running && n > 0).then_some(Message::ExportAlbum),
@@ -164,30 +188,30 @@ impl Gallery {
                     Some(Message::KeepMetadata(!self.keep_metadata)),
                     "",
                 ),
-                separator(),
+                sep(),
                 item("Locate on Disk    Ctrl+Enter", None, "Revealing files is not built yet"),
                 item("Delete from Disk    Delete", None, "Deleting photos is not built yet"),
-                separator(),
+                sep(),
                 item("Print...    Ctrl+P", None, "No print engine yet"),
                 item("E-Mail...    Ctrl+E", None, NO_WEB),
                 item("Order Prints...", None, NO_WEB),
-                separator(),
+                sep(),
                 item("Exit", Some(Message::Exit), ""),
             ],
             MenuId::Edit => vec![
                 item("Undo    Cmd+Z", undo.ok().map(|()| Message::Undo), undo.err().unwrap_or_default()),
                 item("Redo    Cmd+Shift+Z", redo.ok().map(|()| Message::Redo), redo.err().unwrap_or_default()),
-                separator(),
+                sep(),
                 item("Cut    Ctrl+X", None, "Moving photos is not built yet"),
                 item("Copy    Ctrl+C", None, "No clipboard support yet"),
                 item("Paste    Ctrl+V", None, "No clipboard support yet"),
-                separator(),
+                sep(),
                 item("Copy All Effects", None, "Copying edits between photos is not built yet"),
                 item("Paste All Effects", None, "Copying edits between photos is not built yet"),
-                separator(),
+                sep(),
                 item("Copy Text", None, "Captions are not stored yet"),
                 item("Paste Text", None, "Captions are not stored yet"),
-                separator(),
+                sep(),
                 item("Select All    Ctrl+A", None, "Selecting several photos is not built yet"),
                 item("Select Starred", None, NO_STARS),
                 item("Invert Selection    Ctrl+I", None, "Selecting several photos is not built yet"),
@@ -196,7 +220,7 @@ impl Gallery {
                     (!in_edit && self.selected.is_some()).then_some(Message::Deselect),
                     if in_edit { "Go back to the library first" } else { "Nothing is selected" },
                 ),
-                separator(),
+                sep(),
                 match current {
                     Some(i) => item(
                         if self.strip[i] { "Unmark Strip Metadata    M" } else { "Mark to Strip Metadata    M" },
@@ -207,11 +231,7 @@ impl Gallery {
                 },
             ],
             MenuId::View => vec![
-                item(
-                    &format!("{}Library View", check(!in_edit)),
-                    in_edit.then_some(Message::Close),
-                    "The library is showing",
-                ),
+                item(&format!("{}Library View", check(!in_edit)), in_edit.then_some(Message::Close), "The library is showing"),
                 item(&format!("{}Small Thumbnails", check(self.cell == CELL_MIN)), Some(Message::Zoom(CELL_MIN)), ""),
                 item(
                     &format!("{}Normal Thumbnails", check(self.cell == CELL_DEFAULT)),
@@ -223,50 +243,62 @@ impl Gallery {
                     current.filter(|_| !in_edit).map(Message::Edit),
                     if in_edit { "The Edit screen is showing" } else { no_pick },
                 ),
-                separator(),
-                item("Properties", None, "The properties panel is not built yet"),
-                item("Tags    Ctrl+T", None, "Tags have no model yet"),
+                sep(),
+                item("Properties", None, NO_INFO),
+                item("Tags    Ctrl+T", None, NO_TAGS),
                 item("People", None, NO_PEOPLE),
                 item("Places", None, NO_PLACES),
                 item("Show Edit Controls", None, "The Edit screen always shows its controls"),
-                separator(),
+                sep(),
                 item("Slideshow    Ctrl+4", None, "No slideshow yet"),
                 item("Timeline    Ctrl+5", None, "No timeline yet"),
-                separator(),
+                sep(),
                 item("Search Options", None, "Search matches file names and captions only"),
                 item("Small Pictures", None, "No small-picture filter yet"),
                 item("Hidden Pictures", None, "Hiding photos is not built yet"),
-                separator(),
+                sep(),
                 item("Use Color Management", None, "No display colour management yet"),
-                item(if self.fullscreen { "Display Mode: Exit Full Screen" } else { "Display Mode: Full Screen" }, Some(Message::FullScreen), ""),
-                separator(),
-                item("Thumbnail Caption", None, "Thumbnails always show the file name"),
+                item(
+                    if self.fullscreen { "Display Mode: Exit Full Screen" } else { "Display Mode: Full Screen" },
+                    Some(Message::FullScreen),
+                    "",
+                ),
+                sep(),
+                item(
+                    &format!("{}Thumbnail Caption: File Name", check(self.prefs.captions)),
+                    Some(Message::Captions(!self.prefs.captions)),
+                    "",
+                ),
                 item("Folder View", None, "The flat folder list is the only folder view"),
             ],
             MenuId::Folder => vec![
                 item("Add a Description...", None, "Folder descriptions are not stored yet"),
-                separator(),
+                sep(),
                 item("Refresh Thumbnails", None, "Thumbnails refresh when a photo's file changes"),
                 item("Sort by", None, "Folders sort by date only"),
                 item("Hide Folder", None, "Hiding folders is not built yet"),
                 item("Locate on Disk", None, "Revealing files is not built yet"),
-                separator(),
+                sep(),
                 item("Remove from Picasa", None, "grainfold shows the folder it was opened on"),
                 item("Move Folder...", None, "Moving folders is not built yet"),
                 item("Delete Folder", None, "Deleting folders is not built yet"),
-                separator(),
+                sep(),
                 item("Upload to Web Albums...", None, NO_WEB),
                 item("Export as HTML Page...", None, "No HTML export yet"),
             ],
             MenuId::Picture => vec![
-                item("Edit Picture", current.filter(|_| !in_edit).map(Message::Edit), if in_edit { "The photo is open" } else { no_pick }),
-                separator(),
+                item(
+                    "Edit Picture",
+                    current.filter(|_| !in_edit).map(Message::Edit),
+                    if in_edit { "The photo is open" } else { no_pick },
+                ),
+                sep(),
                 item("Rotate Clockwise", rotate(RotateDir::Right), "Select an editable photo first"),
                 item("Rotate Counter-Clockwise", rotate(RotateDir::Left), "Select an editable photo first"),
-                separator(),
+                sep(),
                 item("Batch Edit", None, "Selecting several photos is not built yet"),
                 item("Star", None, NO_STARS),
-                item("Picture Properties...", None, "The properties panel is not built yet"),
+                item("Picture Properties...", None, NO_INFO),
             ],
             MenuId::Create => vec![
                 item("Make a Gift CD...", None, "No disc writer yet"),
@@ -280,105 +312,153 @@ impl Gallery {
                 item("Folder Manager...", None, "grainfold shows the folder it was opened on"),
                 item("Upload Manager...", None, NO_WEB),
                 item("People Manager...", None, NO_PEOPLE),
-                separator(),
+                sep(),
                 item("Configure Photo Viewer...", None, "No photo viewer yet"),
                 item("Configure Screensaver...", None, "No screensaver yet"),
-                separator(),
+                sep(),
                 item("Back Up Pictures...", None, "No backup engine yet"),
                 item("Batch Upload...", None, NO_WEB),
                 item("Adjust Date and Time...", None, "Photo dates are not read yet"),
                 item("Download Name Tags from Picasa Web Albums", None, NO_WEB),
-                separator(),
+                sep(),
                 item("Upload", None, NO_WEB),
                 item("Geotag", None, NO_PLACES),
                 item("Experimental", None, "No experimental features"),
-                separator(),
-                item("Configure Buttons...", None, "The buttons are fixed"),
-                item("Options...", None, "No options yet"),
+                sep(),
+                item("Configure Buttons...", Some(Message::Menu(Some(MenuId::Settings))), ""),
+                item("Options...", None, "No options dialog yet; the toolbar settings menu holds the two toggles"),
             ],
             MenuId::Help => vec![
                 item("Help Contents and Index    F1", None, "No help pages yet"),
                 item("Keyboard Shortcuts", None, "No shortcut list yet"),
-                separator(),
+                sep(),
                 item("Picasa Forums", None, NO_WEB),
                 item("Online ReadMe", None, NO_WEB),
                 item("Release Notes", None, NO_WEB),
                 item("Privacy Policy", None, NO_WEB),
                 item("Terms", None, NO_WEB),
-                separator(),
+                sep(),
                 item("Check for Updates", None, NO_WEB),
-                separator(),
+                sep(),
                 item("About grainfold", Some(Message::About(true)), ""),
             ],
+            MenuId::Settings => vec![
+                item(
+                    &format!("{}Show Button Labels", check(self.prefs.labels)),
+                    Some(Message::Labels(!self.prefs.labels)),
+                    "",
+                ),
+                item(
+                    &format!("{}Show File Names Under Thumbnails", check(self.prefs.captions)),
+                    Some(Message::Captions(!self.prefs.captions)),
+                    "",
+                ),
+                sep(),
+                item(
+                    "Performance...",
+                    None,
+                    "CPU or GPU and the memory budget are being built separately and are not connected here yet",
+                ),
+            ],
         };
-        container(scrollable(column(items).spacing(0)))
-            .width(MENU_LIST_W)
-            .padding(4)
-            .style(|t| container::bordered_box(t).background(BAND))
+        let m = self.m();
+        // The menu fits the window: a short window scrolls it.
+        let max_h = (self.window.height - m.menu_h - m.gutter).max(m.row_h * 4.0);
+        container(scrollable(column(items).spacing(0)).height(Length::Shrink))
+            .width(m.menu_list_w)
+            .max_height(max_h)
+            .padding(m.hairline * 2.0)
+            .style(theme::popup)
             .into()
     }
 
     /// Per `library-toolbar.png`: Import, add to album, the two folder view
     /// modes, a view dropdown and a people button on the left; the Filters
-    /// group and its slider in the centre; the long search field on the right.
+    /// group and its slider in the centre; the long search field on the
+    /// right; and the gear for the toolbar settings menu at the end.
     fn toolbar(&self) -> Element<'_, Message> {
-        let selected_view = with_hint(
-            container(text("Flat").size(12)).padding([5, 10]).style(|t| {
-                container::Style::default()
-                    .background(Color::from_rgb(0.25, 0.35, 0.48))
-                    .border(iced::Border { color: FAINT, width: 1.0, radius: 3.0.into() })
-                    .color(iced::Theme::palette(t).text)
-            }),
-            "The flat folder list, the only view so far",
-            Position::Bottom,
-        );
+        let m = self.m();
+        let views = row![
+            self.icon_on(Glyph::Flat, "The flat folder list, the only view so far"),
+            self.icon_button(Glyph::Tree, None, "No tree view yet"),
+        ]
+        .spacing(0);
         let filters = column![
-            text("Filters").size(10).color(FAINT),
+            text("Filters").size(m.text.small).color(theme::FAINT),
             row![
-                icon_tool("★", NO_STARS),
-                icon_tool("↑", NO_WEB),
-                icon_tool("☺", NO_PEOPLE),
-                icon_tool("▤", "Movies are not supported yet"),
-                icon_tool("⚲", NO_PLACES),
-                with_hint(off_slider(0.0, 110.0), "No photo dates are read yet, so there is nothing to filter by", Position::Bottom),
+                self.icon_button(Glyph::Star, None, NO_STARS),
+                self.text_tool("\u{2191}", "Uploaded", None, NO_WEB),
+                self.icon_button(Glyph::People, None, NO_PEOPLE),
+                self.text_tool("\u{25a4}", "Movies", None, "Movies are not supported yet"),
+                self.icon_button(Glyph::Places, None, NO_PLACES),
+                self.hint(
+                    off_slider(0.0, m.icon * 5.5, m),
+                    "Date filter: no photo dates are read yet, so there is nothing to filter by",
+                    Position::Bottom
+                ),
             ]
-            .spacing(2)
+            .spacing(m.hairline)
             .align_y(Alignment::Center),
         ]
-        .spacing(1);
+        .spacing(0)
+        .align_x(Alignment::Center);
+        let settings_open = self.menu == Some(MenuId::Settings);
+        let gear = self.hint(
+            button(self.glyph_label(Glyph::Settings, false))
+                .padding(m.pad * 0.5)
+                .style(if settings_open { theme::tool_on } else { theme::tool })
+                .on_press(Message::Menu(Some(MenuId::Settings))),
+            "Toolbar settings: button labels and file-name captions",
+            Position::Bottom,
+        );
+        let search = container(
+            row![
+                self.hint(
+                    icon(Glyph::Zoom, m.icon, false),
+                    "Search matches file names and captions. EXIF, keywords and albums are not searched yet",
+                    Position::Bottom
+                ),
+                text_input("", &self.search)
+                    .on_input(Message::Search)
+                    .size(m.text.body)
+                    .padding([m.pad * 0.5, m.pad]),
+            ]
+            .spacing(m.pad)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::FillPortion(5));
         let bar = row![
-            off_tool("Import", "No import engine yet; grainfold reads the folder it was opened on"),
-            icon_tool("+▣", NO_ALBUMS),
-            row![selected_view, icon_tool("Tree", "No tree view yet")].spacing(0),
-            icon_tool("▾", "No view options yet"),
-            icon_tool("☺▸", NO_PEOPLE),
+            self.icon_button(Glyph::Import, None, "No import engine yet; grainfold reads the folder it was opened on"),
+            self.icon_button(Glyph::AddToAlbum, None, NO_ALBUMS),
+            views,
+            self.text_tool("\u{25be}", "View Options", None, "No view options yet"),
+            self.icon_button(Glyph::People, None, NO_PEOPLE),
             space().width(Length::FillPortion(2)),
             filters,
-            space().width(12),
-            with_hint(
-                container(text("⌕").size(16)).padding([2, 6]),
-                "Matches file names and captions. EXIF, keywords and albums are not searched yet",
-                Position::Bottom,
-            ),
-            text_input("", &self.search).on_input(Message::Search).width(Length::FillPortion(5)).size(13).padding([4, 8]),
+            space().width(m.gutter),
+            search,
+            gear,
         ]
-        .spacing(6)
-        .padding([4, 8])
+        .spacing(m.pad)
+        .padding([0.0, m.gutter])
+        .height(m.toolbar_h)
         .align_y(Alignment::Center);
-        band(bar, BAND)
+        band(bar, theme::TOOLBAR)
     }
 
     fn body(&self) -> Element<'_, Message> {
+        let m = self.m();
         let divider = mouse_area(
-            container(space().width(4).height(Length::Fill))
-                .style(|_| container::Style::default().background(Color::from_rgb(0.2, 0.2, 0.22))),
+            row![
+                container(space().width(3.0).height(Length::Fill)).style(theme::fill(theme::RAIL)),
+                container(space().width(m.hairline).height(Length::Fill)).style(theme::fill(theme::RULE)),
+            ]
+            .height(Length::Fill),
         )
         .on_press(Message::ResizeStart)
         .interaction(mouse::Interaction::ResizingHorizontally);
         row![
-            container(self.left_panel()).width(self.rail_width()).height(Length::Fill).style(|_| {
-                container::Style::default().background(PANEL)
-            }),
+            container(self.left_panel()).width(self.rail_width()).height(Length::Fill).style(theme::fill(theme::RAIL)),
             divider,
             self.grid_area(),
         ]
@@ -388,29 +468,53 @@ impl Gallery {
 
     /// Per `library-left-panel.png`: a `Folders (N)` header over a flat list
     /// of `name (count)` rows, newest first. Albums, People and Places follow
-    /// beneath, at zero, with the reason.
+    /// beneath, at zero, with the reason. A name too long for the rail is
+    /// cut with an ellipsis and shown whole on hover.
     fn left_panel(&self) -> Element<'_, Message> {
-        let arrow = if self.collapsed[0] { "▸" } else { "▾" };
-        let mut col = column![button(text(format!("{arrow} Folders ({})", self.folders.len())).size(13))
-            .width(Length::Fill)
-            .padding([4, 6])
-            .style(button::secondary)
-            .on_press(Message::Collapse(0))]
-        .spacing(0);
+        let m = self.m();
+        let room = self.rail_width() - 2.0 * m.gutter;
+        let header = |label: String, on: Option<Message>| {
+            button(text(label).size(m.text.header).color(theme::RAIL_TEXT))
+                .width(Length::Fill)
+                .height(m.row_h)
+                .padding([0.0, m.gutter * 0.5])
+                .style(|_, _| button::Style {
+                    background: Some(theme::RAIL_HEADER.into()),
+                    border: iced::Border { color: theme::RAIL_HEADER_SHADE, width: 1.0, radius: 0.0.into() },
+                    ..button::Style::default()
+                })
+                .on_press_maybe(on)
+        };
+        let arrow = if self.collapsed[0] { "\u{25b8}" } else { "\u{25be}" };
+        let mut col = column![header(format!("{arrow} Folders ({})", self.folders.len()), Some(Message::Collapse(0)))]
+            .spacing(0);
         if !self.collapsed[0] {
             for (f, folder) in self.folders.iter().enumerate() {
-                col = col.push(
-                    button(text(format!("{} ({})", folder.name, folder.range.len())).size(12).wrapping(text::Wrapping::None))
-                        .width(Length::Fill)
-                        .padding([3, 14])
-                        .style(if self.folder == Some(f) { button::primary } else { button::text })
-                        .on_press(Message::PickFolder(Some(f))),
-                );
+                // The count always shows; only the name is cut to make room.
+                let count = format!(" ({})", folder.range.len());
+                let full = format!("{}{count}", folder.name);
+                let cut = Metrics::ellipsize(&folder.name, room - Metrics::text_width(&count, m.text.body), m.text.body)
+                    .map(|name| format!("{name}{count}"));
+                let row_button = button(
+                    container(text(cut.clone().unwrap_or_else(|| full.clone())).size(m.text.body).wrapping(text::Wrapping::None))
+                        .height(Length::Fill)
+                        .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .height(m.row_h)
+                .padding([0.0, m.gutter])
+                .style(theme::rail_row(self.folder == Some(f)))
+                .on_press(Message::PickFolder(Some(f)));
+                col = col.push(if cut.is_some() { self.hint(row_button, full, Position::Right) } else { row_button.into() });
             }
         }
         for (name, why) in [("Albums", NO_ALBUMS), ("People", NO_PEOPLE), ("Places", NO_PLACES)] {
-            col = col.push(with_hint(
-                container(text(format!("▸ {name} (0)")).size(13).color(FAINT)).padding([4, 6]).width(Length::Fill),
+            col = col.push(self.hint(
+                container(text(format!("\u{25b8} {name} (0)")).size(m.text.header).color(theme::DISABLED))
+                    .padding([0.0, m.gutter * 0.5])
+                    .height(m.row_h)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
                 why,
                 Position::Right,
             ));
@@ -419,6 +523,7 @@ impl Gallery {
     }
 
     fn grid_area(&self) -> Element<'_, Message> {
+        let m = self.m();
         let mut area = column![];
         if self.folder.is_some() || !self.search.trim().is_empty() {
             let mut what = Vec::new();
@@ -429,32 +534,54 @@ impl Gallery {
                 what.push(format!("matching \"{}\"", self.search.trim()));
             }
             area = area.push(
-                row![
-                    text(format!("Showing {}: {}", what.join(", "), photos(self.shown.len()))).size(13),
-                    button(text("Show all").size(13)).padding([2, 8]).on_press(Message::ShowAll),
-                ]
-                .spacing(10)
-                .padding([4, 10])
-                .align_y(Alignment::Center),
+                container(
+                    row![
+                        text(format!("Showing {}: {}", what.join(", "), photos(self.shown.len()))).size(m.text.body),
+                        button(text("Show all").size(m.text.body))
+                            .padding([m.pad * 0.25, m.pad])
+                            .style(theme::raised)
+                            .on_press(Message::ShowAll),
+                    ]
+                    .spacing(m.pad * 2.0)
+                    .align_y(Alignment::Center),
+                )
+                .padding([m.pad * 0.5, m.gutter])
+                .width(Length::Fill)
+                .style(theme::fill(theme::TOOLBAR)),
             );
         }
         let grid: Element<'_, Message> = if self.shown.is_empty() {
-            container(text(if self.config.entries.is_empty() { "No photos in this folder" } else { "No photos match" }))
-                .center(Length::Fill)
-                .into()
+            container(
+                text(if self.config.entries.is_empty() { "No photos in this folder" } else { "No photos match" })
+                    .size(m.text.body),
+            )
+            .center(Length::Fill)
+            .style(theme::fill(theme::CANVAS))
+            .into()
         } else {
+            // The scrollable's padding is the gutter, so the folder icon and
+            // the first thumbnail column share it; the header is inset by 0.
+            let style = HeaderStyle { gutter: 0.0, ..HeaderStyle::new(m, self.prefs.labels) };
+            let active = self.folder.and_then(|f| self.sections.iter().position(|&(s, _)| s == f));
             scrollable(
                 container(
                     PhotoGrid::new(self.layout(), self)
+                        .style(style)
+                        .active(active)
                         .selected(self.selected.and_then(|i| self.pos_of(i)))
                         .on_press(Message::Press)
                         .on_visible(Message::Visible),
                 )
-                .padding([0, 10]),
+                .padding([0.0, m.gutter]),
             )
             .id(GRID_ID)
             .width(Length::Fill)
             .height(Length::Fill)
+            .style(|t, s| {
+                let mut st = scrollable::default(t, s);
+                st.container = st.container.background(theme::CANVAS);
+                st
+            })
             .into()
         };
         area.push(grid).width(Length::Fill).height(Length::Fill).into()
@@ -465,9 +592,15 @@ impl Gallery {
     /// out rather than guessed.
     fn facts_line(&self) -> String {
         let Some(i) = self.current() else {
-            return format!("{}, {} thumbnails ready, {} failed", photos(self.config.entries.len()), self.ready, self.failed);
+            return format!(
+                "{}, {} thumbnails ready, {} failed",
+                photos(self.config.entries.len()),
+                self.ready,
+                self.failed
+            );
         };
-        let mut parts = vec![format!("{} > {}", self.folders[self.folder_of[i]].name, file_name(&self.config.entries[i].path))];
+        let mut parts =
+            vec![format!("{} > {}", self.folders[self.folder_of[i]].name, file_name(&self.config.entries[i].path))];
         if let Some((_, f)) = self.facts.as_ref().filter(|(f, _)| *f == i) {
             parts.extend(f.modified.map(|m| date_label(Some(m))));
             parts.extend(f.info.dimensions.map(|(w, h)| format!("{w}x{h} pixels")));
@@ -479,59 +612,85 @@ impl Gallery {
         parts.join("     ")
     }
 
+    /// The left edge the status bar's text lines up on: the first thumbnail
+    /// column in the library, the photo stage in the Edit screen.
+    fn content_x(&self) -> f32 {
+        let m = self.m();
+        match self.lightbox {
+            Some(_) => m.side_w + m.hairline + m.gutter,
+            None => self.rail_width() + 3.0 + m.hairline + m.gutter,
+        }
+    }
+
     /// Per `library-photo-tray.png` and `edit-caption.png`: the blue facts
     /// strip, then the selection tray on the left, the star, rotate and
     /// output buttons in the middle, and the zoom slider and the people,
     /// places, tags and info buttons on the right.
     pub(super) fn status_bar(&self) -> Element<'_, Message> {
+        let m = self.m();
         let in_edit = self.lightbox.is_some();
         let marked = self.strip.iter().filter(|&&s| s).count();
         let metadata = match (self.keep_metadata, marked) {
             (false, _) => "exports strip all metadata".to_owned(),
             (true, 0) => "exports keep metadata".to_owned(),
-            (true, m) => format!("{m} marked STRIP"),
+            (true, n) => format!("{n} marked STRIP"),
         };
         let action = self.lightbox.as_ref().map_or(self.status.as_str(), |lb| lb.status.as_str());
         let notes: Vec<&str> =
             [self.album_status.as_str(), action, metadata.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
+        let notes = notes.join("  |  ");
+        // The facts get the room left of the notes; whichever is too long is
+        // cut, and shown whole on hover.
+        let left = self.content_x();
+        let width = self.window.width - left - m.gutter;
+        let notes_w = Metrics::text_width(&notes, m.text.small).min(width * 0.45);
+        let facts = self.facts_line();
         let strip = container(
             row![
+                space().width(left - m.gutter),
+                self.fitted(facts, width - notes_w - m.gutter * 2.0, m.text.small, theme::STRIP_TEXT),
                 space().width(Length::Fill),
-                text(self.facts_line()).size(12).color(Color::WHITE),
-                space().width(Length::Fill),
-                text(notes.join("  |  ")).size(11).color(Color::from_rgb(0.82, 0.88, 0.95)),
+                self.fitted(notes, notes_w, m.text.small, Color::from_rgb8(0xe4, 0xee, 0xf6)),
             ]
-            .spacing(10)
-            .padding([2, 10])
+            .spacing(m.gutter)
+            .padding([0.0, m.gutter])
+            .height(m.strip_h)
             .align_y(Alignment::Center),
         )
         .width(Length::Fill)
-        .style(|_| container::Style::default().background(STRIP));
+        .style(theme::fill(theme::STRIP));
 
         let tray = self.tray();
         let thumbs: Element<'_, Message> = if tray.is_empty() {
-            space().width(TRAY_THUMB).height(TRAY_THUMB).into()
+            space().width(m.tray_thumb).height(m.tray_thumb).into()
         } else {
-            scrollable(row(tray.iter().map(|&i| self.tray_thumb(i))).spacing(4))
+            scrollable(row(tray.iter().map(|&i| self.tray_thumb(i))).spacing(m.pad))
                 .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3)))
-                .height(TRAY_THUMB + 6.0)
+                .height(m.tray_thumb + 6.0)
                 .into()
         };
         let label = if self.held.is_empty() { "Selection".to_owned() } else { format!("Selection, {} held", self.held.len()) };
         let can_hold = self.selected.is_some_and(|i| !self.held.contains(&i));
-        let tray_box = row![
-            thumbs,
-            container(text(label).size(12).color(FAINT)).center_x(Length::Fill),
-            column![
-                small_tool("Hold", can_hold.then_some(Message::Hold), "Select a photo that is not already held"),
-                small_tool("Clear", (!self.held.is_empty()).then_some(Message::ClearTray), "Nothing is held"),
-                small_tool("Album", None, NO_ALBUMS),
+        let tray_box = container(
+            row![
+                thumbs,
+                container(text(label).size(m.text.body).color(theme::TRAY_LABEL)).center_x(Length::Fill),
+                column![
+                    self.icon_button(Glyph::Hold, can_hold.then_some(Message::Hold), "Select a photo that is not already held"),
+                    self.icon_button(Glyph::Clear, (!self.held.is_empty()).then_some(Message::ClearTray), "Nothing is held"),
+                    self.icon_button(Glyph::Album, None, NO_ALBUMS),
+                ]
+                .spacing(0)
+                .align_x(Alignment::End),
             ]
-            .spacing(2),
-        ]
-        .spacing(8)
+            .spacing(m.pad * 2.0)
+            .padding([0.0, m.gutter])
+            .align_y(Alignment::Center),
+        )
+        .width((self.window.width * TRAY_SHARE).max(m.tray_thumb * 5.0))
+        .height(Length::Fill)
         .align_y(Alignment::Center)
-        .width(self.window.width * TRAY_SHARE);
+        .style(theme::fill(theme::TRAY));
 
         let can_rotate = match &self.lightbox {
             Some(lb) => lb.stack.is_ok(),
@@ -552,84 +711,217 @@ impl Gallery {
                 if self.album_running { "An export is running" } else { "Select or hold a photo first" },
             )
         };
+        // Picasa's Share is the widest button in the row, 110 of 2560 px.
+        let share = self.hint(
+            button(container(self.glyph_label(Glyph::Share, false)).center_x(Length::Fill))
+                .width((m.icon * 5.5).max(self.window.width * 0.043).min(m.icon * 8.0))
+                .padding([m.pad * 0.5, m.pad])
+                .style(theme::share),
+            format!("Share: {NO_WEB}"),
+            Position::Top,
+        );
         let actions = column![
             row![
-                icon_tool("☆", NO_STARS),
-                tool("⟲", can_rotate.then_some(Message::Rotate(RotateDir::Left)), rotate_why),
-                tool("⟳", can_rotate.then_some(Message::Rotate(RotateDir::Right)), rotate_why),
+                self.icon_button(Glyph::Star, None, NO_STARS),
+                self.icon_button(Glyph::RotateLeft, can_rotate.then_some(Message::Rotate(RotateDir::Left)), rotate_why),
+                self.icon_button(Glyph::RotateRight, can_rotate.then_some(Message::Rotate(RotateDir::Right)), rotate_why),
             ]
-            .spacing(4),
+            .spacing(m.hairline),
             row![
-                with_hint(
-                    button(text("Share").size(13).width(Length::Fill).center()).width(110).padding([6, 0]).style(button::success),
-                    NO_WEB,
-                    Position::Top,
-                ),
-                off_tool("Email", NO_WEB),
-                off_tool("Print", "No print engine yet"),
-                tool("Export", export, export_why),
+                share,
+                self.icon_button(Glyph::Email, None, NO_WEB),
+                self.icon_button(Glyph::Print, None, "No print engine yet"),
+                self.icon_button(Glyph::Export, export, export_why),
             ]
-            .spacing(6)
+            .spacing(m.pad)
             .align_y(Alignment::Center),
         ]
-        .spacing(4);
+        .spacing(m.pad * 0.5);
 
-        let mut right = row![].spacing(6).align_y(Alignment::Center);
+        let mut right = row![].spacing(m.pad).align_y(Alignment::Center);
         if in_edit {
             right = right
-                .push(icon_tool("▢", "Single view is the only view; there is no other to switch to"))
-                .push(icon_tool("1:1", "Zooming the photo is not built yet"));
+                .push(self.text_tool("\u{25a2}", "Single View", None, "Single view is the only view; there is no other to switch to"))
+                .push(self.text_tool("1:1", "Actual Size", None, "Zooming the photo is not built yet"));
         }
+        let slider_w = m.icon * 6.0;
         let zoom: Element<'_, Message> = if in_edit {
-            with_hint(off_slider(0.0, 120.0), "Zooming the photo is not built yet", Position::Top)
+            self.hint(
+                row![icon(Glyph::Zoom, m.icon, true), off_slider(0.0, slider_w, m)].spacing(m.pad).align_y(Alignment::Center),
+                "Zoom: zooming the photo is not built yet",
+                Position::Top,
+            )
         } else {
-            row![
-                text("-").size(14),
-                slider(CELL_MIN..=CELL_MAX, self.cell, Message::Zoom).width(120),
-                text("+").size(14),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center)
-            .into()
+            self.hint(
+                row![
+                    icon(Glyph::Zoom, m.icon, false),
+                    slider(CELL_MIN..=CELL_MAX, self.cell, Message::Zoom).width(slider_w),
+                ]
+                .spacing(m.pad)
+                .align_y(Alignment::Center),
+                "Zoom: thumbnail size",
+                Position::Top,
+            )
         };
         right = right
             .push(zoom)
-            .push(space().width(12))
-            .push(icon_tool("☺", NO_PEOPLE))
-            .push(icon_tool("⚲", NO_PLACES))
-            .push(icon_tool("⌗", "Tags have no model yet"))
-            .push(icon_tool("i", "The properties panel is not built yet"));
+            .push(space().width(m.gutter))
+            .push(self.icon_button(Glyph::People, None, NO_PEOPLE))
+            .push(self.icon_button(Glyph::Places, None, NO_PLACES))
+            .push(self.icon_button(Glyph::Tags, None, NO_TAGS))
+            .push(self.icon_button(Glyph::Info, None, NO_INFO));
 
-        let tray_row = row![tray_box, rule::vertical(1), actions, space().width(Length::Fill), right]
-            .height(TRAY_H)
-            .spacing(10)
-            .padding([4, 8])
-            .align_y(Alignment::Center);
-        column![strip, band(tray_row, BAND)].into()
+        let tray_row = row![
+            tray_box,
+            container(space().width(m.hairline).height(Length::Fill)).style(theme::fill(theme::RULE)),
+            container(
+                row![actions, space().width(Length::Fill), right].spacing(m.gutter).align_y(Alignment::Center)
+            )
+            .padding([0.0, m.gutter])
+            .height(Length::Fill)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        ]
+        .height(m.tray_h);
+        column![strip, band(tray_row, theme::TRAY_ACTIONS)].into()
     }
 
     fn tray_thumb(&self, i: usize) -> Element<'_, Message> {
+        let m = self.m();
         let held = self.held.contains(&i);
+        let edge = m.tray_thumb;
         let inner: Element<'_, Message> = match &self.slots[i] {
             Slot::Ready(t) => image(t.handle.clone())
-                .width(TRAY_THUMB)
-                .height(TRAY_THUMB)
+                .width(edge)
+                .height(edge)
                 .content_fit(ContentFit::Contain)
                 .filter_method(FilterMethod::Linear)
                 .rotation(Rotation::Solid(Radians(f32::from(self.turns[i]) * std::f32::consts::FRAC_PI_2)))
                 .into(),
-            _ => space().width(TRAY_THUMB).height(TRAY_THUMB).into(),
+            _ => space().width(edge).height(edge).into(),
         };
-        // A held photo is framed; the selection that is not held is not.
+        // A held photo is framed in green; the selection that is not held is not.
         container(inner)
             .padding(1)
             .style(move |_| {
-                container::Style::default().background(PANEL).border(iced::Border {
-                    color: if held { Color::from_rgb(0.3, 0.75, 0.4) } else { Color::from_rgb(0.3, 0.3, 0.32) },
+                container::Style::default().background(theme::TRAY).border(iced::Border {
+                    color: if held { theme::HELD } else { theme::RULE },
                     width: if held { 2.0 } else { 1.0 },
                     radius: 2.0.into(),
                 })
             })
+            .into()
+    }
+
+    /// `content` with `why` in a box on hover.
+    pub(super) fn hint<'a>(
+        &self,
+        content: impl Into<Element<'a, Message>>,
+        why: impl Into<String>,
+        at: Position,
+    ) -> Element<'a, Message> {
+        let m = self.m();
+        let tip = container(text(why.into()).size(m.text.small).color(theme::INK))
+            .padding([m.pad * 0.5, m.pad])
+            .max_width(m.text.small * 30.0)
+            .style(theme::popup);
+        tooltip(content, tip, at).gap(4).into()
+    }
+
+    /// An icon, and its name beside it when labels are on.
+    pub(super) fn glyph_label<'a>(&self, g: Glyph, dim: bool) -> Element<'a, Message> {
+        let m = self.m();
+        let colour = if g == Glyph::Share { Color::WHITE } else if dim { theme::DISABLED } else { theme::INK };
+        if self.prefs.labels {
+            row![icon(g, m.icon, dim), text(g.name()).size(m.text.small).color(colour).wrapping(text::Wrapping::None)]
+                .spacing(m.pad * 0.75)
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            icon(g, m.icon, dim).into()
+        }
+    }
+
+    /// An icon button: enabled with a message and its name on hover, or
+    /// drawn dimmed with its name and why it is disabled.
+    pub(super) fn icon_button<'a>(&self, g: Glyph, on: Option<Message>, why: &'a str) -> Element<'a, Message> {
+        let m = self.m();
+        let enabled = on.is_some();
+        let b = button(self.glyph_label(g, !enabled)).padding(m.pad * 0.5).style(theme::tool).on_press_maybe(on);
+        let tip = if enabled { g.name().to_owned() } else { format!("{}: {why}", g.name()) };
+        self.hint(b, tip, Position::Bottom)
+    }
+
+    /// An icon button shown pressed: the one folder view there is.
+    fn icon_on<'a>(&self, g: Glyph, why: &'a str) -> Element<'a, Message> {
+        let m = self.m();
+        self.hint(
+            container(self.glyph_label(g, false)).padding(m.pad * 0.5).style(|t| {
+                let b = theme::tool_on(t, button::Status::Active);
+                container::Style::default().background(b.background.unwrap_or(Color::TRANSPARENT.into())).border(b.border)
+            }),
+            format!("{}: {why}", g.name()),
+            Position::Bottom,
+        )
+    }
+
+    /// A button with no icon in the set: a text glyph standing for Picasa's
+    /// icon, its name on hover, and with labels on, the name too.
+    pub(super) fn text_tool<'a>(
+        &self,
+        glyph: &'a str,
+        name: &'a str,
+        on: Option<Message>,
+        why: &'a str,
+    ) -> Element<'a, Message> {
+        let m = self.m();
+        let enabled = on.is_some();
+        let colour = if enabled { theme::INK } else { theme::DISABLED };
+        let face: Element<'a, Message> = if self.prefs.labels {
+            row![text(glyph).size(m.text.body).color(colour), text(name).size(m.text.small).color(colour)]
+                .spacing(m.pad * 0.75)
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            container(text(glyph).size(m.text.body).color(colour)).center_x(m.icon).into()
+        };
+        let b = button(face).padding(m.pad * 0.5).style(theme::tool).on_press_maybe(on);
+        self.hint(b, if enabled { name.to_owned() } else { format!("{name}: {why}") }, Position::Bottom)
+    }
+
+    /// `s` at `size`, cut with an ellipsis to `width` if it must be, with the
+    /// whole text on hover when it was cut.
+    fn fitted<'a>(&self, s: String, width: f32, size: f32, colour: Color) -> Element<'a, Message> {
+        match Metrics::ellipsize(&s, width.max(size * 3.0), size) {
+            None => text(s).size(size).color(colour).wrapping(text::Wrapping::None).into(),
+            Some(cut) => self.hint(
+                text(cut).size(size).color(colour).wrapping(text::Wrapping::None),
+                s,
+                Position::Top,
+            ),
+        }
+    }
+
+    /// A menu item: picks `on` and closes the menu, or is disabled with `why`.
+    fn item<'a>(&self, label: &str, on: Option<Message>, why: &'a str) -> Element<'a, Message> {
+        let m = self.m();
+        let enabled = on.is_some();
+        let b = button(text(label.to_owned()).size(m.text.body).wrapping(text::Wrapping::None))
+            .width(Length::Fill)
+            .padding([(m.row_h - m.text.body * 1.3) / 2.0, m.gutter])
+            .style(theme::menu_item)
+            .on_press_maybe(on.map(|msg| Message::Pick(Box::new(msg))));
+        if enabled {
+            b.into()
+        } else {
+            self.hint(b, why, Position::Right)
+        }
+    }
+
+    fn separator<'a>(&self) -> Element<'a, Message> {
+        let m = self.m();
+        container(container(space().width(Length::Fill).height(m.hairline)).style(theme::fill(theme::RULE_SOFT)))
+            .padding([m.pad * 0.5, m.pad])
             .into()
     }
 }
@@ -644,71 +936,35 @@ pub(super) fn size_label(bytes: u64) -> String {
 }
 
 pub(super) fn band<'a>(content: impl Into<Element<'a, Message>>, color: Color) -> Element<'a, Message> {
-    container(content).width(Length::Fill).style(move |_| container::Style::default().background(color)).into()
+    container(content).width(Length::Fill).style(theme::fill(color)).into()
 }
 
 fn check(on: bool) -> &'static str {
-    if on { "✓  " } else { "    " }
-}
-
-fn hint(why: &str) -> Element<'_, Message> {
-    container(text(why).size(12)).padding([4, 8]).max_width(320).style(container::bordered_box).into()
-}
-
-pub(super) fn with_hint<'a>(content: impl Into<Element<'a, Message>>, why: &'a str, at: Position) -> Element<'a, Message> {
-    tooltip(content, hint(why), at).gap(4).into()
-}
-
-/// A button: enabled with a message, otherwise disabled with `why` on hover.
-pub(super) fn tool<'a>(label: &'a str, on: Option<Message>, why: &'a str) -> Element<'a, Message> {
-    let b = button(text(label).size(13)).padding([5, 10]).style(button::secondary).on_press_maybe(on.clone());
-    if on.is_some() { b.into() } else { with_hint(b, why, Position::Top) }
-}
-
-pub(super) fn off_tool<'a>(label: &'a str, why: &'a str) -> Element<'a, Message> {
-    tool(label, None, why)
-}
-
-/// A compact disabled button standing in for one of Picasa's icon buttons.
-pub(super) fn icon_tool<'a>(glyph: &'a str, why: &'a str) -> Element<'a, Message> {
-    with_hint(button(text(glyph).size(13)).padding([4, 8]).style(button::secondary), why, Position::Bottom)
-}
-
-fn small_tool<'a>(label: &'a str, on: Option<Message>, why: &'a str) -> Element<'a, Message> {
-    let b = button(text(label).size(11)).width(54).padding([2, 6]).style(button::secondary).on_press_maybe(on.clone());
-    if on.is_some() { b.into() } else { with_hint(b, why, Position::Top) }
+    if on {
+        "\u{2713}  "
+    } else {
+        "     "
+    }
 }
 
 /// A slider drawn disabled: a track and a knob at `at` (0 to 1), no input.
-pub(super) fn off_slider<'a>(at: f32, width: f32) -> Element<'a, Message> {
-    let off = Color::from_rgb(0.3, 0.3, 0.33);
-    let track = container(space().width(width).height(4)).style(move |_| container::Style::default().background(off));
-    let knob = container(space().width(10).height(14)).style(move |_| {
-        container::Style::default().background(Color::from_rgb(0.4, 0.4, 0.43)).border(iced::Border {
+pub(super) fn off_slider<'a>(at: f32, width: f32, m: &Metrics) -> Element<'a, Message> {
+    let knob_w = (m.icon * 0.6).round();
+    let track = container(space().width(width).height(3)).style(theme::fill(theme::RULE));
+    let knob = container(space().width(knob_w).height(m.icon * 0.85)).style(|_| {
+        container::Style::default().background(theme::TRAY).border(iced::Border {
+            color: theme::RULE,
+            width: 1.0,
             radius: 2.0.into(),
-            ..iced::Border::default()
         })
     });
     stack![
-        container(track).height(16).align_y(Alignment::Center),
-        row![space().width((width - 10.0) * at.clamp(0.0, 1.0)), knob],
+        container(track).height(m.icon).align_y(Alignment::Center),
+        container(row![space().width((width - knob_w) * at.clamp(0.0, 1.0)), knob])
+            .height(m.icon)
+            .align_y(Alignment::Center),
     ]
     .into()
-}
-
-/// A menu item: picks `on` and closes the menu, or is disabled with `why`.
-fn item<'a>(label: &str, on: Option<Message>, why: &'a str) -> Element<'a, Message> {
-    let enabled = on.is_some();
-    let b = button(text(label.to_owned()).size(13))
-        .width(Length::Fill)
-        .padding([3, 10])
-        .style(button::text)
-        .on_press_maybe(on.map(|m| Message::Pick(Box::new(m))));
-    if enabled { b.into() } else { with_hint(b, why, Position::Right) }
-}
-
-fn separator<'a>() -> Element<'a, Message> {
-    container(rule::horizontal(1)).padding([2, 6]).into()
 }
 
 #[cfg(test)]

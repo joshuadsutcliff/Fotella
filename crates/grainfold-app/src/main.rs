@@ -15,6 +15,10 @@
 //! `--album-check` runs without a window: it exports the whole album twice
 //! into `grainfold-exports/`, rescanning before and after each pass, and fails
 //! if an export was ever indexed or exported again as a photo.
+//!
+//! The toolbar settings menu's two presentation toggles (button labels,
+//! file-name captions) are saved to `presentation.ini` in the same cache
+//! directory as the index and the thumbnails, or to `--prefs <file>`.
 
 mod edits;
 #[cfg(test)]
@@ -35,8 +39,12 @@ use crate::edits::SidecarEdits;
 use crate::thumbs::ThumbLoader;
 
 const USAGE: &str = "usage: grainfold <folder> [--index <file.sqlite>] [--thumbs <dir>] [--workers <n>] [--smoke] \
-     [--album-check] [--edit-script open=<n>,show,exposure=<stops>,undo,redo,export,metadata=keep|strip,mark=<n>,unmark=<n>,album,\
-     folder=<n>|all,search=<text>,rotate=left|right,hold,clear,library]";
+     [--album-check] [--prefs <file>] [--window <W>x<H>] \
+     [--edit-script open=<n>,show,exposure=<stops>,undo,redo,export,metadata=keep|strip,mark=<n>,unmark=<n>,album,\
+     folder=<n>|all,search=<text>,rotate=left|right,hold,clear,library,tab=basic|tuning|effects,edit,back,stay,\
+     labels=on|off,captions=on|off,prefs,window=<W>x<H>|full,screenshot=<file.png>]";
+/// The presentation preferences' file name, beside the index and thumbnails.
+const PREFS_FILE: &str = "presentation.ini";
 /// Must match the edge the gallery requests thumbnails at, or every request
 /// bypasses the cache.
 const THUMB_EDGE: u32 = gallery::THUMB_EDGE;
@@ -49,6 +57,18 @@ struct Args {
     smoke: bool,
     album_check: bool,
     edit_script: Vec<EditStep>,
+    prefs: Option<PathBuf>,
+    window: Option<(f32, f32)>,
+}
+
+/// `1280x800` as logical width and height.
+fn parse_size(s: &str) -> Result<(f32, f32)> {
+    let (w, h) = s.split_once('x').context("--window wants <W>x<H>")?;
+    let (w, h): (f32, f32) = (w.parse().context("--window width")?, h.parse().context("--window height")?);
+    if w < 320.0 || h < 240.0 {
+        bail!("--window {s} is smaller than 320x240");
+    }
+    Ok((w, h))
 }
 
 fn parse_args() -> Result<Args> {
@@ -59,16 +79,21 @@ fn parse_args() -> Result<Args> {
     let mut smoke = false;
     let mut album_check = false;
     let mut edit_script = Vec::new();
+    let mut prefs = None;
+    let mut window = None;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--prefs" => prefs = Some(PathBuf::from(it.next().context(USAGE)?)),
+            "--window" => window = Some(parse_size(&it.next().context(USAGE)?)?),
             "--index" => index = Some(PathBuf::from(it.next().context(USAGE)?)),
             "--thumbs" => thumbs = Some(PathBuf::from(it.next().context(USAGE)?)),
             "--workers" => workers = Some(it.next().context(USAGE)?.parse().context("--workers")?),
             "--smoke" => smoke = true,
             "--album-check" => album_check = true,
             "--edit-script" => {
-                edit_script = EditStep::parse_script(&it.next().context(USAGE)?).map_err(anyhow::Error::msg)?
+                edit_script = EditStep::parse_script(&it.next().context(USAGE)?)
+                    .map_err(anyhow::Error::msg)?
             }
             "-h" | "--help" => {
                 println!("{USAGE}");
@@ -79,7 +104,27 @@ fn parse_args() -> Result<Args> {
             _ => bail!("{USAGE}"),
         }
     }
-    Ok(Args { folder: folder.context(USAGE)?, index, thumbs, workers, smoke, album_check, edit_script })
+    Ok(Args {
+        folder: folder.context(USAGE)?,
+        index,
+        thumbs,
+        workers,
+        smoke,
+        album_check,
+        edit_script,
+        prefs,
+        window,
+    })
+}
+
+/// Write a scripted screenshot as a PNG. The gallery hands over RGBA.
+fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+    let img = image::RgbaImage::from_raw(width, height, rgba.to_vec())
+        .ok_or_else(|| format!("{} bytes is not a {width}x{height} RGBA image", rgba.len()))?;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    img.save_with_format(path, image::ImageFormat::Png).map_err(|e| e.to_string())
 }
 
 fn main() -> Result<()> {
@@ -128,6 +173,12 @@ fn main() -> Result<()> {
         workers,
         smoke: args.smoke,
         edit_script: args.edit_script,
+        prefs_path: Some(match args.prefs {
+            Some(p) => p,
+            None => cache_dir()?.join(PREFS_FILE),
+        }),
+        window: args.window,
+        snapshot: Some(save_png),
     })?;
 
     let s = loader.finish().context("cannot flush thumbnail cache")?;
@@ -180,10 +231,18 @@ fn library(root: &Path, entries: Vec<Entry>) -> (Vec<Entry>, Vec<Folder>) {
     dirs.sort_by(|(a, (da, _)), (b, (db, _))| db.cmp(da).then_with(|| a.cmp(b)));
     let (mut entries, mut folders) = (Vec::new(), Vec::new());
     for (path, (date, photos)) in dirs {
-        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
         let start = entries.len();
         entries.extend(photos);
-        folders.push(Folder { name, path, date, range: start..entries.len() });
+        folders.push(Folder {
+            name,
+            path,
+            date,
+            range: start..entries.len(),
+        });
     }
     (entries, folders)
 }
@@ -207,12 +266,18 @@ struct AlbumPass {
 fn album_check(root: &Path, index_path: &Path, passes: usize) -> Result<Vec<AlbumPass>> {
     let mut reports = Vec::new();
     for pass in 0..=passes {
-        let photos: Vec<PathBuf> = scan_and_index(root, index_path)?.into_iter().map(|e| e.path).collect();
+        let photos: Vec<PathBuf> = scan_and_index(root, index_path)?
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
         let scanned = Scanner::with_defaults().scan(root)?.len();
         let indexed = CatalogIndex::open(index_path)?.count()?;
         let (mut written, mut failed) = (Vec::new(), Vec::new());
         if pass < passes {
-            let plan: Vec<_> = photos.iter().map(|p| (p.clone(), MetadataChoice::Keep)).collect();
+            let plan: Vec<_> = photos
+                .iter()
+                .map(|p| (p.clone(), MetadataChoice::Keep))
+                .collect();
             for r in export_album(&SidecarEdits, &plan) {
                 match r.outcome {
                     Ok(out) => written.push(out),
@@ -220,7 +285,13 @@ fn album_check(root: &Path, index_path: &Path, passes: usize) -> Result<Vec<Albu
                 }
             }
         }
-        reports.push(AlbumPass { scanned, indexed, photos, written, failed });
+        reports.push(AlbumPass {
+            scanned,
+            indexed,
+            photos,
+            written,
+            failed,
+        });
     }
     Ok(reports)
 }
@@ -237,16 +308,26 @@ fn album_check_failure(reports: &[AlbumPass]) -> Option<String> {
             ));
         }
         if r.photos != first.photos {
-            return Some(format!("pass {n} exported a different set of photos than pass 1"));
+            return Some(format!(
+                "pass {n} exported a different set of photos than pass 1"
+            ));
         }
         if !r.failed.is_empty() {
             return Some(format!("pass {n} failed: {}", r.failed.join("; ")));
         }
-        if let Some(bad) = r.written.iter().find(|w| w.to_string_lossy().contains("-grainfold-grainfold")) {
+        if let Some(bad) = r
+            .written
+            .iter()
+            .find(|w| w.to_string_lossy().contains("-grainfold-grainfold"))
+        {
             return Some(format!("pass {n} exported an export: {}", bad.display()));
         }
         if n < reports.len() && r.written.len() != r.photos.len() {
-            return Some(format!("pass {n} wrote {} files for {} photos", r.written.len(), r.photos.len()));
+            return Some(format!(
+                "pass {n} wrote {} files for {} photos",
+                r.written.len(),
+                r.photos.len()
+            ));
         }
     }
     None
@@ -269,7 +350,11 @@ fn run_album_check(root: &Path, index_path: &Path) -> Result<()> {
     }
     match album_check_failure(&reports) {
         None => {
-            println!("ALBUMCHECK ok: {} photos, unchanged across {} scans", reports[0].scanned, reports.len());
+            println!(
+                "ALBUMCHECK ok: {} photos, unchanged across {} scans",
+                reports[0].scanned,
+                reports.len()
+            );
             Ok(())
         }
         Some(why) => bail!("ALBUMCHECK failed: {why}"),
@@ -283,7 +368,10 @@ fn entries_from_index(root: &Path, paths: &[String]) -> Vec<Entry> {
         .map(PathBuf::from)
         .filter(|p| p.starts_with(root) && p.is_file())
         .map(|path| {
-            let caption = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let caption = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
             Entry { path, caption }
         })
         .collect()
@@ -298,7 +386,11 @@ fn cache_dir() -> Result<PathBuf> {
         .or_else(|| {
             std::env::var_os("HOME").map(|h| {
                 let h = PathBuf::from(h);
-                if cfg!(target_os = "macos") { h.join("Library/Caches") } else { h.join(".cache") }
+                if cfg!(target_os = "macos") {
+                    h.join("Library/Caches")
+                } else {
+                    h.join(".cache")
+                }
             })
         })
         .context("no HOME or XDG_CACHE_HOME to place the cache in; pass --index and --thumbs")?;
@@ -309,7 +401,9 @@ fn cache_dir() -> Result<PathBuf> {
 
 /// FNV-1a, so the index file name for a folder is stable across builds.
 fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// Leave one core for the UI and the GPU driver.
@@ -329,7 +423,9 @@ mod tests {
     }
 
     fn write_png(path: &Path, w: u32, h: u32) {
-        image::RgbaImage::from_pixel(w, h, image::Rgba([200, 100, 50, 255])).save(path).unwrap();
+        image::RgbaImage::from_pixel(w, h, image::Rgba([200, 100, 50, 255]))
+            .save(path)
+            .unwrap();
     }
 
     #[test]
@@ -345,7 +441,11 @@ mod tests {
 
         let first = scan_and_index(&root, &index).unwrap();
         let names: Vec<_> = first.iter().map(|e| e.caption.as_str()).collect();
-        assert_eq!(names, ["a.png", "b.png"], "index.sqlite and excluded dirs are not photos");
+        assert_eq!(
+            names,
+            ["a.png", "b.png"],
+            "index.sqlite and excluded dirs are not photos"
+        );
 
         // A rescan does not duplicate, and a deleted file drops out of the list
         // even though the catalog index keeps its stale row.
@@ -361,7 +461,11 @@ mod tests {
         let mut out = Vec::new();
         for e in std::fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();
-            if p.is_dir() { out.extend(files(&p)) } else { out.push(p) }
+            if p.is_dir() {
+                out.extend(files(&p))
+            } else {
+                out.push(p)
+            }
         }
         out
     }
@@ -380,19 +484,28 @@ mod tests {
                 root.join("beach.jpg")
             }
             None => {
-                println!("camera JPEG: none, GRAINFOLD_CAMERA_JPEG unset; using the synthetic fixture");
+                println!(
+                    "camera JPEG: none, GRAINFOLD_CAMERA_JPEG unset; using the synthetic fixture"
+                );
                 fixtures::write_photo(&root, "beach.jpg").unwrap()
             }
         };
         // A nested album gets its own export directory, pruned the same way.
         std::fs::create_dir_all(root.join("sub")).unwrap();
         fixtures::write_photo(&root.join("sub"), "b.png").unwrap();
-        let index = std::env::temp_dir().join(format!("gf-app-album-twice-{}.sqlite", std::process::id()));
+        let index =
+            std::env::temp_dir().join(format!("gf-app-album-twice-{}.sqlite", std::process::id()));
         let _ = std::fs::remove_file(&index);
 
         let reports = album_check(&root, &index, 2).unwrap();
         for (n, r) in reports.iter().enumerate() {
-            println!("pass {} scanned={} indexed={} wrote={:?}", n + 1, r.scanned, r.indexed, r.written);
+            println!(
+                "pass {} scanned={} indexed={} wrote={:?}",
+                n + 1,
+                r.scanned,
+                r.indexed,
+                r.written
+            );
         }
         assert_eq!(album_check_failure(&reports), None);
 
@@ -416,8 +529,12 @@ mod tests {
             [
                 exports.join("beach-grainfold-2.jpg"),
                 exports.join("beach-grainfold.jpg"),
-                root.join("sub").join(EXPORT_DIR_NAME).join("b-grainfold-2.png"),
-                root.join("sub").join(EXPORT_DIR_NAME).join("b-grainfold.png"),
+                root.join("sub")
+                    .join(EXPORT_DIR_NAME)
+                    .join("b-grainfold-2.png"),
+                root.join("sub")
+                    .join(EXPORT_DIR_NAME)
+                    .join("b-grainfold.png"),
             ]
         );
         assert!(exports.join(EXPORT_MARKER_NAME).is_file());
@@ -425,7 +542,11 @@ mod tests {
         // On disk: two originals, four exports, two markers. Nothing beside the
         // originals, nothing exported twice.
         let all = files(&root);
-        assert!(all.iter().all(|f| !f.to_string_lossy().contains("-grainfold-grainfold")), "{all:?}");
+        assert!(
+            all.iter()
+                .all(|f| !f.to_string_lossy().contains("-grainfold-grainfold")),
+            "{all:?}"
+        );
         let beside: Vec<_> = all.iter().filter(|f| f.parent() == Some(&root)).collect();
         assert_eq!(beside, [&beach], "nothing was written beside the original");
         assert_eq!(all.len(), 2 + 4 + 2, "{all:?}");
@@ -444,16 +565,37 @@ mod tests {
             write_png(&root.join(f), 2, 2);
         }
         let at = |secs| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
-        for (f, t) in [("a.png", 2_000), ("z.png", 1_000), ("new/c.png", 3_000), ("new/d.png", 5_000), ("old/e.png", 500)] {
-            std::fs::File::options().write(true).open(root.join(f)).unwrap().set_modified(at(t)).unwrap();
+        for (f, t) in [
+            ("a.png", 2_000),
+            ("z.png", 1_000),
+            ("new/c.png", 3_000),
+            ("new/d.png", 5_000),
+            ("old/e.png", 500),
+        ] {
+            std::fs::File::options()
+                .write(true)
+                .open(root.join(f))
+                .unwrap()
+                .set_modified(at(t))
+                .unwrap();
         }
         let index = root.join("index.sqlite");
         let (entries, folders) = library(&root, scan_and_index(&root, &index).unwrap());
         let names: Vec<_> = entries.iter().map(|e| e.caption.as_str()).collect();
         assert_eq!(names, ["c.png", "d.png", "a.png", "z.png", "e.png"]);
-        let got: Vec<_> = folders.iter().map(|f| (f.name.as_str(), f.range.clone(), f.date)).collect();
+        let got: Vec<_> = folders
+            .iter()
+            .map(|f| (f.name.as_str(), f.range.clone(), f.date))
+            .collect();
         let root_name = root.file_name().unwrap().to_str().unwrap();
-        assert_eq!(got, [("new", 0..2, Some(at(5_000))), (root_name, 2..4, Some(at(2_000))), ("old", 4..5, Some(at(500)))]);
+        assert_eq!(
+            got,
+            [
+                ("new", 0..2, Some(at(5_000))),
+                (root_name, 2..4, Some(at(2_000))),
+                ("old", 4..5, Some(at(500)))
+            ]
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 

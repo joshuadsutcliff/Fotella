@@ -72,7 +72,11 @@ fn adding_a_jpeg_caption_writes_backuphash_not_a_caption_key() {
     );
     let doc = PicasaIni::parse(caption);
     let section = doc.section("photo_1.jpg").expect("photo_1.jpg section");
-    assert_eq!(section.get("caption"), None, "no caption key in the sidecar");
+    assert_eq!(
+        section.get("caption"),
+        None,
+        "no caption key in the sidecar"
+    );
     assert_eq!(
         section.get("backuphash"),
         Some("12061"),

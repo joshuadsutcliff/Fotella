@@ -108,8 +108,7 @@ mod tests {
             );
         }
         for e in PHOTO_EXTENSIONS {
-            let in_a_tier =
-                RASTER_EXTENSIONS.contains(e) || RAW_EXTENSIONS.contains(e);
+            let in_a_tier = RASTER_EXTENSIONS.contains(e) || RAW_EXTENSIONS.contains(e);
             assert!(in_a_tier, "{e} in flat list but in no tier");
         }
     }

@@ -60,13 +60,24 @@ impl EditStore for SidecarEdits {
             })
     }
 
-    fn export(&self, photo: &Path, stack: &EditStack, metadata: MetadataChoice) -> Result<PathBuf, String> {
+    fn export(
+        &self,
+        photo: &Path,
+        stack: &EditStack,
+        metadata: MetadataChoice,
+    ) -> Result<PathBuf, String> {
         let d = decode(photo, u32::MAX)?;
         let (width, height, rgba) = grainfold_edit::apply(stack, d.width, d.height, &d.rgba);
-        let stem = photo.file_stem().ok_or("photo has no file name")?.to_string_lossy();
+        let stem = photo
+            .file_stem()
+            .ok_or("photo has no file name")?
+            .to_string_lossy();
         let album = photo.parent().ok_or("photo has no folder")?;
         let exports = ensure_export_directory(album).map_err(|e| e.to_string())?;
-        let ext = photo.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        let ext = photo
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
         let (format, ext) = match ext.as_str() {
             "png" => (ExportFormat::Png, "png"),
             "jpeg" => (ExportFormat::Jpeg, "jpeg"),
@@ -77,7 +88,11 @@ impl EditStore for SidecarEdits {
             MetadataChoice::Strip => MetadataPolicy::Strip(photo),
         };
         for n in 1..=EXPORT_NAMES {
-            let suffix = if n == 1 { String::new() } else { format!("-{n}") };
+            let suffix = if n == 1 {
+                String::new()
+            } else {
+                format!("-{n}")
+            };
             let out = exports.join(format!("{stem}-grainfold{suffix}.{ext}"));
             match export_rgba_with_metadata(width, height, &rgba, format, &out, policy) {
                 Ok(()) => return Ok(out),
@@ -125,7 +140,12 @@ fn read_ini(sidecar: &Path) -> Result<PicasaIni, String> {
     match std::fs::read(sidecar) {
         Ok(bytes) => std::str::from_utf8(&bytes)
             .map(PicasaIni::parse)
-            .map_err(|e| format!("{} is not UTF-8 ({e}); leaving it untouched", sidecar.display())),
+            .map_err(|e| {
+                format!(
+                    "{} is not UTF-8 ({e}); leaving it untouched",
+                    sidecar.display()
+                )
+            }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(PicasaIni::parse("")),
         Err(e) => Err(format!("cannot read {}: {e}", sidecar.display())),
     }
@@ -146,7 +166,9 @@ mod tests {
 
     fn photo(dir: &Path, name: &str) -> PathBuf {
         let p = dir.join(name);
-        image::RgbImage::from_pixel(40, 20, image::Rgb([60, 60, 60])).save(&p).unwrap();
+        image::RgbImage::from_pixel(40, 20, image::Rgb([60, 60, 60]))
+            .save(&p)
+            .unwrap();
         p
     }
 
@@ -165,16 +187,26 @@ mod tests {
 
         // Nothing carried over but the file: a new store, a new read.
         let text = std::fs::read_to_string(dir.join(SIDECAR)).unwrap();
-        assert!(text.starts_with(picasa), "Picasa's own lines are untouched:\n{text}");
+        assert!(
+            text.starts_with(picasa),
+            "Picasa's own lines are untouched:\n{text}"
+        );
         let mut again = SidecarEdits.load(&p).unwrap();
-        assert_eq!(again.get(grainfold_edit::OpKind::Exposure), Some(Op::Exposure(1.5)));
+        assert_eq!(
+            again.get(grainfold_edit::OpKind::Exposure),
+            Some(Op::Exposure(1.5))
+        );
         assert_eq!(again.journal().len(), 1);
         assert!(again.undo().unwrap().is_some());
         assert!(again.is_empty());
         SidecarEdits.save(&p, &again).unwrap();
         let undone = SidecarEdits.load(&p).unwrap();
         assert!(undone.is_empty() && undone.journal_is_empty());
-        assert!(!dir.read_dir().unwrap().any(|e| e.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
+        assert!(!dir.read_dir().unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".tmp")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -198,13 +230,29 @@ mod tests {
         let mut stack = EditStack::new();
         stack.set(Op::Exposure(1.0)).unwrap();
 
-        let first = SidecarEdits.export(&p, &stack, MetadataChoice::Keep).unwrap();
+        let first = SidecarEdits
+            .export(&p, &stack, MetadataChoice::Keep)
+            .unwrap();
         let exports = dir.join(EXPORT_DIR_NAME);
-        assert_eq!(first, exports.join("a-grainfold.png"), "into the export directory, not beside the photo");
-        let second = SidecarEdits.export(&p, &stack, MetadataChoice::Strip).unwrap();
-        assert_eq!(second, exports.join("a-grainfold-2.png"), "an existing export is skipped, not replaced");
+        assert_eq!(
+            first,
+            exports.join("a-grainfold.png"),
+            "into the export directory, not beside the photo"
+        );
+        let second = SidecarEdits
+            .export(&p, &stack, MetadataChoice::Strip)
+            .unwrap();
+        assert_eq!(
+            second,
+            exports.join("a-grainfold-2.png"),
+            "an existing export is skipped, not replaced"
+        );
         assert!(!dir.join("a-grainfold.png").exists());
-        assert_eq!(std::fs::read(&p).unwrap(), source, "the source photo is unchanged");
+        assert_eq!(
+            std::fs::read(&p).unwrap(),
+            source,
+            "the source photo is unchanged"
+        );
 
         let out = grainfold_image::decode_file(&first).unwrap();
         assert_eq!((out.width, out.height), (40, 20));
@@ -215,7 +263,12 @@ mod tests {
     /// EXIF and XMP of an image file, read back through the decoder.
     fn metadata(path: &Path) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
         use image::ImageDecoder;
-        let mut d = image::ImageReader::open(path).unwrap().with_guessed_format().unwrap().into_decoder().unwrap();
+        let mut d = image::ImageReader::open(path)
+            .unwrap()
+            .with_guessed_format()
+            .unwrap()
+            .into_decoder()
+            .unwrap();
         (d.exif_metadata().unwrap(), d.xmp_metadata().unwrap())
     }
 
@@ -225,7 +278,10 @@ mod tests {
         use MetadataChoice::{Keep, Strip};
         let dir = tempdir("album");
         let names = ["a.jpg", "b.jpg", "c.jpg", "d.png"];
-        let photos: Vec<PathBuf> = names.iter().map(|n| crate::fixtures::write_photo(&dir, n).unwrap()).collect();
+        let photos: Vec<PathBuf> = names
+            .iter()
+            .map(|n| crate::fixtures::write_photo(&dir, n).unwrap())
+            .collect();
         // A taken name in the export directory is numbered past, not replaced.
         let exports = ensure_export_directory(&dir).unwrap();
         std::fs::write(exports.join("b-grainfold.jpg"), b"someone else's").unwrap();
@@ -234,22 +290,41 @@ mod tests {
         SidecarEdits.save(&photos[0], &stack).unwrap();
 
         for marks in [[false; 4], [false, true, false, true], [true; 4]] {
-            let plan: Vec<_> =
-                photos.iter().zip(marks).map(|(p, m)| (p.clone(), if m { Strip } else { Keep })).collect();
+            let plan: Vec<_> = photos
+                .iter()
+                .zip(marks)
+                .map(|(p, m)| (p.clone(), if m { Strip } else { Keep }))
+                .collect();
             for (r, marked) in export_album(&SidecarEdits, &plan).iter().zip(marks) {
                 let out = r.outcome.as_ref().unwrap();
                 let (exif, xmp) = metadata(out);
                 if marked {
-                    assert!(exif.is_none() && xmp.is_none(), "{} kept metadata", out.display());
+                    assert!(
+                        exif.is_none() && xmp.is_none(),
+                        "{} kept metadata",
+                        out.display()
+                    );
                 } else {
                     let exif = exif.unwrap_or_else(|| panic!("{} lost its EXIF", out.display()));
-                    assert!(exif.windows(19).any(|w| w == crate::fixtures::DATE), "the date survives");
-                    assert!(xmp.unwrap().windows(7).any(|w| w == b"Grainfo"), "the caption survives");
+                    assert!(
+                        exif.windows(19).any(|w| w == crate::fixtures::DATE),
+                        "the date survives"
+                    );
+                    assert!(
+                        xmp.unwrap().windows(7).any(|w| w == b"Grainfo"),
+                        "the caption survives"
+                    );
                 }
             }
         }
-        assert_eq!(std::fs::read(exports.join("b-grainfold.jpg")).unwrap(), b"someone else's");
-        assert!(exports.join("b-grainfold-4.jpg").is_file() && !exports.join("b-grainfold-5.jpg").exists());
+        assert_eq!(
+            std::fs::read(exports.join("b-grainfold.jpg")).unwrap(),
+            b"someone else's"
+        );
+        assert!(
+            exports.join("b-grainfold-4.jpg").is_file()
+                && !exports.join("b-grainfold-5.jpg").exists()
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -261,12 +336,20 @@ mod tests {
         let p = photo(&dir, "a.png");
         let mut bytes = std::fs::read(&p).unwrap();
         let iend = bytes.len() - 12;
-        bytes.splice(iend..iend, crate::fixtures::png_chunk(b"iTXt", b"XML:com.adobe.xmp\0\x01\0\0\0not zlib"));
+        bytes.splice(
+            iend..iend,
+            crate::fixtures::png_chunk(b"iTXt", b"XML:com.adobe.xmp\0\x01\0\0\0not zlib"),
+        );
         std::fs::write(&p, &bytes).unwrap();
 
-        let err = SidecarEdits.export(&p, &EditStack::new(), MetadataChoice::Keep).unwrap_err();
+        let err = SidecarEdits
+            .export(&p, &EditStack::new(), MetadataChoice::Keep)
+            .unwrap_err();
         assert!(err.contains("not exported"), "{err}");
-        assert!(!dir.join(EXPORT_DIR_NAME).join("a-grainfold.png").exists(), "no stripped copy was written instead");
+        assert!(
+            !dir.join(EXPORT_DIR_NAME).join("a-grainfold.png").exists(),
+            "no stripped copy was written instead"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -276,21 +359,42 @@ mod tests {
         let path = PathBuf::from("a.jpg");
         let reason = "truncated";
         let format = ExportFormat::Jpeg;
-        let icc = [ExportError::IccRead { path: path.clone(), reason }, ExportError::IccEncode { format, reason }];
-        let iptc = [ExportError::IptcRead { path, reason }, ExportError::IptcEncode { format, reason }];
+        let icc = [
+            ExportError::IccRead {
+                path: path.clone(),
+                reason,
+            },
+            ExportError::IccEncode { format, reason },
+        ];
+        let iptc = [
+            ExportError::IptcRead { path, reason },
+            ExportError::IptcEncode { format, reason },
+        ];
         for e in &icc {
             for choice in [Keep, Strip] {
                 let msg = explain(e, choice);
-                assert!(msg.contains("not exported, so no metadata is lost"), "{msg}");
-                assert!(msg.contains("ICC") && msg.contains("stripping will not help"), "{msg}");
+                assert!(
+                    msg.contains("not exported, so no metadata is lost"),
+                    "{msg}"
+                );
+                assert!(
+                    msg.contains("ICC") && msg.contains("stripping will not help"),
+                    "{msg}"
+                );
             }
         }
         for e in &iptc {
             let keep = explain(e, Keep);
-            assert!(keep.contains("IPTC") && keep.contains("not exported, so no metadata is lost"), "{keep}");
+            assert!(
+                keep.contains("IPTC") && keep.contains("not exported, so no metadata is lost"),
+                "{keep}"
+            );
             assert!(keep.contains("Mark it to strip"), "{keep}");
             let strip = explain(e, Strip);
-            assert!(strip.contains("not exported") && !strip.contains("Mark it to strip"), "{strip}");
+            assert!(
+                strip.contains("not exported") && !strip.contains("Mark it to strip"),
+                "{strip}"
+            );
         }
     }
 }

@@ -20,13 +20,16 @@ pub const XMP: &[u8] = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rd
 pub fn write_photo(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     let (w, h) = (64, 48);
     let seed = name.bytes().fold(0u8, u8::wrapping_add);
-    let rgb: Vec<u8> = (0..w * h).flat_map(|i| [(i % w * 4) as u8, (i / w * 5) as u8, seed]).collect();
+    let rgb: Vec<u8> = (0..w * h)
+        .flat_map(|i| [(i % w * 4) as u8, (i / w * 5) as u8, seed])
+        .collect();
     let mut bytes = Vec::new();
     let path = dir.join(name);
     if name.ends_with(".png") {
         let mut enc = PngEncoder::new(&mut bytes);
         enc.set_exif_metadata(exif()).map_err(err)?;
-        enc.write_image(&rgb, w, h, ExtendedColorType::Rgb8).map_err(err)?;
+        enc.write_image(&rgb, w, h, ExtendedColorType::Rgb8)
+            .map_err(err)?;
         let mut data = b"XML:com.adobe.xmp\0\0\0\0\0".to_vec();
         data.extend_from_slice(XMP);
         // After IHDR (8 byte signature, 25 byte chunk), ahead of the pixels.
@@ -34,7 +37,8 @@ pub fn write_photo(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     } else {
         let mut enc = JpegEncoder::new_with_quality(&mut bytes, 90);
         enc.set_exif_metadata(exif()).map_err(err)?;
-        enc.encode(&rgb, w, h, ExtendedColorType::Rgb8).map_err(err)?;
+        enc.encode(&rgb, w, h, ExtendedColorType::Rgb8)
+            .map_err(err)?;
         let mut app1 = vec![0xff, 0xe1];
         let header = b"http://ns.adobe.com/xap/1.0/\0";
         app1.extend_from_slice(&((2 + header.len() + XMP.len()) as u16).to_be_bytes());
@@ -59,7 +63,10 @@ fn exif() -> Vec<u8> {
     e.extend_from_slice(&42u16.to_le_bytes());
     e.extend_from_slice(&8u32.to_le_bytes());
     e.extend_from_slice(&2u16.to_le_bytes());
-    for (tag, value, at) in [(0x010f_u16, &make, data_at), (0x0132, &date, data_at + make.len())] {
+    for (tag, value, at) in [
+        (0x010f_u16, &make, data_at),
+        (0x0132, &date, data_at + make.len()),
+    ] {
         e.extend_from_slice(&tag.to_le_bytes());
         e.extend_from_slice(&2u16.to_le_bytes());
         e.extend_from_slice(&(value.len() as u32).to_le_bytes());
@@ -79,7 +86,11 @@ pub fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
     let crc = c[4..].iter().fold(!0u32, |mut crc, &b| {
         crc ^= u32::from(b);
         for _ in 0..8 {
-            crc = if crc & 1 == 1 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
         }
         crc
     });

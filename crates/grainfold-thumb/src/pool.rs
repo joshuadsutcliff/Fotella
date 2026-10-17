@@ -21,8 +21,10 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use grainfold_core::{resolve_backend, BackendSelection, ComputeBackend, PerformanceSettings};
+
 use crate::error::Result;
-use crate::gen::{generate, Thumbnail, ThumbKey};
+use crate::gen::{generate, ThumbKey, Thumbnail};
 
 /// A request to generate one thumbnail.
 #[derive(Debug, Clone)]
@@ -53,19 +55,32 @@ pub struct ThumbResult {
 /// A fixed-size pool of worker threads generating thumbnails off the UI thread.
 pub struct ThumbPool {
     job_tx: Option<Sender<ThumbJob>>,
-    result_rx: Receiver<ThumbResult>,
+    result_rx: Option<Receiver<ThumbResult>>,
     workers: Vec<JoinHandle<()>>,
+    backend_selection: BackendSelection,
 }
 
 impl ThumbPool {
     /// Spawn a pool with `n` worker threads. `n` is clamped to at least 1.
     pub fn new(n: usize) -> Self {
+        Self::new_with_selection(n, resolve_backend(ComputeBackend::Cpu))
+    }
+
+    /// Spawn a pool using the configured thread count and resolved backend.
+    pub fn from_settings(settings: &PerformanceSettings) -> Self {
+        Self::new_with_selection(settings.worker_threads, settings.backend_selection())
+    }
+
+    fn new_with_selection(n: usize, backend_selection: BackendSelection) -> Self {
         let n = n.max(1);
         // The job channel is shared across workers behind a mutex; each worker
         // locks only long enough to pull one job, so contention is tiny
         // relative to the decode that follows.
         let (job_tx, job_rx) = mpsc::channel::<ThumbJob>();
-        let (result_tx, result_rx) = mpsc::channel::<ThumbResult>();
+        // Keep completed PNGs bounded as well as active decodes. An unbounded
+        // result channel can retain a full scan if cache insertion is slower
+        // than generation, defeating the configured resident-cache budget.
+        let (result_tx, result_rx) = mpsc::sync_channel::<ThumbResult>(n.saturating_mul(2).max(1));
         let job_rx = Arc::new(Mutex::new(job_rx));
 
         let mut workers = Vec::with_capacity(n);
@@ -108,8 +123,9 @@ impl ThumbPool {
 
         ThumbPool {
             job_tx: Some(job_tx),
-            result_rx,
+            result_rx: Some(result_rx),
             workers,
+            backend_selection,
         }
     }
 
@@ -125,6 +141,11 @@ impl ThumbPool {
     /// Number of worker threads in the pool.
     pub fn worker_count(&self) -> usize {
         self.workers.len()
+    }
+
+    /// Requested backend, active backend, and any fallback reason.
+    pub fn backend_selection(&self) -> BackendSelection {
+        self.backend_selection
     }
 
     /// Submit a job. Returns an error only if every worker has already exited.
@@ -144,18 +165,22 @@ impl ThumbPool {
     ) -> std::result::Result<(), ThumbJob> {
         let path = path.into();
         let key = ThumbKey::new(&path, modified, box_edge);
-        self.submit(ThumbJob { key, path, box_edge })
+        self.submit(ThumbJob {
+            key,
+            path,
+            box_edge,
+        })
     }
 
     /// Try to receive one completed result without blocking.
     pub fn try_recv(&self) -> Option<ThumbResult> {
-        self.result_rx.try_recv().ok()
+        self.result_rx.as_ref()?.try_recv().ok()
     }
 
     /// Block until the next result arrives, or return `None` if all workers have
     /// finished and no more results will come.
     pub fn recv(&self) -> Option<ThumbResult> {
-        self.result_rx.recv().ok()
+        self.result_rx.as_ref()?.recv().ok()
     }
 
     /// Signal that no more jobs will be submitted. After this, [`recv`] drains
@@ -171,8 +196,11 @@ impl ThumbPool {
     /// completion order, not submission order.
     pub fn drain(&self, expected: usize) -> Vec<ThumbResult> {
         let mut out = Vec::with_capacity(expected);
+        let Some(receiver) = self.result_rx.as_ref() else {
+            return out;
+        };
         for _ in 0..expected {
-            match self.result_rx.recv() {
+            match receiver.recv() {
                 Ok(r) => out.push(r),
                 Err(_) => break,
             }
@@ -184,8 +212,10 @@ impl ThumbPool {
 impl Drop for ThumbPool {
     fn drop(&mut self) {
         // Drop the job sender so workers see the channel close and exit, then
-        // join them so no thread outlives the pool.
+        // drop the result receiver to release a worker blocked on a full bounded
+        // channel. Join afterward so no thread outlives the pool.
         self.job_tx = None;
+        self.result_rx = None;
         for w in self.workers.drain(..) {
             let _ = w.join();
         }
@@ -216,10 +246,15 @@ mod tests {
     }
 
     fn write_png(dir: &Path, name: &str, w: u32, h: u32) -> PathBuf {
-        let img = DynamicImage::ImageRgba8(RgbaImage::from_pixel(w, h, image::Rgba([120, 60, 200, 255])));
+        let img = DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+            w,
+            h,
+            image::Rgba([120, 60, 200, 255]),
+        ));
         let path = dir.join(name);
         let mut buf = Vec::new();
-        img.write_to(&mut std::io::Cursor::new(&mut buf), ImageFormat::Png).unwrap();
+        img.write_to(&mut std::io::Cursor::new(&mut buf), ImageFormat::Png)
+            .unwrap();
         std::fs::write(&path, buf).unwrap();
         path
     }
@@ -262,5 +297,19 @@ mod tests {
         let errs = results.iter().filter(|r| r.outcome.is_err()).count();
         assert_eq!((oks, errs), (1, 1), "one good, one bad, pool survived");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn settings_thread_count_and_gpu_fallback_are_honoured() {
+        let settings = PerformanceSettings {
+            backend: ComputeBackend::Gpu,
+            memory_budget_mb: 64,
+            worker_threads: 3,
+        };
+        let pool = ThumbPool::from_settings(&settings);
+        assert_eq!(pool.worker_count(), 3);
+        assert_eq!(pool.backend_selection(), settings.backend_selection());
+        assert_eq!(pool.backend_selection().active, ComputeBackend::Cpu);
+        assert!(pool.backend_selection().fallback_reason.is_some());
     }
 }

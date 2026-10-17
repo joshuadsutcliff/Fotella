@@ -37,7 +37,12 @@ pub trait EditStore: Send + Sync + 'static {
     /// file, never over an existing one, with or without the source's
     /// metadata. A metadata failure under [`MetadataChoice::Keep`] is an error,
     /// never a silent strip. Returns the path written.
-    fn export(&self, photo: &Path, stack: &EditStack, metadata: MetadataChoice) -> Result<PathBuf, String>;
+    fn export(
+        &self,
+        photo: &Path,
+        stack: &EditStack,
+        metadata: MetadataChoice,
+    ) -> Result<PathBuf, String>;
 }
 
 /// One photo's outcome in an album export.
@@ -57,7 +62,9 @@ pub fn export_album(store: &dyn EditStore, plan: &[(PathBuf, MetadataChoice)]) -
         .map(|(photo, metadata)| AlbumResult {
             photo: photo.clone(),
             metadata: *metadata,
-            outcome: store.load(photo).and_then(|stack| store.export(photo, &stack, *metadata)),
+            outcome: store
+                .load(photo)
+                .and_then(|stack| store.export(photo, &stack, *metadata)),
         })
         .collect()
 }
@@ -119,6 +126,37 @@ pub enum EditStep {
     Edit,
     /// End the script and leave the window open instead of exiting.
     Stay,
+    /// Turn the toolbar settings menu's button labels on or off
+    /// (`labels=on|off`), saving the preference as the menu does.
+    Labels(bool),
+    /// Turn file-name captions under the thumbnails on or off
+    /// (`captions=on|off`), saving the preference as the menu does.
+    Captions(bool),
+    /// Print the presentation preferences and the current metrics.
+    Prefs,
+    /// Resize the window (`window=1280x800`), or go full screen
+    /// (`window=full`), and wait for the resize to land.
+    Window(WindowStep),
+    /// Save a screenshot of the window to this path once the screen has
+    /// settled (`screenshot=<path>`).
+    Screenshot(std::path::PathBuf),
+}
+
+/// What a `window=` step asks for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WindowStep {
+    /// Logical width and height.
+    Size(f32, f32),
+    /// Toggle full screen.
+    Full,
+}
+
+fn on_off(v: &str) -> Result<bool, String> {
+    match v {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(format!("expected on or off, not {v}")),
+    }
 }
 
 /// The Edit screen's sidebar tabs that have content. Picasa 3.9 shows two
@@ -181,22 +219,48 @@ impl EditStep {
                 None if t == "back" => Ok(EditStep::Back),
                 None if t == "edit" => Ok(EditStep::Edit),
                 None if t == "stay" => Ok(EditStep::Stay),
+                None if t == "prefs" => Ok(EditStep::Prefs),
+                Some(("labels", v)) => on_off(v).map(EditStep::Labels),
+                Some(("captions", v)) => on_off(v).map(EditStep::Captions),
+                Some(("window", "full")) => Ok(EditStep::Window(WindowStep::Full)),
+                Some(("window", v)) => v
+                    .split_once('x')
+                    .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+                    .filter(|&(w, h): &(f32, f32)| w >= 320.0 && h >= 240.0)
+                    .map(|(w, h)| EditStep::Window(WindowStep::Size(w, h)))
+                    .ok_or_else(|| format!("bad window size {v}; want WxH, at least 320x240")),
+                Some(("screenshot", v)) if !v.is_empty() => Ok(EditStep::Screenshot(v.into())),
                 Some(("tab", v)) => EditTab::ALL
                     .into_iter()
                     .find(|tab| tab.key() == v)
                     .map(EditStep::Tab)
                     .ok_or_else(|| format!("bad tab {v}")),
                 Some(("folder", "all")) => Ok(EditStep::Folder(None)),
-                Some(("folder", v)) => v.parse().map(|n| EditStep::Folder(Some(n))).map_err(|_| format!("bad folder {v}")),
+                Some(("folder", v)) => v
+                    .parse()
+                    .map(|n| EditStep::Folder(Some(n)))
+                    .map_err(|_| format!("bad folder {v}")),
                 Some(("search", v)) => Ok(EditStep::Search(v.to_owned())),
                 Some(("rotate", "left")) => Ok(EditStep::Rotate(RotateDir::Left)),
                 Some(("rotate", "right")) => Ok(EditStep::Rotate(RotateDir::Right)),
-                Some(("open", v)) => v.parse().map(EditStep::Open).map_err(|_| format!("bad index {v}")),
-                Some(("mark", v)) => v.parse().map(EditStep::Mark).map_err(|_| format!("bad index {v}")),
-                Some(("unmark", v)) => v.parse().map(EditStep::Unmark).map_err(|_| format!("bad index {v}")),
+                Some(("open", v)) => v
+                    .parse()
+                    .map(EditStep::Open)
+                    .map_err(|_| format!("bad index {v}")),
+                Some(("mark", v)) => v
+                    .parse()
+                    .map(EditStep::Mark)
+                    .map_err(|_| format!("bad index {v}")),
+                Some(("unmark", v)) => v
+                    .parse()
+                    .map(EditStep::Unmark)
+                    .map_err(|_| format!("bad index {v}")),
                 Some(("metadata", "keep")) => Ok(EditStep::Metadata(MetadataChoice::Keep)),
                 Some(("metadata", "strip")) => Ok(EditStep::Metadata(MetadataChoice::Strip)),
-                Some(("exposure", v)) => v.parse().map(EditStep::Exposure).map_err(|_| format!("bad exposure {v}")),
+                Some(("exposure", v)) => v
+                    .parse()
+                    .map(EditStep::Exposure)
+                    .map_err(|_| format!("bad exposure {v}")),
                 _ => Err(format!("unknown edit step {t}")),
             })
             .collect()
@@ -211,11 +275,18 @@ mod tests {
     fn scripts_parse_and_reject_unknown_steps() {
         assert_eq!(
             EditStep::parse_script("open=2,show, exposure=1.5,undo,export").unwrap(),
-            [EditStep::Open(2), EditStep::Show, EditStep::Exposure(1.5), EditStep::Undo, EditStep::Export]
+            [
+                EditStep::Open(2),
+                EditStep::Show,
+                EditStep::Exposure(1.5),
+                EditStep::Undo,
+                EditStep::Export
+            ]
         );
         assert!(EditStep::parse_script("exposure=lots").is_err());
         assert_eq!(
-            EditStep::parse_script("undo,redo,metadata=strip,metadata=keep,mark=0,unmark=2,album").unwrap(),
+            EditStep::parse_script("undo,redo,metadata=strip,metadata=keep,mark=0,unmark=2,album")
+                .unwrap(),
             [
                 EditStep::Undo,
                 EditStep::Redo,
@@ -246,7 +317,10 @@ mod tests {
         assert!(EditStep::parse_script("rotate=up").is_err());
         assert!(EditStep::parse_script("folder=x").is_err());
         assert_eq!(
-            EditStep::parse_script("open=3,tab=tuning,tab=effects,tab=basic,edit,back,library,stay").unwrap(),
+            EditStep::parse_script(
+                "open=3,tab=tuning,tab=effects,tab=basic,edit,back,library,stay"
+            )
+            .unwrap(),
             [
                 EditStep::Open(3),
                 EditStep::Tab(EditTab::Tuning),
@@ -259,6 +333,21 @@ mod tests {
             ]
         );
         assert!(EditStep::parse_script("tab=filters").is_err());
+        assert_eq!(
+            EditStep::parse_script("labels=on,captions=off,prefs,window=1280x800,window=full,screenshot=/tmp/a.png")
+                .unwrap(),
+            [
+                EditStep::Labels(true),
+                EditStep::Captions(false),
+                EditStep::Prefs,
+                EditStep::Window(WindowStep::Size(1280.0, 800.0)),
+                EditStep::Window(WindowStep::Full),
+                EditStep::Screenshot("/tmp/a.png".into())
+            ]
+        );
+        for bad in ["labels=yes", "captions=", "window=big", "window=10x10", "screenshot="] {
+            assert!(EditStep::parse_script(bad).is_err(), "{bad}");
+        }
     }
 
     /// Records each export's choice; `bad.png` fails to load, `odd.png` fails
@@ -267,32 +356,57 @@ mod tests {
 
     impl EditStore for Fake {
         fn load(&self, photo: &Path) -> Result<EditStack, String> {
-            if photo.ends_with("bad.png") { Err("unreadable sidecar".into()) } else { Ok(EditStack::new()) }
+            if photo.ends_with("bad.png") {
+                Err("unreadable sidecar".into())
+            } else {
+                Ok(EditStack::new())
+            }
         }
         fn save(&self, _: &Path, _: &EditStack) -> Result<(), String> {
             Ok(())
         }
-        fn export(&self, photo: &Path, _: &EditStack, metadata: MetadataChoice) -> Result<PathBuf, String> {
+        fn export(
+            &self,
+            photo: &Path,
+            _: &EditStack,
+            metadata: MetadataChoice,
+        ) -> Result<PathBuf, String> {
             self.0.lock().unwrap().push((photo.to_owned(), metadata));
-            if photo.ends_with("odd.png") { Err("no metadata".into()) } else { Ok(photo.with_extension("out")) }
+            if photo.ends_with("odd.png") {
+                Err("no metadata".into())
+            } else {
+                Ok(photo.with_extension("out"))
+            }
         }
     }
 
     #[test]
     fn album_export_keeps_going_past_failures_and_passes_each_choice() {
         use MetadataChoice::{Keep, Strip};
-        let plan: Vec<(PathBuf, MetadataChoice)> =
-            [("a.png", Keep), ("bad.png", Strip), ("odd.png", Keep), ("d.png", Strip)]
-                .map(|(p, m)| (PathBuf::from(p), m))
-                .into();
+        let plan: Vec<(PathBuf, MetadataChoice)> = [
+            ("a.png", Keep),
+            ("bad.png", Strip),
+            ("odd.png", Keep),
+            ("d.png", Strip),
+        ]
+        .map(|(p, m)| (PathBuf::from(p), m))
+        .into();
         let store = Fake(Default::default());
         let r = export_album(&store, &plan);
         let outcomes: Vec<_> = r.iter().map(|r| r.outcome.is_ok()).collect();
-        assert_eq!(outcomes, [true, false, false, true], "every photo is attempted");
+        assert_eq!(
+            outcomes,
+            [true, false, false, true],
+            "every photo is attempted"
+        );
         assert_eq!(r[3].outcome, Ok(PathBuf::from("d.out")));
         assert_eq!(
             *store.0.lock().unwrap(),
-            [(PathBuf::from("a.png"), Keep), (PathBuf::from("odd.png"), Keep), (PathBuf::from("d.png"), Strip)]
+            [
+                (PathBuf::from("a.png"), Keep),
+                (PathBuf::from("odd.png"), Keep),
+                (PathBuf::from("d.png"), Strip)
+            ]
         );
         assert!(export_album(&store, &[]).is_empty());
     }

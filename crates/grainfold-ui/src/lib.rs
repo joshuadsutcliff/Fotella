@@ -11,6 +11,10 @@
 //! spike (`examples/iced_grid.rs`) and the egui fallback
 //! (`examples/egui_grid.rs`), so neither toolkit can drift from the other's.
 //!
+//! [`theme`] is Picasa's palette, sampled from the captures; [`metrics`] is
+//! every size, computed from the window; [`icons`] is the button icon set,
+//! drawn in code; [`prefs`] holds the two presentation toggles.
+//!
 //! See the ratified design in the vault at
 //! `Areas/Work/Projects/Grainfold/Design/2026-10-15-Ratified-Design-and-Build-Plan.md`.
 
@@ -18,5 +22,9 @@ pub mod bench;
 pub mod edit;
 pub mod gallery;
 pub mod grid;
+pub mod icons;
 pub mod loader;
+pub mod metrics;
 pub mod photo_grid;
+pub mod prefs;
+pub mod theme;

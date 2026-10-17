@@ -49,10 +49,15 @@ use iced::widget::image::Handle;
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::{event, mouse, window, Event, Size, Subscription, Task};
 
-use crate::edit::{export_album, AlbumResult, EditStep, EditStore, EditTab, MetadataChoice, RotateDir};
+use crate::edit::{
+    export_album, AlbumResult, EditStep, EditStore, EditTab, MetadataChoice, RotateDir, WindowStep,
+};
 use crate::grid::{GridSpec, Sections};
+use crate::icons::Glyph;
 use crate::loader::{Decoded, Loaded, Loader, PhotoInfo, Pipeline};
+use crate::metrics::{Metrics, DEFAULT_WINDOW};
 use crate::photo_grid::{CellSource, HeaderAction, Press, SectionHeader, Thumb, Tile, Visible};
+use crate::prefs::Presentation;
 
 mod edit_screen;
 mod shell;
@@ -62,10 +67,9 @@ const CELL_MIN: f32 = 64.0;
 const CELL_MAX: f32 = 256.0;
 const CELL_DEFAULT: f32 = 160.0;
 const GAP: f32 = 8.0;
-const CAPTION_H: f32 = 16.0;
-/// The folder header band above each folder's thumbnails: title and date,
-/// the action row, and the description prompt.
-const HEADER_H: f32 = 100.0;
+/// Frames a scripted screenshot waits after a resize or before a shot, so
+/// the grid has reported what it shows and asked for those thumbnails.
+const SETTLE_FRAMES: u32 = 12;
 /// Thumbnails are requested at the largest cell size so zooming never
 /// refetches. A caching [`Loader`] should cache at exactly this edge.
 pub const THUMB_EDGE: u32 = CELL_MAX as u32;
@@ -76,13 +80,6 @@ const PREFETCH_ROWS: usize = 3;
 /// Decoded thumbnails held at once. Beyond this, the ones furthest from the
 /// viewport are dropped and decoded again if the user scrolls back.
 const THUMB_BUDGET: usize = 4000;
-/// The folder rail's share of the window, measured off `library-left-panel.png`
-/// (245 of 2560 pixels), its floor, and how far a drag resizes it.
-const PANEL_SHARE: f32 = 0.095;
-const PANEL_MIN: f32 = 150.0;
-const PANEL_MAX: f32 = 480.0;
-/// The window size the gallery opens at, until the first resize reports one.
-const WINDOW: Size = Size::new(1760.0, 1100.0);
 /// Histogram bins per channel in the Edit screen's histogram box.
 pub(super) const HIST_BINS: usize = 64;
 /// The long edge of the effect tile previews and the tool icons.
@@ -151,16 +148,35 @@ pub struct Config {
     /// `open=<n>` step moves to item n instead.
     /// Empty for a normal run.
     pub edit_script: Vec<EditStep>,
+    /// Where the presentation preferences (button labels, file-name
+    /// captions) are read from and saved to. `None` keeps them for the
+    /// session only.
+    pub prefs_path: Option<PathBuf>,
+    /// The window size to open at, logical width and height; `None` for the
+    /// default.
+    pub window: Option<(f32, f32)>,
+    /// Writes a scripted screenshot, RGBA at the given pixel size, as an
+    /// image file. The app supplies it, keeping codecs out of this crate.
+    pub snapshot: Option<Snapshot>,
 }
+
+/// See [`Config::snapshot`].
+pub type Snapshot = fn(&std::path::Path, u32, u32, &[u8]) -> Result<(), String>;
 
 /// Open the gallery window. Blocks until it is closed.
 pub fn run(config: Config) -> iced::Result {
     let title = config.title.clone();
-    iced::application(move || Gallery::new(config.clone()), Gallery::update, Gallery::view)
-        .title(move |_: &Gallery| title.clone())
-        .subscription(Gallery::subscription)
-        .window_size(WINDOW)
-        .run()
+    let size = config.window.map_or(DEFAULT_WINDOW, |(w, h)| Size::new(w, h));
+    iced::application(
+        move || Gallery::new(config.clone()),
+        Gallery::update,
+        Gallery::view,
+    )
+    .title(move |_: &Gallery| title.clone())
+    .theme(|_: &Gallery| crate::theme::picasa())
+    .subscription(Gallery::subscription)
+    .window_size(size)
+    .run()
 }
 
 #[derive(Debug, Clone)]
@@ -190,6 +206,9 @@ enum MenuId {
     Create,
     Tools,
     Help,
+    /// The toolbar settings menu, dropped from the gear at the toolbar's
+    /// right end rather than from the menu bar.
+    Settings,
 }
 
 /// What an export over several photos was for.
@@ -314,6 +333,13 @@ enum Message {
     /// Clear the selection.
     Deselect,
     Resized(Size),
+    /// The display's scale factor, read at startup and after each resize.
+    ScaleFactor(f32),
+    /// The toolbar settings menu's two toggles, applied live and saved.
+    Labels(bool),
+    Captions(bool),
+    /// A scripted screenshot came back.
+    Shot(PathBuf, Arc<window::Screenshot>),
 }
 
 struct Gallery {
@@ -378,17 +404,38 @@ struct Gallery {
     picked: Option<Result<EditStack, String>>,
     /// What the last library action did, shown in the status line.
     status: String,
+    /// Every size the bands draw with, from the window and the display.
+    metrics: Metrics,
+    /// Button labels and file-name captions.
+    prefs: Presentation,
+    /// A scripted `window=` step is waiting for the resize to land.
+    await_resize: bool,
+    /// Frames left before a scripted step may carry on; see [`SETTLE_FRAMES`].
+    settle: u32,
+    /// A scripted screenshot waiting for the screen to settle.
+    shot: Option<PathBuf>,
+    /// A grid position to scroll into view once the grid has a width.
+    reveal: Option<usize>,
 }
 
 impl Gallery {
     fn new(config: Config) -> (Gallery, Task<Message>) {
         let (tx, rx) = mpsc::unbounded();
         let paths: Arc<[PathBuf]> = config.entries.iter().map(|e| e.path.clone()).collect();
-        let pipeline = Pipeline::new(paths.clone(), config.loader.clone(), THUMB_EDGE, config.workers, tx);
+        let pipeline = Pipeline::new(
+            paths.clone(),
+            config.loader.clone(),
+            THUMB_EDGE,
+            config.workers,
+            tx,
+        );
         let n = config.entries.len();
         let smoke = config.smoke.then_some(SmokeStep::FirstScreen);
-        let script = (!config.edit_script.is_empty()).then(|| config.edit_script.iter().cloned().collect());
+        let script =
+            (!config.edit_script.is_empty()).then(|| config.edit_script.iter().cloned().collect());
         let folders = folders_covering(&config.folders, n);
+        let config_window = config.window.map_or(DEFAULT_WINDOW, |(w, h)| Size::new(w, h));
+        let prefs = config.prefs_path.as_deref().map(Presentation::load).unwrap_or_default();
         let mut folder_of = vec![0; n];
         for (f, folder) in folders.iter().enumerate() {
             for i in folder.range.clone() {
@@ -424,7 +471,7 @@ impl Gallery {
             collapsed: [false; 4],
             panel_w: None,
             resizing: false,
-            window: WINDOW,
+            window: config_window,
             facts: None,
             menu: None,
             about: false,
@@ -434,12 +481,24 @@ impl Gallery {
             turns_known: vec![false; n],
             picked: None,
             status: String::new(),
+            metrics: Metrics::new(config_window, 1.0),
+            prefs,
+            await_resize: false,
+            settle: 0,
+            shot: None,
+            reveal: None,
         };
         g.refilter();
+        let scale = window::latest()
+            .and_then(window::scale_factor)
+            .map(Message::ScaleFactor);
         let edits = g.config.edits.clone();
         let (rtx, rrx) = oneshot::channel();
         std::thread::spawn(move || {
-            let turns = paths.iter().map(|p| edits.load(p).ok().map(|s| turns_of(&s))).collect();
+            let turns = paths
+                .iter()
+                .map(|p| edits.load(p).ok().map(|s| turns_of(&s)))
+                .collect();
             let _ = rtx.send(turns);
         });
         let turns = Task::perform(rrx, |r| Message::Rotations(r.unwrap_or_default()));
@@ -451,11 +510,45 @@ impl Gallery {
             Some(_) if n > 0 => g.open(0),
             _ => Task::none(),
         };
-        (g, Task::batch([turns, task]))
+        (g, Task::batch([turns, scale, task]))
     }
 
     fn layout(&self) -> Sections {
-        layout(&self.sections, self.cell)
+        self.layout_at(self.cell)
+    }
+
+    /// The grid's layout at cell size `cell`, with this window's header and,
+    /// if captions are on, room for them.
+    fn layout_at(&self, cell: f32) -> Sections {
+        let caption = if self.prefs.captions { (self.metrics.text.small * 1.6).round() } else { 0.0 };
+        layout(&self.sections, cell, self.metrics.header_h, caption)
+    }
+
+    /// Apply `change`, which may alter the grid's layout, keeping the row at
+    /// the top of the viewport in place.
+    fn relayout(&mut self, change: impl FnOnce(&mut Self)) -> Task<Message> {
+        let before = self.layout();
+        change(self);
+        let y = before.anchored_scroll(&self.layout(), self.visible.width, self.visible.top);
+        operation::scroll_to(GRID_ID, AbsoluteOffset { x: 0.0, y })
+    }
+
+    /// Set the presentation preferences, save them, and say what happened.
+    fn set_prefs(&mut self, p: Presentation) -> Task<Message> {
+        let t = self.relayout(|g| g.prefs = p);
+        let saved = match &self.config.prefs_path {
+            None => "session only".to_owned(),
+            Some(path) => match p.save(path) {
+                Ok(()) => format!("saved to {}", path.display()),
+                Err(e) => format!("could not save to {}: {e}", path.display()),
+            },
+        };
+        if self.script.is_some() {
+            println!("EDIT prefs labels={} captions={} {saved}", on_off(p.labels), on_off(p.captions));
+        } else if saved.starts_with("could not") {
+            self.status = format!("Preferences {saved}");
+        }
+        t
     }
 
     /// The grid position showing entry `i`, if it is shown.
@@ -466,11 +559,15 @@ impl Gallery {
     /// Recompute what the grid shows from the folder and the search field.
     fn refilter(&mut self) {
         let q = self.search.trim().to_lowercase();
-        let range = self.folder.map_or(0..self.config.entries.len(), |f| self.folders[f].range.clone());
+        let range = self.folder.map_or(0..self.config.entries.len(), |f| {
+            self.folders[f].range.clone()
+        });
         self.shown = range
             .filter(|&i| {
                 let e = &self.config.entries[i];
-                q.is_empty() || e.caption.to_lowercase().contains(&q) || file_name(&e.path).to_lowercase().contains(&q)
+                q.is_empty()
+                    || e.caption.to_lowercase().contains(&q)
+                    || file_name(&e.path).to_lowercase().contains(&q)
             })
             .collect();
         self.sections.clear();
@@ -495,11 +592,19 @@ impl Gallery {
             Message::Visible(v) => {
                 self.visible = v;
                 self.request_visible();
-                Task::none()
+                match self.reveal.take() {
+                    Some(p) if v.width > 0.0 && p < self.shown.len() => {
+                        let y = self.layout().scroll_to_reveal(v.width, p, v.top, v.height);
+                        operation::scroll_to(GRID_ID, AbsoluteOffset { x: 0.0, y })
+                    }
+                    _ => Task::none(),
+                }
             }
             Message::Zoom(cell) => {
-                let next = layout(&self.sections, cell);
-                let y = self.layout().anchored_scroll(&next, self.visible.width, self.visible.top);
+                let next = self.layout_at(cell);
+                let y = self
+                    .layout()
+                    .anchored_scroll(&next, self.visible.width, self.visible.top);
                 self.cell = cell;
                 operation::scroll_to(GRID_ID, AbsoluteOffset { x: 0.0, y })
             }
@@ -515,11 +620,13 @@ impl Gallery {
                 None => Task::none(),
             },
             Message::Frame => {
-                let batch: Vec<Loaded> = std::iter::from_fn(|| self.results.try_recv().ok()).collect();
-                if batch.is_empty() {
-                    Task::none()
+                let batch: Vec<Loaded> =
+                    std::iter::from_fn(|| self.results.try_recv().ok()).collect();
+                let loaded = if batch.is_empty() { Task::none() } else { self.on_loaded(batch) };
+                if self.settle > 0 || self.shot.is_some() {
+                    Task::batch([loaded, self.settle_frame()])
                 } else {
-                    self.on_loaded(batch)
+                    loaded
                 }
             }
             Message::Full(serial, r) => {
@@ -567,7 +674,9 @@ impl Gallery {
             Message::Key(_) => Task::none(),
             Message::Close => self.close(),
             Message::Exposure(stops) => {
-                let Some(lb) = self.lightbox.as_mut() else { return Task::none() };
+                let Some(lb) = self.lightbox.as_mut() else {
+                    return Task::none();
+                };
                 // Two decimals, so the sidecar stores 0.7 rather than 0.70000005.
                 lb.exposure = (stops * 100.0).round() / 100.0;
                 self.render()
@@ -587,7 +696,11 @@ impl Gallery {
                         lb.mean = r.mean;
                         lb.histogram = Some(r.histogram);
                         lb.small = Some(to_thumb(r.small));
-                        lb.effects = r.effects.into_iter().map(|(e, d)| (e, to_thumb(d))).collect();
+                        lb.effects = r
+                            .effects
+                            .into_iter()
+                            .map(|(e, d)| (e, to_thumb(d)))
+                            .collect();
                     }
                     None => lb.image = Some(Err("preview render thread died".into())),
                 }
@@ -638,7 +751,11 @@ impl Gallery {
             }
             Message::FullScreen => {
                 self.fullscreen = !self.fullscreen;
-                let mode = if self.fullscreen { window::Mode::Fullscreen } else { window::Mode::Windowed };
+                let mode = if self.fullscreen {
+                    window::Mode::Fullscreen
+                } else {
+                    window::Mode::Windowed
+                };
                 window::latest().and_then(move |id| window::set_mode(id, mode))
             }
             Message::About(on) => {
@@ -668,7 +785,7 @@ impl Gallery {
             }
             Message::ResizeTo(x) => {
                 if self.resizing {
-                    self.panel_w = Some(x.clamp(PANEL_MIN, PANEL_MAX));
+                    self.panel_w = Some(x.clamp(self.metrics.rail_min, self.metrics.rail_max));
                 }
                 Task::none()
             }
@@ -715,8 +832,79 @@ impl Gallery {
             }
             Message::Resized(size) => {
                 self.window = size;
+                self.metrics = Metrics::new(size, self.metrics.scale_factor);
+                if let Some(w) = self.panel_w {
+                    self.panel_w = Some(w.clamp(self.metrics.rail_min, self.metrics.rail_max));
+                }
+                // Full screen on macOS passes through an intermediate size, so
+                // a resize while still settling restarts the wait and reports
+                // again; the last line printed is the size the shot sees.
+                if std::mem::take(&mut self.await_resize) || self.settle > 0 {
+                    println!(
+                        "EDIT window size={}x{} step={} body_px={} rail={} header={} strip={} tray={}",
+                        size.width,
+                        size.height,
+                        self.metrics.step,
+                        self.metrics.text.body,
+                        self.rail_width(),
+                        self.metrics.header_h,
+                        self.metrics.strip_h,
+                        self.metrics.tray_h
+                    );
+                    self.settle = SETTLE_FRAMES;
+                }
+                // A move to another display can change the scale factor.
+                window::latest().and_then(window::scale_factor).map(Message::ScaleFactor)
+            }
+            Message::ScaleFactor(sf) => {
+                if sf != self.metrics.scale_factor {
+                    self.metrics = Metrics::new(self.window, sf);
+                }
                 Task::none()
             }
+            Message::Labels(on) => self.set_prefs(Presentation { labels: on, ..self.prefs }),
+            Message::Captions(on) => self.set_prefs(Presentation { captions: on, ..self.prefs }),
+            Message::Shot(path, shot) => {
+                let (w, h) = (shot.size.width, shot.size.height);
+                let r = match self.config.snapshot {
+                    Some(save) => save(&path, w, h, &shot.rgba),
+                    None => Err("this build has no screenshot writer".into()),
+                };
+                match r {
+                    Ok(()) => println!(
+                        "EDIT screenshot path={} pixels={w}x{h} scale={} window={}x{}",
+                        path.display(),
+                        shot.scale_factor,
+                        self.window.width,
+                        self.window.height
+                    ),
+                    Err(e) => println!("EDIT screenshot path={} failed={e:?}", path.display()),
+                }
+                self.script_idle()
+            }
+        }
+    }
+
+    /// A settling scripted step's frame: count down, then carry on, taking a
+    /// waiting screenshot once no thumbnail is still pending.
+    fn settle_frame(&mut self) -> Task<Message> {
+        if self.settle > 0 {
+            self.settle -= 1;
+            if self.settle > 0 {
+                return Task::none();
+            }
+            if self.shot.is_none() {
+                return self.script_idle();
+            }
+        }
+        if self.pending > 0 {
+            return Task::none();
+        }
+        match self.shot.take() {
+            Some(path) => window::latest()
+                .and_then(window::screenshot)
+                .map(move |s| Message::Shot(path.clone(), Arc::new(s))),
+            None => Task::none(),
         }
     }
 
@@ -727,7 +915,7 @@ impl Gallery {
 
     /// The folder rail's width: dragged, or its share of the window.
     fn rail_width(&self) -> f32 {
-        self.panel_w.unwrap_or((self.window.width * PANEL_SHARE).max(PANEL_MIN))
+        self.panel_w.unwrap_or(self.metrics.rail_w)
     }
 
     /// Read photo `i`'s pixel size, camera fields, file size and date off the
@@ -737,7 +925,10 @@ impl Gallery {
             return Task::none();
         }
         self.facts = None;
-        let (loader, path) = (self.config.loader.clone(), self.config.entries[i].path.clone());
+        let (loader, path) = (
+            self.config.loader.clone(),
+            self.config.entries[i].path.clone(),
+        );
         let (tx, rx) = oneshot::channel();
         std::thread::spawn(move || {
             let meta = std::fs::metadata(&path).ok();
@@ -747,7 +938,9 @@ impl Gallery {
                 modified: meta.and_then(|m| m.modified().ok()),
             });
         });
-        Task::perform(rx, move |r| Message::Facts(i, Arc::new(r.unwrap_or_default())))
+        Task::perform(rx, move |r| {
+            Message::Facts(i, Arc::new(r.unwrap_or_default()))
+        })
     }
 
     /// Select entry `i` in the grid and read its stack for the library's
@@ -784,8 +977,12 @@ impl Gallery {
     /// and the slider. At most one render runs; a slider move during it marks
     /// the preview dirty and the next render starts when this one lands.
     fn render(&mut self) -> Task<Message> {
-        let Some(lb) = self.lightbox.as_mut() else { return Task::none() };
-        let Some(base) = lb.base.clone() else { return Task::none() };
+        let Some(lb) = self.lightbox.as_mut() else {
+            return Task::none();
+        };
+        let Some(base) = lb.base.clone() else {
+            return Task::none();
+        };
         if lb.rendering {
             lb.dirty = true;
             return Task::none();
@@ -800,8 +997,13 @@ impl Gallery {
         let serial = lb.serial;
         let (tx, rx) = oneshot::channel();
         std::thread::spawn(move || {
-            let (width, height, rgba) = grainfold_edit::apply(&preview, base.width, base.height, &base.rgba);
-            let image = Decoded { width, height, rgba };
+            let (width, height, rgba) =
+                grainfold_edit::apply(&preview, base.width, base.height, &base.rgba);
+            let image = Decoded {
+                width,
+                height,
+                rgba,
+            };
             let small = shrink(&image, PREVIEW_EDGE);
             let effects = EFFECTS
                 .iter()
@@ -809,8 +1011,16 @@ impl Gallery {
                 .filter_map(|(e, (_, op))| {
                     let mut stack = EditStack::new();
                     stack.set((*op)?).ok()?;
-                    let (width, height, rgba) = grainfold_edit::apply(&stack, small.width, small.height, &small.rgba);
-                    Some((e, Decoded { width, height, rgba }))
+                    let (width, height, rgba) =
+                        grainfold_edit::apply(&stack, small.width, small.height, &small.rgba);
+                    Some((
+                        e,
+                        Decoded {
+                            width,
+                            height,
+                            rgba,
+                        },
+                    ))
                 })
                 .collect();
             let _ = tx.send(Arc::new(Render {
@@ -826,7 +1036,9 @@ impl Gallery {
 
     /// Record the slider as one undoable edit and save it, if it moved.
     fn commit(&mut self) {
-        let Some(lb) = self.lightbox.as_mut() else { return };
+        let Some(lb) = self.lightbox.as_mut() else {
+            return;
+        };
         let Ok(stack) = lb.stack.as_mut() else { return };
         if exposure_of(stack) == lb.exposure {
             return;
@@ -847,8 +1059,12 @@ impl Gallery {
         }
         // A drag not yet released is an edit too; record it so undo reverts it.
         self.commit();
-        let Some(lb) = self.lightbox.as_mut() else { return Task::none() };
-        let Ok(stack) = lb.stack.as_mut() else { return Task::none() };
+        let Some(lb) = self.lightbox.as_mut() else {
+            return Task::none();
+        };
+        let Ok(stack) = lb.stack.as_mut() else {
+            return Task::none();
+        };
         let path = &self.config.entries[lb.index].path;
         lb.status = match stack.undo() {
             Ok(None) => "Nothing to undo".into(),
@@ -868,8 +1084,12 @@ impl Gallery {
         if self.lightbox.is_none() {
             return self.library_history(true);
         }
-        let Some(lb) = self.lightbox.as_mut() else { return Task::none() };
-        let Ok(stack) = lb.stack.as_mut() else { return Task::none() };
+        let Some(lb) = self.lightbox.as_mut() else {
+            return Task::none();
+        };
+        let Ok(stack) = lb.stack.as_mut() else {
+            return Task::none();
+        };
         if exposure_of(stack) != lb.exposure {
             // An unreleased drag is a new edit, which would clear the redo
             // history; redo is offered only once it is released.
@@ -894,14 +1114,26 @@ impl Gallery {
     /// Undo or redo on the photo selected in the library, through the same
     /// durable journal the lightbox uses.
     fn library_history(&mut self, redo: bool) -> Task<Message> {
-        let Some(i) = self.selected else { return Task::none() };
-        let Some(Ok(stack)) = self.picked.as_mut() else { return Task::none() };
-        let (verb, r) = if redo { ("Redid", stack.redo()) } else { ("Undid", stack.undo()) };
+        let Some(i) = self.selected else {
+            return Task::none();
+        };
+        let Some(Ok(stack)) = self.picked.as_mut() else {
+            return Task::none();
+        };
+        let (verb, r) = if redo {
+            ("Redid", stack.redo())
+        } else {
+            ("Undid", stack.undo())
+        };
         self.status = match r {
             Ok(None) => format!("Nothing to {}", if redo { "redo" } else { "undo" }),
             Err(e) => format!("Could not {}: {e}", if redo { "redo" } else { "undo" }),
             Ok(Some(a)) => match self.config.edits.save(&self.config.entries[i].path, stack) {
-                Ok(()) => format!("{verb} {} on {}", a.op.kind().key(), self.config.entries[i].caption),
+                Ok(()) => format!(
+                    "{verb} {} on {}",
+                    a.op.kind().key(),
+                    self.config.entries[i].caption
+                ),
                 Err(e) => format!("{verb} {}, but could not save: {e}", a.op.kind().key()),
             },
         };
@@ -919,13 +1151,28 @@ impl Gallery {
                     !s.journal_is_empty() || exposure_of(s) != lb.exposure,
                     !s.redo_is_empty() && exposure_of(s) == lb.exposure,
                 ),
-                Err(_) => return (Err("Editing is off for this photo"), Err("Editing is off for this photo")),
+                Err(_) => {
+                    return (
+                        Err("Editing is off for this photo"),
+                        Err("Editing is off for this photo"),
+                    )
+                }
             },
-            (None, Some(Ok(s))) if self.selected.is_some() => (!s.journal_is_empty(), !s.redo_is_empty()),
-            (None, Some(Err(_))) => return (Err("Editing is off for this photo"), Err("Editing is off for this photo")),
+            (None, Some(Ok(s))) if self.selected.is_some() => {
+                (!s.journal_is_empty(), !s.redo_is_empty())
+            }
+            (None, Some(Err(_))) => {
+                return (
+                    Err("Editing is off for this photo"),
+                    Err("Editing is off for this photo"),
+                )
+            }
             _ => return (Err(none), Err(none)),
         };
-        (undo.then_some(()).ok_or("Nothing to undo"), redo.then_some(()).ok_or("Nothing to redo"))
+        (
+            undo.then_some(()).ok_or("Nothing to undo"),
+            redo.then_some(()).ok_or("Nothing to redo"),
+        )
     }
 
     /// Rotate the current photo a quarter turn: the open lightbox's, else the
@@ -938,17 +1185,35 @@ impl Gallery {
         };
         if self.lightbox.is_some() {
             self.commit();
-            let Some(lb) = self.lightbox.as_mut() else { return Task::none() };
+            let Some(lb) = self.lightbox.as_mut() else {
+                return Task::none();
+            };
             let i = lb.index;
-            let Ok(stack) = lb.stack.as_mut() else { return Task::none() };
-            lb.status = turn(stack, step, self.config.edits.as_ref(), &self.config.entries[i].path);
+            let Ok(stack) = lb.stack.as_mut() else {
+                return Task::none();
+            };
+            lb.status = turn(
+                stack,
+                step,
+                self.config.edits.as_ref(),
+                &self.config.entries[i].path,
+            );
             let t = turns_of(stack);
             (self.turns[i], self.turns_known[i]) = (t, true);
             return self.render();
         }
-        let Some(i) = self.selected else { return Task::none() };
-        let Some(Ok(stack)) = self.picked.as_mut() else { return Task::none() };
-        self.status = turn(stack, step, self.config.edits.as_ref(), &self.config.entries[i].path);
+        let Some(i) = self.selected else {
+            return Task::none();
+        };
+        let Some(Ok(stack)) = self.picked.as_mut() else {
+            return Task::none();
+        };
+        self.status = turn(
+            stack,
+            step,
+            self.config.edits.as_ref(),
+            &self.config.entries[i].path,
+        );
         let t = turns_of(stack);
         (self.turns[i], self.turns_known[i]) = (t, true);
         Task::none()
@@ -956,7 +1221,11 @@ impl Gallery {
 
     /// How photo `i` is exported: stripped if keeping is off or it is marked.
     fn metadata_for(&self, i: usize) -> MetadataChoice {
-        if !self.keep_metadata || self.strip[i] { MetadataChoice::Strip } else { MetadataChoice::Keep }
+        if !self.keep_metadata || self.strip[i] {
+            MetadataChoice::Strip
+        } else {
+            MetadataChoice::Keep
+        }
     }
 
     /// Export every photo in the folder on one worker thread, each with its
@@ -978,8 +1247,10 @@ impl Gallery {
         }
         // An unreleased drag on the open photo belongs in the export too.
         self.commit();
-        let plan: Vec<(PathBuf, MetadataChoice)> =
-            items.iter().map(|&i| (self.config.entries[i].path.clone(), self.metadata_for(i))).collect();
+        let plan: Vec<(PathBuf, MetadataChoice)> = items
+            .iter()
+            .map(|&i| (self.config.entries[i].path.clone(), self.metadata_for(i)))
+            .collect();
         self.album_running = true;
         self.album_status = match batch {
             Batch::Album => format!("Exporting album of {}", plan.len()),
@@ -1008,7 +1279,12 @@ impl Gallery {
         self.album_running = false;
         let failed: Vec<String> = results
             .iter()
-            .filter_map(|r| r.outcome.as_ref().err().map(|e| format!("{}: {e}", file_name(&r.photo))))
+            .filter_map(|r| {
+                r.outcome
+                    .as_ref()
+                    .err()
+                    .map(|e| format!("{}: {e}", file_name(&r.photo)))
+            })
             .collect();
         // Name where the files went, so the user can find them.
         let into = results
@@ -1035,7 +1311,10 @@ impl Gallery {
             (Batch::Tray, false) => "TRAY",
         };
         for r in &results {
-            let (photo, m) = (file_name(&r.photo), format!("{:?}", r.metadata).to_lowercase());
+            let (photo, m) = (
+                file_name(&r.photo),
+                format!("{:?}", r.metadata).to_lowercase(),
+            );
             match &r.outcome {
                 Ok(out) => println!("{tag} photo={photo} metadata={m} ok={}", out.display()),
                 Err(e) => println!("{tag} photo={photo} metadata={m} failed={e:?}"),
@@ -1047,22 +1326,35 @@ impl Gallery {
 
     fn export(&mut self) -> Task<Message> {
         self.commit();
-        let Some(i) = self.lightbox.as_ref().map(|lb| lb.index) else { return Task::none() };
+        let Some(i) = self.lightbox.as_ref().map(|lb| lb.index) else {
+            return Task::none();
+        };
         let metadata = self.metadata_for(i);
-        let Some(lb) = self.lightbox.as_mut() else { return Task::none() };
-        let Ok(stack) = lb.stack.clone() else { return Task::none() };
+        let Some(lb) = self.lightbox.as_mut() else {
+            return Task::none();
+        };
+        let Ok(stack) = lb.stack.clone() else {
+            return Task::none();
+        };
         if lb.exporting {
             return Task::none();
         }
         lb.exporting = true;
         lb.status = "Exporting".into();
-        let (serial, path, edits) = (lb.serial, self.config.entries[i].path.clone(), self.config.edits.clone());
+        let (serial, path, edits) = (
+            lb.serial,
+            self.config.entries[i].path.clone(),
+            self.config.edits.clone(),
+        );
         let (tx, rx) = oneshot::channel();
         std::thread::spawn(move || {
             let _ = tx.send(edits.export(&path, &stack, metadata));
         });
         Task::perform(rx, move |r| {
-            Message::Exported(serial, r.unwrap_or_else(|_| Err("export thread died".into())))
+            Message::Exported(
+                serial,
+                r.unwrap_or_else(|_| Err("export thread died".into())),
+            )
         })
     }
 
@@ -1070,7 +1362,13 @@ impl Gallery {
     fn script_idle(&mut self) -> Task<Message> {
         // Back to Library leaves no photo open, and the script carries on.
         let busy = self.album_running
-            || self.lightbox.as_ref().is_some_and(|lb| lb.rendering || lb.exporting || lb.image.is_none());
+            || self.await_resize
+            || self.settle > 0
+            || self.shot.is_some()
+            || self
+                .lightbox
+                .as_ref()
+                .is_some_and(|lb| lb.rendering || lb.exporting || lb.image.is_none());
         if self.script.is_none() || busy {
             return Task::none();
         }
@@ -1079,7 +1377,11 @@ impl Gallery {
             return iced::exit();
         };
         match step {
-            EditStep::Show | EditStep::Exposure(_) | EditStep::Export | EditStep::Tab(_) | EditStep::Edit
+            EditStep::Show
+            | EditStep::Exposure(_)
+            | EditStep::Export
+            | EditStep::Tab(_)
+            | EditStep::Edit
                 if self.lightbox.is_none() =>
             {
                 println!("EDIT error=no-photo-open step={step:?}");
@@ -1088,7 +1390,11 @@ impl Gallery {
             EditStep::Show => {
                 if let Some(lb) = &self.lightbox {
                     let (ops, journal, redo) = match &lb.stack {
-                        Ok(s) => (format!("{:?}", s.ops()), s.journal().len(), s.redo_stack().len()),
+                        Ok(s) => (
+                            format!("{:?}", s.ops()),
+                            s.journal().len(),
+                            s.redo_stack().len(),
+                        ),
                         Err(e) => (format!("unreadable: {e}"), 0, 0),
                     };
                     let marked: Vec<&str> = (0..self.strip.len())
@@ -1131,7 +1437,10 @@ impl Gallery {
             }
             EditStep::Mark(i) | EditStep::Unmark(i) if i < self.strip.len() => {
                 self.strip[i] = matches!(step, EditStep::Mark(_));
-                println!("EDIT mark photo={} strip={}", self.config.entries[i].caption, self.strip[i]);
+                println!(
+                    "EDIT mark photo={} strip={}",
+                    self.config.entries[i].caption, self.strip[i]
+                );
                 self.script_idle()
             }
             EditStep::Album => self.export_album(),
@@ -1154,7 +1463,11 @@ impl Gallery {
             EditStep::Search(q) => {
                 self.search = q;
                 let t = self.filter_changed();
-                println!("EDIT search query={:?} shown={}", self.search, self.shown.len());
+                println!(
+                    "EDIT search query={:?} shown={}",
+                    self.search,
+                    self.shown.len()
+                );
                 Task::batch([t, self.script_idle()])
             }
             EditStep::Rotate(dir) => {
@@ -1168,7 +1481,15 @@ impl Gallery {
                 } else {
                     self.held.clear();
                 }
-                println!("EDIT {} tray={:?}", if step == EditStep::Hold { "hold" } else { "clear" }, self.captions(&self.tray()));
+                println!(
+                    "EDIT {} tray={:?}",
+                    if step == EditStep::Hold {
+                        "hold"
+                    } else {
+                        "clear"
+                    },
+                    self.captions(&self.tray())
+                );
                 self.script_idle()
             }
             EditStep::Library => {
@@ -1188,7 +1509,8 @@ impl Gallery {
                 let t = self.close();
                 println!(
                     "EDIT back screen=library selected={}",
-                    self.selected.map_or("none", |i| self.config.entries[i].caption.as_str())
+                    self.selected
+                        .map_or("none", |i| self.config.entries[i].caption.as_str())
                 );
                 Task::batch([t, self.script_idle()])
             }
@@ -1197,13 +1519,78 @@ impl Gallery {
                 self.script = None;
                 Task::none()
             }
+            EditStep::Labels(on) => {
+                let t = self.set_prefs(Presentation { labels: on, ..self.prefs });
+                Task::batch([t, self.script_idle()])
+            }
+            EditStep::Captions(on) => {
+                let t = self.set_prefs(Presentation { captions: on, ..self.prefs });
+                Task::batch([t, self.script_idle()])
+            }
+            EditStep::Prefs => {
+                let m = &self.metrics;
+                println!(
+                    "EDIT prefs labels={} captions={} grid_caption_px={} window={}x{} scale={} step={} \
+                     type={}/{}/{}/{} menu={} toolbar={} rail={} header={} strip={} tray={} gutter={} icon={} \
+                     file={}",
+                    on_off(self.prefs.labels),
+                    on_off(self.prefs.captions),
+                    self.layout().spec.caption,
+                    self.window.width,
+                    self.window.height,
+                    m.scale_factor,
+                    m.step,
+                    m.text.small,
+                    m.text.body,
+                    m.text.header,
+                    m.text.title,
+                    m.menu_h,
+                    m.toolbar_h,
+                    self.rail_width(),
+                    m.header_h,
+                    m.strip_h,
+                    m.tray_h,
+                    m.gutter,
+                    m.icon,
+                    self.config.prefs_path.as_ref().map_or("none".into(), |p| p.display().to_string())
+                );
+                self.script_idle()
+            }
+            EditStep::Window(want) => {
+                let set = match want {
+                    WindowStep::Full => {
+                        self.fullscreen = !self.fullscreen;
+                        let mode = if self.fullscreen { window::Mode::Fullscreen } else { window::Mode::Windowed };
+                        window::latest().and_then(move |id| window::set_mode(id, mode))
+                    }
+                    WindowStep::Size(w, h) if Size::new(w, h) == self.window => {
+                        // Already this size: no resize event will come.
+                        self.await_resize = true;
+                        return self.update(Message::Resized(self.window));
+                    }
+                    WindowStep::Size(w, h) => {
+                        window::latest().and_then(move |id| window::resize(id, Size::new(w, h)))
+                    }
+                };
+                self.await_resize = true;
+                set
+            }
+            EditStep::Screenshot(path) => {
+                self.shot = Some(path);
+                self.settle = self.settle.max(SETTLE_FRAMES);
+                Task::none()
+            }
         }
     }
 
     /// A step's task, and with no photo open, the next step too: in the
     /// library nothing renders, so no render will run the script on.
     fn then_idle(&mut self, t: Task<Message>) -> Task<Message> {
-        if self.lightbox.is_some() { t } else { Task::batch([t, self.script_idle()]) }
+        if self.lightbox.is_some() {
+            t
+        } else {
+            Task::batch([t, self.script_idle()])
+        }
     }
 
     /// The `edit` script step: the tab and every Edit screen control, enabled
@@ -1211,9 +1598,15 @@ impl Gallery {
     fn print_edit(&self) {
         let Some(lb) = &self.lightbox else { return };
         let controls = self.edit_controls(lb);
-        let enabled: Vec<&str> = controls.iter().filter(|c| c.why.is_none()).map(|c| c.name).collect();
-        let disabled: Vec<String> =
-            controls.iter().filter_map(|c| c.why.map(|why| format!("{}: {why}", c.name))).collect();
+        let enabled: Vec<&str> = controls
+            .iter()
+            .filter(|c| c.why.is_none())
+            .map(|c| c.name)
+            .collect();
+        let disabled: Vec<String> = controls
+            .iter()
+            .filter_map(|c| c.why.map(|why| format!("{}: {why}", c.name)))
+            .collect();
         println!(
             "EDIT edit screen=edit tab={} photo={} enabled={enabled:?} disabled={disabled:?}",
             lb.tab.key(),
@@ -1222,15 +1615,24 @@ impl Gallery {
     }
 
     fn captions(&self, items: &[usize]) -> Vec<&str> {
-        items.iter().map(|&i| self.config.entries[i].caption.as_str()).collect()
+        items
+            .iter()
+            .map(|&i| self.config.entries[i].caption.as_str())
+            .collect()
     }
 
     /// The `library` script step: the left panel, the grid and the tray.
     fn print_library(&self) {
-        let folders: Vec<String> =
-            self.folders.iter().map(|f| format!("{}:{}:{}", f.name, f.range.len(), date_label(f.date))).collect();
-        let sections: Vec<String> =
-            self.sections.iter().map(|&(f, n)| format!("{}:{n}", self.folders[f].name)).collect();
+        let folders: Vec<String> = self
+            .folders
+            .iter()
+            .map(|f| format!("{}:{}:{}", f.name, f.range.len(), date_label(f.date)))
+            .collect();
+        let sections: Vec<String> = self
+            .sections
+            .iter()
+            .map(|&(f, n)| format!("{}:{n}", self.folders[f].name))
+            .collect();
         let current = self.current();
         println!(
             "EDIT library screen={} folders={folders:?} folder={:?} search={:?} shown={} sections={sections:?} \
@@ -1253,7 +1655,9 @@ impl Gallery {
     }
 
     fn on_key(&mut self, key: &Key) -> Task<Message> {
-        let Key::Named(named) = key else { return Task::none() };
+        let Key::Named(named) = key else {
+            return Task::none();
+        };
         match (named, self.lightbox.is_some()) {
             (Named::Escape, true) => self.close(),
             (Named::Escape, false) => {
@@ -1278,7 +1682,9 @@ impl Gallery {
         }
         let from_entry = self.lightbox.as_ref().map(|lb| lb.index).or(self.selected);
         let from = from_entry.and_then(|i| self.pos_of(i));
-        let to = from.map_or(0, |p| (p as isize + delta).clamp(0, n as isize - 1) as usize);
+        let to = from.map_or(0, |p| {
+            (p as isize + delta).clamp(0, n as isize - 1) as usize
+        });
         self.move_to(to, from_entry)
     }
 
@@ -1295,15 +1701,27 @@ impl Gallery {
     fn move_to(&mut self, to: usize, from_entry: Option<usize>) -> Task<Message> {
         let entry = self.shown[to];
         if self.lightbox.is_some() {
-            return if Some(entry) == from_entry { Task::none() } else { self.open(entry) };
+            return if Some(entry) == from_entry {
+                Task::none()
+            } else {
+                self.open(entry)
+            };
         }
         self.select(entry);
         let facts = self.read_facts(entry);
-        let y = self.layout().scroll_to_reveal(self.visible.width, to, self.visible.top, self.visible.height);
+        let y = self.layout().scroll_to_reveal(
+            self.visible.width,
+            to,
+            self.visible.top,
+            self.visible.height,
+        );
         if y == self.visible.top {
             facts
         } else {
-            Task::batch([facts, operation::scroll_to(GRID_ID, AbsoluteOffset { x: 0.0, y })])
+            Task::batch([
+                facts,
+                operation::scroll_to(GRID_ID, AbsoluteOffset { x: 0.0, y }),
+            ])
         }
     }
 
@@ -1324,7 +1742,10 @@ impl Gallery {
         self.picked = Some(stack.clone());
         let exposure = stack.as_ref().map_or(0.0, exposure_of);
         // Stepping to the next photo keeps the tab, as Picasa does.
-        let tab = self.lightbox.as_ref().map_or_else(EditTab::default, |lb| lb.tab);
+        let tab = self
+            .lightbox
+            .as_ref()
+            .map_or_else(EditTab::default, |lb| lb.tab);
         self.lightbox = Some(Lightbox {
             index,
             tab,
@@ -1349,7 +1770,10 @@ impl Gallery {
             let _ = tx.send(loader.load(&path, FULL_EDGE));
         });
         let full = Task::perform(rx, move |r| {
-            Message::Full(serial, Arc::new(r.unwrap_or_else(|_| Err("loader thread died".into()))))
+            Message::Full(
+                serial,
+                Arc::new(r.unwrap_or_else(|_| Err("loader thread died".into()))),
+            )
         });
         self.request_strip(index);
         Task::batch([full, self.read_facts(index)])
@@ -1357,7 +1781,9 @@ impl Gallery {
 
     fn close(&mut self) -> Task<Message> {
         self.commit();
-        let Some(lb) = self.lightbox.take() else { return Task::none() };
+        let Some(lb) = self.lightbox.take() else {
+            return Task::none();
+        };
         // The Edit screen narrowed the loader to its filmstrip; widen it back
         // to the grid, which may not scroll and so may not report itself.
         self.request_visible();
@@ -1365,21 +1791,44 @@ impl Gallery {
         if let Ok(s) = &lb.stack {
             self.picked = Some(Ok(s.clone()));
         }
-        let Some(p) = self.pos_of(lb.index) else { return Task::none() };
-        let y = self.layout().scroll_to_reveal(self.visible.width, p, self.visible.top, self.visible.height);
+        let Some(p) = self.pos_of(lb.index) else {
+            return Task::none();
+        };
+        if self.visible.width <= 0.0 {
+            // The grid has never been laid out (a run that opened straight
+            // into the Edit screen), so there is no width to scroll by yet:
+            // reveal the photo once the grid reports one.
+            self.reveal = Some(p);
+            return Task::none();
+        }
+        let y = self.layout().scroll_to_reveal(
+            self.visible.width,
+            p,
+            self.visible.top,
+            self.visible.height,
+        );
         operation::scroll_to(GRID_ID, AbsoluteOffset { x: 0.0, y })
     }
 
     /// Positions on screen plus prefetch.
     fn wanted(&self) -> Range<usize> {
-        self.layout().visible_items(self.visible.width, self.visible.top, self.visible.height, PREFETCH_ROWS)
+        self.layout().visible_items(
+            self.visible.width,
+            self.visible.top,
+            self.visible.height,
+            PREFETCH_ROWS,
+        )
     }
 
     /// The entry range covering grid positions `p`, the loader's relevance
     /// window. With a filter on it can include hidden entries; they are never
     /// requested, so that costs nothing.
     fn covering(&self, p: Range<usize>) -> Range<usize> {
-        if p.is_empty() { 0..0 } else { self.shown[p.start]..self.shown[p.end - 1] + 1 }
+        if p.is_empty() {
+            0..0
+        } else {
+            self.shown[p.start]..self.shown[p.end - 1] + 1
+        }
     }
 
     fn request_visible(&mut self) {
@@ -1387,14 +1836,28 @@ impl Gallery {
             return;
         }
         let all = self.smoke == Some(SmokeStep::AllThumbs);
-        let positions = if all { 0..self.shown.len() } else { self.wanted() };
-        let window = if all { 0..self.slots.len() } else { self.covering(positions.clone()) };
+        let positions = if all {
+            0..self.shown.len()
+        } else {
+            self.wanted()
+        };
+        let window = if all {
+            0..self.slots.len()
+        } else {
+            self.covering(positions.clone())
+        };
         // Visible rows first, then prefetch rows, nearest the viewport first.
-        let first = self.layout().visible_items(self.visible.width, self.visible.top, self.visible.height, 0).start;
+        let first = self
+            .layout()
+            .visible_items(self.visible.width, self.visible.top, self.visible.height, 0)
+            .start;
         let mut order: Vec<usize> = positions.collect();
         order.sort_by_key(|&p| (p < first, p.abs_diff(first)));
-        let todo: Vec<usize> =
-            order.into_iter().map(|p| self.shown[p]).filter(|&i| matches!(self.slots[i], Slot::Empty)).collect();
+        let todo: Vec<usize> = order
+            .into_iter()
+            .map(|p| self.shown[p])
+            .filter(|&i| matches!(self.slots[i], Slot::Empty))
+            .collect();
         for &i in &todo {
             self.slots[i] = Slot::Pending;
         }
@@ -1410,8 +1873,11 @@ impl Gallery {
     fn request_strip(&mut self, index: usize) {
         let Some(p) = self.pos_of(index) else { return };
         let around = p.saturating_sub(STRIP_REACH)..(p + STRIP_REACH + 1).min(self.shown.len());
-        let todo: Vec<usize> =
-            around.clone().map(|q| self.shown[q]).filter(|&i| matches!(self.slots[i], Slot::Empty)).collect();
+        let todo: Vec<usize> = around
+            .clone()
+            .map(|q| self.shown[q])
+            .filter(|&i| matches!(self.slots[i], Slot::Empty))
+            .collect();
         if todo.is_empty() {
             return;
         }
@@ -1448,7 +1914,10 @@ impl Gallery {
                     self.ready += 1;
                 }
                 Loaded::Done(i, Err(e)) => {
-                    eprintln!("thumbnail failed: {}: {e}", self.config.entries[i].path.display());
+                    eprintln!(
+                        "thumbnail failed: {}: {e}",
+                        self.config.entries[i].path.display()
+                    );
                     self.slots[i] = Slot::Failed;
                     self.failed += 1;
                 }
@@ -1522,13 +1991,17 @@ impl Gallery {
             keyboard::listen().map(Message::Key),
             window::resize_events().map(|(_, size)| Message::Resized(size)),
         ];
-        if self.pending > 0 {
+        if self.pending > 0 || self.settle > 0 || self.shot.is_some() {
             subs.push(window::frames().map(|_| Message::Frame));
         }
         if self.resizing {
             subs.push(event::listen_with(|e, _, _| match e {
-                Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Message::ResizeTo(position.x)),
-                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => Some(Message::ResizeEnd),
+                Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                    Some(Message::ResizeTo(position.x))
+                }
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                    Some(Message::ResizeEnd)
+                }
                 _ => None,
             }));
         }
@@ -1562,25 +2035,34 @@ impl CellSource for Gallery {
     /// description prompt and Sync to Web. No action has an engine yet, so
     /// each carries the reason it is disabled.
     fn header(&self, section: usize) -> SectionHeader {
-        let Some(&(f, n)) = self.sections.get(section) else { return SectionHeader::default() };
+        let Some(&(f, n)) = self.sections.get(section) else {
+            return SectionHeader::default();
+        };
         let folder = &self.folders[f];
         let total = folder.range.len();
-        let count = if n == total { photos(total) } else { format!("{n} of {}", photos(total)) };
-        let action = |label, why| HeaderAction { label, why };
+        let count = if n == total {
+            photos(total)
+        } else {
+            format!("{n} of {}", photos(total))
+        };
+        let action = |label, glyph, why| HeaderAction { label, glyph, why };
+        // Collage, Movie and Save have no icon in grainfold's set, so they
+        // stay as text rather than as a guessed picture. Share is text in
+        // Picasa's own header, per `library-folder-header.png`.
         SectionHeader {
             title: folder.name.clone(),
             detail: format!("{}    {count}", date_label(folder.date)),
             actions: vec![
-                action("Play", "No slideshow yet"),
-                action("Collage", "No collage engine yet"),
-                action("Movie", "No movie maker yet"),
-                action("Star", "Stars have no model yet"),
-                action("Save", "Edits save themselves to .picasa.ini as you make them"),
-                action("Share", shell::NO_WEB),
+                action("Play", Some(Glyph::Play), "No slideshow yet"),
+                action("Collage", None, "No collage engine yet"),
+                action("Movie", None, "No movie maker yet"),
+                action("Star", Some(Glyph::Star), "Stars have no model yet"),
+                action("Save", None, "Edits save themselves to .picasa.ini as you make them"),
+                action("Share", None, shell::NO_WEB),
             ],
             prompt: "Add a description".into(),
             prompt_why: "Folder descriptions are not stored yet",
-            right: Some(action("Sync to Web", shell::NO_WEB)),
+            right: Some(action("Sync to Web", None, shell::NO_WEB)),
         }
     }
 }
@@ -1596,17 +2078,29 @@ fn folders_covering(folders: &[Folder], n: usize) -> Vec<Folder> {
     if contiguous && next == n && !folders.is_empty() {
         folders.to_vec()
     } else {
-        vec![Folder { name: "Photos".into(), path: PathBuf::new(), date: None, range: 0..n }]
+        vec![Folder {
+            name: "Photos".into(),
+            path: PathBuf::new(),
+            date: None,
+            range: 0..n,
+        }]
     }
 }
 
 fn photos(n: usize) -> String {
-    if n == 1 { "1 photo".into() } else { format!("{n} photos") }
+    if n == 1 {
+        "1 photo".into()
+    } else {
+        format!("{n} photos")
+    }
 }
 
 /// A date as Picasa writes it, "Oct 17, 2026", in UTC.
 fn date_label(date: Option<SystemTime>) -> String {
-    let Some(secs) = date.and_then(|d| d.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_secs()) else {
+    let Some(secs) = date
+        .and_then(|d| d.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+    else {
         return "no date".into();
     };
     // Days since 1970-01-01 to a civil date (Hinnant's algorithm).
@@ -1619,7 +2113,9 @@ fn date_label(date: Option<SystemTime>) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
     format!("{} {day}, {year}", MONTHS[(month - 1) as usize])
 }
 
@@ -1629,22 +2125,39 @@ fn turn(stack: &mut EditStack, step: u8, edits: &dyn EditStore, path: &std::path
     match stack.set(Op::Rotate(to)) {
         Err(e) => format!("Could not rotate: {e}"),
         Ok(_) => match edits.save(path, stack) {
-            Ok(()) => format!("Rotated {} to {} degrees", file_name(path), u16::from(to.quarter_turns()) * 90),
+            Ok(()) => format!(
+                "Rotated {} to {} degrees",
+                file_name(path),
+                u16::from(to.quarter_turns()) * 90
+            ),
             Err(e) => format!("Could not save the rotation: {e}"),
         },
     }
 }
 
 fn file_name(p: &std::path::Path) -> String {
-    p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
+    p.file_name().map_or_else(
+        || p.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
 }
 
-fn spec(items: usize, cell: f32) -> GridSpec {
-    GridSpec { item_count: items, cell, gap: GAP, caption: CAPTION_H }
+fn on_off(on: bool) -> &'static str {
+    if on {
+        "on"
+    } else {
+        "off"
+    }
 }
 
-fn layout(sections: &[(usize, usize)], cell: f32) -> Sections {
-    Sections { spec: spec(0, cell), header: HEADER_H, lens: sections.iter().map(|&(_, n)| n).collect() }
+/// The grid's layout: `header` above each folder, `caption` under each
+/// thumbnail, 0 when captions are off.
+fn layout(sections: &[(usize, usize)], cell: f32, header: f32, caption: f32) -> Sections {
+    Sections {
+        spec: GridSpec { item_count: 0, cell, gap: GAP, caption },
+        header,
+        lens: sections.iter().map(|&(_, n)| n).collect(),
+    }
 }
 
 /// The stack's exposure in stops, 0 when it has none.
@@ -1669,14 +2182,22 @@ fn mean_rgb(rgba: &[u8]) -> f64 {
     if px == 0 {
         return 0.0;
     }
-    let sum: u64 = rgba.as_chunks::<4>().0.iter().map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2])).sum();
+    let sum: u64 = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2]))
+        .sum();
     sum as f64 / (px * 3) as f64
 }
 
 /// `d` shrunk by nearest sampling to at most `edge` on its long side.
 fn shrink(d: &Decoded, edge: u32) -> Decoded {
     let s = (edge as f32 / d.width.max(d.height).max(1) as f32).min(1.0);
-    let (w, h) = (((d.width as f32 * s) as u32).max(1), ((d.height as f32 * s) as u32).max(1));
+    let (w, h) = (
+        ((d.width as f32 * s) as u32).max(1),
+        ((d.height as f32 * s) as u32).max(1),
+    );
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
         let sy = (y * d.height / h) as usize;
@@ -1685,7 +2206,11 @@ fn shrink(d: &Decoded, edge: u32) -> Decoded {
             rgba.extend_from_slice(d.rgba.get(i..i + 4).unwrap_or(&[0, 0, 0, 255]));
         }
     }
-    Decoded { width: w, height: h, rgba }
+    Decoded {
+        width: w,
+        height: h,
+        rgba,
+    }
 }
 
 /// Per-channel counts over an RGBA8 buffer, [`HIST_BINS`] bins each.
@@ -1700,7 +2225,11 @@ fn histogram(rgba: &[u8]) -> Box<Histogram> {
 }
 
 fn to_thumb(d: Decoded) -> Thumb {
-    Thumb { handle: Handle::from_rgba(d.width, d.height, Bytes::from(d.rgba)), width: d.width, height: d.height }
+    Thumb {
+        handle: Handle::from_rgba(d.width, d.height, Bytes::from(d.rgba)),
+        width: d.width,
+        height: d.height,
+    }
 }
 
 #[cfg(test)]
@@ -1718,18 +2247,32 @@ mod tests {
 
     #[test]
     fn previews_shrink_to_the_edge_and_histograms_count_every_pixel() {
-        let d = Decoded { width: 400, height: 200, rgba: [10u8, 128, 255, 255].repeat(400 * 200) };
+        let d = Decoded {
+            width: 400,
+            height: 200,
+            rgba: [10u8, 128, 255, 255].repeat(400 * 200),
+        };
         let s = shrink(&d, 96);
         assert_eq!((s.width, s.height), (96, 48));
         assert_eq!(s.rgba.len(), 96 * 48 * 4);
         assert_eq!(&s.rgba[..4], &[10, 128, 255, 255]);
-        let tiny = shrink(&Decoded { width: 3, height: 2, rgba: vec![0; 24] }, 96);
+        let tiny = shrink(
+            &Decoded {
+                width: 3,
+                height: 2,
+                rgba: vec![0; 24],
+            },
+            96,
+        );
         assert_eq!((tiny.width, tiny.height), (3, 2), "never upscaled");
         let h = histogram(&d.rgba);
         assert_eq!(h[0][10 * HIST_BINS / 256], 80_000);
         assert_eq!(h[1][HIST_BINS / 2], 80_000);
         assert_eq!(h[2][HIST_BINS - 1], 80_000);
-        assert_eq!(h.iter().map(|c| c.iter().sum::<u32>()).collect::<Vec<_>>(), [80_000; 3]);
+        assert_eq!(
+            h.iter().map(|c| c.iter().sum::<u32>()).collect::<Vec<_>>(),
+            [80_000; 3]
+        );
     }
 
     #[test]
@@ -1744,7 +2287,12 @@ mod tests {
 
     #[test]
     fn folders_that_do_not_cover_the_entries_fall_back_to_one() {
-        let f = |range: Range<usize>| Folder { name: "f".into(), path: PathBuf::new(), date: None, range };
+        let f = |range: Range<usize>| Folder {
+            name: "f".into(),
+            path: PathBuf::new(),
+            date: None,
+            range,
+        };
         assert_eq!(folders_covering(&[f(0..2), f(2..5)], 5).len(), 2);
         assert_eq!(folders_covering(&[f(0..2), f(3..5)], 5).len(), 1, "a gap");
         assert_eq!(folders_covering(&[f(0..2)], 5).len(), 1, "short");

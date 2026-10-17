@@ -196,7 +196,10 @@ impl Scanner {
 
         for entry in walker {
             let entry = entry.map_err(|e| {
-                let path = e.path().map(Path::to_path_buf).unwrap_or_else(|| root.to_path_buf());
+                let path = e
+                    .path()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| root.to_path_buf());
                 match e.into_io_error() {
                     Some(io) => CatalogError::io(path, io),
                     None => CatalogError::io(path, std::io::Error::other("walk error")),
@@ -215,12 +218,10 @@ impl Scanner {
                 continue;
             }
 
-            let meta = entry
-                .metadata()
-                .map_err(|e| match e.into_io_error() {
-                    Some(io) => CatalogError::io(path, io),
-                    None => CatalogError::io(path, std::io::Error::other("metadata error")),
-                })?;
+            let meta = entry.metadata().map_err(|e| match e.into_io_error() {
+                Some(io) => CatalogError::io(path, io),
+                None => CatalogError::io(path, std::io::Error::other("metadata error")),
+            })?;
 
             out.push(ScannedPhoto {
                 path: path.to_path_buf(),

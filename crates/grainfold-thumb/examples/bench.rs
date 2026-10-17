@@ -1,6 +1,6 @@
 //! Throughput and cache-behaviour benchmark for `grainfold-thumb`.
 //!
-//! Usage: `cargo run --release --example bench -- <image-folder> <cache-dir> [box_edge]`
+//! Usage: `cargo run --release --example bench -- <image-folder> <cache-dir> [box_edge] [workers] [budget_mb]`
 //!
 //! Run 1 (cold cache) generates every thumbnail off the UI thread and reports
 //! images per second. Run 2 (warm cache, fresh handle) reports the cache hit
@@ -10,13 +10,32 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
+use grainfold_core::{ComputeBackend, PerformanceSettings};
 use grainfold_thumb::{ThumbCache, ThumbKey, ThumbPool};
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let folder = PathBuf::from(args.next().expect("usage: bench <folder> <cache-dir> [box_edge]"));
-    let cache_dir = PathBuf::from(args.next().expect("usage: bench <folder> <cache-dir> [box_edge]"));
+    let folder = PathBuf::from(
+        args.next()
+            .expect("usage: bench <folder> <cache-dir> [box_edge] [workers] [budget_mb]"),
+    );
+    let cache_dir = PathBuf::from(
+        args.next()
+            .expect("usage: bench <folder> <cache-dir> [box_edge] [workers] [budget_mb]"),
+    );
     let box_edge: u32 = args.next().map(|s| s.parse().unwrap()).unwrap_or(256);
+    let defaults = PerformanceSettings::default();
+    let settings = PerformanceSettings {
+        backend: ComputeBackend::Auto,
+        worker_threads: args
+            .next()
+            .map(|s| s.parse().unwrap())
+            .unwrap_or(defaults.worker_threads),
+        memory_budget_mb: args
+            .next()
+            .map(|s| s.parse().unwrap())
+            .unwrap_or(defaults.memory_budget_mb),
+    };
 
     // Enumerate decodable images (JPEG/PNG) directly, so the number reflects
     // files this crate can actually rasterise today.
@@ -28,7 +47,9 @@ fn main() {
             .map(|e| e.to_ascii_lowercase())
             .unwrap_or_default();
         if grainfold_image::is_decodable_extension(&ext) {
-            let mtime = std::fs::metadata(&entry).ok().and_then(|m| m.modified().ok());
+            let mtime = std::fs::metadata(&entry)
+                .ok()
+                .and_then(|m| m.modified().ok());
             sources.push((entry, mtime));
         }
     }
@@ -42,9 +63,10 @@ fn main() {
     let _ = std::fs::remove_dir_all(&cache_dir);
 
     // ---- Run 1: cold cache ----
-    let pool = ThumbPool::with_default_threads();
+    let pool = ThumbPool::from_settings(&settings);
     println!("worker threads: {}", pool.worker_count());
-    let mut cache = ThumbCache::open(&cache_dir).unwrap();
+    println!("memory budget: {} MiB", settings.memory_budget_mb);
+    let mut cache = ThumbCache::open_with_settings(&cache_dir, &settings).unwrap();
 
     let t0 = Instant::now();
     let mut outstanding = 0;
@@ -69,6 +91,7 @@ fn main() {
         worker_time_ms += r.elapsed.as_secs_f64() * 1000.0;
     }
     cache.flush().unwrap();
+    let cold_usage = cache.usage();
     let cold = t0.elapsed();
     drop(pool);
 
@@ -83,7 +106,7 @@ fn main() {
     );
 
     // ---- Run 2: warm cache, fresh handle ----
-    let mut cache = ThumbCache::open(&cache_dir).unwrap();
+    let mut cache = ThumbCache::open_with_settings(&cache_dir, &settings).unwrap();
     let t1 = Instant::now();
     let mut hits = 0usize;
     let mut misses = 0usize;
@@ -113,6 +136,12 @@ fn main() {
     if let Ok(m) = std::fs::metadata(cache_dir.join("thumbs.pack")) {
         println!("pack size: {:.1} MiB", m.len() as f64 / (1024.0 * 1024.0));
     }
+    println!(
+        "cold cache usage: live={:.1} MiB resident={:.1} MiB evictions={}",
+        cold_usage.live_pack_bytes as f64 / (1024.0 * 1024.0),
+        cold_usage.resident_bytes as f64 / (1024.0 * 1024.0),
+        cold_usage.pack_evictions
+    );
 }
 
 /// Recursive file walk without pulling walkdir into this crate (that lives in

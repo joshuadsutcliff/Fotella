@@ -22,14 +22,27 @@ user-friendly and dynamic in scale, based on resolution and window sizing."
 Measured from the captures at 2560 by 1440, which is the reference geometry. These are observations, not
 guesses, and every one of them is a ratio rather than a fixed pixel count so it can scale.
 
+**Corrected 2026-10-17.** The first version of this table was wrong twice, and both errors came from measuring
+the wrong thing. The "menu bar plus toolbar" figure of 105 px was the height of the `library-toolbar.png` crop,
+which begins at the top of the SCREEN and therefore includes the macOS menu bar and the window title bar. The
+Picasa bands themselves are 19 px of menu bar and 39 px of toolbar, 58 in total. And the bottom band is 115 px
+in total, not 115 px of facts strip: a thin facts strip of about 18 px over a tray row of about 95 px. Credit to
+the implementing agent for catching both against the capture.
+
 | Element | Measured at 2560x1440 | Ratio | Scaling rule |
 |---|---|---|---|
-| Left rail width | 245 px | 9.6 percent of width | clamp to 180 to 360 px |
-| Menu bar plus toolbar height | 105 px | 7.3 percent of height | clamp to 72 to 132 px |
-| Folder header height | 125 px | 8.7 percent of height | clamp to 96 to 160 px |
-| Bottom facts strip | 115 px | 8.0 percent of height | clamp to 84 to 148 px |
-| Bottom tray row | 95 px | 6.6 percent of height | clamp to 72 to 124 px |
+| Left rail width | 245 px | 9.6 percent of width | max of 9.6 percent and 16.5 times body type, clamp 180 to 360 px |
+| Menu bar height | 19 px | 1.35 percent of height | clamp 22 to 30 px |
+| Toolbar height | 39 px | 3.1 percent of height | clamp 40 to 60 px |
+| Folder header height | about 123 px | 8.7 percent of height | clamp 96 to 160 px, floored so its four lines fit |
+| Bottom band, facts strip | about 18 px | 1.2 percent of height | clamp 18 to 26 px |
+| Bottom band, tray row | about 95 px | 6.6 percent of height | clamp 72 to 124 px |
+| Edit sidebar width | 282 px | 11 percent of width | clamp 240 to 420 px |
+| Shared gutter | | 0.47 percent of width | clamp 8 to 16 px |
 | Main canvas width | 2315 px | 90.4 percent of width | 100 percent minus the rail |
+
+Body type runs in four steps, 12 / 13 / 14 px at the three reference sizes and 16 px at 4K. Icons follow the
+step at 16 / 16 / 20, and 24 at 4K.
 
 Rules that follow from those numbers, and that a fixed layout gets wrong:
 

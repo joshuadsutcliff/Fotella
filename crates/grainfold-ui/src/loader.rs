@@ -83,7 +83,11 @@ impl Pipeline {
         tx: UnboundedSender<Loaded>,
     ) -> Pipeline {
         let shared = Arc::new(Shared {
-            queue: Mutex::new(Queue { stack: Vec::new(), window: 0..0, shutdown: false }),
+            queue: Mutex::new(Queue {
+                stack: Vec::new(),
+                window: 0..0,
+                shutdown: false,
+            }),
             wake: Condvar::new(),
         });
         for n in 0..workers.max(1) {
@@ -120,7 +124,13 @@ impl Drop for Pipeline {
     }
 }
 
-fn work(shared: &Shared, paths: &[PathBuf], loader: &dyn Loader, max_edge: u32, tx: &UnboundedSender<Loaded>) {
+fn work(
+    shared: &Shared,
+    paths: &[PathBuf],
+    loader: &dyn Loader,
+    max_edge: u32,
+    tx: &UnboundedSender<Loaded>,
+) {
     loop {
         let (index, relevant) = {
             let mut q = shared.queue.lock().unwrap();
@@ -158,12 +168,24 @@ mod tests {
             if path.to_str() == Some("bad") {
                 return Err("corrupt".into());
             }
-            Ok(Decoded { width: max_edge, height: 1, rgba: vec![0; max_edge as usize * 4] })
+            Ok(Decoded {
+                width: max_edge,
+                height: 1,
+                rgba: vec![0; max_edge as usize * 4],
+            })
         }
     }
 
     fn paths(n: usize) -> Arc<[PathBuf]> {
-        (0..n).map(|i| PathBuf::from(if i == 3 { "bad".into() } else { format!("p{i}") })).collect()
+        (0..n)
+            .map(|i| {
+                PathBuf::from(if i == 3 {
+                    "bad".into()
+                } else {
+                    format!("p{i}")
+                })
+            })
+            .collect()
     }
 
     fn collect(rx: &mut mpsc::UnboundedReceiver<Loaded>, n: usize) -> Vec<Loaded> {

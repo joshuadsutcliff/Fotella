@@ -319,8 +319,10 @@ mod tests {
         }
         let mut buf = Vec::new();
         let mut enc = PngEncoder::new(&mut buf);
-        enc.set_exif_metadata(exif_orientation_chunk(n as u16)).unwrap();
-        enc.write_image(&stored, sw, sh, ExtendedColorType::Rgba8).unwrap();
+        enc.set_exif_metadata(exif_orientation_chunk(n as u16))
+            .unwrap();
+        enc.write_image(&stored, sw, sh, ExtendedColorType::Rgba8)
+            .unwrap();
         buf
     }
 
@@ -352,12 +354,11 @@ mod tests {
 
             // Whole-image equality: every pixel must land where the canonical
             // display image has it. This is the orientation matrix assertion.
-            let got: Vec<[u8; 4]> = img
-                .rgba
-                .as_chunks::<4>()
-                .0
-                .to_vec();
-            assert_eq!(got, expected, "orientation {n}: pixels not in display order");
+            let got: Vec<[u8; 4]> = img.rgba.as_chunks::<4>().0.to_vec();
+            assert_eq!(
+                got, expected,
+                "orientation {n}: pixels not in display order"
+            );
 
             // The explicit corner assertion the task calls for: display (0,0).
             assert_eq!(

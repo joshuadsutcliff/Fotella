@@ -80,7 +80,12 @@ pub struct CropRect {
 
 impl CropRect {
     /// The whole-image crop, the identity for the crop operation.
-    pub const FULL: CropRect = CropRect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
+    pub const FULL: CropRect = CropRect {
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 1.0,
+    };
 
     /// Validate that the rectangle is finite, non-negative, has positive size,
     /// and lies within the unit square.
@@ -271,7 +276,10 @@ impl Op {
                 Ok(*self)
             }
             Op::Straighten(v) => {
-                OpKind::Straighten.bounds().unwrap().check("straighten", *v)?;
+                OpKind::Straighten
+                    .bounds()
+                    .unwrap()
+                    .check("straighten", *v)?;
                 Ok(*self)
             }
             Op::Exposure(v) => {
@@ -283,11 +291,17 @@ impl Op {
                 Ok(*self)
             }
             Op::WhiteBalance(v) => {
-                OpKind::WhiteBalance.bounds().unwrap().check("whitebalance", *v)?;
+                OpKind::WhiteBalance
+                    .bounds()
+                    .unwrap()
+                    .check("whitebalance", *v)?;
                 Ok(*self)
             }
             Op::Saturation(v) => {
-                OpKind::Saturation.bounds().unwrap().check("saturation", *v)?;
+                OpKind::Saturation
+                    .bounds()
+                    .unwrap()
+                    .check("saturation", *v)?;
                 Ok(*self)
             }
         }
@@ -327,7 +341,10 @@ impl Op {
             OpKind::Rotate => {
                 let n = parse_wrapped(value, "rotate")
                     .ok_or_else(|| EditError::Parse(value.to_string()))?;
-                let n: i64 = n.trim().parse().map_err(|_| EditError::Parse(value.to_string()))?;
+                let n: i64 = n
+                    .trim()
+                    .parse()
+                    .map_err(|_| EditError::Parse(value.to_string()))?;
                 Op::Rotate(Rotate::from_quarter_turns(n))
             }
             OpKind::Crop => {
@@ -341,10 +358,18 @@ impl Op {
                 if parts.len() != 4 {
                     return Err(EditError::Parse(value.to_string()));
                 }
-                Op::Crop(CropRect { x: parts[0], y: parts[1], w: parts[2], h: parts[3] })
+                Op::Crop(CropRect {
+                    x: parts[0],
+                    y: parts[1],
+                    w: parts[2],
+                    h: parts[3],
+                })
             }
             scalar => {
-                let v: f32 = value.trim().parse().map_err(|_| EditError::Parse(value.to_string()))?;
+                let v: f32 = value
+                    .trim()
+                    .parse()
+                    .map_err(|_| EditError::Parse(value.to_string()))?;
                 match scalar {
                     OpKind::Straighten => Op::Straighten(v),
                     OpKind::Exposure => Op::Exposure(v),

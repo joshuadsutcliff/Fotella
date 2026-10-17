@@ -111,8 +111,8 @@ fn parse_applied(value: &str) -> Result<Applied> {
     let prev = parts
         .next()
         .ok_or_else(|| EditError::Parse(value.to_string()))?;
-    let kind = OpKind::from_key(kind_key.trim())
-        .ok_or_else(|| EditError::Parse(value.to_string()))?;
+    let kind =
+        OpKind::from_key(kind_key.trim()).ok_or_else(|| EditError::Parse(value.to_string()))?;
     let op = Op::parse(kind, new)?;
     let previous = if prev.trim() == NO_PREVIOUS {
         None

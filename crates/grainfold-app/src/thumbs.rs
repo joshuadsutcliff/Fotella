@@ -57,7 +57,10 @@ impl ThumbLoader {
     pub fn open(dir: &Path, edge: u32) -> Result<ThumbLoader, ThumbError> {
         let cache = match ThumbCache::open(dir) {
             Err(ThumbError::CorruptCache(why)) => {
-                eprintln!("thumbnail cache in {} is corrupt ({why}); rebuilding", dir.display());
+                eprintln!(
+                    "thumbnail cache in {} is corrupt ({why}); rebuilding",
+                    dir.display()
+                );
                 for f in ["thumbs.pack", "thumbs.idx"] {
                     let _ = std::fs::remove_file(dir.join(f));
                 }
@@ -65,7 +68,15 @@ impl ThumbLoader {
             }
             r => r?,
         };
-        Ok(ThumbLoader { edge, state: Mutex::new(State { cache, unflushed: 0, generated: 0, failed: 0 }) })
+        Ok(ThumbLoader {
+            edge,
+            state: Mutex::new(State {
+                cache,
+                unflushed: 0,
+                generated: 0,
+                failed: 0,
+            }),
+        })
     }
 
     /// Flush the cache index and report what happened.
@@ -74,7 +85,13 @@ impl ThumbLoader {
         s.cache.flush()?;
         s.unflushed = 0;
         let (hits, misses) = s.cache.stats();
-        Ok(Summary { hits, misses, generated: s.generated, failed: s.failed, entries: s.cache.len() })
+        Ok(Summary {
+            hits,
+            misses,
+            generated: s.generated,
+            failed: s.failed,
+            entries: s.cache.len(),
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -84,7 +101,9 @@ impl ThumbLoader {
     }
 
     fn cached(&self, path: &Path, max_edge: u32) -> Result<Decoded, String> {
-        let modified = std::fs::metadata(path).and_then(|m| m.modified()).map_err(|e| e.to_string())?;
+        let modified = std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .map_err(|e| e.to_string())?;
         let key = ThumbKey::new(path, Some(modified), self.edge);
 
         // A pack read error or undecodable bytes count as a miss and regenerate.
@@ -100,7 +119,14 @@ impl ThumbLoader {
 
         let made = decode(path, max_edge).and_then(|d| {
             let png = to_png(&d)?;
-            Ok((Thumbnail { width: d.width, height: d.height, png }, d))
+            Ok((
+                Thumbnail {
+                    width: d.width,
+                    height: d.height,
+                    png,
+                },
+                d,
+            ))
         });
         let (thumb, out) = match made {
             Ok(t) => t,
@@ -143,12 +169,20 @@ impl Loader for ThumbLoader {
 /// The photo's display-order pixel size from its header and its camera
 /// fields from its EXIF block. Reads headers only; nothing is decoded.
 pub fn photo_info(path: &Path) -> PhotoInfo {
-    let exif = std::fs::File::open(path)
-        .ok()
-        .and_then(|f| exif::Reader::new().read_from_container(&mut std::io::BufReader::new(f)).ok());
+    let exif = std::fs::File::open(path).ok().and_then(|f| {
+        exif::Reader::new()
+            .read_from_container(&mut std::io::BufReader::new(f))
+            .ok()
+    });
     // A quarter-turned orientation swaps the stored width and height.
-    let turned = exif.as_ref().and_then(|e| e.get_field(exif::Tag::Orientation, exif::In::PRIMARY)).and_then(|f| f.value.get_uint(0)).is_some_and(|o| (5..=8).contains(&o));
-    let dimensions = image::image_dimensions(path).ok().map(|(w, h)| if turned { (h, w) } else { (w, h) });
+    let turned = exif
+        .as_ref()
+        .and_then(|e| e.get_field(exif::Tag::Orientation, exif::In::PRIMARY))
+        .and_then(|f| f.value.get_uint(0))
+        .is_some_and(|o| (5..=8).contains(&o));
+    let dimensions = image::image_dimensions(path)
+        .ok()
+        .map(|(w, h)| if turned { (h, w) } else { (w, h) });
     let camera = exif.map(|e| {
         const SHOWN: [(exif::Tag, &str); 7] = [
             (exif::Tag::Make, "Make"),
@@ -177,12 +211,23 @@ pub fn photo_info(path: &Path) -> PhotoInfo {
 pub fn decode(path: &Path, max_edge: u32) -> Result<Decoded, String> {
     let d = grainfold_image::decode_file(path).map_err(|e| e.to_string())?;
     if d.width <= max_edge && d.height <= max_edge {
-        return Ok(Decoded { width: d.width, height: d.height, rgba: d.rgba });
+        return Ok(Decoded {
+            width: d.width,
+            height: d.height,
+            rgba: d.rgba,
+        });
     }
-    let img = image::RgbaImage::from_raw(d.width, d.height, d.rgba).ok_or("decoded buffer has the wrong length")?;
+    let img = image::RgbaImage::from_raw(d.width, d.height, d.rgba)
+        .ok_or("decoded buffer has the wrong length")?;
     // DynamicImage::thumbnail keeps the aspect ratio; imageops::thumbnail does not.
-    let small = image::DynamicImage::ImageRgba8(img).thumbnail(max_edge, max_edge).into_rgba8();
-    Ok(Decoded { width: small.width(), height: small.height(), rgba: small.into_raw() })
+    let small = image::DynamicImage::ImageRgba8(img)
+        .thumbnail(max_edge, max_edge)
+        .into_rgba8();
+    Ok(Decoded {
+        width: small.width(),
+        height: small.height(),
+        rgba: small.into_raw(),
+    })
 }
 
 fn to_png(d: &Decoded) -> Result<Vec<u8>, String> {
@@ -197,7 +242,11 @@ fn to_png(d: &Decoded) -> Result<Vec<u8>, String> {
 
 fn from_png(png: &[u8], path: &Path) -> Result<Decoded, String> {
     let d = grainfold_image::decode_bytes(png, path).map_err(|e| e.to_string())?;
-    Ok(Decoded { width: d.width, height: d.height, rgba: d.rgba })
+    Ok(Decoded {
+        width: d.width,
+        height: d.height,
+        rgba: d.rgba,
+    })
 }
 
 #[cfg(test)]
@@ -220,20 +269,43 @@ mod tests {
     fn a_miss_generates_and_a_reopened_cache_hits() {
         let dir = tempdir("hit");
         let photo = dir.join("wide.png");
-        image::RgbaImage::from_pixel(1000, 500, image::Rgba([10, 20, 30, 255])).save(&photo).unwrap();
+        image::RgbaImage::from_pixel(1000, 500, image::Rgba([10, 20, 30, 255]))
+            .save(&photo)
+            .unwrap();
         let cache = dir.join("cache");
 
         let l = ThumbLoader::open(&cache, 256).unwrap();
         let d = l.load(&photo, 256).unwrap();
         assert_eq!((d.width, d.height), (256, 128));
-        assert_eq!(summary(&l), Summary { hits: 0, misses: 1, generated: 1, failed: 0, entries: 1 });
+        assert_eq!(
+            summary(&l),
+            Summary {
+                hits: 0,
+                misses: 1,
+                generated: 1,
+                failed: 0,
+                entries: 1
+            }
+        );
         drop(l);
 
         let l = ThumbLoader::open(&cache, 256).unwrap();
         let again = l.load(&photo, 256).unwrap();
         assert_eq!((again.width, again.height), (256, 128));
-        assert_eq!(again.rgba, d.rgba, "the hit returns the pixels the miss produced");
-        assert_eq!(summary(&l), Summary { hits: 1, misses: 0, generated: 0, failed: 0, entries: 1 });
+        assert_eq!(
+            again.rgba, d.rgba,
+            "the hit returns the pixels the miss produced"
+        );
+        assert_eq!(
+            summary(&l),
+            Summary {
+                hits: 1,
+                misses: 0,
+                generated: 0,
+                failed: 0,
+                entries: 1
+            }
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -244,8 +316,14 @@ mod tests {
         image::RgbaImage::new(300, 300).save(&photo).unwrap();
         let l = ThumbLoader::open(&dir.join("cache"), 256).unwrap();
         l.load(&photo, 256).unwrap();
-        let later = std::fs::metadata(&photo).unwrap().modified().unwrap() + std::time::Duration::from_secs(5);
-        std::fs::File::options().write(true).open(&photo).unwrap().set_modified(later).unwrap();
+        let later = std::fs::metadata(&photo).unwrap().modified().unwrap()
+            + std::time::Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&photo)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
         l.load(&photo, 256).unwrap();
         let s = summary(&l);
         assert_eq!((s.misses, s.generated, s.entries), (2, 2, 2));
@@ -265,7 +343,16 @@ mod tests {
         assert_eq!((full.width, full.height), (2560, 1280));
         assert!(l.load(&bad, 256).is_err());
         assert!(l.load(&dir.join("missing.jpg"), 256).is_err());
-        assert_eq!(summary(&l), Summary { hits: 0, misses: 1, generated: 0, failed: 1, entries: 0 });
+        assert_eq!(
+            summary(&l),
+            Summary {
+                hits: 0,
+                misses: 1,
+                generated: 0,
+                failed: 1,
+                entries: 0
+            }
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -275,12 +362,16 @@ mod tests {
         let photo = dir.join("rotated.jpg");
         let mut jpeg = Vec::new();
         image::RgbImage::new(64, 32)
-            .write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+            .write_to(
+                &mut std::io::Cursor::new(&mut jpeg),
+                image::ImageFormat::Jpeg,
+            )
             .unwrap();
         // APP1 Exif with one big-endian IFD0 entry: Orientation (0x0112) = 6,
         // rotate 90 degrees clockwise to display.
         let tiff: &[u8] = &[
-            b'M', b'M', 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0,
+            b'M', b'M', 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0,
+            0, 0, 0,
         ];
         let mut app1 = b"Exif\0\0".to_vec();
         app1.extend_from_slice(tiff);
@@ -297,8 +388,15 @@ mod tests {
         let d = l.load(&photo, 256).unwrap();
         assert_eq!((d.width, d.height), (32, 64), "portrait after rotation");
         drop(l);
-        let d = ThumbLoader::open(&cache, 256).unwrap().load(&photo, 256).unwrap();
-        assert_eq!((d.width, d.height), (32, 64), "the cached thumbnail is already rotated");
+        let d = ThumbLoader::open(&cache, 256)
+            .unwrap()
+            .load(&photo, 256)
+            .unwrap();
+        assert_eq!(
+            (d.width, d.height),
+            (32, 64),
+            "the cached thumbnail is already rotated"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -338,11 +436,20 @@ mod tests {
         let info = photo_info(&jpeg);
         assert_eq!(info.dimensions, Some((64, 48)));
         let camera = info.camera.expect("the fixture carries EXIF");
-        assert!(camera.contains(&("Make".to_owned(), "GrainfoldCam".to_owned())), "{camera:?}");
+        assert!(
+            camera.contains(&("Make".to_owned(), "GrainfoldCam".to_owned())),
+            "{camera:?}"
+        );
         // A plain PNG has no EXIF block at all, which the camera box reports.
         let plain = dir.join("plain.png");
         image::RgbaImage::new(5, 3).save(&plain).unwrap();
-        assert_eq!(photo_info(&plain), PhotoInfo { dimensions: Some((5, 3)), camera: None });
+        assert_eq!(
+            photo_info(&plain),
+            PhotoInfo {
+                dimensions: Some((5, 3)),
+                camera: None
+            }
+        );
         assert_eq!(photo_info(&dir.join("missing.jpg")), PhotoInfo::default());
         std::fs::remove_dir_all(&dir).unwrap();
     }

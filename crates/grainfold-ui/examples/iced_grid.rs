@@ -53,8 +53,9 @@ enum Message {
 
 impl Spike {
     fn new(opts: Options) -> Self {
-        let pool_bytes: Vec<Bytes> =
-            (0..bench::POOL).map(|i| Bytes::from(bench::placeholder_rgba(i))).collect();
+        let pool_bytes: Vec<Bytes> = (0..bench::POOL)
+            .map(|i| Bytes::from(bench::placeholder_rgba(i)))
+            .collect();
         let pool = pool_bytes
             .iter()
             .map(|b| Handle::from_rgba(bench::THUMB_W, bench::THUMB_H, b.clone()))
@@ -73,7 +74,11 @@ impl Spike {
             recorder: Recorder::default(),
             last_view: Cell::new((Duration::ZERO, 0)),
             last_update: Duration::ZERO,
-            captions: if opts.custom { (0..bench::ITEM_COUNT).map(bench::caption).collect() } else { Vec::new() },
+            captions: if opts.custom {
+                (0..bench::ITEM_COUNT).map(bench::caption).collect()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -91,7 +96,11 @@ impl Spike {
                 Task::none()
             }
             Message::Zoom(cell) => {
-                let y = self.spec().anchored_scroll(&bench::spec(cell), self.viewport.width, self.scroll_y);
+                let y = self.spec().anchored_scroll(
+                    &bench::spec(cell),
+                    self.viewport.width,
+                    self.scroll_y,
+                );
                 self.cell = cell;
                 self.scroll_y = y;
                 operation::scroll_to(GRID_ID, AbsoluteOffset { x: 0.0, y })
@@ -105,11 +114,18 @@ impl Spike {
         let start = *self.start.get_or_insert(now);
         let (view_time, cells) = self.last_view.get();
         self.recorder.frame(now, self.phase);
-        self.recorder.cpu(self.phase, view_time + self.last_update, cells);
+        self.recorder
+            .cpu(self.phase, view_time + self.last_update, cells);
 
-        let current = Target { phase: self.phase, cell: self.cell, scroll_y: self.scroll_y };
+        let current = Target {
+            phase: self.phase,
+            cell: self.cell,
+            scroll_y: self.scroll_y,
+        };
         let t = now.duration_since(start).as_secs_f32();
-        let next = self.script.target(t, &current, self.viewport.width, self.viewport.height);
+        let next = self
+            .script
+            .target(t, &current, self.viewport.width, self.viewport.height);
         if next.phase == Phase::Done {
             print!("{}", self.recorder.report("iced-0.14.0", self.opts.mode()));
             println!(
@@ -123,7 +139,13 @@ impl Spike {
         self.phase = next.phase;
         self.cell = next.cell;
         self.scroll_y = next.scroll_y;
-        operation::scroll_to(GRID_ID, AbsoluteOffset { x: 0.0, y: next.scroll_y })
+        operation::scroll_to(
+            GRID_ID,
+            AbsoluteOffset {
+                x: 0.0,
+                y: next.scroll_y,
+            },
+        )
     }
 
     fn thumb(&self, index: usize) -> Handle {
@@ -132,7 +154,11 @@ impl Spike {
             self.cache
                 .borrow_mut()
                 .get_or_insert_with(index, || {
-                    Handle::from_rgba(bench::THUMB_W, bench::THUMB_H, self.pool_bytes[slot].clone())
+                    Handle::from_rgba(
+                        bench::THUMB_W,
+                        bench::THUMB_H,
+                        self.pool_bytes[slot].clone(),
+                    )
                 })
                 .clone()
         } else {
@@ -146,7 +172,12 @@ impl Spike {
         if self.opts.custom {
             let rows = g.visible_rows(self.viewport.width, self.scroll_y, self.viewport.height, 0);
             let cells = rows.len() * g.columns(self.viewport.width);
-            let el = self.frame(cells, PhotoGrid::new(g, self).captions(std::env::var_os("GF_NO_CAPTIONS").is_none()).into());
+            let el = self.frame(
+                cells,
+                PhotoGrid::new(g, self)
+                    .captions(std::env::var_os("GF_NO_CAPTIONS").is_none())
+                    .into(),
+            );
             self.last_view.set((t0.elapsed(), cells));
             return el;
         }
@@ -213,7 +244,11 @@ impl Spike {
 
 impl CellSource for Spike {
     fn cell(&self, index: usize) -> Tile {
-        Tile::Ready(Thumb { handle: self.thumb(index), width: bench::THUMB_W, height: bench::THUMB_H })
+        Tile::Ready(Thumb {
+            handle: self.thumb(index),
+            width: bench::THUMB_W,
+            height: bench::THUMB_H,
+        })
     }
 
     fn caption(&self, index: usize) -> &str {

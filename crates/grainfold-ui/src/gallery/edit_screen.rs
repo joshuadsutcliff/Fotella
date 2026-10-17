@@ -7,28 +7,25 @@
 //! sidebar of editing tabs over the histogram box, beside the photo on a flat
 //! field with the caption field under it. The status bar is the library's.
 //!
+//! Every size is the gallery's [`Metrics`](crate::metrics::Metrics), every
+//! colour [`theme`]'s, as in the library shell.
+//!
 //! Fill Light is the one adjustment with an engine: it drives the exposure op
 //! on both the Basic Fixes and the Tuning tab. Everything else is drawn
 //! disabled with its reason, from the same table [`Gallery::edit_controls`]
 //! reports to the `edit` script step.
 
 use iced::widget::tooltip::Position;
-use iced::widget::{button, column, container, image, row, rule, slider, space, stack, text, text_input};
+use iced::widget::{button, column, container, image, row, slider, space, stack, text, text_input};
 use iced::{Alignment, Color, ContentFit, Element, Length};
 
-use super::shell::{band, icon_tool, off_slider, with_hint, BAND, FAINT, NO_WEB, PANEL};
+use super::shell::{band, off_slider, NO_WEB};
 use super::{Gallery, Lightbox, Message, Slot, EFFECTS, HIST_BINS};
 use crate::edit::EditTab;
+use crate::icons::Glyph;
+use crate::metrics::Metrics;
+use crate::theme;
 use grainfold_edit::OpKind;
-
-/// The sidebar's share of the window, measured off `edit-basic-fixes.png`
-/// (about 11 percent), and its floor, wide enough for three effect tiles.
-const SIDEBAR_SHARE: f32 = 0.125;
-const SIDEBAR_MIN: f32 = 240.0;
-const STAGE: Color = Color::from_rgb(0.2, 0.2, 0.21);
-/// Height the window's other bands take from the stage, for fitting the photo.
-const CHROME_H: f32 = 236.0;
-const STRIP_THUMB: (f32, f32) = (44.0, 32.0);
 
 /// The Basic Fixes tools other than Fill Light, in capture order, with why
 /// each is disabled.
@@ -110,71 +107,95 @@ impl Gallery {
     }
 
     pub(super) fn edit_nav<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
+        let m = self.m();
         let (prev, next) = self.neighbours(lb);
-        let arrow = |glyph, to: Option<usize>, why| {
-            let b = button(text(glyph).size(14)).padding([4, 10]).style(button::secondary).on_press_maybe(to.map(Message::Edit));
-            if to.is_some() { b.into() } else { with_hint(b, why, Position::Bottom) }
+        let arrow = |g: Glyph, to: Option<usize>, why: &'static str| self.icon_button(g, to.map(Message::Edit), why);
+        let view = |label: &'static str, on: bool, why: &'static str| {
+            self.hint(
+                container(text(label).size(m.text.small).color(if on { theme::INK } else { theme::DISABLED }))
+                    .padding([m.pad * 0.25, m.pad])
+                    .style(move |t| {
+                        let b = if on { theme::tool_on(t, button::Status::Active) } else { theme::raised(t, button::Status::Disabled) };
+                        container::Style::default().background(b.background.unwrap_or(Color::TRANSPARENT.into())).border(b.border)
+                    }),
+                why,
+                Position::Bottom,
+            )
         };
-        let view_a = with_hint(
-            container(text("A").size(12)).padding([4, 10]).style(selected_box),
-            "Single view, the only view so far",
+        let back = button(
+            row![
+                crate::icons::icon(Glyph::Back, m.icon, false),
+                text("Back to Library").size(m.text.body).wrapping(text::Wrapping::None)
+            ]
+            .spacing(m.pad)
+            .align_y(Alignment::Center),
+        )
+        .padding([m.pad * 0.5, m.pad * 1.5])
+        .style(theme::raised)
+        .on_press(Message::Close);
+        let play = self.hint(
+            button(self.glyph_label(Glyph::Play, false)).padding([m.pad * 0.5, m.pad * 3.0]).style(theme::raised),
+            format!("Play: {NO_SLIDESHOW}"),
             Position::Bottom,
         );
         let bar = row![
-            button(text("← Back to Library").size(13)).padding([5, 12]).style(button::secondary).on_press(Message::Close),
+            back,
             space().width(Length::FillPortion(3)),
-            icon_tool("⇪", NO_WEB),
-            space().width(24),
-            with_hint(
-                button(text("▶  Play").size(13)).width(90).padding([5, 12]).style(button::success),
-                NO_SLIDESHOW,
-                Position::Bottom,
-            ),
-            space().width(12),
-            arrow("◀", prev, "This is the first photo shown"),
+            self.text_tool("\u{21ea}", "Upload", None, NO_WEB),
+            space().width(m.gutter * 2.0),
+            play,
+            space().width(m.gutter),
+            arrow(Glyph::Back, prev, "This is the first photo shown"),
             self.filmstrip(lb),
-            arrow("▶", next, "This is the last photo shown"),
-            space().width(12),
-            row![view_a, icon_tool("A B", NO_COMPARE), icon_tool("A A", NO_COMPARE)].spacing(2),
+            arrow(Glyph::Next, next, "This is the last photo shown"),
+            space().width(m.gutter),
+            row![
+                view("A", true, "Single view, the only view so far"),
+                view("A B", false, NO_COMPARE),
+                view("A A", false, NO_COMPARE)
+            ]
+            .spacing(m.hairline * 2.0),
             space().width(Length::FillPortion(4)),
         ]
-        .spacing(4)
-        .padding([4, 8])
+        .spacing(m.pad)
+        .padding([0.0, m.gutter])
+        .height(m.toolbar_h)
         .align_y(Alignment::Center);
-        band(bar, BAND)
+        band(bar, theme::TOOLBAR)
     }
 
     /// Four shown photos around the open one, the open one outlined.
     fn filmstrip(&self, lb: &Lightbox) -> Element<'_, Message> {
+        let m = self.m();
         let Some(p) = self.pos_of(lb.index) else { return space().into() };
+        // The thumbnails fill the band as `edit-filmstrip.png` shows them.
+        let h = (m.toolbar_h - m.pad * 2.0).max(m.icon);
+        let w = (h * 1.4).round();
         let start = p.saturating_sub(1).min(self.shown.len().saturating_sub(4));
         let cells = self.shown[start..(start + 4).min(self.shown.len())].iter().map(|&i| {
             let thumb: Element<'_, Message> = match &self.slots[i] {
-                Slot::Ready(t) => image(t.handle.clone())
-                    .width(STRIP_THUMB.0)
-                    .height(STRIP_THUMB.1)
-                    .content_fit(ContentFit::Cover)
-                    .into(),
-                _ => space().width(STRIP_THUMB.0).height(STRIP_THUMB.1).into(),
+                Slot::Ready(t) => image(t.handle.clone()).width(w).height(h).content_fit(ContentFit::Cover).into(),
+                _ => space().width(w).height(h).into(),
             };
             let current = i == lb.index;
             button(thumb)
-                .padding(2)
-                .style(move |t, s| {
-                    let mut st = button::secondary(t, s);
-                    if current {
-                        st.border = iced::Border { color: Color::from_rgb(0.3, 0.6, 1.0), width: 2.0, radius: 2.0.into() };
-                    }
-                    st
+                .padding(1)
+                .style(move |_, _| button::Style {
+                    border: iced::Border {
+                        color: if current { theme::SELECTION } else { theme::RULE },
+                        width: if current { 2.0 } else { 1.0 },
+                        radius: 1.0.into(),
+                    },
+                    ..button::Style::default()
                 })
                 .on_press(Message::Edit(i))
                 .into()
         });
-        row(cells).spacing(3).into()
+        row(cells).spacing(m.pad * 0.5).into()
     }
 
     pub(super) fn edit_body<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
-        let side_w = (self.window.width * SIDEBAR_SHARE).max(SIDEBAR_MIN);
+        let m = self.m();
         let tab: Element<'_, Message> = match lb.tab {
             EditTab::BasicFixes => self.basic_fixes(lb),
             EditTab::Tuning => self.tuning(lb),
@@ -182,116 +203,161 @@ impl Gallery {
         };
         let (undo, redo) = self.history_state();
         let history = row![
-            history_button("Undo", undo.ok().map(|()| Message::Undo), undo.err()),
-            history_button("Redo", redo.ok().map(|()| Message::Redo), redo.err()),
+            self.history_button("Undo", undo.ok().map(|()| Message::Undo), undo.err()),
+            self.history_button("Redo", redo.ok().map(|()| Message::Redo), redo.err()),
         ]
-        .spacing(6);
+        .spacing(m.pad);
         let sidebar = column![
             self.tab_row(lb),
-            container(column![tab, history, text(lb.status.clone()).size(11).color(FAINT)].spacing(12)).padding(8),
+            container(
+                column![tab, history, text(lb.status.clone()).size(m.text.small).color(theme::HIST_TEXT)]
+                    .spacing(m.pad * 3.0)
+            )
+            .padding(m.gutter),
             space().height(Length::Fill),
-            container(self.histogram_box(lb)).padding(8),
+            container(self.histogram_box(lb)).padding(m.gutter),
         ]
-        .width(side_w)
+        .width(m.side_w)
         .height(Length::Fill);
-        let stage = column![self.stage(lb, side_w), self.caption_row()].width(Length::Fill).height(Length::Fill);
+        let stage = column![self.stage(lb), self.caption_row()].width(Length::Fill).height(Length::Fill);
         row![
-            container(sidebar).height(Length::Fill).style(|_| container::Style::default().background(PANEL)),
-            rule::vertical(1),
+            container(sidebar).height(Length::Fill).style(theme::fill(theme::TOOLBAR)),
+            container(space().width(m.hairline).height(Length::Fill)).style(theme::fill(theme::RULE)),
             stage,
         ]
         .height(Length::Fill)
         .into()
     }
 
-    /// Picasa's five tabs: three with content, two drawn disabled.
+    /// Picasa's five tabs: three with content, two drawn disabled. Picasa
+    /// shows them as icons (a wrench, a sun, a brush); grainfold has no
+    /// glyph for those, so they keep their names.
     fn tab_row(&self, lb: &Lightbox) -> Element<'_, Message> {
+        let m = self.m();
+        // Five tabs share the sidebar; a name that does not fit its share is
+        // cut with an ellipsis and shown whole on hover.
+        let room = (m.side_w - m.pad * 2.0) / 5.0 - m.hairline * 4.0 - 2.0;
         let tab = |label: &'static str, on: Option<Message>, selected: bool| {
-            button(text(label).size(11).width(Length::Fill).center())
+            let shown = Metrics::ellipsize(label, room, m.text.small).unwrap_or_else(|| label.to_owned());
+            button(text(shown).size(m.text.small).width(Length::Fill).center().wrapping(text::Wrapping::None))
                 .width(Length::Fill)
-                .padding([6, 2])
-                .style(if selected { button::primary } else { button::secondary })
+                .padding([m.pad, m.hairline])
+                .style(theme::tab(selected))
                 .on_press_maybe(on)
         };
-        let mut r = row![].spacing(2);
+        let cut = |label: &str| Metrics::ellipsize(label, room, m.text.small).is_some();
+        let mut r = row![].spacing(m.hairline * 2.0);
         for t in EditTab::ALL {
-            r = r.push(tab(t.label(), Some(Message::Tab(t)), lb.tab == t));
+            let b = tab(t.label(), Some(Message::Tab(t)), lb.tab == t);
+            r = r.push(if cut(t.label()) { self.hint(b, t.label(), Position::Bottom) } else { b.into() });
         }
         for (name, why) in MORE_TABS {
-            r = r.push(with_hint(tab(name, None, false), why, Position::Bottom));
+            r = r.push(self.hint(tab(name, None, false), format!("{name}: {why}"), Position::Bottom));
         }
-        container(r).padding([6, 4]).into()
+        container(r).padding([m.pad, m.pad]).into()
+    }
+
+    /// The tool icon size: three tiles to a row across the sidebar.
+    fn tile_icon(&self) -> (f32, f32) {
+        let m = self.m();
+        let w = ((m.side_w - m.gutter * 2.0) / 3.0 - m.pad * 2.0).min(m.icon * 3.0).round();
+        (w, (w * 0.66).round())
     }
 
     /// A disabled tool tile: the current photo as its icon, dimmed, and the
     /// tool's name, with the reason on hover.
     fn tile<'a>(&'a self, lb: &'a Lightbox, name: &'a str, why: &'a str) -> Element<'a, Message> {
+        let m = self.m();
+        let (w, h) = self.tile_icon();
         let icon: Element<'_, Message> = match &lb.small {
-            Some(t) => image(t.handle.clone()).width(48).height(32).content_fit(ContentFit::Cover).opacity(0.4_f32).into(),
-            None => space().width(48).height(32).into(),
+            Some(t) => image(t.handle.clone()).width(w).height(h).content_fit(ContentFit::Cover).opacity(0.4_f32).into(),
+            None => space().width(w).height(h).into(),
         };
-        with_hint(
-            button(column![icon, text(name).size(11).center()].spacing(3).align_x(Alignment::Center))
-                .width(Length::Fill)
-                .padding([4, 2])
-                .style(button::text),
-            why,
+        self.hint(
+            button(
+                column![icon, text(name).size(m.text.small).color(theme::TOOL_TEXT).center()]
+                    .spacing(m.pad * 0.5)
+                    .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([m.pad, m.hairline])
+            .style(theme::tool),
+            format!("{name}: {why}"),
             Position::Right,
         )
     }
 
     fn fill_light<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
+        let m = self.m();
         let control: Element<'_, Message> = if lb.stack.is_ok() {
             let b = OpKind::Exposure.bounds().expect("exposure is a scalar op");
-            with_hint(
+            self.hint(
                 slider(b.min..=b.max, lb.exposure, Message::Exposure).step(0.05f32).on_release(Message::CommitExposure),
                 "Fill Light drives grainfold's exposure op, in stops",
                 Position::Top,
             )
         } else {
-            with_hint(off_slider(0.5, 150.0), NO_EDIT, Position::Top)
+            self.hint(off_slider(0.5, m.side_w * 0.6, m), format!("Fill Light: {NO_EDIT}"), Position::Top)
         };
         column![
-            row![text("Fill Light").size(12), space().width(Length::Fill), text(format!("{:+.2} EV", lb.exposure)).size(11).color(FAINT)],
+            row![
+                text("Fill Light").size(m.text.body),
+                space().width(Length::Fill),
+                text(format!("{:+.2} EV", lb.exposure)).size(m.text.small).color(theme::HIST_TEXT)
+            ],
             control,
         ]
-        .spacing(4)
+        .spacing(m.pad)
         .into()
     }
 
     fn basic_fixes<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
-        let grid = column(BASIC.chunks(3).map(|three| {
-            row(three.iter().map(|&(name, why)| self.tile(lb, name, why))).spacing(4).into()
-        }))
-        .spacing(8);
+        let m = self.m();
+        let grid = column(
+            BASIC
+                .chunks(3)
+                .map(|three| row(three.iter().map(|&(name, why)| self.tile(lb, name, why))).spacing(m.pad).into()),
+        )
+        .spacing(m.pad * 2.0);
+        let (w, h) = self.tile_icon();
         let icon: Element<'_, Message> = match &lb.small {
-            Some(t) => image(t.handle.clone()).width(48).height(32).content_fit(ContentFit::Cover).into(),
-            None => space().width(48).height(32).into(),
+            Some(t) => image(t.handle.clone()).width(w).height(h).content_fit(ContentFit::Cover).into(),
+            None => space().width(w).height(h).into(),
         };
-        column![grid, row![icon, self.fill_light(lb)].spacing(10).align_y(Alignment::Center)].spacing(14).into()
+        column![grid, row![icon, self.fill_light(lb)].spacing(m.pad * 2.0).align_y(Alignment::Center)]
+            .spacing(m.pad * 3.0)
+            .into()
     }
 
     fn tuning<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
+        let m = self.m();
+        let track = m.side_w - m.gutter * 2.0;
         let off = |(name, why): (&'a str, &'a str), at: f32| -> Element<'a, Message> {
-            column![text(name).size(12), with_hint(off_slider(at, 160.0), why, Position::Right)].spacing(4).into()
-        };
-        let picker = with_hint(
             column![
-                text(TUNING[3].0).size(12),
+                text(name).size(m.text.body).color(theme::DISABLED),
+                self.hint(off_slider(at, track, m), format!("{name}: {why}"), Position::Right)
+            ]
+            .spacing(m.pad)
+            .into()
+        };
+        let dot = (m.icon * 1.4).round();
+        let picker = self.hint(
+            column![
+                text(TUNING[3].0).size(m.text.body).color(theme::DISABLED),
                 row![
-                    container(space().width(22).height(22)).style(|_| {
+                    container(space().width(dot).height(dot)).style(move |_| {
                         container::Style::default().background(Color::BLACK).border(iced::Border {
-                            radius: 11.0.into(),
+                            radius: (dot / 2.0).into(),
                             ..iced::Border::default()
                         })
                     }),
-                    button(text("Pick").size(11)).padding([3, 8]).style(button::secondary),
+                    button(text("Pick").size(m.text.small)).padding([m.pad * 0.5, m.pad * 1.5]).style(theme::raised),
                 ]
-                .spacing(8)
+                .spacing(m.pad * 2.0)
                 .align_y(Alignment::Center),
             ]
-            .spacing(4),
-            TUNING[3].1,
+            .spacing(m.pad),
+            format!("{}: {}", TUNING[3].0, TUNING[3].1),
             Position::Right,
         );
         column![
@@ -299,9 +365,10 @@ impl Gallery {
             off(TUNING[0], 0.0),
             off(TUNING[1], 0.0),
             off(TUNING[2], 0.5),
-            row![picker, space().width(Length::Fill), icon_tool("Auto", TUNING[4].1)].align_y(Alignment::End),
+            row![picker, space().width(Length::Fill), self.text_tool("Auto", TUNING[4].0, None, TUNING[4].1)]
+                .align_y(Alignment::End),
         ]
-        .spacing(12)
+        .spacing(m.pad * 3.0)
         .into()
     }
 
@@ -309,111 +376,138 @@ impl Gallery {
     /// existing op renders shows that render of the current photo; the rest
     /// show only their name.
     fn effects<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
+        let m = self.m();
+        let (_, h) = self.tile_icon();
         let tile = |e: usize| -> Element<'a, Message> {
             let (name, op) = EFFECTS[e];
             let preview: Element<'_, Message> = match lb.effects.iter().find(|(i, _)| *i == e) {
-                Some((_, t)) => image(t.handle.clone()).width(Length::Fill).height(44).content_fit(ContentFit::Cover).into(),
-                None => space().height(44).into(),
+                Some((_, t)) => image(t.handle.clone()).width(Length::Fill).height(h).content_fit(ContentFit::Cover).into(),
+                None => space().height(h).into(),
             };
-            with_hint(
-                button(column![preview, text(name).size(11).center()].spacing(3).align_x(Alignment::Center))
-                    .width(Length::Fill)
-                    .padding(3)
-                    .style(button::secondary),
-                if op.is_some() { EFFECT_PREVIEW } else { EFFECT_OFF },
+            self.hint(
+                button(
+                    column![preview, text(name).size(m.text.small).color(theme::TOOL_TEXT).center()]
+                        .spacing(m.pad * 0.5)
+                        .align_x(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding(m.pad * 0.5)
+                .style(theme::raised),
+                format!("{name}: {}", if op.is_some() { EFFECT_PREVIEW } else { EFFECT_OFF }),
                 Position::Right,
             )
         };
-        column((0..4).map(|r| row((0..3).map(|c| tile(r * 3 + c))).spacing(4).into())).spacing(4).into()
+        column((0..4).map(|r| row((0..3).map(|c| tile(r * 3 + c))).spacing(m.pad).into())).spacing(m.pad).into()
     }
 
     /// The histogram of the rendered preview and the photo's camera fields.
     fn histogram_box(&self, lb: &Lightbox) -> Element<'_, Message> {
-        const H: f32 = 52.0;
+        let m = self.m();
+        let hist_h = (m.icon * 3.25).round();
         let bars: Element<'_, Message> = match &lb.histogram {
             Some(h) => {
                 let max = h.iter().flat_map(|c| c.iter()).copied().max().unwrap_or(1).max(1) as f32;
-                let colours = [Color::from_rgba(0.9, 0.3, 0.3, 0.6), Color::from_rgba(0.3, 0.85, 0.3, 0.6), Color::from_rgba(0.35, 0.5, 1.0, 0.6)];
+                let colours = [
+                    Color::from_rgba(0.9, 0.3, 0.3, 0.6),
+                    Color::from_rgba(0.3, 0.75, 0.3, 0.6),
+                    Color::from_rgba(0.35, 0.5, 1.0, 0.6),
+                ];
                 let layers = (0..3).map(|c| {
                     let colour = colours[c];
                     row((0..HIST_BINS).map(|b| {
-                        let height = (h[c][b] as f32 / max * H).max(0.0);
+                        let height = (h[c][b] as f32 / max * hist_h).max(0.0);
                         container(space().width(Length::Fill).height(height))
                             .style(move |_| container::Style::default().background(colour))
                             .into()
                     }))
-                    .height(H)
+                    .height(hist_h)
                     .align_y(Alignment::End)
                     .into()
                 });
-                stack(layers).width(Length::Fill).height(H).into()
+                stack(layers).width(Length::Fill).height(hist_h).into()
             }
-            None => space().height(H).into(),
+            None => space().height(hist_h).into(),
         };
+        let line = |s: String| text(s).size(m.text.small).color(theme::HIST_TEXT).into();
         let camera: Vec<Element<'_, Message>> = match self.facts.as_ref().filter(|(i, _)| *i == lb.index) {
-            None => vec![text("Reading camera information").size(11).color(FAINT).into()],
+            None => vec![line("Reading camera information".into())],
             Some((_, f)) => match &f.info.camera {
-                None => vec![text("No EXIF data available.").size(11).color(FAINT).into()],
-                Some(fields) if fields.is_empty() => {
-                    vec![text("EXIF present, with no camera fields.").size(11).color(FAINT).into()]
-                }
-                Some(fields) => {
-                    fields.iter().map(|(k, v)| text(format!("{k}: {v}")).size(11).color(FAINT).into()).collect()
-                }
+                None => vec![line("No EXIF data available.".into())],
+                Some(fields) if fields.is_empty() => vec![line("EXIF present, with no camera fields.".into())],
+                Some(fields) => fields.iter().map(|(k, v)| line(format!("{k}: {v}"))).collect(),
             },
         };
-        container(column![text("Histogram & Camera Information").size(12), bars, column(camera).spacing(1)].spacing(6))
-            .padding(8)
-            .width(Length::Fill)
-            .style(container::bordered_box)
-            .into()
+        container(
+            column![text("Histogram & Camera Information").size(m.text.header), bars, column(camera).spacing(1)]
+                .spacing(m.pad * 1.5),
+        )
+        .padding(m.pad * 2.0)
+        .width(Length::Fill)
+        .style(|_| {
+            container::Style::default().background(theme::TOOLBAR).border(iced::Border {
+                color: theme::RULE,
+                width: 1.0,
+                radius: 2.0.into(),
+            })
+        })
+        .into()
     }
 
-    /// The photo on a flat field with a thin border, fitted to the space.
-    fn stage<'a>(&'a self, lb: &'a Lightbox, side_w: f32) -> Element<'a, Message> {
-        let room = (self.window.width - side_w - 80.0, self.window.height - CHROME_H - 60.0);
+    /// The photo on Picasa's flat grey stage, fitted to the room the bands
+    /// leave it, with a thin border.
+    fn stage<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
+        let m = self.m();
+        let room = (
+            self.window.width - m.side_w - m.gutter * 4.0,
+            self.window.height - m.top_h() - m.bottom_h() - m.caption_h - m.gutter * 4.0,
+        );
         let photo: Element<'_, Message> = match (&lb.image, &self.slots[lb.index]) {
             (Some(Ok(t)), _) | (None, Slot::Ready(t)) => {
                 let s = (room.0 / t.width.max(1) as f32).min(room.1 / t.height.max(1) as f32).clamp(0.01, 1.0);
                 container(image(t.handle.clone()).width(t.width as f32 * s).height(t.height as f32 * s))
                     .padding(1)
-                    .style(|_| container::Style::default().background(Color::from_rgb(0.75, 0.75, 0.78)))
+                    .style(theme::fill(theme::RULE))
                     .into()
             }
-            (Some(Err(e)), _) => text(format!("Could not open this photo: {e}")).into(),
-            (None, _) => text("Loading").color(FAINT).into(),
+            (Some(Err(e)), _) => text(format!("Could not open this photo: {e}")).size(m.text.body).color(Color::WHITE).into(),
+            (None, _) => text("Loading").size(m.text.body).color(Color::WHITE).into(),
         };
-        container(photo)
-            .center(Length::Fill)
-            .style(|_| container::Style::default().background(STAGE))
-            .into()
+        container(photo).center(Length::Fill).style(theme::fill(theme::STAGE)).into()
     }
 
     /// Per `edit-caption.png`: the caption field across the stage.
     fn caption_row(&self) -> Element<'_, Message> {
-        container(with_hint(
-            text_input("Make a caption!", "").size(12).padding([3, 8]).width(Length::Fill),
-            "Captions are not stored yet",
+        let m = self.m();
+        container(self.hint(
+            text_input("Make a caption!", "")
+                .size(m.text.body)
+                .padding([m.pad * 0.5, m.pad])
+                .width(Length::Fill)
+                .style(|t, s| {
+                    let mut st = text_input::default(t, s);
+                    st.background = theme::CAPTION_FIELD.into();
+                    st
+                }),
+            "Make a caption!: captions are not stored yet",
             Position::Top,
         ))
-        .padding([3, 8])
-        .style(|_| container::Style::default().background(BAND))
+        .padding([m.pad * 0.5, m.gutter])
+        .height(m.caption_h)
+        .align_y(Alignment::Center)
+        .style(theme::fill(theme::TOOLBAR))
         .into()
     }
-}
 
-fn selected_box(t: &iced::Theme) -> container::Style {
-    container::Style::default()
-        .background(Color::from_rgb(0.25, 0.35, 0.48))
-        .border(iced::Border { color: FAINT, width: 1.0, radius: 3.0.into() })
-        .color(t.palette().text)
-}
-
-fn history_button<'a>(label: &'a str, on: Option<Message>, why: Option<&'a str>) -> Element<'a, Message> {
-    let b = button(text(label).size(12).width(Length::Fill).center()).width(Length::Fill).padding([5, 0]).style(button::secondary).on_press_maybe(on);
-    match why {
-        Some(why) => with_hint(b, why, Position::Top),
-        None => b.into(),
+    fn history_button<'a>(&self, label: &'a str, on: Option<Message>, why: Option<&'a str>) -> Element<'a, Message> {
+        let m = self.m();
+        let b = button(text(label).size(m.text.body).width(Length::Fill).center())
+            .width(Length::Fill)
+            .padding([m.pad, 0.0])
+            .style(theme::raised)
+            .on_press_maybe(on);
+        match why {
+            Some(why) => self.hint(b, format!("{label}: {why}"), Position::Top),
+            None => b.into(),
+        }
     }
 }
-

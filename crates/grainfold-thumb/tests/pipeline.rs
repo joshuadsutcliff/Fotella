@@ -75,7 +75,10 @@ fn second_run_is_all_hits_and_regenerates_nothing() {
         }
         cache.flush().unwrap();
     }
-    assert_eq!(generated_first, 40, "cold run must generate every thumbnail");
+    assert_eq!(
+        generated_first, 40,
+        "cold run must generate every thumbnail"
+    );
 
     // ---- Second run: fresh handle on the same cache dir, same files. ----
     let mut cache = ThumbCache::open(&cache_dir).unwrap();
@@ -90,10 +93,17 @@ fn second_run_is_all_hits_and_regenerates_nothing() {
             pool.submit_path(path.clone(), *mtime, box_edge).unwrap();
         }
     }
-    assert_eq!(misses, 0, "rescan of unchanged files must regenerate nothing");
+    assert_eq!(
+        misses, 0,
+        "rescan of unchanged files must regenerate nothing"
+    );
 
     let (hits, miss_stat) = cache.stats();
-    assert_eq!((hits, miss_stat), (40, 0), "every lookup on rescan is a hit");
+    assert_eq!(
+        (hits, miss_stat),
+        (40, 0),
+        "every lookup on rescan is a hit"
+    );
 
     std::fs::remove_dir_all(&photos_dir).ok();
     std::fs::remove_dir_all(&cache_dir).ok();
@@ -208,7 +218,8 @@ fn write_fixture(dir: &Path, n: u8, w: u32, h: u32) -> PathBuf {
     }
     let mut buf = Vec::new();
     let mut enc = PngEncoder::new(&mut buf);
-    enc.set_exif_metadata(exif_orientation_chunk(n as u16)).unwrap();
+    enc.set_exif_metadata(exif_orientation_chunk(n as u16))
+        .unwrap();
     enc.write_image(&stored, sw, sh, ExtendedColorType::Rgba8)
         .unwrap();
     let path = dir.join(format!("orient_{n}.png"));

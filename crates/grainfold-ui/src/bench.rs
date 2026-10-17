@@ -38,7 +38,12 @@ pub const WARMUP_S: f32 = 2.0;
 pub const PHASE_S: f32 = 8.0;
 
 pub fn spec(cell: f32) -> GridSpec {
-    GridSpec { item_count: ITEM_COUNT, cell, gap: GAP, caption: CAPTION_H }
+    GridSpec {
+        item_count: ITEM_COUNT,
+        cell,
+        gap: GAP,
+        caption: CAPTION_H,
+    }
 }
 
 pub fn caption(index: usize) -> String {
@@ -143,7 +148,11 @@ impl Script {
                 (CELL_DEFAULT, frac * g.max_scroll(width, viewport_h))
             }
         };
-        Target { phase, cell, scroll_y }
+        Target {
+            phase,
+            cell,
+            scroll_y,
+        }
     }
 }
 
@@ -180,7 +189,10 @@ impl Recorder {
     /// Record CPU time spent building the frame (update plus view), and how
     /// many cells it built.
     pub fn cpu(&mut self, phase: Phase, d: Duration, cells: usize) {
-        self.cpu.entry(phase).or_default().push(d.as_secs_f64() * 1e3);
+        self.cpu
+            .entry(phase)
+            .or_default()
+            .push(d.as_secs_f64() * 1e3);
         self.visible.entry(phase).or_default().push(cells);
     }
 
@@ -204,7 +216,15 @@ impl Recorder {
                 "RESULT toolkit={toolkit} mode={mode} phase={p:?} frames={} fps={fps:.1} \
                  interval_ms p50={:.2} p95={:.2} p99={:.2} max={:.2} drops>{DROP_MS:.1}ms={drops} \
                  cpu_ms p50={:.2} p95={:.2} max={:.2} max_cells={cells} drops_at_s=[{}]\n",
-                iv.len(), i.p50, i.p95, i.p99, i.max, c.p50, c.p95, c.max, at.join(","),
+                iv.len(),
+                i.p50,
+                i.p95,
+                i.p99,
+                i.max,
+                c.p50,
+                c.p95,
+                c.max,
+                at.join(","),
             ));
         }
         out
@@ -250,7 +270,11 @@ pub struct ThumbCache<T> {
 
 impl<T> ThumbCache<T> {
     pub fn new(cap: usize) -> Self {
-        ThumbCache { cap, map: HashMap::new(), order: VecDeque::new() }
+        ThumbCache {
+            cap,
+            map: HashMap::new(),
+            order: VecDeque::new(),
+        }
     }
 
     pub fn get_or_insert_with(&mut self, key: usize, f: impl FnOnce() -> T) -> &T {
@@ -324,7 +348,11 @@ mod tests {
     #[test]
     fn zoom_phase_changes_cell_every_frame_within_bounds() {
         let mut s = Script::default();
-        let mut cur = Target { phase: Phase::Zoom, cell: CELL_DEFAULT, scroll_y: 5000.0 };
+        let mut cur = Target {
+            phase: Phase::Zoom,
+            cell: CELL_DEFAULT,
+            scroll_y: 5000.0,
+        };
         let mut last_cell = None;
         for f in 0..120 {
             let t = WARMUP_S + PHASE_S + 0.01 + f as f32 / 60.0;
@@ -341,7 +369,11 @@ mod tests {
     #[test]
     fn jump_phase_stays_in_range_and_moves() {
         let mut s = Script::default();
-        let cur = Target { phase: Phase::Jump, cell: CELL_DEFAULT, scroll_y: 0.0 };
+        let cur = Target {
+            phase: Phase::Jump,
+            cell: CELL_DEFAULT,
+            scroll_y: 0.0,
+        };
         let max = spec(CELL_DEFAULT).max_scroll(WINDOW.0, WINDOW.1);
         let t = WARMUP_S + 2.0 * PHASE_S + 1.0;
         let a = s.target(t, &cur, WINDOW.0, WINDOW.1).scroll_y;

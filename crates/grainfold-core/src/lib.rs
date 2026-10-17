@@ -1,4 +1,8 @@
-//! `grainfold-core` is not implemented yet.
-//!
-//! See the ratified design in the vault at
-//! `Areas/Work/Projects/Grainfold/Design/2026-10-15-Ratified-Design-and-Build-Plan.md`.
+//! Shared application policy that has no UI dependency.
+
+mod performance;
+
+pub use performance::{
+    default_path, load, resolve_backend, try_load, BackendSelection, ComputeBackend,
+    PerformanceSettings, SettingsLoadError, GPU_UNAVAILABLE_REASON,
+};

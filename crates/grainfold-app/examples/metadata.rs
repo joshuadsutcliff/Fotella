@@ -25,15 +25,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some((verb, files)) if verb == "probe" => {
             for f in files {
-                let mut d = image::ImageReader::open(f)?.with_guessed_format()?.into_decoder()?;
+                let mut d = image::ImageReader::open(f)?
+                    .with_guessed_format()?
+                    .into_decoder()?;
                 let (exif, xmp) = (d.exif_metadata()?, d.xmp_metadata()?);
                 let has = |hay: &Option<Vec<u8>>, needle: &[u8]| {
-                    hay.as_ref().is_some_and(|h| h.windows(needle.len()).any(|w| w == needle))
+                    hay.as_ref()
+                        .is_some_and(|h| h.windows(needle.len()).any(|w| w == needle))
                 };
                 println!(
                     "{f}: exif={} xmp={} camera={} date={} caption={}",
-                    exif.as_ref().map_or("none".into(), |e| format!("{}B", e.len())),
-                    xmp.as_ref().map_or("none".into(), |x| format!("{}B", x.len())),
+                    exif.as_ref()
+                        .map_or("none".into(), |e| format!("{}B", e.len())),
+                    xmp.as_ref()
+                        .map_or("none".into(), |x| format!("{}B", x.len())),
                     has(&exif, fixtures::CAMERA),
                     has(&exif, fixtures::DATE),
                     has(&xmp, b"Grainfold fixture caption"),

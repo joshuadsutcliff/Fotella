@@ -52,7 +52,9 @@ pub enum CatalogError {
     /// it would wipe the index. Pruning refuses instead; a caller that really
     /// does want to empty the index should drop and rebuild it explicitly. See
     /// [`crate::CatalogIndex::prune_to_paths`].
-    #[error("refusing to prune: keep set is empty (a scan that found nothing must not wipe the index)")]
+    #[error(
+        "refusing to prune: keep set is empty (a scan that found nothing must not wipe the index)"
+    )]
     EmptyKeepSet,
 }
 
