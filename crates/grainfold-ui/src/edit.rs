@@ -175,7 +175,9 @@ impl PerfSet {
             Some(("workers", n)) => positive(n)
                 .map(|n| PerfSet::Workers(Some(n as usize)))
                 .ok_or_else(|| format!("bad workers {n}; want a whole number above 0")),
-            _ => Err(format!("bad perf setting {v}; want backend:auto|cpu|gpu, budget:<MiB> or workers:<n>")),
+            _ => Err(format!(
+                "bad perf setting {v}; want backend:auto|cpu|gpu, budget:<MiB> or workers:<n>"
+            )),
         }
     }
 }
@@ -338,7 +340,13 @@ mod tests {
                 EditStep::Panel(true),
             ]
         );
-        for bad in ["perf=workers:0", "perf=budget:-1", "perf=backend:metal", "perf=speed:9", "panel=maybe"] {
+        for bad in [
+            "perf=workers:0",
+            "perf=budget:-1",
+            "perf=backend:metal",
+            "perf=speed:9",
+            "panel=maybe",
+        ] {
             assert!(EditStep::parse_script(bad).is_err(), "{bad}");
         }
         assert_eq!(
@@ -391,8 +399,10 @@ mod tests {
         );
         assert!(EditStep::parse_script("tab=filters").is_err());
         assert_eq!(
-            EditStep::parse_script("labels=on,captions=off,prefs,window=1280x800,window=full,screenshot=/tmp/a.png")
-                .unwrap(),
+            EditStep::parse_script(
+                "labels=on,captions=off,prefs,window=1280x800,window=full,screenshot=/tmp/a.png"
+            )
+            .unwrap(),
             [
                 EditStep::Labels(true),
                 EditStep::Captions(false),
@@ -402,7 +412,13 @@ mod tests {
                 EditStep::Screenshot("/tmp/a.png".into())
             ]
         );
-        for bad in ["labels=yes", "captions=", "window=big", "window=10x10", "screenshot="] {
+        for bad in [
+            "labels=yes",
+            "captions=",
+            "window=big",
+            "window=10x10",
+            "screenshot=",
+        ] {
             assert!(EditStep::parse_script(bad).is_err(), "{bad}");
         }
     }

@@ -4,19 +4,18 @@
 //! data: it describes an edit without ever touching a pixel, which is what lets
 //! the same stack drive a full render, a thumbnail, a preview, or an undo. This
 //! module is the one place that turns that description into pixels. It is kept
-//! deliberately dependency-free and in gamma (sRGB) space: it is the preview
-//! path the round-4 slice needs (edit exposure, see the corrected preview), not
-//! the final float colour-managed pipeline the design defers (section 6). When
-//! that pipeline lands it replaces this module's tone maths without changing
-//! the stack or the [`apply`] signature.
+//! deliberately free of hidden state and I/O. The round-11 tone and colour
+//! kernels live in `grainfold-image`; they work in linear-light sRGB and use
+//! CIE XYZ plus Bradford LMS where chromatic adaptation is required.
 //!
 //! # Order
 //!
 //! Operations are applied in the canonical [`OpKind::ALL`] order: geometry
-//! first (rotate, then crop, then straighten), then tone and colour (exposure,
-//! contrast, white balance, saturation). Geometry first means the tone maths
-//! runs over exactly the pixels the user kept, and it matches the order the
-//! stack stores and serialises in, so a preview and a persisted edit agree.
+//! first (rotate, crop, straighten), then tone (exposure, contrast, fill light,
+//! highlights, shadows), colour (legacy white balance, colour temperature,
+//! neutral balance, saturation), and effects (sharpen, sepia, tint, film
+//! grain). Geometry first means the pixel maths runs over exactly the pixels
+//! the user kept. Film grain is last so sharpening never sharpens its noise.
 //!
 //! # Dimensions
 //!
@@ -29,6 +28,7 @@
 
 use crate::op::{CropRect, Op, Rotate};
 use crate::record::EditStack;
+use grainfold_image::ops as pixel;
 
 /// Apply `stack` to an RGBA8 buffer and return the rendered buffer with its
 /// (possibly changed) dimensions.
@@ -92,6 +92,17 @@ pub fn apply(stack: &EditStack, width: u32, height: u32, rgba: &[u8]) -> (u32, u
             Op::Contrast(mult) => contrast(&mut buf, mult),
             Op::WhiteBalance(shift) => white_balance(&mut buf, shift),
             Op::Saturation(mult) => saturation(&mut buf, mult),
+            Op::FillLight(amount) => pixel::fill_light(&mut buf, amount),
+            Op::Highlights(amount) => pixel::highlights(&mut buf, amount),
+            Op::Shadows(amount) => pixel::shadows(&mut buf, amount),
+            Op::ColorTemperature(amount) => pixel::color_temperature(&mut buf, amount),
+            Op::NeutralBalance(balance) => pixel::neutral_balance(&mut buf, balance),
+            Op::Sharpen(amount) => pixel::sharpen(&mut buf, w, h, amount),
+            Op::Sepia(amount) => pixel::sepia(&mut buf, amount),
+            Op::Tint(tint) => pixel::tint(&mut buf, tint.color(), tint.amount()),
+            Op::FilmGrain(grain) => {
+                pixel::film_grain(&mut buf, w, h, grain.amount(), grain.seed());
+            }
             _ => {}
         }
     }

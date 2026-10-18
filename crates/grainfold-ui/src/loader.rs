@@ -364,7 +364,11 @@ mod tests {
         assert_eq!(p.workers(), (4, 4));
         p.set_workers(1);
         assert_eq!(p.workers().0, 1);
-        assert!(eventually(|| p.workers() == (1, 1)), "surplus threads retire: {:?}", p.workers());
+        assert!(
+            eventually(|| p.workers() == (1, 1)),
+            "surplus threads retire: {:?}",
+            p.workers()
+        );
         // Requests made after the shrink are all still answered.
         p.request(&(0..20).collect::<Vec<_>>(), 0..40);
         assert_eq!(collect(&mut rx, 20).len(), 20);

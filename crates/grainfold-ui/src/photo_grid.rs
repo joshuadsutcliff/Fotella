@@ -31,7 +31,9 @@ use iced::advanced::widget::{tree, Tree, Widget};
 use iced::advanced::{Clipboard, Shell};
 use iced::alignment::Vertical;
 use iced::widget::image::Handle;
-use iced::{border, Border, Color, Element, Event, Font, Length, Pixels, Point, Radians, Rectangle, Size};
+use iced::{
+    border, Border, Color, Element, Event, Font, Length, Pixels, Point, Radians, Rectangle, Size,
+};
 
 use crate::grid::Sections;
 use crate::icons::{self, Glyph};
@@ -161,8 +163,16 @@ impl SectionHeader {
     fn boxes(&self, band: Rectangle, st: &HeaderStyle) -> HeaderBoxes {
         let (g, p) = (st.gutter, st.pad);
         let icon_size = st.folder_icon();
-        let icon = Rectangle { x: band.x + g, y: band.y + p, width: icon_size.width, height: icon_size.height };
-        let right_w = self.right.as_ref().map_or(0.0, |a| Metrics::text_width(a.label, st.small) + p * 2.0);
+        let icon = Rectangle {
+            x: band.x + g,
+            y: band.y + p,
+            width: icon_size.width,
+            height: icon_size.height,
+        };
+        let right_w = self
+            .right
+            .as_ref()
+            .map_or(0.0, |a| Metrics::text_width(a.label, st.small) + p * 2.0);
         let right = Rectangle {
             x: band.x + band.width - g - right_w,
             y: band.y + p * 0.5,
@@ -176,7 +186,12 @@ impl SectionHeader {
             None => (self.title.clone(), false),
         };
         let title_w = Metrics::text_width(&title_text, st.title).min(title_room);
-        let title = Rectangle { x: title_x, y: band.y + p * 0.5, width: title_w, height: st.title * 1.3 };
+        let title = Rectangle {
+            x: title_x,
+            y: band.y + p * 0.5,
+            width: title_w,
+            height: st.title * 1.3,
+        };
         let detail = Point::new(title_x, title.y + title.height);
         let actions_y = (detail.y + st.small * 1.4 + p * 0.5).max(icon.y + icon.height + p * 0.5);
         let mut x = band.x + g;
@@ -185,7 +200,12 @@ impl SectionHeader {
             .iter()
             .map(|a| {
                 let w = st.action_w(a);
-                let r = Rectangle { x, y: actions_y, width: w, height: st.action_h };
+                let r = Rectangle {
+                    x,
+                    y: actions_y,
+                    width: w,
+                    height: st.action_h,
+                };
                 x += w + p * 0.5;
                 r
             })
@@ -196,7 +216,16 @@ impl SectionHeader {
             width: Metrics::text_width(&self.prompt, st.body),
             height: st.body * 1.4,
         };
-        HeaderBoxes { icon, title, title_text, title_cut, detail, actions, prompt, right }
+        HeaderBoxes {
+            icon,
+            title,
+            title_text,
+            title_cut,
+            detail,
+            actions,
+            prompt,
+            right,
+        }
     }
 
     /// What to show under `p`: why a part is disabled, or a cut title whole.
@@ -210,8 +239,16 @@ impl SectionHeader {
             .zip(&self.actions)
             .find(|(r, _)| r.contains(p))
             .map(|(_, a)| format!("{}: {}", a.label, a.why))
-            .or_else(|| (b.prompt.contains(p) && !self.prompt_why.is_empty()).then(|| self.prompt_why.to_owned()))
-            .or_else(|| self.right.as_ref().filter(|_| b.right.contains(p)).map(|a| format!("{}: {}", a.label, a.why)))
+            .or_else(|| {
+                (b.prompt.contains(p) && !self.prompt_why.is_empty())
+                    .then(|| self.prompt_why.to_owned())
+            })
+            .or_else(|| {
+                self.right
+                    .as_ref()
+                    .filter(|_| b.right.contains(p))
+                    .map(|a| format!("{}: {}", a.label, a.why))
+            })
     }
 }
 
@@ -301,7 +338,12 @@ impl<'a, Message> PhotoGrid<'a, Message> {
         let c = self.spec.spec.cell;
         let s = (c / w.max(1) as f32).min(c / h.max(1) as f32);
         let (dw, dh) = (w as f32 * s, h as f32 * s);
-        Rectangle { x: x + (c - dw) / 2.0, y: y + (c - dh) / 2.0, width: dw, height: dh }
+        Rectangle {
+            x: x + (c - dw) / 2.0,
+            y: y + (c - dh) / 2.0,
+            width: dw,
+            height: dh,
+        }
     }
 }
 
@@ -316,7 +358,11 @@ struct State<P> {
 
 impl<P> Default for State<P> {
     fn default() -> Self {
-        State { last_click: None, visible: None, captions: RefCell::new(CaptionCache::default()) }
+        State {
+            last_click: None,
+            visible: None,
+            captions: RefCell::new(CaptionCache::default()),
+        }
     }
 }
 
@@ -328,14 +374,20 @@ struct CaptionCache<P> {
 
 impl<P> Default for CaptionCache<P> {
     fn default() -> Self {
-        CaptionCache { entries: HashMap::new(), frame: 0 }
+        CaptionCache {
+            entries: HashMap::new(),
+            frame: 0,
+        }
     }
 }
 
 impl<P: text::Paragraph> CaptionCache<P> {
     fn get(&mut self, index: usize, caption: &str, px: f32, font: P::Font) -> &P {
         let frame = self.frame;
-        let e = self.entries.entry(index).or_insert_with(|| (caption.to_owned(), px, shape(caption, px, font), 0));
+        let e = self
+            .entries
+            .entry(index)
+            .or_insert_with(|| (caption.to_owned(), px, shape(caption, px, font), 0));
         if e.0 != caption || e.1 != px {
             (e.0, e.1, e.2) = (caption.to_owned(), px, shape(caption, px, font));
         }
@@ -399,7 +451,14 @@ fn label<R: text::Renderer<Font = Font>>(
 }
 
 fn quad<R: renderer::Renderer>(renderer: &mut R, bounds: Rectangle, border: Border, color: Color) {
-    renderer.fill_quad(Quad { bounds, border, ..Quad::default() }, color);
+    renderer.fill_quad(
+        Quad {
+            bounds,
+            border,
+            ..Quad::default()
+        },
+        color,
+    );
 }
 
 /// Draw a section header into `band`.
@@ -413,21 +472,60 @@ fn draw_header<R: renderer::Renderer + text::Renderer<Font = Font>>(
     let b = h.boxes(band, st);
     // Picasa's folder icon: a tab over a body, tan edge on cream.
     let i = b.icon;
-    let edge = Border { color: theme::FOLDER_EDGE, width: 1.0, radius: 2.0.into() };
-    let tab = Rectangle { x: i.x + i.width * 0.08, y: i.y, width: i.width * 0.42, height: i.height * 0.3 };
-    let body = Rectangle { x: i.x, y: i.y + i.height * 0.18, width: i.width, height: i.height * 0.82 };
+    let edge = Border {
+        color: theme::FOLDER_EDGE,
+        width: 1.0,
+        radius: 2.0.into(),
+    };
+    let tab = Rectangle {
+        x: i.x + i.width * 0.08,
+        y: i.y,
+        width: i.width * 0.42,
+        height: i.height * 0.3,
+    };
+    let body = Rectangle {
+        x: i.x,
+        y: i.y + i.height * 0.18,
+        width: i.width,
+        height: i.height * 0.82,
+    };
     quad(renderer, tab, edge, theme::FOLDER_FILL);
     quad(renderer, body, edge, theme::FOLDER_FILL);
     // The default face has no bold cut; a bold request falls back to a
     // monospace face, so the title is set larger instead, in the same face.
-    label(renderer, &b.title_text, Point::new(b.title.x, b.title.y), st.title, font, theme::TITLE, band);
-    label(renderer, &h.detail, b.detail, st.small, font, theme::DATE, band);
-    let off = Border { color: theme::RULE, width: 1.0, radius: 3.0.into() };
+    label(
+        renderer,
+        &b.title_text,
+        Point::new(b.title.x, b.title.y),
+        st.title,
+        font,
+        theme::TITLE,
+        band,
+    );
+    label(
+        renderer,
+        &h.detail,
+        b.detail,
+        st.small,
+        font,
+        theme::DATE,
+        band,
+    );
+    let off = Border {
+        color: theme::RULE,
+        width: 1.0,
+        radius: 3.0.into(),
+    };
     for (r, a) in b.actions.iter().zip(&h.actions) {
         quad(renderer, *r, off, Color::TRANSPARENT);
         let mut x = r.x + 1.0 + st.pad * 0.5;
         if let Some(g) = a.glyph {
-            let at = Rectangle { x, y: r.y + (r.height - st.icon) / 2.0, width: st.icon, height: st.icon };
+            let at = Rectangle {
+                x,
+                y: r.y + (r.height - st.icon) / 2.0,
+                width: st.icon,
+                height: st.icon,
+            };
             icons::paint(renderer, g, at, true);
             x += st.icon + st.pad * 0.5;
         } else {
@@ -435,13 +533,37 @@ fn draw_header<R: renderer::Renderer + text::Renderer<Font = Font>>(
         }
         if a.glyph.is_none() || st.labels {
             let y = r.y + (r.height - st.small * 1.3) / 2.0;
-            label(renderer, a.label, Point::new(x, y), st.small, font, theme::DISABLED, band);
+            label(
+                renderer,
+                a.label,
+                Point::new(x, y),
+                st.small,
+                font,
+                theme::DISABLED,
+                band,
+            );
         }
     }
-    label(renderer, &h.prompt, Point::new(b.prompt.x, b.prompt.y), st.body, font, theme::PROMPT, band);
+    label(
+        renderer,
+        &h.prompt,
+        Point::new(b.prompt.x, b.prompt.y),
+        st.body,
+        font,
+        theme::PROMPT,
+        band,
+    );
     if let Some(a) = &h.right {
         let r = b.right;
-        label(renderer, a.label, Point::new(r.x + st.pad, r.y), st.small, font, theme::FAINT, band);
+        label(
+            renderer,
+            a.label,
+            Point::new(r.x + st.pad, r.y),
+            st.small,
+            font,
+            theme::FAINT,
+            band,
+        );
         let toggle = Rectangle {
             x: r.x + r.width - st.small * 3.2 - st.pad,
             y: r.y + st.small * 1.4,
@@ -464,11 +586,39 @@ fn draw_tip<R: renderer::Renderer + text::Renderer<Font = Font>>(
 ) {
     let w = Metrics::text_width(why, st.small) + st.pad * 2.0;
     let h = st.small * 1.4 + st.pad;
-    let x = (at.x + 12.0).min(viewport.x + viewport.width - w - 2.0).max(viewport.x);
-    let y = if at.y + 16.0 + h > viewport.y + viewport.height { at.y - h - 4.0 } else { at.y + 16.0 };
-    let r = Rectangle { x, y, width: w, height: h };
-    quad(renderer, r, Border { color: theme::RULE, width: 1.0, radius: 2.0.into() }, theme::MENU_BAR);
-    label(renderer, why, Point::new(r.x + st.pad, r.y + st.pad * 0.5), st.small, font, theme::INK, r);
+    let x = (at.x + 12.0)
+        .min(viewport.x + viewport.width - w - 2.0)
+        .max(viewport.x);
+    let y = if at.y + 16.0 + h > viewport.y + viewport.height {
+        at.y - h - 4.0
+    } else {
+        at.y + 16.0
+    };
+    let r = Rectangle {
+        x,
+        y,
+        width: w,
+        height: h,
+    };
+    quad(
+        renderer,
+        r,
+        Border {
+            color: theme::RULE,
+            width: 1.0,
+            radius: 2.0.into(),
+        },
+        theme::MENU_BAR,
+    );
+    label(
+        renderer,
+        why,
+        Point::new(r.x + st.pad, r.y + st.pad * 0.5),
+        st.small,
+        font,
+        theme::INK,
+        r,
+    );
 }
 
 impl<Message, Theme, R> Widget<Message, Theme, R> for PhotoGrid<'_, Message>
@@ -514,7 +664,10 @@ where
         // under the scrollable's padding too.
         let active = self
             .selected
-            .and_then(|sel| s.placed(b.width).find(|p| (p.start..p.start + p.len).contains(&sel)))
+            .and_then(|sel| {
+                s.placed(b.width)
+                    .find(|p| (p.start..p.start + p.len).contains(&sel))
+            })
             .map(|p| p.section)
             .or(self.active);
         for p in s.placed(b.width).filter(|p| p.end > top && p.y < bottom) {
@@ -524,25 +677,49 @@ where
             } else {
                 (theme::HEADER_BAND, theme::CANVAS)
             };
-            let band = Rectangle { x: viewport.x, y: b.y + p.y, width: viewport.width, height: p.body - p.y };
+            let band = Rectangle {
+                x: viewport.x,
+                y: b.y + p.y,
+                width: viewport.width,
+                height: p.body - p.y,
+            };
             quad(renderer, band, Border::default(), head);
-            let rest = Rectangle { x: viewport.x, y: b.y + p.body, width: viewport.width, height: p.end - p.body };
+            let rest = Rectangle {
+                x: viewport.x,
+                y: b.y + p.body,
+                width: viewport.width,
+                height: p.end - p.body,
+            };
             quad(renderer, rest, Border::default(), body);
         }
         for h in s.visible_headers(b.width, top, viewport.height) {
-            let band = Rectangle { x: b.x, y: b.y + h.y, width: b.width, height: s.header };
+            let band = Rectangle {
+                x: b.x,
+                y: b.y + h.y,
+                width: b.width,
+                height: s.header,
+            };
             let header = self.source.header(h.section);
             draw_header(renderer, &header, band, st, font);
             if let Some(p) = hover.filter(|p| band.contains(*p)) {
                 tip = header.tip_at(band, st, p).map(|why| (why, p));
             }
         }
-        let mut captions = tree.state.downcast_ref::<State<R::Paragraph>>().captions.borrow_mut();
+        let mut captions = tree
+            .state
+            .downcast_ref::<State<R::Paragraph>>()
+            .captions
+            .borrow_mut();
         let mut drawn = 0;
         for i in s.visible_items(b.width, top, viewport.height, 0) {
             let (cx, cy) = s.cell_origin(b.width, i);
             let (x, y) = (b.x + cx, b.y + cy);
-            let square = Rectangle { x, y, width: g.cell, height: g.cell };
+            let square = Rectangle {
+                x,
+                y,
+                width: g.cell,
+                height: g.cell,
+            };
             let picture = match self.source.cell(i) {
                 Tile::Ready(t) => {
                     let at = self.fit(x, y, t.width, t.height);
@@ -583,13 +760,25 @@ where
             };
             if self.selected == Some(i) {
                 // Picasa's outline: one white pixel, then two of blue.
-                let white = Border { color: theme::SELECTION_INNER, width: 1.0, radius: 0.0.into() };
+                let white = Border {
+                    color: theme::SELECTION_INNER,
+                    width: 1.0,
+                    radius: 0.0.into(),
+                };
                 quad(renderer, picture.expand(1.0), white, Color::TRANSPARENT);
-                let blue = Border { color: theme::SELECTION, width: 2.0, radius: 1.0.into() };
+                let blue = Border {
+                    color: theme::SELECTION,
+                    width: 2.0,
+                    radius: 1.0.into(),
+                };
                 quad(renderer, picture.expand(3.0), blue, Color::TRANSPARENT);
             }
             if self.source.marked(i) {
-                let edge = Border { color: theme::STRIP_BADGE, width: 2.0, radius: 0.0.into() };
+                let edge = Border {
+                    color: theme::STRIP_BADGE,
+                    width: 2.0,
+                    radius: 0.0.into(),
+                };
                 quad(renderer, square, edge, Color::TRANSPARENT);
                 let badge = Rectangle {
                     x: x + 2.0,
@@ -621,9 +810,17 @@ where
                 let w = p.min_bounds().width;
                 renderer.fill_paragraph(
                     p,
-                    Point::new(x + ((g.cell - w) / 2.0).max(0.0), y + g.cell + (g.caption - px * 1.3) / 2.0),
+                    Point::new(
+                        x + ((g.cell - w) / 2.0).max(0.0),
+                        y + g.cell + (g.caption - px * 1.3) / 2.0,
+                    ),
                     theme::DATE,
-                    Rectangle { x, y: y + g.cell, width: g.cell, height: g.caption },
+                    Rectangle {
+                        x,
+                        y: y + g.cell,
+                        width: g.cell,
+                        height: g.caption,
+                    },
                 );
             }
             drawn += 1;
@@ -648,7 +845,11 @@ where
         let b = layout.bounds();
         let state = tree.state.downcast_mut::<State<R::Paragraph>>();
         if let Some(on_visible) = &self.on_visible {
-            let v = Visible { width: b.width, top: viewport.y - b.y, height: viewport.height };
+            let v = Visible {
+                width: b.width,
+                top: viewport.y - b.y,
+                height: viewport.height,
+            };
             if state.visible != Some(v) {
                 state.visible = Some(v);
                 shell.publish(on_visible(v));
@@ -693,7 +894,9 @@ where
     ) -> mouse::Interaction {
         let b = layout.bounds();
         match cursor.position_over(b) {
-            Some(p) if self.spec.item_at(b.width, p.x - b.x, p.y - b.y).is_some() => mouse::Interaction::Pointer,
+            Some(p) if self.spec.item_at(b.width, p.x - b.x, p.y - b.y).is_some() => {
+                mouse::Interaction::Pointer
+            }
             _ => mouse::Interaction::None,
         }
     }
@@ -701,7 +904,10 @@ where
 
 impl<'a, Message: 'a, Theme, R> From<PhotoGrid<'a, Message>> for Element<'a, Message, Theme, R>
 where
-    R: renderer::Renderer + core_image::Renderer<Handle = Handle> + text::Renderer<Font = Font> + 'a,
+    R: renderer::Renderer
+        + core_image::Renderer<Handle = Handle>
+        + text::Renderer<Font = Font>
+        + 'a,
 {
     fn from(grid: PhotoGrid<'a, Message>) -> Self {
         Element::new(grid)
@@ -713,11 +919,19 @@ mod tests {
     use super::*;
 
     fn header() -> SectionHeader {
-        let a = |label, glyph| HeaderAction { label, glyph, why: "no engine" };
+        let a = |label, glyph| HeaderAction {
+            label,
+            glyph,
+            why: "no engine",
+        };
         SectionHeader {
             title: "Year 12 (Grand War Period)".into(),
             detail: "Sep 7, 2026    13 photos".into(),
-            actions: vec![a("Play", Some(Glyph::Play)), a("Collage", None), a("Star", Some(Glyph::Star))],
+            actions: vec![
+                a("Play", Some(Glyph::Play)),
+                a("Collage", None),
+                a("Star", Some(Glyph::Star)),
+            ],
             prompt: "Add a description".into(),
             prompt_why: "not stored",
             right: Some(a("Sync to Web", None)),
@@ -731,13 +945,31 @@ mod tests {
             let m = Metrics::new(Size::new(w, h), 1.0);
             for labels in [false, true] {
                 let st = HeaderStyle::new(&m, labels);
-                let band = Rectangle { x: 0.0, y: 0.0, width: w - m.rail_w, height: m.header_h };
+                let band = Rectangle {
+                    x: 0.0,
+                    y: 0.0,
+                    width: w - m.rail_w,
+                    height: m.header_h,
+                };
                 let b = header().boxes(band, &st);
-                assert!(b.prompt.y + b.prompt.height <= band.height, "{w}x{h}: prompt at {:?}", b.prompt);
-                assert!(b.icon.x == m.gutter && b.prompt.x == m.gutter, "{w}x{h}: off the gutter");
-                assert!(b.title.x + b.title.width <= b.right.x, "{w}x{h}: title runs into Sync to Web");
+                assert!(
+                    b.prompt.y + b.prompt.height <= band.height,
+                    "{w}x{h}: prompt at {:?}",
+                    b.prompt
+                );
+                assert!(
+                    b.icon.x == m.gutter && b.prompt.x == m.gutter,
+                    "{w}x{h}: off the gutter"
+                );
+                assert!(
+                    b.title.x + b.title.width <= b.right.x,
+                    "{w}x{h}: title runs into Sync to Web"
+                );
                 for pair in b.actions.windows(2) {
-                    assert!(pair[0].x + pair[0].width < pair[1].x, "{w}x{h}: actions overlap");
+                    assert!(
+                        pair[0].x + pair[0].width < pair[1].x,
+                        "{w}x{h}: actions overlap"
+                    );
                 }
             }
         }
@@ -748,22 +980,39 @@ mod tests {
         let m = Metrics::new(Size::new(1280.0, 800.0), 1.0);
         let st = HeaderStyle::new(&m, false);
         let mut h = header();
-        h.title = "A folder name long enough that no small window could ever hold it on one line".into();
-        let band = Rectangle { x: 0.0, y: 0.0, width: 700.0, height: m.header_h };
+        h.title =
+            "A folder name long enough that no small window could ever hold it on one line".into();
+        let band = Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: 700.0,
+            height: m.header_h,
+        };
         let b = h.boxes(band, &st);
         assert!(b.title_cut && b.title_text.ends_with('\u{2026}'));
         let over = Point::new(b.title.x + 4.0, b.title.y + 4.0);
         assert_eq!(h.tip_at(band, &st, over), Some(h.title.clone()));
         let on_action = Point::new(b.actions[0].x + 2.0, b.actions[0].y + 2.0);
-        assert_eq!(h.tip_at(band, &st, on_action).as_deref(), Some("Play: no engine"));
+        assert_eq!(
+            h.tip_at(band, &st, on_action).as_deref(),
+            Some("Play: no engine")
+        );
     }
 
     #[test]
     fn labels_widen_icon_actions_only() {
         let m = Metrics::default();
         let (off, on) = (HeaderStyle::new(&m, false), HeaderStyle::new(&m, true));
-        let play = HeaderAction { label: "Play", glyph: Some(Glyph::Play), why: "" };
-        let collage = HeaderAction { label: "Collage", glyph: None, why: "" };
+        let play = HeaderAction {
+            label: "Play",
+            glyph: Some(Glyph::Play),
+            why: "",
+        };
+        let collage = HeaderAction {
+            label: "Collage",
+            glyph: None,
+            why: "",
+        };
         assert!(on.action_w(&play) > off.action_w(&play));
         assert_eq!(on.action_w(&collage), off.action_w(&collage));
     }

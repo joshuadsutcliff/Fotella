@@ -13,5 +13,8 @@ rust-version.workspace = true
 # round-trip stays byte-exact on the keys it does not change. No cycle: catalog
 # does not depend on edit.
 grainfold-catalog = { path = "../grainfold-catalog" }
+# grainfold-image owns the dependency-free pixel maths. The edit crate keeps
+# operations as durable data and calls those pure kernels from its renderer.
+grainfold-image = { path = "../grainfold-image" }
 # thiserror: workspace-shared error derive (workspace pin is 1.x).
 thiserror.workspace = true

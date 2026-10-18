@@ -11,9 +11,9 @@
 //! their tooltip and, when labels are on, their text.
 
 use iced::advanced::layout::{self, Layout};
+use iced::advanced::mouse;
 use iced::advanced::renderer::{self, Quad};
 use iced::advanced::widget::{Tree, Widget};
-use iced::advanced::mouse;
 use iced::{Border, Color, Element, Length, Rectangle, Size};
 
 /// One icon.
@@ -182,9 +182,16 @@ fn colour(c: u8) -> Option<Color> {
 pub fn paint<R: renderer::Renderer>(renderer: &mut R, glyph: Glyph, at: Rectangle, dim: bool) {
     let (mask, mirror) = glyph.mask();
     let cell = at.width.min(at.height) / 16.0;
-    let (ox, oy) = (at.x + (at.width - cell * 16.0) / 2.0, at.y + (at.height - cell * 16.0) / 2.0);
+    let (ox, oy) = (
+        at.x + (at.width - cell * 16.0) / 2.0,
+        at.y + (at.height - cell * 16.0) / 2.0,
+    );
     for (y, row) in mask.iter().enumerate() {
-        let bytes: Vec<u8> = if mirror { row.bytes().rev().collect() } else { row.bytes().collect() };
+        let bytes: Vec<u8> = if mirror {
+            row.bytes().rev().collect()
+        } else {
+            row.bytes().collect()
+        };
         let mut x = 0;
         while x < bytes.len() {
             let c = bytes[x];
@@ -199,7 +206,14 @@ pub fn paint<R: renderer::Renderer>(renderer: &mut R, glyph: Glyph, at: Rectangl
                     width: run as f32 * cell,
                     height: cell,
                 };
-                renderer.fill_quad(Quad { bounds, border: Border::default(), ..Quad::default() }, color);
+                renderer.fill_quad(
+                    Quad {
+                        bounds,
+                        border: Border::default(),
+                        ..Quad::default()
+                    },
+                    color,
+                );
             }
             x += run;
         }
@@ -223,7 +237,12 @@ impl<Message, Theme, R: renderer::Renderer> Widget<Message, Theme, R> for Icon {
         Size::new(Length::Fixed(self.size), Length::Fixed(self.size))
     }
 
-    fn layout(&mut self, _tree: &mut Tree, _renderer: &R, _limits: &layout::Limits) -> layout::Node {
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &R,
+        _limits: &layout::Limits,
+    ) -> layout::Node {
         layout::Node::new(Size::new(self.size, self.size))
     }
 
@@ -778,10 +797,17 @@ mod tests {
             for (y, row) in mask.iter().enumerate() {
                 assert_eq!(row.len(), 16, "{g:?} row {y}: {row:?}");
                 for c in row.bytes() {
-                    assert!(c == b'.' || colour(c).is_some(), "{g:?} row {y}: {:?}", c as char);
+                    assert!(
+                        c == b'.' || colour(c).is_some(),
+                        "{g:?} row {y}: {:?}",
+                        c as char
+                    );
                 }
             }
-            assert!(mask.iter().any(|r| r.bytes().any(|c| c != b'.')), "{g:?} is empty");
+            assert!(
+                mask.iter().any(|r| r.bytes().any(|c| c != b'.')),
+                "{g:?} is empty"
+            );
         }
     }
 

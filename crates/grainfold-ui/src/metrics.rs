@@ -84,7 +84,11 @@ fn share(of: f32, ratio: f32, lo: f32, hi: f32) -> f32 {
 
 impl Metrics {
     pub fn new(window: Size, scale_factor: f32) -> Metrics {
-        let sf = if scale_factor.is_finite() && scale_factor > 0.0 { scale_factor } else { 1.0 };
+        let sf = if scale_factor.is_finite() && scale_factor > 0.0 {
+            scale_factor
+        } else {
+            1.0
+        };
         let (w, h) = (window.width.max(1.0), window.height.max(1.0));
         // The step follows the shorter dimension against the 1440 reference,
         // with a narrow window held to the smallest step whatever its height.
@@ -114,19 +118,27 @@ impl Metrics {
         let row_h = (text.body * 1.7).round();
         // Title, date, an action row and the prompt, with a gap round each:
         // the least a folder header can be and still hold its four lines.
-        let header_min =
-            (text.title * 1.3 + text.small * 1.4 + Self::action_h(icon, pad) + text.body * 1.4 + 4.0 * pad).ceil();
+        let header_min = (text.title * 1.3
+            + text.small * 1.4
+            + Self::action_h(icon, pad)
+            + text.body * 1.4
+            + 4.0 * pad)
+            .ceil();
         Metrics {
             window,
             scale_factor: sf,
             step,
             text,
             menu_h: share(h, 0.0135, 22.0, 30.0).max((text.body * 1.7).round()),
-            toolbar_h: share(h, 0.031, 40.0, 60.0).max((icon + 2.0 * pad + text.small * 1.4).ceil()),
+            toolbar_h: share(h, 0.031, 40.0, 60.0)
+                .max((icon + 2.0 * pad + text.small * 1.4).ceil()),
             // Picasa's rail holds about 30 characters of its 11 px type; ours
             // is larger on smaller windows, so the rail keeps room for about
             // 28 of whichever type the step gives, within the same clamp.
-            rail_w: (w * 0.096).max(text.body * 16.5).clamp(180.0, 360.0).round(),
+            rail_w: (w * 0.096)
+                .max(text.body * 16.5)
+                .clamp(180.0, 360.0)
+                .round(),
             rail_min: 180.0,
             rail_max: (w * 0.3).max(360.0),
             header_h: share(h, 0.087, 96.0, 160.0).max(header_min),
@@ -247,8 +259,14 @@ mod tests {
 
     #[test]
     fn type_steps_are_discrete_and_grow_with_the_window() {
-        let sizes: Vec<f32> =
-            [(1280.0, 800.0), (1760.0, 1100.0), (2560.0, 1440.0), (3840.0, 2160.0)].map(|(w, h)| at(w, h).text.body).into();
+        let sizes: Vec<f32> = [
+            (1280.0, 800.0),
+            (1760.0, 1100.0),
+            (2560.0, 1440.0),
+            (3840.0, 2160.0),
+        ]
+        .map(|(w, h)| at(w, h).text.body)
+        .into();
         assert_eq!(sizes, [12.0, 13.0, 14.0, 16.0]);
         // A tall but narrow window stays at the smallest step.
         assert_eq!(at(1000.0, 1400.0).step, 0);
@@ -259,7 +277,10 @@ mod tests {
     #[test]
     fn bands_never_exceed_their_ceilings_on_a_huge_display() {
         let m = at(6144.0, 3456.0);
-        assert_eq!((m.rail_w, m.header_h, m.tray_h, m.strip_h), (360.0, 160.0, 124.0, 26.0));
+        assert_eq!(
+            (m.rail_w, m.header_h, m.tray_h, m.strip_h),
+            (360.0, 160.0, 124.0, 26.0)
+        );
         assert_eq!(m.text.body, 16.0);
     }
 
@@ -271,13 +292,22 @@ mod tests {
         assert_eq!(one.text.body, two.text.body);
         assert_eq!(two.hairline, 0.5);
         let odd = Metrics::new(Size::new(1760.0, 1100.0), 1.25);
-        assert_eq!((odd.text.body * 1.25).fract(), 0.0, "type lands on device pixels");
+        assert_eq!(
+            (odd.text.body * 1.25).fract(),
+            0.0,
+            "type lands on device pixels"
+        );
     }
 
     #[test]
     fn long_labels_ellipsise_and_short_ones_do_not() {
         assert_eq!(Metrics::ellipsize("Year 1", 200.0, 12.0), None);
-        let cut = Metrics::ellipsize("Year 12 (Grand War Period) and a great deal more", 120.0, 12.0).unwrap();
+        let cut = Metrics::ellipsize(
+            "Year 12 (Grand War Period) and a great deal more",
+            120.0,
+            12.0,
+        )
+        .unwrap();
         assert!(cut.ends_with('\u{2026}'), "{cut}");
         assert!(Metrics::text_width(&cut, 12.0) <= 120.0, "{cut}");
         assert!(cut.starts_with("Year 12"), "{cut}");

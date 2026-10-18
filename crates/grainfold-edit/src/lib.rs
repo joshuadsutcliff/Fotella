@@ -6,11 +6,11 @@
 //!
 //! The four pieces:
 //!
-//! 1. [`op`]: the seven operations the design names (rotate, crop, straighten,
-//!    exposure, contrast, white balance, saturation) modelled as *data* with
-//!    *local bounds*. Nothing here touches a pixel; the stack is a description
-//!    of an edit, so it can drive a full render, a thumbnail or a preview, and
-//!    is undone by discarding a record rather than by inverse maths.
+//! 1. [`op`]: geometry, tone, colour, and effect operations modelled as *data*
+//!    with local bounds. Nothing here touches a pixel; the stack is a
+//!    description of an edit, so it can drive a full render, a thumbnail or a
+//!    preview, and is undone by discarding a record rather than by inverse
+//!    maths.
 //! 2. [`record`]: the [`EditStack`](record::EditStack) holding at most one op
 //!    per kind, the [`Applied`](record::Applied) record that captures what was
 //!    applied and the original value it replaced, and a durable undo journal so
@@ -35,7 +35,10 @@ pub mod render;
 pub mod sidecar;
 
 pub use error::{EditError, Result};
-pub use op::{Bounds, CropRect, Op, OpKind, Rotate};
+pub use op::{
+    neutral_balance_from_sample, Bounds, CropRect, FilmGrain, NeutralBalance, Op, OpKind, Rotate,
+    Tint,
+};
 pub use record::{Applied, EditStack, ExportMetadata};
 pub use render::apply;
 pub use sidecar::{

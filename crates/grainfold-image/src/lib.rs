@@ -18,10 +18,15 @@
 pub mod decode;
 pub mod error;
 pub mod ext;
+pub mod ops;
 
 pub use decode::{decode_bytes, decode_file, DecodedImage};
 pub use error::{ImageError, Result};
 pub use ext::{
     is_decodable_extension, is_photo_extension, DECODABLE_EXTENSIONS, PHOTO_EXTENSIONS,
     RASTER_EXTENSIONS, RAW_EXTENSIONS,
+};
+pub use ops::{
+    color_temperature, fill_light, film_grain, highlights, neutral_balance,
+    neutral_balance_from_sample, sepia, shadows, sharpen, tint, NeutralBalance,
 };

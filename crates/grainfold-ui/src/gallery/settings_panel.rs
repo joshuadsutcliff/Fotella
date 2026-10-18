@@ -14,7 +14,9 @@ use iced::{Alignment, Color, Element, Length};
 
 use grainfold_core::{resolve_backend, ComputeBackend, GPU_UNAVAILABLE_REASON};
 
-use super::{backend_name, budget_step, Gallery, Message, PanelRow, BUDGET_MAX, BUDGET_MIN, WORKERS_MAX};
+use super::{
+    backend_name, budget_step, Gallery, Message, PanelRow, BUDGET_MAX, BUDGET_MIN, WORKERS_MAX,
+};
 use crate::edit::PerfSet;
 use crate::theme;
 
@@ -33,14 +35,21 @@ impl Gallery {
         let framed = |r: PanelRow, body: Element<'static, Message>| -> Element<'static, Message> {
             let on = focus == r;
             mouse_area(
-                container(body).padding([m.pad * 0.75, m.pad]).width(Length::Fill).style(move |_| container::Style {
-                    border: iced::Border {
-                        color: if on { theme::SELECTION } else { Color::TRANSPARENT },
-                        width: if on { 2.0 } else { 0.0 },
-                        radius: 2.0.into(),
-                    },
-                    ..container::Style::default()
-                }),
+                container(body)
+                    .padding([m.pad * 0.75, m.pad])
+                    .width(Length::Fill)
+                    .style(move |_| container::Style {
+                        border: iced::Border {
+                            color: if on {
+                                theme::SELECTION
+                            } else {
+                                Color::TRANSPARENT
+                            },
+                            width: if on { 2.0 } else { 0.0 },
+                            radius: 2.0.into(),
+                        },
+                        ..container::Style::default()
+                    }),
             )
             .on_press(Message::PanelFocus(r))
             .into()
@@ -53,22 +62,38 @@ impl Gallery {
                 .style(if on { theme::tool_on } else { theme::raised })
                 .on_press(msg)
         };
-        let stepper = |value: String, down: Option<Message>, up: Option<Message>, reset: Option<Message>| {
-            row![
-                button(text("\u{2212}").size(m.text.body)).padding([m.pad * 0.25, m.pad]).style(theme::raised).on_press_maybe(down),
-                text(value).size(m.text.body).width(m.side_w * 0.35).center(),
-                button(text("+").size(m.text.body)).padding([m.pad * 0.25, m.pad]).style(theme::raised).on_press_maybe(up),
-                button(text("Default").size(m.text.small)).padding([m.pad * 0.25, m.pad]).style(theme::raised).on_press_maybe(reset),
-            ]
-            .spacing(m.pad * 0.5)
-            .align_y(Alignment::Center)
-        };
+        let stepper =
+            |value: String, down: Option<Message>, up: Option<Message>, reset: Option<Message>| {
+                row![
+                    button(text("\u{2212}").size(m.text.body))
+                        .padding([m.pad * 0.25, m.pad])
+                        .style(theme::raised)
+                        .on_press_maybe(down),
+                    text(value)
+                        .size(m.text.body)
+                        .width(m.side_w * 0.35)
+                        .center(),
+                    button(text("+").size(m.text.body))
+                        .padding([m.pad * 0.25, m.pad])
+                        .style(theme::raised)
+                        .on_press_maybe(up),
+                    button(text("Default").size(m.text.small))
+                        .padding([m.pad * 0.25, m.pad])
+                        .style(theme::raised)
+                        .on_press_maybe(reset),
+                ]
+                .spacing(m.pad * 0.5)
+                .align_y(Alignment::Center)
+            };
 
         let labels = framed(
             PanelRow::Labels,
-            row![label("Show button labels"), toggle(self.prefs.labels, Message::Labels(!self.prefs.labels))]
-                .align_y(Alignment::Center)
-                .into(),
+            row![
+                label("Show button labels"),
+                toggle(self.prefs.labels, Message::Labels(!self.prefs.labels))
+            ]
+            .align_y(Alignment::Center)
+            .into(),
         );
         let captions = framed(
             PanelRow::Captions,
@@ -85,25 +110,38 @@ impl Gallery {
         let sel = self.perf.backend_selection();
         let choice = |b: ComputeBackend, face: String| {
             let chosen = self.perf.backend == b;
-            button(text(face).size(m.text.small).color(if b == ComputeBackend::Gpu { WARN } else { theme::INK }))
-                .padding([m.pad * 0.25, m.pad])
-                .style(if chosen { theme::tool_on } else { theme::raised })
-                .on_press(Message::Perf(PerfSet::Backend(b)))
+            button(
+                text(face)
+                    .size(m.text.small)
+                    .color(if b == ComputeBackend::Gpu {
+                        WARN
+                    } else {
+                        theme::INK
+                    }),
+            )
+            .padding([m.pad * 0.25, m.pad])
+            .style(if chosen {
+                theme::tool_on
+            } else {
+                theme::raised
+            })
+            .on_press(Message::Perf(PerfSet::Backend(b)))
         };
         let gpu_face = format!("GPU: not available, {GPU_UNAVAILABLE_REASON}");
-        let backend_line = match sel.fallback_reason {
-            Some(why) => text(format!(
-                "You chose GPU. Nothing is accelerated: {why}. Everything runs on the {}.",
-                backend_name(sel.active)
-            ))
-            .size(m.text.small)
-            .color(WARN),
-            None => small(format!(
+        let backend_line =
+            match sel.fallback_reason {
+                Some(why) => text(format!(
+                    "You chose GPU. Nothing is accelerated: {why}. Everything runs on the {}.",
+                    backend_name(sel.active)
+                ))
+                .size(m.text.small)
+                .color(WARN),
+                None => small(format!(
                 "Running on the {}. Every operation is CPU-only today; GPU would fall back ({}).",
                 backend_name(sel.active),
                 resolve_backend(ComputeBackend::Gpu).fallback_reason.unwrap_or("")
             )),
-        };
+            };
         let backend = framed(
             PanelRow::Backend,
             column![
@@ -218,7 +256,11 @@ impl Gallery {
             let warn = self.perf_note.contains("unreadable")
                 || self.perf_note.contains("Could not")
                 || self.perf_note.contains("not applied");
-            body = body.push(text(self.perf_note.clone()).size(m.text.small).color(if warn { WARN } else { theme::INK }));
+            body = body.push(
+                text(self.perf_note.clone())
+                    .size(m.text.small)
+                    .color(if warn { WARN } else { theme::INK }),
+            );
         }
         body = body
             .push(small(format!(
@@ -244,7 +286,9 @@ impl Gallery {
                     .on_press(Message::PanelFocus(focus)),
                 )
                 .center(Length::Fill)
-                .style(|_| container::Style::default().background(Color::from_rgba(0.0, 0.0, 0.0, 0.35))),
+                .style(|_| {
+                    container::Style::default().background(Color::from_rgba(0.0, 0.0, 0.0, 0.35))
+                }),
             )
             .on_press(Message::Panel(false)),
         )

@@ -72,7 +72,10 @@ struct Args {
 /// `1280x800` as logical width and height.
 fn parse_size(s: &str) -> Result<(f32, f32)> {
     let (w, h) = s.split_once('x').context("--window wants <W>x<H>")?;
-    let (w, h): (f32, f32) = (w.parse().context("--window width")?, h.parse().context("--window height")?);
+    let (w, h): (f32, f32) = (
+        w.parse().context("--window width")?,
+        h.parse().context("--window height")?,
+    );
     if w < 320.0 || h < 240.0 {
         bail!("--window {s} is smaller than 320x240");
     }
@@ -133,9 +136,11 @@ fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), Str
     let img = image::RgbaImage::from_raw(width, height, rgba.to_vec())
         .ok_or_else(|| format!("{} bytes is not a {width}x{height} RGBA image", rgba.len()))?;
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
-    img.save_with_format(path, image::ImageFormat::Png).map_err(|e| e.to_string())
+    img.save_with_format(path, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())
 }
 
 fn main() -> Result<()> {
@@ -168,14 +173,20 @@ fn main() -> Result<()> {
         Some(e) => eprintln!("performance settings: {e}; using the defaults"),
     }
     let workers = args.workers.unwrap_or(settings.worker_threads);
-    let from = if args.workers.is_some() { "--workers" } else { "settings" };
+    let from = if args.workers.is_some() {
+        "--workers"
+    } else {
+        "settings"
+    };
     println!("decode workers: {workers} (from {from})");
     let backend = settings.backend_selection();
     println!(
         "compute backend: requested {:?}, active {:?}{}",
         backend.requested,
         backend.active,
-        backend.fallback_reason.map_or(String::new(), |r| format!(" ({r})"))
+        backend
+            .fallback_reason
+            .map_or(String::new(), |r| format!(" ({r})"))
     );
 
     let t = Instant::now();
@@ -219,7 +230,9 @@ fn main() -> Result<()> {
     );
     println!(
         "thumbnail cache usage: budget {} bytes, {} bytes on disk, {} bytes in memory, {} evicted",
-        s.status.budget_bytes.map_or("none".into(), |b| b.to_string()),
+        s.status
+            .budget_bytes
+            .map_or("none".into(), |b| b.to_string()),
         s.status.live_bytes,
         s.status.resident_bytes,
         s.status.evictions
@@ -232,10 +245,15 @@ fn main() -> Result<()> {
 fn read_settings(path: &Path) -> (grainfold_core::PerformanceSettings, Option<String>) {
     match grainfold_core::try_load(path) {
         Ok(s) => (s, None),
-        Err(grainfold_core::SettingsLoadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+        Err(grainfold_core::SettingsLoadError::Io(e))
+            if e.kind() == std::io::ErrorKind::NotFound =>
+        {
             (grainfold_core::load(path), None)
         }
-        Err(e) => (grainfold_core::load(path), Some(format!("{} ({e})", path.display()))),
+        Err(e) => (
+            grainfold_core::load(path),
+            Some(format!("{} ({e})", path.display())),
+        ),
     }
 }
 
@@ -649,11 +667,19 @@ mod tests {
         let dir = tempdir("settings");
         let path = dir.join("performance.json");
         let (s, e) = read_settings(&path);
-        assert_eq!((s, e), (grainfold_core::PerformanceSettings::default(), None), "first run");
+        assert_eq!(
+            (s, e),
+            (grainfold_core::PerformanceSettings::default(), None),
+            "first run"
+        );
 
         std::fs::write(&path, b"{ not json").unwrap();
         let (s, e) = read_settings(&path);
-        assert_eq!(s, grainfold_core::PerformanceSettings::default(), "the app still runs on the defaults");
+        assert_eq!(
+            s,
+            grainfold_core::PerformanceSettings::default(),
+            "the app still runs on the defaults"
+        );
         assert!(e.as_deref().is_some_and(|e| e.contains("JSON")), "{e:?}");
 
         let mine = grainfold_core::PerformanceSettings {

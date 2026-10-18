@@ -28,8 +28,14 @@ impl Presentation {
     /// hand-edited file never stops the app opening.
     pub fn parse(text: &str) -> Presentation {
         let mut p = Presentation::default();
-        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-            let Some((k, v)) = line.split_once('=') else { continue };
+        for line in text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
             let on = match v.trim() {
                 "on" | "true" | "1" => true,
                 "off" | "false" | "0" => false,
@@ -55,7 +61,9 @@ impl Presentation {
 
     /// The preferences stored at `path`, or the defaults if there are none.
     pub fn load(path: &Path) -> Presentation {
-        std::fs::read_to_string(path).map(|t| Presentation::parse(&t)).unwrap_or_default()
+        std::fs::read_to_string(path)
+            .map(|t| Presentation::parse(&t))
+            .unwrap_or_default()
     }
 
     /// Write to `path` through a temporary file, so a crash mid-write never
@@ -76,7 +84,13 @@ mod tests {
 
     #[test]
     fn defaults_are_icons_only_and_no_captions() {
-        assert_eq!(Presentation::default(), Presentation { labels: false, captions: false });
+        assert_eq!(
+            Presentation::default(),
+            Presentation {
+                labels: false,
+                captions: false
+            }
+        );
         assert_eq!(Presentation::parse(""), Presentation::default());
     }
 
@@ -89,15 +103,28 @@ mod tests {
             }
         }
         let junk = "garbage\nbutton_labels=maybe\nfilename_captions = on \nperf_gpu=on\n";
-        assert_eq!(Presentation::parse(junk), Presentation { labels: false, captions: true });
+        assert_eq!(
+            Presentation::parse(junk),
+            Presentation {
+                labels: false,
+                captions: true
+            }
+        );
     }
 
     #[test]
     fn saves_and_loads_from_disk() {
         let dir = std::env::temp_dir().join(format!("gf-prefs-{}", std::process::id()));
         let path = dir.join("nested").join("presentation.ini");
-        assert_eq!(Presentation::load(&path), Presentation::default(), "missing file");
-        let p = Presentation { labels: true, captions: false };
+        assert_eq!(
+            Presentation::load(&path),
+            Presentation::default(),
+            "missing file"
+        );
+        let p = Presentation {
+            labels: true,
+            captions: false,
+        };
         p.save(&path).unwrap();
         assert_eq!(Presentation::load(&path), p);
         assert!(!path.with_extension("tmp").exists());

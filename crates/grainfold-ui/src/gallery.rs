@@ -57,7 +57,8 @@ use iced::widget::operation::{self, AbsoluteOffset};
 use iced::{event, mouse, window, Event, Size, Subscription, Task};
 
 use crate::edit::{
-    export_album, AlbumResult, EditStep, EditStore, EditTab, MetadataChoice, PerfSet, RotateDir, WindowStep,
+    export_album, AlbumResult, EditStep, EditStore, EditTab, MetadataChoice, PerfSet, RotateDir,
+    WindowStep,
 };
 use crate::grid::{GridSpec, Sections};
 use crate::icons::Glyph;
@@ -192,8 +193,13 @@ enum PanelRow {
 }
 
 impl PanelRow {
-    const ALL: [PanelRow; 5] =
-        [PanelRow::Labels, PanelRow::Captions, PanelRow::Backend, PanelRow::Budget, PanelRow::Workers];
+    const ALL: [PanelRow; 5] = [
+        PanelRow::Labels,
+        PanelRow::Captions,
+        PanelRow::Backend,
+        PanelRow::Budget,
+        PanelRow::Workers,
+    ];
 }
 
 /// The panel's memory budget steps by powers of two within these bounds,
@@ -236,7 +242,9 @@ pub type Snapshot = fn(&std::path::Path, u32, u32, &[u8]) -> Result<(), String>;
 /// Open the gallery window. Blocks until it is closed.
 pub fn run(config: Config) -> iced::Result {
     let title = config.title.clone();
-    let size = config.window.map_or(DEFAULT_WINDOW, |(w, h)| Size::new(w, h));
+    let size = config
+        .window
+        .map_or(DEFAULT_WINDOW, |(w, h)| Size::new(w, h));
     iced::application(
         move || Gallery::new(config.clone()),
         Gallery::update,
@@ -518,14 +526,22 @@ impl Gallery {
         let script =
             (!config.edit_script.is_empty()).then(|| config.edit_script.iter().cloned().collect());
         let folders = folders_covering(&config.folders, n);
-        let config_window = config.window.map_or(DEFAULT_WINDOW, |(w, h)| Size::new(w, h));
-        let prefs = config.prefs_path.as_deref().map(Presentation::load).unwrap_or_default();
+        let config_window = config
+            .window
+            .map_or(DEFAULT_WINDOW, |(w, h)| Size::new(w, h));
+        let prefs = config
+            .prefs_path
+            .as_deref()
+            .map(Presentation::load)
+            .unwrap_or_default();
         let perf = config.performance.settings.clone();
         let perf_note = config
             .performance
             .load_error
             .as_ref()
-            .map_or_else(String::new, |e| format!("Settings file unreadable, using the defaults: {e}"));
+            .map_or_else(String::new, |e| {
+                format!("Settings file unreadable, using the defaults: {e}")
+            });
         let mut folder_of = vec![0; n];
         for (f, folder) in folders.iter().enumerate() {
             for i in folder.range.clone() {
@@ -614,7 +630,11 @@ impl Gallery {
     /// The grid's layout at cell size `cell`, with this window's header and,
     /// if captions are on, room for them.
     fn layout_at(&self, cell: f32) -> Sections {
-        let caption = if self.prefs.captions { (self.metrics.text.small * 1.6).round() } else { 0.0 };
+        let caption = if self.prefs.captions {
+            (self.metrics.text.small * 1.6).round()
+        } else {
+            0.0
+        };
         layout(&self.sections, cell, self.metrics.header_h, caption)
     }
 
@@ -638,7 +658,11 @@ impl Gallery {
             },
         };
         if self.script.is_some() {
-            println!("EDIT prefs labels={} captions={} {saved}", on_off(p.labels), on_off(p.captions));
+            println!(
+                "EDIT prefs labels={} captions={} {saved}",
+                on_off(p.labels),
+                on_off(p.captions)
+            );
         } else if saved.starts_with("could not") {
             self.status = format!("Preferences {saved}");
         }
@@ -659,21 +683,38 @@ impl Gallery {
                         backend_name(b),
                         backend_name(sel.active)
                     ),
-                    None => format!("{}: every operation runs on the {}.", backend_name(b), backend_name(sel.active)),
+                    None => format!(
+                        "{}: every operation runs on the {}.",
+                        backend_name(b),
+                        backend_name(sel.active)
+                    ),
                 }
             }
             PerfSet::Budget(mb) => {
                 next.memory_budget_mb = mb.unwrap_or(self.perf_default.memory_budget_mb).max(1);
-                match self.config.loader.set_memory_budget_mb(next.memory_budget_mb) {
-                    Ok(()) => format!("Thumbnail cache budget now {} MiB, applied at once.", next.memory_budget_mb),
-                    Err(e) => format!("Budget saved as {} MiB but not applied: {e}.", next.memory_budget_mb),
+                match self
+                    .config
+                    .loader
+                    .set_memory_budget_mb(next.memory_budget_mb)
+                {
+                    Ok(()) => format!(
+                        "Thumbnail cache budget now {} MiB, applied at once.",
+                        next.memory_budget_mb
+                    ),
+                    Err(e) => format!(
+                        "Budget saved as {} MiB but not applied: {e}.",
+                        next.memory_budget_mb
+                    ),
                 }
             }
             PerfSet::Workers(n) => {
                 next.worker_threads = n.unwrap_or(self.perf_default.worker_threads).max(1);
                 self.pipeline.set_workers(next.worker_threads);
                 let n = next.worker_threads;
-                format!("{n} decode thread{}, applied at once.", if n == 1 { "" } else { "s" })
+                format!(
+                    "{n} decode thread{}, applied at once.",
+                    if n == 1 { "" } else { "s" }
+                )
             }
         };
         self.perf = next;
@@ -694,15 +735,29 @@ impl Gallery {
             PanelRow::Labels => Message::Labels(!self.prefs.labels),
             PanelRow::Captions => Message::Captions(!self.prefs.captions),
             PanelRow::Backend => {
-                const ORDER: [ComputeBackend; 3] = [ComputeBackend::Auto, ComputeBackend::Cpu, ComputeBackend::Gpu];
-                let at = ORDER.iter().position(|&b| b == self.perf.backend).unwrap_or(0);
+                const ORDER: [ComputeBackend; 3] = [
+                    ComputeBackend::Auto,
+                    ComputeBackend::Cpu,
+                    ComputeBackend::Gpu,
+                ];
+                let at = ORDER
+                    .iter()
+                    .position(|&b| b == self.perf.backend)
+                    .unwrap_or(0);
                 let to = if up { (at + 1) % 3 } else { (at + 2) % 3 };
                 Message::Perf(PerfSet::Backend(ORDER[to]))
             }
-            PanelRow::Budget => Message::Perf(PerfSet::Budget(Some(budget_step(self.perf.memory_budget_mb, up)))),
+            PanelRow::Budget => Message::Perf(PerfSet::Budget(Some(budget_step(
+                self.perf.memory_budget_mb,
+                up,
+            )))),
             PanelRow::Workers => {
                 let n = self.perf.worker_threads;
-                Message::Perf(PerfSet::Workers(Some(if up { (n + 1).min(WORKERS_MAX) } else { n.saturating_sub(1).max(1) })))
+                Message::Perf(PerfSet::Workers(Some(if up {
+                    (n + 1).min(WORKERS_MAX)
+                } else {
+                    n.saturating_sub(1).max(1)
+                })))
             }
         })
     }
@@ -715,7 +770,9 @@ impl Gallery {
         let n = PanelRow::ALL.len();
         let change = match key {
             Key::Named(Named::Escape) => return self.update(Message::Panel(false)),
-            Key::Named(Named::ArrowUp) => return self.update(Message::PanelFocus(PanelRow::ALL[(at + n - 1) % n])),
+            Key::Named(Named::ArrowUp) => {
+                return self.update(Message::PanelFocus(PanelRow::ALL[(at + n - 1) % n]))
+            }
             Key::Named(Named::ArrowDown | Named::Tab) => {
                 return self.update(Message::PanelFocus(PanelRow::ALL[(at + 1) % n]))
             }
@@ -724,7 +781,9 @@ impl Gallery {
             Key::Character(c) if c.eq_ignore_ascii_case("d") => match row {
                 PanelRow::Labels => Some(Message::Labels(Presentation::default().labels)),
                 PanelRow::Captions => Some(Message::Captions(Presentation::default().captions)),
-                PanelRow::Backend => Some(Message::Perf(PerfSet::Backend(self.perf_default.backend))),
+                PanelRow::Backend => {
+                    Some(Message::Perf(PerfSet::Backend(self.perf_default.backend)))
+                }
                 PanelRow::Budget => Some(Message::Perf(PerfSet::Budget(None))),
                 PanelRow::Workers => Some(Message::Perf(PerfSet::Workers(None))),
             },
@@ -836,7 +895,11 @@ impl Gallery {
             Message::Frame => {
                 let batch: Vec<Loaded> =
                     std::iter::from_fn(|| self.results.try_recv().ok()).collect();
-                let loaded = if batch.is_empty() { Task::none() } else { self.on_loaded(batch) };
+                let loaded = if batch.is_empty() {
+                    Task::none()
+                } else {
+                    self.on_loaded(batch)
+                };
                 if self.settle > 0 || self.shot.is_some() {
                     Task::batch([loaded, self.settle_frame()])
                 } else {
@@ -1072,7 +1135,9 @@ impl Gallery {
                     self.settle = SETTLE_FRAMES;
                 }
                 // A move to another display can change the scale factor.
-                window::latest().and_then(window::scale_factor).map(Message::ScaleFactor)
+                window::latest()
+                    .and_then(window::scale_factor)
+                    .map(Message::ScaleFactor)
             }
             Message::ScaleFactor(sf) => {
                 if sf != self.metrics.scale_factor {
@@ -1080,8 +1145,14 @@ impl Gallery {
                 }
                 Task::none()
             }
-            Message::Labels(on) => self.set_prefs(Presentation { labels: on, ..self.prefs }),
-            Message::Captions(on) => self.set_prefs(Presentation { captions: on, ..self.prefs }),
+            Message::Labels(on) => self.set_prefs(Presentation {
+                labels: on,
+                ..self.prefs
+            }),
+            Message::Captions(on) => self.set_prefs(Presentation {
+                captions: on,
+                ..self.prefs
+            }),
             Message::Panel(open) => {
                 self.menu = None;
                 self.panel = open.then_some(self.panel.unwrap_or(PanelRow::Labels));
@@ -1758,11 +1829,17 @@ impl Gallery {
                 Task::none()
             }
             EditStep::Labels(on) => {
-                let t = self.set_prefs(Presentation { labels: on, ..self.prefs });
+                let t = self.set_prefs(Presentation {
+                    labels: on,
+                    ..self.prefs
+                });
                 Task::batch([t, self.script_idle()])
             }
             EditStep::Captions(on) => {
-                let t = self.set_prefs(Presentation { captions: on, ..self.prefs });
+                let t = self.set_prefs(Presentation {
+                    captions: on,
+                    ..self.prefs
+                });
                 Task::batch([t, self.script_idle()])
             }
             EditStep::Perf(change) => {
@@ -1810,7 +1887,11 @@ impl Gallery {
                 let set = match want {
                     WindowStep::Full => {
                         self.fullscreen = !self.fullscreen;
-                        let mode = if self.fullscreen { window::Mode::Fullscreen } else { window::Mode::Windowed };
+                        let mode = if self.fullscreen {
+                            window::Mode::Fullscreen
+                        } else {
+                            window::Mode::Windowed
+                        };
                         window::latest().and_then(move |id| window::set_mode(id, mode))
                     }
                     WindowStep::Size(w, h) if Size::new(w, h) == self.window => {
@@ -2307,7 +2388,11 @@ impl CellSource for Gallery {
                 action("Collage", None, "No collage engine yet"),
                 action("Movie", None, "No movie maker yet"),
                 action("Star", Some(Glyph::Star), "Stars have no model yet"),
-                action("Save", None, "Edits save themselves to .picasa.ini as you make them"),
+                action(
+                    "Save",
+                    None,
+                    "Edits save themselves to .picasa.ini as you make them",
+                ),
                 action("Share", None, shell::NO_WEB),
             ],
             prompt: "Add a description".into(),
@@ -2404,7 +2489,12 @@ fn on_off(on: bool) -> &'static str {
 /// thumbnail, 0 when captions are off.
 fn layout(sections: &[(usize, usize)], cell: f32, header: f32, caption: f32) -> Sections {
     Sections {
-        spec: GridSpec { item_count: 0, cell, gap: GAP, caption },
+        spec: GridSpec {
+            item_count: 0,
+            cell,
+            gap: GAP,
+            caption,
+        },
         header,
         lens: sections.iter().map(|&(_, n)| n).collect(),
     }
@@ -2494,7 +2584,10 @@ mod tests {
         }
         fn cache_status(&self) -> Option<crate::loader::CacheStatus> {
             let mb = *self.0.lock().unwrap();
-            Some(crate::loader::CacheStatus { budget_bytes: Some(mb << 20), ..Default::default() })
+            Some(crate::loader::CacheStatus {
+                budget_bytes: Some(mb << 20),
+                ..Default::default()
+            })
         }
         fn set_memory_budget_mb(&self, mb: u64) -> Result<(), String> {
             *self.0.lock().unwrap() = mb;
@@ -2510,7 +2603,12 @@ mod tests {
         fn save(&self, _: &std::path::Path, _: &EditStack) -> Result<(), String> {
             Ok(())
         }
-        fn export(&self, _: &std::path::Path, _: &EditStack, _: MetadataChoice) -> Result<PathBuf, String> {
+        fn export(
+            &self,
+            _: &std::path::Path,
+            _: &EditStack,
+            _: MetadataChoice,
+        ) -> Result<PathBuf, String> {
             Err("no export in this test".into())
         }
     }
@@ -2519,9 +2617,15 @@ mod tests {
         Message::Key(keyboard::Event::KeyPressed {
             modified_key: key.clone(),
             key,
-            physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
             location: keyboard::Location::Standard,
-            modifiers: if command { keyboard::Modifiers::COMMAND } else { keyboard::Modifiers::empty() },
+            modifiers: if command {
+                keyboard::Modifiers::COMMAND
+            } else {
+                keyboard::Modifiers::empty()
+            },
             text: None,
             repeat: false,
         })
@@ -2533,7 +2637,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let (prefs_path, perf_path) = (dir.join("presentation.ini"), dir.join("performance.json"));
         let loader = Arc::new(Budgeted(std::sync::Mutex::new(64)));
-        let start = PerformanceSettings { backend: ComputeBackend::Auto, memory_budget_mb: 64, worker_threads: 3 };
+        let start = PerformanceSettings {
+            backend: ComputeBackend::Auto,
+            memory_budget_mb: 64,
+            worker_threads: 3,
+        };
         let (mut g, _) = Gallery::new(Config {
             title: String::new(),
             entries: Vec::new(),
@@ -2544,7 +2652,11 @@ mod tests {
             smoke: false,
             edit_script: Vec::new(),
             prefs_path: Some(prefs_path.clone()),
-            performance: Performance { settings: start, path: Some(perf_path.clone()), load_error: None },
+            performance: Performance {
+                settings: start,
+                path: Some(perf_path.clone()),
+                load_error: None,
+            },
             window: None,
             snapshot: None,
         });
@@ -2556,7 +2668,13 @@ mod tests {
         let _ = g.update(press(named(Named::Space), false));
         let _ = g.update(press(named(Named::ArrowDown), false));
         let _ = g.update(press(named(Named::ArrowRight), false));
-        assert_eq!(g.prefs, Presentation { labels: true, captions: true });
+        assert_eq!(
+            g.prefs,
+            Presentation {
+                labels: true,
+                captions: true
+            }
+        );
 
         // Backend: Right from Auto is CPU, again is GPU, which stays on the CPU.
         let _ = g.update(press(named(Named::ArrowDown), false));
@@ -2564,12 +2682,19 @@ mod tests {
         let _ = g.update(press(named(Named::ArrowRight), false));
         assert_eq!(g.perf.backend, ComputeBackend::Gpu);
         assert_eq!(g.perf.backend_selection().active, ComputeBackend::Cpu);
-        assert!(g.perf_note.contains(grainfold_core::GPU_UNAVAILABLE_REASON), "{}", g.perf_note);
+        assert!(
+            g.perf_note.contains(grainfold_core::GPU_UNAVAILABLE_REASON),
+            "{}",
+            g.perf_note
+        );
 
         // Budget: Right doubles it, and the loader's cache is told at once.
         let _ = g.update(press(named(Named::ArrowDown), false));
         let _ = g.update(press(named(Named::ArrowRight), false));
-        assert_eq!((g.perf.memory_budget_mb, *loader.0.lock().unwrap()), (128, 128));
+        assert_eq!(
+            (g.perf.memory_budget_mb, *loader.0.lock().unwrap()),
+            (128, 128)
+        );
 
         // Workers: Left takes one away, live, in the running pipeline.
         let _ = g.update(press(named(Named::ArrowDown), false));
@@ -2581,10 +2706,20 @@ mod tests {
         assert_eq!(g.panel, None);
 
         // Both files hold what the keyboard set, for the next launch.
-        assert_eq!(Presentation::load(&prefs_path), Presentation { labels: true, captions: true });
+        assert_eq!(
+            Presentation::load(&prefs_path),
+            Presentation {
+                labels: true,
+                captions: true
+            }
+        );
         assert_eq!(
             grainfold_core::try_load(&perf_path).unwrap(),
-            PerformanceSettings { backend: ComputeBackend::Gpu, memory_budget_mb: 128, worker_threads: 2 }
+            PerformanceSettings {
+                backend: ComputeBackend::Gpu,
+                memory_budget_mb: 128,
+                worker_threads: 2
+            }
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -75,7 +75,11 @@ impl ThumbLoader {
     /// Open the cache in `dir` for thumbnails of `edge` pixels, held to the
     /// settings' memory budget. A cache whose files are corrupt is deleted and
     /// started again: it is rebuildable.
-    pub fn open(dir: &Path, edge: u32, settings: &PerformanceSettings) -> Result<ThumbLoader, ThumbError> {
+    pub fn open(
+        dir: &Path,
+        edge: u32,
+        settings: &PerformanceSettings,
+    ) -> Result<ThumbLoader, ThumbError> {
         Ok(ThumbLoader {
             edge,
             state: Mutex::new(State {
@@ -187,7 +191,10 @@ impl Loader for ThumbLoader {
         let mut s = self.lock();
         s.cache.flush().map_err(|e| e.to_string())?;
         s.unflushed = 0;
-        let settings = PerformanceSettings { memory_budget_mb: mb.max(1), ..PerformanceSettings::default() };
+        let settings = PerformanceSettings {
+            memory_budget_mb: mb.max(1),
+            ..PerformanceSettings::default()
+        };
         let fresh = open_cache(s.cache.dir(), &settings).map_err(|e| e.to_string())?;
         let (hits, misses) = s.cache.stats();
         let usage = s.cache.usage();
@@ -204,7 +211,10 @@ impl Loader for ThumbLoader {
 fn open_cache(dir: &Path, settings: &PerformanceSettings) -> Result<ThumbCache, ThumbError> {
     match ThumbCache::open_with_settings(dir, settings) {
         Err(ThumbError::CorruptCache(why)) => {
-            eprintln!("thumbnail cache in {} is corrupt ({why}); rebuilding", dir.display());
+            eprintln!(
+                "thumbnail cache in {} is corrupt ({why}); rebuilding",
+                dir.display()
+            );
             for f in ["thumbs.pack", "thumbs.idx"] {
                 let _ = std::fs::remove_file(dir.join(f));
             }
@@ -331,7 +341,10 @@ mod tests {
 
     /// The counts the tests compare; the cache status is checked on its own.
     fn summary(l: &ThumbLoader) -> Summary {
-        Summary { status: CacheStatus::default(), ..l.finish().unwrap() }
+        Summary {
+            status: CacheStatus::default(),
+            ..l.finish().unwrap()
+        }
     }
 
     #[test]
@@ -536,14 +549,22 @@ mod tests {
                 let p = dir.join(format!("noise{n}.png"));
                 image::RgbaImage::from_fn(256, 256, |_, _| {
                     seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                    image::Rgba([(seed >> 24) as u8, (seed >> 16) as u8, (seed >> 8) as u8, 255])
+                    image::Rgba([
+                        (seed >> 24) as u8,
+                        (seed >> 16) as u8,
+                        (seed >> 8) as u8,
+                        255,
+                    ])
                 })
                 .save(&p)
                 .unwrap();
                 p
             })
             .collect();
-        let tight = PerformanceSettings { memory_budget_mb: 1, ..settings() };
+        let tight = PerformanceSettings {
+            memory_budget_mb: 1,
+            ..settings()
+        };
         let l = ThumbLoader::open(&dir.join("cache"), 256, &tight).unwrap();
         for p in &photos {
             l.load(p, 256).unwrap();
@@ -551,7 +572,10 @@ mod tests {
         let s = l.cache_status().unwrap();
         assert_eq!(s.budget_bytes, Some(1 << 20));
         assert!(s.live_bytes <= 1 << 20, "{s:?}");
-        assert!(s.evictions > 0 && s.entries < 6, "six 256 KiB thumbnails cannot fit 1 MiB: {s:?}");
+        assert!(
+            s.evictions > 0 && s.entries < 6,
+            "six 256 KiB thumbnails cannot fit 1 MiB: {s:?}"
+        );
 
         // Raising the budget keeps what is there; every photo then fits.
         l.set_memory_budget_mb(8).unwrap();
@@ -559,13 +583,23 @@ mod tests {
             l.load(p, 256).unwrap();
         }
         let roomy = l.cache_status().unwrap();
-        assert_eq!((roomy.budget_bytes, roomy.entries), (Some(8 << 20), 6), "{roomy:?}");
-        assert!(roomy.evictions >= s.evictions, "counts carry across the reopen");
+        assert_eq!(
+            (roomy.budget_bytes, roomy.entries),
+            (Some(8 << 20), 6),
+            "{roomy:?}"
+        );
+        assert!(
+            roomy.evictions >= s.evictions,
+            "counts carry across the reopen"
+        );
 
         // Lowering it again evicts at once, before any further insert.
         l.set_memory_budget_mb(1).unwrap();
         let shrunk = l.cache_status().unwrap();
-        assert!(shrunk.live_bytes <= 1 << 20 && shrunk.entries < 6, "{shrunk:?}");
+        assert!(
+            shrunk.live_bytes <= 1 << 20 && shrunk.entries < 6,
+            "{shrunk:?}"
+        );
         assert!(shrunk.evictions > roomy.evictions);
         drop(l);
         std::fs::remove_dir_all(&dir).unwrap();

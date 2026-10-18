@@ -2012,6 +2012,7 @@ name = "grainfold-edit"
 version = "0.1.0"
 dependencies = [
  "grainfold-catalog",
+ "grainfold-image",
  "thiserror 1.0.69",
 ]
 

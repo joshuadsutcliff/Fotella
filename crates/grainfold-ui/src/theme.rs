@@ -128,7 +128,13 @@ pub const HELD: Color = SHARE;
 /// WCAG 2 contrast ratio between two colours, 1 to 21.
 pub fn contrast(a: Color, b: Color) -> f32 {
     fn lum(c: Color) -> f32 {
-        let f = |v: f32| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        let f = |v: f32| {
+            if v <= 0.040_45 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
         0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
     }
     let (x, y) = (lum(a), lum(b));
@@ -161,7 +167,11 @@ pub fn popup(_: &Theme) -> container::Style {
     container::Style::default()
         .background(MENU_BAR)
         .color(INK)
-        .border(Border { color: RULE, width: 1.0, radius: 2.0.into() })
+        .border(Border {
+            color: RULE,
+            width: 1.0,
+            radius: 2.0.into(),
+        })
 }
 
 /// Picasa's flat tool button: no fill until hovered, then a light raised
@@ -171,14 +181,24 @@ pub fn tool(_: &Theme, status: button::Status) -> button::Style {
     let raised = |bg: Color| button::Style {
         background: Some(bg.into()),
         text_color: INK,
-        border: Border { color: RULE, width: 1.0, radius: 3.0.into() },
+        border: Border {
+            color: RULE,
+            width: 1.0,
+            radius: 3.0.into(),
+        },
         ..button::Style::default()
     };
     match status {
         button::Status::Hovered => raised(hex(0xf6f6f6)),
         button::Status::Pressed => raised(hex(0xdadada)),
-        button::Status::Active => button::Style { text_color: INK, ..button::Style::default() },
-        button::Status::Disabled => button::Style { text_color: DISABLED, ..button::Style::default() },
+        button::Status::Active => button::Style {
+            text_color: INK,
+            ..button::Style::default()
+        },
+        button::Status::Disabled => button::Style {
+            text_color: DISABLED,
+            ..button::Style::default()
+        },
     }
 }
 
@@ -187,7 +207,11 @@ pub fn tool_on(_: &Theme, _: button::Status) -> button::Style {
     button::Style {
         background: Some(hex(0xd4dde6).into()),
         text_color: INK,
-        border: Border { color: FIELD_BORDER, width: 1.0, radius: 3.0.into() },
+        border: Border {
+            color: FIELD_BORDER,
+            width: 1.0,
+            radius: 3.0.into(),
+        },
         ..button::Style::default()
     }
 }
@@ -200,8 +224,14 @@ pub fn menu_item(_: &Theme, status: button::Status) -> button::Style {
             text_color: hex(0xffffff),
             ..button::Style::default()
         },
-        button::Status::Disabled => button::Style { text_color: DISABLED, ..button::Style::default() },
-        button::Status::Active => button::Style { text_color: INK, ..button::Style::default() },
+        button::Status::Disabled => button::Style {
+            text_color: DISABLED,
+            ..button::Style::default()
+        },
+        button::Status::Active => button::Style {
+            text_color: INK,
+            ..button::Style::default()
+        },
     }
 }
 
@@ -215,7 +245,11 @@ pub fn rail_row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
         };
         button::Style {
             background: Some(background.into()),
-            text_color: if selected { RAIL_SELECTED_TEXT } else { RAIL_TEXT },
+            text_color: if selected {
+                RAIL_SELECTED_TEXT
+            } else {
+                RAIL_TEXT
+            },
             ..button::Style::default()
         }
     }
@@ -231,7 +265,11 @@ pub fn share(_: &Theme, status: button::Status) -> button::Style {
     button::Style {
         background: Some(bg.into()),
         text_color: hex(0xffffff),
-        border: Border { color: hex(0x2d6e00), width: 1.0, radius: 2.0.into() },
+        border: Border {
+            color: hex(0x2d6e00),
+            width: 1.0,
+            radius: 2.0.into(),
+        },
         ..button::Style::default()
     }
 }
@@ -245,8 +283,16 @@ pub fn raised(_: &Theme, status: button::Status) -> button::Style {
     };
     button::Style {
         background: Some(bg.into()),
-        text_color: if status == button::Status::Disabled { DISABLED } else { INK },
-        border: Border { color: RULE, width: 1.0, radius: 3.0.into() },
+        text_color: if status == button::Status::Disabled {
+            DISABLED
+        } else {
+            INK
+        },
+        border: Border {
+            color: RULE,
+            width: 1.0,
+            radius: 3.0.into(),
+        },
         ..button::Style::default()
     }
 }
@@ -256,8 +302,16 @@ pub fn raised(_: &Theme, status: button::Status) -> button::Style {
 pub fn tab(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| button::Style {
         background: Some(if selected { TOOLBAR } else { TAB_OFF }.into()),
-        text_color: if status == button::Status::Disabled { DISABLED } else { INK },
-        border: Border { color: RULE, width: 1.0, radius: 2.0.into() },
+        text_color: if status == button::Status::Disabled {
+            DISABLED
+        } else {
+            INK
+        },
+        border: Border {
+            color: RULE,
+            width: 1.0,
+            radius: 2.0.into(),
+        },
         ..button::Style::default()
     }
 }

@@ -17,12 +17,15 @@
 use iced::widget::image::FilterMethod;
 use iced::widget::tooltip::Position;
 use iced::widget::{
-    button, column, container, image, mouse_area, opaque, row, scrollable, slider, space, stack, text, text_input,
-    tooltip,
+    button, column, container, image, mouse_area, opaque, row, scrollable, slider, space, stack,
+    text, text_input, tooltip,
 };
 use iced::{mouse, Alignment, Color, ContentFit, Element, Length, Radians, Rotation};
 
-use super::{date_label, file_name, photos, Gallery, MenuId, Message, Slot, CELL_DEFAULT, CELL_MAX, CELL_MIN, GRID_ID};
+use super::{
+    date_label, file_name, photos, Gallery, MenuId, Message, Slot, CELL_DEFAULT, CELL_MAX,
+    CELL_MIN, GRID_ID,
+};
 use crate::edit::RotateDir;
 use crate::icons::{icon, Glyph};
 use crate::metrics::Metrics;
@@ -62,7 +65,14 @@ impl Gallery {
             Some(lb) => (self.edit_nav(lb), self.edit_body(lb)),
             None => (self.toolbar(), self.body()),
         };
-        let shell = column![self.menu_bar(), self.rule(), top, self.rule(), body, self.status_bar()];
+        let shell = column![
+            self.menu_bar(),
+            self.rule(),
+            top,
+            self.rule(),
+            body,
+            self.status_bar()
+        ];
         let mut layers = stack![shell].width(Length::Fill).height(Length::Fill);
         if let Some(menu) = self.menu {
             let list = opaque(self.menu_list(menu));
@@ -74,11 +84,16 @@ impl Gallery {
                 ]
                 .into()
             } else {
-                let at = MENUS.iter().position(|(id, _)| *id == menu).unwrap_or(0) as f32 * m.menu_w + m.gutter;
+                let at = MENUS.iter().position(|(id, _)| *id == menu).unwrap_or(0) as f32
+                    * m.menu_w
+                    + m.gutter;
                 column![space().height(m.menu_h), row![space().width(at), list]].into()
             };
             layers = layers
-                .push(mouse_area(space().width(Length::Fill).height(Length::Fill)).on_press(Message::Menu(None)))
+                .push(
+                    mouse_area(space().width(Length::Fill).height(Length::Fill))
+                        .on_press(Message::Menu(None)),
+                )
                 .push(placed);
         }
         if let Some(focus) = self.panel {
@@ -115,7 +130,9 @@ impl Gallery {
 
     /// A one-pixel line in Picasa's rule grey.
     pub(super) fn rule(&self) -> Element<'_, Message> {
-        container(space().width(Length::Fill).height(self.m().hairline)).style(theme::fill(theme::RULE)).into()
+        container(space().width(Length::Fill).height(self.m().hairline))
+            .style(theme::fill(theme::RULE))
+            .into()
     }
 
     fn menu_bar(&self) -> Element<'_, Message> {
@@ -125,12 +142,19 @@ impl Gallery {
                 .width(m.menu_w)
                 .height(Length::Fill)
                 .padding(0)
-                .style(if self.menu == Some(id) { theme::tool_on } else { theme::tool })
+                .style(if self.menu == Some(id) {
+                    theme::tool_on
+                } else {
+                    theme::tool
+                })
                 .on_press(Message::Menu(Some(id)))
                 .into()
         });
         band(
-            row(titles).padding([0.0, m.gutter]).height(m.menu_h).align_y(Alignment::Center),
+            row(titles)
+                .padding([0.0, m.gutter])
+                .height(m.menu_h)
+                .align_y(Alignment::Center),
             theme::MENU_BAR,
         )
     }
@@ -153,7 +177,12 @@ impl Gallery {
             (false, None) => None,
         };
         let rotate = |dir| {
-            (if in_edit { editable } else { matches!(self.picked, Some(Ok(_))) }).then_some(Message::Rotate(dir))
+            (if in_edit {
+                editable
+            } else {
+                matches!(self.picked, Some(Ok(_)))
+            })
+            .then_some(Message::Rotate(dir))
         };
         let item = |label: &str, on: Option<Message>, why: &'static str| self.item(label, on, why);
         let sep = || self.separator();
@@ -405,7 +434,11 @@ impl Gallery {
         let gear = self.hint(
             button(self.glyph_label(Glyph::Settings, false))
                 .padding(m.pad * 0.5)
-                .style(if settings_open { theme::tool_on } else { theme::tool })
+                .style(if settings_open {
+                    theme::tool_on
+                } else {
+                    theme::tool
+                })
                 .on_press(Message::Menu(Some(MenuId::Settings))),
             "Toolbar settings: button labels, file-name captions and performance (Cmd+comma)",
             Position::Bottom,
@@ -427,7 +460,11 @@ impl Gallery {
         )
         .width(Length::FillPortion(5));
         let bar = row![
-            self.icon_button(Glyph::Import, None, "No import engine yet; grainfold reads the folder it was opened on"),
+            self.icon_button(
+                Glyph::Import,
+                None,
+                "No import engine yet; grainfold reads the folder it was opened on"
+            ),
             self.icon_button(Glyph::AddToAlbum, None, NO_ALBUMS),
             views,
             self.text_tool("\u{25be}", "View Options", None, "No view options yet"),
@@ -450,14 +487,18 @@ impl Gallery {
         let divider = mouse_area(
             row![
                 container(space().width(3.0).height(Length::Fill)).style(theme::fill(theme::RAIL)),
-                container(space().width(m.hairline).height(Length::Fill)).style(theme::fill(theme::RULE)),
+                container(space().width(m.hairline).height(Length::Fill))
+                    .style(theme::fill(theme::RULE)),
             ]
             .height(Length::Fill),
         )
         .on_press(Message::ResizeStart)
         .interaction(mouse::Interaction::ResizingHorizontally);
         row![
-            container(self.left_panel()).width(self.rail_width()).height(Length::Fill).style(theme::fill(theme::RAIL)),
+            container(self.left_panel())
+                .width(self.rail_width())
+                .height(Length::Fill)
+                .style(theme::fill(theme::RAIL)),
             divider,
             self.grid_area(),
         ]
@@ -481,21 +522,36 @@ impl Gallery {
                 .padding([0.0, m.gutter * 0.5])
                 .style(|_, _| button::Style {
                     background: Some(theme::RAIL_HEADER.into()),
-                    border: iced::Border { color: theme::RAIL_HEADER_SHADE, width: 1.0, radius: 0.0.into() },
+                    border: iced::Border {
+                        color: theme::RAIL_HEADER_SHADE,
+                        width: 1.0,
+                        radius: 0.0.into(),
+                    },
                     ..button::Style::default()
                 })
                 .on_press_maybe(on)
         };
-        let arrow = if self.collapsed[0] { "\u{25b8}" } else { "\u{25be}" };
-        let mut col = column![header(format!("{arrow} Folders ({})", self.folders.len()), Some(Message::Collapse(0)))]
-            .spacing(0);
+        let arrow = if self.collapsed[0] {
+            "\u{25b8}"
+        } else {
+            "\u{25be}"
+        };
+        let mut col = column![header(
+            format!("{arrow} Folders ({})", self.folders.len()),
+            Some(Message::Collapse(0))
+        )]
+        .spacing(0);
         if !self.collapsed[0] {
             for (f, folder) in self.folders.iter().enumerate() {
                 // The count always shows; only the name is cut to make room.
                 let count = format!(" ({})", folder.range.len());
                 let full = format!("{}{count}", folder.name);
-                let cut = Metrics::ellipsize(&folder.name, room - Metrics::text_width(&count, m.text.body), m.text.body)
-                    .map(|name| format!("{name}{count}"));
+                let cut = Metrics::ellipsize(
+                    &folder.name,
+                    room - Metrics::text_width(&count, m.text.body),
+                    m.text.body,
+                )
+                .map(|name| format!("{name}{count}"));
                 let row_button = button(
                     container(
                         row![
@@ -515,19 +571,33 @@ impl Gallery {
                 .padding([0.0, m.gutter])
                 .style(theme::rail_row(self.folder == Some(f)))
                 .on_press(Message::PickFolder(Some(f)));
-                col = col.push(if cut.is_some() { self.hint(row_button, full, Position::Right) } else { row_button.into() });
+                col = col.push(if cut.is_some() {
+                    self.hint(row_button, full, Position::Right)
+                } else {
+                    row_button.into()
+                });
             }
         }
-        for (name, why) in [("Albums", NO_ALBUMS), ("People", NO_PEOPLE), ("Places", NO_PLACES)] {
-            col = col.push(self.hint(
-                container(text(format!("\u{25b8} {name} (0)")).size(m.text.header).color(theme::DISABLED))
+        for (name, why) in [
+            ("Albums", NO_ALBUMS),
+            ("People", NO_PEOPLE),
+            ("Places", NO_PLACES),
+        ] {
+            col = col.push(
+                self.hint(
+                    container(
+                        text(format!("\u{25b8} {name} (0)"))
+                            .size(m.text.header)
+                            .color(theme::DISABLED),
+                    )
                     .padding([0.0, m.gutter * 0.5])
                     .height(m.row_h)
                     .align_y(Alignment::Center)
                     .width(Length::Fill),
-                why,
-                Position::Right,
-            ));
+                    why,
+                    Position::Right,
+                ),
+            );
         }
         scrollable(col).height(Length::Fill).into()
     }
@@ -546,7 +616,12 @@ impl Gallery {
             area = area.push(
                 container(
                     row![
-                        text(format!("Showing {}: {}", what.join(", "), photos(self.shown.len()))).size(m.text.body),
+                        text(format!(
+                            "Showing {}: {}",
+                            what.join(", "),
+                            photos(self.shown.len())
+                        ))
+                        .size(m.text.body),
                         button(text("Show all").size(m.text.body))
                             .padding([m.pad * 0.25, m.pad])
                             .style(theme::raised)
@@ -562,8 +637,12 @@ impl Gallery {
         }
         let grid: Element<'_, Message> = if self.shown.is_empty() {
             container(
-                text(if self.config.entries.is_empty() { "No photos in this folder" } else { "No photos match" })
-                    .size(m.text.body),
+                text(if self.config.entries.is_empty() {
+                    "No photos in this folder"
+                } else {
+                    "No photos match"
+                })
+                .size(m.text.body),
             )
             .center(Length::Fill)
             .style(theme::fill(theme::CANVAS))
@@ -571,8 +650,13 @@ impl Gallery {
         } else {
             // The scrollable's padding is the gutter, so the folder icon and
             // the first thumbnail column share it; the header is inset by 0.
-            let style = HeaderStyle { gutter: 0.0, ..HeaderStyle::new(m, self.prefs.labels) };
-            let active = self.folder.and_then(|f| self.sections.iter().position(|&(s, _)| s == f));
+            let style = HeaderStyle {
+                gutter: 0.0,
+                ..HeaderStyle::new(m, self.prefs.labels)
+            };
+            let active = self
+                .folder
+                .and_then(|f| self.sections.iter().position(|&(s, _)| s == f));
             scrollable(
                 container(
                     PhotoGrid::new(self.layout(), self)
@@ -594,7 +678,10 @@ impl Gallery {
             })
             .into()
         };
-        area.push(grid).width(Length::Fill).height(Length::Fill).into()
+        area.push(grid)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
     /// The facts strip's text: `Folder > file`, date, pixel size, file size,
@@ -609,8 +696,11 @@ impl Gallery {
                 self.failed
             );
         };
-        let mut parts =
-            vec![format!("{} > {}", self.folders[self.folder_of[i]].name, file_name(&self.config.entries[i].path))];
+        let mut parts = vec![format!(
+            "{} > {}",
+            self.folders[self.folder_of[i]].name,
+            file_name(&self.config.entries[i].path)
+        )];
         if let Some((_, f)) = self.facts.as_ref().filter(|(f, _)| *f == i) {
             parts.extend(f.modified.map(|m| date_label(Some(m))));
             parts.extend(f.info.dimensions.map(|(w, h)| format!("{w}x{h} pixels")));
@@ -645,9 +735,14 @@ impl Gallery {
             (true, 0) => "exports keep metadata".to_owned(),
             (true, n) => format!("{n} marked STRIP"),
         };
-        let action = self.lightbox.as_ref().map_or(self.status.as_str(), |lb| lb.status.as_str());
-        let notes: Vec<&str> =
-            [self.album_status.as_str(), action, metadata.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
+        let action = self
+            .lightbox
+            .as_ref()
+            .map_or(self.status.as_str(), |lb| lb.status.as_str());
+        let notes: Vec<&str> = [self.album_status.as_str(), action, metadata.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect();
         let notes = notes.join("  |  ");
         // The facts get the room left of the notes; whichever is too long is
         // cut, and shown whole on hover.
@@ -658,9 +753,19 @@ impl Gallery {
         let strip = container(
             row![
                 space().width(left - m.gutter),
-                self.fitted(facts, width - notes_w - m.gutter * 2.0, m.text.small, theme::STRIP_TEXT),
+                self.fitted(
+                    facts,
+                    width - notes_w - m.gutter * 2.0,
+                    m.text.small,
+                    theme::STRIP_TEXT
+                ),
                 space().width(Length::Fill),
-                self.fitted(notes, notes_w, m.text.small, Color::from_rgb8(0xe4, 0xee, 0xf6)),
+                self.fitted(
+                    notes,
+                    notes_w,
+                    m.text.small,
+                    Color::from_rgb8(0xe4, 0xee, 0xf6)
+                ),
             ]
             .spacing(m.gutter)
             .padding([0.0, m.gutter])
@@ -675,19 +780,34 @@ impl Gallery {
             space().width(m.tray_thumb).height(m.tray_thumb).into()
         } else {
             scrollable(row(tray.iter().map(|&i| self.tray_thumb(i))).spacing(m.pad))
-                .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3)))
+                .direction(scrollable::Direction::Horizontal(
+                    scrollable::Scrollbar::new().width(3).scroller_width(3),
+                ))
                 .height(m.tray_thumb + 6.0)
                 .into()
         };
-        let label = if self.held.is_empty() { "Selection".to_owned() } else { format!("Selection, {} held", self.held.len()) };
+        let label = if self.held.is_empty() {
+            "Selection".to_owned()
+        } else {
+            format!("Selection, {} held", self.held.len())
+        };
         let can_hold = self.selected.is_some_and(|i| !self.held.contains(&i));
         let tray_box = container(
             row![
                 thumbs,
-                container(text(label).size(m.text.body).color(theme::TRAY_LABEL)).center_x(Length::Fill),
+                container(text(label).size(m.text.body).color(theme::TRAY_LABEL))
+                    .center_x(Length::Fill),
                 column![
-                    self.icon_button(Glyph::Hold, can_hold.then_some(Message::Hold), "Select a photo that is not already held"),
-                    self.icon_button(Glyph::Clear, (!self.held.is_empty()).then_some(Message::ClearTray), "Nothing is held"),
+                    self.icon_button(
+                        Glyph::Hold,
+                        can_hold.then_some(Message::Hold),
+                        "Select a photo that is not already held"
+                    ),
+                    self.icon_button(
+                        Glyph::Clear,
+                        (!self.held.is_empty()).then_some(Message::ClearTray),
+                        "Nothing is held"
+                    ),
                     self.icon_button(Glyph::Album, None, NO_ALBUMS),
                 ]
                 .spacing(0)
@@ -714,17 +834,28 @@ impl Gallery {
         let (export, export_why) = if in_edit {
             let lb = self.lightbox.as_ref();
             let ready = lb.is_some_and(|lb| !lb.exporting && lb.base.is_some() && lb.stack.is_ok());
-            (ready.then_some(Message::Export), "The photo is still opening, exporting, or not editable")
+            (
+                ready.then_some(Message::Export),
+                "The photo is still opening, exporting, or not editable",
+            )
         } else {
             (
                 (!self.album_running && !tray.is_empty()).then_some(Message::ExportTray),
-                if self.album_running { "An export is running" } else { "Select or hold a photo first" },
+                if self.album_running {
+                    "An export is running"
+                } else {
+                    "Select or hold a photo first"
+                },
             )
         };
         // Picasa's Share is the widest button in the row, 110 of 2560 px.
         let share = self.hint(
             button(container(self.glyph_label(Glyph::Share, false)).center_x(Length::Fill))
-                .width((m.icon * 5.5).max(self.window.width * 0.043).min(m.icon * 8.0))
+                .width(
+                    (m.icon * 5.5)
+                        .max(self.window.width * 0.043)
+                        .min(m.icon * 8.0),
+                )
                 .padding([m.pad * 0.5, m.pad])
                 .style(theme::share),
             format!("Share: {NO_WEB}"),
@@ -733,8 +864,16 @@ impl Gallery {
         let actions = column![
             row![
                 self.icon_button(Glyph::Star, None, NO_STARS),
-                self.icon_button(Glyph::RotateLeft, can_rotate.then_some(Message::Rotate(RotateDir::Left)), rotate_why),
-                self.icon_button(Glyph::RotateRight, can_rotate.then_some(Message::Rotate(RotateDir::Right)), rotate_why),
+                self.icon_button(
+                    Glyph::RotateLeft,
+                    can_rotate.then_some(Message::Rotate(RotateDir::Left)),
+                    rotate_why
+                ),
+                self.icon_button(
+                    Glyph::RotateRight,
+                    can_rotate.then_some(Message::Rotate(RotateDir::Right)),
+                    rotate_why
+                ),
             ]
             .spacing(m.hairline),
             row![
@@ -751,13 +890,28 @@ impl Gallery {
         let mut right = row![].spacing(m.pad).align_y(Alignment::Center);
         if in_edit {
             right = right
-                .push(self.text_tool("\u{25a2}", "Single View", None, "Single view is the only view; there is no other to switch to"))
-                .push(self.text_tool("1:1", "Actual Size", None, "Zooming the photo is not built yet"));
+                .push(self.text_tool(
+                    "\u{25a2}",
+                    "Single View",
+                    None,
+                    "Single view is the only view; there is no other to switch to",
+                ))
+                .push(self.text_tool(
+                    "1:1",
+                    "Actual Size",
+                    None,
+                    "Zooming the photo is not built yet",
+                ));
         }
         let slider_w = m.icon * 6.0;
         let zoom: Element<'_, Message> = if in_edit {
             self.hint(
-                row![icon(Glyph::Zoom, m.icon, true), off_slider(0.0, slider_w, m)].spacing(m.pad).align_y(Alignment::Center),
+                row![
+                    icon(Glyph::Zoom, m.icon, true),
+                    off_slider(0.0, slider_w, m)
+                ]
+                .spacing(m.pad)
+                .align_y(Alignment::Center),
                 "Zoom: zooming the photo is not built yet",
                 Position::Top,
             )
@@ -783,9 +937,12 @@ impl Gallery {
 
         let tray_row = row![
             tray_box,
-            container(space().width(m.hairline).height(Length::Fill)).style(theme::fill(theme::RULE)),
+            container(space().width(m.hairline).height(Length::Fill))
+                .style(theme::fill(theme::RULE)),
             container(
-                row![actions, space().width(Length::Fill), right].spacing(m.gutter).align_y(Alignment::Center)
+                row![actions, space().width(Length::Fill), right]
+                    .spacing(m.gutter)
+                    .align_y(Alignment::Center)
             )
             .padding([0.0, m.gutter])
             .height(Length::Fill)
@@ -806,7 +963,9 @@ impl Gallery {
                 .height(edge)
                 .content_fit(ContentFit::Contain)
                 .filter_method(FilterMethod::Linear)
-                .rotation(Rotation::Solid(Radians(f32::from(self.turns[i]) * std::f32::consts::FRAC_PI_2)))
+                .rotation(Rotation::Solid(Radians(
+                    f32::from(self.turns[i]) * std::f32::consts::FRAC_PI_2,
+                )))
                 .into(),
             _ => space().width(edge).height(edge).into(),
         };
@@ -814,11 +973,13 @@ impl Gallery {
         container(inner)
             .padding(1)
             .style(move |_| {
-                container::Style::default().background(theme::TRAY).border(iced::Border {
-                    color: if held { theme::HELD } else { theme::RULE },
-                    width: if held { 2.0 } else { 1.0 },
-                    radius: 2.0.into(),
-                })
+                container::Style::default()
+                    .background(theme::TRAY)
+                    .border(iced::Border {
+                        color: if held { theme::HELD } else { theme::RULE },
+                        width: if held { 2.0 } else { 1.0 },
+                        radius: 2.0.into(),
+                    })
             })
             .into()
     }
@@ -841,12 +1002,24 @@ impl Gallery {
     /// An icon, and its name beside it when labels are on.
     pub(super) fn glyph_label<'a>(&self, g: Glyph, dim: bool) -> Element<'a, Message> {
         let m = self.m();
-        let colour = if g == Glyph::Share { Color::WHITE } else if dim { theme::DISABLED } else { theme::INK };
+        let colour = if g == Glyph::Share {
+            Color::WHITE
+        } else if dim {
+            theme::DISABLED
+        } else {
+            theme::INK
+        };
         if self.prefs.labels {
-            row![icon(g, m.icon, dim), text(g.name()).size(m.text.small).color(colour).wrapping(text::Wrapping::None)]
-                .spacing(m.pad * 0.75)
-                .align_y(Alignment::Center)
-                .into()
+            row![
+                icon(g, m.icon, dim),
+                text(g.name())
+                    .size(m.text.small)
+                    .color(colour)
+                    .wrapping(text::Wrapping::None)
+            ]
+            .spacing(m.pad * 0.75)
+            .align_y(Alignment::Center)
+            .into()
         } else {
             icon(g, m.icon, dim).into()
         }
@@ -854,11 +1027,23 @@ impl Gallery {
 
     /// An icon button: enabled with a message and its name on hover, or
     /// drawn dimmed with its name and why it is disabled.
-    pub(super) fn icon_button<'a>(&self, g: Glyph, on: Option<Message>, why: &'a str) -> Element<'a, Message> {
+    pub(super) fn icon_button<'a>(
+        &self,
+        g: Glyph,
+        on: Option<Message>,
+        why: &'a str,
+    ) -> Element<'a, Message> {
         let m = self.m();
         let enabled = on.is_some();
-        let b = button(self.glyph_label(g, !enabled)).padding(m.pad * 0.5).style(theme::tool).on_press_maybe(on);
-        let tip = if enabled { g.name().to_owned() } else { format!("{}: {why}", g.name()) };
+        let b = button(self.glyph_label(g, !enabled))
+            .padding(m.pad * 0.5)
+            .style(theme::tool)
+            .on_press_maybe(on);
+        let tip = if enabled {
+            g.name().to_owned()
+        } else {
+            format!("{}: {why}", g.name())
+        };
         self.hint(b, tip, Position::Bottom)
     }
 
@@ -866,10 +1051,14 @@ impl Gallery {
     fn icon_on<'a>(&self, g: Glyph, why: &'a str) -> Element<'a, Message> {
         let m = self.m();
         self.hint(
-            container(self.glyph_label(g, false)).padding(m.pad * 0.5).style(|t| {
-                let b = theme::tool_on(t, button::Status::Active);
-                container::Style::default().background(b.background.unwrap_or(Color::TRANSPARENT.into())).border(b.border)
-            }),
+            container(self.glyph_label(g, false))
+                .padding(m.pad * 0.5)
+                .style(|t| {
+                    let b = theme::tool_on(t, button::Status::Active);
+                    container::Style::default()
+                        .background(b.background.unwrap_or(Color::TRANSPARENT.into()))
+                        .border(b.border)
+                }),
             format!("{}: {why}", g.name()),
             Position::Bottom,
         )
@@ -888,24 +1077,47 @@ impl Gallery {
         let enabled = on.is_some();
         let colour = if enabled { theme::INK } else { theme::DISABLED };
         let face: Element<'a, Message> = if self.prefs.labels {
-            row![text(glyph).size(m.text.body).color(colour), text(name).size(m.text.small).color(colour)]
-                .spacing(m.pad * 0.75)
-                .align_y(Alignment::Center)
-                .into()
+            row![
+                text(glyph).size(m.text.body).color(colour),
+                text(name).size(m.text.small).color(colour)
+            ]
+            .spacing(m.pad * 0.75)
+            .align_y(Alignment::Center)
+            .into()
         } else {
-            container(text(glyph).size(m.text.body).color(colour)).center_x(m.icon).into()
+            container(text(glyph).size(m.text.body).color(colour))
+                .center_x(m.icon)
+                .into()
         };
-        let b = button(face).padding(m.pad * 0.5).style(theme::tool).on_press_maybe(on);
-        self.hint(b, if enabled { name.to_owned() } else { format!("{name}: {why}") }, Position::Bottom)
+        let b = button(face)
+            .padding(m.pad * 0.5)
+            .style(theme::tool)
+            .on_press_maybe(on);
+        self.hint(
+            b,
+            if enabled {
+                name.to_owned()
+            } else {
+                format!("{name}: {why}")
+            },
+            Position::Bottom,
+        )
     }
 
     /// `s` at `size`, cut with an ellipsis to `width` if it must be, with the
     /// whole text on hover when it was cut.
     fn fitted<'a>(&self, s: String, width: f32, size: f32, colour: Color) -> Element<'a, Message> {
         match Metrics::ellipsize(&s, width.max(size * 3.0), size) {
-            None => text(s).size(size).color(colour).wrapping(text::Wrapping::None).into(),
+            None => text(s)
+                .size(size)
+                .color(colour)
+                .wrapping(text::Wrapping::None)
+                .into(),
             Some(cut) => self.hint(
-                text(cut).size(size).color(colour).wrapping(text::Wrapping::None),
+                text(cut)
+                    .size(size)
+                    .color(colour)
+                    .wrapping(text::Wrapping::None),
                 s,
                 Position::Top,
             ),
@@ -916,11 +1128,15 @@ impl Gallery {
     fn item<'a>(&self, label: &str, on: Option<Message>, why: &'a str) -> Element<'a, Message> {
         let m = self.m();
         let enabled = on.is_some();
-        let b = button(text(label.to_owned()).size(m.text.body).wrapping(text::Wrapping::None))
-            .width(Length::Fill)
-            .padding([(m.row_h - m.text.body * 1.3) / 2.0, m.gutter])
-            .style(theme::menu_item)
-            .on_press_maybe(on.map(|msg| Message::Pick(Box::new(msg))));
+        let b = button(
+            text(label.to_owned())
+                .size(m.text.body)
+                .wrapping(text::Wrapping::None),
+        )
+        .width(Length::Fill)
+        .padding([(m.row_h - m.text.body * 1.3) / 2.0, m.gutter])
+        .style(theme::menu_item)
+        .on_press_maybe(on.map(|msg| Message::Pick(Box::new(msg))));
         if enabled {
             b.into()
         } else {
@@ -930,9 +1146,12 @@ impl Gallery {
 
     fn separator<'a>(&self) -> Element<'a, Message> {
         let m = self.m();
-        container(container(space().width(Length::Fill).height(m.hairline)).style(theme::fill(theme::RULE_SOFT)))
-            .padding([m.pad * 0.5, m.pad])
-            .into()
+        container(
+            container(space().width(Length::Fill).height(m.hairline))
+                .style(theme::fill(theme::RULE_SOFT)),
+        )
+        .padding([m.pad * 0.5, m.pad])
+        .into()
     }
 }
 
@@ -945,8 +1164,14 @@ pub(super) fn size_label(bytes: u64) -> String {
     }
 }
 
-pub(super) fn band<'a>(content: impl Into<Element<'a, Message>>, color: Color) -> Element<'a, Message> {
-    container(content).width(Length::Fill).style(theme::fill(color)).into()
+pub(super) fn band<'a>(
+    content: impl Into<Element<'a, Message>>,
+    color: Color,
+) -> Element<'a, Message> {
+    container(content)
+        .width(Length::Fill)
+        .style(theme::fill(color))
+        .into()
 }
 
 fn check(on: bool) -> &'static str {
@@ -962,17 +1187,22 @@ pub(super) fn off_slider<'a>(at: f32, width: f32, m: &Metrics) -> Element<'a, Me
     let knob_w = (m.icon * 0.6).round();
     let track = container(space().width(width).height(3)).style(theme::fill(theme::RULE));
     let knob = container(space().width(knob_w).height(m.icon * 0.85)).style(|_| {
-        container::Style::default().background(theme::TRAY).border(iced::Border {
-            color: theme::RULE,
-            width: 1.0,
-            radius: 2.0.into(),
-        })
+        container::Style::default()
+            .background(theme::TRAY)
+            .border(iced::Border {
+                color: theme::RULE,
+                width: 1.0,
+                radius: 2.0.into(),
+            })
     });
     stack![
         container(track).height(m.icon).align_y(Alignment::Center),
-        container(row![space().width((width - knob_w) * at.clamp(0.0, 1.0)), knob])
-            .height(m.icon)
-            .align_y(Alignment::Center),
+        container(row![
+            space().width((width - knob_w) * at.clamp(0.0, 1.0)),
+            knob
+        ])
+        .height(m.icon)
+        .align_y(Alignment::Center),
     ]
     .into()
 }
