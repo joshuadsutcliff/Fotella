@@ -261,3 +261,51 @@ describing the modern layer as additive on top of it was double counting.
 Vote AGREE or DISAGREE on this document as a whole. If you DISAGREE, state precisely which numbered section
 and what change makes it acceptable. Unanimity is required before any code is written. Silence is not
 agreement.
+
+## 15. Added after ratification
+
+Three blocks arrived from Josh on 2026-10-17 and 2026-10-18. They attach to the ratified sequence rather
+than replacing it. Numbering follows the sequence in section 13.
+
+### 15.1 Interface parity, scales with the window. Attaches to step 1 and step 3.
+
+- Every element measured against the real Picasa captures and expressed as a scalable metric, not a magic
+  number. Must respond dynamically to display resolution and window size. This is the largest open item in
+  `docs/TODO.md`.
+- Palette matches Picasa: pale grey surfaces, blue selection, muted blue strip, green primary actions. The
+  current dark theme is the largest single visual difference from the reference.
+- Icon buttons by default, with labels togglable. Filename captions off by default, togglable in the same
+  place. Both toggles live in a new toolbar settings menu, which also hosts the performance controls in
+  15.2.
+- Supersedes nothing in section 4. Section 4 fixed the layout; this fixes the measurement and the tokens.
+
+### 15.2 Performance settings. Attaches to step 3 and to section 2's decode-isolation rule.
+
+- CPU or GPU execution, user selectable, in the manner of Adobe's applications. This is a user-facing
+  switch over the existing decoder and op dispatch, not a new pipeline. Inference: `wgpu` is already the
+  assumed backend for the video work in section 6, so a GPU path has a home; the ops that can actually run
+  on it must be named rather than implied.
+- A memory budget the user can raise or lower, likewise user-facing. It bounds the thumbnail cache, the
+  decode worker count and the resident index. The measured baseline to design against is a cold pass over
+  1,127 photos at about 498 MB resident with 9 workers.
+- Both settings persist across restarts and are visible in one place. The toolbar settings menu in 15.1 is
+  that place unless review decides otherwise.
+- Section 7 already requires the application to report which processor a face model actually used. The same
+  rule applies here: report the real backend per operation, do not claim the whole program moved to the GPU.
+
+### 15.3 Film grain determinism. Attaches to step 3 as a defect, not a feature.
+
+- `grainfold-image/src/ops.rs:229` seeds the grain from an FNV-1a hash of the operation's input buffer rather
+  than the source photo's identity. Two confirmed consequences: an earlier operation changes the grain, and
+  a downscaled preview hashes differently from a full-size export so the two never agree. Round 11 reported
+  the opposite and that report is wrong.
+- Required fix: seed from the source photo's identity. The preview and the export must then agree at any
+  preview scale, and changing an earlier operation must not reshuffle the grain.
+- This is a correctness item ahead of the remaining eight effects in step 3, because the same seeding rule is
+  shared by the noise-shaped ops.
+
+### 15.4 Effect of this addition on the sequence and the estimate
+
+Steps 1 to 3 absorb 15.1 and 15.2 as user-facing work over machinery that largely exists. 15.3 is a bug fix
+inside step 3. No step is added and the 11 to 15 engineer-month total in section 13 stands unchanged;
+inference, since neither block was costed independently by the council.
