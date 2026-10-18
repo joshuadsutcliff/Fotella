@@ -22,7 +22,7 @@ use iced::{Alignment, Color, ContentFit, Element, Length};
 use super::shell::{band, off_slider, NO_WEB};
 use super::{Gallery, Lightbox, Message, Slot, EFFECTS, HIST_BINS};
 use crate::edit::EditTab;
-use crate::icons::Glyph;
+use crate::icons::{icon, Glyph};
 use crate::metrics::Metrics;
 use crate::theme;
 use grainfold_edit::OpKind;
@@ -51,9 +51,9 @@ const TUNING: [(&str, &str); 5] = [
 ];
 
 /// Picasa 3.9's fourth and fifth tabs: two more pages of effects.
-const MORE_TABS: [(&str, &str); 2] = [
-    ("Effects 2", "Picasa's second effects page; no engine for its effects yet"),
-    ("Effects 3", "Picasa's third effects page; no engine for its effects yet"),
+const MORE_TABS: [(&str, &str, Glyph); 2] = [
+    ("Effects 2", "Picasa's second effects page; no engine for its effects yet", Glyph::BrushGreen),
+    ("Effects 3", "Picasa's third effects page; no engine for its effects yet", Glyph::BrushBlue),
 ];
 
 const EFFECT_OFF: &str = "Applying effects is not built yet";
@@ -89,7 +89,7 @@ impl Gallery {
             off("Compare (AA)", NO_COMPARE),
         ];
         c.extend(EditTab::ALL.map(|t| on(t.label())));
-        c.extend(MORE_TABS.map(|(n, why)| off(n, why)));
+        c.extend(MORE_TABS.map(|(n, why, _)| off(n, why)));
         c.extend(BASIC.map(|(n, why)| off(n, why)));
         c.push(maybe("Fill Light", editable, NO_EDIT));
         c.extend(TUNING.map(|(n, why)| off(n, why)));
@@ -229,30 +229,34 @@ impl Gallery {
         .into()
     }
 
-    /// Picasa's five tabs: three with content, two drawn disabled. Picasa
-    /// shows them as icons (a wrench, a sun, a brush); grainfold has no
-    /// glyph for those, so they keep their names.
+    /// Picasa's five tabs: three with content, two drawn disabled. Per
+    /// `edit-basic-fixes.png` they are icons alone (a wrench, a half-lit sun,
+    /// a brush, and the brush over a green and a blue picture), named on
+    /// hover. With button labels on, each also carries its name beneath,
+    /// cut with an ellipsis if it does not fit.
     fn tab_row(&self, lb: &Lightbox) -> Element<'_, Message> {
         let m = self.m();
-        // Five tabs share the sidebar; a name that does not fit its share is
-        // cut with an ellipsis and shown whole on hover.
         let room = (m.side_w - m.pad * 2.0) / 5.0 - m.hairline * 4.0 - 2.0;
-        let tab = |label: &'static str, on: Option<Message>, selected: bool| {
-            let shown = Metrics::ellipsize(label, room, m.text.small).unwrap_or_else(|| label.to_owned());
-            button(text(shown).size(m.text.small).width(Length::Fill).center().wrapping(text::Wrapping::None))
+        let tab = |g: Glyph, on: Option<Message>, selected: bool| {
+            let mut face = column![icon(g, m.icon, on.is_none())].align_x(Alignment::Center).spacing(m.hairline * 2.0);
+            if self.prefs.labels {
+                let shown = Metrics::ellipsize(g.name(), room, m.text.small).unwrap_or_else(|| g.name().to_owned());
+                face = face.push(text(shown).size(m.text.small).center().wrapping(text::Wrapping::None));
+            }
+            button(container(face).center_x(Length::Fill))
                 .width(Length::Fill)
-                .padding([m.pad, m.hairline])
+                .padding([m.pad * 0.75, m.hairline])
                 .style(theme::tab(selected))
                 .on_press_maybe(on)
         };
-        let cut = |label: &str| Metrics::ellipsize(label, room, m.text.small).is_some();
         let mut r = row![].spacing(m.hairline * 2.0);
         for t in EditTab::ALL {
-            let b = tab(t.label(), Some(Message::Tab(t)), lb.tab == t);
-            r = r.push(if cut(t.label()) { self.hint(b, t.label(), Position::Bottom) } else { b.into() });
+            let g = tab_glyph(t);
+            debug_assert_eq!(g.name(), t.label());
+            r = r.push(self.hint(tab(g, Some(Message::Tab(t)), lb.tab == t), t.label(), Position::Bottom));
         }
-        for (name, why) in MORE_TABS {
-            r = r.push(self.hint(tab(name, None, false), format!("{name}: {why}"), Position::Bottom));
+        for (name, why, g) in MORE_TABS {
+            r = r.push(self.hint(tab(g, None, false), format!("{name}: {why}"), Position::Bottom));
         }
         container(r).padding([m.pad, m.pad]).into()
     }
@@ -509,5 +513,14 @@ impl Gallery {
             Some(why) => self.hint(b, format!("{label}: {why}"), Position::Top),
             None => b.into(),
         }
+    }
+}
+
+/// Each tab's icon. Its [`Glyph::name`] is the tab's label.
+fn tab_glyph(t: EditTab) -> Glyph {
+    match t {
+        EditTab::BasicFixes => Glyph::Wrench,
+        EditTab::Tuning => Glyph::Sun,
+        EditTab::Effects => Glyph::Brush,
     }
 }

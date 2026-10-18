@@ -42,10 +42,16 @@ pub enum Glyph {
     Play,
     Back,
     Next,
+    Folder,
+    Wrench,
+    Sun,
+    Brush,
+    BrushGreen,
+    BrushBlue,
 }
 
 impl Glyph {
-    pub const ALL: [Glyph; 23] = [
+    pub const ALL: [Glyph; 29] = [
         Glyph::Import,
         Glyph::AddToAlbum,
         Glyph::Flat,
@@ -69,6 +75,12 @@ impl Glyph {
         Glyph::Play,
         Glyph::Back,
         Glyph::Next,
+        Glyph::Folder,
+        Glyph::Wrench,
+        Glyph::Sun,
+        Glyph::Brush,
+        Glyph::BrushGreen,
+        Glyph::BrushBlue,
     ];
 
     /// The button's name: its tooltip, and its label when labels are on.
@@ -97,6 +109,12 @@ impl Glyph {
             Glyph::Play => "Play",
             Glyph::Back => "Previous",
             Glyph::Next => "Next",
+            Glyph::Folder => "Folder",
+            Glyph::Wrench => "Basic Fixes",
+            Glyph::Sun => "Tuning",
+            Glyph::Brush => "Effects",
+            Glyph::BrushGreen => "Effects 2",
+            Glyph::BrushBlue => "Effects 3",
         }
     }
 
@@ -126,6 +144,12 @@ impl Glyph {
             Glyph::Play => (&PLAY, false),
             Glyph::Back => (&BACK, false),
             Glyph::Next => (&BACK, true),
+            Glyph::Folder => (&FOLDER, false),
+            Glyph::Wrench => (&WRENCH, false),
+            Glyph::Sun => (&SUN, false),
+            Glyph::Brush => (&BRUSH, false),
+            Glyph::BrushGreen => (&BRUSH_GREEN, false),
+            Glyph::BrushBlue => (&BRUSH_BLUE, false),
         }
     }
 }
@@ -133,7 +157,9 @@ impl Glyph {
 type Mask = [&'static str; 16];
 
 /// A mask character's colour: ink, two blues, the Share green, a red, a
-/// star yellow, white and the folder tan. `.` is transparent.
+/// star yellow, white, and the folder's three tans (front, back, edge), as
+/// the rail's folder icons show them in `library-full.png`. `.` is
+/// transparent.
 fn colour(c: u8) -> Option<Color> {
     let rgb = |v: u32| Color::from_rgb8((v >> 16) as u8, (v >> 8) as u8, v as u8);
     Some(match c {
@@ -145,6 +171,8 @@ fn colour(c: u8) -> Option<Color> {
         b'y' => rgb(0xf2c230),
         b'w' => rgb(0xffffff),
         b'o' => rgb(0xf3d58c),
+        b'e' => rgb(0xe2b866),
+        b'd' => rgb(0xb8893a),
         _ => return None,
     })
 }
@@ -617,6 +645,124 @@ const BACK: Mask = [
     "......b.........",
     "................",
     "................",
+    "................",
+    "................",
+];
+
+/// The rail's per-folder icon: a tan folder, its tab at the top left.
+const FOLDER: Mask = [
+    "................",
+    "................",
+    "................",
+    ".dddd...........",
+    "deeeedddddddd...",
+    "deeeeeeeeeeeed..",
+    "dedddddddddddddd",
+    "dedooooooooooood",
+    "dedooooooooooood",
+    "dedooooooooooood",
+    "dedooooooooooood",
+    "dedooooooooooood",
+    "dedooooooooooood",
+    "dddddddddddddddd",
+    "................",
+    "................",
+];
+
+/// The Edit screen's tabs, per `edit-basic-fixes.png`: a wrench for Basic
+/// Fixes, a half-lit sun for Tuning, a brush for Effects, and the brush over
+/// a green and over a blue picture for the second and third effects pages.
+const WRENCH: Mask = [
+    "................",
+    "...........##...",
+    "..........##..#.",
+    ".........###.##.",
+    ".........######.",
+    "........######..",
+    ".......#####....",
+    "......###.......",
+    ".....###........",
+    "....###.........",
+    "...###..........",
+    "..###...........",
+    ".###............",
+    ".##.............",
+    "................",
+    "................",
+];
+
+const SUN: Mask = [
+    "................",
+    ".......#........",
+    "..#....#....#...",
+    "...#.......#....",
+    "......###.......",
+    ".....###w#......",
+    "....####ww#.....",
+    ".##.####ww#.##..",
+    "....####ww#.....",
+    ".....###w#......",
+    "......###.......",
+    "...#.......#....",
+    "..#....#....#...",
+    ".......#........",
+    "................",
+    "................",
+];
+
+const BRUSH: Mask = [
+    "................",
+    ".............##.",
+    "............###.",
+    "...........###..",
+    "..........###...",
+    ".........###....",
+    "........###.....",
+    ".......l##......",
+    "......lll.......",
+    "....####........",
+    "...#####........",
+    "...####.........",
+    "..####..........",
+    ".###............",
+    "................",
+    "................",
+];
+
+const BRUSH_GREEN: Mask = [
+    "..............##",
+    ".............###",
+    "............###.",
+    "...........###..",
+    "..........###...",
+    "############....",
+    "#gggggggll#.....",
+    "#ggggg##lg#.....",
+    "#gggg###gg#.....",
+    "#ggww##gwg#.....",
+    "#gwggwgwgw#.....",
+    "#wggggwggg#.....",
+    "#ggggggggg#.....",
+    "###########.....",
+    "................",
+    "................",
+];
+
+const BRUSH_BLUE: Mask = [
+    "..............##",
+    ".............###",
+    "............###.",
+    "...........###..",
+    "..........###...",
+    "############....",
+    "#bbbbbbbll#.....",
+    "#bbbbb##lb#.....",
+    "#bbbb###bb#.....",
+    "#bbww##bwb#.....",
+    "#bwbbwbwbw#.....",
+    "#wbbbbwbbb#.....",
+    "#bbbbbbbbb#.....",
+    "###########.....",
     "................",
     "................",
 ];

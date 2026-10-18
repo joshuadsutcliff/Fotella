@@ -11,7 +11,14 @@
 //! held for one pack read or one pack append, never across a decode. We use
 //! the gallery's `Pipeline` threads rather than `ThumbPool`, because the
 //! pipeline serves the newest request first and skips cells the user has
-//! scrolled past, and `ThumbPool` is a plain FIFO.
+//! scrolled past, and `ThumbPool` is a plain FIFO. The pipeline's thread
+//! count comes from the same `PerformanceSettings::worker_threads` that
+//! `ThumbPool::from_settings` reads (see `main.rs`).
+//!
+//! The cache's ceiling is the settings' memory budget, applied through
+//! `ThumbCache::open_with_settings`. Changing it from the Performance panel
+//! flushes the cache and reopens it with the new ceiling, which evicts the
+//! least recently used thumbnails to fit, so the change takes effect at once.
 //!
 //! On a miss the source goes through [`decode`]: `grainfold_image::decode_file`
 //! returns display-order pixels with the EXIF orientation applied, and this
@@ -22,8 +29,9 @@
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
+use grainfold_core::PerformanceSettings;
 use grainfold_thumb::{ThumbCache, ThumbError, ThumbKey, Thumbnail};
-use grainfold_ui::loader::{Decoded, Loader, PhotoInfo};
+use grainfold_ui::loader::{CacheStatus, Decoded, Loader, PhotoInfo};
 
 /// Inserts between index flushes, so a crash mid-way through a cold run loses
 /// at most this many thumbnails. Each flush rewrites 36 bytes per entry.
@@ -39,6 +47,17 @@ struct State {
     unflushed: usize,
     generated: u64,
     failed: u64,
+    /// Hits, misses and evictions counted by caches since replaced by a
+    /// budget change, so the run's totals survive the reopen.
+    carried: Carried,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Carried {
+    hits: u64,
+    misses: u64,
+    evictions: u64,
+    resident_evictions: u64,
 }
 
 /// What the cache did over one run.
@@ -49,32 +68,22 @@ pub struct Summary {
     pub generated: u64,
     pub failed: u64,
     pub entries: usize,
+    pub status: CacheStatus,
 }
 
 impl ThumbLoader {
-    /// Open the cache in `dir` for thumbnails of `edge` pixels. A cache whose
-    /// files are corrupt is deleted and started again: it is rebuildable.
-    pub fn open(dir: &Path, edge: u32) -> Result<ThumbLoader, ThumbError> {
-        let cache = match ThumbCache::open(dir) {
-            Err(ThumbError::CorruptCache(why)) => {
-                eprintln!(
-                    "thumbnail cache in {} is corrupt ({why}); rebuilding",
-                    dir.display()
-                );
-                for f in ["thumbs.pack", "thumbs.idx"] {
-                    let _ = std::fs::remove_file(dir.join(f));
-                }
-                ThumbCache::open(dir)?
-            }
-            r => r?,
-        };
+    /// Open the cache in `dir` for thumbnails of `edge` pixels, held to the
+    /// settings' memory budget. A cache whose files are corrupt is deleted and
+    /// started again: it is rebuildable.
+    pub fn open(dir: &Path, edge: u32, settings: &PerformanceSettings) -> Result<ThumbLoader, ThumbError> {
         Ok(ThumbLoader {
             edge,
             state: Mutex::new(State {
-                cache,
+                cache: open_cache(dir, settings)?,
                 unflushed: 0,
                 generated: 0,
                 failed: 0,
+                carried: Carried::default(),
             }),
         })
     }
@@ -84,13 +93,14 @@ impl ThumbLoader {
         let mut s = self.lock();
         s.cache.flush()?;
         s.unflushed = 0;
-        let (hits, misses) = s.cache.stats();
+        let status = status(&s);
         Ok(Summary {
-            hits,
-            misses,
+            hits: status.hits,
+            misses: status.misses,
             generated: s.generated,
             failed: s.failed,
-            entries: s.cache.len(),
+            entries: status.entries,
+            status,
         })
     }
 
@@ -163,6 +173,60 @@ impl Loader for ThumbLoader {
 
     fn info(&self, path: &Path) -> PhotoInfo {
         photo_info(path)
+    }
+
+    fn cache_status(&self) -> Option<CacheStatus> {
+        Some(status(&self.lock()))
+    }
+
+    /// Flush, then reopen the same directory with the new ceiling. Opening
+    /// evicts least recently used thumbnails until the pack fits, and the old
+    /// handle is dropped only once the new one is open, so a failed reopen
+    /// leaves the cache as it was.
+    fn set_memory_budget_mb(&self, mb: u64) -> Result<(), String> {
+        let mut s = self.lock();
+        s.cache.flush().map_err(|e| e.to_string())?;
+        s.unflushed = 0;
+        let settings = PerformanceSettings { memory_budget_mb: mb.max(1), ..PerformanceSettings::default() };
+        let fresh = open_cache(s.cache.dir(), &settings).map_err(|e| e.to_string())?;
+        let (hits, misses) = s.cache.stats();
+        let usage = s.cache.usage();
+        s.carried.hits += hits;
+        s.carried.misses += misses;
+        s.carried.evictions += usage.pack_evictions;
+        s.carried.resident_evictions += usage.resident_evictions;
+        s.cache = fresh;
+        Ok(())
+    }
+}
+
+/// Open the cache with the settings' ceiling, rebuilding a corrupt one.
+fn open_cache(dir: &Path, settings: &PerformanceSettings) -> Result<ThumbCache, ThumbError> {
+    match ThumbCache::open_with_settings(dir, settings) {
+        Err(ThumbError::CorruptCache(why)) => {
+            eprintln!("thumbnail cache in {} is corrupt ({why}); rebuilding", dir.display());
+            for f in ["thumbs.pack", "thumbs.idx"] {
+                let _ = std::fs::remove_file(dir.join(f));
+            }
+            ThumbCache::open_with_settings(dir, settings)
+        }
+        r => r,
+    }
+}
+
+/// The cache's state, with the counts of any caches it replaced.
+fn status(s: &State) -> CacheStatus {
+    let (hits, misses) = s.cache.stats();
+    let u = s.cache.usage();
+    CacheStatus {
+        budget_bytes: u.budget_bytes,
+        live_bytes: u.live_pack_bytes,
+        resident_bytes: u.resident_bytes,
+        entries: s.cache.len(),
+        evictions: s.carried.evictions + u.pack_evictions,
+        resident_evictions: s.carried.resident_evictions + u.resident_evictions,
+        hits: s.carried.hits + hits,
+        misses: s.carried.misses + misses,
     }
 }
 
@@ -261,8 +325,13 @@ mod tests {
         d
     }
 
+    fn settings() -> PerformanceSettings {
+        PerformanceSettings::default()
+    }
+
+    /// The counts the tests compare; the cache status is checked on its own.
     fn summary(l: &ThumbLoader) -> Summary {
-        l.finish().unwrap()
+        Summary { status: CacheStatus::default(), ..l.finish().unwrap() }
     }
 
     #[test]
@@ -274,7 +343,7 @@ mod tests {
             .unwrap();
         let cache = dir.join("cache");
 
-        let l = ThumbLoader::open(&cache, 256).unwrap();
+        let l = ThumbLoader::open(&cache, 256, &settings()).unwrap();
         let d = l.load(&photo, 256).unwrap();
         assert_eq!((d.width, d.height), (256, 128));
         assert_eq!(
@@ -284,12 +353,13 @@ mod tests {
                 misses: 1,
                 generated: 1,
                 failed: 0,
-                entries: 1
+                entries: 1,
+                status: CacheStatus::default(),
             }
         );
         drop(l);
 
-        let l = ThumbLoader::open(&cache, 256).unwrap();
+        let l = ThumbLoader::open(&cache, 256, &settings()).unwrap();
         let again = l.load(&photo, 256).unwrap();
         assert_eq!((again.width, again.height), (256, 128));
         assert_eq!(
@@ -303,7 +373,8 @@ mod tests {
                 misses: 0,
                 generated: 0,
                 failed: 0,
-                entries: 1
+                entries: 1,
+                status: CacheStatus::default(),
             }
         );
         std::fs::remove_dir_all(&dir).unwrap();
@@ -314,7 +385,7 @@ mod tests {
         let dir = tempdir("mtime");
         let photo = dir.join("a.png");
         image::RgbaImage::new(300, 300).save(&photo).unwrap();
-        let l = ThumbLoader::open(&dir.join("cache"), 256).unwrap();
+        let l = ThumbLoader::open(&dir.join("cache"), 256, &settings()).unwrap();
         l.load(&photo, 256).unwrap();
         let later = std::fs::metadata(&photo).unwrap().modified().unwrap()
             + std::time::Duration::from_secs(5);
@@ -337,7 +408,7 @@ mod tests {
         image::RgbaImage::new(3000, 1500).save(&photo).unwrap();
         let bad = dir.join("bad.jpg");
         std::fs::write(&bad, b"not a jpeg").unwrap();
-        let l = ThumbLoader::open(&dir.join("cache"), 256).unwrap();
+        let l = ThumbLoader::open(&dir.join("cache"), 256, &settings()).unwrap();
 
         let full = l.load(&photo, 2560).unwrap();
         assert_eq!((full.width, full.height), (2560, 1280));
@@ -350,7 +421,8 @@ mod tests {
                 misses: 1,
                 generated: 0,
                 failed: 1,
-                entries: 0
+                entries: 0,
+                status: CacheStatus::default(),
             }
         );
         std::fs::remove_dir_all(&dir).unwrap();
@@ -384,11 +456,11 @@ mod tests {
         std::fs::write(&photo, out).unwrap();
 
         let cache = dir.join("cache");
-        let l = ThumbLoader::open(&cache, 256).unwrap();
+        let l = ThumbLoader::open(&cache, 256, &settings()).unwrap();
         let d = l.load(&photo, 256).unwrap();
         assert_eq!((d.width, d.height), (32, 64), "portrait after rotation");
         drop(l);
-        let d = ThumbLoader::open(&cache, 256)
+        let d = ThumbLoader::open(&cache, 256, &settings())
             .unwrap()
             .load(&photo, 256)
             .unwrap();
@@ -424,7 +496,7 @@ mod tests {
     fn a_corrupt_cache_is_rebuilt() {
         let dir = tempdir("corrupt");
         std::fs::write(dir.join("thumbs.pack"), b"garbage, not a pack header").unwrap();
-        let l = ThumbLoader::open(&dir, 256).unwrap();
+        let l = ThumbLoader::open(&dir, 256, &settings()).unwrap();
         assert_eq!(summary(&l).entries, 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -451,6 +523,51 @@ mod tests {
             }
         );
         assert_eq!(photo_info(&dir.join("missing.jpg")), PhotoInfo::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_budget_caps_the_cache_and_a_live_change_evicts_to_fit() {
+        let dir = tempdir("budget");
+        // Noise compresses badly, so each thumbnail is a known large size.
+        let mut seed = 1u32;
+        let photos: Vec<_> = (0..6)
+            .map(|n| {
+                let p = dir.join(format!("noise{n}.png"));
+                image::RgbaImage::from_fn(256, 256, |_, _| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    image::Rgba([(seed >> 24) as u8, (seed >> 16) as u8, (seed >> 8) as u8, 255])
+                })
+                .save(&p)
+                .unwrap();
+                p
+            })
+            .collect();
+        let tight = PerformanceSettings { memory_budget_mb: 1, ..settings() };
+        let l = ThumbLoader::open(&dir.join("cache"), 256, &tight).unwrap();
+        for p in &photos {
+            l.load(p, 256).unwrap();
+        }
+        let s = l.cache_status().unwrap();
+        assert_eq!(s.budget_bytes, Some(1 << 20));
+        assert!(s.live_bytes <= 1 << 20, "{s:?}");
+        assert!(s.evictions > 0 && s.entries < 6, "six 256 KiB thumbnails cannot fit 1 MiB: {s:?}");
+
+        // Raising the budget keeps what is there; every photo then fits.
+        l.set_memory_budget_mb(8).unwrap();
+        for p in &photos {
+            l.load(p, 256).unwrap();
+        }
+        let roomy = l.cache_status().unwrap();
+        assert_eq!((roomy.budget_bytes, roomy.entries), (Some(8 << 20), 6), "{roomy:?}");
+        assert!(roomy.evictions >= s.evictions, "counts carry across the reopen");
+
+        // Lowering it again evicts at once, before any further insert.
+        l.set_memory_budget_mb(1).unwrap();
+        let shrunk = l.cache_status().unwrap();
+        assert!(shrunk.live_bytes <= 1 << 20 && shrunk.entries < 6, "{shrunk:?}");
+        assert!(shrunk.evictions > roomy.evictions);
+        drop(l);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

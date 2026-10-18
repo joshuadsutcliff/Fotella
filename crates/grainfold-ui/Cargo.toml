@@ -15,6 +15,9 @@ bytes = "1"
 # The edit stack the lightbox edits and `apply`, which renders its preview.
 # No file IO: the sidecar and export sit behind `edit::EditStore`.
 grainfold-edit = { path = "../grainfold-edit" }
+# The performance settings the Performance panel shows, edits and saves, and
+# the honest backend resolution (GPU has no implementation yet).
+grainfold-core = { path = "../grainfold-core" }
 
 [dev-dependencies]
 # The recorded fallback, used only by examples/egui_grid.rs so it never

@@ -140,6 +140,44 @@ pub enum EditStep {
     /// Save a screenshot of the window to this path once the screen has
     /// settled (`screenshot=<path>`).
     Screenshot(std::path::PathBuf),
+    /// `perf` prints the performance settings, what is running now and the
+    /// thumbnail cache's usage; `perf=<key>:<value>` changes one setting as the
+    /// Performance panel does, applying it and saving it, then prints.
+    Perf(Option<PerfSet>),
+    /// Open or close the settings panel (`panel=open|close`).
+    Panel(bool),
+}
+
+/// One performance setting change, as `perf=<key>:<value>` writes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PerfSet {
+    /// `backend:auto|cpu|gpu`.
+    Backend(grainfold_core::ComputeBackend),
+    /// `budget:<MiB>`, or `budget:default` for the machine default.
+    Budget(Option<u64>),
+    /// `workers:<n>`, or `workers:default`.
+    Workers(Option<usize>),
+}
+
+impl PerfSet {
+    fn parse(v: &str) -> Result<PerfSet, String> {
+        use grainfold_core::ComputeBackend;
+        let positive = |n: &str| n.parse::<u64>().ok().filter(|&n| n > 0);
+        match v.split_once(':') {
+            Some(("backend", "auto")) => Ok(PerfSet::Backend(ComputeBackend::Auto)),
+            Some(("backend", "cpu")) => Ok(PerfSet::Backend(ComputeBackend::Cpu)),
+            Some(("backend", "gpu")) => Ok(PerfSet::Backend(ComputeBackend::Gpu)),
+            Some(("budget", "default")) => Ok(PerfSet::Budget(None)),
+            Some(("workers", "default")) => Ok(PerfSet::Workers(None)),
+            Some(("budget", n)) => positive(n)
+                .map(|n| PerfSet::Budget(Some(n)))
+                .ok_or_else(|| format!("bad budget {n}; want a whole number of MiB above 0")),
+            Some(("workers", n)) => positive(n)
+                .map(|n| PerfSet::Workers(Some(n as usize)))
+                .ok_or_else(|| format!("bad workers {n}; want a whole number above 0")),
+            _ => Err(format!("bad perf setting {v}; want backend:auto|cpu|gpu, budget:<MiB> or workers:<n>")),
+        }
+    }
 }
 
 /// What a `window=` step asks for.
@@ -220,6 +258,10 @@ impl EditStep {
                 None if t == "edit" => Ok(EditStep::Edit),
                 None if t == "stay" => Ok(EditStep::Stay),
                 None if t == "prefs" => Ok(EditStep::Prefs),
+                None if t == "perf" => Ok(EditStep::Perf(None)),
+                Some(("perf", v)) => PerfSet::parse(v).map(|p| EditStep::Perf(Some(p))),
+                Some(("panel", "open")) => Ok(EditStep::Panel(true)),
+                Some(("panel", "close")) => Ok(EditStep::Panel(false)),
                 Some(("labels", v)) => on_off(v).map(EditStep::Labels),
                 Some(("captions", v)) => on_off(v).map(EditStep::Captions),
                 Some(("window", "full")) => Ok(EditStep::Window(WindowStep::Full)),
@@ -284,6 +326,21 @@ mod tests {
             ]
         );
         assert!(EditStep::parse_script("exposure=lots").is_err());
+        assert_eq!(
+            EditStep::parse_script("perf,perf=workers:2,perf=budget:16,perf=backend:gpu,perf=budget:default,panel=open")
+                .unwrap(),
+            [
+                EditStep::Perf(None),
+                EditStep::Perf(Some(PerfSet::Workers(Some(2)))),
+                EditStep::Perf(Some(PerfSet::Budget(Some(16)))),
+                EditStep::Perf(Some(PerfSet::Backend(grainfold_core::ComputeBackend::Gpu))),
+                EditStep::Perf(Some(PerfSet::Budget(None))),
+                EditStep::Panel(true),
+            ]
+        );
+        for bad in ["perf=workers:0", "perf=budget:-1", "perf=backend:metal", "perf=speed:9", "panel=maybe"] {
+            assert!(EditStep::parse_script(bad).is_err(), "{bad}");
+        }
         assert_eq!(
             EditStep::parse_script("undo,redo,metadata=strip,metadata=keep,mark=0,unmark=2,album")
                 .unwrap(),

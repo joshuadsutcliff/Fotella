@@ -1974,6 +1974,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "grainfold-catalog",
+ "grainfold-core",
  "grainfold-edit",
  "grainfold-export",
  "grainfold-image",
@@ -2069,6 +2070,7 @@ dependencies = [
  "bytes",
  "eframe",
  "egui",
+ "grainfold-core",
  "grainfold-edit",
  "iced",
 ]

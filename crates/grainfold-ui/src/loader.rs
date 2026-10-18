@@ -35,6 +35,35 @@ pub trait Loader: Send + Sync + 'static {
     fn info(&self, _path: &Path) -> PhotoInfo {
         PhotoInfo::default()
     }
+
+    /// What the loader's thumbnail cache holds against its ceiling, for the
+    /// Performance panel. `None` for a loader with no cache.
+    fn cache_status(&self) -> Option<CacheStatus> {
+        None
+    }
+
+    /// Change the thumbnail cache's ceiling now, evicting to fit. A loader
+    /// with no cache says so rather than pretending.
+    fn set_memory_budget_mb(&self, _mb: u64) -> Result<(), String> {
+        Err("this loader has no thumbnail cache".into())
+    }
+}
+
+/// A thumbnail cache's state against its ceiling.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheStatus {
+    /// The ceiling on cached thumbnail bytes, if one is set.
+    pub budget_bytes: Option<u64>,
+    /// Bytes of thumbnails the cache keeps on disk.
+    pub live_bytes: u64,
+    /// Bytes of those also held in memory.
+    pub resident_bytes: u64,
+    pub entries: usize,
+    /// Thumbnails dropped to stay under the ceiling, on disk and in memory.
+    pub evictions: u64,
+    pub resident_evictions: u64,
+    pub hits: u64,
+    pub misses: u64,
 }
 
 /// One photo's facts read from its file, for the status bar and the Edit
@@ -62,6 +91,12 @@ struct Queue {
     stack: Vec<usize>,
     window: Range<usize>,
     shutdown: bool,
+    /// Threads wanted, and threads running. A thread above the target exits
+    /// the next time it looks for work, so a shrink never drops a request.
+    target: usize,
+    alive: usize,
+    /// Names the next thread spawned.
+    spawned: usize,
 }
 
 struct Shared {
@@ -69,9 +104,14 @@ struct Shared {
     wake: Condvar,
 }
 
-/// A fixed pool of decode threads fed from a most-recent-first stack.
+/// A pool of decode threads fed from a most-recent-first stack. The pool
+/// can be resized while it runs; see [`Pipeline::set_workers`].
 pub struct Pipeline {
     shared: Arc<Shared>,
+    paths: Arc<[PathBuf]>,
+    loader: Arc<dyn Loader>,
+    max_edge: u32,
+    tx: UnboundedSender<Loaded>,
 }
 
 impl Pipeline {
@@ -87,18 +127,53 @@ impl Pipeline {
                 stack: Vec::new(),
                 window: 0..0,
                 shutdown: false,
+                target: 0,
+                alive: 0,
+                spawned: 0,
             }),
             wake: Condvar::new(),
         });
-        for n in 0..workers.max(1) {
-            let (shared, paths, loader, tx) =
-                (shared.clone(), paths.clone(), loader.clone(), tx.clone());
+        let p = Pipeline {
+            shared,
+            paths,
+            loader,
+            max_edge,
+            tx,
+        };
+        p.set_workers(workers);
+        p
+    }
+
+    /// Run `n` decode threads, at least one. Growing spawns threads at once;
+    /// shrinking lets each surplus thread finish the decode it is on and exit,
+    /// so nothing queued is lost.
+    pub fn set_workers(&self, n: usize) {
+        let mut q = self.shared.queue.lock().unwrap();
+        q.target = n.max(1);
+        while q.alive < q.target {
+            let (shared, paths, loader, tx) = (
+                self.shared.clone(),
+                self.paths.clone(),
+                self.loader.clone(),
+                self.tx.clone(),
+            );
+            let max_edge = self.max_edge;
             std::thread::Builder::new()
-                .name(format!("gf-load-{n}"))
+                .name(format!("gf-load-{}", q.spawned))
                 .spawn(move || work(&shared, &paths, &*loader, max_edge, &tx))
                 .expect("spawn loader thread");
+            q.alive += 1;
+            q.spawned += 1;
         }
-        Pipeline { shared }
+        drop(q);
+        self.shared.wake.notify_all();
+    }
+
+    /// The threads asked for, and the threads still running. They differ only
+    /// briefly after a shrink, while a surplus thread finishes its decode.
+    pub fn workers(&self) -> (usize, usize) {
+        let q = self.shared.queue.lock().unwrap();
+        (q.target, q.alive)
     }
 
     /// Queue `items` ahead of everything already queued, first item first,
@@ -136,6 +211,11 @@ fn work(
             let mut q = shared.queue.lock().unwrap();
             loop {
                 if q.shutdown {
+                    q.alive -= 1;
+                    return;
+                }
+                if q.alive > q.target {
+                    q.alive -= 1;
                     return;
                 }
                 if let Some(i) = q.stack.pop() {
@@ -150,6 +230,7 @@ fn work(
             Loaded::Skipped(index)
         };
         if tx.unbounded_send(msg).is_err() {
+            shared.queue.lock().unwrap().alive -= 1;
             return;
         }
     }
@@ -262,5 +343,37 @@ mod tests {
             })
             .collect();
         assert_eq!(order, vec![5, 6, 0, 1, 2]);
+    }
+
+    /// Polls `f` for up to two seconds: a thread retires on its own schedule.
+    fn eventually(mut f: impl FnMut() -> bool) -> bool {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < until {
+            if f() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        f()
+    }
+
+    #[test]
+    fn the_pool_resizes_while_running_and_keeps_every_request() {
+        let (tx, mut rx) = mpsc::unbounded();
+        let p = Pipeline::new(paths(40), Arc::new(Fake), 8, 4, tx);
+        assert_eq!(p.workers(), (4, 4));
+        p.set_workers(1);
+        assert_eq!(p.workers().0, 1);
+        assert!(eventually(|| p.workers() == (1, 1)), "surplus threads retire: {:?}", p.workers());
+        // Requests made after the shrink are all still answered.
+        p.request(&(0..20).collect::<Vec<_>>(), 0..40);
+        assert_eq!(collect(&mut rx, 20).len(), 20);
+        p.set_workers(6);
+        assert_eq!(p.workers(), (6, 6));
+        p.request(&(20..40).collect::<Vec<_>>(), 0..40);
+        assert_eq!(collect(&mut rx, 20).len(), 20);
+        // Zero is clamped to one thread, never none.
+        p.set_workers(0);
+        assert!(eventually(|| p.workers() == (1, 1)), "{:?}", p.workers());
     }
 }

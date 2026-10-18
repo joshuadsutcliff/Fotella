@@ -19,6 +19,12 @@
 //! The toolbar settings menu's two presentation toggles (button labels,
 //! file-name captions) are saved to `presentation.ini` in the same cache
 //! directory as the index and the thumbnails, or to `--prefs <file>`.
+//!
+//! The performance settings (decode threads, the thumbnail cache's memory
+//! budget, the compute backend) are `grainfold-core`'s, read from
+//! `grainfold_core::default_path()` or `--settings <file>`. A file that cannot
+//! be read is reported, here and in the Performance panel, and the defaults
+//! are used. `--workers` overrides the file's thread count for one run.
 
 mod edits;
 #[cfg(test)]
@@ -39,10 +45,11 @@ use crate::edits::SidecarEdits;
 use crate::thumbs::ThumbLoader;
 
 const USAGE: &str = "usage: grainfold <folder> [--index <file.sqlite>] [--thumbs <dir>] [--workers <n>] [--smoke] \
-     [--album-check] [--prefs <file>] [--window <W>x<H>] \
+     [--album-check] [--prefs <file>] [--settings <file.json>] [--window <W>x<H>] \
      [--edit-script open=<n>,show,exposure=<stops>,undo,redo,export,metadata=keep|strip,mark=<n>,unmark=<n>,album,\
      folder=<n>|all,search=<text>,rotate=left|right,hold,clear,library,tab=basic|tuning|effects,edit,back,stay,\
-     labels=on|off,captions=on|off,prefs,window=<W>x<H>|full,screenshot=<file.png>]";
+     labels=on|off,captions=on|off,prefs,window=<W>x<H>|full,screenshot=<file.png>,\
+     perf,perf=backend:auto|cpu|gpu,perf=budget:<MiB>|default,perf=workers:<n>|default,panel=open|close]";
 /// The presentation preferences' file name, beside the index and thumbnails.
 const PREFS_FILE: &str = "presentation.ini";
 /// Must match the edge the gallery requests thumbnails at, or every request
@@ -58,6 +65,7 @@ struct Args {
     album_check: bool,
     edit_script: Vec<EditStep>,
     prefs: Option<PathBuf>,
+    settings: Option<PathBuf>,
     window: Option<(f32, f32)>,
 }
 
@@ -80,11 +88,13 @@ fn parse_args() -> Result<Args> {
     let mut album_check = false;
     let mut edit_script = Vec::new();
     let mut prefs = None;
+    let mut settings = None;
     let mut window = None;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--prefs" => prefs = Some(PathBuf::from(it.next().context(USAGE)?)),
+            "--settings" => settings = Some(PathBuf::from(it.next().context(USAGE)?)),
             "--window" => window = Some(parse_size(&it.next().context(USAGE)?)?),
             "--index" => index = Some(PathBuf::from(it.next().context(USAGE)?)),
             "--thumbs" => thumbs = Some(PathBuf::from(it.next().context(USAGE)?)),
@@ -113,6 +123,7 @@ fn parse_args() -> Result<Args> {
         album_check,
         edit_script,
         prefs,
+        settings,
         window,
     })
 }
@@ -150,18 +161,33 @@ fn main() -> Result<()> {
     };
 
     let (entries, folders) = library(&root, scan_and_index(&root, &index_path)?);
-    let workers = args.workers.unwrap_or_else(default_workers);
-    println!("decode workers: {workers}");
+    let settings_path = args.settings.unwrap_or_else(grainfold_core::default_path);
+    let (settings, settings_error) = read_settings(&settings_path);
+    match &settings_error {
+        None => println!("performance settings: {}", settings_path.display()),
+        Some(e) => eprintln!("performance settings: {e}; using the defaults"),
+    }
+    let workers = args.workers.unwrap_or(settings.worker_threads);
+    let from = if args.workers.is_some() { "--workers" } else { "settings" };
+    println!("decode workers: {workers} (from {from})");
+    let backend = settings.backend_selection();
+    println!(
+        "compute backend: requested {:?}, active {:?}{}",
+        backend.requested,
+        backend.active,
+        backend.fallback_reason.map_or(String::new(), |r| format!(" ({r})"))
+    );
 
     let t = Instant::now();
     let loader = Arc::new(
-        ThumbLoader::open(&thumbs_dir, THUMB_EDGE)
+        ThumbLoader::open(&thumbs_dir, THUMB_EDGE, &settings)
             .with_context(|| format!("cannot open thumbnail cache {}", thumbs_dir.display()))?,
     );
     println!(
-        "thumbnail cache {} opened in {:.1} ms",
+        "thumbnail cache {} opened in {:.1} ms, budget {} MiB",
         thumbs_dir.display(),
-        t.elapsed().as_secs_f64() * 1e3
+        t.elapsed().as_secs_f64() * 1e3,
+        settings.memory_budget_mb
     );
 
     gallery::run(gallery::Config {
@@ -177,6 +203,11 @@ fn main() -> Result<()> {
             Some(p) => p,
             None => cache_dir()?.join(PREFS_FILE),
         }),
+        performance: gallery::Performance {
+            settings,
+            path: Some(settings_path),
+            load_error: settings_error,
+        },
         window: args.window,
         snapshot: Some(save_png),
     })?;
@@ -186,7 +217,26 @@ fn main() -> Result<()> {
         "thumbnail cache: {} hits, {} misses, {} generated, {} failed, {} entries",
         s.hits, s.misses, s.generated, s.failed, s.entries
     );
+    println!(
+        "thumbnail cache usage: budget {} bytes, {} bytes on disk, {} bytes in memory, {} evicted",
+        s.status.budget_bytes.map_or("none".into(), |b| b.to_string()),
+        s.status.live_bytes,
+        s.status.resident_bytes,
+        s.status.evictions
+    );
     Ok(())
+}
+
+/// The performance settings at `path`, and why they could not be read if
+/// they could not. A missing file is the first run, not an error.
+fn read_settings(path: &Path) -> (grainfold_core::PerformanceSettings, Option<String>) {
+    match grainfold_core::try_load(path) {
+        Ok(s) => (s, None),
+        Err(grainfold_core::SettingsLoadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            (grainfold_core::load(path), None)
+        }
+        Err(e) => (grainfold_core::load(path), Some(format!("{} ({e})", path.display()))),
+    }
 }
 
 /// Scan `root`, upsert into the index at `index_path`, and list the photos
@@ -406,11 +456,6 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     })
 }
 
-/// Leave one core for the UI and the GPU driver.
-fn default_workers() -> usize {
-    std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1).max(1))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,6 +642,28 @@ mod tests {
             ]
         );
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_bad_settings_file_is_reported_and_a_missing_one_is_not() {
+        let dir = tempdir("settings");
+        let path = dir.join("performance.json");
+        let (s, e) = read_settings(&path);
+        assert_eq!((s, e), (grainfold_core::PerformanceSettings::default(), None), "first run");
+
+        std::fs::write(&path, b"{ not json").unwrap();
+        let (s, e) = read_settings(&path);
+        assert_eq!(s, grainfold_core::PerformanceSettings::default(), "the app still runs on the defaults");
+        assert!(e.as_deref().is_some_and(|e| e.contains("JSON")), "{e:?}");
+
+        let mine = grainfold_core::PerformanceSettings {
+            backend: grainfold_core::ComputeBackend::Gpu,
+            memory_budget_mb: 16,
+            worker_threads: 2,
+        };
+        mine.save(&path).unwrap();
+        assert_eq!(read_settings(&path), (mine, None));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

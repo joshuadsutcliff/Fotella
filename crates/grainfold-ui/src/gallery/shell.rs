@@ -81,6 +81,9 @@ impl Gallery {
                 .push(mouse_area(space().width(Length::Fill).height(Length::Fill)).on_press(Message::Menu(None)))
                 .push(placed);
         }
+        if let Some(focus) = self.panel {
+            layers = layers.push(self.settings_panel(focus));
+        }
         if self.about {
             layers = layers.push(opaque(
                 mouse_area(
@@ -326,7 +329,7 @@ impl Gallery {
                 item("Experimental", None, "No experimental features"),
                 sep(),
                 item("Configure Buttons...", Some(Message::Menu(Some(MenuId::Settings))), ""),
-                item("Options...", None, "No options dialog yet; the toolbar settings menu holds the two toggles"),
+                item("Options...", None, "No options dialog yet; the toolbar settings menu's Performance... panel holds the settings"),
             ],
             MenuId::Help => vec![
                 item("Help Contents and Index    F1", None, "No help pages yet"),
@@ -354,11 +357,7 @@ impl Gallery {
                     "",
                 ),
                 sep(),
-                item(
-                    "Performance...",
-                    None,
-                    "CPU or GPU and the memory budget are being built separately and are not connected here yet",
-                ),
+                item("Performance...    Cmd+,", Some(Message::Panel(true)), ""),
             ],
         };
         let m = self.m();
@@ -408,7 +407,7 @@ impl Gallery {
                 .padding(m.pad * 0.5)
                 .style(if settings_open { theme::tool_on } else { theme::tool })
                 .on_press(Message::Menu(Some(MenuId::Settings))),
-            "Toolbar settings: button labels and file-name captions",
+            "Toolbar settings: button labels, file-name captions and performance (Cmd+comma)",
             Position::Bottom,
         );
         let search = container(
@@ -467,12 +466,14 @@ impl Gallery {
     }
 
     /// Per `library-left-panel.png`: a `Folders (N)` header over a flat list
-    /// of `name (count)` rows, newest first. Albums, People and Places follow
-    /// beneath, at zero, with the reason. A name too long for the rail is
-    /// cut with an ellipsis and shown whole on hover.
+    /// of `name (count)` rows, newest first, each led by its folder icon as
+    /// `library-full.png` shows. Albums, People and Places follow beneath, at
+    /// zero, with the reason. A name too long for the rail is cut with an
+    /// ellipsis and shown whole on hover.
     fn left_panel(&self) -> Element<'_, Message> {
         let m = self.m();
-        let room = self.rail_width() - 2.0 * m.gutter;
+        let folder_icon = (m.row_h * 0.7).round();
+        let room = self.rail_width() - 2.0 * m.gutter - folder_icon - m.pad;
         let header = |label: String, on: Option<Message>| {
             button(text(label).size(m.text.header).color(theme::RAIL_TEXT))
                 .width(Length::Fill)
@@ -496,9 +497,18 @@ impl Gallery {
                 let cut = Metrics::ellipsize(&folder.name, room - Metrics::text_width(&count, m.text.body), m.text.body)
                     .map(|name| format!("{name}{count}"));
                 let row_button = button(
-                    container(text(cut.clone().unwrap_or_else(|| full.clone())).size(m.text.body).wrapping(text::Wrapping::None))
-                        .height(Length::Fill)
+                    container(
+                        row![
+                            icon(Glyph::Folder, folder_icon, false),
+                            text(cut.clone().unwrap_or_else(|| full.clone()))
+                                .size(m.text.body)
+                                .wrapping(text::Wrapping::None),
+                        ]
+                        .spacing(m.pad)
                         .align_y(Alignment::Center),
+                    )
+                    .height(Length::Fill)
+                    .align_y(Alignment::Center),
                 )
                 .width(Length::Fill)
                 .height(m.row_h)

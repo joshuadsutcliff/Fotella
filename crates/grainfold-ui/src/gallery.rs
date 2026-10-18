@@ -34,6 +34,12 @@
 //! a marked cell carries a STRIP badge. Export Album (File menu) writes every photo,
 //! stripping the marked ones and keeping the rest, and reports each file.
 //! Marks last for the session; they are not written to the sidecar.
+//!
+//! The settings panel (Cmd/Ctrl+comma, or Performance... in the gear menu)
+//! holds the two presentation toggles and the performance settings. The
+//! decode thread count and the thumbnail cache's memory budget apply at once:
+//! the [`Pipeline`] resizes and the [`Loader`] reopens its cache. The backend
+//! choice is saved, but every operation runs on the CPU; choosing GPU says so.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -42,6 +48,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use bytes::Bytes;
+use grainfold_core::{ComputeBackend, PerformanceSettings};
 use grainfold_edit::{EditStack, Op, OpKind, Rotate};
 use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, key::Named, Key};
@@ -50,7 +57,7 @@ use iced::widget::operation::{self, AbsoluteOffset};
 use iced::{event, mouse, window, Event, Size, Subscription, Task};
 
 use crate::edit::{
-    export_album, AlbumResult, EditStep, EditStore, EditTab, MetadataChoice, RotateDir, WindowStep,
+    export_album, AlbumResult, EditStep, EditStore, EditTab, MetadataChoice, PerfSet, RotateDir, WindowStep,
 };
 use crate::grid::{GridSpec, Sections};
 use crate::icons::Glyph;
@@ -60,6 +67,7 @@ use crate::photo_grid::{CellSource, HeaderAction, Press, SectionHeader, Thumb, T
 use crate::prefs::Presentation;
 
 mod edit_screen;
+mod settings_panel;
 mod shell;
 
 const GRID_ID: &str = "gallery-grid";
@@ -152,12 +160,74 @@ pub struct Config {
     /// captions) are read from and saved to. `None` keeps them for the
     /// session only.
     pub prefs_path: Option<PathBuf>,
+    /// The performance settings the app started with, and where to save them.
+    pub performance: Performance,
     /// The window size to open at, logical width and height; `None` for the
     /// default.
     pub window: Option<(f32, f32)>,
     /// Writes a scripted screenshot, RGBA at the given pixel size, as an
     /// image file. The app supplies it, keeping codecs out of this crate.
     pub snapshot: Option<Snapshot>,
+}
+
+/// The performance settings as loaded, for [`Config::performance`].
+#[derive(Debug, Clone, Default)]
+pub struct Performance {
+    pub settings: PerformanceSettings,
+    /// Where the panel saves changes. `None` keeps them for the session.
+    pub path: Option<PathBuf>,
+    /// Why the settings file could not be read, if it could not; the
+    /// settings are then the defaults, and the panel and status line say so.
+    pub load_error: Option<String>,
+}
+
+/// The settings panel's rows, top to bottom, which the keyboard moves through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PanelRow {
+    Labels,
+    Captions,
+    Backend,
+    Budget,
+    Workers,
+}
+
+impl PanelRow {
+    const ALL: [PanelRow; 5] =
+        [PanelRow::Labels, PanelRow::Captions, PanelRow::Backend, PanelRow::Budget, PanelRow::Workers];
+}
+
+/// The panel's memory budget steps by powers of two within these bounds,
+/// MiB; the `perf=budget:` verb may set any value above zero.
+const BUDGET_MIN: u64 = 16;
+const BUDGET_MAX: u64 = 16 * 1024;
+const WORKERS_MAX: usize = 64;
+
+/// The next power of two above or below `mb`, within the panel's bounds.
+fn budget_step(mb: u64, up: bool) -> u64 {
+    let next = if up {
+        (mb + 1).next_power_of_two()
+    } else if mb <= 1 {
+        1
+    } else {
+        1 << (63 - (mb - 1).leading_zeros())
+    };
+    next.clamp(BUDGET_MIN, BUDGET_MAX)
+}
+
+fn backend_name(b: ComputeBackend) -> &'static str {
+    match b {
+        ComputeBackend::Auto => "Automatic",
+        ComputeBackend::Cpu => "CPU",
+        ComputeBackend::Gpu => "GPU",
+    }
+}
+
+fn backend_key(b: ComputeBackend) -> &'static str {
+    match b {
+        ComputeBackend::Auto => "auto",
+        ComputeBackend::Cpu => "cpu",
+        ComputeBackend::Gpu => "gpu",
+    }
 }
 
 /// See [`Config::snapshot`].
@@ -338,6 +408,12 @@ enum Message {
     /// The toolbar settings menu's two toggles, applied live and saved.
     Labels(bool),
     Captions(bool),
+    /// Open the settings panel, or close it.
+    Panel(bool),
+    /// Move the panel's keyboard focus to this row.
+    PanelFocus(PanelRow),
+    /// A performance setting changed in the panel: apply it and save it.
+    Perf(PerfSet),
     /// A scripted screenshot came back.
     Shot(PathBuf, Arc<window::Screenshot>),
 }
@@ -408,6 +484,14 @@ struct Gallery {
     metrics: Metrics,
     /// Button labels and file-name captions.
     prefs: Presentation,
+    /// The performance settings as last saved or set.
+    perf: PerformanceSettings,
+    /// This machine's defaults, shown beside each value.
+    perf_default: PerformanceSettings,
+    /// The settings panel's focused row, while the panel is open.
+    panel: Option<PanelRow>,
+    /// What the last performance change did, or why the file was unreadable.
+    perf_note: String,
     /// A scripted `window=` step is waiting for the resize to land.
     await_resize: bool,
     /// Frames left before a scripted step may carry on; see [`SETTLE_FRAMES`].
@@ -436,6 +520,12 @@ impl Gallery {
         let folders = folders_covering(&config.folders, n);
         let config_window = config.window.map_or(DEFAULT_WINDOW, |(w, h)| Size::new(w, h));
         let prefs = config.prefs_path.as_deref().map(Presentation::load).unwrap_or_default();
+        let perf = config.performance.settings.clone();
+        let perf_note = config
+            .performance
+            .load_error
+            .as_ref()
+            .map_or_else(String::new, |e| format!("Settings file unreadable, using the defaults: {e}"));
         let mut folder_of = vec![0; n];
         for (f, folder) in folders.iter().enumerate() {
             for i in folder.range.clone() {
@@ -480,9 +570,13 @@ impl Gallery {
             turns: vec![0; n],
             turns_known: vec![false; n],
             picked: None,
-            status: String::new(),
             metrics: Metrics::new(config_window, 1.0),
             prefs,
+            perf,
+            perf_default: PerformanceSettings::default(),
+            panel: None,
+            status: perf_note.clone(),
+            perf_note,
             await_resize: false,
             settle: 0,
             shot: None,
@@ -549,6 +643,126 @@ impl Gallery {
             self.status = format!("Preferences {saved}");
         }
         t
+    }
+
+    /// Apply one performance change now, where the operation allows it, save
+    /// the settings, and return what happened in words.
+    fn set_perf(&mut self, change: PerfSet) -> String {
+        let mut next = self.perf.clone();
+        let applied = match change {
+            PerfSet::Backend(b) => {
+                next.backend = b;
+                let sel = next.backend_selection();
+                match sel.fallback_reason {
+                    Some(why) => format!(
+                        "{} requested, but {why}. Everything still runs on the {}.",
+                        backend_name(b),
+                        backend_name(sel.active)
+                    ),
+                    None => format!("{}: every operation runs on the {}.", backend_name(b), backend_name(sel.active)),
+                }
+            }
+            PerfSet::Budget(mb) => {
+                next.memory_budget_mb = mb.unwrap_or(self.perf_default.memory_budget_mb).max(1);
+                match self.config.loader.set_memory_budget_mb(next.memory_budget_mb) {
+                    Ok(()) => format!("Thumbnail cache budget now {} MiB, applied at once.", next.memory_budget_mb),
+                    Err(e) => format!("Budget saved as {} MiB but not applied: {e}.", next.memory_budget_mb),
+                }
+            }
+            PerfSet::Workers(n) => {
+                next.worker_threads = n.unwrap_or(self.perf_default.worker_threads).max(1);
+                self.pipeline.set_workers(next.worker_threads);
+                let n = next.worker_threads;
+                format!("{n} decode thread{}, applied at once.", if n == 1 { "" } else { "s" })
+            }
+        };
+        self.perf = next;
+        let saved = match &self.config.performance.path {
+            None => " Kept for this session only.".to_owned(),
+            Some(path) => match self.perf.save(path) {
+                Ok(()) => String::new(),
+                Err(e) => format!(" Could not save to {}: {e}.", path.display()),
+            },
+        };
+        self.perf_note = format!("{applied}{saved}");
+        self.perf_note.clone()
+    }
+
+    /// The panel's next value for `row` in direction `up`, as a change.
+    fn nudge(&self, row: PanelRow, up: bool) -> Option<Message> {
+        Some(match row {
+            PanelRow::Labels => Message::Labels(!self.prefs.labels),
+            PanelRow::Captions => Message::Captions(!self.prefs.captions),
+            PanelRow::Backend => {
+                const ORDER: [ComputeBackend; 3] = [ComputeBackend::Auto, ComputeBackend::Cpu, ComputeBackend::Gpu];
+                let at = ORDER.iter().position(|&b| b == self.perf.backend).unwrap_or(0);
+                let to = if up { (at + 1) % 3 } else { (at + 2) % 3 };
+                Message::Perf(PerfSet::Backend(ORDER[to]))
+            }
+            PanelRow::Budget => Message::Perf(PerfSet::Budget(Some(budget_step(self.perf.memory_budget_mb, up)))),
+            PanelRow::Workers => {
+                let n = self.perf.worker_threads;
+                Message::Perf(PerfSet::Workers(Some(if up { (n + 1).min(WORKERS_MAX) } else { n.saturating_sub(1).max(1) })))
+            }
+        })
+    }
+
+    /// The settings panel's keys: Up and Down move between rows, Left and
+    /// Right (or Space and Enter) change the focused one, D restores its
+    /// default, and Escape closes the panel. Every other key is swallowed.
+    fn panel_key(&mut self, row: PanelRow, key: &Key) -> Task<Message> {
+        let at = PanelRow::ALL.iter().position(|&r| r == row).unwrap_or(0);
+        let n = PanelRow::ALL.len();
+        let change = match key {
+            Key::Named(Named::Escape) => return self.update(Message::Panel(false)),
+            Key::Named(Named::ArrowUp) => return self.update(Message::PanelFocus(PanelRow::ALL[(at + n - 1) % n])),
+            Key::Named(Named::ArrowDown | Named::Tab) => {
+                return self.update(Message::PanelFocus(PanelRow::ALL[(at + 1) % n]))
+            }
+            Key::Named(Named::ArrowRight | Named::Space | Named::Enter) => self.nudge(row, true),
+            Key::Named(Named::ArrowLeft) => self.nudge(row, false),
+            Key::Character(c) if c.eq_ignore_ascii_case("d") => match row {
+                PanelRow::Labels => Some(Message::Labels(Presentation::default().labels)),
+                PanelRow::Captions => Some(Message::Captions(Presentation::default().captions)),
+                PanelRow::Backend => Some(Message::Perf(PerfSet::Backend(self.perf_default.backend))),
+                PanelRow::Budget => Some(Message::Perf(PerfSet::Budget(None))),
+                PanelRow::Workers => Some(Message::Perf(PerfSet::Workers(None))),
+            },
+            _ => None,
+        };
+        change.map_or_else(Task::none, |m| self.update(m))
+    }
+
+    /// The `perf` verb's line: the saved settings, the defaults, what is
+    /// actually running, and the thumbnail cache against its ceiling.
+    fn print_perf(&self, step: &str) {
+        let sel = self.perf.backend_selection();
+        let (target, alive) = self.pipeline.workers();
+        let cache = self.config.loader.cache_status();
+        let c = cache.unwrap_or_default();
+        println!(
+            "EDIT {step} backend={} active={} fallback={:?} budget_mb={} default_budget_mb={} workers={} \
+             default_workers={} running_workers={target} live_threads={alive} cache={} cache_budget_bytes={} \
+             cache_disk_bytes={} cache_memory_bytes={} cache_entries={} cache_evictions={} cache_hits={} \
+             cache_misses={} note={:?} file={}",
+            backend_key(self.perf.backend),
+            backend_key(sel.active),
+            sel.fallback_reason.unwrap_or(""),
+            self.perf.memory_budget_mb,
+            self.perf_default.memory_budget_mb,
+            self.perf.worker_threads,
+            self.perf_default.worker_threads,
+            if cache.is_some() { "yes" } else { "none" },
+            c.budget_bytes.map_or("none".into(), |b| b.to_string()),
+            c.live_bytes,
+            c.resident_bytes,
+            c.entries,
+            c.evictions,
+            c.hits,
+            c.misses,
+            self.perf_note,
+            self.config.performance.path.as_ref().map_or("none".into(), |p| p.display().to_string()),
+        );
     }
 
     /// The grid position showing entry `i`, if it is shown.
@@ -658,7 +872,11 @@ impl Gallery {
             Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                 let ch = |s: &str| matches!(&key, Key::Character(c) if c.eq_ignore_ascii_case(s));
                 let edit_key = modifiers.command();
-                if edit_key && ch("z") && !modifiers.shift() {
+                if edit_key && ch(",") {
+                    self.update(Message::Panel(self.panel.is_none()))
+                } else if let Some(row) = self.panel {
+                    self.panel_key(row, &key)
+                } else if edit_key && ch("z") && !modifiers.shift() {
                     self.undo()
                 } else if edit_key && (ch("z") || ch("y")) {
                     self.redo()
@@ -864,6 +1082,26 @@ impl Gallery {
             }
             Message::Labels(on) => self.set_prefs(Presentation { labels: on, ..self.prefs }),
             Message::Captions(on) => self.set_prefs(Presentation { captions: on, ..self.prefs }),
+            Message::Panel(open) => {
+                self.menu = None;
+                self.panel = open.then_some(self.panel.unwrap_or(PanelRow::Labels));
+                Task::none()
+            }
+            Message::PanelFocus(row) => {
+                if self.panel.is_some() {
+                    self.panel = Some(row);
+                }
+                Task::none()
+            }
+            Message::Perf(change) => {
+                let note = self.set_perf(change);
+                // The panel shows every outcome; a failed save also reaches
+                // the status line, so it is seen once the panel closes.
+                if note.contains("Could not save") || note.contains("not applied") {
+                    self.status = note;
+                }
+                Task::none()
+            }
             Message::Shot(path, shot) => {
                 let (w, h) = (shot.size.width, shot.size.height);
                 let r = match self.config.snapshot {
@@ -1526,6 +1764,18 @@ impl Gallery {
             EditStep::Captions(on) => {
                 let t = self.set_prefs(Presentation { captions: on, ..self.prefs });
                 Task::batch([t, self.script_idle()])
+            }
+            EditStep::Perf(change) => {
+                if let Some(change) = change {
+                    self.set_perf(change);
+                }
+                self.print_perf(if change.is_some() { "perf set" } else { "perf" });
+                self.script_idle()
+            }
+            EditStep::Panel(open) => {
+                let _ = self.update(Message::Panel(open));
+                println!("EDIT panel open={}", self.panel.is_some());
+                self.script_idle()
             }
             EditStep::Prefs => {
                 let m = &self.metrics;
@@ -2235,6 +2485,120 @@ fn to_thumb(d: Decoded) -> Thumb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A loader with a cache that only records the budget it is given.
+    struct Budgeted(std::sync::Mutex<u64>);
+    impl Loader for Budgeted {
+        fn load(&self, _: &std::path::Path, _: u32) -> Result<Decoded, String> {
+            Err("no pixels in this test".into())
+        }
+        fn cache_status(&self) -> Option<crate::loader::CacheStatus> {
+            let mb = *self.0.lock().unwrap();
+            Some(crate::loader::CacheStatus { budget_bytes: Some(mb << 20), ..Default::default() })
+        }
+        fn set_memory_budget_mb(&self, mb: u64) -> Result<(), String> {
+            *self.0.lock().unwrap() = mb;
+            Ok(())
+        }
+    }
+
+    struct NoEdits;
+    impl EditStore for NoEdits {
+        fn load(&self, _: &std::path::Path) -> Result<EditStack, String> {
+            Ok(EditStack::default())
+        }
+        fn save(&self, _: &std::path::Path, _: &EditStack) -> Result<(), String> {
+            Ok(())
+        }
+        fn export(&self, _: &std::path::Path, _: &EditStack, _: MetadataChoice) -> Result<PathBuf, String> {
+            Err("no export in this test".into())
+        }
+    }
+
+    fn press(key: Key, command: bool) -> Message {
+        Message::Key(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers: if command { keyboard::Modifiers::COMMAND } else { keyboard::Modifiers::empty() },
+            text: None,
+            repeat: false,
+        })
+    }
+
+    #[test]
+    fn the_settings_panel_is_driven_by_the_keyboard_and_saves_both_files() {
+        let dir = std::env::temp_dir().join(format!("gf-panel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (prefs_path, perf_path) = (dir.join("presentation.ini"), dir.join("performance.json"));
+        let loader = Arc::new(Budgeted(std::sync::Mutex::new(64)));
+        let start = PerformanceSettings { backend: ComputeBackend::Auto, memory_budget_mb: 64, worker_threads: 3 };
+        let (mut g, _) = Gallery::new(Config {
+            title: String::new(),
+            entries: Vec::new(),
+            folders: Vec::new(),
+            loader: loader.clone(),
+            edits: Arc::new(NoEdits),
+            workers: 3,
+            smoke: false,
+            edit_script: Vec::new(),
+            prefs_path: Some(prefs_path.clone()),
+            performance: Performance { settings: start, path: Some(perf_path.clone()), load_error: None },
+            window: None,
+            snapshot: None,
+        });
+        let named = |n| Key::Named(n);
+        let _ = g.update(press(Key::Character(",".into()), true));
+        assert_eq!(g.panel, Some(PanelRow::Labels), "Cmd+comma opens the panel");
+
+        // Labels on with Space, then down to captions and on with Right.
+        let _ = g.update(press(named(Named::Space), false));
+        let _ = g.update(press(named(Named::ArrowDown), false));
+        let _ = g.update(press(named(Named::ArrowRight), false));
+        assert_eq!(g.prefs, Presentation { labels: true, captions: true });
+
+        // Backend: Right from Auto is CPU, again is GPU, which stays on the CPU.
+        let _ = g.update(press(named(Named::ArrowDown), false));
+        let _ = g.update(press(named(Named::ArrowRight), false));
+        let _ = g.update(press(named(Named::ArrowRight), false));
+        assert_eq!(g.perf.backend, ComputeBackend::Gpu);
+        assert_eq!(g.perf.backend_selection().active, ComputeBackend::Cpu);
+        assert!(g.perf_note.contains(grainfold_core::GPU_UNAVAILABLE_REASON), "{}", g.perf_note);
+
+        // Budget: Right doubles it, and the loader's cache is told at once.
+        let _ = g.update(press(named(Named::ArrowDown), false));
+        let _ = g.update(press(named(Named::ArrowRight), false));
+        assert_eq!((g.perf.memory_budget_mb, *loader.0.lock().unwrap()), (128, 128));
+
+        // Workers: Left takes one away, live, in the running pipeline.
+        let _ = g.update(press(named(Named::ArrowDown), false));
+        let _ = g.update(press(named(Named::ArrowLeft), false));
+        assert_eq!((g.perf.worker_threads, g.pipeline.workers().0), (2, 2));
+
+        // Escape closes the panel and leaves the Edit screen and grid alone.
+        let _ = g.update(press(named(Named::Escape), false));
+        assert_eq!(g.panel, None);
+
+        // Both files hold what the keyboard set, for the next launch.
+        assert_eq!(Presentation::load(&prefs_path), Presentation { labels: true, captions: true });
+        assert_eq!(
+            grainfold_core::try_load(&perf_path).unwrap(),
+            PerformanceSettings { backend: ComputeBackend::Gpu, memory_budget_mb: 128, worker_threads: 2 }
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_budget_steps_by_powers_of_two_within_bounds() {
+        assert_eq!(budget_step(2048, true), 4096);
+        assert_eq!(budget_step(2048, false), 1024);
+        assert_eq!(budget_step(3000, true), 4096);
+        assert_eq!(budget_step(3000, false), 2048);
+        assert_eq!(budget_step(16, false), BUDGET_MIN);
+        assert_eq!(budget_step(1, true), BUDGET_MIN);
+        assert_eq!(budget_step(BUDGET_MAX, true), BUDGET_MAX);
+    }
 
     #[test]
     fn dates_read_as_picasa_writes_them() {

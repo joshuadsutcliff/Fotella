@@ -12,6 +12,9 @@ path = "src/main.rs"
 [dependencies]
 grainfold-catalog = { path = "../grainfold-catalog" }
 grainfold-ui = { path = "../grainfold-ui" }
+# The persisted performance settings: decode threads, the thumbnail cache's
+# memory budget and the compute backend request.
+grainfold-core = { path = "../grainfold-core" }
 # The packed thumbnail cache, behind the gallery's Loader seam (src/thumbs.rs).
 grainfold-thumb = { path = "../grainfold-thumb" }
 # Display-order decode (EXIF orientation applied) for thumbnails, the lightbox
