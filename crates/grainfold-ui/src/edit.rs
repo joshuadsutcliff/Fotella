@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use grainfold_edit::EditStack;
+use grainfold_edit::{EditStack, OpKind};
 
 /// Whether an export keeps the source photo's EXIF and XMP or writes pixels
 /// only. Keep is the default: losing a date, camera and location by accident
@@ -146,6 +146,80 @@ pub enum EditStep {
     Perf(Option<PerfSet>),
     /// Open or close the settings panel (`panel=open|close`).
     Panel(bool),
+    /// Move one of the Edit screen's sliders to this value and release it:
+    /// `filllight=`, `highlights=`, `shadows=`, `colortemperature=`,
+    /// `sharpen=`, `sepia=` or `saturation=`, within the op's bounds.
+    Set(OpKind, f32),
+    /// Choose the Tint colour and move its amount slider
+    /// (`tint=<rrggbb>:<amount>`).
+    Tint([u8; 3], f32),
+    /// Move the Film Grain slider (`filmgrain=<amount>`), optionally fixing
+    /// the seed first (`filmgrain=<amount>:<seed>`) so a run is repeatable.
+    Grain(f32, Option<u64>),
+    /// Arm the neutral colour picker and click the photo at this point,
+    /// each coordinate a fraction of the shown photo (`neutral=<x>:<y>`).
+    Neutral(f32, f32),
+    /// Press a slider's reset, back to the op's neutral (`reset=<op key>`).
+    Reset(OpKind),
+    /// Press an effect tile by its key (`effect=sepia`, `effect=bw`, ...).
+    Effect(usize),
+    /// Move a slider and hold it, not released (`drag=<op key>:<value>`):
+    /// the preview renders at drag size and nothing is saved until a later
+    /// step releases it, as Undo, another slider or leaving the photo does.
+    Drag(OpKind, f32),
+}
+
+/// The ops a `<key>=<value>` step sets through a slider.
+const SLIDERS: [OpKind; 7] = [
+    OpKind::FillLight,
+    OpKind::Highlights,
+    OpKind::Shadows,
+    OpKind::ColorTemperature,
+    OpKind::Sharpen,
+    OpKind::Sepia,
+    OpKind::Saturation,
+];
+
+/// The script's keys for the Edit screen's twelve effect tiles, in tile order.
+pub const EFFECT_KEYS: [&str; 12] = [
+    "sharpen",
+    "sepia",
+    "bw",
+    "warmify",
+    "filmgrain",
+    "tint",
+    "saturation",
+    "softfocus",
+    "glow",
+    "filteredbw",
+    "focalbw",
+    "graduatedtint",
+];
+
+/// `v` as a value within `kind`'s bounds.
+fn bounded(kind: OpKind, v: &str) -> Result<f32, String> {
+    let b = kind.bounds().ok_or_else(|| format!("{} is not a slider", kind.key()))?;
+    v.parse::<f32>()
+        .ok()
+        .and_then(|x| b.check(kind.key(), x).ok())
+        .ok_or_else(|| format!("bad {} {v}; want {} to {}", kind.key(), b.min, b.max))
+}
+
+/// `rrggbb` as an sRGB colour.
+fn hex_colour(v: &str) -> Result<[u8; 3], String> {
+    let byte = |i: usize| v.get(i..i + 2).and_then(|s| u8::from_str_radix(s, 16).ok());
+    match (v.len(), byte(0), byte(2), byte(4)) {
+        (6, Some(r), Some(g), Some(b)) => Ok([r, g, b]),
+        _ => Err(format!("bad colour {v}; want rrggbb")),
+    }
+}
+
+/// `x:y`, each a fraction of the shown photo.
+fn point(v: &str) -> Result<(f32, f32), String> {
+    v.split_once(':')
+        .and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))
+        .filter(|&(x, y): &(f32, f32)| (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y))
+        .ok_or_else(|| format!("bad point {v}; want x:y, each 0 to 1"))
 }
 
 /// One performance setting change, as `perf=<key>:<value>` writes it.
@@ -305,6 +379,42 @@ impl EditStep {
                     .parse()
                     .map(EditStep::Exposure)
                     .map_err(|_| format!("bad exposure {v}")),
+                Some(("tint", v)) => {
+                    let (c, a) = v
+                        .split_once(':')
+                        .ok_or_else(|| format!("bad tint {v}; want rrggbb:amount"))?;
+                    Ok(EditStep::Tint(hex_colour(c)?, bounded(OpKind::Tint, a)?))
+                }
+                Some(("filmgrain", v)) => match v.split_once(':') {
+                    None => Ok(EditStep::Grain(bounded(OpKind::FilmGrain, v)?, None)),
+                    Some((a, s)) => Ok(EditStep::Grain(
+                        bounded(OpKind::FilmGrain, a)?,
+                        Some(s.parse().map_err(|_| format!("bad seed {s}"))?),
+                    )),
+                },
+                Some(("drag", v)) => {
+                    let (k, x) = v
+                        .split_once(':')
+                        .ok_or_else(|| format!("bad drag {v}; want <op>:<value>"))?;
+                    let kind = OpKind::from_key(k)
+                        .filter(|k| SLIDERS.contains(k) || matches!(k, OpKind::Tint | OpKind::FilmGrain))
+                        .ok_or_else(|| format!("bad drag {v}; {k} is not a slider"))?;
+                    bounded(kind, x).map(|x| EditStep::Drag(kind, x))
+                }
+                Some(("neutral", v)) => point(v).map(|(x, y)| EditStep::Neutral(x, y)),
+                Some(("reset", v)) => OpKind::from_key(v)
+                    .filter(|k| SLIDERS.contains(k) || matches!(k, OpKind::Tint | OpKind::FilmGrain | OpKind::NeutralBalance | OpKind::Exposure))
+                    .map(EditStep::Reset)
+                    .ok_or_else(|| format!("bad reset {v}")),
+                Some(("effect", v)) => EFFECT_KEYS
+                    .iter()
+                    .position(|k| *k == v)
+                    .map(EditStep::Effect)
+                    .ok_or_else(|| format!("bad effect {v}")),
+                Some((k, v)) if OpKind::from_key(k).is_some_and(|k| SLIDERS.contains(&k)) => {
+                    let kind = OpKind::from_key(k).expect("checked above");
+                    bounded(kind, v).map(|x| EditStep::Set(kind, x))
+                }
                 _ => Err(format!("unknown edit step {t}")),
             })
             .collect()
@@ -398,6 +508,57 @@ mod tests {
             ]
         );
         assert!(EditStep::parse_script("tab=filters").is_err());
+        assert_eq!(
+            EditStep::parse_script(
+                "filllight=0.5,highlights=-0.4,shadows=0.3,colortemperature=0.6,sharpen=1.5,sepia=0.8,\
+                 saturation=1.4,tint=3c6eBe:0.7,filmgrain=0.5,filmgrain=0.5:42,neutral=0.25:0.75,\
+                 reset=filllight,reset=neutralbalance,effect=bw,effect=graduatedtint"
+            )
+            .unwrap(),
+            [
+                EditStep::Set(OpKind::FillLight, 0.5),
+                EditStep::Set(OpKind::Highlights, -0.4),
+                EditStep::Set(OpKind::Shadows, 0.3),
+                EditStep::Set(OpKind::ColorTemperature, 0.6),
+                EditStep::Set(OpKind::Sharpen, 1.5),
+                EditStep::Set(OpKind::Sepia, 0.8),
+                EditStep::Set(OpKind::Saturation, 1.4),
+                EditStep::Tint([0x3c, 0x6e, 0xbe], 0.7),
+                EditStep::Grain(0.5, None),
+                EditStep::Grain(0.5, Some(42)),
+                EditStep::Neutral(0.25, 0.75),
+                EditStep::Reset(OpKind::FillLight),
+                EditStep::Reset(OpKind::NeutralBalance),
+                EditStep::Effect(2),
+                EditStep::Effect(11),
+            ]
+        );
+        assert_eq!(
+            EditStep::parse_script("drag=shadows:-0.25,drag=filmgrain:0.5").unwrap(),
+            [
+                EditStep::Drag(OpKind::Shadows, -0.25),
+                EditStep::Drag(OpKind::FilmGrain, 0.5)
+            ]
+        );
+        for bad in [
+            "filllight=1.5",
+            "highlights=x",
+            "sharpen=-1",
+            "tint=red:0.5",
+            "tint=3c6ebe",
+            "tint=3c6ebe:2",
+            "filmgrain=0.5:x",
+            "neutral=0.5",
+            "neutral=2:0",
+            "reset=crop",
+            "effect=blur",
+            "rotate=0.5",
+            "drag=shadows",
+            "drag=crop:0.5",
+            "drag=sepia:3",
+        ] {
+            assert!(EditStep::parse_script(bad).is_err(), "{bad}");
+        }
         assert_eq!(
             EditStep::parse_script(
                 "labels=on,captions=off,prefs,window=1280x800,window=full,screenshot=/tmp/a.png"

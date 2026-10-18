@@ -49,7 +49,10 @@ const USAGE: &str = "usage: grainfold <folder> [--index <file.sqlite>] [--thumbs
      [--edit-script open=<n>,show,exposure=<stops>,undo,redo,export,metadata=keep|strip,mark=<n>,unmark=<n>,album,\
      folder=<n>|all,search=<text>,rotate=left|right,hold,clear,library,tab=basic|tuning|effects,edit,back,stay,\
      labels=on|off,captions=on|off,prefs,window=<W>x<H>|full,screenshot=<file.png>,\
-     perf,perf=backend:auto|cpu|gpu,perf=budget:<MiB>|default,perf=workers:<n>|default,panel=open|close]";
+     perf,perf=backend:auto|cpu|gpu,perf=budget:<MiB>|default,perf=workers:<n>|default,panel=open|close,\
+     filllight=<0..1>,highlights=<-1..1>,shadows=<-1..1>,colortemperature=<-1..1>,sharpen=<0..2>,sepia=<0..1>,\
+     saturation=<0..2>,tint=<rrggbb>:<0..1>,filmgrain=<0..1>[:<seed>],neutral=<x>:<y>,reset=<op>,drag=<op>:<value>,\
+     effect=sharpen|sepia|bw|warmify|filmgrain|tint|saturation|softfocus|glow|filteredbw|focalbw|graduatedtint]";
 /// The presentation preferences' file name, beside the index and thumbnails.
 const PREFS_FILE: &str = "presentation.ini";
 /// Must match the edge the gallery requests thumbnails at, or every request

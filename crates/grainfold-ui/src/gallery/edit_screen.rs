@@ -10,22 +10,28 @@
 //! Every size is the gallery's [`Metrics`](crate::metrics::Metrics), every
 //! colour [`theme`]'s, as in the library shell.
 //!
-//! Fill Light is the one adjustment with an engine: it drives the exposure op
-//! on both the Basic Fixes and the Tuning tab. Everything else is drawn
+//! Fill Light drives the fill light op from both the Basic Fixes and the
+//! Tuning tab: one op, so the two sliders always agree. Tuning's Highlights,
+//! Shadows and Color Temperature sliders and its neutral colour picker drive
+//! their own ops, and seven of the twelve effect tiles drive theirs. Every
+//! slider shows its value and has a reset back to the op's neutral; every
+//! change is one undoable edit. Everything without an engine is drawn
 //! disabled with its reason, from the same table [`Gallery::edit_controls`]
 //! reports to the `edit` script step.
 
 use iced::widget::tooltip::Position;
-use iced::widget::{button, column, container, image, row, slider, space, stack, text, text_input};
-use iced::{Alignment, Color, ContentFit, Element, Length};
+use iced::widget::{
+    button, column, container, image, mouse_area, row, slider, space, stack, text, text_input,
+};
+use iced::{mouse, Alignment, Color, ContentFit, Element, Length};
 
 use super::shell::{band, off_slider, NO_WEB};
-use super::{Gallery, Lightbox, Message, Slot, EFFECTS, HIST_BINS};
+use super::{value_of, Effect, Gallery, Lightbox, Message, Slot, EFFECTS, HIST_BINS, TINT_SWATCHES};
 use crate::edit::EditTab;
 use crate::icons::{icon, Glyph};
 use crate::metrics::Metrics;
 use crate::theme;
-use grainfold_edit::OpKind;
+use grainfold_edit::{Op, OpKind};
 
 /// The Basic Fixes tools other than Fill Light, in capture order, with why
 /// each is disabled.
@@ -50,17 +56,14 @@ const BASIC: [(&str, &str); 9] = [
     ),
 ];
 
-/// The Tuning tab's controls other than Fill Light.
-const TUNING: [(&str, &str); 5] = [
-    ("Highlights", "No highlights engine yet"),
-    ("Shadows", "No shadows engine yet"),
-    (
-        "Color Temperature",
-        "The engine has a white balance op; this slider is not wired to it yet",
-    ),
-    ("Neutral Color Picker", "No neutral point picker yet"),
-    ("Auto Tuning", "No automatic tuning analysis yet"),
+/// The Tuning tab's sliders under Fill Light, top to bottom.
+const TUNING: [(&str, OpKind); 3] = [
+    ("Highlights", OpKind::Highlights),
+    ("Shadows", OpKind::Shadows),
+    ("Color Temperature", OpKind::ColorTemperature),
 ];
+const PICKER: &str = "Neutral Color Picker";
+const AUTO_TUNING: (&str, &str) = ("Auto Tuning", "No automatic tuning analysis yet");
 
 /// Picasa 3.9's fourth and fifth tabs: two more pages of effects.
 const MORE_TABS: [(&str, &str, Glyph); 2] = [
@@ -76,12 +79,11 @@ const MORE_TABS: [(&str, &str, Glyph); 2] = [
     ),
 ];
 
-const EFFECT_OFF: &str = "Applying effects is not built yet";
-const EFFECT_PREVIEW: &str =
-    "The preview is the engine's saturation or white balance op; applying effects is not built yet";
 const NO_SLIDESHOW: &str = "No slideshow yet";
 const NO_COMPARE: &str = "No side by side comparison yet";
 const NO_EDIT: &str = "Editing is off for this photo";
+const NO_PICK: &str = "Editing is off for this photo, or it has not loaded yet";
+const AT_NEUTRAL: &str = "Already at neutral";
 
 /// One Edit screen control and why it is disabled, if it is.
 pub(super) struct Control {
@@ -118,16 +120,12 @@ impl Gallery {
         c.extend(MORE_TABS.map(|(n, why, _)| off(n, why)));
         c.extend(BASIC.map(|(n, why)| off(n, why)));
         c.push(maybe("Fill Light", editable, NO_EDIT));
-        c.extend(TUNING.map(|(n, why)| off(n, why)));
-        c.extend(EFFECTS.map(|(n, op)| {
-            off(
-                n,
-                if op.is_some() {
-                    EFFECT_PREVIEW
-                } else {
-                    EFFECT_OFF
-                },
-            )
+        c.extend(TUNING.map(|(n, _)| maybe(n, editable, NO_EDIT)));
+        c.push(maybe(PICKER, editable && lb.base.is_some(), NO_PICK));
+        c.push(off(AUTO_TUNING.0, AUTO_TUNING.1));
+        c.extend(EFFECTS.map(|(n, effect)| match effect {
+            Effect::Off(why) => off(n, why),
+            Effect::Apply(_) | Effect::Slider(_) => maybe(n, editable, NO_EDIT),
         }));
         c.push(Control {
             name: "Undo",
@@ -405,36 +403,80 @@ impl Gallery {
         )
     }
 
-    fn fill_light<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
+    /// A small text button, or the same drawn disabled with why on hover.
+    fn small_button<'a>(
+        &self,
+        label: &'a str,
+        on: Option<Message>,
+        why: &'a str,
+    ) -> Element<'a, Message> {
         let m = self.m();
+        let enabled = on.is_some();
+        let b = button(text(label).size(m.text.small).color(if enabled {
+            theme::INK
+        } else {
+            theme::DISABLED
+        }))
+        .padding([m.pad * 0.25, m.pad])
+        .style(theme::raised)
+        .on_press_maybe(on);
+        if enabled {
+            b.into()
+        } else {
+            self.hint(b, format!("{label}: {why}"), Position::Top)
+        }
+    }
+
+    /// One op's slider: its name, its value, a reset back to the op's
+    /// neutral, and the slider over the op's bounds. Every slider of the same
+    /// op reads the same value, so Fill Light on two tabs is one control.
+    fn op_slider<'a>(&'a self, lb: &'a Lightbox, name: &'a str, kind: OpKind) -> Element<'a, Message> {
+        let m = self.m();
+        let b = kind.bounds().expect("every slider's op is a scalar op");
+        let v = value_of(lb, kind);
+        let shown = if b.min < 0.0 {
+            format!("{v:+.2}")
+        } else {
+            format!("{v:.2}")
+        };
         let control: Element<'_, Message> = if lb.stack.is_ok() {
-            let b = OpKind::Exposure.bounds().expect("exposure is a scalar op");
-            self.hint(
-                slider(b.min..=b.max, lb.exposure, Message::Exposure)
-                    .step(0.05f32)
-                    .on_release(Message::CommitExposure),
-                "Fill Light drives grainfold's exposure op, in stops",
-                Position::Top,
-            )
+            slider(b.min..=b.max, v, move |v| Message::Slide(kind, v))
+                .step(0.01f32)
+                .on_release(Message::Commit)
+                .into()
         } else {
             self.hint(
-                off_slider(0.5, m.side_w * 0.6, m),
-                format!("Fill Light: {NO_EDIT}"),
+                off_slider(
+                    (b.identity - b.min) / (b.max - b.min),
+                    m.side_w - m.gutter * 2.0,
+                    m,
+                ),
+                format!("{name}: {NO_EDIT}"),
                 Position::Top,
             )
         };
+        let reset = (lb.stack.is_ok() && v != b.identity).then_some(Message::Reset(kind));
         column![
             row![
-                text("Fill Light").size(m.text.body),
+                text(name).size(m.text.body),
                 space().width(Length::Fill),
-                text(format!("{:+.2} EV", lb.exposure))
-                    .size(m.text.small)
-                    .color(theme::HIST_TEXT)
-            ],
+                text(shown).size(m.text.small).color(theme::HIST_TEXT),
+                self.small_button(
+                    "Reset",
+                    reset,
+                    if lb.stack.is_ok() { AT_NEUTRAL } else { NO_EDIT }
+                ),
+            ]
+            .spacing(m.pad)
+            .align_y(Alignment::Center),
             control,
         ]
         .spacing(m.pad)
         .into()
+    }
+
+    fn fill_light<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
+        self.op_slider(lb, "Fill Light", OpKind::FillLight)
     }
 
     fn basic_fixes<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
@@ -464,69 +506,80 @@ impl Gallery {
         .into()
     }
 
+    /// A colour well: a round swatch of `c`.
+    fn well<'a>(&self, c: [u8; 3], size: f32, ring: bool) -> Element<'a, Message> {
+        container(space().width(size).height(size))
+            .style(move |_| {
+                container::Style::default()
+                    .background(Color::from_rgb8(c[0], c[1], c[2]))
+                    .border(iced::Border {
+                        radius: (size / 2.0).into(),
+                        width: if ring { 2.0 } else { 1.0 },
+                        color: if ring { theme::SELECTION } else { theme::RULE },
+                    })
+            })
+            .into()
+    }
+
     fn tuning<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
         let m = self.m();
-        let track = m.side_w - m.gutter * 2.0;
-        let off = |(name, why): (&'a str, &'a str), at: f32| -> Element<'a, Message> {
-            column![
-                text(name).size(m.text.body).color(theme::DISABLED),
-                self.hint(
-                    off_slider(at, track, m),
-                    format!("{name}: {why}"),
-                    Position::Right
-                )
-            ]
-            .spacing(m.pad)
-            .into()
-        };
         let dot = (m.icon * 1.4).round();
-        let picker = self.hint(
-            column![
-                text(TUNING[3].0).size(m.text.body).color(theme::DISABLED),
-                row![
-                    container(space().width(dot).height(dot)).style(move |_| {
-                        container::Style::default()
-                            .background(Color::BLACK)
-                            .border(iced::Border {
-                                radius: (dot / 2.0).into(),
-                                ..iced::Border::default()
-                            })
-                    }),
-                    button(text("Pick").size(m.text.small))
-                        .padding([m.pad * 0.5, m.pad * 1.5])
-                        .style(theme::raised),
-                ]
-                .spacing(m.pad * 2.0)
-                .align_y(Alignment::Center),
+        let editable = lb.stack.is_ok();
+        let balanced = lb
+            .stack
+            .as_ref()
+            .is_ok_and(|s| s.get(OpKind::NeutralBalance).is_some());
+        let pick = match (editable && lb.base.is_some(), lb.picking) {
+            (false, _) => None,
+            (true, false) => Some(Message::NeutralPick(true)),
+            (true, true) => Some(Message::NeutralPick(false)),
+        };
+        let picker = column![
+            text(PICKER).size(m.text.body),
+            row![
+                self.hint(
+                    self.well(lb.sampled.unwrap_or([0, 0, 0]), dot, lb.picking),
+                    match lb.sampled {
+                        Some([r, g, b]) => format!("Last sampled colour: rgb({r}, {g}, {b})"),
+                        None => "Pick, then click a spot in the photo that should be grey or white".into(),
+                    },
+                    Position::Right,
+                ),
+                self.small_button(if lb.picking { "Cancel" } else { "Pick" }, pick, NO_PICK),
+                self.small_button(
+                    "Reset",
+                    (editable && balanced).then_some(Message::Reset(OpKind::NeutralBalance)),
+                    if editable { AT_NEUTRAL } else { NO_EDIT },
+                ),
             ]
-            .spacing(m.pad),
-            format!("{}: {}", TUNING[3].0, TUNING[3].1),
-            Position::Right,
-        );
-        column![
-            self.fill_light(lb),
-            off(TUNING[0], 0.0),
-            off(TUNING[1], 0.0),
-            off(TUNING[2], 0.5),
+            .spacing(m.pad * 2.0)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(m.pad);
+        let mut col = column![self.fill_light(lb)].spacing(m.pad * 3.0);
+        for (name, kind) in TUNING {
+            col = col.push(self.op_slider(lb, name, kind));
+        }
+        col.push(
             row![
                 picker,
                 space().width(Length::Fill),
-                self.text_tool("Auto", TUNING[4].0, None, TUNING[4].1)
+                self.text_tool("Auto", AUTO_TUNING.0, None, AUTO_TUNING.1)
             ]
             .align_y(Alignment::End),
-        ]
-        .spacing(m.pad * 3.0)
+        )
         .into()
     }
 
-    /// The twelve effects in a three-column grid. A tile whose effect an
-    /// existing op renders shows that render of the current photo; the rest
-    /// show only their name.
+    /// The twelve effects in a three-column grid, each showing its render of
+    /// the current photo where it has an engine, and under the grid the
+    /// controls of the effect last pressed.
     fn effects<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
         let m = self.m();
         let (_, h) = self.tile_icon();
+        let editable = lb.stack.is_ok();
         let tile = |e: usize| -> Element<'a, Message> {
-            let (name, op) = EFFECTS[e];
+            let (name, effect) = EFFECTS[e];
             let preview: Element<'_, Message> = match lb.effects.iter().find(|(i, _)| *i == e) {
                 Some((_, t)) => image(t.handle.clone())
                     .width(Length::Fill)
@@ -535,35 +588,94 @@ impl Gallery {
                     .into(),
                 None => space().height(h).into(),
             };
-            self.hint(
-                button(
-                    column![
-                        preview,
-                        text(name)
-                            .size(m.text.small)
-                            .color(theme::TOOL_TEXT)
-                            .center()
-                    ]
-                    .spacing(m.pad * 0.5)
-                    .align_x(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding(m.pad * 0.5)
-                .style(theme::raised),
-                format!(
-                    "{name}: {}",
-                    if op.is_some() {
-                        EFFECT_PREVIEW
-                    } else {
-                        EFFECT_OFF
-                    }
-                ),
-                Position::Right,
+            let live = editable && !matches!(effect, Effect::Off(_));
+            let b = button(
+                column![
+                    preview,
+                    text(name)
+                        .size(m.text.small)
+                        .color(if live { theme::TOOL_TEXT } else { theme::DISABLED })
+                        .center()
+                ]
+                .spacing(m.pad * 0.5)
+                .align_x(Alignment::Center),
             )
+            .width(Length::Fill)
+            .padding(m.pad * 0.5)
+            .style(theme::tab(lb.effect == Some(e)))
+            .on_press_maybe(live.then_some(Message::Effect(e)));
+            let tip = match effect {
+                Effect::Off(why) => format!("{name}: {why}"),
+                _ if !editable => format!("{name}: {NO_EDIT}"),
+                Effect::Apply(_) => format!("{name}: applies at once; Undo takes it off"),
+                Effect::Slider(_) => format!("{name}: opens its controls below"),
+            };
+            self.hint(b, tip, Position::Right)
         };
-        column((0..4).map(|r| row((0..3).map(|c| tile(r * 3 + c))).spacing(m.pad).into()))
-            .spacing(m.pad)
+        let grid = column((0..4).map(|r| row((0..3).map(|c| tile(r * 3 + c))).spacing(m.pad).into()))
+            .spacing(m.pad);
+        column![grid, self.effect_controls(lb)]
+            .spacing(m.pad * 3.0)
             .into()
+    }
+
+    /// The controls of the effect last pressed: its amount slider, Tint's
+    /// colour swatches, Film Grain's seed, or for B&W and Warmify, whether
+    /// the photo has it and a reset.
+    fn effect_controls<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
+        let m = self.m();
+        let Some(e) = lb.effect else {
+            return space().into();
+        };
+        let (name, effect) = EFFECTS[e];
+        match effect {
+            Effect::Off(_) => space().into(),
+            Effect::Apply(op) => {
+                let kind = op.kind();
+                let on = lb.stack.as_ref().is_ok_and(|s| s.get(kind) == Some(op));
+                row![
+                    text(if on {
+                        format!("{name} is applied")
+                    } else {
+                        format!("{name} is not applied")
+                    })
+                    .size(m.text.body),
+                    space().width(Length::Fill),
+                    self.small_button("Reset", on.then_some(Message::Reset(kind)), "Not applied"),
+                ]
+                .align_y(Alignment::Center)
+                .into()
+            }
+            Effect::Slider(kind) => {
+                let mut col = column![self.op_slider(lb, name, kind)].spacing(m.pad * 1.5);
+                if kind == OpKind::Tint {
+                    let size = (m.icon * 1.1).round();
+                    let swatches = TINT_SWATCHES.map(|c| -> Element<'a, Message> {
+                        button(self.well(c, size, c == lb.tint))
+                            .padding(0)
+                            .style(|_, _| button::Style::default())
+                            .on_press_maybe(lb.stack.is_ok().then_some(Message::TintColour(c)))
+                            .into()
+                    });
+                    col = col.push(row(swatches).spacing(m.pad));
+                }
+                if kind == OpKind::FilmGrain {
+                    let stored = lb.stack.as_ref().is_ok_and(|s| {
+                        matches!(s.get(OpKind::FilmGrain), Some(Op::FilmGrain(g)) if g.seed() == lb.grain_seed)
+                    });
+                    col = col.push(
+                        text(format!(
+                            "Seed {:016x}, {}",
+                            lb.grain_seed,
+                            if stored { "saved with the photo" } else { "kept while this photo is open" }
+                        ))
+                        .size(m.text.small)
+                        .color(theme::HIST_TEXT),
+                    );
+                }
+                col.into()
+            }
+        }
     }
 
     /// The histogram of the rendered preview and the photo's camera fields.
@@ -639,25 +751,42 @@ impl Gallery {
 
     /// The photo on Picasa's flat grey stage, fitted to the room the bands
     /// leave it, with a thin border.
+    /// The room the stage gives the photo, logical width and height.
+    pub(super) fn stage_room(&self) -> (f32, f32) {
+        let m = self.m();
+        (
+            (self.window.width - m.side_w - m.gutter * 4.0).max(1.0),
+            (self.window.height - m.top_h() - m.bottom_h() - m.caption_h - m.gutter * 4.0)
+                .max(1.0),
+        )
+    }
+
+    /// The photo on Picasa's flat grey stage, fitted to the room the bands
+    /// leave it, with a thin border. While the neutral picker is armed the
+    /// photo takes a crosshair and its next click picks the neutral point.
     fn stage<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
         let m = self.m();
-        let room = (
-            self.window.width - m.side_w - m.gutter * 4.0,
-            self.window.height - m.top_h() - m.bottom_h() - m.caption_h - m.gutter * 4.0,
-        );
+        let room = self.stage_room();
         let photo: Element<'_, Message> = match (&lb.image, &self.slots[lb.index]) {
             (Some(Ok(t)), _) | (None, Slot::Ready(t)) => {
                 let s = (room.0 / t.width.max(1) as f32)
                     .min(room.1 / t.height.max(1) as f32)
                     .clamp(0.01, 1.0);
-                container(
-                    image(t.handle.clone())
-                        .width(t.width as f32 * s)
-                        .height(t.height as f32 * s),
-                )
-                .padding(1)
-                .style(theme::fill(theme::RULE))
-                .into()
+                let (w, h) = (t.width as f32 * s, t.height as f32 * s);
+                let img = image(t.handle.clone()).width(w).height(h);
+                let img: Element<'_, Message> = if lb.picking {
+                    mouse_area(img)
+                        .interaction(mouse::Interaction::Crosshair)
+                        .on_move(move |p| Message::Hover(p.x / w, p.y / h))
+                        .on_press(Message::StageClick)
+                        .into()
+                } else {
+                    img.into()
+                };
+                container(img)
+                    .padding(1)
+                    .style(theme::fill(theme::RULE))
+                    .into()
             }
             (Some(Err(e)), _) => text(format!("Could not open this photo: {e}"))
                 .size(m.text.body)

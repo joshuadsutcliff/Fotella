@@ -20,13 +20,17 @@
 //! disabled, with the reason on hover, never enabled and inert. Thumbnails and full images are decoded by a [`Loader`] on
 //! worker threads; this module only turns finished pixels into GPU handles.
 //!
-//! The Edit screen edits exposure, through the Fill Light slider on both the
-//! Basic Fixes and the Tuning tab. Dragging the slider re-renders the preview
-//! with [`grainfold_edit::apply`] on a worker thread, at most one render in
-//! flight; releasing it records one undo journal entry and saves through the
-//! [`EditStore`]. Undo (the button or Cmd/Ctrl+Z) pops that journal and Redo
-//! (the button, Cmd/Ctrl+Shift+Z or Cmd/Ctrl+Y) replays it; the store
-//! persists both, so they still work after a restart.
+//! The Edit screen's sliders (Fill Light on Basic Fixes and Tuning, Tuning's
+//! Highlights, Shadows and Color Temperature, and the effects' amounts) each
+//! drive one edit op. Dragging one re-renders the preview with
+//! [`grainfold_edit::apply`] on a worker thread, at most one render in
+//! flight, from a proxy of the photo downscaled to the pixels the stage shows
+//! it at; releasing it records one undo journal entry and saves through the
+//! [`EditStore`]. A reset, the neutral colour picker, a Tint swatch and the
+//! B&W and Warmify tiles each record one entry at once. Undo (the button or
+//! Cmd/Ctrl+Z) pops that journal and Redo (the button, Cmd/Ctrl+Shift+Z or
+//! Cmd/Ctrl+Y) replays it; the store persists both, so they still work after
+//! a restart. Export renders the same stack at full resolution.
 //!
 //! Export metadata: the File menu's "Keep Metadata on Export" item, on by
 //! default, decides whether exports carry the photo's EXIF and XMP. Each photo
@@ -49,7 +53,7 @@ use std::time::{Instant, SystemTime};
 
 use bytes::Bytes;
 use grainfold_core::{ComputeBackend, PerformanceSettings};
-use grainfold_edit::{EditStack, Op, OpKind, Rotate};
+use grainfold_edit::{EditStack, FilmGrain, NeutralBalance, Op, OpKind, Rotate, Tint};
 use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, key::Named, Key};
 use iced::widget::image::Handle;
@@ -84,6 +88,12 @@ const SETTLE_FRAMES: u32 = 12;
 pub const THUMB_EDGE: u32 = CELL_MAX as u32;
 /// Lightbox images are decoded to fit a large display, not at full sensor size.
 const FULL_EDGE: u32 = 2560;
+/// The smallest long edge the preview proxy is built at, however small the
+/// stage, so the neutral picker and the histogram have pixels to work with.
+const PROXY_MIN_EDGE: u32 = 512;
+/// The largest long edge a preview renders at while a slider is dragged.
+/// Releasing the slider renders again at the stage's full size.
+const DRAG_EDGE: u32 = 768;
 /// Rows beyond the viewport, each side, that are prefetched and kept.
 const PREFETCH_ROWS: usize = 3;
 /// Decoded thumbnails held at once. Beyond this, the ones furthest from the
@@ -97,23 +107,59 @@ const PREVIEW_EDGE: u32 = 96;
 /// screen requests: the filmstrip's four, and a step ahead each way.
 const STRIP_REACH: usize = 4;
 
-/// Picasa's twelve effects, in the order `edit-effects.png` shows them, each
-/// with the existing edit op whose render previews it, where one does.
-/// Applying an effect is not built; the previews are only the op's render.
-const EFFECTS: [(&str, Option<Op>); 12] = [
-    ("Sharpen", None),
-    ("Sepia", None),
-    ("B&W", Some(Op::Saturation(0.0))),
-    ("Warmify", Some(Op::WhiteBalance(40.0))),
-    ("Film Grain", None),
-    ("Tint", None),
-    ("Saturation", Some(Op::Saturation(1.6))),
-    ("Soft Focus", None),
-    ("Glow", None),
-    ("Filtered B&W", None),
-    ("Focal B&W", None),
-    ("Graduated Tint", None),
+/// What pressing an effect tile does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Effect {
+    /// Applies this op at once, as one undoable edit.
+    Apply(Op),
+    /// Opens this op's controls under the tiles.
+    Slider(OpKind),
+    /// No engine: the tile is disabled, with this reason.
+    Off(&'static str),
+}
+
+/// Picasa's twelve effects, in the order `edit-effects.png` shows them. B&W
+/// and the Saturation effect share the saturation op, so either replaces the
+/// other, as Warmify shares the white balance op.
+const EFFECTS: [(&str, Effect); 12] = [
+    ("Sharpen", Effect::Slider(OpKind::Sharpen)),
+    ("Sepia", Effect::Slider(OpKind::Sepia)),
+    ("B&W", Effect::Apply(Op::Saturation(0.0))),
+    ("Warmify", Effect::Apply(Op::WhiteBalance(40.0))),
+    ("Film Grain", Effect::Slider(OpKind::FilmGrain)),
+    ("Tint", Effect::Slider(OpKind::Tint)),
+    ("Saturation", Effect::Slider(OpKind::Saturation)),
+    ("Soft Focus", Effect::Off("No soft focus engine yet")),
+    ("Glow", Effect::Off("No glow engine yet")),
+    ("Filtered B&W", Effect::Off("No filtered black and white engine yet")),
+    ("Focal B&W", Effect::Off("No focal black and white engine yet")),
+    ("Graduated Tint", Effect::Off("No graduated tint engine yet")),
 ];
+
+/// The Tint effect's colour choices, Picasa's sepia brown first.
+pub(super) const TINT_SWATCHES: [[u8; 3]; 7] = [
+    [112, 66, 20],
+    [190, 60, 50],
+    [220, 160, 40],
+    [70, 140, 70],
+    [60, 110, 190],
+    [120, 80, 160],
+    [60, 60, 60],
+];
+
+/// The op an effect tile's preview renders over the current photo: the
+/// effect at a strength that reads at tile size.
+fn effect_preview(e: usize, tint: [u8; 3], seed: u64) -> Option<Op> {
+    match EFFECTS[e].1 {
+        Effect::Apply(op) => Some(op),
+        Effect::Slider(OpKind::Sharpen) => Some(Op::Sharpen(2.0)),
+        Effect::Slider(OpKind::Sepia) => Some(Op::Sepia(1.0)),
+        Effect::Slider(OpKind::FilmGrain) => FilmGrain::new(1.0, seed).ok().map(Op::FilmGrain),
+        Effect::Slider(OpKind::Tint) => Tint::new(tint, 0.8).ok().map(Op::Tint),
+        Effect::Slider(OpKind::Saturation) => Some(Op::Saturation(1.6)),
+        Effect::Slider(_) | Effect::Off(_) => None,
+    }
+}
 
 /// One photo the gallery shows.
 #[derive(Debug, Clone)]
@@ -309,13 +355,32 @@ struct Lightbox {
     /// The rendered preview, edits applied.
     image: Option<Result<Thumb, String>>,
     opened: Instant,
-    /// The decoded photo before edits, kept to re-render the preview.
+    /// The decoded photo before edits, at most [`FULL_EDGE`] on its long side.
     base: Option<Arc<Decoded>>,
+    /// `base` downscaled to the pixels the stage shows it at, which every
+    /// settled preview renders from, and to at most [`DRAG_EDGE`], which a
+    /// drag renders from. Rebuilt when the stage needs a different size.
+    proxies: Vec<Arc<Decoded>>,
     /// The stored stack, or why it could not be read. Editing is off on an
     /// error, so a sidecar grainfold cannot parse is never written over.
     stack: Result<EditStack, String>,
-    /// The slider, in stops. Differs from the stack only mid-drag.
-    exposure: f32,
+    /// The slider being dragged and not yet released, as the op it would
+    /// set. The preview shows it; the stack has it once it is released.
+    drag: Option<Op>,
+    /// The Film Grain seed: the stored one, or one rolled when the photo was
+    /// opened, kept while the slider moves so the pattern does not reshuffle.
+    grain_seed: u64,
+    /// The Tint effect's colour.
+    tint: [u8; 3],
+    /// The effect tile whose controls show under the tiles.
+    effect: Option<usize>,
+    /// The neutral colour picker is armed: the next click on the photo sets
+    /// the neutral point.
+    picking: bool,
+    /// The pointer over the photo, as fractions of its shown size.
+    hover: Option<(f32, f32)>,
+    /// The colour the neutral picker last sampled.
+    sampled: Option<[u8; 3]>,
     rendering: bool,
     /// The slider moved while a render was in flight; render again after it.
     dirty: bool,
@@ -323,6 +388,11 @@ struct Lightbox {
     status: String,
     /// Mean RGB of the last rendered preview, reported by the edit script.
     mean: f64,
+    /// FNV-1a of the last rendered preview's pixels, reported by the edit
+    /// script: it moves when any pixel does, which the mean may not.
+    hash: u64,
+    /// How long the last preview's edit render took, in milliseconds.
+    render_ms: f64,
     /// The last rendered preview's histogram, R, G and B.
     histogram: Option<Box<Histogram>>,
     /// The preview shrunk for the tool icons, and the effect tiles that have
@@ -338,9 +408,13 @@ type Histogram = [[u32; HIST_BINS]; 3];
 struct Render {
     image: Decoded,
     mean: f64,
+    hash: u64,
+    ms: f64,
     histogram: Box<Histogram>,
     small: Decoded,
     effects: Vec<(usize, Decoded)>,
+    /// The proxy, if this render had to build a new one.
+    proxy: Option<Arc<Decoded>>,
 }
 
 /// What the status bar shows about the current photo, read off the UI thread.
@@ -362,10 +436,22 @@ enum Message {
     Full(u64, Arc<Result<Decoded, String>>),
     Key(keyboard::Event),
     Close,
-    /// The exposure slider moved, in stops.
-    Exposure(f32),
-    /// The exposure slider was released: record and save the edit.
-    CommitExposure,
+    /// A slider moved: the op it drives, and the value.
+    Slide(OpKind, f32),
+    /// The slider was released: record and save the edit.
+    Commit,
+    /// A slider's reset: set its op back to neutral, as one edit.
+    Reset(OpKind),
+    /// An effect tile was pressed, by index into [`EFFECTS`].
+    Effect(usize),
+    /// A Tint swatch was chosen.
+    TintColour([u8; 3]),
+    /// Arm or disarm the neutral colour picker.
+    NeutralPick(bool),
+    /// The pointer moved over the photo, as fractions of its shown size.
+    Hover(f32, f32),
+    /// The photo was clicked while the neutral picker was armed.
+    StageClick,
     /// A preview render finished. `None` if the worker died.
     Rendered(u64, Option<Arc<Render>>),
     Undo,
@@ -954,18 +1040,82 @@ impl Gallery {
             }
             Message::Key(_) => Task::none(),
             Message::Close => self.close(),
-            Message::Exposure(stops) => {
+            Message::Slide(kind, v) => {
+                if self.lightbox.as_ref().is_none_or(|lb| lb.stack.is_err()) {
+                    return Task::none();
+                }
+                // Moving a second slider releases the first.
+                if self
+                    .lightbox
+                    .as_ref()
+                    .and_then(|lb| lb.drag)
+                    .is_some_and(|d| d.kind() != kind)
+                {
+                    self.commit();
+                }
                 let Some(lb) = self.lightbox.as_mut() else {
                     return Task::none();
                 };
                 // Two decimals, so the sidecar stores 0.7 rather than 0.70000005.
-                lb.exposure = (stops * 100.0).round() / 100.0;
+                lb.drag = op_for(lb, kind, (v * 100.0).round() / 100.0);
                 self.render()
             }
-            Message::CommitExposure => {
+            Message::Commit => {
                 self.commit();
+                // The drag rendered small; render the settled preview full size.
+                self.render()
+            }
+            Message::Reset(kind) => match self.lightbox.as_ref().and_then(|lb| neutral_op(lb, kind)) {
+                Some(op) => self.edit_now(op),
+                None => Task::none(),
+            },
+            Message::Effect(e) => {
+                let Some(lb) = self.lightbox.as_mut() else {
+                    return Task::none();
+                };
+                match EFFECTS.get(e).map(|&(_, effect)| effect) {
+                    Some(Effect::Apply(op)) => {
+                        lb.effect = Some(e);
+                        self.edit_now(op)
+                    }
+                    Some(Effect::Slider(_)) => {
+                        lb.effect = (lb.effect != Some(e)).then_some(e);
+                        Task::none()
+                    }
+                    Some(Effect::Off(_)) | None => Task::none(),
+                }
+            }
+            Message::TintColour(c) => {
+                let Some(lb) = self.lightbox.as_mut() else {
+                    return Task::none();
+                };
+                lb.tint = c;
+                // A tint in force takes the new colour as one edit; otherwise
+                // the colour waits for the amount slider.
+                let amount = value_of(lb, OpKind::Tint);
+                match Tint::new(c, amount) {
+                    Ok(t) if amount > 0.0 => self.edit_now(Op::Tint(t)),
+                    _ => self.render(),
+                }
+            }
+            Message::NeutralPick(on) => {
+                if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.stack.is_ok()) {
+                    lb.picking = on;
+                    lb.status = if on {
+                        "Click a spot in the photo that should be grey or white".into()
+                    } else {
+                        String::new()
+                    };
+                }
                 Task::none()
             }
+            Message::Hover(x, y) => {
+                if let Some(lb) = self.lightbox.as_mut() {
+                    lb.hover = Some((x, y));
+                }
+                Task::none()
+            }
+            Message::StageClick => self.pick_neutral(),
             Message::Rendered(serial, r) => {
                 let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.serial == serial) else {
                     return Task::none();
@@ -973,8 +1123,15 @@ impl Gallery {
                 lb.rendering = false;
                 match r.and_then(Arc::into_inner) {
                     Some(r) => {
+                        if let Some(p) = r.proxy {
+                            // The stage size and the drag size: two at most.
+                            lb.proxies.insert(0, p);
+                            lb.proxies.truncate(2);
+                        }
                         lb.image = Some(Ok(to_thumb(r.image)));
                         lb.mean = r.mean;
+                        lb.hash = r.hash;
+                        lb.render_ms = r.ms;
                         lb.histogram = Some(r.histogram);
                         lb.small = Some(to_thumb(r.small));
                         lb.effects = r
@@ -1282,14 +1439,28 @@ impl Gallery {
         t
     }
 
-    /// Re-render the lightbox preview from the decoded base, the stored stack
-    /// and the slider. At most one render runs; a slider move during it marks
-    /// the preview dirty and the next render starts when this one lands.
+    /// The long edge, in pixels, the preview needs to fill the stage: the
+    /// photo fitted to the stage's room, at the display's scale factor, in
+    /// steps of 64 so a small resize does not rebuild the proxy. Never more
+    /// than `base` itself.
+    fn proxy_edge(&self, base: &Decoded) -> u32 {
+        let (w, h) = self.stage_room();
+        let (bw, bh) = (base.width.max(1) as f32, base.height.max(1) as f32);
+        let fit = (w / bw).min(h / bh) * bw.max(bh) * self.metrics.scale_factor;
+        let edge = ((fit / 64.0).ceil() * 64.0).max(PROXY_MIN_EDGE as f32) as u32;
+        edge.min(base.width.max(base.height))
+    }
+
+    /// Re-render the lightbox preview from the proxy, the stored stack and
+    /// the slider being dragged. At most one render runs; a slider move
+    /// during it marks the preview dirty and the next render starts when
+    /// this one lands.
     fn render(&mut self) -> Task<Message> {
-        let Some(lb) = self.lightbox.as_mut() else {
+        let Some(base) = self.lightbox.as_ref().and_then(|lb| lb.base.clone()) else {
             return Task::none();
         };
-        let Some(base) = lb.base.clone() else {
+        let mut edge = self.proxy_edge(&base);
+        let Some(lb) = self.lightbox.as_mut() else {
             return Task::none();
         };
         if lb.rendering {
@@ -1299,27 +1470,45 @@ impl Gallery {
         lb.rendering = true;
         lb.dirty = false;
         let mut preview = lb.stack.clone().unwrap_or_default();
-        if exposure_of(&preview) != lb.exposure {
-            // The slider range is the op's bounds, so this cannot fail.
-            let _ = preview.set(Op::Exposure(lb.exposure));
+        if let Some(op) = lb.drag {
+            // Every slider's range is its op's bounds, so this cannot fail.
+            let _ = preview.set(op);
         }
+        if lb.drag.is_some() {
+            edge = edge.min(DRAG_EDGE);
+        }
+        let proxy = lb
+            .proxies
+            .iter()
+            .find(|p| p.width.max(p.height) == edge)
+            .cloned();
+        let tiles: Vec<(usize, Op)> = (0..EFFECTS.len())
+            .filter_map(|e| Some((e, effect_preview(e, lb.tint, lb.grain_seed)?)))
+            .collect();
         let serial = lb.serial;
         let (tx, rx) = oneshot::channel();
         std::thread::spawn(move || {
-            let (width, height, rgba) =
-                grainfold_edit::apply(&preview, base.width, base.height, &base.rgba);
+            let (proxy, built) = match proxy {
+                Some(p) => (p, None),
+                None => {
+                    let p = Arc::new(downscale(&base, edge));
+                    (p.clone(), Some(p))
+                }
+            };
+            let t = Instant::now();
+            let (width, height, rgba) = render_banded(&preview, &proxy);
+            let ms = t.elapsed().as_secs_f64() * 1e3;
             let image = Decoded {
                 width,
                 height,
                 rgba,
             };
             let small = shrink(&image, PREVIEW_EDGE);
-            let effects = EFFECTS
-                .iter()
-                .enumerate()
-                .filter_map(|(e, (_, op))| {
+            let effects = tiles
+                .into_iter()
+                .filter_map(|(e, op)| {
                     let mut stack = EditStack::new();
-                    stack.set((*op)?).ok()?;
+                    stack.set(op).ok()?;
                     let (width, height, rgba) =
                         grainfold_edit::apply(&stack, small.width, small.height, &small.rgba);
                     Some((
@@ -1334,32 +1523,80 @@ impl Gallery {
                 .collect();
             let _ = tx.send(Arc::new(Render {
                 mean: mean_rgb(&image.rgba),
+                hash: fnv1a(&image.rgba),
+                ms,
                 histogram: histogram(&image.rgba),
                 image,
                 small,
                 effects,
+                proxy: built,
             }));
         });
         Task::perform(rx, move |r| Message::Rendered(serial, r.ok()))
     }
 
-    /// Record the slider as one undoable edit and save it, if it moved.
+    /// Record the slider being dragged as one undoable edit and save it, if
+    /// it changed anything.
     fn commit(&mut self) {
         let Some(lb) = self.lightbox.as_mut() else {
             return;
         };
+        let Some(op) = lb.drag.take() else { return };
         let Ok(stack) = lb.stack.as_mut() else { return };
-        if exposure_of(stack) == lb.exposure {
+        let now = stack.get(op.kind());
+        if now == Some(op) || (now.is_none() && op.is_identity()) {
             return;
         }
         let path = &self.config.entries[lb.index].path;
-        lb.status = match stack.set(Op::Exposure(lb.exposure)) {
-            Err(e) => format!("Could not apply exposure: {e}"),
+        lb.status = match stack.set(op) {
+            Err(e) => format!("Could not apply {}: {e}", op.kind().key()),
             Ok(_) => match self.config.edits.save(path, stack) {
-                Ok(()) => format!("Saved exposure {:+.2} EV", lb.exposure),
+                Ok(()) => format!("Saved {}", describe(op)),
                 Err(e) => format!("Could not save the edit: {e}"),
             },
         };
+    }
+
+    /// Make `op` one undoable edit at once, as a button does, and re-render.
+    fn edit_now(&mut self, op: Op) -> Task<Message> {
+        self.commit();
+        let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.stack.is_ok()) else {
+            return Task::none();
+        };
+        lb.drag = Some(op);
+        self.commit();
+        self.render()
+    }
+
+    /// The neutral colour picker's click: sample the photo under the
+    /// pointer as the tone ops before neutral balance leave it, and set the
+    /// balance that makes that sample grey.
+    fn pick_neutral(&mut self) -> Task<Message> {
+        let Some(lb) = self.lightbox.as_mut() else {
+            return Task::none();
+        };
+        let (Some((x, y)), true, Some(base), Ok(stack)) =
+            (lb.hover, lb.picking, lb.base.clone(), &lb.stack)
+        else {
+            return Task::none();
+        };
+        lb.picking = false;
+        let rgb = sample_under(stack, &base, x, y);
+        let b = grainfold_edit::neutral_balance_from_sample(rgb);
+        // Four decimals keep the sidecar tidy and stay within the gains' bounds.
+        let r = |g: f32| (g * 1e4).round() / 1e4;
+        let balance = NeutralBalance {
+            l: r(b.l),
+            m: r(b.m),
+            s: r(b.s),
+        };
+        lb.sampled = Some(rgb);
+        let t = self.edit_now(Op::NeutralBalance(balance));
+        if let Some(lb) = self.lightbox.as_mut() {
+            let [r, g, b] = rgb;
+            lb.status = format!("{}; sampled rgb({r}, {g}, {b})", lb.status);
+        }
+        t
     }
 
     fn undo(&mut self) -> Task<Message> {
@@ -1383,7 +1620,7 @@ impl Gallery {
                 Err(e) => format!("Undid {}, but could not save: {e}", a.op.kind().key()),
             },
         };
-        lb.exposure = exposure_of(stack);
+        learn_effects(&mut lb.grain_seed, &mut lb.tint, stack);
         let (i, t) = (lb.index, turns_of(stack));
         (self.turns[i], self.turns_known[i]) = (t, true);
         self.render()
@@ -1399,7 +1636,7 @@ impl Gallery {
         let Ok(stack) = lb.stack.as_mut() else {
             return Task::none();
         };
-        if exposure_of(stack) != lb.exposure {
+        if lb.drag.is_some() {
             // An unreleased drag is a new edit, which would clear the redo
             // history; redo is offered only once it is released.
             lb.status = "Nothing to redo".into();
@@ -1414,7 +1651,7 @@ impl Gallery {
                 Err(e) => format!("Redid {}, but could not save: {e}", a.op.kind().key()),
             },
         };
-        lb.exposure = exposure_of(stack);
+        learn_effects(&mut lb.grain_seed, &mut lb.tint, stack);
         let (i, t) = (lb.index, turns_of(stack));
         (self.turns[i], self.turns_known[i]) = (t, true);
         self.render()
@@ -1457,8 +1694,8 @@ impl Gallery {
         let (undo, redo) = match (&self.lightbox, &self.picked) {
             (Some(lb), _) => match &lb.stack {
                 Ok(s) => (
-                    !s.journal_is_empty() || exposure_of(s) != lb.exposure,
-                    !s.redo_is_empty() && exposure_of(s) == lb.exposure,
+                    !s.journal_is_empty() || lb.drag.is_some(),
+                    !s.redo_is_empty() && lb.drag.is_none(),
                 ),
                 Err(_) => {
                     return (
@@ -1691,6 +1928,13 @@ impl Gallery {
             | EditStep::Export
             | EditStep::Tab(_)
             | EditStep::Edit
+            | EditStep::Set(..)
+            | EditStep::Tint(..)
+            | EditStep::Grain(..)
+            | EditStep::Neutral(..)
+            | EditStep::Reset(_)
+            | EditStep::Effect(_)
+            | EditStep::Drag(..)
                 if self.lightbox.is_none() =>
             {
                 println!("EDIT error=no-photo-open step={step:?}");
@@ -1710,23 +1954,90 @@ impl Gallery {
                         .filter(|&i| self.strip[i])
                         .map(|i| self.config.entries[i].caption.as_str())
                         .collect();
+                    let (pw, ph) = match &lb.image {
+                        Some(Ok(t)) => (t.width, t.height),
+                        _ => (0, 0),
+                    };
                     println!(
                         "EDIT show screen=edit tab={} photo={} exposure={:+.2} ops={ops} journal={journal} redo={redo} \
-                         preview_mean={:.2} keep_metadata={} strip_marked={marked:?}",
+                         preview_mean={:.2} keep_metadata={} strip_marked={marked:?} preview={pw}x{ph} \
+                         render_ms={:.1} preview_hash={:016x}",
                         lb.tab.key(),
                         self.config.entries[lb.index].caption,
-                        lb.exposure,
+                        value_of(lb, OpKind::Exposure),
                         lb.mean,
-                        self.keep_metadata
+                        self.keep_metadata,
+                        lb.render_ms,
+                        lb.hash
                     );
                 }
                 self.script_idle()
             }
             EditStep::Exposure(stops) => {
-                let t = self.update(Message::Exposure(stops));
-                self.commit();
+                let t = self.update(Message::Slide(OpKind::Exposure, stops));
+                let c = self.update(Message::Commit);
                 self.print_status("exposure");
-                t
+                Task::batch([t, c])
+            }
+            EditStep::Set(kind, v) => {
+                let t = self.update(Message::Slide(kind, v));
+                let c = self.update(Message::Commit);
+                self.print_status(kind.key());
+                Task::batch([t, c, self.script_idle()])
+            }
+            EditStep::Tint(c, amount) => {
+                if let Some(lb) = self.lightbox.as_mut() {
+                    lb.tint = c;
+                }
+                let t = self.update(Message::Slide(OpKind::Tint, amount));
+                let c = self.update(Message::Commit);
+                self.print_status("tint");
+                Task::batch([t, c, self.script_idle()])
+            }
+            EditStep::Grain(amount, seed) => {
+                if let (Some(lb), Some(seed)) = (self.lightbox.as_mut(), seed) {
+                    lb.grain_seed = seed;
+                }
+                let t = self.update(Message::Slide(OpKind::FilmGrain, amount));
+                let c = self.update(Message::Commit);
+                if let Some(lb) = &self.lightbox {
+                    println!("EDIT filmgrain seed={}", lb.grain_seed);
+                }
+                self.print_status("filmgrain");
+                Task::batch([t, c, self.script_idle()])
+            }
+            EditStep::Neutral(x, y) => {
+                let _ = self.update(Message::NeutralPick(true));
+                let _ = self.update(Message::Hover(x, y));
+                let t = self.update(Message::StageClick);
+                self.print_status("neutral");
+                Task::batch([t, self.script_idle()])
+            }
+            EditStep::Drag(kind, v) => {
+                let t = self.update(Message::Slide(kind, v));
+                println!("EDIT drag op={} value={v}", kind.key());
+                Task::batch([t, self.script_idle()])
+            }
+            EditStep::Reset(kind) => {
+                let t = self.update(Message::Reset(kind));
+                self.print_status("reset");
+                Task::batch([t, self.script_idle()])
+            }
+            EditStep::Effect(e) => {
+                let (name, effect) = EFFECTS[e];
+                let t = self.update(Message::Effect(e));
+                match effect {
+                    Effect::Off(why) => println!("EDIT effect name={name:?} disabled={why:?}"),
+                    _ => {
+                        let lb = self.lightbox.as_ref();
+                        println!(
+                            "EDIT effect name={name:?} open={} status={:?}",
+                            lb.is_some_and(|lb| lb.effect == Some(e)),
+                            lb.map_or("", |lb| lb.status.as_str())
+                        );
+                    }
+                }
+                Task::batch([t, self.script_idle()])
             }
             EditStep::Undo => {
                 let t = self.undo();
@@ -2071,12 +2382,16 @@ impl Gallery {
             self.learn_turns(index, s);
         }
         self.picked = Some(stack.clone());
-        let exposure = stack.as_ref().map_or(0.0, exposure_of);
-        // Stepping to the next photo keeps the tab, as Picasa does.
-        let tab = self
-            .lightbox
-            .as_ref()
-            .map_or_else(EditTab::default, |lb| lb.tab);
+        // Stepping to the next photo keeps the tab, as Picasa does, and the
+        // effect showing and its tint colour.
+        let (tab, effect, mut tint) = self.lightbox.as_ref().map_or(
+            (EditTab::default(), None, TINT_SWATCHES[0]),
+            |lb| (lb.tab, lb.effect, lb.tint),
+        );
+        let mut grain_seed = fresh_seed(&path);
+        if let Ok(s) = &stack {
+            learn_effects(&mut grain_seed, &mut tint, s);
+        }
         self.lightbox = Some(Lightbox {
             index,
             tab,
@@ -2084,13 +2399,22 @@ impl Gallery {
             image: None,
             opened: Instant::now(),
             base: None,
+            proxies: Vec::new(),
             stack,
-            exposure,
+            drag: None,
+            grain_seed,
+            tint,
+            effect,
+            picking: false,
+            hover: None,
+            sampled: None,
             rendering: false,
             dirty: false,
             exporting: false,
             status,
             mean: 0.0,
+            hash: 0,
+            render_ms: 0.0,
             histogram: None,
             small: None,
             effects: Vec::new(),
@@ -2500,11 +2824,247 @@ fn layout(sections: &[(usize, usize)], cell: f32, header: f32, caption: f32) -> 
     }
 }
 
-/// The stack's exposure in stops, 0 when it has none.
-fn exposure_of(stack: &EditStack) -> f32 {
-    match stack.get(OpKind::Exposure) {
-        Some(Op::Exposure(stops)) => stops,
-        _ => 0.0,
+/// A slider op's value: the scalar, or the amount of a tint or film grain.
+fn scalar_of(op: Op) -> Option<f32> {
+    match op {
+        Op::Straighten(v)
+        | Op::Exposure(v)
+        | Op::Contrast(v)
+        | Op::WhiteBalance(v)
+        | Op::Saturation(v)
+        | Op::FillLight(v)
+        | Op::Highlights(v)
+        | Op::Shadows(v)
+        | Op::ColorTemperature(v)
+        | Op::Sharpen(v)
+        | Op::Sepia(v) => Some(v),
+        Op::Tint(t) => Some(t.amount()),
+        Op::FilmGrain(g) => Some(g.amount()),
+        Op::Rotate(_) | Op::Crop(_) | Op::NeutralBalance(_) => None,
+    }
+}
+
+/// What a slider of `kind` shows: the value being dragged, else the stored
+/// one, else the op's neutral.
+fn value_of(lb: &Lightbox, kind: OpKind) -> f32 {
+    lb.drag
+        .filter(|d| d.kind() == kind)
+        .or_else(|| lb.stack.as_ref().ok()?.get(kind))
+        .and_then(scalar_of)
+        .or_else(|| kind.identity())
+        .unwrap_or(0.0)
+}
+
+/// The op a slider of `kind` sets at `v`, with the lightbox's tint colour
+/// and grain seed; `None` for a kind no slider drives or a value outside
+/// its bounds.
+fn op_for(lb: &Lightbox, kind: OpKind, v: f32) -> Option<Op> {
+    match kind {
+        OpKind::Exposure => Op::Exposure(v),
+        OpKind::WhiteBalance => Op::WhiteBalance(v),
+        OpKind::Saturation => Op::Saturation(v),
+        OpKind::FillLight => Op::FillLight(v),
+        OpKind::Highlights => Op::Highlights(v),
+        OpKind::Shadows => Op::Shadows(v),
+        OpKind::ColorTemperature => Op::ColorTemperature(v),
+        OpKind::Sharpen => Op::Sharpen(v),
+        OpKind::Sepia => Op::Sepia(v),
+        OpKind::Tint => Op::Tint(Tint::new(lb.tint, v).ok()?),
+        OpKind::FilmGrain => Op::FilmGrain(FilmGrain::new(v, lb.grain_seed).ok()?),
+        _ => return None,
+    }
+    .validate()
+    .ok()
+}
+
+/// The op that puts `kind` back to neutral.
+fn neutral_op(lb: &Lightbox, kind: OpKind) -> Option<Op> {
+    match kind {
+        OpKind::NeutralBalance => Some(Op::NeutralBalance(NeutralBalance::IDENTITY)),
+        OpKind::Tint => Some(Op::Tint(Tint::identity(lb.tint))),
+        OpKind::FilmGrain => Some(Op::FilmGrain(FilmGrain::identity(lb.grain_seed))),
+        _ => op_for(lb, kind, kind.identity()?),
+    }
+}
+
+/// The status line's words for an op just saved.
+fn describe(op: Op) -> String {
+    match op {
+        Op::Exposure(stops) => format!("exposure {stops:+.2} EV"),
+        _ => format!("{} {}", op.kind().key(), op.serialize_value()),
+    }
+}
+
+/// Take the stored grain seed and tint colour from `stack`, where it has them.
+fn learn_effects(seed: &mut u64, tint: &mut [u8; 3], stack: &EditStack) {
+    if let Some(Op::FilmGrain(g)) = stack.get(OpKind::FilmGrain) {
+        *seed = g.seed();
+    }
+    if let Some(Op::Tint(t)) = stack.get(OpKind::Tint) {
+        *tint = t.color();
+    }
+}
+
+/// A Film Grain seed for a photo opened now: rolled once per opening, from
+/// the clock and the path, and kept until the grain is saved with it.
+fn fresh_seed(path: &std::path::Path) -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    // SplitMix64's finaliser spreads the clock's low bits over the word.
+    let mut z = fnv1a(path.as_os_str().as_encoded_bytes()) ^ nanos;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// FNV-1a over `bytes`.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The colour under the point `(x, y)` of the shown photo, each a fraction
+/// of its shown size, as the stack's tone ops before neutral balance leave
+/// it. `base` is the photo before edits. The point is mapped back through
+/// the stack's crop and rotation; a straighten's few degrees are not
+/// undone. The sample is a 5 by 5 pixel average, so one noisy pixel does
+/// not set the balance.
+fn sample_under(stack: &EditStack, base: &Decoded, x: f32, y: f32) -> [u8; 3] {
+    let (mut u, mut v) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+    if let Some(Op::Crop(c)) = stack.get(OpKind::Crop) {
+        (u, v) = (c.x + u * c.w, c.y + v * c.h);
+    }
+    (u, v) = match stack.get(OpKind::Rotate) {
+        Some(Op::Rotate(Rotate::Cw90)) => (v, 1.0 - u),
+        Some(Op::Rotate(Rotate::Cw180)) => (1.0 - u, 1.0 - v),
+        Some(Op::Rotate(Rotate::Cw270)) => (1.0 - v, u),
+        _ => (u, v),
+    };
+    let (w, h) = (base.width.max(1) as i64, base.height.max(1) as i64);
+    let (cx, cy) = (
+        ((u * w as f32) as i64).clamp(0, w - 1),
+        ((v * h as f32) as i64).clamp(0, h - 1),
+    );
+    let (mut sum, mut n) = ([0u32; 3], 0u32);
+    for py in (cy - 2).max(0)..=(cy + 2).min(h - 1) {
+        for px in (cx - 2).max(0)..=(cx + 2).min(w - 1) {
+            let i = ((py * w + px) * 4) as usize;
+            if let Some(p) = base.rgba.get(i..i + 3) {
+                for c in 0..3 {
+                    sum[c] += u32::from(p[c]);
+                }
+                n += 1;
+            }
+        }
+    }
+    let rgba = sum.map(|s| (s / n.max(1)) as u8);
+    // Every op before neutral balance in the pipeline, geometry aside, works
+    // on each pixel alone, so one pixel through them is exact.
+    let rank = |k: OpKind| OpKind::ALL.iter().position(|&a| a == k);
+    let before = rank(OpKind::NeutralBalance);
+    let tone = stack.ops().into_iter().filter(|op| {
+        !matches!(op.kind(), OpKind::Rotate | OpKind::Crop | OpKind::Straighten)
+            && rank(op.kind()) < before
+    });
+    let pre = EditStack::from_ops(tone).unwrap_or_default();
+    let (_, _, px) = grainfold_edit::apply(&pre, 1, 1, &[rgba[0], rgba[1], rgba[2], 255]);
+    [px[0], px[1], px[2]]
+}
+
+/// [`grainfold_edit::apply`], byte for byte, with the ops that work on each
+/// pixel alone run over bands of rows on every core. Geometry, Sharpen (which
+/// reads its neighbours) and Film Grain (which fingerprints the whole buffer
+/// and numbers its pixels) run whole, in their places in the canonical order.
+fn render_banded(stack: &EditStack, d: &Decoded) -> (u32, u32, Vec<u8>) {
+    let ops = stack.ops();
+    let pick = |keep: &dyn Fn(OpKind) -> bool| {
+        EditStack::from_ops(ops.iter().copied().filter(|op| keep(op.kind()))).unwrap_or_default()
+    };
+    let geometry = pick(&|k| matches!(k, OpKind::Rotate | OpKind::Crop | OpKind::Straighten));
+    let (w, h, mut buf) = if geometry.is_empty() {
+        (d.width, d.height, d.rgba.clone())
+    } else {
+        grainfold_edit::apply(&geometry, d.width, d.height, &d.rgba)
+    };
+    let tone = pick(&|k| {
+        !matches!(
+            k,
+            OpKind::Rotate
+                | OpKind::Crop
+                | OpKind::Straighten
+                | OpKind::Sharpen
+                | OpKind::Sepia
+                | OpKind::Tint
+                | OpKind::FilmGrain
+        )
+    });
+    let finish = pick(&|k| matches!(k, OpKind::Sepia | OpKind::Tint));
+    for (stage, banded) in [
+        (tone, true),
+        (pick(&|k| k == OpKind::Sharpen), false),
+        (finish, true),
+        (pick(&|k| k == OpKind::FilmGrain), false),
+    ] {
+        if stage.is_empty() {
+            continue;
+        }
+        if !banded {
+            buf = grainfold_edit::apply(&stage, w, h, &buf).2;
+            continue;
+        }
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let rows = (h as usize).div_ceil(threads).max(1);
+        std::thread::scope(|s| {
+            for band in buf.chunks_mut(rows * w as usize * 4) {
+                let stage = &stage;
+                s.spawn(move || {
+                    let bh = (band.len() / (w as usize * 4)) as u32;
+                    let out = grainfold_edit::apply(stage, w, bh, band).2;
+                    band.copy_from_slice(&out);
+                });
+            }
+        });
+    }
+    (w, h, buf)
+}
+
+/// `d` downscaled to at most `edge` on its long side by averaging each
+/// output pixel's whole footprint, which does not alias as nearest
+/// sampling does. Never upscales.
+fn downscale(d: &Decoded, edge: u32) -> Decoded {
+    let long = d.width.max(d.height).max(1);
+    if edge >= long {
+        return d.clone();
+    }
+    let w = ((u64::from(d.width) * u64::from(edge) / u64::from(long)) as u32).max(1);
+    let h = ((u64::from(d.height) * u64::from(edge) / u64::from(long)) as u32).max(1);
+    let (sw, sh) = (d.width as usize, d.height as usize);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    let mut row = vec![0u32; sw * 4];
+    for y in 0..h as usize {
+        let (y0, y1) = (y * sh / h as usize, ((y + 1) * sh / h as usize).max(y * sh / h as usize + 1));
+        row.fill(0);
+        for sy in y0..y1 {
+            let line = &d.rgba[sy * sw * 4..(sy + 1) * sw * 4];
+            for (acc, &b) in row.iter_mut().zip(line) {
+                *acc += u32::from(b);
+            }
+        }
+        for x in 0..w as usize {
+            let (x0, x1) = (x * sw / w as usize, ((x + 1) * sw / w as usize).max(x * sw / w as usize + 1));
+            let n = ((x1 - x0) * (y1 - y0)) as u32;
+            for c in 0..4 {
+                let s: u32 = (x0..x1).map(|sx| row[sx * 4 + c]).sum();
+                rgba.push(((s + n / 2) / n) as u8);
+            }
+        }
+    }
+    Decoded {
+        width: w,
+        height: h,
+        rgba,
     }
 }
 
@@ -2776,12 +3336,211 @@ mod tests {
 
     #[test]
     fn every_effect_preview_is_an_op_the_engine_accepts() {
-        for (name, op) in EFFECTS {
-            if let Some(op) = op {
+        for (e, (name, effect)) in EFFECTS.iter().enumerate() {
+            let preview = effect_preview(e, TINT_SWATCHES[0], 7);
+            match effect {
+                Effect::Off(_) => assert_eq!(preview, None, "{name}"),
+                Effect::Apply(op) => assert_eq!(preview, Some(*op), "{name}"),
+                Effect::Slider(kind) => {
+                    let op = preview.unwrap_or_else(|| panic!("{name} has no preview"));
+                    assert_eq!(op.kind(), *kind, "{name}");
+                    assert!(!op.is_identity(), "{name} previews as a no-op");
+                }
+            }
+            if let Some(op) = preview {
                 assert!(EditStack::new().set(op).is_ok(), "{name}");
             }
         }
         assert_eq!(EFFECTS.len(), 12);
+        assert_eq!(crate::edit::EFFECT_KEYS.len(), EFFECTS.len());
+    }
+
+    /// Keeps the last saved stack in memory, as the sidecar would on disk.
+    struct Memory(std::sync::Mutex<EditStack>);
+    impl EditStore for Memory {
+        fn load(&self, _: &std::path::Path) -> Result<EditStack, String> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        fn save(&self, _: &std::path::Path, s: &EditStack) -> Result<(), String> {
+            *self.0.lock().unwrap() = s.clone();
+            Ok(())
+        }
+        fn export(
+            &self,
+            _: &std::path::Path,
+            _: &EditStack,
+            _: MetadataChoice,
+        ) -> Result<PathBuf, String> {
+            Err("no export in this test".into())
+        }
+    }
+
+    #[test]
+    fn each_control_is_one_saved_edit_that_undo_and_redo_reverse() {
+        let store = Arc::new(Memory(Default::default()));
+        let (mut g, _) = Gallery::new(Config {
+            title: String::new(),
+            entries: vec![Entry {
+                path: "a.png".into(),
+                caption: "a.png".into(),
+            }],
+            folders: Vec::new(),
+            loader: Arc::new(Budgeted(std::sync::Mutex::new(64))),
+            edits: store.clone(),
+            workers: 1,
+            smoke: false,
+            edit_script: Vec::new(),
+            prefs_path: None,
+            performance: Performance::default(),
+            window: None,
+            snapshot: None,
+        });
+        let _ = g.open(0);
+        let saved = || store.0.lock().unwrap().clone();
+        let lb = |g: &Gallery| g.lightbox.as_ref().unwrap().drag;
+
+        // A drag shows in the preview's op but is saved only on release.
+        let _ = g.update(Message::Slide(OpKind::FillLight, 0.456));
+        assert_eq!(lb(&g), Some(Op::FillLight(0.46)), "two decimals");
+        assert!(saved().is_empty());
+        let _ = g.update(Message::Commit);
+        assert_eq!(saved().ops(), [Op::FillLight(0.46)]);
+
+        // Moving another slider releases the first; a reset is one edit.
+        let _ = g.update(Message::Slide(OpKind::Shadows, 0.3));
+        let _ = g.update(Message::Slide(OpKind::Highlights, -0.2));
+        let _ = g.update(Message::Reset(OpKind::FillLight));
+        assert_eq!(saved().ops(), [Op::Highlights(-0.2), Op::Shadows(0.3)]);
+        assert_eq!(saved().journal().len(), 4);
+
+        // Film grain keeps one seed across the drag and into the sidecar.
+        let seed = g.lightbox.as_ref().unwrap().grain_seed;
+        let _ = g.update(Message::Slide(OpKind::FilmGrain, 0.2));
+        let _ = g.update(Message::Slide(OpKind::FilmGrain, 0.7));
+        let _ = g.update(Message::Commit);
+        assert_eq!(
+            saved().get(OpKind::FilmGrain),
+            Some(Op::FilmGrain(FilmGrain::new(0.7, seed).unwrap()))
+        );
+
+        // A Tint swatch recolours a tint in force as one edit.
+        let _ = g.update(Message::Slide(OpKind::Tint, 0.5));
+        let _ = g.update(Message::TintColour(TINT_SWATCHES[4]));
+        assert_eq!(
+            saved().get(OpKind::Tint),
+            Some(Op::Tint(Tint::new(TINT_SWATCHES[4], 0.5).unwrap()))
+        );
+        // B&W applies at once.
+        let _ = g.update(Message::Effect(2));
+        assert_eq!(saved().get(OpKind::Saturation), Some(Op::Saturation(0.0)));
+
+        // Undo walks back exactly one edit at a time; redo walks forward.
+        let before = saved();
+        let _ = g.update(Message::Undo);
+        assert_eq!(saved().get(OpKind::Saturation), None);
+        let _ = g.update(Message::Undo);
+        assert_eq!(
+            saved().get(OpKind::Tint),
+            Some(Op::Tint(Tint::new(TINT_SWATCHES[0], 0.5).unwrap()))
+        );
+        let _ = g.update(Message::Redo);
+        let _ = g.update(Message::Redo);
+        assert_eq!(saved().ops(), before.ops());
+
+        // Reopened, the stored seed comes back rather than a new roll.
+        let _ = g.update(Message::Close);
+        let _ = g.open(0);
+        assert_eq!(g.lightbox.as_ref().unwrap().grain_seed, seed);
+        assert_eq!(value_of(g.lightbox.as_ref().unwrap(), OpKind::Shadows), 0.3);
+    }
+
+    #[test]
+    fn the_banded_render_is_the_engines_render_byte_for_byte() {
+        // An odd size, so the bands are uneven, with every kind of pixel.
+        let (w, h) = (37u32, 23u32);
+        let rgba: Vec<u8> = (0..w * h * 4)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        let d = Decoded {
+            width: w,
+            height: h,
+            rgba,
+        };
+        let every = [
+            Op::Rotate(Rotate::Cw90),
+            Op::Exposure(0.4),
+            Op::Contrast(1.2),
+            Op::FillLight(0.5),
+            Op::Highlights(-0.4),
+            Op::Shadows(0.3),
+            Op::WhiteBalance(20.0),
+            Op::ColorTemperature(0.5),
+            Op::NeutralBalance(grainfold_edit::neutral_balance_from_sample([200, 150, 100])),
+            Op::Saturation(1.3),
+            Op::Sharpen(1.5),
+            Op::Sepia(0.4),
+            Op::Tint(Tint::new([60, 110, 190], 0.5).unwrap()),
+            Op::FilmGrain(FilmGrain::new(0.6, 99).unwrap()),
+        ];
+        // Each op alone, then all of them together.
+        let stacks = every
+            .iter()
+            .map(|&op| EditStack::from_ops([op]).unwrap())
+            .chain([EditStack::from_ops(every).unwrap(), EditStack::new()]);
+        for stack in stacks {
+            assert_eq!(
+                render_banded(&stack, &d),
+                grainfold_edit::apply(&stack, w, h, &d.rgba),
+                "{:?}",
+                stack.ops()
+            );
+        }
+    }
+
+    #[test]
+    fn the_downscale_averages_and_never_upscales() {
+        // A 4x2 checkerboard of black and white averages to mid grey at 2x1.
+        let px = |v: u8| [v, v, v, 255];
+        let rgba = [px(0), px(255), px(0), px(255), px(255), px(0), px(255), px(0)].concat();
+        let d = Decoded {
+            width: 4,
+            height: 2,
+            rgba,
+        };
+        let s = downscale(&d, 2);
+        assert_eq!((s.width, s.height), (2, 1));
+        assert_eq!(&s.rgba[..4], &[128, 128, 128, 255]);
+        assert_eq!(downscale(&d, 10).width, 4, "never upscaled");
+    }
+
+    #[test]
+    fn the_neutral_sample_maps_back_through_rotation_and_earlier_tone_ops() {
+        // Red on the left half of a 20x10 photo, blue on the right.
+        let rgba: Vec<u8> = (0..200)
+            .flat_map(|i| if i % 20 < 10 { [200, 20, 20, 255] } else { [20, 20, 200, 255] })
+            .collect();
+        let base = Decoded {
+            width: 20,
+            height: 10,
+            rgba,
+        };
+        let mut stack = EditStack::new();
+        assert_eq!(sample_under(&stack, &base, 0.1, 0.5), [200, 20, 20]);
+        assert_eq!(sample_under(&stack, &base, 0.9, 0.5), [20, 20, 200]);
+        // Turned a half turn, the shown left is the photo's right.
+        stack.set(Op::Rotate(Rotate::Cw180)).unwrap();
+        assert_eq!(sample_under(&stack, &base, 0.1, 0.5), [20, 20, 200]);
+        // A quarter turn clockwise puts the photo's left side at the top.
+        stack.set(Op::Rotate(Rotate::Cw90)).unwrap();
+        assert_eq!(sample_under(&stack, &base, 0.5, 0.1), [200, 20, 20]);
+        // Exposure comes before neutral balance, so the sample carries it;
+        // a neutral balance already set does not.
+        stack.set(Op::Exposure(1.0)).unwrap();
+        stack
+            .set(Op::NeutralBalance(grainfold_edit::neutral_balance_from_sample([200, 20, 20])))
+            .unwrap();
+        let s = sample_under(&stack, &base, 0.5, 0.1);
+        assert!(s[0] > 200 && s[1] < 60, "brighter red, not balanced: {s:?}");
     }
 
     #[test]

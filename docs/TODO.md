@@ -53,6 +53,11 @@ the figure originally claimed (622 ms against 275 to 294 ms), and that discrepan
 
 ## Known defects
 
+- [ ] **Film grain is not stable and round 11's claim that it was is wrong.** `grainfold-image/src/ops.rs:229`
+      seeds the grain from an FNV-1a hash of the OPERATION'S INPUT BUFFER rather than the source photo. Two
+      consequences, both confirmed by reading the code: changing an earlier operation reshuffles the grain, and
+      a downscaled preview hashes differently from a full-size export, so preview and export never agree.
+      Round 11 reported the opposite. Fix: seed from the source photo's identity, not the op's input.
 - [ ] Grid thumbnails do not show edits; only the preview and the export do.
 - [ ] The label on a stripped export does not mention the colour profile was kept.
 - [ ] Opening `grainfold-exports` itself as a library root nests another export directory inside it.
