@@ -24,7 +24,7 @@ product.
 
 - **B, host-native endings.** Rejected because it makes the bytes depend on which machine created the folder,
   which is exactly the mobility case Josh has now made a product requirement.
-- **C, always LF.** Rejected because it would make every file grainfold creates diverge from the format's own
+- **C, always LF.** Rejected because it would make every file fotella creates diverge from the format's own
   canonical writer.
 - **Preserving existing endings was kept, not changed.** It is what makes the lossless round-trip hold.
 
@@ -47,7 +47,7 @@ later meets Picasa. Testable on this machine, since Picasa runs under Wine and w
 
 **VOTE: A, with one refinement to how "existing endings" is detected.**
 
-**Reasoning for the item.** Picasa is the format's only external consumer, and every captured Picasa-written file is CRLF. A file grainfold creates should be indistinguishable from one Picasa created. That way the proven byte-identical roundtrip holds for created files as well as edited ones.
+**Reasoning for the item.** Picasa is the format's only external consumer, and every captured Picasa-written file is CRLF. A file fotella creates should be indistinguishable from one Picasa created. That way the proven byte-identical roundtrip holds for created files as well as edited ones.
 
 - **B:** The cross-platform constraint rules it out. The same folder travels between hosts, so a host-dependent rule gives files whose endings depend on where they were born, not what they are. Under Wine the "host" is macOS while the consumer is Windows, so B also fails the scenario you test with.
 - **C:** It is host-independent, which is the right shape. But it picks the one constant that matches none of the observed fixtures. "Modern tooling prefers LF" doesn't apply to a hidden sidecar nobody opens in an editor.
@@ -56,7 +56,7 @@ later meets Picasa. Testable on this machine, since Picasa runs under Wine and w
 **1. Picasa LF tolerance.** The decision does not depend on it.
 - Writing CRLF carries zero interop risk whether or not Picasa tolerates LF, because CRLF is what Picasa itself writes.
 - A tolerance test would only be needed to justify deviating to LF, and nothing argues for that. I would not gate the decision on it.
-- The test I would require is a different one. Create a sidecar with grainfold (CRLF, no leading blank line) and let Picasa rewrite the folder. Then confirm the grainfold section survives and the file roundtrips byte-identically afterward. That is the acceptance test for this fix, and it closes the gap the same way criterion 1 was closed.
+- The test I would require is a different one. Create a sidecar with fotella (CRLF, no leading blank line) and let Picasa rewrite the folder. Then confirm the fotella section survives and the file roundtrips byte-identically afterward. That is the acceptance test for this fix, and it closes the gap the same way criterion 1 was closed.
 - Testing LF tolerance is optional curiosity. If you run it, record the result as a fact about Picasa, not as input to this decision.
 
 **2. Cross-platform.** It argues for A, and it is the strongest argument against B.
@@ -138,7 +138,7 @@ date: 2026-10-17
 ## Specific Questions
 
 ### 1. Does the answer change if we cannot know whether Picasa tolerates LF?
-No: the decision can be made on the format's own terms because emitting canonical CRLF costs zero engineering effort and eliminates all risk of Win32 INI parser quirks (`GetPrivateProfileString` or custom C++ line readers failing on bare LF), though running a 30-second Wine test with an LF sidecar is still worthwhile to verify whether `grainfold`'s *preservation* of third-party LF files is safe when that folder later touches Picasa.
+No: the decision can be made on the format's own terms because emitting canonical CRLF costs zero engineering effort and eliminates all risk of Win32 INI parser quirks (`GetPrivateProfileString` or custom C++ line readers failing on bare LF), though running a 30-second Wine test with an LF sidecar is still worthwhile to verify whether `fotella`'s *preservation* of third-party LF files is safe when that folder later touches Picasa.
 
 ### 2. Does the answer change because the product is cross-platform?
 Yes, cross-platform mobility specifically disqualifies Option B and argues directly for Option A: if a library travels between Linux, macOS, and Windows (including original Picasa), the output bytes must be deterministic and invariant to the host OS that first created the folder, otherwise moving a drive across machines or syncing via Git/Syncthing produces mixed-ending churn and risks breaking Picasa on folders first initialized on Linux or macOS.

@@ -1,0 +1,20 @@
+[package]
+name = "fotella-edit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# fotella-catalog owns the lossless `.picasa.ini` reader/writer, which the
+# ratified design (sections 6 and 10) names as the durability path for
+# non-destructive edits: edits live in sidecars, not in the pixels. This crate
+# models the operation set and serialises it through catalog's PicasaIni so a
+# round-trip stays byte-exact on the keys it does not change. No cycle: catalog
+# does not depend on edit.
+fotella-catalog = { path = "../fotella-catalog" }
+# fotella-image owns the dependency-free pixel maths. The edit crate keeps
+# operations as durable data and calls those pure kernels from its renderer.
+fotella-image = { path = "../fotella-image" }
+# thiserror: workspace-shared error derive (workspace pin is 1.x).
+thiserror.workspace = true

@@ -1,0 +1,25 @@
+[package]
+name = "fotella-thumb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# fotella-core owns the persisted performance contract. Using it here makes
+# worker and cache constructors consume the same settings the UI edits.
+fotella-core = { path = "../fotella-core" }
+# fotella-image decodes JPEG/PNG to RGBA8; the thumbnail pipeline scales that
+# down. Reusing it keeps one decode path across the workspace.
+fotella-image = { path = "../fotella-image" }
+# image: used for high-quality downscaling (Lanczos3) and for encoding the
+# thumbnail to PNG for the packed store. Same pin and codec set as
+# fotella-image so the dependency graph resolves one version.
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
+# thiserror: workspace-shared typed errors (no UI dependency in a core crate).
+thiserror.workspace = true
+
+[dev-dependencies]
+# image is used by the integration test only to synthesise PNG fixtures on disk,
+# so the test does not rely on checked-in binary blobs.
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }

@@ -1,0 +1,34 @@
+[package]
+name = "fotella-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "fotella"
+path = "src/main.rs"
+
+[dependencies]
+fotella-catalog = { path = "../fotella-catalog" }
+fotella-ui = { path = "../fotella-ui" }
+# The persisted performance settings: decode threads, the thumbnail cache's
+# memory budget and the compute backend request.
+fotella-core = { path = "../fotella-core" }
+# The packed thumbnail cache, behind the gallery's Loader seam (src/thumbs.rs).
+fotella-thumb = { path = "../fotella-thumb" }
+# Display-order decode (EXIF orientation applied) for thumbnails, the lightbox
+# and export, and decode of the PNG bytes the thumbnail cache hands back.
+fotella-image = { path = "../fotella-image" }
+# The edit stack and its `.picasa.ini` sidecar round trip, including the
+# durable undo journal (src/edits.rs).
+fotella-edit = { path = "../fotella-edit" }
+# Writes the edited photo to a new file, refusing to overwrite.
+fotella-export = { path = "../fotella-export" }
+anyhow.workspace = true
+# Reads the camera fields for the Edit screen's camera box. Already in the
+# lock as fotella-export's test parser; pure Rust, no new transitive deps.
+kamadak-exif = "=0.6.1"
+# The thumbnail downscale and the fast PNG encode for cache inserts. Same pin
+# and codec set as fotella-image, so the graph keeps one `image` version.
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }

@@ -9,7 +9,7 @@ required: SQLite is statically linked.
 
 ```sh
 source ~/.cargo/env
-cd ~/Github/grainfold
+cd ~/Github/fotella
 cargo build --workspace
 ```
 
@@ -24,7 +24,7 @@ Add `cargo clippy --workspace -- -D warnings` before considering a change finish
 ## Run
 
 ```sh
-./target/debug/grainfold <folder>
+./target/debug/fotella <folder>
 ```
 
 The first run scans the folder and writes an index to the cache directory, not into your photos. A second
@@ -43,10 +43,10 @@ The interface benchmark and the thumbnail benchmark are kept in the repository, 
 book are only worth as much as the ability to re-run them.
 
 ```sh
-cargo build --release -p grainfold-ui --example iced_grid
+cargo build --release -p fotella-ui --example iced_grid
 ./target/release/examples/iced_grid --bench --custom
 
-cargo run --release -p grainfold-thumb --example bench
+cargo run --release -p fotella-thumb --example bench
 ```
 
 ## The book

@@ -1,10 +1,10 @@
 AGENT: Kiro CLI
-CRATES: grainfold-catalog
+CRATES: fotella-catalog
 STATUS: done
 
-# grainfold-catalog build report
+# fotella-catalog build report
 
-The library foundation. Three deliverables from the ratified design, all implemented, compiling, and tested: an in-place folder scanner with an exclusion list, a rebuildable SQLite index, and a lossless `.picasa.ini` reader and writer. I touched only `crates/grainfold-catalog/`.
+The library foundation. Three deliverables from the ratified design, all implemented, compiling, and tested: an in-place folder scanner with an exclusion list, a rebuildable SQLite index, and a lossless `.picasa.ini` reader and writer. I touched only `crates/fotella-catalog/`.
 
 ## What I built
 
@@ -15,7 +15,7 @@ The library foundation. Three deliverables from the ratified design, all impleme
 
 ## Dependencies added (pinned, with reason)
 
-In `crates/grainfold-catalog/Cargo.toml` only:
+In `crates/fotella-catalog/Cargo.toml` only:
 - `rusqlite = "=0.40.2"` features `["bundled"]`. Bundled statically links SQLite so the offline-first promise holds with no libsqlite3 runtime dep.
 - `walkdir = "=2.5.0"`. Deterministic traversal with a `filter_entry` prune hook for the exclusion list.
 - `thiserror` via `workspace` (workspace pin is 1.x).
@@ -26,9 +26,9 @@ I did not edit the workspace `Cargo.toml`.
 
 ```
 rustc --version         -> rustc 1.99.1 (58cf8f9c3 2026-10-13)
-cargo build -p grainfold-catalog   -> Finished dev [...] (clean)
-cargo test  -p grainfold-catalog   -> 8 passed; 0 failed
-cargo clippy -p grainfold-catalog -- -D warnings  -> Finished (clean, 0 warnings)
+cargo build -p fotella-catalog   -> Finished dev [...] (clean)
+cargo test  -p fotella-catalog   -> 8 passed; 0 failed
+cargo clippy -p fotella-catalog -- -D warnings  -> Finished (clean, 0 warnings)
 ```
 
 Test names and all green:
@@ -44,16 +44,16 @@ index_is_rebuildable_and_upserts_not_duplicates ... ok
 test result: ok. 8 passed; 0 failed
 ```
 
-The round-trip test parses a sidecar carrying keys the parser does NOT model (`grainfold_future_key`, `thirdparty.tool.marker={weird:value=with=equals}`, `backuphash`, `moddate`, `redo`, `IIDLIST_abc`), writes it back, and asserts the output equals the input byte for byte. The surgical-edit test changes one value and asserts exactly one line differs from the original. That is the proof that unknown keys are not lost.
+The round-trip test parses a sidecar carrying keys the parser does NOT model (`fotella_future_key`, `thirdparty.tool.marker={weird:value=with=equals}`, `backuphash`, `moddate`, `redo`, `IIDLIST_abc`), writes it back, and asserts the output equals the input byte for byte. The surgical-edit test changes one value and asserts exactly one line differs from the original. That is the proof that unknown keys are not lost.
 
 ## What compiles and what does not
 
-- `cargo build -p grainfold-catalog`: clean.
-- `cargo build --workspace --exclude grainfold-ui`: clean. serde and grainfold-ai-core (Codex's crate) compiled against the tree fine.
+- `cargo build -p fotella-catalog`: clean.
+- `cargo build --workspace --exclude fotella-ui`: clean. serde and fotella-ai-core (Codex's crate) compiled against the tree fine.
 - `cargo build --workspace`: FAILS, but not in my crate. The only error is:
   ```
   error[E0583]: file not found for module `bench`
-    --> crates/grainfold-ui/src/lib.rs:12:1
+    --> crates/fotella-ui/src/lib.rs:12:1
   ```
   That is Claude Code's UI spike crate mid-flight (`pub mod bench;` with no `bench.rs` yet). One-writer-per-file forbids me touching it, so I left it. My crate and every other crate build with it excluded.
 
@@ -67,7 +67,7 @@ The round-trip test parses a sidecar carrying keys the parser does NOT model (`g
 
 ## What the next agent needs to know
 
-- Public API: `Scanner::scan(root) -> Vec<ScannedPhoto>`, `CatalogIndex::open/open_in_memory` + `upsert_all`, `PicasaIni::parse/to_string_lossless/section/set`. `grainfold-app` wires scan -> index for the walking skeleton. The index is a projection; sidecars are truth.
-- `grainfold-image` owns RAW decode; I only recognise extensions. The RAW list in `PHOTO_EXTENSIONS` is a starter set, not authoritative; move the canonical list there and have catalog import it.
+- Public API: `Scanner::scan(root) -> Vec<ScannedPhoto>`, `CatalogIndex::open/open_in_memory` + `upsert_all`, `PicasaIni::parse/to_string_lossless/section/set`. `fotella-app` wires scan -> index for the walking skeleton. The index is a projection; sidecars are truth.
+- `fotella-image` owns RAW decode; I only recognise extensions. The RAW list in `PHOTO_EXTENSIONS` is a starter set, not authoritative; move the canonical list there and have catalog import it.
 - Face-name migration (`contacts.xml` + `rect64` + `personalbumrecs`) is explicitly NOT started here. The design (sec 10, 13a) records it as unproven. `.picasa.ini` `faces=rect64(...)` values round-trip losslessly, so the data survives for whoever proves the mapping; I do not interpret them.
-- I ran no git write commands. Working tree is dirty and local. Note: `~/Github/grainfold` reports "not a git repository" via `git status`, so there was nothing to accidentally commit anyway.
+- I ran no git write commands. Working tree is dirty and local. Note: `~/Github/fotella` reports "not a git repository" via `git status`, so there was nothing to accidentally commit anyway.

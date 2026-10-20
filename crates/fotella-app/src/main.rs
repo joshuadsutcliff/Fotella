@@ -1,0 +1,700 @@
+//! `fotella <folder>`: scan a folder in place, index it, show it.
+//!
+//! The walking skeleton. The folder is scanned through `fotella-catalog`,
+//! written to the rebuildable SQLite index, read back from the index, and
+//! handed to the `fotella-ui` gallery. Thumbnails come from the
+//! `fotella-thumb` packed cache. The index and the thumbnail cache live in
+//! the user cache directory, never inside the photo folder. Edits are the
+//! exception by design: they live in the folder's `.picasa.ini` (src/edits.rs).
+//!
+//! The gallery shows the photos grouped folder by folder (see [`library`]),
+//! so `--edit-script`'s `open=<n>` and `mark=<n>` count in that order: the
+//! newest folder's photos first. For a single folder that is file name order,
+//! the same as the index's.
+//!
+//! `--album-check` runs without a window: it exports the whole album twice
+//! into `fotella-exports/`, rescanning before and after each pass, and fails
+//! if an export was ever indexed or exported again as a photo.
+//!
+//! The toolbar settings menu's two presentation toggles (button labels,
+//! file-name captions) are saved to `presentation.ini` in the same cache
+//! directory as the index and the thumbnails, or to `--prefs <file>`.
+//!
+//! The performance settings (decode threads, the thumbnail cache's memory
+//! budget, the compute backend) are `fotella-core`'s, read from
+//! `fotella_core::default_path()` or `--settings <file>`. A file that cannot
+//! be read is reported, here and in the Performance panel, and the defaults
+//! are used. `--workers` overrides the file's thread count for one run.
+
+mod edits;
+#[cfg(test)]
+mod fixtures;
+mod thumbs;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Instant, SystemTime};
+
+use anyhow::{bail, Context, Result};
+use fotella_catalog::{CatalogIndex, Scanner};
+use fotella_ui::edit::{export_album, EditStep, MetadataChoice};
+use fotella_ui::gallery::{self, Entry, Folder};
+
+use crate::edits::SidecarEdits;
+use crate::thumbs::ThumbLoader;
+
+const USAGE: &str = "usage: fotella <folder> [--index <file.sqlite>] [--thumbs <dir>] [--workers <n>] [--smoke] \
+     [--album-check] [--prefs <file>] [--settings <file.json>] [--window <W>x<H>] \
+     [--edit-script open=<n>,show,exposure=<stops>,undo,redo,export,metadata=keep|strip,mark=<n>,unmark=<n>,album,\
+     folder=<n>|all,search=<text>,rotate=left|right,hold,clear,library,tab=basic|tuning|effects,edit,back,stay,\
+     labels=on|off,captions=on|off,prefs,window=<W>x<H>|full,screenshot=<file.png>,\
+     perf,perf=backend:auto|cpu|gpu,perf=budget:<MiB>|default,perf=workers:<n>|default,panel=open|close,\
+     filllight=<0..1>,highlights=<-1..1>,shadows=<-1..1>,colortemperature=<-1..1>,sharpen=<0..2>,sepia=<0..1>,\
+     saturation=<0..2>,tint=<rrggbb>:<0..1>,filmgrain=<0..1>[:<seed>],neutral=<x>:<y>,reset=<op>,drag=<op>:<value>,\
+     effect=sharpen|sepia|bw|warmify|filmgrain|tint|saturation|softfocus|glow|filteredbw|focalbw|graduatedtint]";
+/// The presentation preferences' file name, beside the index and thumbnails.
+const PREFS_FILE: &str = "presentation.ini";
+/// Must match the edge the gallery requests thumbnails at, or every request
+/// bypasses the cache.
+const THUMB_EDGE: u32 = gallery::THUMB_EDGE;
+
+struct Args {
+    folder: PathBuf,
+    index: Option<PathBuf>,
+    thumbs: Option<PathBuf>,
+    workers: Option<usize>,
+    smoke: bool,
+    album_check: bool,
+    edit_script: Vec<EditStep>,
+    prefs: Option<PathBuf>,
+    settings: Option<PathBuf>,
+    window: Option<(f32, f32)>,
+}
+
+/// `1280x800` as logical width and height.
+fn parse_size(s: &str) -> Result<(f32, f32)> {
+    let (w, h) = s.split_once('x').context("--window wants <W>x<H>")?;
+    let (w, h): (f32, f32) = (
+        w.parse().context("--window width")?,
+        h.parse().context("--window height")?,
+    );
+    if w < 320.0 || h < 240.0 {
+        bail!("--window {s} is smaller than 320x240");
+    }
+    Ok((w, h))
+}
+
+fn parse_args() -> Result<Args> {
+    let mut folder = None;
+    let mut index = None;
+    let mut thumbs = None;
+    let mut workers = None;
+    let mut smoke = false;
+    let mut album_check = false;
+    let mut edit_script = Vec::new();
+    let mut prefs = None;
+    let mut settings = None;
+    let mut window = None;
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--prefs" => prefs = Some(PathBuf::from(it.next().context(USAGE)?)),
+            "--settings" => settings = Some(PathBuf::from(it.next().context(USAGE)?)),
+            "--window" => window = Some(parse_size(&it.next().context(USAGE)?)?),
+            "--index" => index = Some(PathBuf::from(it.next().context(USAGE)?)),
+            "--thumbs" => thumbs = Some(PathBuf::from(it.next().context(USAGE)?)),
+            "--workers" => workers = Some(it.next().context(USAGE)?.parse().context("--workers")?),
+            "--smoke" => smoke = true,
+            "--album-check" => album_check = true,
+            "--edit-script" => {
+                edit_script = EditStep::parse_script(&it.next().context(USAGE)?)
+                    .map_err(anyhow::Error::msg)?
+            }
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                std::process::exit(0);
+            }
+            _ if a.starts_with("--") => bail!("unknown option {a}\n{USAGE}"),
+            _ if folder.is_none() => folder = Some(PathBuf::from(a)),
+            _ => bail!("{USAGE}"),
+        }
+    }
+    Ok(Args {
+        folder: folder.context(USAGE)?,
+        index,
+        thumbs,
+        workers,
+        smoke,
+        album_check,
+        edit_script,
+        prefs,
+        settings,
+        window,
+    })
+}
+
+/// Write a scripted screenshot as a PNG. The gallery hands over RGBA.
+fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+    let img = image::RgbaImage::from_raw(width, height, rgba.to_vec())
+        .ok_or_else(|| format!("{} bytes is not a {width}x{height} RGBA image", rgba.len()))?;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    img.save_with_format(path, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())
+}
+
+fn main() -> Result<()> {
+    let args = parse_args()?;
+    let root = args
+        .folder
+        .canonicalize()
+        .with_context(|| format!("cannot open {}", args.folder.display()))?;
+    if !root.is_dir() {
+        bail!("{} is not a folder", root.display());
+    }
+    let tag = format!("{:016x}", fnv1a(root.to_string_lossy().as_bytes()));
+    let index_path = match args.index {
+        Some(p) => p,
+        None => cache_dir()?.join(format!("index-{tag}.sqlite")),
+    };
+    if args.album_check {
+        return run_album_check(&root, &index_path);
+    }
+    let thumbs_dir = match args.thumbs {
+        Some(p) => p,
+        None => cache_dir()?.join(format!("thumbs-{tag}")),
+    };
+
+    let (entries, folders) = library(&root, scan_and_index(&root, &index_path)?);
+    let settings_path = args.settings.unwrap_or_else(fotella_core::default_path);
+    let (settings, settings_error) = read_settings(&settings_path);
+    match &settings_error {
+        None => println!("performance settings: {}", settings_path.display()),
+        Some(e) => eprintln!("performance settings: {e}; using the defaults"),
+    }
+    let workers = args.workers.unwrap_or(settings.worker_threads);
+    let from = if args.workers.is_some() {
+        "--workers"
+    } else {
+        "settings"
+    };
+    println!("decode workers: {workers} (from {from})");
+    let backend = settings.backend_selection();
+    println!(
+        "compute backend: requested {:?}, active {:?}{}",
+        backend.requested,
+        backend.active,
+        backend
+            .fallback_reason
+            .map_or(String::new(), |r| format!(" ({r})"))
+    );
+
+    let t = Instant::now();
+    let loader = Arc::new(
+        ThumbLoader::open(&thumbs_dir, THUMB_EDGE, &settings)
+            .with_context(|| format!("cannot open thumbnail cache {}", thumbs_dir.display()))?,
+    );
+    println!(
+        "thumbnail cache {} opened in {:.1} ms, budget {} MiB",
+        thumbs_dir.display(),
+        t.elapsed().as_secs_f64() * 1e3,
+        settings.memory_budget_mb
+    );
+
+    gallery::run(gallery::Config {
+        title: format!("fotella: {} ({} photos)", root.display(), entries.len()),
+        entries,
+        folders,
+        loader: loader.clone(),
+        edits: Arc::new(SidecarEdits),
+        workers,
+        smoke: args.smoke,
+        edit_script: args.edit_script,
+        prefs_path: Some(match args.prefs {
+            Some(p) => p,
+            None => cache_dir()?.join(PREFS_FILE),
+        }),
+        performance: gallery::Performance {
+            settings,
+            path: Some(settings_path),
+            load_error: settings_error,
+        },
+        window: args.window,
+        snapshot: Some(save_png),
+    })?;
+
+    let s = loader.finish().context("cannot flush thumbnail cache")?;
+    println!(
+        "thumbnail cache: {} hits, {} misses, {} generated, {} failed, {} entries",
+        s.hits, s.misses, s.generated, s.failed, s.entries
+    );
+    println!(
+        "thumbnail cache usage: budget {} bytes, {} bytes on disk, {} bytes in memory, {} evicted",
+        s.status
+            .budget_bytes
+            .map_or("none".into(), |b| b.to_string()),
+        s.status.live_bytes,
+        s.status.resident_bytes,
+        s.status.evictions
+    );
+    Ok(())
+}
+
+/// The performance settings at `path`, and why they could not be read if
+/// they could not. A missing file is the first run, not an error.
+fn read_settings(path: &Path) -> (fotella_core::PerformanceSettings, Option<String>) {
+    match fotella_core::try_load(path) {
+        Ok(s) => (s, None),
+        Err(fotella_core::SettingsLoadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            (fotella_core::load(path), None)
+        }
+        Err(e) => (
+            fotella_core::load(path),
+            Some(format!("{} ({e})", path.display())),
+        ),
+    }
+}
+
+/// Scan `root`, upsert into the index at `index_path`, and list the photos
+/// back out of the index, skipping rows whose file has since disappeared.
+fn scan_and_index(root: &Path, index_path: &Path) -> Result<Vec<Entry>> {
+    let t = Instant::now();
+    let photos = Scanner::with_defaults().scan(root)?;
+    let scan_ms = t.elapsed().as_secs_f64() * 1e3;
+
+    let t = Instant::now();
+    let mut index = CatalogIndex::open(index_path)
+        .with_context(|| format!("cannot open index {}", index_path.display()))?;
+    index.upsert_all(&photos)?;
+    let paths = index.all_paths()?;
+    let index_ms = t.elapsed().as_secs_f64() * 1e3;
+
+    let entries = entries_from_index(root, &paths);
+    println!(
+        "scanned {} photos in {scan_ms:.1} ms; index {} rows, {} shown, written and read in {index_ms:.1} ms ({})",
+        photos.len(),
+        paths.len(),
+        entries.len(),
+        index_path.display()
+    );
+    Ok(entries)
+}
+
+/// Group the photos folder by folder for the gallery: the newest folder
+/// first, then by path, and each folder's photos in file name order. A
+/// folder's date is its newest photo's modification time, since fotella
+/// reads no capture dates yet; a folder with no readable time sorts last.
+fn library(root: &Path, entries: Vec<Entry>) -> (Vec<Entry>, Vec<Folder>) {
+    let mut dirs: BTreeMap<PathBuf, (Option<SystemTime>, Vec<Entry>)> = BTreeMap::new();
+    for e in entries {
+        let dir = e.path.parent().unwrap_or(root).to_path_buf();
+        let modified = std::fs::metadata(&e.path).and_then(|m| m.modified()).ok();
+        let slot = dirs.entry(dir).or_default();
+        slot.0 = slot.0.max(modified);
+        slot.1.push(e);
+    }
+    let mut dirs: Vec<_> = dirs.into_iter().collect();
+    dirs.sort_by(|(a, (da, _)), (b, (db, _))| db.cmp(da).then_with(|| a.cmp(b)));
+    let (mut entries, mut folders) = (Vec::new(), Vec::new());
+    for (path, (date, photos)) in dirs {
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let start = entries.len();
+        entries.extend(photos);
+        folders.push(Folder {
+            name,
+            path,
+            date,
+            range: start..entries.len(),
+        });
+    }
+    (entries, folders)
+}
+
+/// What one pass of the album check saw and wrote.
+struct AlbumPass {
+    /// Photos the scanner found in the folder.
+    scanned: usize,
+    /// Rows in the catalog index after this pass's scan.
+    indexed: u64,
+    /// The photos listed back from the index, which the export ran over.
+    photos: Vec<PathBuf>,
+    written: Vec<PathBuf>,
+    failed: Vec<String>,
+}
+
+/// Scan, index and export the whole album `passes` times, keeping every
+/// photo's metadata, then scan and index once more, so there are `passes + 1`
+/// reports and the last writes nothing. Each pass's export runs over a fresh
+/// scan, the way a user reopening the folder would.
+fn album_check(root: &Path, index_path: &Path, passes: usize) -> Result<Vec<AlbumPass>> {
+    let mut reports = Vec::new();
+    for pass in 0..=passes {
+        let photos: Vec<PathBuf> = scan_and_index(root, index_path)?
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        let scanned = Scanner::with_defaults().scan(root)?.len();
+        let indexed = CatalogIndex::open(index_path)?.count()?;
+        let (mut written, mut failed) = (Vec::new(), Vec::new());
+        if pass < passes {
+            let plan: Vec<_> = photos
+                .iter()
+                .map(|p| (p.clone(), MetadataChoice::Keep))
+                .collect();
+            for r in export_album(&SidecarEdits, &plan) {
+                match r.outcome {
+                    Ok(out) => written.push(out),
+                    Err(e) => failed.push(format!("{}: {e}", r.photo.display())),
+                }
+            }
+        }
+        reports.push(AlbumPass {
+            scanned,
+            indexed,
+            photos,
+            written,
+            failed,
+        });
+    }
+    Ok(reports)
+}
+
+/// Why the album check failed, or `None` if every pass saw the same photos
+/// and wrote one export per photo, none of them an export of an export.
+fn album_check_failure(reports: &[AlbumPass]) -> Option<String> {
+    let first = reports.first()?;
+    for (n, r) in reports.iter().enumerate().map(|(i, r)| (i + 1, r)) {
+        if (r.scanned, r.indexed) != (first.scanned, first.indexed) {
+            return Some(format!(
+                "pass {n} scanned {} and indexed {}, pass 1 scanned {} and indexed {}",
+                r.scanned, r.indexed, first.scanned, first.indexed
+            ));
+        }
+        if r.photos != first.photos {
+            return Some(format!(
+                "pass {n} exported a different set of photos than pass 1"
+            ));
+        }
+        if !r.failed.is_empty() {
+            return Some(format!("pass {n} failed: {}", r.failed.join("; ")));
+        }
+        if let Some(bad) = r
+            .written
+            .iter()
+            .find(|w| w.to_string_lossy().contains("-fotella-fotella"))
+        {
+            return Some(format!("pass {n} exported an export: {}", bad.display()));
+        }
+        if n < reports.len() && r.written.len() != r.photos.len() {
+            return Some(format!(
+                "pass {n} wrote {} files for {} photos",
+                r.written.len(),
+                r.photos.len()
+            ));
+        }
+    }
+    None
+}
+
+/// `--album-check`: two album exports with a rescan around each, no window.
+fn run_album_check(root: &Path, index_path: &Path) -> Result<()> {
+    let reports = album_check(root, index_path, 2)?;
+    for (n, r) in reports.iter().enumerate().map(|(i, r)| (i + 1, r)) {
+        println!(
+            "ALBUMCHECK pass={n} scanned={} indexed={} exported={} failed={}",
+            r.scanned,
+            r.indexed,
+            r.written.len(),
+            r.failed.len()
+        );
+        for w in &r.written {
+            println!("ALBUMCHECK pass={n} wrote {}", w.display());
+        }
+    }
+    match album_check_failure(&reports) {
+        None => {
+            println!(
+                "ALBUMCHECK ok: {} photos, unchanged across {} scans",
+                reports[0].scanned,
+                reports.len()
+            );
+            Ok(())
+        }
+        Some(why) => bail!("ALBUMCHECK failed: {why}"),
+    }
+}
+
+/// Index rows under `root` whose file still exists, captioned by file name.
+fn entries_from_index(root: &Path, paths: &[String]) -> Vec<Entry> {
+    paths
+        .iter()
+        .map(PathBuf::from)
+        .filter(|p| p.starts_with(root) && p.is_file())
+        .map(|path| {
+            let caption = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            Entry { path, caption }
+        })
+        .collect()
+}
+
+/// The user cache directory. One index and one thumbnail cache per library
+/// root go here; both are rebuildable, so a name collision or a lost file only
+/// costs a rescan.
+fn cache_dir() -> Result<PathBuf> {
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| {
+                let h = PathBuf::from(h);
+                if cfg!(target_os = "macos") {
+                    h.join("Library/Caches")
+                } else {
+                    h.join(".cache")
+                }
+            })
+        })
+        .context("no HOME or XDG_CACHE_HOME to place the cache in; pass --index and --thumbs")?;
+    let dir = cache.join("fotella");
+    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    Ok(dir)
+}
+
+/// FNV-1a, so the index file name for a folder is stable across builds.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tempdir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("gf-app-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d.canonicalize().unwrap()
+    }
+
+    fn write_png(path: &Path, w: u32, h: u32) {
+        image::RgbaImage::from_pixel(w, h, image::Rgba([200, 100, 50, 255]))
+            .save(path)
+            .unwrap();
+    }
+
+    #[test]
+    fn scan_index_and_list_round_trip() {
+        let root = tempdir("roundtrip");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(root.join(".picasaoriginals")).unwrap();
+        write_png(&root.join("a.png"), 4, 4);
+        write_png(&root.join("sub/b.png"), 4, 4);
+        write_png(&root.join(".picasaoriginals/old.png"), 4, 4);
+        std::fs::write(root.join("notes.txt"), "x").unwrap();
+        let index = root.join("index.sqlite");
+
+        let first = scan_and_index(&root, &index).unwrap();
+        let names: Vec<_> = first.iter().map(|e| e.caption.as_str()).collect();
+        assert_eq!(
+            names,
+            ["a.png", "b.png"],
+            "index.sqlite and excluded dirs are not photos"
+        );
+
+        // A rescan does not duplicate, and a deleted file drops out of the list
+        // even though the catalog index keeps its stale row.
+        std::fs::remove_file(root.join("a.png")).unwrap();
+        let second = scan_and_index(&root, &index).unwrap();
+        assert_eq!(second.len(), 1);
+        assert_eq!(CatalogIndex::open(&index).unwrap().count().unwrap(), 2);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Every file under `dir`, at any depth.
+    fn files(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                out.extend(files(&p))
+            } else {
+                out.push(p)
+            }
+        }
+        out
+    }
+
+    /// The acceptance test for exports landing in the album's scanned folder.
+    /// Set `FOTELLA_CAMERA_JPEG` to a real camera JPEG to run it on that;
+    /// otherwise it runs on the synthetic EXIF and XMP fixture.
+    #[test]
+    fn two_album_exports_add_no_photos_and_never_export_an_export() {
+        use fotella_export::{EXPORT_DIR_NAME, EXPORT_MARKER_NAME};
+        let root = tempdir("album-twice");
+        let beach = match std::env::var_os("FOTELLA_CAMERA_JPEG") {
+            Some(src) => {
+                println!("camera JPEG: {}", PathBuf::from(&src).display());
+                std::fs::copy(&src, root.join("beach.jpg")).unwrap();
+                root.join("beach.jpg")
+            }
+            None => {
+                println!(
+                    "camera JPEG: none, FOTELLA_CAMERA_JPEG unset; using the synthetic fixture"
+                );
+                fixtures::write_photo(&root, "beach.jpg").unwrap()
+            }
+        };
+        // A nested album gets its own export directory, pruned the same way.
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        fixtures::write_photo(&root.join("sub"), "b.png").unwrap();
+        let index =
+            std::env::temp_dir().join(format!("gf-app-album-twice-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&index);
+
+        let reports = album_check(&root, &index, 2).unwrap();
+        for (n, r) in reports.iter().enumerate() {
+            println!(
+                "pass {} scanned={} indexed={} wrote={:?}",
+                n + 1,
+                r.scanned,
+                r.indexed,
+                r.written
+            );
+        }
+        assert_eq!(album_check_failure(&reports), None);
+
+        // Rescanned three times, counted three times, the same two photos.
+        let counts: Vec<_> = reports.iter().map(|r| (r.scanned, r.indexed)).collect();
+        assert_eq!(counts, [(2, 2); 3], "an export was indexed as a photo");
+        let originals = vec![beach.clone(), root.join("sub/b.png")];
+        for r in &reports {
+            let mut photos = r.photos.clone();
+            photos.sort();
+            assert_eq!(photos, originals, "the export saw only the originals");
+        }
+
+        // Pass 1 writes the plain name, pass 2 numbers past it, both in the
+        // marked export directory inside each photo's own folder.
+        let exports = root.join(EXPORT_DIR_NAME);
+        let mut written: Vec<_> = reports.iter().flat_map(|r| r.written.clone()).collect();
+        written.sort();
+        assert_eq!(
+            written,
+            [
+                exports.join("beach-fotella-2.jpg"),
+                exports.join("beach-fotella.jpg"),
+                root.join("sub")
+                    .join(EXPORT_DIR_NAME)
+                    .join("b-fotella-2.png"),
+                root.join("sub").join(EXPORT_DIR_NAME).join("b-fotella.png"),
+            ]
+        );
+        assert!(exports.join(EXPORT_MARKER_NAME).is_file());
+
+        // On disk: two originals, four exports, two markers. Nothing beside the
+        // originals, nothing exported twice.
+        let all = files(&root);
+        assert!(
+            all.iter()
+                .all(|f| !f.to_string_lossy().contains("-fotella-fotella")),
+            "{all:?}"
+        );
+        let beside: Vec<_> = all.iter().filter(|f| f.parent() == Some(&root)).collect();
+        assert_eq!(beside, [&beach], "nothing was written beside the original");
+        assert_eq!(all.len(), 2 + 4 + 2, "{all:?}");
+        std::fs::remove_dir_all(&root).unwrap();
+        let _ = std::fs::remove_file(&index);
+    }
+
+    #[test]
+    fn library_groups_folders_newest_first() {
+        let root = tempdir("library");
+        for d in ["old", "new"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        // In path order the root's photos sit either side of the folders'.
+        for f in ["a.png", "new/c.png", "new/d.png", "old/e.png", "z.png"] {
+            write_png(&root.join(f), 2, 2);
+        }
+        let at = |secs| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        for (f, t) in [
+            ("a.png", 2_000),
+            ("z.png", 1_000),
+            ("new/c.png", 3_000),
+            ("new/d.png", 5_000),
+            ("old/e.png", 500),
+        ] {
+            std::fs::File::options()
+                .write(true)
+                .open(root.join(f))
+                .unwrap()
+                .set_modified(at(t))
+                .unwrap();
+        }
+        let index = root.join("index.sqlite");
+        let (entries, folders) = library(&root, scan_and_index(&root, &index).unwrap());
+        let names: Vec<_> = entries.iter().map(|e| e.caption.as_str()).collect();
+        assert_eq!(names, ["c.png", "d.png", "a.png", "z.png", "e.png"]);
+        let got: Vec<_> = folders
+            .iter()
+            .map(|f| (f.name.as_str(), f.range.clone(), f.date))
+            .collect();
+        let root_name = root.file_name().unwrap().to_str().unwrap();
+        assert_eq!(
+            got,
+            [
+                ("new", 0..2, Some(at(5_000))),
+                (root_name, 2..4, Some(at(2_000))),
+                ("old", 4..5, Some(at(500)))
+            ]
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_bad_settings_file_is_reported_and_a_missing_one_is_not() {
+        let dir = tempdir("settings");
+        let path = dir.join("performance.json");
+        let (s, e) = read_settings(&path);
+        assert_eq!(
+            (s, e),
+            (fotella_core::PerformanceSettings::default(), None),
+            "first run"
+        );
+
+        std::fs::write(&path, b"{ not json").unwrap();
+        let (s, e) = read_settings(&path);
+        assert_eq!(
+            s,
+            fotella_core::PerformanceSettings::default(),
+            "the app still runs on the defaults"
+        );
+        assert!(e.as_deref().is_some_and(|e| e.contains("JSON")), "{e:?}");
+
+        let mine = fotella_core::PerformanceSettings {
+            backend: fotella_core::ComputeBackend::Gpu,
+            memory_budget_mb: 16,
+            worker_threads: 2,
+        };
+        mine.save(&path).unwrap();
+        assert_eq!(read_settings(&path), (mine, None));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn index_path_is_stable_per_folder() {
+        assert_eq!(fnv1a(b"/photos"), fnv1a(b"/photos"));
+        assert_ne!(fnv1a(b"/photos"), fnv1a(b"/photos2"));
+        assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
+    }
+}

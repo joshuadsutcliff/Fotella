@@ -8,25 +8,25 @@ Three voters, 2026-10-17. Raw responses.
 === start Sat Oct 17 10:29:06 MDT 2026 ===
 Here is the advisor's response, unchanged:
 
-**GRAINFOLD COUNCIL BALLOT, ROUND 6: ADVISOR ANSWERS**
+**FOTELLA COUNCIL BALLOT, ROUND 6: ADVISOR ANSWERS**
 
 **Q1.** Item 1 first: it changes what the library is (phantom entries, shifted indices, exports of exports), it compounds on every album export, and the damage happens at scan time where the user has no undo. Items 2 and 3 are both silent losses on the exported artefact; 2 edges 3 because a lost strip mark can ship GPS the user believed removed (inference about typical use), while 3 shifts colour but leaks nothing. Item 4 is visible and self-correcting (the lightbox shows the truth). Items 5 and 6 are verification debt, not user harm.
 **Verdict Q1: 1 > 2 > 3 > 4 > 6 > 5. Fix item 1 first.**
 
-**Q2.** Subfolder. A fixed-name export directory beside the source (for example `<folder>/grainfold-exports/`) is findable in Finder, the scanner excludes it by directory name rather than by filename heuristic, renaming a file inside does not un-exclude it, and the second-export recursion disappears because the scanner never indexes the first export. Name-pattern filtering fails exactly the rename case the ballot raises; skip-on-scan by content means parsing every file at scan time and still fails once the user strips the marker. Leave user-chosen destinations out of this round; when they arrive, warn if the chosen path sits inside a scanned tree.
+**Q2.** Subfolder. A fixed-name export directory beside the source (for example `<folder>/fotella-exports/`) is findable in Finder, the scanner excludes it by directory name rather than by filename heuristic, renaming a file inside does not un-exclude it, and the second-export recursion disappears because the scanner never indexes the first export. Name-pattern filtering fails exactly the rename case the ballot raises; skip-on-scan by content means parsing every file at scan time and still fails once the user strips the marker. Leave user-chosen destinations out of this round; when they arrive, warn if the chosen path sits inside a scanned tree.
 **Verdict Q2: export to a fixed-name subfolder the scanner excludes by directory name.**
 
-**Q3.** Persist. A strip mark is a fact about the photo (its metadata should not travel), not about the session; session-only silently reverses a privacy intent on restart, which is why item 2 ranks second in Q1. Only the non-default needs storing: CarryFrom(original) is implied, so one key `grainfold.export_metadata=strip` in the photo's existing sidecar section is enough (inference: following the `grainfold.` prefix the redo section already uses). Ownership: whichever crate already defines the sidecar key namespace and the redo section format; the crate holding MetadataPolicy should not grow sidecar I/O. I cannot name the crate from what was given.
-**Verdict Q3: persist; key `grainfold.export_metadata=strip` in the per-photo section; owned by the sidecar-format crate.**
+**Q3.** Persist. A strip mark is a fact about the photo (its metadata should not travel), not about the session; session-only silently reverses a privacy intent on restart, which is why item 2 ranks second in Q1. Only the non-default needs storing: CarryFrom(original) is implied, so one key `fotella.export_metadata=strip` in the photo's existing sidecar section is enough (inference: following the `fotella.` prefix the redo section already uses). Ownership: whichever crate already defines the sidecar key namespace and the redo section format; the crate holding MetadataPolicy should not grow sidecar I/O. I cannot name the crate from what was given.
+**Verdict Q3: persist; key `fotella.export_metadata=strip` in the per-photo section; owned by the sidecar-format crate.**
 
 **Q4.** Split them. ICC is not personal metadata, it is colour interpretation; dropping it changes how the image looks under both Strip and Carry, so a stripped export that shifts colour is a rendering regression the user did not ask for. That blocks calling the feature done. IPTC is a real but narrow gap (press captions) and can ship documented.
 **Verdict Q4: shipping with ICC dropped is wrong; preserve ICC under both policies before calling export metadata done; IPTC may ship as a documented gap.**
 
-**Q5.** None of 4, 5, 6 blocks the next round. Item 6's real-camera JPEG should ride along as the acceptance test for item 1 (two-pass album export, zero phantoms), and it will surface ICC and GPS behaviour for the round after. Item 4 is next in line after item 1 and ICC, not before. Item 5 can wait indefinitely: grainfold writes CRLF, so Picasa's LF tolerance only affects files grainfold did not write, and grainfold reading them is already covered. Inference: 5 only becomes relevant if grainfold ever rewrites a third-party LF file preserving LF, which the ballot says it does not. The headless failure-path run in 6 can also wait.
+**Q5.** None of 4, 5, 6 blocks the next round. Item 6's real-camera JPEG should ride along as the acceptance test for item 1 (two-pass album export, zero phantoms), and it will surface ICC and GPS behaviour for the round after. Item 4 is next in line after item 1 and ICC, not before. Item 5 can wait indefinitely: fotella writes CRLF, so Picasa's LF tolerance only affects files fotella did not write, and fotella reading them is already covered. Inference: 5 only becomes relevant if fotella ever rewrites a third-party LF file preserving LF, which the ballot says it does not. The headless failure-path run in 6 can also wait.
 **Verdict Q5: 6's camera JPEG rides with the next round; 4 waits one round; 5 waits indefinitely.**
 
 **Q6.**
-**Verdict Q6: Route every export (single and album) into a fixed-name subfolder the scanner excludes by directory name, proven by a two-pass album export of one real camera JPEG producing zero new library entries and zero `-grainfold-grainfold` outputs; leave out ICC/IPTC carry, strip-mark persistence, grid thumbnails, and any destination-picker UI.**
+**Verdict Q6: Route every export (single and album) into a fixed-name subfolder the scanner excludes by directory name, proven by a two-pass album export of one real camera JPEG producing zero new library entries and zero `-fotella-fotella` outputs; leave out ICC/IPTC carry, strip-mark persistence, grid thumbnails, and any destination-picker UI.**
 === exit=0 ===
 DONE
 
@@ -39,7 +39,7 @@ DONE
 Reading additional input from stdin...
 OpenAI Codex v0.162.1
 --------
-workdir: /Users/josh/Github/grainfold
+workdir: /Users/josh/Github/fotella
 model: gpt-5.6-sol
 provider: openai
 approval: on-request
@@ -49,11 +49,11 @@ reasoning summaries: none
 session id: 01a14ab2-143c-7711-bc37-fb6f9d0d3603
 --------
 user
-GRAINFOLD COUNCIL BALLOT: what to fix next, and how. ROUND 6.
+FOTELLA COUNCIL BALLOT: what to fix next, and how. ROUND 6.
 
 STATE
-Workspace ~/Github/grainfold at commit 45f1302. Builds clean, 144 tests pass, clippy clean with -D warnings.
-Round 5 just landed: redo as undo's mirror (persisted in [grainfold.redo:<file>]), per-photo export metadata
+Workspace ~/Github/fotella at commit 45f1302. Builds clean, 144 tests pass, clippy clean with -D warnings.
+Round 5 just landed: redo as undo's mirror (persisted in [fotella.redo:<file>]), per-photo export metadata
 control (MetadataPolicy { Strip, CarryFrom(path) }), a whole-album export applying each photo's own policy, and
 the screen work for both. The sidecar line-ending question is closed: unanimous vote for CRLF on new content.
 
@@ -61,9 +61,9 @@ These are the known open items. None blocks the build. Josh has asked the counci
 them rather than being handed the list, so decide.
 
 ITEM 1. Exports land beside the originals, so the next scan indexes them as new photos. Worse, a second album
-export exported the first export's outputs (beach-grainfold-grainfold.jpg), and it shifts the photo indices.
+export exported the first export's outputs (beach-fotella-fotella.jpg), and it shifts the photo indices.
 Round 4's single export already did this; album export makes it bite every time. Two candidate fixes: the
-scanner learns to skip grainfold's own exports, or exports go to a subfolder the scanner excludes. A third is
+scanner learns to skip fotella's own exports, or exports go to a subfolder the scanner excludes. A third is
 naming outputs so they are recognisable and filtering on that.
 ITEM 2. Strip marks last for the session only. Closing the app loses which photos the user marked for metadata
 removal. Persisting them needs a sidecar key.
@@ -73,7 +73,7 @@ ITEM 4. Grid thumbnails do not show edits. The lightbox preview and the export d
 uncorrected photo next to a corrected one.
 ITEM 5. Nobody has verified whether Picasa 3.9 itself tolerates an LF sidecar: does it parse one, rewrite it,
 or discard it. Picasa runs under Wine on this machine and we already drive it, so it is testable. This matters
-only for files a third party wrote, since grainfold now always writes CRLF.
+only for files a third party wrote, since fotella now always writes CRLF.
 ITEM 6. An album export failure path is proven by unit test but not by a headless run, and nobody has tried a
 real camera JPEG (fixtures carry real EXIF and XMP segments but not maker notes or a GPS block).
 
@@ -114,7 +114,7 @@ hook: PreToolUse Completed
 hook: PreToolUse Completed
 hook: PreToolUse Completed
 exec
-/bin/zsh -lc "sed -n '1,240p' /Users/josh/.codex/skills/prose-voice/SKILL.md" in /Users/josh/Github/grainfold
+/bin/zsh -lc "sed -n '1,240p' /Users/josh/.codex/skills/prose-voice/SKILL.md" in /Users/josh/Github/fotella
  succeeded in 0ms:
 ---
 name: prose-voice
@@ -196,28 +196,28 @@ date: 2026-10-17
 # Council Ballot: Round 6 Prioritization and Design Decisions
 
 ## Q1: Priority Ranking by Damage to Library and User Trust
-1. **Item 1 (Recursive export ingestion)** is catastrophic because it actively pollutes the user's photo directory, shifts catalog indices on re-scan, and causes exponential file duplication (`beach-grainfold-grainfold.jpg`) on repeated album exports.
+1. **Item 1 (Recursive export ingestion)** is catastrophic because it actively pollutes the user's photo directory, shifts catalog indices on re-scan, and causes exponential file duplication (`beach-fotella-fotella.jpg`) on repeated album exports.
 2. **Item 3 (Missing ICC/IPTC on export)** silently corrupts colors for any wide-gamut (Display P3 / AdobeRGB) camera or phone photo when re-encoded without its APP2 ICC profile, which destroys trust in an image editor's export pipeline.
 3. **Item 4 (Unedited grid thumbnails)** breaks the primary Picasa mental model where non-destructive edits appear live across the library grid.
 4. **Item 2 (Ephemeral strip marks)** silently drops a user's privacy settings across app restarts, risking accidental GPS/EXIF leakage on a later album export.
 5. **Item 6 (Real camera JPEG with MakerNotes/GPS + headless failure test)** risks unhandled parser edge cases on real-world photos.
-6. **Item 5 (Picasa 3.9 LF tolerance)** has near-zero user impact now that grainfold writes CRLF by default.
+6. **Item 5 (Picasa 3.9 LF tolerance)** has near-zero user impact now that fotella writes CRLF by default.
 
 **Q1: 1 > 3 > 4 > 2 > 6 > 5. Fix Item 1 first because it actively mutates and pollutes the user's watched filesystem and breaks index stability on every export.**
 
 ---
 
 ## Q2: Fixing Recursive Export Ingestion (Item 1)
-Never write exports back into the scanned source folder and never filter files by magic filename substrings (`-grainfold.jpg`), because filename filtering hides legitimate files if a user renames them and dumping exports beside originals clutters the source tree. Just as original Picasa exported to a dedicated `Picasa Exports/<Album or Folder Name>/` directory outside the watched folder (or an explicit user-chosen output directory) while the scanner also skips any subfolder containing a `.grainfold-export` marker file if the user chooses a subfolder inside a watched root.
+Never write exports back into the scanned source folder and never filter files by magic filename substrings (`-fotella.jpg`), because filename filtering hides legitimate files if a user renames them and dumping exports beside originals clutters the source tree. Just as original Picasa exported to a dedicated `Picasa Exports/<Album or Folder Name>/` directory outside the watched folder (or an explicit user-chosen output directory) while the scanner also skips any subfolder containing a `.fotella-export` marker file if the user chooses a subfolder inside a watched root.
 
-**Q2: Export to a dedicated target directory outside the source folder by default (e.g., an `Exports/<FolderName>/` destination), plus write a `.grainfold-ignore` / `.grainfold-export` sentinel file in the export folder that the scanner skips if placed inside a watched tree; reject filename-pattern filtering.**
+**Q2: Export to a dedicated target directory outside the source folder by default (e.g., an `Exports/<FolderName>/` destination), plus write a `.fotella-ignore` / `.fotella-export` sentinel file in the export folder that the scanner skips if placed inside a watched tree; reject filename-pattern filtering.**
 
 ---
 
 ## Q3: Persistence of Metadata Strip Marks (Item 2)
-Because `MetadataPolicy::Strip` is a privacy and publishing guardrail (inference: users mark photos to strip GPS or camera serials before sharing an album), losing that mark on app restart is a silent privacy regression when they re-export the album later. It must persist in `.picasa.ini` under the existing `[grainfold.edit:<file>]` section (owned by `grainfold-edit`, persisted via `grainfold-catalog`'s INI writer) as `metadata_policy=strip` (omitted when default `CarryFrom` applies).
+Because `MetadataPolicy::Strip` is a privacy and publishing guardrail (inference: users mark photos to strip GPS or camera serials before sharing an album), losing that mark on app restart is a silent privacy regression when they re-export the album later. It must persist in `.picasa.ini` under the existing `[fotella.edit:<file>]` section (owned by `fotella-edit`, persisted via `fotella-catalog`'s INI writer) as `metadata_policy=strip` (omitted when default `CarryFrom` applies).
 
-**Q3: Persist to the sidecar; `grainfold-edit` owns the schema and writes `metadata_policy=strip` inside `[grainfold.edit:<file>]` so privacy flags survive restarts alongside edit state.**
+**Q3: Persist to the sidecar; `fotella-edit` owns the schema and writes `metadata_policy=strip` inside `[fotella.edit:<file>]` so privacy flags survive restarts alongside edit state.**
 
 ---
 
@@ -231,7 +231,7 @@ Shipping `CarryFrom` without carrying the ICC color profile (JPEG `APP2` `ICC_pr
 ## Q5: Gate Status of Items 4, 5, and 6
 * **Item 6 (Real camera JPEG fixture with GPS + MakerNotes):** Must close in Round 6 alongside the export hardening, because testing `Strip` and `CarryFrom` without a real GPS/MakerNote/ICC JPEG leaves the core Round 5 feature unproven against actual cameras.
 * **Item 4 (Edited grid thumbnails):** Should be a dedicated UI/cache round immediately after export is sealed, not mixed into the export bugfix round, so it does not block starting Round 6.
-* **Item 5 (Picasa 3.9 LF sidecar test):** Can wait indefinitely or be dropped; grainfold already emits CRLF on all new files, and preserving existing LF in already-LF files changes nothing for Picasa.
+* **Item 5 (Picasa 3.9 LF sidecar test):** Can wait indefinitely or be dropped; fotella already emits CRLF on all new files, and preserving existing LF in already-LF files changes nothing for Picasa.
 
 **Q5: Item 6 must close in Round 6 as part of sealing export; Item 4 waits for the next UI/thumbnail round; Item 5 does not matter and can wait indefinitely.**
 
@@ -240,6 +240,6 @@ Shipping `CarryFrom` without carrying the ICC color profile (JPEG `APP2` `ICC_pr
 ## Q6: Single Bounded Scope for Round 6
 Round 6 should seal the export pipeline end-to-end before moving back to UI thumbnails or legacy import.
 
-**Q6: Round 6 seals the export pipeline by routing exports to an isolated output directory (fixing Item 1), persisting `metadata_policy=strip` in `[grainfold.edit:<file>]` (Item 2), carrying ICC/IPTC segments and validating against a real camera JPEG with GPS and ICC data (Items 3 and 6), while leaving edited grid thumbnails (Item 4) and Wine LF testing (Item 5) strictly out of scope.**
+**Q6: Round 6 seals the export pipeline by routing exports to an isolated output directory (fixing Item 1), persisting `metadata_policy=strip` in `[fotella.edit:<file>]` (Item 2), carrying ICC/IPTC segments and validating against a real camera JPEG with GPS and ICC data (Items 3 and 6), while leaving edited grid thumbnails (Item 4) and Wine LF testing (Item 5) strictly out of scope.**
 
 ```

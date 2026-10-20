@@ -15,18 +15,18 @@ bug and was removed.
 
 ## Criterion 2, EXIF orientation in the library layer: CONFIRMED, and the test is a real oracle
 
-`grainfold-image::decode_bytes` now decodes through an explicit decoder, reads the orientation, applies it,
-and returns display-order pixels. `DecodedImage` gains a public `orientation` field. `grainfold-thumb`
+`fotella-image::decode_bytes` now decodes through an explicit decoder, reads the orientation, applies it,
+and returns display-order pixels. `DecodedImage` gains a public `orientation` field. `fotella-thumb`
 inherits the fix through `generate`. No new dependency, since the pinned `image 0.25.10` already exposes
 `ImageDecoder::orientation` and `DynamicImage::apply_orientation`.
 
 The claim worth checking was that the new matrix tests would fail without the fix, meaning the fixtures are
 an independent oracle rather than a tautology that restates the implementation. Checked by actually doing it:
 
-- Commented out `dynimg.apply_orientation(orientation)` in `grainfold-image/src/decode.rs`.
-- `grainfold-image`: `all_eight_orientations_decode_to_the_same_display_image` FAILED,
+- Commented out `dynimg.apply_orientation(orientation)` in `fotella-image/src/decode.rs`.
+- `fotella-image`: `all_eight_orientations_decode_to_the_same_display_image` FAILED,
   `orientation 2: pixels not in display order`, 12 passed 1 failed.
-- `grainfold-thumb`: `thumbnails_are_correctly_oriented_for_all_eight_values` FAILED,
+- `fotella-thumb`: `thumbnails_are_correctly_oriented_for_all_eight_values` FAILED,
   `orientation 2: thumbnail pixels not in display order`, 2 passed 1 failed.
 - Restored the line. `sha256` identical to before. All suites pass again.
 
@@ -54,7 +54,7 @@ round 4 gate on it cannot lift.
 
 Commit `3337c47`, whose message says it verifies entry criterion 3, does not compile. It swept Kiro's
 mid-flight edits into an unrelated docs commit, because the coordinator ran `git add -A` while a worker was
-middle of a file. Its `grainfold-catalog/src/index.rs` references `CatalogError` while importing only
+middle of a file. Its `fotella-catalog/src/index.rs` references `CatalogError` while importing only
 `Result`. Proved by checking that commit's own `index.rs` out and running `cargo check`: `use of undeclared
 type CatalogError`, 2 errors.
 
@@ -64,6 +64,6 @@ while another writer is active.
 
 ## Pre-existing workspace lint failure, cleared
 
-`grainfold-legacy/src/lib.rs:1219` tripped `clippy::needless_borrows_for_generic_args` on a stray `&`.
+`fotella-legacy/src/lib.rs:1219` tripped `clippy::needless_borrows_for_generic_args` on a stray `&`.
 Untouched since iteration 1, and invisible until now because every round's brief scoped clippy to the
 agent's own crates. One character, fixed, so the workspace-wide gate is green.

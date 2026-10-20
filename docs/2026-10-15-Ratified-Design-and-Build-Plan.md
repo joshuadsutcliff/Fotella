@@ -2,11 +2,11 @@
 type: note
 date: 2026-10-15
 status: active
-project: Grainfold
+project: Fotella
 tags: [work, reference, planning]
 ---
 
-# grainfold: ratified Rust design and build plan
+# fotella: ratified Rust design and build plan
 
 The council unanimously ratified this design on 2026-10-15. Companion to
 [[2026-10-15-Picasa-RE-and-Rust-Scope]], which records the reverse engineering, and to
@@ -37,20 +37,20 @@ which the width proof lifted.
 
 ## The name
 
-The product is **grainfold**, chosen unanimously by the council on 2026-10-15 after Josh ruled that the name
+The product is **fotella**, chosen unanimously by the council on 2026-10-15 after Josh ruled that the name
 must not be Picasa or derived from it. Four names were proposed, three of which were preferred, and
-`grainfold` took three votes with the fourth agent moving to it as its second choice. The crate prefix is
-`grainfold-`, the CLI command is `grainfold`, and the repository and this folder share the name.
+`fotella` took three votes with the fourth agent moving to it as its second choice. The crate prefix is
+`fotella-`, the CLI command is `fotella`, and the repository and this folder share the name.
 
 Discarded on hard evidence: `sable`, `larch`, `spry`, `lumen`, `halide` and `aperture` are all occupied on
 crates.io, checked 2026-10-15 with
 `curl -s -o /dev/null -w '%{http_code}' https://crates.io/api/v1/crates/<name>`, which returned 200 for each
-and 404 for `grainfold`, `stills`, `viewbox`, `lightproof` and `albumen`. `stills` was the runner up and
+and 404 for `fotella`, `stills`, `viewbox`, `lightproof` and `albumen`. `stills` was the runner up and
 Claude Code's first preference; it was rejected because in film and video a still is a frame pulled from
 footage, which would mislead in a product that plays video.
 
-Recorded against the name by the council, and carried here rather than hidden: `grainfold.com` and
-`grainfold.org` are held by unrelated parties, so search ownership is not clean, real trademark clearance in
+Recorded against the name by the council, and carried here rather than hidden: `fotella.com` and
+`fotella.org` are held by unrelated parties, so search ownership is not clean, real trademark clearance in
 USPTO and EUIPO classes 9 and 42 is required before any public launch, and the compound has no inherent
 photographic meaning so it has to be taught.
 
@@ -60,7 +60,7 @@ The ratified text follows, unaltered from the version all four agents voted on.
 
 ---
 
-# grainfold: consolidated Rust design, for ratification
+# fotella: consolidated Rust design, for ratification
 
 Built by the coordinator from four proposals: Claude Code on architecture and Picasa-parity UI, Codex on
 the AI layer, Kiro CLI on modern feature parity and the build plan, Antigravity on media, integrations and
@@ -91,12 +91,12 @@ product must still scan, index, search, edit, export and migrate a legacy Picasa
 
 ## 2. Workspace
 
-AGREED crates: `grainfold-catalog`, `grainfold-image`, `grainfold-edit`, `grainfold-thumb`, `grainfold-faces`, `grainfold-geo`,
-`grainfold-ui`, `grainfold-export`, `grainfold-app`. Added by review: **`grainfold-fen`** owns the re-authored dialog
+AGREED crates: `fotella-catalog`, `fotella-image`, `fotella-edit`, `fotella-thumb`, `fotella-faces`, `fotella-geo`,
+`fotella-ui`, `fotella-export`, `fotella-app`. Added by review: **`fotella-fen`** owns the re-authored dialog
 interpreter, since section 4 adopts one and no crate claimed it. The `.picasa.ini` lossless round-trip lives
-in `grainfold-catalog`, and the read-only `.pmp` reader lives in a separate `grainfold-legacy` crate so the legacy
-container logic can be deleted once migration is done. Added by the AI proposal: `grainfold-ai-core`, `grainfold-ai-local`,
-`grainfold-ai-cloud`, and `grainfold-agent` later. Added by the media proposal: `grainfold-video`, `grainfold-cloud`.
+in `fotella-catalog`, and the read-only `.pmp` reader lives in a separate `fotella-legacy` crate so the legacy
+container logic can be deleted once migration is done. Added by the AI proposal: `fotella-ai-core`, `fotella-ai-local`,
+`fotella-ai-cloud`, and `fotella-agent` later. Added by the media proposal: `fotella-video`, `fotella-cloud`.
 
 AGREED principle: core crates carry no UI dependency, and decoders run in crash-isolated processes so a
 malformed image cannot take down the application. Antigravity adds the transport requirement: frames cross
@@ -145,7 +145,7 @@ AGREED: a float, colour-managed RAW pipeline rather than Picasa's 8-bit path, wi
 `libraw` bindings as fallback for exotic sensors. Wide formats via `image`, `zune-jpeg`, `libheif-rs` for
 HEIC and AVIF including HDR gain maps, and `jxl-oxide` for JPEG XL.
 
-AGREED: a built-in video player in `grainfold-video` using `ffmpeg-next` with hardware decode through
+AGREED: a built-in video player in `fotella-video` using `ffmpeg-next` with hardware decode through
 VideoToolbox into `wgpu`, audio through `cpal`, covering MP4, MOV, MKV, HEVC, AV1 and more, with basic trim
 and export. A full timeline editor is deferred.
 
@@ -232,7 +232,7 @@ Google Earth KML and KMZ export. The justified grid and Survey view. gpui.
 1. Walking skeleton: in-place scan, SQLite index, virtualised grid, lightbox, JPEG display. 4 to 6 weeks.
 2. Catalogue correctness: `.picasa.ini` round-trip, non-destructive op list, migration. Adds 6 to 8 weeks.
 3. Editing and export: tuning maths, modern filters, export and print. Part of the above overlap.
-4. Media: RAW float pipeline, wide formats, the video player and `grainfold-video`.
+4. Media: RAW float pipeline, wide formats, the video player and `fotella-video`.
 5. Faces: detect, embed, cluster, naming workflow.
 6. AI: provenance, jobs and privacy first, then semantic search and duplicates, then tags, captions and
    culling, then cloud adapters.
@@ -295,7 +295,7 @@ than replacing it. Numbering follows the sequence in section 13.
 
 ### 15.3 Film grain determinism. Attaches to step 3 as a defect, not a feature.
 
-- `grainfold-image/src/ops.rs:229` seeds the grain from an FNV-1a hash of the operation's input buffer rather
+- `fotella-image/src/ops.rs:229` seeds the grain from an FNV-1a hash of the operation's input buffer rather
   than the source photo's identity. Two confirmed consequences: an earlier operation changes the grain, and
   a downscaled preview hashes differently from a full-size export so the two never agree. Round 11 reported
   the opposite and that report is wrong.

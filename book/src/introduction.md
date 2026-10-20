@@ -1,6 +1,6 @@
-# grainfold
+# fotella
 
-grainfold is a native, offline-first photo manager for the desktop, written in Rust.
+fotella is a native, offline-first photo manager for the desktop, written in Rust.
 
 It indexes the folders you already have, where they already are, instead of importing your photos into a
 library of its own. It keeps edits in small sidecar files next to your pictures, so your originals are never
@@ -23,7 +23,7 @@ hold its frame rate on ordinary hardware.
 
 ## Where it came from
 
-grainfold exists because Google's Picasa was good, and is gone. Picasa was discontinued in 2016, its
+fotella exists because Google's Picasa was good, and is gone. Picasa was discontinued in 2016, its
 installer was removed from Google's site, and the last Mac build was a 32-bit application that modern macOS
 cannot run at all. This project began by taking Picasa apart, on a machine where it can only be run at all
 through a Windows compatibility layer, to recover the parts worth keeping.

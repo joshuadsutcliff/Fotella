@@ -89,7 +89,7 @@ Reading the outer frame, top to bottom.
 
 `File`  `Edit`  `View`  `Folder`  `Picture`  `Create`  `Tools`  `Help`
 
-Right-aligned on the same row: `Sign in with Google Account`. grainfold has no service, so this is omitted
+Right-aligned on the same row: `Sign in with Google Account`. fotella has no service, so this is omitted
 rather than stubbed.
 
 Per capture `library-toolbar.png`. Menu contents, from the menu captures:

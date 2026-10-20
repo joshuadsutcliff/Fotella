@@ -234,7 +234,7 @@ All proven photo metadata: stars, captions, keywords, rotations, crops, and albu
 
 People Tags as Flat Keywords (Opt-in Fallback): If a photo can be linked to a person name (contacts.xml), but the specific rect64 coordinate pairing is ambiguous (e.g., 2 names and 3 rectangles with unknown ordering), attach "Person: <Name>" as a photo-level tag/person association without a bounding box.
 
-Unlabeled Face Boxes: If rect64 coordinates are parsed cleanly from .picasa.ini or facerect, import them as unnamed detected face regions so grainfold does not need to re-run detection.
+Unlabeled Face Boxes: If rect64 coordinates are parsed cleanly from .picasa.ini or facerect, import them as unnamed detected face regions so fotella does not need to re-run detection.
 
 What to Refuse:
 

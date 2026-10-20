@@ -1,4 +1,4 @@
-# `grainfold-legacy`: Picasa Library Migration Path Design
+# `fotella-legacy`: Picasa Library Migration Path Design
 
 > Argon design pass for the Antigravity workstream (subscription quota exhausted). Part 1 only: the migration path from a real Picasa library into the SQLite index. Part 2 already has its own design analysis.
 
@@ -6,7 +6,7 @@
 
 **Proven:**
 - The `.pmp` on-disk 4-byte count is the raw, unshifted element count. Verified against 25 real `.pmp` files written by Picasa under Wine.
-- `grainfold-catalog` already ships a scanner, a rebuildable SQLite index, and a byte-exact lossless `.picasa.ini` reader/writer.
+- `fotella-catalog` already ships a scanner, a rebuildable SQLite index, and a byte-exact lossless `.picasa.ini` reader/writer.
 - Picasa runs under Wine on this machine; Iteration 1 generated real `.pmp` files that way.
 
 **Unproven:**
@@ -18,7 +18,7 @@
 
 ## 1. Migration Pipeline, Ordering, and Source Authority
 
-The migration is a deterministic two-source reconciliation that merges portable sidecar truth (`.picasa.ini`) with centralized database caches (`db3/*.pmp`, `contacts.xml`, `.pal` files) into `grainfold-catalog`'s SQLite index.
+The migration is a deterministic two-source reconciliation that merges portable sidecar truth (`.picasa.ini`) with centralized database caches (`db3/*.pmp`, `contacts.xml`, `.pal` files) into `fotella-catalog`'s SQLite index.
 
 ### Read order and attachment targets
 
@@ -28,7 +28,7 @@ The migration is a deterministic two-source reconciliation that merges portable 
 2. **Stage 2: Catalog and virtual album table scan (`catdata_*.pmp`, `albumdata_*.pmp`, `.pal`)**
    - **Read:** Load `catdata` columns (`token`, `filename`, `category`, `description`, `location`, `inisync`) and `albumdata` (`date`). Scan the albums directory for `.pal` XML files if present. **Unproven:** whether Picasa 3.9 relies solely on `catdata` plus `.picasa.ini` `[Picasa]` sections for virtual albums, or needs `.pal` files as a primary source.
    - **Land in SQLite:** Create rows in `albums` (virtual albums, starred collections, people albums) and `folders` (physical directories), keyed by Picasa's album token. Exact token syntax is **unproven**.
-3. **Stage 3: Filesystem walk and `.picasa.ini` ingestion (via `grainfold-catalog`)**
+3. **Stage 3: Filesystem walk and `.picasa.ini` ingestion (via `fotella-catalog`)**
    - **Read:** Run the existing scanner across watched roots. For every folder, invoke the existing byte-exact `.picasa.ini` reader.
    - **Attachment:**
      - Folder-level keys (`[Picasa]` name, date, category, `P2category`): attach to the `folders` table.
@@ -47,18 +47,18 @@ The migration is a deterministic two-source reconciliation that merges portable 
 4. **Virtual album metadata (title, description, date):** `catdata_*.pmp` and `albumdata_*.pmp` are authoritative unless overridden by a newer `[.album:<id>]` block in a local `.picasa.ini`.
 5. **Non-binary database files (`*.db` such as `facetemplatesV2.db`, `profilephotos.db`, `thumbindex.db`):** ignored for metadata authority. Treated strictly as disposable biometric and thumbnail caches.
 
-## 2. Rust Interface in `grainfold-legacy`
+## 2. Rust Interface in `fotella-legacy`
 
 ### Reused types
 
-- From `grainfold-legacy`: the existing `PmpColumn` / `PmpHeader` / `PmpValue` reader primitives from Iteration 1.
-- From `grainfold-catalog`: `CatalogDb` (SQLite handle), `PicasaIni` (lossless struct from the existing reader), and `ScanRoot`.
+- From `fotella-legacy`: the existing `PmpColumn` / `PmpHeader` / `PmpValue` reader primitives from Iteration 1.
+- From `fotella-catalog`: `CatalogDb` (SQLite handle), `PicasaIni` (lossless struct from the existing reader), and `ScanRoot`.
 
-### New types and signatures (`grainfold_legacy::migration`)
+### New types and signatures (`fotella_legacy::migration`)
 
 ```rust
 use std::path::{Path, PathBuf};
-use grainfold_catalog::{CatalogDb, PicasaIni};
+use fotella_catalog::{CatalogDb, PicasaIni};
 use crate::pmp::PmpError;
 
 pub struct MigrationConfig {
@@ -92,7 +92,7 @@ pub enum MigrationWarning {
 pub enum MigrationError {
     DatabaseLocked(PathBuf),
     Pmp(PmpError),
-    Catalog(grainfold_catalog::CatalogError),
+    Catalog(fotella_catalog::CatalogError),
     Io(std::io::Error),
 }
 
@@ -193,7 +193,7 @@ grep -rnIa "02_starred.jpg" "$HOME/tmp/snap_1_mutated_db3/"
 grep -rnIa "ALBUM_MARKER_777" "$HOME/tmp/snap_1_mutated_db3/" "$HOME/tmp/snap_1_mutated_albums/"
 cmp -l "$HOME/tmp/snap_0_baseline_db3/imagedata_fileflags.pmp" \
        "$HOME/tmp/snap_1_mutated_db3/imagedata_fileflags.pmp"
-cargo test -p grainfold-legacy -- --nocapture
+cargo test -p fotella-legacy -- --nocapture
 ```
 
 **Verification criteria:**
@@ -205,7 +205,7 @@ cargo test -p grainfold-legacy -- --nocapture
 
 ### Second run (idempotence)
 
-All SQLite writes use deterministic keys (`(folder_path, filename)` for media items, `contact_id` for people, `picasa_token` for albums) via `INSERT ... ON CONFLICT DO UPDATE`. Every migrated item records `legacy_source_hash` and `modified_in_grainfold: bool`. On a second run: if `modified_in_grainfold == false` the row is updated in place to match Picasa; if true, grainfold's user edits win and are never clobbered by stale Picasa data. No duplicate albums, face boxes, or keywords are inserted.
+All SQLite writes use deterministic keys (`(folder_path, filename)` for media items, `contact_id` for people, `picasa_token` for albums) via `INSERT ... ON CONFLICT DO UPDATE`. Every migrated item records `legacy_source_hash` and `modified_in_fotella: bool`. On a second run: if `modified_in_fotella == false` the row is updated in place to match Picasa; if true, fotella's user edits win and are never clobbered by stale Picasa data. No duplicate albums, face boxes, or keywords are inserted.
 
 ### Partial library
 

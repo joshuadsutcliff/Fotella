@@ -1,10 +1,10 @@
 AGENT: Codex
-CRATES: grainfold-ai-core
+CRATES: fotella-ai-core
 STATUS: done
 
 # Delivered
 
-`grainfold-ai-core` now provides the runtime-free contract for Grainfold AI:
+`fotella-ai-core` now provides the runtime-free contract for Fotella AI:
 
 - Serializable AI jobs, lifecycle states, model manifests, model artifacts, provider descriptors, discovered capability specifications, and typed inputs and results.
 - A provider-neutral async trait built only on `std::future`. This crate contains no provider implementation, model runtime, or network client.
@@ -15,7 +15,7 @@ STATUS: done
 
 # Dependencies
 
-Pinned in `crates/grainfold-ai-core/Cargo.toml`:
+Pinned in `crates/fotella-ai-core/Cargo.toml`:
 
 - `arc-swap = 1.9.2` for atomic snapshot replacement and lock-free reads.
 - `serde = 1.0.229` and `serde_json = 1.0.154` for stable manifest, job, result, and provenance wire forms.
@@ -25,27 +25,27 @@ I installed the missing standard toolchain components with `rustup component add
 
 # Verification
 
-`source ~/.cargo/env && cargo test -p grainfold-ai-core --all-targets`
+`source ~/.cargo/env && cargo test -p fotella-ai-core --all-targets`
 
 Result: PASS. Five tests passed, zero failed, in 0.02 seconds after the final dependency update. The atomicity test ran four concurrent readers through 200 generation swaps, checking all 2,048 values in every pinned snapshot and requiring at least 1,000 reads per reader. The digest test changed `digest-a` to `digest-b` and received `WeightDigestChanged`.
 
-`source ~/.cargo/env && cargo clippy -p grainfold-ai-core --all-targets -- -D warnings`
+`source ~/.cargo/env && cargo clippy -p fotella-ai-core --all-targets -- -D warnings`
 
 Result: PASS in 2.59 seconds with zero warnings.
 
-`source ~/.cargo/env && cargo fmt --package grainfold-ai-core -- --check`
+`source ~/.cargo/env && cargo fmt --package fotella-ai-core -- --check`
 
 Result: PASS.
 
-`source ~/.cargo/env && cargo build -p grainfold-ai-core`
+`source ~/.cargo/env && cargo build -p fotella-ai-core`
 
 Result: PASS in 0.06 seconds on the warm build.
 
 `source ~/.cargo/env && cargo build --workspace`
 
-First result: FAIL in `grainfold-ui` because its declared `bench` module did not yet exist. I made no change outside my crate. Retry result after the UI writer added the file: PASS in 2.16 seconds. Cargo reported one future-incompatibility warning for transitive `block 0.1.6`; no Grainfold crate failed or warned.
+First result: FAIL in `fotella-ui` because its declared `bench` module did not yet exist. I made no change outside my crate. Retry result after the UI writer added the file: PASS in 2.16 seconds. Cargo reported one future-incompatibility warning for transitive `block 0.1.6`; no Fotella crate failed or warned.
 
-`rg -n "reqwest|hyper|TcpStream|UdpSocket|std::net|https?://" crates/grainfold-ai-core`
+`rg -n "reqwest|hyper|TcpStream|UdpSocket|std::net|https?://" crates/fotella-ai-core`
 
 Result: no matches.
 

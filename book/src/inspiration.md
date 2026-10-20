@@ -14,7 +14,7 @@ It also had a dense, information-rich interface that a professional could work i
 that stayed responsive at scale, an editable "photo tray" of selections, and keyboard shortcuts for
 everything.
 
-grainfold keeps that model. The in-place scan, the sidecar edit files, the originals preserved, and the
+fotella keeps that model. The in-place scan, the sidecar edit files, the originals preserved, and the
 dense grid are all deliberate continuations, not coincidences.
 
 ## What taking it apart told us
@@ -33,10 +33,10 @@ because a misread of the element count would silently double or halve every colu
 
 **Editing was non-destructive by construction.** The `.picasa.ini` sidecar holds the crop, the star, the
 caption, the keywords and the rotation as text. It also holds keys that only Picasa understood, and it must
-survive a round trip through a program that does not understand them. grainfold reads and writes that file
+survive a round trip through a program that does not understand them. fotella reads and writes that file
 and preserves every byte it does not model, which is why it does not use an off-the-shelf INI library.
 
-**The thumbnail store was a packed block file with five size tiers.** grainfold builds its own, for the same
+**The thumbnail store was a packed block file with five size tiers.** fotella builds its own, for the same
 reason: a rescan must not regenerate work.
 
 **Faces used a 2006 technique called elastic bunch graph matching**, driven by a trained model shipped inside
@@ -58,5 +58,5 @@ locally.
 ## The modernisation
 
 Picasa was eclipsed by tools that added what it never had: colour-managed RAW editing, a real video
-pipeline, cloud integration, and the compute to do machine learning locally. grainfold takes the Picasa
+pipeline, cloud integration, and the compute to do machine learning locally. fotella takes the Picasa
 model and adds the things that have since become standard. See [The feature set](features.md).

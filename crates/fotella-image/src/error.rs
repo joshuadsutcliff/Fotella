@@ -1,0 +1,59 @@
+//! Typed errors for the image crate.
+
+use std::path::PathBuf;
+
+/// Result alias used throughout `fotella-image`.
+pub type Result<T> = std::result::Result<T, ImageError>;
+
+/// Everything that can go wrong decoding an image.
+#[derive(Debug, thiserror::Error)]
+pub enum ImageError {
+    /// The file could not be read from disk.
+    #[error("reading {path}: {source}")]
+    Io {
+        /// Path we were trying to read.
+        path: PathBuf,
+        /// Underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// The extension is not one this crate can decode today. Carries the
+    /// extension so a caller can route it to a placeholder rather than treating
+    /// it as corruption.
+    #[error("unsupported image extension {ext:?} for {path} (decodable: JPEG, PNG)")]
+    UnsupportedExtension {
+        /// Path of the file.
+        path: PathBuf,
+        /// The lower-cased extension, or empty if the file had none.
+        ext: String,
+    },
+
+    /// The bytes were a recognised format but malformed. The design requires a
+    /// malformed image never take down the application; this surfaces it as a
+    /// recoverable error rather than a panic.
+    #[error("decoding {path}: {source}")]
+    Decode {
+        /// Path of the file.
+        path: PathBuf,
+        /// Underlying decode error from the `image` crate.
+        #[source]
+        source: image::ImageError,
+    },
+}
+
+impl ImageError {
+    pub(crate) fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
+        ImageError::Io {
+            path: path.into(),
+            source,
+        }
+    }
+
+    pub(crate) fn decode(path: impl Into<PathBuf>, source: image::ImageError) -> Self {
+        ImageError::Decode {
+            path: path.into(),
+            source,
+        }
+    }
+}

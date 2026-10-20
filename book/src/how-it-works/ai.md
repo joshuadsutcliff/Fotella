@@ -1,10 +1,10 @@
 # The AI layer
 
-`grainfold-ai-core`, and later `grainfold-ai-local`, `grainfold-ai-cloud`, `grainfold-agent`
+`fotella-ai-core`, and later `fotella-ai-local`, `fotella-ai-cloud`, `fotella-agent`
 
 ## The rule
 
-**AI is additive.** With every model disabled and every network connection refused, grainfold is still a
+**AI is additive.** With every model disabled and every network connection refused, fotella is still a
 complete photo manager. This is not a preference, it is the architectural constraint the rest of the layer
 is designed around.
 
@@ -46,7 +46,7 @@ provider is used that the user has not allowed. Local models run first.
 
 ## What is not done
 
-- No inference runtime, no model, and no network client. `grainfold-ai-local`, `grainfold-ai-cloud` and the
+- No inference runtime, no model, and no network client. `fotella-ai-local`, `fotella-ai-cloud` and the
   face pipeline are stubs.
 - The read-only agent surface is in progress, with the rule that agents may read and propose but never act.
 - Whether any local model is good enough for automatic tagging on ordinary hardware is an open question

@@ -1,0 +1,24 @@
+[package]
+name = "fotella-export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# `image` supplies the two output codecs plus EXIF/XMP reads and EXIF writes for
+# JPEG and PNG. This uses the already-pinned codec surface instead of adding
+# `little_exif`, whose source is unavailable in the required offline build.
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
+
+# XMP has no `image` encoder setter. PNG XMP is an iTXt chunk, so its CRC is
+# generated directly. This exact version is already in the image/png tree.
+crc32fast = "=1.5.2"
+
+# PNG permits compressed XMP iTXt packets. This exact version is already in
+# the image/png tree and lets CarryFrom preserve those packets too.
+flate2 = "=1.1.10"
+
+[dev-dependencies]
+# Tests read the exported field through an independent EXIF parser.
+kamadak-exif = "=0.6.1"

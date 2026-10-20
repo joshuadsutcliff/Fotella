@@ -1,6 +1,6 @@
 # Summary
 
-[grainfold](introduction.md)
+[fotella](introduction.md)
 
 - [Inspiration](inspiration.md)
 - [The feature set](features.md)

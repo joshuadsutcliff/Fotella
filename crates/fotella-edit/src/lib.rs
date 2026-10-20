@@ -1,0 +1,47 @@
+//! `fotella-edit`: the non-destructive edit model.
+//!
+//! This is iteration 3's second deliverable from the ratified design
+//! (`docs/2026-10-15-Ratified-Design-and-Build-Plan.md`, sections 6 and 10):
+//! the non-destructive operation list that `.picasa.ini` edits round-trip into.
+//!
+//! The four pieces:
+//!
+//! 1. [`op`]: geometry, tone, colour, and effect operations modelled as *data*
+//!    with local bounds. Nothing here touches a pixel; the stack is a
+//!    description of an edit, so it can drive a full render, a thumbnail or a
+//!    preview, and is undone by discarding a record rather than by inverse
+//!    maths.
+//! 2. [`record`]: the [`EditStack`](record::EditStack) holding at most one op
+//!    per kind, the [`Applied`](record::Applied) record that captures what was
+//!    applied and the original value it replaced, and a durable undo journal so
+//!    undo survives an app restart (round-4 decision 1), so undo is lossless.
+//! 3. [`sidecar`]: the durability path. It round-trips the stack *and its undo
+//!    journal* through the lossless `.picasa.ini` writer in `fotella-catalog`,
+//!    writing fotella's edits beside Picasa's own keys without disturbing
+//!    them, the edit state under `[fotella.edit:<file>]` and the journal under
+//!    `[fotella.undo:<file>]`.
+//! 4. [`render`]: [`apply`](render::apply), the one place the pure-data stack
+//!    becomes pixels: it renders an [`EditStack`](record::EditStack) onto an
+//!    RGBA8 buffer, geometry first then tone and colour, returning the new
+//!    dimensions since crop and rotate change them.
+//!
+//! Core crates carry no UI dependency (design section 2); this crate holds none.
+//! It depends only on `fotella-catalog` for the sidecar durability path.
+
+pub mod error;
+pub mod op;
+pub mod record;
+pub mod render;
+pub mod sidecar;
+
+pub use error::{EditError, Result};
+pub use op::{
+    neutral_balance_from_sample, Bounds, CropRect, FilmGrain, NeutralBalance, Op, OpKind, Rotate,
+    Tint,
+};
+pub use record::{Applied, EditStack, ExportMetadata};
+pub use render::apply;
+pub use sidecar::{
+    edit_section, read_stack, redo_section, undo_section, write_stack, EDIT_SECTION_PREFIX,
+    EXPORT_METADATA_KEY, REDO_SECTION_PREFIX, UNDO_SECTION_PREFIX,
+};

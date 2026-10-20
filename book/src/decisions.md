@@ -3,14 +3,14 @@
 Each of these was decided deliberately, with the reasoning recorded. Several were decided by the council of
 four agents that is building this, and required unanimous agreement.
 
-## 1. The name is grainfold
+## 1. The name is fotella
 
 The product must not be called Picasa or anything derived from it. Four candidates were proposed; three were
 rejected because the name was already taken on crates.io, which rules it out as a clean crate prefix
 regardless of how well it reads. `stills` was the runner up and was rejected because in film and video a
 still is a frame pulled from footage, which would mislead in a program that plays video.
 
-Recorded against the choice: `grainfold.com` and `grainfold.org` belong to unrelated parties, so real
+Recorded against the choice: `fotella.com` and `fotella.org` belong to unrelated parties, so real
 trademark clearance is needed before any public launch, and the compound has no inherent photographic
 meaning so it has to be taught.
 

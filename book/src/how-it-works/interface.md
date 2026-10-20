@@ -1,6 +1,6 @@
 # The interface
 
-`grainfold-ui`
+`fotella-ui`
 
 ## Choosing a toolkit was a measurement, not a preference
 

@@ -1,4 +1,4 @@
-# grainfold to-do
+# fotella to-do
 
 The running list. Newest instructions from Josh are at the top of each section, marked with the date they came in.
 
@@ -8,7 +8,7 @@ The running list. Newest instructions from Josh are at the top of each section, 
       against the real Picasa captures and expressed as a scalable metric, not a magic number. Must be
       user-friendly and respond dynamically to display resolution and window size.
 - [ ] **Palette matches Picasa** (Josh, 2026-10-17). The captures are pale grey with a blue selection, a muted
-      blue strip and green primary actions. grainfold is currently dark, which is the largest remaining visual
+      blue strip and green primary actions. fotella is currently dark, which is the largest remaining visual
       difference.
 - [ ] **Icon buttons by default, text togglable** (Josh, 2026-10-17). Picasa uses icons. A toolbar settings menu
       toggles the labels on.
@@ -53,14 +53,14 @@ the figure originally claimed (622 ms against 275 to 294 ms), and that discrepan
 
 ## Known defects
 
-- [ ] **Film grain is not stable and round 11's claim that it was is wrong.** `grainfold-image/src/ops.rs:229`
+- [ ] **Film grain is not stable and round 11's claim that it was is wrong.** `fotella-image/src/ops.rs:229`
       seeds the grain from an FNV-1a hash of the OPERATION'S INPUT BUFFER rather than the source photo. Two
       consequences, both confirmed by reading the code: changing an earlier operation reshuffles the grain, and
       a downscaled preview hashes differently from a full-size export, so preview and export never agree.
       Round 11 reported the opposite. Fix: seed from the source photo's identity, not the op's input.
 - [ ] Grid thumbnails do not show edits; only the preview and the export do.
 - [ ] The label on a stripped export does not mention the colour profile was kept.
-- [ ] Opening `grainfold-exports` itself as a library root nests another export directory inside it.
+- [ ] Opening `fotella-exports` itself as a library root nests another export directory inside it.
 - [ ] A metadata-read failure under Keep leaves an empty export directory behind.
 - [ ] Untested: whether Picasa itself tolerates a Unix-ended sidecar. All three voters agreed this can wait.
 

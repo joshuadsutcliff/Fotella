@@ -1,10 +1,10 @@
 # The library and its index
 
-`grainfold-catalog`
+`fotella-catalog`
 
 ## The model
 
-Your photos stay where they are. grainfold walks the folders you point it at, records what it finds, and
+Your photos stay where they are. fotella walks the folders you point it at, records what it finds, and
 writes nothing into those folders except the sidecar edit files that Picasa also used.
 
 The scanner prunes excluded directories before descending into them rather than filtering afterwards, so
@@ -32,7 +32,7 @@ unambitious.
 `.picasa.ini` is the file Picasa wrote next to photos in a folder, holding per-folder settings and per-file
 edits: crop rectangles, stars, captions, keywords, rotation, red-eye markers and album membership.
 
-The hard requirement is that grainfold must be able to read one, change one value, and write it back
+The hard requirement is that fotella must be able to read one, change one value, and write it back
 **without disturbing anything else**. Picasa wrote keys that only Picasa understood, and a file may have
 been written by a version of the software nobody has anymore. A generic INI library will normalise
 whitespace, reorder keys, drop comments and discard keys it does not recognise. For a configuration file
@@ -52,4 +52,4 @@ value and asserts exactly one line differs.
 - Migration from a real Picasa library into the index is in progress.
 - Face-name migration is gated on proving how names map across Picasa's files. It is recorded as unproven
   rather than assumed.
-- The canonical media extension list now lives in `grainfold-image` and is imported, so the two cannot drift.
+- The canonical media extension list now lives in `fotella-image` and is imported, so the two cannot drift.

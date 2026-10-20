@@ -1,6 +1,6 @@
 # Reading legacy Picasa libraries
 
-`grainfold-legacy`
+`fotella-legacy`
 
 The point of this crate is that someone who used Picasa for a decade should not lose that decade.
 

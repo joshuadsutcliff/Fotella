@@ -8,14 +8,14 @@ As of 2026-10-15, after two build rounds.
 |---|---|
 | The workspace builds clean | `cargo build --workspace` |
 | The test suite passes | 31+ tests, zero failures |
-| Scan a folder in place | `grainfold <folder>` |
+| Scan a folder in place | `fotella <folder>` |
 | Index it and read it back | rows in the SQLite index match the files found |
 | Read and write `.picasa.ini` byte-exactly | round-trip test with unknown keys |
-| Decode JPEG and PNG | `grainfold-image` |
+| Decode JPEG and PNG | `fotella-image` |
 | Generate and cache thumbnails off the UI thread | about 615 per second on 1,127 real images |
-| Show real photos in a zoomable grid with a lightbox | `grainfold <folder>`, and `--smoke` scripts it |
+| Show real photos in a zoomable grid with a lightbox | `fotella <folder>`, and `--smoke` scripts it |
 | Hold frame rate at 50,000 items | no presented frames lost at 60 Hz |
-| The AI contract: jobs, provenance, budgets, atomic indexes | `grainfold-ai-core`, tested |
+| The AI contract: jobs, provenance, budgets, atomic indexes | `fotella-ai-core`, tested |
 | Read Picasa's `.pmp` column store | validated against 25 files Picasa wrote |
 
 ## What does not work yet
@@ -38,7 +38,7 @@ Almost everything else. In rough order of what a user would notice:
 - The interface benchmark uses placeholder textures rather than decoded images, and no human has judged the
   scrolling by eye.
 - Each benchmark configuration ran once or three times, not enough for statistical confidence.
-- One transitive dependency produces a future-incompatibility warning. It is not a Grainfold crate.
+- One transitive dependency produces a future-incompatibility warning. It is not a Fotella crate.
 
 ## Effort
 

@@ -1,6 +1,6 @@
 # Images and thumbnails
 
-`grainfold-image`, `grainfold-thumb`
+`fotella-image`, `fotella-thumb`
 
 ## Decoding
 
@@ -17,7 +17,7 @@ JPEG and PNG decode today, through the `image` crate with only those two feature
 that the design calls for, including HEIC, AVIF and JPEG XL, is not implemented, but the extensions are
 recognised now so that a scan does not silently drop files it will be able to open later.
 
-The extension list lives in `grainfold-image` and is imported by everything else, with a test asserting the
+The extension list lives in `fotella-image` and is imported by everything else, with a test asserting the
 tiers and the flat list cannot drift apart.
 
 ## Thumbnails
@@ -34,7 +34,7 @@ back, and a single index maps each key to its offset, length and dimensions. One
 kinder to a filesystem than a hundred thousand small ones, and the index can be swapped atomically, so a
 crash mid-write cannot leave a half-updated cache.
 
-This is grainfold's own replacement for Picasa's block-file thumbnail store, which the design deliberately
+This is fotella's own replacement for Picasa's block-file thumbnail store, which the design deliberately
 declines to read: thumbnails are rebuildable, so reading someone else's cache format buys nothing.
 
 **Generation runs in a worker pool.** Workers decode and scale; the cache itself stays on one thread, so it

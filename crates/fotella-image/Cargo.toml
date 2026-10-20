@@ -1,0 +1,21 @@
+[package]
+name = "fotella-image"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# image: the decode path for raster formats. The ratified design (section 6)
+# names `image` as the carrier for "wide formats"; this iteration implements
+# only JPEG and PNG decode, so default-features are off and only those two
+# codecs are enabled. That keeps the dependency surface and compile time small
+# and avoids pulling codecs we have not yet validated. Pinned.
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
+# thiserror: workspace-shared typed errors (no UI dependency in a core crate).
+thiserror.workspace = true
+
+[dev-dependencies]
+# image's encoder is used only in tests to synthesise fixtures on disk, so the
+# decode tests do not depend on checked-in binary blobs.
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }

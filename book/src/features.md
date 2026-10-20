@@ -4,7 +4,7 @@ Three groups. The first two are the product. The third is optional and off by de
 
 ## 1. The Picasa model, retained
 
-These are what make grainfold a continuation rather than a new program.
+These are what make fotella a continuation rather than a new program.
 
 | Feature | State |
 |---|---|
@@ -41,7 +41,7 @@ What a photo manager is expected to have now and Picasa never did.
 Picasa could not have had this. It is the one genuinely new capability.
 
 The rule that governs all of it: **AI is additive.** With every model disabled and every network
-connection refused, grainfold is still a complete photo manager. AI produces suggestions and reviewable
+connection refused, fotella is still a complete photo manager. AI produces suggestions and reviewable
 proposals. It never writes to the library on its own.
 
 | Feature | State |

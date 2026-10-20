@@ -1,25 +1,25 @@
 AGENT: claude-code
-CRATES: grainfold-app, grainfold-ui (Cargo.lock gains the two path deps)
+CRATES: fotella-app, fotella-ui (Cargo.lock gains the two path deps)
 STATUS: done
 
 ## Deliverable
 
-The stopgap `Loader` is gone. `grainfold-app/src/thumbs.rs` adds `ThumbLoader`, a `grainfold_ui::loader::Loader` over `grainfold_thumb::ThumbCache`:
+The stopgap `Loader` is gone. `fotella-app/src/thumbs.rs` adds `ThumbLoader`, a `fotella_ui::loader::Loader` over `fotella_thumb::ThumbCache`:
 
-- At the 256 px edge it stats the file for its mtime and builds a `ThumbKey`. A hit decodes the stored PNG with `grainfold_image::decode_bytes`; a miss decodes, inserts and returns.
+- At the 256 px edge it stats the file for its mtime and builds a `ThumbKey`. A hit decodes the stored PNG with `fotella_image::decode_bytes`; a miss decodes, inserts and returns.
 - Other edges (the lightbox asks for 2560) skip the cache, because the pack has no eviction.
 - One `Mutex` keeps the pack single-writer. It is held for one pack read or one append, never across a decode.
 - The index flushes every 256 inserts and at exit. A corrupt cache is deleted and rebuilt.
-- New `--thumbs <dir>` flag, defaulting to `~/Library/Caches/grainfold/thumbs-<fnv1a(root)>`. At exit the app prints hits, misses, generated, failed and entries.
+- New `--thumbs <dir>` flag, defaulting to `~/Library/Caches/fotella/thumbs-<fnv1a(root)>`. At exit the app prints hits, misses, generated, failed and entries.
 - `gallery.rs`: `THUMB_EDGE` is now `pub`. Results are no longer one iced message each. The gallery holds the receiver, subscribes to `window::frames()` only while thumbnails are pending, and drains everything ready once per frame.
 
 ## Deviation from the brief
 
 The brief asks for both a `Loader` and `ThumbPool` plus `try_recv`. Those conflict. `ThumbPool` is a FIFO, and it would drop the pipeline's newest-first ordering and its skipping of cells the user has scrolled past. So **`ThumbPool` is not used.** The pipeline threads are the workers, and the per-frame `try_recv` drain is in the gallery.
 
-The miss path also skips `grainfold_thumb::generate`, for two reasons:
+The miss path also skips `fotella_thumb::generate`, for two reasons:
 
-1. **Orientation.** `grep -rni orient` over `grainfold-image/src` and `grainfold-thumb/src` finds nothing, so `generate` loses the EXIF orientation. `decode.rs` applies it, and the test `exif_orientation_is_applied_before_caching` checks it on a hand-built orientation-6 JPEG.
+1. **Orientation.** `grep -rni orient` over `fotella-image/src` and `fotella-thumb/src` finds nothing, so `generate` loses the EXIF orientation. `decode.rs` applies it, and the test `exif_orientation_is_applied_before_caching` checks it on a hand-built orientation-6 JPEG.
 2. **Cost.** Bench `/tmp/gf-stage-bench`, all 1,127 JPEGs, 9 threads, release build:
    - stopgap: 1849 / 1856 ms, 14.6 s user
    - Lanczos3 via `thumbnail_from_rgba` after a 512 px pre-shrink: 2772 / 2733 ms, 21.3 s user
@@ -30,7 +30,7 @@ The miss path also skips `grainfold_thumb::generate`, for two reasons:
 
 ## Measurements
 
-Command: `/usr/bin/time -l /tmp/gf-app-target/release/grainfold /tmp/gf-photos --index /tmp/gf-index.sqlite --thumbs /tmp/gf-thumbs --smoke`. Round 2 corpus (1,127 Photos-derivative JPEGs), 9 workers. For a cold run, `rm -rf /tmp/gf-thumbs` first. Final build, three runs each:
+Command: `/usr/bin/time -l /tmp/gf-app-target/release/fotella /tmp/gf-photos --index /tmp/gf-index.sqlite --thumbs /tmp/gf-thumbs --smoke`. Round 2 corpus (1,127 Photos-derivative JPEGs), 9 workers. For a cold run, `rm -rf /tmp/gf-thumbs` first. Final build, three runs each:
 
 | | round 2 (no cache) | cold | warm |
 |---|---|---|---|
@@ -40,15 +40,15 @@ Command: `/usr/bin/time -l /tmp/gf-app-target/release/grainfold /tmp/gf-photos -
 | real / user | n/a | 2.27 to 2.73 s / 15.6 s | 0.31 s / 0.64 s |
 | max RSS | 498 MB | 496 to 500 MB | 376 to 379 MB |
 
-The lightbox (uncached) opened in 4.8 to 17.6 ms across those six runs. The pack is 115,121,669 bytes and the index 40,593 bytes. The no-flag form, `grainfold /tmp/gf-photos --smoke`, created `~/Library/Caches/grainfold/thumbs-e33f4914fbb7d5a5` and ran cold in 1934.6 ms, then warm in 449.3 ms (that warm run predates the lock fix). The cache summary printed after every run, so `gallery::run` returns after `iced::exit()` and the explicit flush runs.
+The lightbox (uncached) opened in 4.8 to 17.6 ms across those six runs. The pack is 115,121,669 bytes and the index 40,593 bytes. The no-flag form, `fotella /tmp/gf-photos --smoke`, created `~/Library/Caches/fotella/thumbs-e33f4914fbb7d5a5` and ran cold in 1934.6 ms, then warm in 449.3 ms (that warm run predates the lock fix). The cache summary printed after every run, so `gallery::run` returns after `iced::exit()` and the explicit flush runs.
 
 **Bug found and fixed.** Warm all-thumbnails first measured 449 to 450 ms at `--workers` 1, 4 and 9 alike, and a frame trace showed about 42 results per frame. The cause was `if let Ok(Some(t)) = self.lock().cache.get(..)`: in edition 2021 the guard lives through the block, so every PNG decode ran under the lock. Binding the lookup first cut it to 72 to 100 ms. The per-frame drain alone had only taken it from 450 to 433 ms. I did not measure the drain's effect once the lock was fixed.
 
 ## Gates (actual output)
 
 - `cargo build --workspace`: `Finished dev profile`. The only warning is future-incompat `block v0.1.6` from iced, which predates this round.
-- `cargo test -p grainfold-ui -p grainfold-app`: app 8 passed, 0 failed. Five are new: reopened hit returns identical pixels; mtime change regenerates; other edge bypasses the cache and bad or missing files error; corrupt cache is rebuilt; EXIF orientation. UI 17 passed, 0 failed.
-- `cargo clippy -p grainfold-ui -p grainfold-app --all-targets -- -D warnings`: after a `touch` both crates re-checked, `Finished`, no warnings.
+- `cargo test -p fotella-ui -p fotella-app`: app 8 passed, 0 failed. Five are new: reopened hit returns identical pixels; mtime change regenerates; other edge bypasses the cache and bad or missing files error; corrupt cache is rebuilt; EXIF orientation. UI 17 passed, 0 failed.
+- `cargo clippy -p fotella-ui -p fotella-app --all-targets -- -D warnings`: after a `touch` both crates re-checked, `Finished`, no warnings.
 
 ## Not determined
 
@@ -58,7 +58,7 @@ The lightbox (uncached) opened in 4.8 to 17.6 ms across those six runs. The pack
 
 ## For the next agent
 
-- **Kiro, `grainfold-image`:** apply EXIF orientation in `decode_file`/`decode_bytes`. Then my `decode.rs` can go.
-- **Kiro, `grainfold-thumb`:** PNG is the wrong container. 102 KB per 256 px thumbnail is about 2.5x compression, so a 100k-photo library carries a pack of about 10 GB, and JPEG or WebP would be far smaller. `generate` also needs a cheap pre-shrink before Lanczos3 (numbers above), and compaction is still missing. Any producer writing unrotated thumbnails under the same `ThumbKey` will collide with mine.
-- **Kiro, `grainfold-catalog`:** `prune_missing` and `prune_to_paths` are in the working tree but not wired in while that crate is mid-edit. Next round, `scan_and_index` should call `prune_to_paths` and drop its stat filter, and the round-trip test's `count() == 2` becomes 1.
+- **Kiro, `fotella-image`:** apply EXIF orientation in `decode_file`/`decode_bytes`. Then my `decode.rs` can go.
+- **Kiro, `fotella-thumb`:** PNG is the wrong container. 102 KB per 256 px thumbnail is about 2.5x compression, so a 100k-photo library carries a pack of about 10 GB, and JPEG or WebP would be far smaller. `generate` also needs a cheap pre-shrink before Lanczos3 (numbers above), and compaction is still missing. Any producer writing unrotated thumbnails under the same `ThumbKey` will collide with mine.
+- **Kiro, `fotella-catalog`:** `prune_missing` and `prune_to_paths` are in the working tree but not wired in while that crate is mid-edit. Next round, `scan_and_index` should call `prune_to_paths` and drop its stat filter, and the round-trip test's `count() == 2` becomes 1.
 - `/tmp/gf-stage-bench` sits outside the workspace and is throwaway.

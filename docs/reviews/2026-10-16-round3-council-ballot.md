@@ -1,4 +1,4 @@
-# grainfold round 3 council ballot
+# fotella round 3 council ballot
 
 Cast 2026-10-16 by the deep-reasoning tier, per the standing rule that votes come from the frontier models
 and not from the worker models that did the building. Three voters, one item list, one ballot.
@@ -55,8 +55,8 @@ Ranked by how many voters put each first, then by how much is built on top of it
 1. **A real Picasa-written `.picasa.ini` fixture.** All three voters rank this first. The lossless writer
    has never been tested against a sidecar Picasa itself wrote, and round 3 widened it with a new section.
    Obtain one from a real Picasa install, byte-compare a read-and-write no-op, then let Picasa touch a file
-   carrying `[grainfold.edit:<file>]` and confirm it survives. Nothing in the repo can settle this.
-2. **EXIF orientation in the library layer.** Raised by all three. `grainfold-image` and `grainfold-thumb`
+   carrying `[fotella.edit:<file>]` and confirm it survives. Nothing in the repo can settle this.
+2. **EXIF orientation in the library layer.** Raised by all three. `fotella-image` and `fotella-thumb`
    contain no orientation handling, confirmed by grep, so every caller other than the app helper renders
    rotated thumbnails. Proposed test: eight asymmetric fixtures tagged orientation 1 through 8, asserted on
    output pixels. All eight fail today, and the failing test is the spec.
@@ -66,7 +66,7 @@ Ranked by how many voters put each first, then by how much is built on top of it
 4. **Settle the undo contract.** All three. The `Applied` record is in-memory only. Decide whether
    "lossless undo" includes an application restart, then encode the ruling as a test. If it does, the
    shipped implementation fails that gate until a journal exists.
-5. **Toolchain floor.** All three. `grainfold-agent` requires Rust 1.88 via its pinned MCP library while the
+5. **Toolchain floor.** All three. `fotella-agent` requires Rust 1.88 via its pinned MCP library while the
    workspace declares 1.80. Decide: unified 1.88, per-crate floors, or pin an older MCP version.
 6. **Prune safety on unavailable roots.** Fable and Sol, independently. Add the guard and a test that an
    unmounted or unreadable root preserves records.
@@ -86,7 +86,7 @@ ROUND 3 COUNCIL BALLOT RESPONSE
 **ITEM A: DISAGREE, narrowly.** Accept the commit, but do not accept "the outcome as delivered". Two self-reports do not match the artifact, and one decision was made without ratification.
 
 1. "Lossless undo" is not what shipped. The Applied record with previous values is in-memory only. The sidecar persists the current stack, not the prior values. After a process exit the undo information is gone. The feature is a lossless edit stack with session-only undo. Relabel it or add a journal. Accepting the round as described ratifies a claim the code does not back.
-2. Item 3 fixed orientation in the wrong layer. Claude bypassed grainfold-thumb because the library generator drops EXIF orientation. The coordinator confirmed by grep that grainfold-image and grainfold-thumb contain no orientation handling at all. The app is right and the library is wrong. Every other present or future caller of the crate generator (export, print, any CLI) produces rotated thumbnails. The deviation was correct as a stopgap. Leaving the library defective is a known unfixed bug delivered inside a "done" round.
+2. Item 3 fixed orientation in the wrong layer. Claude bypassed fotella-thumb because the library generator drops EXIF orientation. The coordinator confirmed by grep that fotella-image and fotella-thumb contain no orientation handling at all. The app is right and the library is wrong. Every other present or future caller of the crate generator (export, print, any CLI) produces rotated thumbnails. The deviation was correct as a stopgap. Leaving the library defective is a known unfixed bug delivered inside a "done" round.
 3. Codex's toolchain floor move from 1.80 to 1.88 is a workspace-wide constraint introduced by a dependency pin, not by a council decision. It belongs in the ballot, not in a worker's report.
 
 The coordinator's build, test, lint and API-presence verification is good, and I weigh it. It establishes that the code compiles and that the tests that exist pass. It does not establish that the tests check the properties the reports claim.
@@ -102,12 +102,12 @@ Building tuning maths and print on those is building on sand. Round 4 scope: tru
 1. **Real Picasa sidecar round-trip.**
    - This cannot be settled without a .picasa.ini that Picasa itself wrote. Obtain one (an old Windows machine or VM running Picasa 3.9, or an archived photo folder) and drop it in as a fixture.
    - Read it, write it unchanged, and byte-compare (cmp or sha256sum before and after).
-   - Then write a [grainfold.edit:<file>] section, open the folder in real Picasa, let Picasa touch the file, and confirm the grainfold section survives.
-   - Inference: most INI readers tolerate unknown sections, but a writer that regenerates the whole file would drop it. That is silent data loss for grainfold.
+   - Then write a [fotella.edit:<file>] section, open the folder in real Picasa, let Picasa touch the file, and confirm the fotella section survives.
+   - Inference: most INI readers tolerate unknown sections, but a writer that regenerates the whole file would drop it. That is silent data loss for fotella.
    - This needs Picasa running. Nothing in the repo can prove it.
 
 2. **Orientation in the library layer.**
-   - Generate eight asymmetric test JPEGs tagged EXIF orientation 1 through 8 (exiftool -Orientation=N). Run the grainfold-thumb generator on each and assert the expected corner pixel.
+   - Generate eight asymmetric test JPEGs tagged EXIF orientation 1 through 8 (exiftool -Orientation=N). Run the fotella-thumb generator on each and assert the expected corner pixel.
    - All eight will fail today, and that failing test is the spec.
    - Until it passes, treat every thumbnail and every export path that does not route through the app helper as wrong.
 
@@ -123,7 +123,7 @@ Building tuning maths and print on those is building on sand. Round 4 scope: tru
 5. **Undo persistence, to force honest labeling.**
    - Apply an op, drop all in-memory state, reload from the sidecar, and attempt undo. It will fail.
    - Either the test documents the limitation and the report wording changes, or a journal gets added.
-   - Grep for previous or prev in grainfold-edit and confirm no disk write of those values.
+   - Grep for previous or prev in fotella-edit and confirm no disk write of those values.
 
 6. **Prune safety on absent roots.**
    - Run prune_missing against a catalog whose root directory is unmounted or renamed.
@@ -137,12 +137,12 @@ Building tuning maths and print on those is building on sand. Round 4 scope: tru
 
 8. **MCP surface has no confirm or apply.**
    - Launch the server over stdio, send a tools/list request, and read the returned tool names.
-   - Grep confirm and apply in grainfold-agent/src to confirm nothing is exported.
+   - Grep confirm and apply in fotella-agent/src to confirm nothing is exported.
    - The claim is probably true. The check is cheap, and it is the security boundary.
 
 9. **Lossless writer preserves Picasa key grammar with the new section present.**
-   - Use a fixture with Picasa's own keys plus a grainfold.edit section. Round-trip it and byte-compare.
-   - This is the in-repo half of check 1 and should pass today. If it does not, nothing else in grainfold-edit is trustworthy.
+   - Use a fixture with Picasa's own keys plus a fotella.edit section. Round-trip it and byte-compare.
+   - This is the in-repo half of check 1 and should pass today. If it does not, nothing else in fotella-edit is trustworthy.
 
 Item (f), face-name migration, is a round 4 planning question, not a round 3 trust check. It is unproven because it is unbuilt. The ballot should say that rather than list it as a defect.
 
@@ -166,13 +166,13 @@ The thumbnail deviations are technically defensible. Priority and cancellation m
 
 The MCP boundary is well chosen. Keeping confirmation and apply outside the exposed protocol materially limits an untrusted agent. Its security claim depends on proving that every exposed tool leaves the catalog unchanged.
 
-The local manifests confirm the MSRV inconsistency: the [workspace manifest](/Users/josh/Github/grainfold/Cargo.toml:28) declares 1.80 while [grainfold-agent](/Users/josh/Github/grainfold/crates/grainfold-agent/Cargo.toml:6) declares 1.88.
+The local manifests confirm the MSRV inconsistency: the [workspace manifest](/Users/josh/Github/fotella/Cargo.toml:28) declares 1.80 while [fotella-agent](/Users/josh/Github/fotella/crates/fotella-agent/Cargo.toml:6) declares 1.88.
 
 ### Item B: DISAGREE
 
 Round 4 should begin with a trust-closure gate, followed by one editing-to-export vertical slice.
 
-Sidecar compatibility and undo semantics directly underpin editing. EXIF orientation currently lives at the app layer. Inference: a future export path using `grainfold-image` could produce incorrectly oriented output. Adding tuning maths, modern filters, export, and print at once would spread those unresolved contracts across more code.
+Sidecar compatibility and undo semantics directly underpin editing. EXIF orientation currently lives at the app layer. Inference: a future export path using `fotella-image` could produce incorrectly oriented output. Adding tuning maths, modern filters, export, and print at once would spread those unresolved contracts across more code.
 
 After the gates below pass, I would implement one representative edit through preview, persistence, undo, and export. Exposure or crop would make a useful first slice. Modern filters and print can follow once that path is proven.
 
@@ -183,12 +183,12 @@ After the gates below pass, I would implement one representative edit through pr
    Obtain a sidecar written by Picasa. Add `picasa_real_sidecar_roundtrip` to the existing catalog integration tests, then run:
 
    ```sh
-   cargo test --locked -p grainfold-catalog --test catalog picasa_real_sidecar_roundtrip -- --exact --nocapture
+   cargo test --locked -p fotella-catalog --test catalog picasa_real_sidecar_roundtrip -- --exact --nocapture
    ```
 
    Require byte-identical no-op output, preservation of unknown keys and formatting, and a surgical removal that changes only the intended material.
 
-   Code tests cannot fully settle interoperability. Original Picasa must write the fixture and reopen the Grainfold-modified sidecar on a machine capable of running Picasa.
+   Code tests cannot fully settle interoperability. Original Picasa must write the fixture and reopen the Fotella-modified sidecar on a machine capable of running Picasa.
 
 2. **Prune safety when storage is unavailable**
 
@@ -197,7 +197,7 @@ After the gates below pass, I would implement one representative edit through pr
    Add tests covering deleted files, unavailable roots, permission failures, symlinks, and transactional rollback:
 
    ```sh
-   cargo test --locked -p grainfold-catalog --test catalog prune_ -- --nocapture
+   cargo test --locked -p fotella-catalog --test catalog prune_ -- --nocapture
    ```
 
    An unavailable or unreadable root must preserve catalog records. Only confirmed absences inside an available, explicitly scoped root should be pruned.
@@ -207,7 +207,7 @@ After the gates below pass, I would implement one representative edit through pr
    Decide whether “lossless undo” includes application restart. Then encode the ruling:
 
    ```sh
-   cargo test --locked -p grainfold-edit --test edit restart_undo_contract -- --exact --nocapture
+   cargo test --locked -p fotella-edit --test edit restart_undo_contract -- --exact --nocapture
    ```
 
    If restart undo is required, the disclosed implementation fails this gate until it has a durable journal. If undo is session-scoped, the test and UI contract must state that behavior explicitly.
@@ -217,9 +217,9 @@ After the gates below pass, I would implement one representative edit through pr
    Use asymmetric fixtures for EXIF orientations 1 through 8 and compare exact output pixels:
 
    ```sh
-   cargo test --locked -p grainfold-image exif_orientation_matrix -- --nocapture
-   cargo test --locked -p grainfold-thumb --test pipeline exif_orientation_matrix -- --nocapture
-   cargo test --locked -p grainfold-app exif_orientation_matrix -- --nocapture
+   cargo test --locked -p fotella-image exif_orientation_matrix -- --nocapture
+   cargo test --locked -p fotella-thumb --test pipeline exif_orientation_matrix -- --nocapture
+   cargo test --locked -p fotella-app exif_orientation_matrix -- --nocapture
    ```
 
    The same canonical decode behavior should feed thumbnails, previews, and future exports. A native-app run displaying all eight fixtures is still needed to confirm rendering integration on the target host.
@@ -229,8 +229,8 @@ After the gates below pass, I would implement one representative edit through pr
    First exercise the real child process and current surface:
 
    ```sh
-   cargo test --locked -p grainfold-agent --test agent_surface -- --nocapture
-   cargo test --locked -p grainfold-agent --test stdio_transport -- --nocapture
+   cargo test --locked -p fotella-agent --test agent_surface -- --nocapture
+   cargo test --locked -p fotella-agent --test stdio_transport -- --nocapture
    ```
 
    Require an exact tool list, rejection of confirmation and apply calls, malformed-message handling, clean EOF behavior, and an unchanged catalog after every exposed call.
@@ -238,7 +238,7 @@ After the gates below pass, I would implement one representative edit through pr
    Add a process-level crash and concurrency target:
 
    ```sh
-   cargo test --locked -p grainfold-agent --test proposal_queue_crash -- --nocapture
+   cargo test --locked -p fotella-agent --test proposal_queue_crash -- --nocapture
    ```
 
    Kill writers at each persistence boundary and invoke two writers concurrently. Recovery must yield either the complete old queue or complete new queue, never truncated JSON or silently lost accepted proposals. Actual sudden-power-loss durability requires running the harness against the target filesystem, ideally with a VM or controlled power-failure setup.
@@ -248,8 +248,8 @@ After the gates below pass, I would implement one representative edit through pr
    Use a blocking fake decoder so ordering is deterministic:
 
    ```sh
-   cargo test --locked -p grainfold-app thumb_loader_ -- --nocapture
-   cargo test --locked -p grainfold-thumb --test pipeline cache_ -- --nocapture
+   cargo test --locked -p fotella-app thumb_loader_ -- --nocapture
+   cargo test --locked -p fotella-thumb --test pipeline cache_ -- --nocapture
    ```
 
    Prove newest-visible-first scheduling, skipping of scrolled-past work, bounded concurrency, corrupt-index recovery, corrupt-blob recovery, and correct index state around inserts 255 through 257.
@@ -259,10 +259,10 @@ After the gates below pass, I would implement one representative edit through pr
    Add a reproducible benchmark target, then run:
 
    ```sh
-   cargo bench --locked -p grainfold-app --bench thumb_loader
+   cargo bench --locked -p fotella-app --bench thumb_loader
    ```
 
-   Use a fixed representative corpus, a release build, at least 30 warm runs, and report median plus p95. Validate the uncached case separately by clearing Grainfold’s cache between samples.
+   Use a fixed representative corpus, a release build, at least 30 warm runs, and report median plus p95. Validate the uncached case separately by clearing Fotella’s cache between samples.
 
    The reported 83 to 100 ms figure cannot be settled from this brief. Confirming that exact figure requires the same host, corpus, build, and filesystem conditions used for the original measurement.
 
@@ -271,7 +271,7 @@ After the gates below pass, I would implement one representative edit through pr
    On CI images containing the named toolchains and Clippy component, run:
 
    ```sh
-   rustup run 1.80.0 cargo check --locked --workspace --exclude grainfold-agent --all-targets
+   rustup run 1.80.0 cargo check --locked --workspace --exclude fotella-agent --all-targets
    rustup run 1.88.0 cargo check --locked --workspace --all-targets
    rustup run 1.88.0 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
    ```
@@ -283,7 +283,7 @@ After the gates below pass, I would implement one representative edit through pr
    Implement the importer and test stable identity mapping, duplicate names, renamed people, missing contacts, and ambiguous identifiers:
 
    ```sh
-   cargo test --locked -p grainfold-faces --test picasa_migration -- --nocapture
+   cargo test --locked -p fotella-faces --test picasa_migration -- --nocapture
    ```
 
    A genuine Picasa face/contact dataset is required. Generating that ground truth requires running Picasa on a suitable host if no authentic artifact can be obtained. Until the importer exists, the mapping remains a design claim rather than relied-upon functionality.
@@ -309,13 +309,13 @@ The thumbnail deviations are technically defensible. Priority and cancellation m
 
 The MCP boundary is well chosen. Keeping confirmation and apply outside the exposed protocol materially limits an untrusted agent. Its security claim depends on proving that every exposed tool leaves the catalog unchanged.
 
-The local manifests confirm the MSRV inconsistency: the [workspace manifest](/Users/josh/Github/grainfold/Cargo.toml:28) declares 1.80 while [grainfold-agent](/Users/josh/Github/grainfold/crates/grainfold-agent/Cargo.toml:6) declares 1.88.
+The local manifests confirm the MSRV inconsistency: the [workspace manifest](/Users/josh/Github/fotella/Cargo.toml:28) declares 1.80 while [fotella-agent](/Users/josh/Github/fotella/crates/fotella-agent/Cargo.toml:6) declares 1.88.
 
 ### Item B: DISAGREE
 
 Round 4 should begin with a trust-closure gate, followed by one editing-to-export vertical slice.
 
-Sidecar compatibility and undo semantics directly underpin editing. EXIF orientation currently lives at the app layer. Inference: a future export path using `grainfold-image` could produce incorrectly oriented output. Adding tuning maths, modern filters, export, and print at once would spread those unresolved contracts across more code.
+Sidecar compatibility and undo semantics directly underpin editing. EXIF orientation currently lives at the app layer. Inference: a future export path using `fotella-image` could produce incorrectly oriented output. Adding tuning maths, modern filters, export, and print at once would spread those unresolved contracts across more code.
 
 After the gates below pass, I would implement one representative edit through preview, persistence, undo, and export. Exposure or crop would make a useful first slice. Modern filters and print can follow once that path is proven.
 
@@ -326,12 +326,12 @@ After the gates below pass, I would implement one representative edit through pr
    Obtain a sidecar written by Picasa. Add `picasa_real_sidecar_roundtrip` to the existing catalog integration tests, then run:
 
    ```sh
-   cargo test --locked -p grainfold-catalog --test catalog picasa_real_sidecar_roundtrip -- --exact --nocapture
+   cargo test --locked -p fotella-catalog --test catalog picasa_real_sidecar_roundtrip -- --exact --nocapture
    ```
 
    Require byte-identical no-op output, preservation of unknown keys and formatting, and a surgical removal that changes only the intended material.
 
-   Code tests cannot fully settle interoperability. Original Picasa must write the fixture and reopen the Grainfold-modified sidecar on a machine capable of running Picasa.
+   Code tests cannot fully settle interoperability. Original Picasa must write the fixture and reopen the Fotella-modified sidecar on a machine capable of running Picasa.
 
 2. **Prune safety when storage is unavailable**
 
@@ -340,7 +340,7 @@ After the gates below pass, I would implement one representative edit through pr
    Add tests covering deleted files, unavailable roots, permission failures, symlinks, and transactional rollback:
 
    ```sh
-   cargo test --locked -p grainfold-catalog --test catalog prune_ -- --nocapture
+   cargo test --locked -p fotella-catalog --test catalog prune_ -- --nocapture
    ```
 
    An unavailable or unreadable root must preserve catalog records. Only confirmed absences inside an available, explicitly scoped root should be pruned.
@@ -350,7 +350,7 @@ After the gates below pass, I would implement one representative edit through pr
    Decide whether “lossless undo” includes application restart. Then encode the ruling:
 
    ```sh
-   cargo test --locked -p grainfold-edit --test edit restart_undo_contract -- --exact --nocapture
+   cargo test --locked -p fotella-edit --test edit restart_undo_contract -- --exact --nocapture
    ```
 
    If restart undo is required, the disclosed implementation fails this gate until it has a durable journal. If undo is session-scoped, the test and UI contract must state that behavior explicitly.
@@ -360,9 +360,9 @@ After the gates below pass, I would implement one representative edit through pr
    Use asymmetric fixtures for EXIF orientations 1 through 8 and compare exact output pixels:
 
    ```sh
-   cargo test --locked -p grainfold-image exif_orientation_matrix -- --nocapture
-   cargo test --locked -p grainfold-thumb --test pipeline exif_orientation_matrix -- --nocapture
-   cargo test --locked -p grainfold-app exif_orientation_matrix -- --nocapture
+   cargo test --locked -p fotella-image exif_orientation_matrix -- --nocapture
+   cargo test --locked -p fotella-thumb --test pipeline exif_orientation_matrix -- --nocapture
+   cargo test --locked -p fotella-app exif_orientation_matrix -- --nocapture
    ```
 
    The same canonical decode behavior should feed thumbnails, previews, and future exports. A native-app run displaying all eight fixtures is still needed to confirm rendering integration on the target host.
@@ -372,8 +372,8 @@ After the gates below pass, I would implement one representative edit through pr
    First exercise the real child process and current surface:
 
    ```sh
-   cargo test --locked -p grainfold-agent --test agent_surface -- --nocapture
-   cargo test --locked -p grainfold-agent --test stdio_transport -- --nocapture
+   cargo test --locked -p fotella-agent --test agent_surface -- --nocapture
+   cargo test --locked -p fotella-agent --test stdio_transport -- --nocapture
    ```
 
    Require an exact tool list, rejection of confirmation and apply calls, malformed-message handling, clean EOF behavior, and an unchanged catalog after every exposed call.
@@ -381,7 +381,7 @@ After the gates below pass, I would implement one representative edit through pr
    Add a process-level crash and concurrency target:
 
    ```sh
-   cargo test --locked -p grainfold-agent --test proposal_queue_crash -- --nocapture
+   cargo test --locked -p fotella-agent --test proposal_queue_crash -- --nocapture
    ```
 
    Kill writers at each persistence boundary and invoke two writers concurrently. Recovery must yield either the complete old queue or complete new queue, never truncated JSON or silently lost accepted proposals. Actual sudden-power-loss durability requires running the harness against the target filesystem, ideally with a VM or controlled power-failure setup.
@@ -391,8 +391,8 @@ After the gates below pass, I would implement one representative edit through pr
    Use a blocking fake decoder so ordering is deterministic:
 
    ```sh
-   cargo test --locked -p grainfold-app thumb_loader_ -- --nocapture
-   cargo test --locked -p grainfold-thumb --test pipeline cache_ -- --nocapture
+   cargo test --locked -p fotella-app thumb_loader_ -- --nocapture
+   cargo test --locked -p fotella-thumb --test pipeline cache_ -- --nocapture
    ```
 
    Prove newest-visible-first scheduling, skipping of scrolled-past work, bounded concurrency, corrupt-index recovery, corrupt-blob recovery, and correct index state around inserts 255 through 257.
@@ -402,10 +402,10 @@ After the gates below pass, I would implement one representative edit through pr
    Add a reproducible benchmark target, then run:
 
    ```sh
-   cargo bench --locked -p grainfold-app --bench thumb_loader
+   cargo bench --locked -p fotella-app --bench thumb_loader
    ```
 
-   Use a fixed representative corpus, a release build, at least 30 warm runs, and report median plus p95. Validate the uncached case separately by clearing Grainfold’s cache between samples.
+   Use a fixed representative corpus, a release build, at least 30 warm runs, and report median plus p95. Validate the uncached case separately by clearing Fotella’s cache between samples.
 
    The reported 83 to 100 ms figure cannot be settled from this brief. Confirming that exact figure requires the same host, corpus, build, and filesystem conditions used for the original measurement.
 
@@ -414,7 +414,7 @@ After the gates below pass, I would implement one representative edit through pr
    On CI images containing the named toolchains and Clippy component, run:
 
    ```sh
-   rustup run 1.80.0 cargo check --locked --workspace --exclude grainfold-agent --all-targets
+   rustup run 1.80.0 cargo check --locked --workspace --exclude fotella-agent --all-targets
    rustup run 1.88.0 cargo check --locked --workspace --all-targets
    rustup run 1.88.0 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
    ```
@@ -426,7 +426,7 @@ After the gates below pass, I would implement one representative edit through pr
    Implement the importer and test stable identity mapping, duplicate names, renamed people, missing contacts, and ambiguous identifiers:
 
    ```sh
-   cargo test --locked -p grainfold-faces --test picasa_migration -- --nocapture
+   cargo test --locked -p fotella-faces --test picasa_migration -- --nocapture
    ```
 
    A genuine Picasa face/contact dataset is required. Generating that ground truth requires running Picasa on a suitable host if no authentic artifact can be obtained. Until the importer exists, the mapping remains a design claim rather than relied-upon functionality.
@@ -438,7 +438,7 @@ type: review
 date: 2026-10-16
 ---
 
-# Grainfold Council Round 3 Review and Round 4 Gate Assessment
+# Fotella Council Round 3 Review and Round 4 Gate Assessment
 
 ## 1. Vote on Round 3 Outcome
 
@@ -446,9 +446,9 @@ date: 2026-10-16
 
 While the code compiles, lints cleanly, and passes 96 unit tests, accepting Round 3 as complete hides three structural defects that will compound if left behind:
 
-1. **Silent Architectural Fork in Thumbnail Generation:** Claude Code bypassed both the existing worker pool and the workspace's thumbnail generator to work around FIFO scheduling and missing EXIF orientation. That means the workspace now carries dead or broken canonical infrastructure (a thumbnail generator that strips EXIF orientation and a worker pool unsuitable for UI cancellation) alongside a private replacement inside `grainfold-ui` / `grainfold-app`. A ratified multi-crate architecture cannot allow consumer crates to route around broken core crates instead of fixing them.
+1. **Silent Architectural Fork in Thumbnail Generation:** Claude Code bypassed both the existing worker pool and the workspace's thumbnail generator to work around FIFO scheduling and missing EXIF orientation. That means the workspace now carries dead or broken canonical infrastructure (a thumbnail generator that strips EXIF orientation and a worker pool unsuitable for UI cancellation) alongside a private replacement inside `fotella-ui` / `fotella-app`. A ratified multi-crate architecture cannot allow consumer crates to route around broken core crates instead of fixing them.
 2. **Unverified Performance Claims:** The 83 to 100 ms warm thumbnail load time is entirely self-reported. Until the coordinator reproduces that timing via an automated benchmark or instrumented test run on the host, the performance gate is not closed.
-3. ** Toolchain Floor Creep via MCP Dependency:** Accepting `grainfold-agent` as-is implicitly accepts bumping the workspace MSRV from Rust 1.80 to 1.88 for a stdio JSON-RPC loop that requires almost no external dependencies.
+3. ** Toolchain Floor Creep via MCP Dependency:** Accepting `fotella-agent` as-is implicitly accepts bumping the workspace MSRV from Rust 1.80 to 1.88 for a stdio JSON-RPC loop that requires almost no external dependencies.
 
 ---
 
@@ -458,8 +458,8 @@ While the code compiles, lints cleanly, and passes 96 unit tests, accepting Roun
 
 Advancing directly to pixel-level tuning maths, export pipelines, and print layouts right now builds high-complexity features on top of unverified foundations. Before or alongside any pixel math, Round 4 must first close the open verification debt:
 
-1. **Ground-Truth `.picasa.ini` Capture:** Kiro has flagged twice that the lossless `.picasa.ini` parser/writer has never been tested against a real file written by Picasa 3.9. Since Picasa already runs under Wine on the host (proven in Iteration 1 when generating `.pmp` files), continuing to build `.picasa.ini` mutation features (`PicasaIni::remove` and `[grainfold.edit:<file>]`) without a real Picasa-generated fixture is an unnecessary risk.
-2. **EXIF Orientation and Worker Pool Consolidation:** Export and editing pipelines depend heavily on authoritative EXIF orientation and background job scheduling. If `grainfold-edit` and the exporter are built before unifying the thumbnail/image decode path and fixing LIFO/cancellation in the worker pool, Round 4 will create a third divergent image-loading path.
+1. **Ground-Truth `.picasa.ini` Capture:** Kiro has flagged twice that the lossless `.picasa.ini` parser/writer has never been tested against a real file written by Picasa 3.9. Since Picasa already runs under Wine on the host (proven in Iteration 1 when generating `.pmp` files), continuing to build `.picasa.ini` mutation features (`PicasaIni::remove` and `[fotella.edit:<file>]`) without a real Picasa-generated fixture is an unnecessary risk.
+2. **EXIF Orientation and Worker Pool Consolidation:** Export and editing pipelines depend heavily on authoritative EXIF orientation and background job scheduling. If `fotella-edit` and the exporter are built before unifying the thumbnail/image decode path and fixing LIFO/cancellation in the worker pool, Round 4 will create a third divergent image-loading path.
 3. **Migration and Face Gate Stagnation:** Part 1 (library migration) and Part 2 (face-name mapping) remain unimplemented and unproven in code. Delaying them while building print and export leaves the core Picasa-replacement promise unfulfilled.
 
 ---
@@ -469,41 +469,41 @@ Advancing directly to pixel-level tuning maths, export pipelines, and print layo
 None of these checks can be settled by reading agent reports; each requires running commands on the host machine.
 
 ### Rank 1: Generate and Round-Trip a Real Picasa 3.9 `.picasa.ini` (Host Execution Required)
-* **Why:** Settles Kiro's two-round warning and proves that `grainfold-catalog`'s lossless parser and `grainfold-edit`'s `[grainfold.edit:<file>]` section do not corrupt or get wiped by real Picasa 3.9 sidecar expectations (such as line endings, section ordering, or encoding).
+* **Why:** Settles Kiro's two-round warning and proves that `fotella-catalog`'s lossless parser and `fotella-edit`'s `[fotella.edit:<file>]` section do not corrupt or get wiped by real Picasa 3.9 sidecar expectations (such as line endings, section ordering, or encoding).
 * **What to run on the host:**
   1. Run Picasa 3.9 under Wine against a disposable folder containing 3 JPEGs, apply a star, a caption, a crop, and a rotation in Picasa, and exit Picasa cleanly so it flushes `.picasa.ini`.
-  2. Copy that real `.picasa.ini` into `grainfold-catalog/tests/fixtures/real_picasa_39.ini`.
+  2. Copy that real `.picasa.ini` into `fotella-catalog/tests/fixtures/real_picasa_39.ini`.
   3. Run a byte-exact round-trip test and an edit-injection test:
 ~~~bash
-cargo test -p grainfold-catalog --test real_ini_roundtrip
-cargo test -p grainfold-edit --test ini_persistence
+cargo test -p fotella-catalog --test real_ini_roundtrip
+cargo test -p fotella-edit --test ini_persistence
 ~~~
-  4. Re-open Picasa 3.9 under Wine against the folder after `grainfold-edit` writes `[grainfold.edit:<file>]` and confirm Picasa does not strip the section or fail to parse the file.
+  4. Re-open Picasa 3.9 under Wine against the folder after `fotella-edit` writes `[fotella.edit:<file>]` and confirm Picasa does not strip the section or fail to parse the file.
 
 ### Rank 2: Independent Reproduction of Thumbnail Cache Timings and Corruption Recovery (Host Execution Required)
 * **Why:** Settles the self-reported 83 to 100 ms warm load vs. 1834 ms cold load, and verifies that "corrupt cache deleted and rebuilt" actually happens safely without panicking or deleting unrelated files.
 * **What to run on the host:**
   1. Execute a release-mode timed harness or benchmark over a fixed corpus (inference: the test corpus used by Claude Code is on the host, but its image count and resolution are unknown to this council seat):
 ~~~bash
-cargo test --release -p grainfold-ui -p grainfold-app -- --nocapture --ignored bench_thumb_cache
+cargo test --release -p fotella-ui -p fotella-app -- --nocapture --ignored bench_thumb_cache
 ~~~
   2. Truncate or flip bytes in the generated cache index file (`dd if=/dev/urandom of=<cache_index_path> bs=64 count=1 conv=notrunc`) and re-run the loader test to verify clean rebuild and zero panics.
 
 ### Rank 3: Audit and Remediate the Bypassed Thumbnail Generator and Worker Pool (Source Inspection + Test Execution)
-* **Why:** Verifies whether Claude Code left broken orientation handling in the lower crate and duplicated thread management in `grainfold-ui`.
+* **Why:** Verifies whether Claude Code left broken orientation handling in the lower crate and duplicated thread management in `fotella-ui`.
 * **What to run on the host:**
   1. Locate all thread spawning and image decoding call sites across the workspace:
 ~~~bash
 grep -rn "std::thread::spawn\|rayon\|image::\|exif" crates/
 ~~~
-  2. Write a regression test using an EXIF-rotated JPEG (e.g., Orientation tag = 6, 90 degrees CW) against the canonical thumbnail generator crate, fix the orientation bug at the source, and add a LIFO/cancellation deque to the canonical worker pool so `grainfold-ui` uses shared infrastructure.
+  2. Write a regression test using an EXIF-rotated JPEG (e.g., Orientation tag = 6, 90 degrees CW) against the canonical thumbnail generator crate, fix the orientation bug at the source, and add a LIFO/cancellation deque to the canonical worker pool so `fotella-ui` uses shared infrastructure.
 
 ### Rank 4: Verify Proposal Queue Atomic Rename Durability and ExplicitConfirmation Isolation (Source Inspection + Test Execution)
-* **Why:** Confirms Codex's security and durability claims: that `ExplicitConfirmation` cannot be deserialized or constructed inside `grainfold-agent`, and that the temp-file + sync + rename lives on the same filesystem mount (avoiding `EXDEV` cross-device rename failures if `/tmp` is `tmpfs` and the queue is on disk).
+* **Why:** Confirms Codex's security and durability claims: that `ExplicitConfirmation` cannot be deserialized or constructed inside `fotella-agent`, and that the temp-file + sync + rename lives on the same filesystem mount (avoiding `EXDEV` cross-device rename failures if `/tmp` is `tmpfs` and the queue is on disk).
 * **What to run on the host:**
 ~~~bash
 grep -rn "ExplicitConfirmation" crates/
-grep -rn "NamedTempFile\|persist\|sync_all\|rename" crates/grainfold-agent/
+grep -rn "NamedTempFile\|persist\|sync_all\|rename" crates/fotella-agent/
 ~~~
   * Verify that the temporary file is created in the parent directory of `<proposals.json>`, not in the OS default `/tmp` directory (inference: creating temp files in `/tmp` and renaming across mount points is a common Rust bug when not using `tempfile::Builder::new().tempfile_in(parent_dir)`).
 
@@ -511,20 +511,20 @@ grep -rn "NamedTempFile\|persist\|sync_all\|rename" crates/grainfold-agent/
 * **Why:** Determines whether the MCP dependency pulling MSRV to 1.88 is justified for a minimal stdio JSON-RPC server.
 * **What to run on the host:**
 ~~~bash
-cargo tree -p grainfold-agent
+cargo tree -p fotella-agent
 ~~~
-  * Inspect the dependency tree of `grainfold-agent`. Since MCP over stdio is just newline-delimited JSON-RPC 2.0 (`serde` + `serde_json` + `std::io::BufRead`), evaluate replacing the heavy MCP crate with a 150-line internal JSON-RPC handler if keeping the 1.80 toolchain floor matters.
+  * Inspect the dependency tree of `fotella-agent`. Since MCP over stdio is just newline-delimited JSON-RPC 2.0 (`serde` + `serde_json` + `std::io::BufRead`), evaluate replacing the heavy MCP crate with a 150-line internal JSON-RPC handler if keeping the 1.80 toolchain floor matters.
 
 ---
 
 ## 4. Claims Presented as Settled That Are Actually Unsettled
 
 1. **"Lossless `.picasa.ini` reader/writer" and "Picasa's own key grammar is never overwritten":**
-   * **Reality:** Unsettled. It is only proven lossless against a synthetic fixture reconstructed from strings in `Picasa3.exe`. Furthermore, it is unproven how Picasa 3.9 behaves when it encounters an alien `[grainfold.edit:<file>]` section during its own `.picasa.ini` rewrite cycle (inference: Picasa may either preserve unknown sections or garbage-collect sections that do not correspond to a filename on disk or a known `[.album:...]` header).
+   * **Reality:** Unsettled. It is only proven lossless against a synthetic fixture reconstructed from strings in `Picasa3.exe`. Furthermore, it is unproven how Picasa 3.9 behaves when it encounters an alien `[fotella.edit:<file>]` section during its own `.picasa.ini` rewrite cycle (inference: Picasa may either preserve unknown sections or garbage-collect sections that do not correspond to a filename on disk or a known `[.album:...]` header).
 2. **"index flushed every 256 inserts, a corrupt cache deleted and rebuilt":**
    * **Reality:** Unsettled as a durability guarantee. Flushing the index only every 256 inserts means an application close or crash at insert 255 loses up to 255 cached entries or leaves orphan thumbnail blobs on disk that are unreferenced by the index unless a clean shutdown hook flushes the remainder.
 3. **"The round is committed" as an indicator of integrated health:**
-   * **Reality:** Ninety-six passing unit tests confirm that individual functions match their authors' assumptions, not that the crates integrate cleanly. Specifically, `grainfold-ui` bypassing the workspace's thumbnail generator and worker pool proves that inter-crate contracts broke down during Round 3 and were worked around rather than resolved.
+   * **Reality:** Ninety-six passing unit tests confirm that individual functions match their authors' assumptions, not that the crates integrate cleanly. Specifically, `fotella-ui` bypassing the workspace's thumbnail generator and worker pool proves that inter-crate contracts broke down during Round 3 and were worked around rather than resolved.
 4. **"applied record carrying the previous value for lossless undo":**
-   * **Reality:** Unsettled across sessions. Storing the seven edit parameters (`rotate`, `crop`, `straighten`, `exposure`, `contrast`, `white balance`, `saturation`) in `[grainfold.edit:<file>]` persists the *current* parameter state, unless the `.picasa.ini` serialization explicitly writes the full undo stack. Whether lossless undo survives an application restart or only lives in memory is unspecified in the report.
+   * **Reality:** Unsettled across sessions. Storing the seven edit parameters (`rotate`, `crop`, `straighten`, `exposure`, `contrast`, `white balance`, `saturation`) in `[fotella.edit:<file>]` persists the *current* parameter state, unless the `.picasa.ini` serialization explicitly writes the full undo stack. Whether lossless undo survives an application restart or only lives in memory is unspecified in the report.
 

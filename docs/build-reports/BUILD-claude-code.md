@@ -1,5 +1,5 @@
 AGENT: claude-code
-CRATES: grainfold-ui (plus Cargo.lock, which cargo rewrote)
+CRATES: fotella-ui (plus Cargo.lock, which cargo rewrote)
 STATUS: done
 
 ## Verdict
@@ -16,7 +16,7 @@ Hardware correction: this machine is an **Apple M4** (10-core GPU, 16 GB), not a
 
 ## Commands and results
 
-`CARGO_TARGET_DIR=/tmp/gf-ui-target cargo build --release -p grainfold-ui --examples`, then `/usr/bin/time -l <bin> --bench [--churn]`. vsync off is set with `ICED_PRESENT_MODE=no_vsync` (iced's own env hook) or `GF_PRESENT_MODE=no_vsync` (the egui spike).
+`CARGO_TARGET_DIR=/tmp/gf-ui-target cargo build --release -p fotella-ui --examples`, then `/usr/bin/time -l <bin> --bench [--churn]`. vsync off is set with `ICED_PRESENT_MODE=no_vsync` (iced's own env hook) or `GF_PRESENT_MODE=no_vsync` (the egui spike).
 
 The recorder counts within-phase intervals and drops the one that spans a phase boundary. A perfect 8 s phase therefore yields 478, so the 478 to 480 seen in every run means no presented frame was lost.
 
@@ -37,7 +37,7 @@ Two more iced pooled runs gave 9 and 11 zoom intervals over 25 ms, with a worst 
 
 Mid-run screenshots confirmed both toolkits draw the grid (`/tmp/gf-ui-shots/`).
 
-`cargo build --workspace` printed `Finished dev profile [unoptimized + debuginfo]`. `cargo test -p grainfold-ui` printed `test result: ok. 12 passed; 0 failed`.
+`cargo build --workspace` printed `Finished dev profile [unoptimized + debuginfo]`. `cargo test -p fotella-ui` printed `test result: ok. 12 passed; 0 failed`.
 
 ## The bar
 
@@ -54,7 +54,7 @@ The planned bar was a p95 interval of 16.7 ms or less. Neither toolkit can meet 
 
 ## Dependencies
 
-Added to `grainfold-ui` only, with reasons in its Cargo.toml: `iced 0.14` (resolves to 0.14.0, held to the minor because iced breaks API between minors), `bytes 1` (1.12.1, zero-copy pixels), and dev-only `eframe` and `egui 0.37` (0.37.0).
+Added to `fotella-ui` only, with reasons in its Cargo.toml: `iced 0.14` (resolves to 0.14.0, held to the minor because iced breaks API between minors), `bytes 1` (1.12.1, zero-copy pixels), and dev-only `eframe` and `egui 0.37` (0.37.0).
 
 ## For the next agent
 

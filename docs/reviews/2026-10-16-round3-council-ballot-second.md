@@ -1,4 +1,4 @@
-# grainfold round 3 council ballot, second pass
+# fotella round 3 council ballot, second pass
 
 Cast 2026-10-16. The first ballot split on round 4 scope. This pass put a revised proposition to the same
 three voters: gate round 4 behind trust checks 1 through 3 as entry criteria, then build one editing-to-export
@@ -27,9 +27,9 @@ not a fresh round trip. That is a commitment rather than a confirmation, and it 
 
 Round 4 opens with entry criteria, and no build work starts until they pass:
 
-1. A real Picasa-written `.picasa.ini` fixture round-trips losslessly, including a `[grainfold.edit:<file>]`
+1. A real Picasa-written `.picasa.ini` fixture round-trips losslessly, including a `[fotella.edit:<file>]`
    section that survives Picasa touching the file.
-2. EXIF orientation is handled in `grainfold-image` and `grainfold-thumb`, not in an app-level helper.
+2. EXIF orientation is handled in `fotella-image` and `fotella-thumb`, not in an app-level helper.
 3. The round 3 performance numbers reproduce on the host, cold and warm, with a cache-staleness probe.
 4. Item C: `prune_missing` and `prune_to_paths` refuse or skip when a catalog root is unavailable or the
    scanned set is empty.
@@ -38,7 +38,7 @@ Then one editing-to-export vertical slice. Checks 4, 5, 7 and 8 carry as round 4
 
 ## Open risk on check 1, raised by Fable and not resolvable in the repo
 
-Check 1 requires running Picasa to confirm the `[grainfold.edit:<file>]` section survives Picasa touching the
+Check 1 requires running Picasa to confirm the `[fotella.edit:<file>]` section survives Picasa touching the
 file. Picasa is discontinued. If no working install is reachable, check 1 can never be satisfied and round 4
 is permanently gated on it. A Windows host or VM with Picasa 3.9 would satisfy it. This is a question for
 Josh, not for the council: either a Picasa install is made reachable, or check 1 is redefined to drop the
@@ -91,7 +91,7 @@ With the architectural fork (EXIF orientation bypass), real `.picasa.ini` fixtur
 
 ## ITEM B: Revised Round 4 Entry Criteria and Single Vertical-Slice Scope
 **VOTE: AGREE**
-Gating Round 4 behind real `.picasa.ini` round-tripping (including Picasa preservation of `[grainfold.edit:<file>]`), canonical EXIF orientation in `grainfold-image` and `grainfold-thumb`, and verified host benchmarks resolves every foundational risk while narrowing build scope to one end-to-end editing-to-export vertical slice.
+Gating Round 4 behind real `.picasa.ini` round-tripping (including Picasa preservation of `[fotella.edit:<file>]`), canonical EXIF orientation in `fotella-image` and `fotella-thumb`, and verified host benchmarks resolves every foundational risk while narrowing build scope to one end-to-end editing-to-export vertical slice.
 
 ## ITEM C: Prune Hazard Fix as a Round 4 Entry Item
 **VOTE: AGREE**
