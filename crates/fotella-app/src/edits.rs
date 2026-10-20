@@ -67,7 +67,9 @@ impl EditStore for SidecarEdits {
         metadata: MetadataChoice,
     ) -> Result<PathBuf, String> {
         let d = decode(photo, u32::MAX)?;
-        let (width, height, rgba) = fotella_edit::apply(stack, d.width, d.height, &d.rgba);
+        let source_id = fotella_edit::source_fingerprint(photo).unwrap_or(0);
+        let (width, height, rgba) =
+            fotella_edit::apply(stack, d.width, d.height, &d.rgba, source_id);
         let stem = photo
             .file_stem()
             .ok_or("photo has no file name")?

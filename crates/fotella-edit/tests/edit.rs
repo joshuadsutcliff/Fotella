@@ -693,7 +693,7 @@ fn gradient(w: u32, h: u32) -> Vec<u8> {
 fn a_no_op_stack_is_the_identity() {
     let (w, h) = (6, 4);
     let src = gradient(w, h);
-    let (ow, oh, out) = apply(&EditStack::new(), w, h, &src);
+    let (ow, oh, out) = apply(&EditStack::new(), w, h, &src, 0);
     assert_eq!((ow, oh), (w, h), "no-op keeps dimensions");
     assert_eq!(out, src, "no-op returns the input pixels unchanged");
 }
@@ -705,25 +705,25 @@ fn rotate_90_and_270_swap_dimensions_180_keeps_them() {
 
     let mut s90 = EditStack::new();
     s90.set(Op::Rotate(Rotate::Cw90)).unwrap();
-    let (w90, h90, _) = apply(&s90, w, h, &src);
+    let (w90, h90, _) = apply(&s90, w, h, &src, 0);
     assert_eq!((w90, h90), (h, w), "90 degrees swaps width and height");
 
     let mut s180 = EditStack::new();
     s180.set(Op::Rotate(Rotate::Cw180)).unwrap();
-    let (w180, h180, b180) = apply(&s180, w, h, &src);
+    let (w180, h180, b180) = apply(&s180, w, h, &src, 0);
     assert_eq!((w180, h180), (w, h), "180 degrees keeps dimensions");
 
     let mut s270 = EditStack::new();
     s270.set(Op::Rotate(Rotate::Cw270)).unwrap();
-    let (w270, h270, _) = apply(&s270, w, h, &src);
+    let (w270, h270, _) = apply(&s270, w, h, &src, 0);
     assert_eq!((w270, h270), (h, w), "270 degrees swaps width and height");
 
     // 180 twice is the identity, proving the remap is exact, not merely sized.
-    let (_, _, back) = apply(&s180, w180, h180, &b180);
+    let (_, _, back) = apply(&s180, w180, h180, &b180, 0);
     assert_eq!(back, src, "rotating 180 twice returns the original pixels");
 
     // The top-left of a 90-degree rotate is the source's bottom-left corner.
-    let (rw, _rh, r90) = apply(&s90, w, h, &src);
+    let (rw, _rh, r90) = apply(&s90, w, h, &src, 0);
     let bottom_left = {
         let i = (((h - 1) * w) * 4) as usize;
         &src[i..i + 4]
@@ -750,7 +750,7 @@ fn crop_changes_dimensions_to_the_cropped_rectangle() {
             h: 0.5,
         }))
         .unwrap();
-    let (cw, ch, out) = apply(&stack, w, h, &src);
+    let (cw, ch, out) = apply(&stack, w, h, &src, 0);
     assert_eq!((cw, ch), (5, 5), "crop shrinks to the cropped rectangle");
     assert_eq!(out.len() as u32, cw * ch * 4);
     // Top-left of the crop is source pixel (3, 3) because 0.25*10 rounds to 3
@@ -771,7 +771,7 @@ fn straighten_grows_the_canvas_to_the_rotated_bounding_box() {
     let src = gradient(w, h);
     let mut stack = EditStack::new();
     stack.set(Op::Straighten(15.0)).unwrap();
-    let (sw, sh, out) = apply(&stack, w, h, &src);
+    let (sw, sh, out) = apply(&stack, w, h, &src, 0);
     assert!(
         sw >= w && sh >= h,
         "straighten grows the canvas: {sw}x{sh} vs {w}x{h}"
@@ -794,7 +794,7 @@ fn tone_and_colour_ops_change_pixels_without_resizing() {
     ] {
         let mut stack = EditStack::new();
         stack.set(op).unwrap();
-        let (ow, oh, out) = apply(&stack, w, h, &src);
+        let (ow, oh, out) = apply(&stack, w, h, &src, 0);
         assert_eq!((ow, oh), (w, h), "{op:?} must not resize");
         assert_ne!(out, src, "{op:?} must change at least some pixels");
     }
@@ -802,7 +802,7 @@ fn tone_and_colour_ops_change_pixels_without_resizing() {
     // Exposure +1 stop doubles a mid value and saturates a bright one.
     let mut expo = EditStack::new();
     expo.set(Op::Exposure(1.0)).unwrap();
-    let (_, _, out) = apply(&expo, w, h, &src);
+    let (_, _, out) = apply(&expo, w, h, &src, 0);
     // src pixel (1,0) red is 1*10+1 = 11; doubled -> 22. Pixel (1,0) is index
     // 1, so its red byte is at offset 4 in the RGBA buffer.
     let i = 4usize;
@@ -811,7 +811,7 @@ fn tone_and_colour_ops_change_pixels_without_resizing() {
     // Saturation 0 makes every channel equal the pixel's luma (greyscale).
     let mut desat = EditStack::new();
     desat.set(Op::Saturation(0.0)).unwrap();
-    let (_, _, g) = apply(&desat, w, h, &src);
+    let (_, _, g) = apply(&desat, w, h, &src, 0);
     for px in g.as_chunks::<4>().0 {
         assert_eq!(px[0], px[1], "greyscale: R == G");
         assert_eq!(px[1], px[2], "greyscale: G == B");
@@ -836,7 +836,7 @@ fn geometry_runs_before_tone_so_crop_then_rotate_compose() {
         }))
         .unwrap(); // -> 4x6
     stack.set(Op::Exposure(0.0)).unwrap(); // identity, dropped by the stack
-    let (ow, oh, out) = apply(&stack, w, h, &src);
+    let (ow, oh, out) = apply(&stack, w, h, &src, 0);
     assert_eq!((ow, oh), (4, 6), "rotate then crop: 12x8 -> 8x12 -> 4x6");
     assert_eq!(out.len() as u32, ow * oh * 4);
 }
@@ -850,7 +850,7 @@ fn apply_is_safe_on_a_mismatched_buffer() {
         s.set(Op::Rotate(Rotate::Cw90)).unwrap();
         s
     };
-    let (ow, oh, out) = apply(&stack, 4, 4, &[0u8; 10]);
+    let (ow, oh, out) = apply(&stack, 4, 4, &[0u8; 10], 0);
     assert_eq!((ow, oh), (4, 4));
     assert_eq!(out, vec![0u8; 10]);
 }

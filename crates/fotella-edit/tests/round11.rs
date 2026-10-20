@@ -84,7 +84,7 @@ fn every_round11_neutral_is_a_byte_exact_pixel_no_op() {
     for op in neutral_operations() {
         let mut stack = EditStack::new();
         stack.set(op).unwrap();
-        let (out_w, out_h, output) = apply(&stack, width, height, &source);
+        let (out_w, out_h, output) = apply(&stack, width, height, &source, 0);
         assert_eq!((out_w, out_h), (width, height), "{op:?}");
         assert_eq!(output, source, "neutral {op:?} drifted pixels");
     }
@@ -97,7 +97,7 @@ fn every_round11_operation_changes_known_pixels_and_survives_reload_and_undo() {
     for op in operations() {
         let mut stack = EditStack::new();
         stack.set(op).unwrap();
-        let (_, _, edited) = apply(&stack, width, height, &source);
+        let (_, _, edited) = apply(&stack, width, height, &source, 0);
         assert_ne!(edited, source, "{op:?} did not change the fixture pixels");
 
         let mut ini = PicasaIni::parse("[encoding]\r\nutf8=1\r\n");
@@ -109,11 +109,11 @@ fn every_round11_operation_changes_known_pixels_and_survives_reload_and_undo() {
         let reparsed = PicasaIni::parse(&bytes);
         let mut reloaded = read_stack(&reparsed, "round11.jpg").unwrap();
         assert_eq!(reloaded.get(op.kind()), Some(op), "reload of {op:?}");
-        let (_, _, after_reload) = apply(&reloaded, width, height, &source);
+        let (_, _, after_reload) = apply(&reloaded, width, height, &source, 0);
         assert_eq!(after_reload, edited, "pixel result after reload of {op:?}");
 
         reloaded.undo().unwrap();
-        let (_, _, after_undo) = apply(&reloaded, width, height, &source);
+        let (_, _, after_undo) = apply(&reloaded, width, height, &source, 0);
         assert_eq!(after_undo, source, "pixel undo of {op:?}");
 
         let mut after_undo_ini = PicasaIni::parse(&bytes);
@@ -123,7 +123,7 @@ fn every_round11_operation_changes_known_pixels_and_survives_reload_and_undo() {
         let reparsed_undo = PicasaIni::parse(&redo_bytes);
         let mut redo_reloaded = read_stack(&reparsed_undo, "round11.jpg").unwrap();
         redo_reloaded.redo().unwrap();
-        let (_, _, after_redo) = apply(&redo_reloaded, width, height, &source);
+        let (_, _, after_redo) = apply(&redo_reloaded, width, height, &source, 0);
         assert_eq!(after_redo, edited, "pixel redo after reload of {op:?}");
     }
 }
@@ -135,15 +135,15 @@ fn undoing_b_leaves_exactly_the_pixels_from_a() {
 
     let mut a_only = EditStack::new();
     a_only.set(Op::FillLight(0.6)).unwrap();
-    let (_, _, expected) = apply(&a_only, width, height, &source);
+    let (_, _, expected) = apply(&a_only, width, height, &source, 0);
 
     let mut combined = EditStack::new();
     combined.set(Op::FillLight(0.6)).unwrap();
     combined.set(Op::Sepia(0.75)).unwrap();
-    let (_, _, with_b) = apply(&combined, width, height, &source);
+    let (_, _, with_b) = apply(&combined, width, height, &source, 0);
     assert_ne!(with_b, expected);
 
     assert_eq!(combined.undo().unwrap().unwrap().op.kind(), OpKind::Sepia);
-    let (_, _, after_undo) = apply(&combined, width, height, &source);
+    let (_, _, after_undo) = apply(&combined, width, height, &source, 0);
     assert_eq!(after_undo, expected);
 }

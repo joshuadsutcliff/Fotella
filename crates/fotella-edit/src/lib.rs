@@ -40,7 +40,7 @@ pub use op::{
     Tint,
 };
 pub use record::{Applied, EditStack, ExportMetadata};
-pub use render::apply;
+pub use render::{apply, source_fingerprint};
 pub use sidecar::{
     edit_section, read_stack, redo_section, undo_section, write_stack, EDIT_SECTION_PREFIX,
     EXPORT_METADATA_KEY, REDO_SECTION_PREFIX, UNDO_SECTION_PREFIX,

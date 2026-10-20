@@ -46,11 +46,11 @@ fn main() {
     for (name, op) in operations {
         let mut stack = EditStack::new();
         stack.set(op).unwrap();
-        black_box(apply(&stack, photo.width, photo.height, &photo.rgba));
+        black_box(apply(&stack, photo.width, photo.height, &photo.rgba, 0));
         let mut samples = Vec::with_capacity(5);
         for _ in 0..5 {
             let start = Instant::now();
-            black_box(apply(&stack, photo.width, photo.height, &photo.rgba));
+            black_box(apply(&stack, photo.width, photo.height, &photo.rgba, 0));
             samples.push(start.elapsed());
         }
         samples.sort_unstable();

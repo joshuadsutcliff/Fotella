@@ -30,6 +30,26 @@ use crate::op::{CropRect, Op, Rotate};
 use crate::record::EditStack;
 use fotella_image::ops as pixel;
 
+/// A stable identity for a source photo, used to seed film grain.
+///
+/// Derived from the file's path and length rather than from decoded pixels, so a
+/// thumbnail preview and a full-size export of the same photo grain identically,
+/// and moving an earlier operation in the stack cannot reshuffle the grain.
+pub fn source_fingerprint(path: &std::path::Path) -> Option<u64> {
+    let len = std::fs::metadata(path).ok()?.len();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in path
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .chain(len.to_le_bytes().iter())
+    {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    Some(hash)
+}
+
 /// Apply `stack` to an RGBA8 buffer and return the rendered buffer with its
 /// (possibly changed) dimensions.
 ///
@@ -42,7 +62,13 @@ use fotella_image::ops as pixel;
 /// unchanged. The function never panics on a well-formed buffer: a crop is
 /// clamped to at least one pixel, and a degenerate input (zero area or a
 /// length that does not match the dimensions) is returned as-is.
-pub fn apply(stack: &EditStack, width: u32, height: u32, rgba: &[u8]) -> (u32, u32, Vec<u8>) {
+pub fn apply(
+    stack: &EditStack,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    source_id: u64,
+) -> (u32, u32, Vec<u8>) {
     // Guard against a buffer whose length does not match its claimed
     // dimensions: render nothing rather than index out of bounds.
     if (width as usize)
@@ -101,7 +127,7 @@ pub fn apply(stack: &EditStack, width: u32, height: u32, rgba: &[u8]) -> (u32, u
             Op::Sepia(amount) => pixel::sepia(&mut buf, amount),
             Op::Tint(tint) => pixel::tint(&mut buf, tint.color(), tint.amount()),
             Op::FilmGrain(grain) => {
-                pixel::film_grain(&mut buf, w, h, grain.amount(), grain.seed());
+                pixel::film_grain(&mut buf, w, h, grain.amount(), grain.seed(), source_id);
             }
             _ => {}
         }

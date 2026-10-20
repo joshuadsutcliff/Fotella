@@ -379,6 +379,9 @@ struct Lightbox {
     /// The Film Grain seed: the stored one, or one rolled when the photo was
     /// opened, kept while the slider moves so the pattern does not reshuffle.
     grain_seed: u64,
+    /// The source photo's stable identity, used to seed film grain so a preview
+    /// and an export of the same photo grain identically.
+    source_id: u64,
     /// The Tint effect's colour.
     tint: [u8; 3],
     /// The effect tile whose controls show under the tiles.
@@ -1497,6 +1500,7 @@ impl Gallery {
             .filter_map(|e| Some((e, effect_preview(e, lb.tint, lb.grain_seed)?)))
             .collect();
         let serial = lb.serial;
+        let source_id = lb.source_id;
         let (tx, rx) = oneshot::channel();
         std::thread::spawn(move || {
             let (proxy, built) = match proxy {
@@ -1507,7 +1511,7 @@ impl Gallery {
                 }
             };
             let t = Instant::now();
-            let (width, height, rgba) = render_banded(&preview, &proxy);
+            let (width, height, rgba) = render_banded(&preview, &proxy, source_id);
             let ms = t.elapsed().as_secs_f64() * 1e3;
             let image = Decoded {
                 width,
@@ -1520,8 +1524,13 @@ impl Gallery {
                 .filter_map(|(e, op)| {
                     let mut stack = EditStack::new();
                     stack.set(op).ok()?;
-                    let (width, height, rgba) =
-                        fotella_edit::apply(&stack, small.width, small.height, &small.rgba);
+                    let (width, height, rgba) = fotella_edit::apply(
+                        &stack,
+                        small.width,
+                        small.height,
+                        &small.rgba,
+                        source_id,
+                    );
                     Some((
                         e,
                         Decoded {
@@ -1592,7 +1601,8 @@ impl Gallery {
             return Task::none();
         };
         lb.picking = false;
-        let rgb = sample_under(stack, &base, x, y);
+        let source_id = lb.source_id;
+        let rgb = sample_under(stack, &base, x, y, source_id);
         let b = fotella_edit::neutral_balance_from_sample(rgb);
         // Four decimals keep the sidecar tidy and stay within the gains' bounds.
         let r = |g: f32| (g * 1e4).round() / 1e4;
@@ -2416,6 +2426,7 @@ impl Gallery {
             stack,
             drag: None,
             grain_seed,
+            source_id: fotella_edit::source_fingerprint(&path).unwrap_or(0),
             tint,
             effect,
             picking: false,
@@ -2944,7 +2955,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 /// the stack's crop and rotation; a straighten's few degrees are not
 /// undone. The sample is a 5 by 5 pixel average, so one noisy pixel does
 /// not set the balance.
-fn sample_under(stack: &EditStack, base: &Decoded, x: f32, y: f32) -> [u8; 3] {
+fn sample_under(stack: &EditStack, base: &Decoded, x: f32, y: f32, source_id: u64) -> [u8; 3] {
     let (mut u, mut v) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
     if let Some(Op::Crop(c)) = stack.get(OpKind::Crop) {
         (u, v) = (c.x + u * c.w, c.y + v * c.h);
@@ -2984,7 +2995,7 @@ fn sample_under(stack: &EditStack, base: &Decoded, x: f32, y: f32) -> [u8; 3] {
         ) && rank(op.kind()) < before
     });
     let pre = EditStack::from_ops(tone).unwrap_or_default();
-    let (_, _, px) = fotella_edit::apply(&pre, 1, 1, &[rgba[0], rgba[1], rgba[2], 255]);
+    let (_, _, px) = fotella_edit::apply(&pre, 1, 1, &[rgba[0], rgba[1], rgba[2], 255], source_id);
     [px[0], px[1], px[2]]
 }
 
@@ -2992,7 +3003,7 @@ fn sample_under(stack: &EditStack, base: &Decoded, x: f32, y: f32) -> [u8; 3] {
 /// pixel alone run over bands of rows on every core. Geometry, Sharpen (which
 /// reads its neighbours) and Film Grain (which fingerprints the whole buffer
 /// and numbers its pixels) run whole, in their places in the canonical order.
-fn render_banded(stack: &EditStack, d: &Decoded) -> (u32, u32, Vec<u8>) {
+fn render_banded(stack: &EditStack, d: &Decoded, source_id: u64) -> (u32, u32, Vec<u8>) {
     let ops = stack.ops();
     let pick = |keep: &dyn Fn(OpKind) -> bool| {
         EditStack::from_ops(ops.iter().copied().filter(|op| keep(op.kind()))).unwrap_or_default()
@@ -3001,7 +3012,7 @@ fn render_banded(stack: &EditStack, d: &Decoded) -> (u32, u32, Vec<u8>) {
     let (w, h, mut buf) = if geometry.is_empty() {
         (d.width, d.height, d.rgba.clone())
     } else {
-        fotella_edit::apply(&geometry, d.width, d.height, &d.rgba)
+        fotella_edit::apply(&geometry, d.width, d.height, &d.rgba, source_id)
     };
     let tone = pick(&|k| {
         !matches!(
@@ -3026,7 +3037,7 @@ fn render_banded(stack: &EditStack, d: &Decoded) -> (u32, u32, Vec<u8>) {
             continue;
         }
         if !banded {
-            buf = fotella_edit::apply(&stage, w, h, &buf).2;
+            buf = fotella_edit::apply(&stage, w, h, &buf, source_id).2;
             continue;
         }
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -3036,7 +3047,7 @@ fn render_banded(stack: &EditStack, d: &Decoded) -> (u32, u32, Vec<u8>) {
                 let stage = &stage;
                 s.spawn(move || {
                     let bh = (band.len() / (w as usize * 4)) as u32;
-                    let out = fotella_edit::apply(stage, w, bh, band).2;
+                    let out = fotella_edit::apply(stage, w, bh, band, source_id).2;
                     band.copy_from_slice(&out);
                 });
             }
@@ -3510,8 +3521,8 @@ mod tests {
             .chain([EditStack::from_ops(every).unwrap(), EditStack::new()]);
         for stack in stacks {
             assert_eq!(
-                render_banded(&stack, &d),
-                fotella_edit::apply(&stack, w, h, &d.rgba),
+                render_banded(&stack, &d, 0),
+                fotella_edit::apply(&stack, w, h, &d.rgba, 0),
                 "{:?}",
                 stack.ops()
             );
@@ -3562,14 +3573,14 @@ mod tests {
             rgba,
         };
         let mut stack = EditStack::new();
-        assert_eq!(sample_under(&stack, &base, 0.1, 0.5), [200, 20, 20]);
-        assert_eq!(sample_under(&stack, &base, 0.9, 0.5), [20, 20, 200]);
+        assert_eq!(sample_under(&stack, &base, 0.1, 0.5, 0), [200, 20, 20]);
+        assert_eq!(sample_under(&stack, &base, 0.9, 0.5, 0), [20, 20, 200]);
         // Turned a half turn, the shown left is the photo's right.
         stack.set(Op::Rotate(Rotate::Cw180)).unwrap();
-        assert_eq!(sample_under(&stack, &base, 0.1, 0.5), [20, 20, 200]);
+        assert_eq!(sample_under(&stack, &base, 0.1, 0.5, 0), [20, 20, 200]);
         // A quarter turn clockwise puts the photo's left side at the top.
         stack.set(Op::Rotate(Rotate::Cw90)).unwrap();
-        assert_eq!(sample_under(&stack, &base, 0.5, 0.1), [200, 20, 20]);
+        assert_eq!(sample_under(&stack, &base, 0.5, 0.1, 0), [200, 20, 20]);
         // Exposure comes before neutral balance, so the sample carries it;
         // a neutral balance already set does not.
         stack.set(Op::Exposure(1.0)).unwrap();
@@ -3578,7 +3589,7 @@ mod tests {
                 fotella_edit::neutral_balance_from_sample([200, 20, 20]),
             ))
             .unwrap();
-        let s = sample_under(&stack, &base, 0.5, 0.1);
+        let s = sample_under(&stack, &base, 0.5, 0.1, 0);
         assert!(s[0] > 200 && s[1] < 60, "brighter red, not balanced: {s:?}");
     }
 

@@ -222,11 +222,11 @@ pub fn tint(buf: &mut [u8], color: [u8; 3], amount: f32) {
 /// zero is an exact no-op. A photo fingerprint and pixel index are mixed with
 /// `seed` through SplitMix64, so repeated preview and export renders of the
 /// same operation and pixels produce identical bytes without hidden state.
-pub fn film_grain(buf: &mut [u8], width: u32, height: u32, amount: f32, seed: u64) {
+pub fn film_grain(buf: &mut [u8], width: u32, height: u32, amount: f32, seed: u64, source_id: u64) {
     if amount == 0.0 || !valid_rgba(buf, width, height) {
         return;
     }
-    let photo_hash = fnv1a64(buf) ^ ((width as u64) << 32) ^ height as u64;
+    let photo_hash = source_id;
     for (i, px) in buf.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let random = splitmix64(seed ^ photo_hash ^ (i as u64).wrapping_mul(0x9e3779b97f4a7c15));
         let unit = ((random >> 40) as f32) / 16_777_215.0;
@@ -242,6 +242,46 @@ pub fn film_grain(buf: &mut [u8], width: u32, height: u32, amount: f32, seed: u6
             px[c] = linear_to_srgb(rgb[c] + noise);
         }
     }
+}
+
+/// The grain must depend on the SOURCE PHOTO, not on the buffer it is applied to.
+/// Two different inputs with the same source id get the same noise field, so an
+/// earlier edit (exposure, crop, a different resolution) cannot reshuffle it.
+#[test]
+fn film_grain_follows_the_source_not_the_buffer() {
+    let mut a = vec![128u8; 4 * 4 * 4];
+    let mut b = vec![160u8; 4 * 4 * 4];
+    for px in b.chunks_mut(4) {
+        px[3] = 255;
+    }
+    for px in a.chunks_mut(4) {
+        px[3] = 255;
+    }
+    let (a0, b0) = (a.clone(), b.clone());
+    film_grain(&mut a, 4, 4, 0.6, 99, 0xdead_beef);
+    film_grain(&mut b, 4, 4, 0.6, 99, 0xdead_beef);
+    for i in 0..a.len() {
+        if i % 4 == 3 {
+            continue;
+        }
+        let na = i32::from(a[i]) - i32::from(a0[i]);
+        let nb = i32::from(b[i]) - i32::from(b0[i]);
+        // The noise field is source-seeded, so its sign is the same pixel for
+        // pixel. The amplitude is not: the midtone weight scales it by the pixel's
+        // own luminance, which is why a 128 grey and a 160 grey differ in size.
+        // Near-zero deltas are skipped because rounding to 8 bits can flip a sign.
+        if na.abs() >= 2 && nb.abs() >= 2 {
+            assert_eq!(
+                na.signum(),
+                nb.signum(),
+                "pixel {i}: the same source must give the same noise"
+            );
+        }
+    }
+
+    let mut c = a0.clone();
+    film_grain(&mut c, 4, 4, 0.6, 99, 0x1234_5678);
+    assert_ne!(a, c, "a different source must give different grain");
 }
 
 fn valid_rgba(buf: &[u8], width: u32, height: u32) -> bool {
@@ -378,15 +418,6 @@ fn cct_white_xyz(kelvin: f64) -> [f32; 3] {
     [(x / y) as f32, 1.0, ((1.0 - x - y) / y) as f32]
 }
 
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf29ce484222325u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
-}
-
 fn splitmix64(mut value: u64) -> u64 {
     value = value.wrapping_add(0x9e3779b97f4a7c15);
     value = (value ^ (value >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
@@ -455,8 +486,10 @@ mod tests {
             1,
         );
         let mut grain = vec![64, 96, 128, 201, 180, 160, 140, 199];
-        film_grain(&mut grain, 2, 1, 0.5, 0x1234_5678);
-        assert_eq!(grain, [79, 106, 135, 201, 178, 158, 137, 199]);
+        // Regenerated when the grain stopped hashing its input buffer: the same
+        // seed and source id now give this field regardless of what came before it.
+        film_grain(&mut grain, 2, 1, 0.5, 0x1234_5678, 7);
+        assert_eq!(grain, [37, 82, 119, 201, 171, 149, 127, 199]);
     }
 
     #[test]
@@ -488,7 +521,7 @@ mod tests {
         tint(&mut b, [40, 120, 220], 0.0);
         cases.push(b);
         let mut b = source.clone();
-        film_grain(&mut b, 2, 1, 0.0, 42);
+        film_grain(&mut b, 2, 1, 0.0, 42, 7);
         cases.push(b);
         for output in cases {
             assert_eq!(output, source);
@@ -500,8 +533,8 @@ mod tests {
         let source = [64, 96, 128, 255].repeat(16);
         let mut first = source.clone();
         let mut second = source;
-        film_grain(&mut first, 4, 4, 0.7, 9988);
-        film_grain(&mut second, 4, 4, 0.7, 9988);
+        film_grain(&mut first, 4, 4, 0.7, 9988, 11);
+        film_grain(&mut second, 4, 4, 0.7, 9988, 11);
         assert_eq!(first, second);
     }
 
