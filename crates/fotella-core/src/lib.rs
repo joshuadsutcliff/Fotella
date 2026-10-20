@@ -4,5 +4,5 @@ mod performance;
 
 pub use performance::{
     default_path, load, resolve_backend, try_load, BackendSelection, ComputeBackend,
-    PerformanceSettings, SettingsLoadError, GPU_UNAVAILABLE_REASON,
+    PerformanceSettings, PresentationSettings, Settings, SettingsLoadError, GPU_UNAVAILABLE_REASON,
 };

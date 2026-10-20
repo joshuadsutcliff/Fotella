@@ -54,7 +54,6 @@ const USAGE: &str = "usage: fotella <folder> [--index <file.sqlite>] [--thumbs <
      saturation=<0..2>,tint=<rrggbb>:<0..1>,filmgrain=<0..1>[:<seed>],neutral=<x>:<y>,reset=<op>,drag=<op>:<value>,\
      effect=sharpen|sepia|bw|warmify|filmgrain|tint|saturation|softfocus|glow|filteredbw|focalbw|graduatedtint]";
 /// The presentation preferences' file name, beside the index and thumbnails.
-const PREFS_FILE: &str = "presentation.ini";
 /// Must match the edge the gallery requests thumbnails at, or every request
 /// bypasses the cache.
 const THUMB_EDGE: u32 = gallery::THUMB_EDGE;
@@ -170,6 +169,7 @@ fn main() -> Result<()> {
 
     let (entries, folders) = library(&root, scan_and_index(&root, &index_path)?);
     let settings_path = args.settings.unwrap_or_else(fotella_core::default_path);
+    let settings_path_for_prefs = settings_path.clone();
     let (settings, settings_error) = read_settings(&settings_path);
     match &settings_error {
         None => println!("performance settings: {}", settings_path.display()),
@@ -215,7 +215,8 @@ fn main() -> Result<()> {
         edit_script: args.edit_script,
         prefs_path: Some(match args.prefs {
             Some(p) => p,
-            None => cache_dir()?.join(PREFS_FILE),
+            // One settings file for both halves of the toolbar settings menu.
+            None => settings_path_for_prefs.clone(),
         }),
         performance: gallery::Performance {
             settings,

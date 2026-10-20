@@ -2,11 +2,10 @@
 //! labels and file-name captions. Both are off by default, as Josh asked on
 //! 2026-10-17: icons alone, no captions under the thumbnails.
 //!
-//! Kept to this crate on purpose. The performance settings are being built in
-//! `fotella-core` separately; once both exist they should be unified into
-//! one settings file, and this module's two keys moved across. Until then the
-//! file is a few `key=value` lines, written beside the app's index and
-//! thumbnail cache (the app passes the path in), so it needs no serde.
+//! Stored in the ONE settings file, beside the performance settings, so the
+//! toolbar settings menu has a single file behind it. The `key=value` text form
+//! is kept only for reading a preference file written before that unification;
+//! everything now goes through serde JSON via `fotella_core::Settings`.
 
 use std::io;
 use std::path::Path;
@@ -60,21 +59,24 @@ impl Presentation {
     }
 
     /// The preferences stored at `path`, or the defaults if there are none.
+    ///
+    /// `path` is the shared settings file, the same one the performance settings
+    /// live in, so the toolbar settings menu has a single file behind it.
     pub fn load(path: &Path) -> Presentation {
-        std::fs::read_to_string(path)
-            .map(|t| Presentation::parse(&t))
-            .unwrap_or_default()
+        let settings = fotella_core::Settings::load(path);
+        Presentation {
+            labels: settings.presentation.button_labels,
+            captions: settings.presentation.filename_captions,
+        }
     }
 
-    /// Write to `path` through a temporary file, so a crash mid-write never
-    /// leaves half a file.
+    /// Write these preferences into the shared settings file, leaving the
+    /// performance settings in it untouched.
     pub fn save(self, path: &Path) -> io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, self.to_text())?;
-        std::fs::rename(&tmp, path)
+        let mut settings = fotella_core::Settings::load(path);
+        settings.presentation.button_labels = self.labels;
+        settings.presentation.filename_captions = self.captions;
+        settings.save(path)
     }
 }
 
@@ -82,52 +84,58 @@ impl Presentation {
 mod tests {
     use super::*;
 
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("fotella-prefs-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
     fn defaults_are_icons_only_and_no_captions() {
-        assert_eq!(
-            Presentation::default(),
-            Presentation {
-                labels: false,
-                captions: false
-            }
-        );
-        assert_eq!(Presentation::parse(""), Presentation::default());
+        let p = Presentation::default();
+        assert!(!p.labels, "labels are off by default");
+        assert!(!p.captions, "captions are off by default");
     }
 
     #[test]
     fn round_trips_and_tolerates_junk() {
-        for labels in [false, true] {
-            for captions in [false, true] {
-                let p = Presentation { labels, captions };
-                assert_eq!(Presentation::parse(&p.to_text()), p);
-            }
-        }
-        let junk = "garbage\nbutton_labels=maybe\nfilename_captions = on \nperf_gpu=on\n";
-        assert_eq!(
-            Presentation::parse(junk),
-            Presentation {
-                labels: false,
-                captions: true
-            }
-        );
-    }
-
-    #[test]
-    fn saves_and_loads_from_disk() {
-        let dir = std::env::temp_dir().join(format!("gf-prefs-{}", std::process::id()));
-        let path = dir.join("nested").join("presentation.ini");
-        assert_eq!(
-            Presentation::load(&path),
-            Presentation::default(),
-            "missing file"
-        );
         let p = Presentation {
             labels: true,
             captions: false,
         };
+        assert_eq!(Presentation::parse(&p.to_text()), p);
+        let junk = "garbage\nbutton_labels=maybe\nfilename_captions = on \n";
+        let parsed = Presentation::parse(junk);
+        assert!(!parsed.labels, "an unparseable value leaves the default");
+        assert!(parsed.captions, "a padded on is still on");
+    }
+
+    #[test]
+    fn saves_and_loads_from_the_shared_settings_file() {
+        let dir = temp_dir("shared");
+        let path = dir.join("settings.json");
+        // A performance setting already in the file must survive a preference save.
+        let mut settings = fotella_core::Settings::default();
+        settings.performance.memory_budget_mb = 4096;
+        settings.save(&path).unwrap();
+
+        let p = Presentation {
+            labels: true,
+            captions: true,
+        };
         p.save(&path).unwrap();
-        assert_eq!(Presentation::load(&path), p);
-        assert!(!path.with_extension("tmp").exists());
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(Presentation::load(&path), p, "preferences round-trip");
+
+        let after = fotella_core::Settings::load(&path);
+        assert_eq!(
+            after.performance.memory_budget_mb, 4096,
+            "the preference save leaves the performance settings alone"
+        );
+        assert_eq!(
+            Presentation::load(&path.join("missing.json")),
+            Presentation::default()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -70,6 +70,77 @@ impl PerformanceSettings {
     }
 }
 
+/// Presentation preferences: the toolbar settings menu's two toggles.
+///
+/// These used to live in their own `key=value` file in the ui crate. They are
+/// here, beside the performance settings, because the toolbar settings menu is
+/// one place and a user expects one file behind it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PresentationSettings {
+    /// Show a text label beside every icon button.
+    pub button_labels: bool,
+    /// Show a file-name caption under every grid thumbnail.
+    pub filename_captions: bool,
+}
+
+/// The one settings file: performance and presentation together.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub performance: PerformanceSettings,
+    pub presentation: PresentationSettings,
+}
+
+impl Settings {
+    /// Load the file, falling back to defaults for a missing or malformed one.
+    pub fn load(path: &Path) -> Self {
+        Self::try_load(path).unwrap_or_default()
+    }
+
+    /// Load and validate, keeping the reason on failure.
+    ///
+    /// A machine set up before the settings were unified has `performance.json`
+    /// rather than `settings.json`; that file still parses, with presentation
+    /// taking its defaults, so nothing is lost by the rename.
+    pub fn try_load(path: &Path) -> Result<Self, SettingsLoadError> {
+        let path = if path.exists() {
+            path.to_path_buf()
+        } else {
+            let legacy = path.with_file_name("performance.json");
+            if legacy.exists() {
+                legacy
+            } else {
+                path.to_path_buf()
+            }
+        };
+        let bytes = std::fs::read(&path).map_err(SettingsLoadError::Io)?;
+        let settings =
+            serde_json::from_slice::<Self>(&bytes).map_err(SettingsLoadError::InvalidJson)?;
+        settings
+            .performance
+            .validate()
+            .map_err(SettingsLoadError::InvalidValue)?;
+        Ok(settings)
+    }
+
+    /// Write through a temporary file, so a short write never replaces a good file.
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        self.performance.validate().map_err(std::io::Error::other)?;
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, bytes)?;
+        #[cfg(target_os = "windows")]
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
+        std::fs::rename(tmp, path)
+    }
+}
+
 /// A typed settings-read failure. [`load`] converts every variant to defaults;
 /// [`try_load`] lets a caller display the reason.
 #[derive(Debug)]
@@ -120,7 +191,7 @@ pub fn load(path: &Path) -> PerformanceSettings {
 pub fn default_path() -> PathBuf {
     #[cfg(target_os = "windows")]
     if let Some(root) = std::env::var_os("APPDATA") {
-        return PathBuf::from(root).join("Fotella").join("performance.json");
+        return PathBuf::from(root).join("Fotella").join("settings.json");
     }
 
     #[cfg(target_os = "macos")]
@@ -129,19 +200,19 @@ pub fn default_path() -> PathBuf {
             .join("Library")
             .join("Application Support")
             .join("Fotella")
-            .join("performance.json");
+            .join("settings.json");
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         if let Some(root) = std::env::var_os("XDG_CONFIG_HOME") {
-            return PathBuf::from(root).join("fotella").join("performance.json");
+            return PathBuf::from(root).join("fotella").join("settings.json");
         }
         if let Some(home) = std::env::var_os("HOME") {
             return PathBuf::from(home)
                 .join(".config")
                 .join("fotella")
-                .join("performance.json");
+                .join("settings.json");
         }
     }
 
