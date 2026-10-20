@@ -65,7 +65,7 @@ pub enum ExportMetadata {
 /// This is the "record of what was applied and what the original values were"
 /// the build brief asks for. Reversing an edit is `stack.restore(applied)`,
 /// which needs no inverse maths because the prior value is stored verbatim.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Applied {
     /// The operation that is now in force after this edit.
     pub op: Op,
@@ -123,7 +123,7 @@ impl EditStack {
 
     /// The current operation of a given kind, if any.
     pub fn get(&self, kind: OpKind) -> Option<Op> {
-        self.ops.iter().copied().find(|o| o.kind() == kind)
+        self.ops.iter().find(|o| o.kind() == kind).cloned()
     }
 
     /// Set an operation, validating it against its local bounds first.
@@ -145,11 +145,11 @@ impl EditStack {
         // Remove any existing op of this kind.
         self.ops.retain(|o| o.kind() != kind);
         if !op.is_identity() {
-            self.ops.push(op);
+            self.ops.push(op.clone());
             self.canonicalize();
         }
         let applied = Applied { op, previous };
-        self.journal.push(applied);
+        self.journal.push(applied.clone());
         // A new edit invalidates any undone history: a subsequent redo must not
         // land on top of an unrelated change. This is standard editor
         // behaviour and keeps the redo stack meaningful.
@@ -174,7 +174,7 @@ impl EditStack {
     pub fn restore(&mut self, applied: &Applied) -> Result<()> {
         let kind = applied.op.kind();
         self.ops.retain(|o| o.kind() != kind);
-        if let Some(prev) = applied.previous {
+        if let Some(prev) = &applied.previous {
             if !prev.is_identity() {
                 self.ops.push(prev.validate()?);
                 self.canonicalize();
@@ -198,7 +198,7 @@ impl EditStack {
             Some(applied) => {
                 self.restore(&applied)?;
                 // Remember the undone edit so it can be re-applied by redo.
-                self.redo.push(applied);
+                self.redo.push(applied.clone());
                 Ok(Some(applied))
             }
             None => Ok(None),
@@ -226,7 +226,7 @@ impl EditStack {
         match self.redo.pop() {
             Some(applied) => {
                 self.reapply(&applied)?;
-                self.journal.push(applied);
+                self.journal.push(applied.clone());
                 Ok(Some(applied))
             }
             None => Ok(None),

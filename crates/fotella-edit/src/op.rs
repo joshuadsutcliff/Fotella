@@ -223,7 +223,7 @@ impl Levels {
 
 /// Manual red-eye reduction: up to [`MAX_RED_EYE_REGIONS`] normalised
 /// rectangles (the same `x, y, w, h` rules as [`CropRect`]) and one strength in
-/// `[0, 1]`. Copy-able fixed-capacity storage keeps [`Op`] `Copy`.
+/// `[0, 1]`. Fixed-capacity storage keeps the op small and `Copy`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RedEye {
     strength: f32,
@@ -702,6 +702,659 @@ impl FilmGrain {
     }
 }
 
+/// Longest text string a [`TextBox`] holds, in UTF-8 bytes.
+pub const MAX_TEXT_BYTES: usize = 1024;
+
+/// Longest font family name a [`TextBox`] holds, in UTF-8 bytes.
+pub const MAX_FONT_FAMILY_BYTES: usize = 128;
+
+/// How the lines of a multi-line [`TextBox`] line up against each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextAlign {
+    /// Lines share a left edge.
+    Left,
+    /// Lines share a centre.
+    Center,
+    /// Lines share a right edge.
+    Right,
+}
+
+impl TextAlign {
+    /// The stable word the sidecar stores.
+    pub fn key(self) -> &'static str {
+        match self {
+            TextAlign::Left => "left",
+            TextAlign::Center => "center",
+            TextAlign::Right => "right",
+        }
+    }
+
+    /// Parse the word [`key`](Self::key) writes.
+    pub fn from_key(key: &str) -> Option<TextAlign> {
+        [TextAlign::Left, TextAlign::Center, TextAlign::Right]
+            .into_iter()
+            .find(|a| a.key() == key)
+    }
+}
+
+/// One box of text drawn over the finished photo.
+///
+/// Every field is something the edit screen authors: the string, the font
+/// family, the box centre `(x, y)` as fractions of the image width and height,
+/// the size in points, the clockwise rotation in radians about the centre, the
+/// fill and outline colours as ARGB, the outline width as a fraction of the
+/// font size, the numeric weight and the line alignment. A size of `pt` points
+/// draws an em of `pt / 360` of the image's longer side, the same scale the
+/// decoded Picasa record uses, so a preview and a full-size export agree.
+///
+/// The family is stored exactly as chosen. A family the host lacks falls back
+/// at render time and is never rewritten here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextBox {
+    text: String,
+    family: String,
+    x: f32,
+    y: f32,
+    size: f32,
+    rotation: f32,
+    fill: u32,
+    outline: u32,
+    outline_width: f32,
+    weight: u16,
+    align: TextAlign,
+}
+
+impl TextBox {
+    /// The family a new box starts with.
+    pub const DEFAULT_FAMILY: &'static str = "Arial";
+    /// The size in points a new box starts with.
+    pub const DEFAULT_SIZE: f32 = 24.0;
+    /// Inclusive size bounds in points.
+    pub const SIZE_BOUNDS: Bounds = Bounds {
+        min: 1.0,
+        max: 400.0,
+        identity: TextBox::DEFAULT_SIZE,
+    };
+    /// Inclusive bounds for the centre coordinates. A box may sit partly or
+    /// wholly off the frame, as Picasa allowed; the render clips it.
+    pub const POSITION_BOUNDS: Bounds = Bounds {
+        min: -2.0,
+        max: 3.0,
+        identity: 0.5,
+    };
+    /// Inclusive rotation bounds in radians, one turn either way.
+    pub const ROTATION_BOUNDS: Bounds = Bounds {
+        min: -std::f32::consts::TAU,
+        max: std::f32::consts::TAU,
+        identity: 0.0,
+    };
+    /// Inclusive outline width bounds, as a fraction of the font size.
+    pub const OUTLINE_WIDTH_BOUNDS: Bounds = Bounds {
+        min: 0.0,
+        max: 0.25,
+        identity: 0.0,
+    };
+
+    /// A centred box with the given string and family, white fill, black
+    /// outline, regular weight and centred lines. The string may be empty
+    /// (an empty box is the identity and is not stored); both strings must fit
+    /// [`MAX_TEXT_BYTES`] and [`MAX_FONT_FAMILY_BYTES`], and the family must
+    /// not be blank.
+    pub fn new(text: &str, family: &str) -> Result<Self> {
+        let out = Self {
+            text: text.to_string(),
+            family: family.to_string(),
+            x: 0.5,
+            y: 0.5,
+            size: Self::DEFAULT_SIZE,
+            rotation: 0.0,
+            fill: 0xFFFF_FFFF,
+            outline: 0xFF00_0000,
+            outline_width: 0.06,
+            weight: 400,
+            align: TextAlign::Center,
+        };
+        out.check()?;
+        Ok(out)
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.text.len() > MAX_TEXT_BYTES {
+            return Err(EditError::InvalidText("text is too long"));
+        }
+        if self.family.len() > MAX_FONT_FAMILY_BYTES {
+            return Err(EditError::InvalidText("font family is too long"));
+        }
+        if self.family.trim().is_empty() {
+            return Err(EditError::InvalidText("font family is blank"));
+        }
+        Self::POSITION_BOUNDS.check("text", self.x)?;
+        Self::POSITION_BOUNDS.check("text", self.y)?;
+        Self::SIZE_BOUNDS.check("text", self.size)?;
+        Self::ROTATION_BOUNDS.check("text", self.rotation)?;
+        Self::OUTLINE_WIDTH_BOUNDS.check("text", self.outline_width)?;
+        if !(100..=900).contains(&self.weight) {
+            return Err(EditError::OutOfBounds {
+                op: "text",
+                value: f32::from(self.weight),
+                min: 100.0,
+                max: 900.0,
+            });
+        }
+        Ok(())
+    }
+
+    fn checked(self) -> Result<Self> {
+        self.check()?;
+        Ok(self)
+    }
+
+    /// The same box with a new string.
+    pub fn with_text(self, text: &str) -> Result<Self> {
+        Self {
+            text: text.to_string(),
+            ..self
+        }
+        .checked()
+    }
+
+    /// The same box with a new font family.
+    pub fn with_family(self, family: &str) -> Result<Self> {
+        Self {
+            family: family.to_string(),
+            ..self
+        }
+        .checked()
+    }
+
+    /// The same box centred at `(x, y)`, fractions of width and height.
+    pub fn with_position(self, x: f32, y: f32) -> Result<Self> {
+        Self { x, y, ..self }.checked()
+    }
+
+    /// The same box at a new size in points.
+    pub fn with_size(self, size: f32) -> Result<Self> {
+        Self { size, ..self }.checked()
+    }
+
+    /// The same box turned to `rotation` radians, clockwise.
+    pub fn with_rotation(self, rotation: f32) -> Result<Self> {
+        Self { rotation, ..self }.checked()
+    }
+
+    /// The same box with a new ARGB fill.
+    pub fn with_fill(self, fill: u32) -> Result<Self> {
+        Self { fill, ..self }.checked()
+    }
+
+    /// The same box with a new ARGB outline colour.
+    pub fn with_outline(self, outline: u32) -> Result<Self> {
+        Self { outline, ..self }.checked()
+    }
+
+    /// The same box with a new outline width, a fraction of the font size.
+    pub fn with_outline_width(self, outline_width: f32) -> Result<Self> {
+        Self {
+            outline_width,
+            ..self
+        }
+        .checked()
+    }
+
+    /// The same box at a new numeric weight, `100..=900`.
+    pub fn with_weight(self, weight: u16) -> Result<Self> {
+        Self { weight, ..self }.checked()
+    }
+
+    /// The same box with a new line alignment.
+    pub fn with_align(self, align: TextAlign) -> Result<Self> {
+        Self { align, ..self }.checked()
+    }
+
+    /// The string drawn.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The font family as chosen, never the render-time substitute.
+    pub fn family(&self) -> &str {
+        &self.family
+    }
+
+    /// Box centre as fractions of the image width and height.
+    pub fn position(&self) -> [f32; 2] {
+        [self.x, self.y]
+    }
+
+    /// Size in points.
+    pub fn size(&self) -> f32 {
+        self.size
+    }
+
+    /// Clockwise rotation in radians.
+    pub fn rotation(&self) -> f32 {
+        self.rotation
+    }
+
+    /// Fill colour, ARGB.
+    pub fn fill(&self) -> u32 {
+        self.fill
+    }
+
+    /// Outline colour, ARGB.
+    pub fn outline(&self) -> u32 {
+        self.outline
+    }
+
+    /// Outline width as a fraction of the font size. Zero draws no outline.
+    pub fn outline_width(&self) -> f32 {
+        self.outline_width
+    }
+
+    /// Numeric font weight, `100..=900`.
+    pub fn weight(&self) -> u16 {
+        self.weight
+    }
+
+    /// Line alignment.
+    pub fn align(&self) -> TextAlign {
+        self.align
+    }
+
+    /// Whether the box draws nothing because its string is empty.
+    pub fn is_identity(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    /// Decode Picasa's legacy `text=` value, the part after `text=`, into a
+    /// box. A one-way courtesy read: Fotella never writes this record.
+    ///
+    /// The value is `1;<len>;<strlen>;<string>;<family>;<x>,<y>,<size>,<rot>;
+    /// v1,<fill>,<outline>,...,<weight>,...;;`. The string is read by its byte
+    /// length, so a `;` inside it does not split it. `size` is points over 360
+    /// and the colours are ARGB in decimal. Fields Fotella cannot interpret are
+    /// skipped. Returns `None` for anything that does not have this shape.
+    pub fn from_picasa_record(value: &str) -> Option<TextBox> {
+        let rest = value.trim().strip_prefix("1;")?;
+        let (_, rest) = rest.split_once(';')?;
+        let (strlen, rest) = rest.split_once(';')?;
+        let strlen: usize = strlen.trim().parse().ok()?;
+        let text = rest.get(..strlen)?;
+        let rest = rest.get(strlen..)?.strip_prefix(';')?;
+        let (family, rest) = rest.split_once(';')?;
+        let (geometry, rest) = rest.split_once(';')?;
+        let geometry = geometry
+            .split(',')
+            .map(|p| p.trim().parse::<f32>().ok())
+            .collect::<Option<Vec<_>>>()?;
+        let [x, y, size, rotation] = geometry[..] else {
+            return None;
+        };
+        let style = rest.split(';').next()?;
+        let style: Vec<&str> = style.split(',').map(str::trim).collect();
+        if style.first() != Some(&"v1") || style.len() < 8 {
+            return None;
+        }
+        let fill = style[1].parse::<u32>().ok()?;
+        let outline = style[2].parse::<u32>().ok()?;
+        let weight = style[7].parse::<u16>().ok()?;
+        TextBox::new(text, family)
+            .and_then(|b| b.with_position(x, y))
+            .and_then(|b| b.with_size(size * 360.0))
+            .and_then(|b| b.with_rotation(rotation))
+            .and_then(|b| b.with_fill(fill))
+            .and_then(|b| b.with_outline(outline))
+            .and_then(|b| b.with_weight(weight.clamp(100, 900)))
+            .ok()
+    }
+
+    fn serialize(&self) -> String {
+        format!(
+            "text({},{},{},{},{},{},{:08x},{:08x},{},{},{})",
+            escape(&self.text),
+            escape(&self.family),
+            fmt(self.x),
+            fmt(self.y),
+            fmt(self.size),
+            fmt(self.rotation),
+            self.fill,
+            self.outline,
+            fmt(self.outline_width),
+            self.weight,
+            self.align.key()
+        )
+    }
+
+    fn parse(value: &str) -> Result<TextBox> {
+        let bad = || EditError::Parse(value.to_string());
+        let inner = parse_wrapped(value, "text").ok_or_else(bad)?;
+        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+        if parts.len() != 11 {
+            return Err(bad());
+        }
+        let float = |p: &str| p.parse::<f32>().map_err(|_| bad());
+        let argb = |p: &str| {
+            if p.len() == 8 && p.bytes().all(|b| b.is_ascii_hexdigit()) {
+                u32::from_str_radix(p, 16).map_err(|_| bad())
+            } else {
+                Err(bad())
+            }
+        };
+        Ok(TextBox {
+            text: unescape(parts[0]).ok_or_else(bad)?,
+            family: unescape(parts[1]).ok_or_else(bad)?,
+            x: float(parts[2])?,
+            y: float(parts[3])?,
+            size: float(parts[4])?,
+            rotation: float(parts[5])?,
+            fill: argb(parts[6])?,
+            outline: argb(parts[7])?,
+            outline_width: float(parts[8])?,
+            weight: parts[9].parse::<u16>().map_err(|_| bad())?,
+            align: TextAlign::from_key(parts[10]).ok_or_else(bad)?,
+        })
+    }
+}
+
+/// Percent-encode a string so it holds only ASCII letters, digits, `.`, `_`
+/// and `-`. Everything the sidecar grammar reserves (`,` between fields, `)`
+/// closing the value, `:` in the undo journal, line breaks in the INI file,
+/// spaces the field parser trims) is encoded, as is any non-ASCII byte, so a
+/// stored string survives every layer byte for byte.
+fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Reverse [`escape`]. `None` for a malformed escape or non-UTF-8 result.
+fn unescape(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = s.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Longest list of patches one [`RetouchStack`] holds.
+///
+/// Capped at 64 because the undo journal is quadratic in patch count: each
+/// journal entry stores the whole list before an edit and the whole list after
+/// it, so n adds leave about `n * (n + 1)` patch records in the sidecar. At 64
+/// that is about 200 KB with the edit screen's 4-place coordinates and under
+/// 300 KB at full precision; past 64 spots a photo is no longer spot healing.
+pub const MAX_RETOUCH_PATCHES: usize = 64;
+
+/// The render contract a stored retouch record was written under, written as
+/// the first field of the record. Version 1 interpolates and blends in linear
+/// light over the RGBA8 buffer. A change to that maths that would alter an
+/// existing photo's render must write a new version, and a reader refuses a
+/// version it does not know rather than render it with the wrong maths.
+pub const RETOUCH_RENDER_VERSION: u32 = 1;
+
+/// One clone-heal patch: copy a disc of the photo from `source` to `target`,
+/// feathered into what is already there.
+///
+/// Both points are fractions of the width and height of the ORIGINAL frame,
+/// the decoded, EXIF-oriented photo before any rotate, crop or straighten, so
+/// a patch stays on its blemish when an earlier geometry edit changes later.
+/// The renderer maps them into the current frame (see
+/// [`FrameMap`](crate::render::FrameMap)). `radius` is a fraction of half the
+/// original frame's longer side, so a patch stays round on a non-square photo
+/// and is the same size in pixels after any crop. `feather` is the soft edge
+/// as a fraction of the radius and `opacity` how fully the source replaces the
+/// target.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Patch {
+    target: [f32; 2],
+    source: [f32; 2],
+    radius: f32,
+    feather: f32,
+    opacity: f32,
+}
+
+impl Patch {
+    /// Inclusive bounds for each coordinate. A disc may sit partly or wholly
+    /// off the frame; the render clips the target and gives the missing source
+    /// no coverage.
+    pub const POSITION_BOUNDS: Bounds = Bounds {
+        min: -0.5,
+        max: 1.5,
+        identity: 0.5,
+    };
+    /// Inclusive radius bounds, a fraction of half the longer side.
+    pub const RADIUS_BOUNDS: Bounds = Bounds {
+        min: 0.002,
+        max: 0.5,
+        identity: 0.05,
+    };
+    /// Inclusive feather bounds, a fraction of the radius. The floor is not
+    /// zero: a zero feather would put both smoothstep edges on the radius and
+    /// divide by zero.
+    pub const FEATHER_BOUNDS: Bounds = Bounds {
+        min: fotella_image::RETOUCH_MIN_FEATHER,
+        max: 1.0,
+        identity: 0.5,
+    };
+    /// Inclusive opacity bounds.
+    pub const OPACITY_BOUNDS: Bounds = Bounds {
+        min: 0.0,
+        max: 1.0,
+        identity: 1.0,
+    };
+
+    /// Build a patch. Every field must be finite and inside its bounds; a value
+    /// outside them is rejected, never clamped.
+    pub fn new(
+        target: [f32; 2],
+        source: [f32; 2],
+        radius: f32,
+        feather: f32,
+        opacity: f32,
+    ) -> Result<Self> {
+        let out = Self {
+            target,
+            source,
+            radius,
+            feather,
+            opacity,
+        };
+        out.check()?;
+        Ok(out)
+    }
+
+    fn check(&self) -> Result<()> {
+        for v in self.target.iter().chain(&self.source) {
+            Self::POSITION_BOUNDS.check("retouch", *v)?;
+        }
+        Self::RADIUS_BOUNDS.check("retouch", self.radius)?;
+        Self::FEATHER_BOUNDS.check("retouch", self.feather)?;
+        Self::OPACITY_BOUNDS.check("retouch", self.opacity)?;
+        Ok(())
+    }
+
+    /// Centre of the healed disc, fractions of the original frame.
+    pub fn target(&self) -> [f32; 2] {
+        self.target
+    }
+
+    /// Centre of the sampled disc, fractions of the original frame.
+    pub fn source(&self) -> [f32; 2] {
+        self.source
+    }
+
+    /// Radius, a fraction of half the original frame's longer side.
+    pub fn radius(&self) -> f32 {
+        self.radius
+    }
+
+    /// Soft edge, a fraction of the radius.
+    pub fn feather(&self) -> f32 {
+        self.feather
+    }
+
+    /// How fully the source replaces the target, `[0, 1]`.
+    pub fn opacity(&self) -> f32 {
+        self.opacity
+    }
+}
+
+/// The ordered patches on one photo, carried behind the one
+/// [`OpKind::Retouch`] slot the stack allows, as [`RedEye`] carries its
+/// regions. Order is application order: each patch samples the photo with
+/// every earlier patch already applied, so a later patch can clone over an
+/// earlier one. An empty list is the identity and is never stored.
+///
+/// Adding or removing a patch is one [`EditStack::set`](crate::EditStack::set)
+/// of the next whole list, so each is one undo step.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RetouchStack {
+    patches: Vec<Patch>,
+}
+
+impl RetouchStack {
+    /// An empty list, the identity.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Build from patches in application order. More than
+    /// [`MAX_RETOUCH_PATCHES`] is rejected.
+    pub fn from_patches(patches: Vec<Patch>) -> Result<Self> {
+        let out = Self { patches };
+        out.check()?;
+        Ok(out)
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.patches.len() > MAX_RETOUCH_PATCHES {
+            return Err(EditError::InvalidRetouch("too many retouch patches"));
+        }
+        for patch in &self.patches {
+            patch.check()?;
+        }
+        Ok(())
+    }
+
+    /// Append a patch, rejecting it when the list is full.
+    pub fn push(&mut self, patch: Patch) -> Result<()> {
+        if self.patches.len() >= MAX_RETOUCH_PATCHES {
+            return Err(EditError::InvalidRetouch("too many retouch patches"));
+        }
+        patch.check()?;
+        self.patches.push(patch);
+        Ok(())
+    }
+
+    /// The same list with one more patch at the end.
+    pub fn with_patch(mut self, patch: Patch) -> Result<Self> {
+        self.push(patch)?;
+        Ok(self)
+    }
+
+    /// Remove and return the patch at `index`, or `None` past the end. The
+    /// patches after it move up one and now sample without it.
+    pub fn remove(&mut self, index: usize) -> Option<Patch> {
+        (index < self.patches.len()).then(|| self.patches.remove(index))
+    }
+
+    /// The same list without the patch at `index`.
+    pub fn without(mut self, index: usize) -> Self {
+        self.remove(index);
+        self
+    }
+
+    /// The patches in application order.
+    pub fn patches(&self) -> &[Patch] {
+        &self.patches
+    }
+
+    /// Number of patches.
+    pub fn len(&self) -> usize {
+        self.patches.len()
+    }
+
+    /// Whether there are no patches.
+    pub fn is_empty(&self) -> bool {
+        self.patches.is_empty()
+    }
+
+    /// Whether this changes nothing: no patches.
+    pub fn is_identity(&self) -> bool {
+        self.patches.is_empty()
+    }
+
+    /// `retouch(<version>;<patch>;<patch>...)`, each patch
+    /// `tx,ty,sx,sy,radius,feather,opacity`.
+    fn serialize(&self) -> String {
+        let mut text = format!("retouch({RETOUCH_RENDER_VERSION}");
+        for p in &self.patches {
+            text.push_str(&format!(
+                ";{},{},{},{},{},{},{}",
+                fmt(p.target[0]),
+                fmt(p.target[1]),
+                fmt(p.source[0]),
+                fmt(p.source[1]),
+                fmt(p.radius),
+                fmt(p.feather),
+                fmt(p.opacity)
+            ));
+        }
+        text.push(')');
+        text
+    }
+
+    /// Parse [`serialize`](Self::serialize)'s form. Strict: an unknown render
+    /// version, a patch without exactly seven numbers, a value out of bounds
+    /// or more than [`MAX_RETOUCH_PATCHES`] patches is an error. The patch
+    /// count is checked before anything is allocated for it.
+    fn parse(value: &str) -> Result<Self> {
+        let bad = || EditError::Parse(value.to_string());
+        let inner = parse_wrapped(value, "retouch").ok_or_else(bad)?;
+        if inner.split(';').count() > MAX_RETOUCH_PATCHES + 1 {
+            return Err(bad());
+        }
+        let mut groups = inner.split(';');
+        let version = groups
+            .next()
+            .ok_or_else(bad)?
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| bad())?;
+        if version != RETOUCH_RENDER_VERSION {
+            return Err(bad());
+        }
+        let mut patches = Vec::new();
+        for group in groups {
+            let f = group
+                .split(',')
+                .map(|p| p.trim().parse::<f32>())
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|_| bad())?;
+            let [tx, ty, sx, sy, radius, feather, opacity] = f[..] else {
+                return Err(bad());
+            };
+            patches.push(Patch::new([tx, ty], [sx, sy], radius, feather, opacity)?);
+        }
+        Self::from_patches(patches)
+    }
+}
+
 impl Rotate {
     /// The number of clockwise quarter turns, `0..=3`, as Picasa stores it.
     pub fn quarter_turns(self) -> u8 {
@@ -738,7 +1391,7 @@ impl Rotate {
 /// [`Op::SoftFocus`] and [`Op::Glow`] are neither pixel-local nor positional
 /// bands: they blur across neighbouring rows, so they run as a whole-buffer
 /// stage after Tint and before film grain, and callers must not band them.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Op {
     /// Fixed 90-degree orientation.
     Rotate(Rotate),
@@ -748,6 +1401,9 @@ pub enum Op {
     Straighten(f32),
     /// Manual red-eye reduction over up to eight regions.
     RedEye(RedEye),
+    /// Clone-heal patches, in order. A whole-buffer op: a patch reads a
+    /// source disc that can sit in another row band, so never band it.
+    Retouch(RetouchStack),
     /// Linear-light black and white points (Auto Contrast).
     Levels(Levels),
     /// Exposure in stops, `[-5, 5]`, identity `0`.
@@ -789,6 +1445,9 @@ pub enum Op {
     Glow(Glow),
     /// Deterministic monochrome grain.
     FilmGrain(FilmGrain),
+    /// A box of text composited over the finished photo. A whole-buffer op:
+    /// a rotated glyph crosses row bands, so never render it in bands.
+    Text(TextBox),
 }
 
 /// The kind of an [`Op`] without its value. Used to query bounds, the stable
@@ -804,6 +1463,8 @@ pub enum OpKind {
     Straighten,
     /// See [`Op::RedEye`].
     RedEye,
+    /// See [`Op::Retouch`].
+    Retouch,
     /// See [`Op::Levels`].
     Levels,
     /// See [`Op::Exposure`].
@@ -842,6 +1503,8 @@ pub enum OpKind {
     Glow,
     /// See [`Op::FilmGrain`].
     FilmGrain,
+    /// See [`Op::Text`].
+    Text,
 }
 
 /// The colour model the linear-light ops compute in: linear-light sRGB with
@@ -871,16 +1534,19 @@ impl OpKind {
     }
 
     /// Every operation kind, in canonical pipeline order: geometry first
-    /// (rotate, crop, straighten), then red eye (so it reads source colours)
+    /// (rotate, crop, straighten), then red eye (so it reads source colours),
+    /// retouch (so every tone, colour and effect op sees one healed photo)
     /// and levels, then tone and colour, then the two
     /// whole-buffer blurs (soft focus, then glow, so the bloom is not blurred
-    /// twice), with film grain last. A deterministic order
+    /// twice), then film grain, with text last so it is never toned, blurred
+    /// or grained. A deterministic order
     /// means a serialised stack is stable and two equal stacks compare equal.
-    pub const ALL: [OpKind; 23] = [
+    pub const ALL: [OpKind; 25] = [
         OpKind::Rotate,
         OpKind::Crop,
         OpKind::Straighten,
         OpKind::RedEye,
+        OpKind::Retouch,
         OpKind::Levels,
         OpKind::Exposure,
         OpKind::Contrast,
@@ -900,6 +1566,7 @@ impl OpKind {
         OpKind::SoftFocus,
         OpKind::Glow,
         OpKind::FilmGrain,
+        OpKind::Text,
     ];
 
     /// The stable lower-case key used in the sidecar serialisation. These are
@@ -912,6 +1579,7 @@ impl OpKind {
             OpKind::Crop => "crop",
             OpKind::Straighten => "straighten",
             OpKind::RedEye => "redeye",
+            OpKind::Retouch => "retouch",
             OpKind::Levels => "levels",
             OpKind::Exposure => "exposure",
             OpKind::Contrast => "contrast",
@@ -931,6 +1599,7 @@ impl OpKind {
             OpKind::SoftFocus => "softfocus",
             OpKind::Glow => "glow",
             OpKind::FilmGrain => "filmgrain",
+            OpKind::Text => "text",
         }
     }
 
@@ -949,7 +1618,9 @@ impl OpKind {
             | OpKind::Crop
             | OpKind::NeutralBalance
             | OpKind::RedEye
-            | OpKind::Levels => None,
+            | OpKind::Retouch
+            | OpKind::Levels
+            | OpKind::Text => None,
             OpKind::Straighten => b(-45.0, 45.0, 0.0),
             OpKind::Exposure => b(-5.0, 5.0, 0.0),
             OpKind::Contrast => b(0.0, 2.0, 1.0),
@@ -983,6 +1654,7 @@ impl Op {
             Op::Crop(_) => OpKind::Crop,
             Op::Straighten(_) => OpKind::Straighten,
             Op::RedEye(_) => OpKind::RedEye,
+            Op::Retouch(_) => OpKind::Retouch,
             Op::Levels(_) => OpKind::Levels,
             Op::Exposure(_) => OpKind::Exposure,
             Op::Contrast(_) => OpKind::Contrast,
@@ -1002,6 +1674,7 @@ impl Op {
             Op::Sepia(_) => OpKind::Sepia,
             Op::Tint(_) => OpKind::Tint,
             Op::FilmGrain(_) => OpKind::FilmGrain,
+            Op::Text(_) => OpKind::Text,
         }
     }
 
@@ -1010,54 +1683,63 @@ impl Op {
     /// rotate is always valid.
     pub fn validate(&self) -> Result<Op> {
         match self {
-            Op::Rotate(_) => Ok(*self),
+            Op::Rotate(_) => Ok(self.clone()),
             Op::Crop(r) => {
                 r.validate()?;
-                Ok(*self)
+                Ok(self.clone())
             }
             Op::Straighten(v) => {
                 OpKind::Straighten
                     .bounds()
                     .unwrap()
                     .check("straighten", *v)?;
-                Ok(*self)
+                Ok(self.clone())
             }
             Op::RedEye(v) => {
                 v.check()?;
-                Ok(*self)
+                Ok(self.clone())
+            }
+            Op::Retouch(v) => {
+                v.check()?;
+                Ok(self.clone())
             }
             Op::Levels(v) => {
                 v.check()?;
-                Ok(*self)
+                Ok(self.clone())
             }
             Op::Exposure(v) => {
                 OpKind::Exposure.bounds().unwrap().check("exposure", *v)?;
-                Ok(*self)
+                Ok(self.clone())
             }
             Op::Contrast(v) => {
                 OpKind::Contrast.bounds().unwrap().check("contrast", *v)?;
-                Ok(*self)
+                Ok(self.clone())
             }
             Op::WhiteBalance(v) => {
                 OpKind::WhiteBalance
                     .bounds()
                     .unwrap()
                     .check("whitebalance", *v)?;
-                Ok(*self)
+                Ok(self.clone())
             }
             Op::Saturation(v) => {
                 OpKind::Saturation
                     .bounds()
                     .unwrap()
                     .check("saturation", *v)?;
-                Ok(*self)
+                Ok(self.clone())
             }
-            Op::FillLight(v) => validate_scalar(*self, OpKind::FillLight, "filllight", *v),
-            Op::Highlights(v) => validate_scalar(*self, OpKind::Highlights, "highlights", *v),
-            Op::Shadows(v) => validate_scalar(*self, OpKind::Shadows, "shadows", *v),
-            Op::ColorTemperature(v) => {
-                validate_scalar(*self, OpKind::ColorTemperature, "colortemperature", *v)
+            Op::FillLight(v) => validate_scalar(self.clone(), OpKind::FillLight, "filllight", *v),
+            Op::Highlights(v) => {
+                validate_scalar(self.clone(), OpKind::Highlights, "highlights", *v)
             }
+            Op::Shadows(v) => validate_scalar(self.clone(), OpKind::Shadows, "shadows", *v),
+            Op::ColorTemperature(v) => validate_scalar(
+                self.clone(),
+                OpKind::ColorTemperature,
+                "colortemperature",
+                *v,
+            ),
             Op::NeutralBalance(v) => {
                 for gain in [v.l, v.m, v.s] {
                     if !gain.is_finite() || !(0.25..=4.0).contains(&gain) {
@@ -1069,40 +1751,48 @@ impl Op {
                         });
                     }
                 }
-                Ok(*self)
+                Ok(self.clone())
             }
-            Op::Sharpen(v) => validate_scalar(*self, OpKind::Sharpen, "sharpen", *v),
-            Op::Sepia(v) => validate_scalar(*self, OpKind::Sepia, "sepia", *v),
-            Op::FilteredBw(v) => validate_scalar(*self, OpKind::FilteredBw, "filteredbw", v.amount),
+            Op::Sharpen(v) => validate_scalar(self.clone(), OpKind::Sharpen, "sharpen", *v),
+            Op::Sepia(v) => validate_scalar(self.clone(), OpKind::Sepia, "sepia", *v),
+            Op::FilteredBw(v) => {
+                validate_scalar(self.clone(), OpKind::FilteredBw, "filteredbw", v.amount)
+            }
             Op::FocalBw(v) => {
                 for value in [v.amount, v.size, v.sharpness, v.cx, v.cy] {
                     OpKind::FocalBw.bounds().unwrap().check("focalbw", value)?;
                 }
-                Ok(*self)
+                Ok(self.clone())
             }
             Op::SoftFocus(v) => {
                 let bounds = OpKind::SoftFocus.bounds().unwrap();
                 for value in [v.amount, v.size, v.sharpness, v.cx, v.cy] {
                     bounds.check("softfocus", value)?;
                 }
-                Ok(*self)
+                Ok(self.clone())
             }
             Op::Glow(v) => {
                 let bounds = OpKind::Glow.bounds().unwrap();
                 for value in [v.intensity, v.radius] {
                     bounds.check("glow", value)?;
                 }
-                Ok(*self)
+                Ok(self.clone())
             }
             Op::GraduatedTint(v) => {
                 let bounds = OpKind::GraduatedTint.bounds().unwrap();
                 for value in [v.amount, v.shade, v.feather, v.split] {
                     bounds.check("graduatedtint", value)?;
                 }
-                Ok(*self)
+                Ok(self.clone())
             }
-            Op::Tint(v) => validate_scalar(*self, OpKind::Tint, "tint", v.amount),
-            Op::FilmGrain(v) => validate_scalar(*self, OpKind::FilmGrain, "filmgrain", v.amount),
+            Op::Tint(v) => validate_scalar(self.clone(), OpKind::Tint, "tint", v.amount),
+            Op::FilmGrain(v) => {
+                validate_scalar(self.clone(), OpKind::FilmGrain, "filmgrain", v.amount)
+            }
+            Op::Text(v) => {
+                v.check()?;
+                Ok(self.clone())
+            }
         }
     }
 
@@ -1114,6 +1804,7 @@ impl Op {
             Op::Crop(r) => r.is_full(),
             Op::Straighten(v) => *v == 0.0,
             Op::RedEye(v) => v.is_identity(),
+            Op::Retouch(v) => v.is_identity(),
             Op::Levels(v) => v.is_identity(),
             Op::Exposure(v) => *v == 0.0,
             Op::Contrast(v) => *v == 1.0,
@@ -1133,6 +1824,7 @@ impl Op {
             Op::Glow(v) => v.intensity == 0.0,
             Op::Tint(v) => v.amount == 0.0,
             Op::FilmGrain(v) => v.amount == 0.0,
+            Op::Text(v) => v.is_identity(),
         }
     }
 
@@ -1229,6 +1921,8 @@ impl Op {
                 fmt(v.amount)
             ),
             Op::FilmGrain(v) => format!("grain({},{})", fmt(v.amount), v.seed),
+            Op::Retouch(v) => v.serialize(),
+            Op::Text(v) => v.serialize(),
         }
     }
 
@@ -1437,6 +2131,8 @@ impl Op {
                     .map_err(|_| EditError::Parse(value.to_string()))?;
                 Op::FilmGrain(FilmGrain { amount, seed })
             }
+            OpKind::Retouch => Op::Retouch(RetouchStack::parse(value)?),
+            OpKind::Text => Op::Text(TextBox::parse(value)?),
             scalar => {
                 let v: f32 = value
                     .trim()
@@ -1457,6 +2153,7 @@ impl Op {
                     OpKind::Rotate
                     | OpKind::Crop
                     | OpKind::RedEye
+                    | OpKind::Retouch
                     | OpKind::Levels
                     | OpKind::NeutralBalance
                     | OpKind::Tint
@@ -1465,7 +2162,8 @@ impl Op {
                     | OpKind::GraduatedTint
                     | OpKind::SoftFocus
                     | OpKind::Glow
-                    | OpKind::FilmGrain => unreachable!("handled above"),
+                    | OpKind::FilmGrain
+                    | OpKind::Text => unreachable!("handled above"),
                 }
             }
         };

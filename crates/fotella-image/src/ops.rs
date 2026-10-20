@@ -8,7 +8,8 @@
 //! through CIE XYZ and Bradford LMS. Alpha is always copied unchanged. Every
 //! neutral parameter has an explicit early return, which makes a neutral
 //! operation byte-exact rather than relying on a floating-point round trip to
-//! happen to reproduce the input.
+//! happen to reproduce the input. The one exception to the alpha rule is
+//! [`composite_text`], which draws over the image and may raise alpha.
 
 /// Bradford LMS gains for a neutral-colour correction.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -975,6 +976,350 @@ fn film_grain_follows_the_source_not_the_buffer() {
     let mut c = a0.clone();
     film_grain(&mut c, 4, 4, 0.6, 99, 0x1234_5678);
     assert_ne!(a, c, "a different source must give different grain");
+}
+
+/// A rasterised text box ready to composite: fill and outline coverage masks
+/// (one byte per pixel, `width * height`), the layer point that lands on the
+/// destination `anchor`, a clockwise `rotation` in radians about that point,
+/// and the two ARGB colours.
+#[derive(Debug, Clone, Copy)]
+pub struct TextLayer<'a> {
+    /// Layer width in pixels.
+    pub width: u32,
+    /// Layer height in pixels.
+    pub height: u32,
+    /// Fill coverage, `0..=255`.
+    pub fill: &'a [u8],
+    /// Outline coverage, `0..=255`; empty for no outline.
+    pub outline: &'a [u8],
+    /// Layer coordinates, in pixels, of the rotation pivot.
+    pub origin: [f32; 2],
+    /// Destination coordinates, in pixels, the pivot lands on.
+    pub anchor: [f32; 2],
+    /// Clockwise rotation in radians.
+    pub rotation: f32,
+    /// Fill colour, ARGB.
+    pub fill_argb: u32,
+    /// Outline colour, ARGB.
+    pub outline_argb: u32,
+}
+
+/// Grow a coverage mask by `radius` pixels with a Euclidean distance
+/// transform, so the outline is round at every corner and costs the same at
+/// any width. A pixel at distance `d` from the nearest half-covered pixel gets
+/// coverage `radius + 0.5 - d`, clamped, and never less than its own fill.
+pub fn outline_coverage(fill: &[u8], width: u32, height: u32, radius: f32) -> Vec<u8> {
+    let (w, h) = (width as usize, height as usize);
+    if radius <= 0.0 || w == 0 || h == 0 || fill.len() != w * h {
+        return Vec::new();
+    }
+    const FAR: f64 = 1e30;
+    let mut dist: Vec<f64> = fill
+        .iter()
+        .map(|&c| if c >= 128 { 0.0 } else { FAR })
+        .collect();
+    let mut line = vec![0.0f64; w.max(h)];
+    let mut out = vec![0.0f64; w.max(h)];
+    for y in 0..h {
+        line[..w].copy_from_slice(&dist[y * w..(y + 1) * w]);
+        squared_distance_1d(&line[..w], &mut out[..w]);
+        dist[y * w..(y + 1) * w].copy_from_slice(&out[..w]);
+    }
+    for x in 0..w {
+        for y in 0..h {
+            line[y] = dist[y * w + x];
+        }
+        squared_distance_1d(&line[..h], &mut out[..h]);
+        for y in 0..h {
+            dist[y * w + x] = out[y];
+        }
+    }
+    dist.iter()
+        .zip(fill)
+        .map(|(&d2, &f)| {
+            let reach = f64::from(radius) + 0.5 - d2.sqrt();
+            let edge = (reach.clamp(0.0, 1.0) * 255.0).round() as u8;
+            edge.max(f)
+        })
+        .collect()
+}
+
+/// One pass of Felzenszwalb and Huttenlocher's squared distance transform:
+/// `d[q]` becomes the least `(q - p)^2 + f[p]` over every `p`.
+fn squared_distance_1d(f: &[f64], d: &mut [f64]) {
+    let n = f.len();
+    let mut v = vec![0usize; n];
+    let mut z = vec![0.0f64; n + 1];
+    let mut k = 0usize;
+    z[0] = f64::NEG_INFINITY;
+    z[1] = f64::INFINITY;
+    let sq = |i: usize| (i * i) as f64;
+    for q in 1..n {
+        let mut s;
+        loop {
+            let p = v[k];
+            s = ((f[q] + sq(q)) - (f[p] + sq(p))) / (2.0 * (q - p) as f64);
+            // z[0] is minus infinity, so this never pops past the first slot.
+            if s <= z[k] {
+                k -= 1;
+            } else {
+                break;
+            }
+        }
+        k += 1;
+        v[k] = q;
+        z[k] = s;
+        z[k + 1] = f64::INFINITY;
+    }
+    k = 0;
+    for (q, slot) in d.iter_mut().enumerate().take(n) {
+        while z[k + 1] < q as f64 {
+            k += 1;
+        }
+        let dq = q as f64 - v[k] as f64;
+        *slot = dq * dq + f[v[k]];
+    }
+}
+
+/// Composite a [`TextLayer`] over the whole RGBA8 buffer: the outline first,
+/// then the fill over it, each blended with the straight-alpha "over"
+/// operator on the encoded sRGB values. The layer is turned about its origin
+/// and sampled bilinearly, so a rotated box has smooth edges. It reads its
+/// position in the whole image, so it runs on the whole buffer, never on row
+/// bands. Unlike the tone kernels it can raise alpha, so text drawn over the
+/// transparent corners a straighten leaves stays visible.
+pub fn composite_text(buf: &mut [u8], width: u32, height: u32, layer: &TextLayer) {
+    let (lw, lh) = (layer.width as usize, layer.height as usize);
+    if !valid_rgba(buf, width, height) || lw == 0 || lh == 0 || layer.fill.len() != lw * lh {
+        return;
+    }
+    let has_outline = layer.outline.len() == lw * lh;
+    let (sin, cos) = layer.rotation.sin_cos();
+    // Destination bounding box of the turned layer.
+    let corners = [
+        (0.0, 0.0),
+        (lw as f32, 0.0),
+        (0.0, lh as f32),
+        (lw as f32, lh as f32),
+    ];
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for (cx, cy) in corners {
+        let (rx, ry) = (cx - layer.origin[0], cy - layer.origin[1]);
+        let dx = rx * cos - ry * sin + layer.anchor[0];
+        let dy = rx * sin + ry * cos + layer.anchor[1];
+        x0 = x0.min(dx);
+        y0 = y0.min(dy);
+        x1 = x1.max(dx);
+        y1 = y1.max(dy);
+    }
+    if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
+        return;
+    }
+    let xs = (x0.floor().max(0.0) as usize)..(x1.ceil().min(width as f32).max(0.0) as usize);
+    let ys = (y0.floor().max(0.0) as usize)..(y1.ceil().min(height as f32).max(0.0) as usize);
+    let sample = |mask: &[u8], u: f32, v: f32| -> f32 {
+        if u <= -1.0 || v <= -1.0 || u >= lw as f32 || v >= lh as f32 {
+            return 0.0;
+        }
+        let (fx, fy) = (u.floor(), v.floor());
+        let (tx, ty) = (u - fx, v - fy);
+        let at = |x: f32, y: f32| -> f32 {
+            if x < 0.0 || y < 0.0 || x >= lw as f32 || y >= lh as f32 {
+                0.0
+            } else {
+                f32::from(mask[y as usize * lw + x as usize])
+            }
+        };
+        let top = at(fx, fy) * (1.0 - tx) + at(fx + 1.0, fy) * tx;
+        let bottom = at(fx, fy + 1.0) * (1.0 - tx) + at(fx + 1.0, fy + 1.0) * tx;
+        (top * (1.0 - ty) + bottom * ty) / 255.0
+    };
+    let argb = |c: u32| {
+        [
+            ((c >> 16) & 0xFF) as f32,
+            ((c >> 8) & 0xFF) as f32,
+            (c & 0xFF) as f32,
+            ((c >> 24) & 0xFF) as f32 / 255.0,
+        ]
+    };
+    let (fill, outline) = (argb(layer.fill_argb), argb(layer.outline_argb));
+    let over = |px: &mut [u8], colour: [f32; 4], coverage: f32| {
+        let a = colour[3] * coverage;
+        if a <= 0.0 {
+            return;
+        }
+        let da = f32::from(px[3]) / 255.0;
+        let out_a = a + da * (1.0 - a);
+        for c in 0..3 {
+            let v = (colour[c] * a + f32::from(px[c]) * da * (1.0 - a)) / out_a;
+            px[c] = v.round().clamp(0.0, 255.0) as u8;
+        }
+        px[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+    };
+    let w = width as usize;
+    for y in ys {
+        for x in xs.clone() {
+            let (rx, ry) = (
+                x as f32 + 0.5 - layer.anchor[0],
+                y as f32 + 0.5 - layer.anchor[1],
+            );
+            let u = rx * cos + ry * sin + layer.origin[0] - 0.5;
+            let v = -rx * sin + ry * cos + layer.origin[1] - 0.5;
+            let i = (y * w + x) * 4;
+            let px = &mut buf[i..i + 4];
+            if has_outline {
+                over(px, outline, sample(layer.outline, u, v));
+            }
+            over(px, fill, sample(layer.fill, u, v));
+        }
+    }
+}
+
+/// Smallest feather [`retouch_patch`] uses, a fraction of the radius. The
+/// smoothstep edges `radius * (1 - feather)` and `radius` must never meet, or
+/// the step divides by zero and the NaN survives the clamp as a black disc.
+pub const RETOUCH_MIN_FEATHER: f32 = 0.02;
+
+/// One clone-heal patch, in place: copy the disc of `radius` pixels around
+/// `source` onto the disc around `target`, feathered into what is there.
+///
+/// Both centres are continuous pixel coordinates in this buffer (pixel `i`
+/// covers `i..i + 1`), so the offset between them is fractional and the source
+/// is read by bilinear interpolation. Before any target pixel is written the
+/// source disc is frozen into a small copy, so a patch whose discs overlap
+/// heals from the pixels as they stood, not from pixels it has just changed.
+///
+/// The weight at distance `d` from the target is
+/// `opacity * (1 - smoothstep(radius * (1 - feather), radius, d))`, with the
+/// feather floored at [`RETOUCH_MIN_FEATHER`]. Interpolation and blend run in
+/// linear light. Each source tap is weighted by its own alpha and a tap outside
+/// the buffer has no coverage at all, so a transparent straighten corner or an
+/// off-frame source contributes nothing rather than black. The destination
+/// keeps its own alpha. Target pixels outside the buffer are never written and
+/// no index outside it is ever formed. A non-finite or non-positive radius, a
+/// non-finite feather or an opacity of zero or less leaves the buffer as it
+/// was, byte for byte, as does a target disc that touches no pixel.
+#[allow(clippy::too_many_arguments)]
+pub fn retouch_patch(
+    buf: &mut [u8],
+    width: u32,
+    height: u32,
+    target: [f64; 2],
+    source: [f64; 2],
+    radius: f64,
+    feather: f32,
+    opacity: f32,
+) {
+    if !valid_rgba(buf, width, height)
+        || !radius.is_finite()
+        || radius <= 0.0
+        || !feather.is_finite()
+        || !opacity.is_finite()
+        || opacity <= 0.0
+        || !target.iter().chain(&source).all(|v| v.is_finite())
+    {
+        return;
+    }
+    let opacity = opacity.min(1.0);
+    let feather = feather.clamp(RETOUCH_MIN_FEATHER, 1.0) as f64;
+    let inner = radius * (1.0 - feather);
+    let (w, h) = (width as i64, height as i64);
+
+    // Pixels whose centre lies inside the target disc, clipped to the buffer.
+    let span = |c: f64, len: i64| {
+        let lo = ((c - radius - 0.5).floor() as i64).max(0);
+        let hi = ((c + radius - 0.5).ceil() as i64).min(len - 1);
+        (lo, hi)
+    };
+    let (tx0, tx1) = span(target[0], w);
+    let (ty0, ty1) = span(target[1], h);
+    if tx0 > tx1 || ty0 > ty1 {
+        return;
+    }
+
+    // Freeze every pixel a tap can reach: within radius + 1 of the source
+    // centre, clipped to the buffer. A tap outside this box is outside the
+    // buffer too, so it has no coverage.
+    let reach = |c: f64, len: i64| {
+        let lo = ((c - radius - 2.0).floor() as i64).max(0);
+        let hi = ((c + radius + 2.0).ceil() as i64).min(len - 1);
+        (lo, hi)
+    };
+    let (sx0, sx1) = reach(source[0], w);
+    let (sy0, sy1) = reach(source[1], h);
+    let frozen_w = (sx1 - sx0 + 1).max(0) as usize;
+    let frozen_h = (sy1 - sy0 + 1).max(0) as usize;
+    // Linear premultiplied colour and coverage per frozen pixel.
+    let mut frozen = Vec::with_capacity(frozen_w * frozen_h);
+    for y in sy0..sy0 + frozen_h as i64 {
+        for x in sx0..sx0 + frozen_w as i64 {
+            let i = ((y * w + x) * 4) as usize;
+            let a = buf[i + 3] as f32 / 255.0;
+            frozen.push([
+                srgb_to_linear(buf[i]) * a,
+                srgb_to_linear(buf[i + 1]) * a,
+                srgb_to_linear(buf[i + 2]) * a,
+                a,
+            ]);
+        }
+    }
+    let tap = |x: i64, y: i64| -> Option<[f32; 4]> {
+        let (fx, fy) = (x - sx0, y - sy0);
+        if fx < 0 || fy < 0 || fx >= frozen_w as i64 || fy >= frozen_h as i64 {
+            return None;
+        }
+        Some(frozen[fy as usize * frozen_w + fx as usize])
+    };
+
+    let (dx, dy) = (source[0] - target[0], source[1] - target[1]);
+    for y in ty0..=ty1 {
+        for x in tx0..=tx1 {
+            let (cx, cy) = (x as f64 + 0.5, y as f64 + 0.5);
+            let dist = ((cx - target[0]).powi(2) + (cy - target[1]).powi(2)).sqrt();
+            if dist >= radius {
+                continue;
+            }
+            let t = ((dist - inner) / (radius - inner)).clamp(0.0, 1.0);
+            let weight = opacity * (1.0 - (t * t * (3.0 - 2.0 * t)) as f32);
+            if weight <= 0.0 {
+                continue;
+            }
+            // Bilinear read at the fractional source position.
+            let (fx, fy) = (cx + dx - 0.5, cy + dy - 0.5);
+            let (x0, y0) = (fx.floor(), fy.floor());
+            let (ax, ay) = ((fx - x0) as f32, (fy - y0) as f32);
+            let (x0, y0) = (x0 as i64, y0 as i64);
+            let mut acc = [0.0f32; 4];
+            for (tx, ty, k) in [
+                (x0, y0, (1.0 - ax) * (1.0 - ay)),
+                (x0 + 1, y0, ax * (1.0 - ay)),
+                (x0, y0 + 1, (1.0 - ax) * ay),
+                (x0 + 1, y0 + 1, ax * ay),
+            ] {
+                if let Some(p) = tap(tx, ty) {
+                    for c in 0..4 {
+                        acc[c] += p[c] * k;
+                    }
+                }
+            }
+            let coverage = acc[3];
+            if coverage <= 0.0 {
+                continue;
+            }
+            let src = [acc[0] / coverage, acc[1] / coverage, acc[2] / coverage];
+            let mix = weight * coverage.min(1.0);
+            let i = ((y * w + x) * 4) as usize;
+            let dst = [
+                srgb_to_linear(buf[i]),
+                srgb_to_linear(buf[i + 1]),
+                srgb_to_linear(buf[i + 2]),
+            ];
+            let out = lerp3(dst, src, mix);
+            for c in 0..3 {
+                buf[i + c] = linear_to_srgb(out[c]);
+            }
+        }
+    }
 }
 
 fn valid_rgba(buf: &[u8], width: u32, height: u32) -> bool {

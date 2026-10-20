@@ -16,5 +16,10 @@ fotella-catalog = { path = "../fotella-catalog" }
 # fotella-image owns the dependency-free pixel maths. The edit crate keeps
 # operations as durable data and calls those pure kernels from its renderer.
 fotella-image = { path = "../fotella-image" }
+# cosmic-text: font discovery (fontdb), shaping and glyph rasterisation
+# (swash) for the Text op. Already in Cargo.lock through iced's text backend
+# with these same default features, so this adds an edge, not a crate. No UI
+# code comes with it.
+cosmic-text = "0.15"
 # thiserror: workspace-shared error derive (workspace pin is 1.x).
 thiserror.workspace = true

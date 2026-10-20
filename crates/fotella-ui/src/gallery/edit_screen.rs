@@ -21,20 +21,22 @@
 
 use iced::widget::tooltip::Position;
 use iced::widget::{
-    button, column, container, image, mouse_area, row, slider, space, stack, text, text_input,
+    button, column, container, image, mouse_area, pick_list, row, slider, space, stack, text,
+    text_input,
 };
 use iced::{mouse, Alignment, Color, ContentFit, Element, Length};
 
 use super::shell::{band, off_slider, NO_WEB};
 use super::{
-    value_of, Effect, FocalField, Gallery, GradField, Lightbox, Message, Slot, EFFECTS,
-    FILTER_SWATCHES, HIST_BINS, TINT_SWATCHES,
+    retouch_list, text_of, value_of, Effect, FocalField, Gallery, GradField, Lightbox, Message,
+    RetouchField, Slot, TextField, EFFECTS, FILTER_SWATCHES, HIST_BINS, TEXT_SWATCHES,
+    TINT_SWATCHES,
 };
 use crate::edit::EditTab;
 use crate::icons::{icon, Glyph};
 use crate::metrics::Metrics;
 use crate::theme;
-use fotella_edit::{Op, OpKind};
+use fotella_edit::{Bounds, Coverage, Op, OpKind, Patch, TextAlign, TextBox, MAX_RETOUCH_PATCHES};
 
 /// The Basic Fixes tools other than Fill Light, in capture order, with why
 /// each is disabled.
@@ -45,8 +47,8 @@ const BASIC: [(&str, &str); 9] = [
     ("I'm Feeling Lucky", "No automatic fix engine yet"),
     ("Auto Contrast", NO_PICK),
     ("Auto Color", NO_PICK),
-    ("Retouch", "No retouch engine yet"),
-    ("Text", "No text overlay engine yet"),
+    ("Retouch", NO_PICK),
+    ("Text", NO_PICK),
     (
         "Edit in Picnik",
         "fotella has no web services; Picnik closed in 2012",
@@ -116,7 +118,10 @@ impl Gallery {
         c.extend(EditTab::ALL.map(|t| on(t.label())));
         c.extend(MORE_TABS.map(|(n, why, _)| off(n, why)));
         c.extend(BASIC.map(|(n, why)| {
-            if matches!(n, "Redeye" | "Auto Contrast" | "Auto Color") {
+            if matches!(
+                n,
+                "Redeye" | "Retouch" | "Text" | "Auto Contrast" | "Auto Color"
+            ) {
                 maybe(n, editable && lb.base.is_some(), why)
             } else {
                 off(n, why)
@@ -387,6 +392,8 @@ impl Gallery {
             "Redeye" => lb.red_eye,
             "Crop" => lb.crop.is_some(),
             "Straighten" => lb.straighten,
+            "Text" => lb.text_tool,
+            "Retouch" => lb.retouch_tool,
             _ => false,
         };
         let icon: Element<'_, Message> = match &lb.small {
@@ -404,6 +411,10 @@ impl Gallery {
             "Crop" => "Crop: drag a rectangle to keep, then Apply",
             "Straighten" if armed => "Straighten: click to close the panel",
             "Straighten" => "Straighten: level a tilted horizon",
+            "Retouch" if armed => "Retouch: click to close the panel",
+            "Retouch" => "Retouch: click a blemish, then the clean area to copy from",
+            "Text" if armed => "Text: click to close the panel",
+            "Text" => "Text: type a caption and click the photo to place it",
             "Auto Contrast" => "Auto Contrast: stretch the photo to its full tonal range",
             _ => "Auto Color: remove the overall colour cast",
         };
@@ -599,6 +610,8 @@ impl Gallery {
                     "Crop" => Some(Message::CropTool(lb.crop.is_none())),
                     "Straighten" => Some(Message::StraightenPanel(!lb.straighten)),
                     "Redeye" => Some(Message::RedEyeTool(!lb.red_eye)),
+                    "Text" => Some(Message::TextTool(!lb.text_tool)),
+                    "Retouch" => Some(Message::RetouchTool(!lb.retouch_tool)),
                     "Auto Contrast" => Some(Message::AutoContrast),
                     "Auto Color" => Some(Message::AutoColor),
                     _ => None,
@@ -628,11 +641,263 @@ impl Gallery {
         if lb.straighten {
             col = col.push(self.straighten_panel(lb));
         }
+        if lb.text_tool {
+            col = col.push(self.text_panel(lb));
+        }
+        if lb.retouch_tool {
+            col = col.push(self.retouch_panel(lb));
+        }
         col.push(
             row![icon, self.fill_light(lb)]
                 .spacing(m.pad * 2.0)
                 .align_y(Alignment::Center),
         )
+        .into()
+    }
+
+    /// The Text panel: the string, family, size, rotation, outline width,
+    /// fill and outline swatches, Bold, alignment and Remove.
+    fn text_panel<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
+        let m = self.m();
+        let t = text_of(lb);
+        let editable = lb.stack.is_ok();
+        let string = t.as_ref().map_or("", |t| t.text());
+        let family = t.as_ref().map_or(TextBox::DEFAULT_FAMILY, |t| t.family());
+        let size = t.as_ref().map_or(TextBox::DEFAULT_SIZE, |t| t.size());
+        let rotation = t.as_ref().map_or(0.0, |t| t.rotation().to_degrees());
+        let outline_width = t.as_ref().map_or(0.06, |t| t.outline_width());
+        let fill = t.as_ref().map_or(0xFFFF_FFFF, |t| t.fill());
+        let outline = t.as_ref().map_or(0xFF00_0000, |t| t.outline());
+        let bold = t.as_ref().is_some_and(|t| t.weight() >= 700);
+        let align = t.as_ref().map_or(TextAlign::Center, |t| t.align());
+        let field = text_input("Type text", string)
+            .size(m.text.body)
+            .on_input_maybe(editable.then_some(Message::TextInput))
+            .on_submit(Message::TextSubmit);
+        let fonts = self.fonts.as_deref().unwrap_or_default();
+        let picker = pick_list(fonts, Some(family.to_string()), Message::TextFamily)
+            .text_size(m.text.small)
+            .placeholder(family);
+        let mut col = column![text("Text").size(m.text.body), field, picker].spacing(m.pad);
+        let used = fotella_edit::resolve_family(family);
+        if t.is_some() && used.substituted {
+            col = col.push(
+                text(format!(
+                    "{} is not installed here; showing {}",
+                    used.requested, used.used
+                ))
+                .size(m.text.small)
+                .color(theme::HIST_TEXT),
+            );
+        }
+        let slide = |name: &'a str, shown: String, range, v: f32, step: f32, f: TextField| {
+            column![
+                row![
+                    text(name).size(m.text.body),
+                    space().width(Length::Fill),
+                    text(shown).size(m.text.small).color(theme::HIST_TEXT),
+                ]
+                .align_y(Alignment::Center),
+                slider(range, v, move |v| Message::TextSlide(f, v))
+                    .step(step)
+                    .on_release(Message::Commit),
+            ]
+            .spacing(m.pad)
+        };
+        col = col
+            .push(slide(
+                "Size",
+                format!("{size:.0} pt"),
+                6.0..=200.0,
+                size,
+                1.0,
+                TextField::Size,
+            ))
+            .push(slide(
+                "Rotation",
+                format!("{rotation:+.0} deg"),
+                -180.0..=180.0,
+                rotation,
+                1.0,
+                TextField::Rotation,
+            ))
+            .push(slide(
+                "Outline",
+                format!("{outline_width:.2}"),
+                0.0..=0.25,
+                outline_width,
+                0.01,
+                TextField::Outline,
+            ));
+        let size = (m.icon * 1.1).round();
+        let swatches = |name: &'a str, current: u32, on: fn(u32) -> Message| {
+            let wells = TEXT_SWATCHES.map(|c| -> Element<'a, Message> {
+                let [_, r, g, b] = c.to_be_bytes();
+                button(self.well([r, g, b], size, c == current))
+                    .padding(0)
+                    .style(|_, _| button::Style::default())
+                    .on_press_maybe(editable.then_some(on(c)))
+                    .into()
+            });
+            column![text(name).size(m.text.body), row(wells).spacing(m.pad)].spacing(m.pad)
+        };
+        col = col
+            .push(swatches("Fill", fill, Message::TextFill))
+            .push(swatches("Outline colour", outline, Message::TextOutline));
+        let pick = |label: &'a str, a: TextAlign| {
+            let label = if align == a {
+                format!("[{label}]")
+            } else {
+                label.to_string()
+            };
+            self.small_button_owned(label, editable.then_some(Message::TextAlignTo(a)))
+        };
+        let bold_label = if bold { "[Bold]" } else { "Bold" };
+        col.push(
+            row![
+                self.small_button_owned(
+                    bold_label.to_string(),
+                    editable.then_some(Message::TextBold(!bold))
+                ),
+                pick("Left", TextAlign::Left),
+                pick("Center", TextAlign::Center),
+                pick("Right", TextAlign::Right),
+            ]
+            .spacing(m.pad),
+        )
+        .push(
+            self.small_button(
+                "Remove",
+                (editable && t.is_some_and(|t| !t.is_identity()))
+                    .then_some(Message::Reset(OpKind::Text)),
+                "No text on this photo",
+            ),
+        )
+        .into()
+    }
+
+    /// The Retouch panel: the step, the next patch's radius, feather and
+    /// opacity, the patches placed so far, and what undo does with them.
+    fn retouch_panel<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
+        let m = self.m();
+        let editable = lb.stack.is_ok();
+        let list = retouch_list(lb).unwrap_or_default();
+        let step = if lb.retouch_target.is_some() {
+            "Now click the area to copy from"
+        } else {
+            "Click the blemish"
+        };
+        let slide = |name: &'a str, b: Bounds, v: f32, f: RetouchField| {
+            column![
+                row![
+                    text(name).size(m.text.body),
+                    space().width(Length::Fill),
+                    text(format!("{v:.2}"))
+                        .size(m.text.small)
+                        .color(theme::HIST_TEXT),
+                ]
+                .align_y(Alignment::Center),
+                slider(b.min..=b.max, v, move |v| Message::RetouchSlide(f, v)).step(0.001f32),
+            ]
+            .spacing(m.pad)
+        };
+        let mut col = column![
+            text("Retouch").size(m.text.body),
+            text(step).size(m.text.small),
+            slide(
+                "Radius",
+                Patch::RADIUS_BOUNDS,
+                lb.retouch_radius,
+                RetouchField::Radius
+            ),
+            slide(
+                "Feather",
+                Patch::FEATHER_BOUNDS,
+                lb.retouch_feather,
+                RetouchField::Feather
+            ),
+            slide(
+                "Opacity",
+                Patch::OPACITY_BOUNDS,
+                lb.retouch_opacity,
+                RetouchField::Opacity
+            ),
+        ]
+        .spacing(m.pad);
+        let status = lb
+            .base
+            .as_ref()
+            .map(|b| {
+                fotella_edit::retouch_status(
+                    &lb.stack.clone().unwrap_or_default(),
+                    b.width,
+                    b.height,
+                )
+            })
+            .unwrap_or_default();
+        for i in 0..list.len() {
+            let mut label = format!("Patch {}", i + 1);
+            if let Some(s) = status.get(i) {
+                let note = if s.source == Coverage::None {
+                    Some("source cropped away, not healed")
+                } else if s.target == Coverage::None {
+                    Some("off the photo")
+                } else if s.source == Coverage::Partial {
+                    Some("source partly off the photo")
+                } else {
+                    None
+                };
+                if let Some(note) = note {
+                    label = format!("{label}: {note}");
+                }
+            }
+            col = col.push(
+                row![
+                    text(label).size(m.text.small),
+                    space().width(Length::Fill),
+                    self.small_button(
+                        "Remove",
+                        editable.then_some(Message::RetouchRemove(i)),
+                        NO_EDIT
+                    ),
+                ]
+                .spacing(m.pad)
+                .align_y(Alignment::Center),
+            );
+        }
+        col.push(
+            text(format!("{} of {MAX_RETOUCH_PATCHES} patches", list.len()))
+                .size(m.text.small)
+                .color(theme::HIST_TEXT),
+        )
+        .push(self.small_button(
+            "Remove all",
+            (editable && !list.is_empty()).then_some(Message::Reset(OpKind::Retouch)),
+            "No patches on this photo",
+        ))
+        .push(
+            text(
+                "Each patch you add or remove is one undo step, and undo survives closing \
+                 Fotella. A placed patch cannot be adjusted: remove it and place it again. \
+                 Other programs show the photo without retouching.",
+            )
+            .size(m.text.small)
+            .color(theme::HIST_TEXT),
+        )
+        .into()
+    }
+
+    /// A small text button whose label is built at run time.
+    fn small_button_owned<'a>(&self, label: String, on: Option<Message>) -> Element<'a, Message> {
+        let m = self.m();
+        button(text(label).size(m.text.small).color(if on.is_some() {
+            theme::INK
+        } else {
+            theme::DISABLED
+        }))
+        .padding([m.pad * 0.25, m.pad])
+        .style(theme::raised)
+        .on_press_maybe(on)
         .into()
     }
 
@@ -822,7 +1087,7 @@ impl Gallery {
         let (_, h) = self.tile_icon();
         let editable = lb.stack.is_ok();
         let tile = |e: usize| -> Element<'a, Message> {
-            let (name, effect) = EFFECTS[e];
+            let (name, effect) = EFFECTS[e].clone();
             let preview: Element<'_, Message> = match lb.effects.iter().find(|(i, _)| *i == e) {
                 Some((_, t)) => image(t.handle.clone())
                     .width(Length::Fill)
@@ -875,7 +1140,7 @@ impl Gallery {
         let Some(e) = lb.effect else {
             return space().into();
         };
-        let (name, effect) = EFFECTS[e];
+        let (name, effect) = EFFECTS[e].clone();
         match effect {
             Effect::Apply(op) => {
                 let kind = op.kind();
@@ -1100,6 +1365,18 @@ impl Gallery {
                         .interaction(mouse::Interaction::Crosshair)
                         .on_move(move |p| Message::Hover(p.x / w, p.y / h))
                         .on_press(Message::StageClick)
+                        .into()
+                } else if lb.text_tool {
+                    mouse_area(img)
+                        .interaction(mouse::Interaction::Crosshair)
+                        .on_move(move |p| Message::Hover(p.x / w, p.y / h))
+                        .on_press(Message::TextPlace)
+                        .into()
+                } else if lb.retouch_tool {
+                    mouse_area(img)
+                        .interaction(mouse::Interaction::Crosshair)
+                        .on_move(move |p| Message::Hover(p.x / w, p.y / h))
+                        .on_press(Message::RetouchPlace)
                         .into()
                 } else if lb.red_eye {
                     mouse_area(img)

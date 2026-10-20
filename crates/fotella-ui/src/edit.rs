@@ -509,6 +509,7 @@ impl EditStep {
                                     | OpKind::GraduatedTint
                                     | OpKind::FilmGrain
                                     | OpKind::NeutralBalance
+                                    | OpKind::Text
                                     | OpKind::Exposure
                             )
                     })

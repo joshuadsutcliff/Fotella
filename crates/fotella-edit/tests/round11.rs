@@ -92,7 +92,7 @@ fn every_round11_neutral_is_a_byte_exact_pixel_no_op() {
     let source = pixels(width, height);
     for op in neutral_operations() {
         let mut stack = EditStack::new();
-        stack.set(op).unwrap();
+        stack.set(op.clone()).unwrap();
         let (out_w, out_h, output) = apply(&stack, width, height, &source, 0);
         assert_eq!((out_w, out_h), (width, height), "{op:?}");
         assert_eq!(output, source, "neutral {op:?} drifted pixels");
@@ -105,7 +105,7 @@ fn every_round11_operation_changes_known_pixels_and_survives_reload_and_undo() {
     let source = pixels(width, height);
     for op in operations() {
         let mut stack = EditStack::new();
-        stack.set(op).unwrap();
+        stack.set(op.clone()).unwrap();
         let (_, _, edited) = apply(&stack, width, height, &source, 0);
         assert_ne!(edited, source, "{op:?} did not change the fixture pixels");
 
@@ -117,7 +117,11 @@ fn every_round11_operation_changes_known_pixels_and_survives_reload_and_undo() {
 
         let reparsed = PicasaIni::parse(&bytes);
         let mut reloaded = read_stack(&reparsed, "round11.jpg").unwrap();
-        assert_eq!(reloaded.get(op.kind()), Some(op), "reload of {op:?}");
+        assert_eq!(
+            reloaded.get(op.kind()),
+            Some(op.clone()),
+            "reload of {op:?}"
+        );
         let (_, _, after_reload) = apply(&reloaded, width, height, &source, 0);
         assert_eq!(after_reload, edited, "pixel result after reload of {op:?}");
 
@@ -329,7 +333,8 @@ fn glow_rejects_out_of_bounds_at_construction_and_parse() {
 
 #[test]
 fn blur_ops_sit_between_tint_and_grain_and_render_deterministically() {
-    assert_eq!(OpKind::ALL.len(), 23);
+    // 25 since Retouch joined between red eye and levels.
+    assert_eq!(OpKind::ALL.len(), 25);
     let pos = |k| OpKind::ALL.iter().position(|x| *x == k).unwrap();
     assert_eq!(pos(OpKind::SoftFocus), pos(OpKind::Tint) + 1);
     assert_eq!(pos(OpKind::Glow), pos(OpKind::SoftFocus) + 1);
@@ -342,7 +347,7 @@ fn blur_ops_sit_between_tint_and_grain_and_render_deterministically() {
         Op::Glow(Glow::new(0.8, 0.35).unwrap()),
     ] {
         let mut stack = EditStack::new();
-        stack.set(op).unwrap();
+        stack.set(op.clone()).unwrap();
         let first = apply(&stack, width, height, &source, 7);
         let second = apply(&stack, width, height, &source, 7);
         assert_eq!(first, second, "{op:?} is not deterministic");

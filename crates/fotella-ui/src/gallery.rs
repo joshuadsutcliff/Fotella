@@ -54,8 +54,9 @@ use std::time::{Instant, SystemTime};
 use bytes::Bytes;
 use fotella_core::{ComputeBackend, PerformanceSettings};
 use fotella_edit::{
-    Band, CropRect, EditStack, FilmGrain, FilteredBw, FocalBw, Glow, GraduatedTint, Levels,
-    NeutralBalance, Op, OpKind, RedEye, Rotate, SoftFocus, Tint,
+    Band, CropRect, EditStack, FilmGrain, FilteredBw, FocalBw, FrameMap, Glow, GraduatedTint,
+    Levels, NeutralBalance, Op, OpKind, Patch, RedEye, RetouchStack, Rotate, SoftFocus, TextAlign,
+    TextBox, Tint,
 };
 use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, key::Named, Key};
@@ -111,7 +112,7 @@ const PREVIEW_EDGE: u32 = 96;
 const STRIP_REACH: usize = 4;
 
 /// What pressing an effect tile does.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Effect {
     /// Applies this op at once, as one undoable edit.
     Apply(Op),
@@ -151,6 +152,18 @@ pub(super) const TINT_SWATCHES: [[u8; 3]; 7] = [
     [60, 60, 60],
 ];
 
+/// The Text tool's fill and outline colours as opaque ARGB: white, black, then
+/// a few colours.
+pub(super) const TEXT_SWATCHES: [u32; 7] = [
+    0xFFFF_FFFF,
+    0xFF00_0000,
+    0xFFDC_3228,
+    0xFFE6_C828,
+    0xFF3C_AA46,
+    0xFF32_6EBE,
+    0xFFE6_821E,
+];
+
 /// The Filtered B&W effect's optical filter colours, red first.
 pub(super) const FILTER_SWATCHES: [[u8; 3]; 7] = [
     [220, 50, 40],
@@ -171,8 +184,8 @@ fn effect_preview(
     grad: [u8; 3],
     seed: u64,
 ) -> Option<Op> {
-    match EFFECTS[e].1 {
-        Effect::Apply(op) => Some(op),
+    match &EFFECTS[e].1 {
+        Effect::Apply(op) => Some(op.clone()),
         Effect::Slider(OpKind::Sharpen) => Some(Op::Sharpen(2.0)),
         Effect::Slider(OpKind::Sepia) => Some(Op::Sepia(1.0)),
         Effect::Slider(OpKind::FilmGrain) => FilmGrain::new(1.0, seed).ok().map(Op::FilmGrain),
@@ -440,6 +453,20 @@ struct Lightbox {
     crop_grab: Option<CropGrab>,
     /// The Straighten panel is open.
     straighten: bool,
+    /// The Text tool is open: a click on the photo places the box.
+    text_tool: bool,
+    /// The Retouch tool is open: the first click on the photo marks the
+    /// blemish, the second the clean area to copy from.
+    retouch_tool: bool,
+    /// The blemish already clicked, as fractions of the original frame.
+    retouch_target: Option<[f32; 2]>,
+    /// The heal the pointer would make, shown until the second click. Never
+    /// stored, and kept out of `drag` so nothing commits it.
+    retouch_preview: Option<RetouchStack>,
+    /// The next patch's radius, feather and opacity.
+    retouch_radius: f32,
+    retouch_feather: f32,
+    retouch_opacity: f32,
     /// The pointer over the photo, as fractions of its shown size.
     hover: Option<(f32, f32)>,
     /// The colour the neutral picker last sampled.
@@ -465,6 +492,16 @@ struct Lightbox {
     /// an op to preview them, by index into [`EFFECTS`].
     small: Option<Thumb>,
     effects: Vec<(usize, Thumb)>,
+}
+
+impl Lightbox {
+    /// Forget a blemish clicked but not yet matched, and its heal preview.
+    /// True if a preview was on the stage, so it needs a new render.
+    fn drop_retouch(&mut self) -> bool {
+        self.retouch_target = None;
+        self.retouch_tool = false;
+        self.retouch_preview.take().is_some()
+    }
 }
 
 type Histogram = [[u32; HIST_BINS]; 3];
@@ -498,6 +535,25 @@ pub(super) enum FocalField {
     Sharpness,
     CentreX,
     CentreY,
+}
+
+/// One of the Text tool's sliders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TextField {
+    /// Font size, in points.
+    Size,
+    /// Rotation, in degrees clockwise.
+    Rotation,
+    /// Outline width, as a fraction of the font size.
+    Outline,
+}
+
+/// One of the Retouch tool's sliders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RetouchField {
+    Radius,
+    Feather,
+    Opacity,
 }
 
 /// One of the Graduated Tint shape sliders.
@@ -563,6 +619,34 @@ enum Message {
     CropReset,
     /// Open or close the Straighten panel.
     StraightenPanel(bool),
+    /// Open or close the Text tool.
+    TextTool(bool),
+    /// The text field changed: preview it, and store it on submit.
+    TextInput(String),
+    /// The text field was submitted: record and save the edit.
+    TextSubmit,
+    /// A Text slider moved: the field, and the value.
+    TextSlide(TextField, f32),
+    /// A font family was chosen.
+    TextFamily(String),
+    /// A Text fill colour (opaque ARGB) was chosen.
+    TextFill(u32),
+    /// A Text outline colour (opaque ARGB) was chosen.
+    TextOutline(u32),
+    /// The Bold toggle was pressed.
+    TextBold(bool),
+    /// A Text alignment button was pressed.
+    TextAlignTo(TextAlign),
+    /// The photo was clicked while the Text tool was open: place the box.
+    TextPlace,
+    /// Open or close the Retouch tool.
+    RetouchTool(bool),
+    /// The photo was clicked while the Retouch tool was open.
+    RetouchPlace,
+    /// A Retouch slider moved: the field, and the value, for the next patch.
+    RetouchSlide(RetouchField, f32),
+    /// Remove one committed patch, by index in application order.
+    RetouchRemove(usize),
     /// Arm or disarm the red-eye drag tool.
     RedEyeTool(bool),
     /// The mouse went down on the photo while the red-eye tool was armed.
@@ -712,6 +796,8 @@ struct Gallery {
     shot: Option<PathBuf>,
     /// A grid position to scroll into view once the grid has a width.
     reveal: Option<usize>,
+    /// The installed font families, loaded when the Text tool first opens.
+    fonts: Option<Vec<String>>,
 }
 
 impl Gallery {
@@ -802,6 +888,7 @@ impl Gallery {
             settle: 0,
             shot: None,
             reveal: None,
+            fonts: None,
         };
         g.refilter();
         let scale = window::latest()
@@ -1195,7 +1282,7 @@ impl Gallery {
                 if self
                     .lightbox
                     .as_ref()
-                    .and_then(|lb| lb.drag)
+                    .and_then(|lb| lb.drag.as_ref())
                     .is_some_and(|d| d.kind() != kind)
                 {
                     self.commit();
@@ -1221,7 +1308,7 @@ impl Gallery {
                 if self
                     .lightbox
                     .as_ref()
-                    .and_then(|lb| lb.drag)
+                    .and_then(|lb| lb.drag.as_ref())
                     .is_some_and(|d| d.kind() != OpKind::FocalBw)
                 {
                     self.commit();
@@ -1259,7 +1346,7 @@ impl Gallery {
                 if self
                     .lightbox
                     .as_ref()
-                    .and_then(|lb| lb.drag)
+                    .and_then(|lb| lb.drag.as_ref())
                     .is_some_and(|d| d.kind() != OpKind::SoftFocus)
                 {
                     self.commit();
@@ -1297,7 +1384,7 @@ impl Gallery {
                 if self
                     .lightbox
                     .as_ref()
-                    .and_then(|lb| lb.drag)
+                    .and_then(|lb| lb.drag.as_ref())
                     .is_some_and(|d| d.kind() != OpKind::Glow)
                 {
                     self.commit();
@@ -1325,7 +1412,7 @@ impl Gallery {
                 if self
                     .lightbox
                     .as_ref()
-                    .and_then(|lb| lb.drag)
+                    .and_then(|lb| lb.drag.as_ref())
                     .is_some_and(|d| d.kind() != OpKind::GraduatedTint)
                 {
                     self.commit();
@@ -1369,7 +1456,7 @@ impl Gallery {
                 let Some(lb) = self.lightbox.as_mut() else {
                     return Task::none();
                 };
-                match EFFECTS.get(e).map(|&(_, effect)| effect) {
+                match EFFECTS.get(e).map(|(_, effect)| effect.clone()) {
                     Some(Effect::Apply(op)) => {
                         lb.effect = Some(e);
                         self.edit_now(op)
@@ -1431,10 +1518,12 @@ impl Gallery {
                 let mut was_cropping = false;
                 if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.stack.is_ok()) {
                     was_cropping = on && lb.crop.take().is_some();
+                    was_cropping |= on && lb.drop_retouch();
                     lb.crop_grab = None;
                     lb.picking = on;
                     lb.red_eye = false;
                     lb.red_press = None;
+                    lb.text_tool = false;
                     lb.status = if on {
                         "Click a spot in the photo that should be grey or white".into()
                     } else {
@@ -1454,7 +1543,7 @@ impl Gallery {
                         lb.crop = Some(grab.rect((x, y)));
                     }
                 }
-                Task::none()
+                self.retouch_hover()
             }
             Message::StageClick => self.pick_neutral(),
             Message::AutoContrast => self.auto_contrast(),
@@ -1463,10 +1552,12 @@ impl Gallery {
                 let mut was_cropping = false;
                 if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.stack.is_ok()) {
                     was_cropping = on && lb.crop.take().is_some();
+                    was_cropping |= on && lb.drop_retouch();
                     lb.crop_grab = None;
                     lb.red_eye = on;
                     lb.red_press = None;
                     lb.picking = false;
+                    lb.text_tool = false;
                     lb.status = if on {
                         "Drag a box around each red eye".into()
                     } else {
@@ -1509,12 +1600,14 @@ impl Gallery {
                 let mut was_cropping = false;
                 if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.stack.is_ok()) {
                     was_cropping = on && lb.crop.take().is_some();
+                    was_cropping |= on && lb.drop_retouch();
                     lb.crop_grab = None;
                     lb.straighten = on;
                     if on {
                         lb.picking = false;
                         lb.red_eye = false;
                         lb.red_press = None;
+                        lb.text_tool = false;
                     }
                 }
                 if was_cropping {
@@ -1522,6 +1615,59 @@ impl Gallery {
                 } else {
                     Task::none()
                 }
+            }
+            Message::TextTool(on) => self.open_text(on),
+            Message::RetouchTool(on) => self.open_retouch(on),
+            Message::RetouchPlace => self.retouch_place(),
+            Message::RetouchSlide(field, v) => {
+                if let Some(lb) = self.lightbox.as_mut() {
+                    let v = (v * 1000.0).round() / 1000.0;
+                    match field {
+                        RetouchField::Radius => lb.retouch_radius = v,
+                        RetouchField::Feather => lb.retouch_feather = v,
+                        RetouchField::Opacity => lb.retouch_opacity = v,
+                    }
+                }
+                // A heal being previewed follows the slider.
+                if let Some(lb) = self.lightbox.as_mut() {
+                    lb.retouch_preview = None;
+                }
+                self.retouch_hover()
+            }
+            Message::RetouchRemove(i) => {
+                let list = self.lightbox.as_ref().and_then(retouch_list);
+                match list {
+                    Some(list) if i < list.len() => self.edit_now(Op::Retouch(list.without(i))),
+                    _ => Task::none(),
+                }
+            }
+            Message::TextInput(s) => self.text_change(false, |t| t.with_text(&s)),
+            Message::TextSubmit => {
+                self.commit();
+                self.render()
+            }
+            Message::TextSlide(field, v) => self.text_change(false, |t| match field {
+                TextField::Size => t.with_size(v.round()),
+                TextField::Rotation => t.with_rotation(v.round().to_radians()),
+                TextField::Outline => t.with_outline_width((v * 100.0).round() / 100.0),
+            }),
+            Message::TextFamily(f) => self.text_change(true, |t| t.with_family(&f)),
+            Message::TextFill(c) => self.text_change(true, |t| t.with_fill(c)),
+            Message::TextOutline(c) => self.text_change(true, |t| t.with_outline(c)),
+            Message::TextBold(on) => {
+                self.text_change(true, |t| t.with_weight(if on { 700 } else { 400 }))
+            }
+            Message::TextAlignTo(a) => self.text_change(true, |t| t.with_align(a)),
+            Message::TextPlace => {
+                let Some((x, y)) = self
+                    .lightbox
+                    .as_ref()
+                    .filter(|lb| lb.text_tool)
+                    .and_then(|lb| lb.hover)
+                else {
+                    return Task::none();
+                };
+                self.text_change(true, |t| t.with_position(x, y))
             }
             Message::RedEyePress => {
                 if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.red_eye) {
@@ -1666,6 +1812,13 @@ impl Gallery {
             Message::Edit(i) if i < self.config.entries.len() => self.open(i),
             Message::Edit(_) => Task::none(),
             Message::Tab(tab) => {
+                if tab != EditTab::BasicFixes {
+                    // The Text tool lives on Basic Fixes; leaving it stores the text.
+                    self.commit();
+                    if let Some(lb) = self.lightbox.as_mut() {
+                        lb.text_tool = false;
+                    }
+                }
                 let mut was_cropping = false;
                 if let Some(lb) = self.lightbox.as_mut() {
                     lb.tab = tab;
@@ -1936,9 +2089,13 @@ impl Gallery {
             preview.clear(OpKind::Crop);
             preview.clear(OpKind::Straighten);
         }
-        if let Some(op) = lb.drag {
+        if let Some(op) = lb.drag.clone() {
             // Every slider's range is its op's bounds, so this cannot fail.
             let _ = preview.set(op);
+        }
+        if let Some(list) = lb.retouch_preview.clone().filter(|_| lb.retouch_tool) {
+            let _ = preview.set(Op::Retouch(list));
+            edge = edge.min(DRAG_EDGE);
         }
         if lb.drag.is_some() {
             edge = edge.min(DRAG_EDGE);
@@ -2021,16 +2178,18 @@ impl Gallery {
         let Some(op) = lb.drag.take() else { return };
         let Ok(stack) = lb.stack.as_mut() else { return };
         let now = stack.get(op.kind());
-        if now == Some(op) || (now.is_none() && op.is_identity()) {
+        if now.as_ref() == Some(&op) || (now.is_none() && op.is_identity()) {
             return;
         }
         let path = &self.config.entries[lb.index].path;
+        let kind = op.kind();
+        let label = describe(op.clone());
         lb.status = match stack.set(op) {
-            Err(e) => format!("Could not apply {}: {e}", op.kind().key()),
+            Err(e) => format!("Could not apply {}: {e}", kind.key()),
             Ok(_) => match self.config.edits.save(path, stack) {
                 Ok(()) => {
                     lb.edited = true;
-                    format!("Saved {}", describe(op))
+                    format!("Saved {label}")
                 }
                 Err(e) => format!("Could not save the edit: {e}"),
             },
@@ -2170,10 +2329,12 @@ impl Gallery {
                 _ => CropRect::FULL,
             };
             lb.crop = Some(stored);
+            lb.drop_retouch();
             lb.straighten = false;
             lb.picking = false;
             lb.red_eye = false;
             lb.red_press = None;
+            lb.text_tool = false;
             lb.status = "Drag the corners or the box, then Apply".into();
         } else {
             lb.crop = None;
@@ -2198,6 +2359,206 @@ impl Gallery {
         lb.crop_grab = None;
         lb.status = String::new();
         self.edit_now(Op::Crop(rect))
+    }
+
+    /// Open or close the Text tool. Closing it stores any text still being
+    /// typed. The first opening reads the installed font families.
+    fn open_text(&mut self, on: bool) -> Task<Message> {
+        self.commit();
+        if on && self.fonts.is_none() {
+            self.fonts = Some(fotella_edit::font_families());
+        }
+        let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.stack.is_ok()) else {
+            return Task::none();
+        };
+        let mut was_cropping = false;
+        if on {
+            was_cropping = lb.crop.take().is_some();
+            was_cropping |= lb.drop_retouch();
+            lb.crop_grab = None;
+            lb.picking = false;
+            lb.red_eye = false;
+            lb.red_press = None;
+            lb.straighten = false;
+        }
+        lb.text_tool = on;
+        lb.status = if on {
+            "Type your text, then click the photo to place it".into()
+        } else {
+            String::new()
+        };
+        if was_cropping {
+            self.render()
+        } else {
+            Task::none()
+        }
+    }
+
+    /// A blemish is marked and waiting for its source.
+    fn retouch_pending(&self) -> bool {
+        self.lightbox
+            .as_ref()
+            .is_some_and(|lb| lb.retouch_tool && lb.retouch_target.is_some())
+    }
+
+    /// Open or close the Retouch tool. Closing it, or opening another tool,
+    /// drops a blemish clicked but not yet matched and its preview.
+    fn open_retouch(&mut self, on: bool) -> Task<Message> {
+        self.commit();
+        let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.stack.is_ok()) else {
+            return Task::none();
+        };
+        let mut redraw = lb.drop_retouch();
+        if on {
+            redraw |= lb.crop.take().is_some();
+            lb.crop_grab = None;
+            lb.picking = false;
+            lb.red_eye = false;
+            lb.red_press = None;
+            lb.straighten = false;
+            lb.text_tool = false;
+        }
+        lb.retouch_tool = on;
+        lb.status = if on {
+            "Click the blemish, then the clean area to copy from".into()
+        } else {
+            String::new()
+        };
+        if redraw {
+            self.render()
+        } else {
+            Task::none()
+        }
+    }
+
+    /// The pointer as a point of the original frame: its fraction of the shown
+    /// photo, through the frame map of the stack the shown photo was rendered
+    /// from, at the size of the decoded photo it came from.
+    fn original_at(lb: &Lightbox, (x, y): (f32, f32)) -> Option<[f32; 2]> {
+        let base = lb.base.as_ref()?;
+        let mut stack = lb.stack.clone().ok()?;
+        if let Some(op) = lb.drag.clone() {
+            let _ = stack.set(op);
+        }
+        let map = FrameMap::new(&stack, base.width, base.height);
+        let (w, h) = map.current_size();
+        let o = map.to_original([f64::from(x) * f64::from(w), f64::from(y) * f64::from(h)]);
+        (o[0].is_finite() && o[1].is_finite()).then_some([o[0] as f32, o[1] as f32])
+    }
+
+    /// With a blemish clicked, preview the heal with the pointer as the source.
+    /// Touches neither the stack nor the journal.
+    fn retouch_hover(&mut self) -> Task<Message> {
+        let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.retouch_tool) else {
+            return Task::none();
+        };
+        let (Some(target), Some(at)) = (lb.retouch_target, lb.hover) else {
+            return Task::none();
+        };
+        let preview = Self::original_at(lb, at)
+            .and_then(|source| {
+                rounded_patch(
+                    target,
+                    source,
+                    lb.retouch_radius,
+                    lb.retouch_feather,
+                    lb.retouch_opacity,
+                )
+                .ok()
+            })
+            .and_then(|p| retouch_list(lb)?.with_patch(p).ok());
+        if preview == lb.retouch_preview {
+            return Task::none();
+        }
+        lb.retouch_preview = preview;
+        self.render()
+    }
+
+    /// A click on the photo with the Retouch tool open: the first marks the
+    /// blemish, the second adds one patch as one undoable edit.
+    fn retouch_place(&mut self) -> Task<Message> {
+        let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.retouch_tool) else {
+            return Task::none();
+        };
+        let Some(at) = lb.hover.and_then(|h| Self::original_at(lb, h)) else {
+            return Task::none();
+        };
+        let (r, f, o) = (lb.retouch_radius, lb.retouch_feather, lb.retouch_opacity);
+        let Some(target) = lb.retouch_target else {
+            lb.status = match rounded_patch(at, at, r, f, o) {
+                Ok(p) => {
+                    lb.retouch_target = Some(p.target());
+                    "Now click the area to copy from".into()
+                }
+                Err(e) => format!("Could not mark that spot: {e}"),
+            };
+            return Task::none();
+        };
+        let added = rounded_patch(target, at, r, f, o)
+            .and_then(|p| retouch_list(lb).unwrap_or_default().with_patch(p));
+        match added {
+            Ok(list) => {
+                lb.retouch_target = None;
+                lb.retouch_preview = None;
+                lb.status = String::new();
+                self.edit_now(Op::Retouch(list))
+            }
+            Err(e) => {
+                lb.status = format!("Could not add the patch: {e}");
+                Task::none()
+            }
+        }
+    }
+
+    /// The family a new text box starts with: Arial, else the first installed.
+    fn text_family(&self) -> String {
+        let fonts = self.fonts.as_deref().unwrap_or_default();
+        if fonts.is_empty() || fonts.iter().any(|f| f == TextBox::DEFAULT_FAMILY) {
+            TextBox::DEFAULT_FAMILY.into()
+        } else {
+            fonts[0].clone()
+        }
+    }
+
+    /// Change the text box (a new one if there is none yet) with `f`: as a
+    /// live preview to be stored when released (`now` false), or as one
+    /// undoable edit at once.
+    fn text_change(
+        &mut self,
+        now: bool,
+        f: impl FnOnce(TextBox) -> fotella_edit::Result<TextBox>,
+    ) -> Task<Message> {
+        if self.lightbox.as_ref().is_none_or(|lb| lb.stack.is_err()) {
+            return Task::none();
+        }
+        // Moving a second slider releases the first.
+        if self
+            .lightbox
+            .as_ref()
+            .and_then(|lb| lb.drag.as_ref())
+            .is_some_and(|d| d.kind() != OpKind::Text)
+        {
+            self.commit();
+        }
+        let family = self.text_family();
+        let Some(lb) = self.lightbox.as_mut() else {
+            return Task::none();
+        };
+        let current = match text_of(lb) {
+            Some(t) => Ok(t),
+            None => TextBox::new("", &family),
+        };
+        match current.and_then(f) {
+            Ok(t) if now => self.edit_now(Op::Text(t)),
+            Ok(t) => {
+                lb.drag = Some(Op::Text(t));
+                self.render()
+            }
+            Err(e) => {
+                lb.status = format!("Could not change the text: {e}");
+                Task::none()
+            }
+        }
     }
 
     /// The red-eye drag ended: turn press and release into a region, ignoring
@@ -3030,6 +3391,15 @@ impl Gallery {
             return Task::none();
         };
         match (named, self.lightbox.is_some()) {
+            (Named::Escape, true) if self.retouch_pending() => match self.lightbox.as_mut() {
+                Some(lb) => {
+                    lb.retouch_target = None;
+                    lb.retouch_preview = None;
+                    lb.status = "Click the blemish".into();
+                    self.render()
+                }
+                None => Task::none(),
+            },
             (Named::Escape, true) => self.close(),
             (Named::Escape, false) => {
                 (self.menu, self.about) = (None, false);
@@ -3184,6 +3554,13 @@ impl Gallery {
             crop: None,
             crop_grab: None,
             straighten: false,
+            text_tool: false,
+            retouch_tool: false,
+            retouch_target: None,
+            retouch_preview: None,
+            retouch_radius: Patch::RADIUS_BOUNDS.identity,
+            retouch_feather: Patch::FEATHER_BOUNDS.identity,
+            retouch_opacity: Patch::OPACITY_BOUNDS.identity,
             hover: None,
             sampled: None,
             edited: false,
@@ -3640,7 +4017,7 @@ fn layout(sections: &[(usize, usize)], cell: f32, header: f32, caption: f32) -> 
 }
 
 /// A slider op's value: the scalar, an effect's amount, or Glow's intensity.
-fn scalar_of(op: Op) -> Option<f32> {
+fn scalar_of(op: &Op) -> Option<f32> {
     match op {
         Op::Straighten(v)
         | Op::Exposure(v)
@@ -3652,7 +4029,7 @@ fn scalar_of(op: Op) -> Option<f32> {
         | Op::Shadows(v)
         | Op::ColorTemperature(v)
         | Op::Sharpen(v)
-        | Op::Sepia(v) => Some(v),
+        | Op::Sepia(v) => Some(*v),
         Op::Tint(t) => Some(t.amount()),
         Op::FilteredBw(f) => Some(f.amount()),
         Op::FocalBw(f) => Some(f.amount()),
@@ -3660,7 +4037,24 @@ fn scalar_of(op: Op) -> Option<f32> {
         Op::SoftFocus(f) => Some(f.amount()),
         Op::Glow(g) => Some(g.intensity()),
         Op::FilmGrain(g) => Some(g.amount()),
-        Op::Rotate(_) | Op::Crop(_) | Op::NeutralBalance(_) | Op::RedEye(_) | Op::Levels(_) => None,
+        Op::Rotate(_)
+        | Op::Crop(_)
+        | Op::NeutralBalance(_)
+        | Op::RedEye(_)
+        | Op::Retouch(_)
+        | Op::Levels(_)
+        | Op::Text(_) => None,
+    }
+}
+
+/// The text box being shown: the one being dragged, else the stored one.
+fn text_of(lb: &Lightbox) -> Option<TextBox> {
+    match lb.drag.as_ref().filter(|d| d.kind() == OpKind::Text) {
+        Some(Op::Text(t)) => Some(t.clone()),
+        _ => match lb.stack.as_ref().ok()?.get(OpKind::Text) {
+            Some(Op::Text(t)) => Some(t),
+            _ => None,
+        },
     }
 }
 
@@ -3668,8 +4062,10 @@ fn scalar_of(op: Op) -> Option<f32> {
 /// one, else the op's neutral.
 fn value_of(lb: &Lightbox, kind: OpKind) -> f32 {
     lb.drag
+        .clone()
         .filter(|d| d.kind() == kind)
         .or_else(|| lb.stack.as_ref().ok()?.get(kind))
+        .as_ref()
         .and_then(scalar_of)
         .or_else(|| kind.identity())
         .unwrap_or(0.0)
@@ -3827,6 +4223,8 @@ fn neutral_op(lb: &Lightbox, kind: OpKind) -> Option<Op> {
         OpKind::NeutralBalance => Some(Op::NeutralBalance(NeutralBalance::IDENTITY)),
         OpKind::Levels => Some(Op::Levels(Levels::IDENTITY)),
         OpKind::RedEye => Some(Op::RedEye(RedEye::EMPTY)),
+        OpKind::Text => Some(Op::Text(TextBox::new("", &stored_family(lb)).ok()?)),
+        OpKind::Retouch => Some(Op::Retouch(RetouchStack::new())),
         OpKind::Tint => Some(Op::Tint(Tint::identity(lb.tint))),
         OpKind::FilteredBw => Some(Op::FilteredBw(FilteredBw::identity(lb.filter))),
         OpKind::FocalBw => Some(Op::FocalBw(lb.focal.with_amount(0.0).ok()?)),
@@ -3841,6 +4239,42 @@ fn neutral_op(lb: &Lightbox, kind: OpKind) -> Option<Op> {
         OpKind::FilmGrain => Some(Op::FilmGrain(FilmGrain::identity(lb.grain_seed))),
         _ => op_for(lb, kind, kind.identity()?),
     }
+}
+
+/// A patch from the tool's values, rounded short because the undo journal
+/// stores whole patch lists per step (64 patches stay near ~170 KB): points and
+/// radius to 4 decimals, feather and opacity to 2, clamped into their bounds.
+/// Points outside the position bounds are still rejected by `Patch::new`.
+fn rounded_patch(
+    target: [f32; 2],
+    source: [f32; 2],
+    radius: f32,
+    feather: f32,
+    opacity: f32,
+) -> fotella_edit::Result<Patch> {
+    let r = |v: f32, d: f32| (v * d).round() / d;
+    let point = |p: [f32; 2]| [r(p[0], 1e4), r(p[1], 1e4)];
+    let b = |bounds: fotella_edit::Bounds, v: f32| v.clamp(bounds.min, bounds.max);
+    Patch::new(
+        point(target),
+        point(source),
+        b(Patch::RADIUS_BOUNDS, r(radius, 1e4)),
+        b(Patch::FEATHER_BOUNDS, r(feather, 1e2)),
+        b(Patch::OPACITY_BOUNDS, r(opacity, 1e2)),
+    )
+}
+
+/// The stored retouch patches, else none.
+fn retouch_list(lb: &Lightbox) -> Option<RetouchStack> {
+    match lb.stack.as_ref().ok()?.get(OpKind::Retouch) {
+        Some(Op::Retouch(l)) => Some(l),
+        _ => Some(RetouchStack::new()),
+    }
+}
+
+/// The stored text box's family, else the default.
+fn stored_family(lb: &Lightbox) -> String {
+    text_of(lb).map_or_else(|| TextBox::DEFAULT_FAMILY.into(), |t| t.family().into())
 }
 
 /// The status line's words for an op just saved.
@@ -3975,7 +4409,7 @@ fn sample_under(stack: &EditStack, base: &Decoded, x: f32, y: f32, source_id: u6
     let tone = stack.ops().into_iter().filter(|op| {
         !matches!(
             op.kind(),
-            OpKind::Rotate | OpKind::Crop | OpKind::Straighten | OpKind::RedEye
+            OpKind::Rotate | OpKind::Crop | OpKind::Straighten | OpKind::RedEye | OpKind::Retouch
         ) && rank(op.kind()) < before
     });
     let pre = EditStack::from_ops(tone).unwrap_or_default();
@@ -3987,12 +4421,17 @@ fn sample_under(stack: &EditStack, base: &Decoded, x: f32, y: f32, source_id: u6
 /// pixel alone run over bands of rows on every core. Geometry, Sharpen (which
 /// reads its neighbours) and Film Grain (which is seeded from the source photo
 /// id and numbers its pixels by index in the whole buffer) run whole, in their
-/// places in the canonical order. Filtered B&W works on each pixel alone, so it
+/// places in the canonical order. Retouch reads a source disc anywhere in the
+/// frame and maps its patches through the geometry, so it runs whole, between
+/// the banded stage that ends with Red Eye and the one that holds the rest of
+/// the tone ops, through [`fotella_edit::apply_retouch`] with the full stack
+/// and the decoded size. Filtered B&W works on each pixel alone, so it
 /// runs banded in the finish stage with Sepia and Tint. Focal B&W reads its
 /// position in the whole image, so each band is told its first row and the full
 /// height, and it runs in the finish stage too. Soft Focus and Glow blur across
 /// rows, so after the finish stage they run whole, in one whole-buffer stage of
-/// their own, before Film Grain.
+/// their own, before Film Grain. Text runs whole in a last stage of its own,
+/// after Film Grain, because a turned glyph crosses band seams.
 fn render_banded(stack: &EditStack, d: &Decoded, source_id: u64) -> (u32, u32, Vec<u8>) {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     render_bands(stack, d, source_id, threads)
@@ -4007,7 +4446,7 @@ fn render_bands(
 ) -> (u32, u32, Vec<u8>) {
     let ops = stack.ops();
     let pick = |keep: &dyn Fn(OpKind) -> bool| {
-        EditStack::from_ops(ops.iter().copied().filter(|op| keep(op.kind()))).unwrap_or_default()
+        EditStack::from_ops(ops.iter().filter(|op| keep(op.kind())).cloned()).unwrap_or_default()
     };
     let geometry = pick(&|k| matches!(k, OpKind::Rotate | OpKind::Crop | OpKind::Straighten));
     let (w, h, mut buf) = if geometry.is_empty() {
@@ -4015,22 +4454,27 @@ fn render_bands(
     } else {
         fotella_edit::apply(&geometry, d.width, d.height, &d.rgba, source_id)
     };
+    let rank = |k: OpKind| OpKind::ALL.iter().position(|&a| a == k);
+    let retouch_at = rank(OpKind::Retouch);
+    // Per-pixel ops ranked before Retouch (Red Eye), then the ones after it.
+    let early = pick(&|k| {
+        rank(k) < retouch_at && !matches!(k, OpKind::Rotate | OpKind::Crop | OpKind::Straighten)
+    });
     let tone = pick(&|k| {
-        !matches!(
-            k,
-            OpKind::Rotate
-                | OpKind::Crop
-                | OpKind::Straighten
-                | OpKind::Sharpen
-                | OpKind::FilteredBw
-                | OpKind::FocalBw
-                | OpKind::GraduatedTint
-                | OpKind::Sepia
-                | OpKind::Tint
-                | OpKind::SoftFocus
-                | OpKind::Glow
-                | OpKind::FilmGrain
-        )
+        rank(k) > retouch_at
+            && !matches!(
+                k,
+                OpKind::Sharpen
+                    | OpKind::FilteredBw
+                    | OpKind::FocalBw
+                    | OpKind::GraduatedTint
+                    | OpKind::Sepia
+                    | OpKind::Tint
+                    | OpKind::SoftFocus
+                    | OpKind::Glow
+                    | OpKind::FilmGrain
+                    | OpKind::Text
+            )
     });
     let finish = pick(&|k| {
         matches!(
@@ -4043,6 +4487,10 @@ fn render_bands(
         )
     });
     for (stage, banded) in [
+        (early, true),
+        // Retouch runs whole, on the full stack: its patches are placed through
+        // the geometry, which a stage holding only Retouch would not have.
+        (pick(&|k| k == OpKind::Retouch), false),
         (tone, true),
         (pick(&|k| k == OpKind::Sharpen), false),
         (finish, true),
@@ -4052,8 +4500,14 @@ fn render_bands(
             false,
         ),
         (pick(&|k| k == OpKind::FilmGrain), false),
+        // Text composites over the finished image, whole and last.
+        (pick(&|k| k == OpKind::Text), false),
     ] {
         if stage.is_empty() {
+            continue;
+        }
+        if stage.get(OpKind::Retouch).is_some() {
+            fotella_edit::apply_retouch(stack, d.width, d.height, &mut buf, w, h);
             continue;
         }
         if !banded {
@@ -4529,9 +4983,11 @@ mod tests {
                 7,
             );
             match effect {
-                Effect::Apply(op) => assert_eq!(preview, Some(*op), "{name}"),
+                Effect::Apply(op) => assert_eq!(preview, Some(op.clone()), "{name}"),
                 Effect::Slider(kind) => {
-                    let op = preview.unwrap_or_else(|| panic!("{name} has no preview"));
+                    let op = preview
+                        .clone()
+                        .unwrap_or_else(|| panic!("{name} has no preview"));
                     assert_eq!(op.kind(), *kind, "{name}");
                     assert!(!op.is_identity(), "{name} previews as a no-op");
                 }
@@ -4586,7 +5042,7 @@ mod tests {
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
-        let lb = |g: &Gallery| g.lightbox.as_ref().unwrap().drag;
+        let lb = |g: &Gallery| g.lightbox.as_ref().unwrap().drag.clone();
 
         // A drag shows in the preview's op but is saved only on release.
         let _ = g.update(Message::Slide(OpKind::FillLight, 0.456));
@@ -4709,6 +5165,7 @@ mod tests {
         let every = [
             Op::Rotate(Rotate::Cw90),
             Op::RedEye(RedEye::new(1.0, &[[0.1, 0.2, 0.6, 0.5], [0.4, 0.4, 0.5, 0.5]]).unwrap()),
+            Op::Retouch(two_patches()),
             Op::Levels(Levels::new(0.04, 0.8).unwrap()),
             Op::Exposure(0.4),
             Op::Contrast(1.2),
@@ -4733,8 +5190,11 @@ mod tests {
         // tall: a blur run on bands would clip its taps at every seam.
         let stacks = every
             .iter()
-            .map(|&op| EditStack::from_ops([op]).unwrap())
-            .chain([EditStack::from_ops(every).unwrap(), EditStack::new()]);
+            .map(|op| EditStack::from_ops([op.clone()]).unwrap())
+            .chain([
+                EditStack::from_ops(every.clone()).unwrap(),
+                EditStack::new(),
+            ]);
         for stack in stacks {
             let whole = fotella_edit::apply(&stack, w, h, &d.rgba, 0);
             assert_eq!(render_banded(&stack, &d, 0), whole, "{:?}", stack.ops());
@@ -4746,6 +5206,60 @@ mod tests {
                     stack.ops()
                 );
             }
+        }
+    }
+
+    /// Two patches on the test photo, one healing across the middle.
+    fn two_patches() -> RetouchStack {
+        let patch = |t, s, r| Patch::new(t, s, r, 0.5, 1.0).unwrap();
+        RetouchStack::new()
+            .with_patch(patch([0.3, 0.4], [0.7, 0.6], 0.2))
+            .unwrap()
+            .with_patch(patch([0.6, 0.2], [0.2, 0.8], 0.15))
+            .unwrap()
+    }
+
+    #[test]
+    fn retouch_with_crop_and_straighten_renders_the_same_banded_or_whole() {
+        let (w, h) = (53u32, 31u32);
+        let rgba: Vec<u8> = (0..w * h * 4)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 11) as u8)
+            .collect();
+        let d = Decoded {
+            width: w,
+            height: h,
+            rgba,
+        };
+        let stack = EditStack::from_ops([
+            Op::Rotate(Rotate::Cw90),
+            Op::Crop(CropRect {
+                x: 0.1,
+                y: 0.05,
+                w: 0.8,
+                h: 0.9,
+            }),
+            Op::Straighten(4.0),
+            Op::RedEye(RedEye::new(1.0, &[[0.1, 0.2, 0.6, 0.5]]).unwrap()),
+            Op::Retouch(two_patches()),
+            Op::Exposure(0.3),
+            Op::Sharpen(1.0),
+        ])
+        .unwrap();
+        let whole = fotella_edit::apply(&stack, w, h, &d.rgba, 5);
+        let plain = EditStack::from_ops(
+            stack
+                .ops()
+                .into_iter()
+                .filter(|o| o.kind() != OpKind::Retouch),
+        )
+        .unwrap();
+        assert_ne!(
+            whole.2,
+            fotella_edit::apply(&plain, w, h, &d.rgba, 5).2,
+            "the patches must change something"
+        );
+        for threads in [1, 2, 5, 31] {
+            assert_eq!(render_bands(&stack, &d, 5, threads), whole, "{threads}");
         }
     }
 
@@ -4766,7 +5280,7 @@ mod tests {
         // A feather as wide as the radius allows puts every 8-row boundary in it.
         let focal = Op::FocalBw(FocalBw::new(1.0, 0.25, 0.0, 0.5, 0.5).unwrap());
         let stacks = [
-            EditStack::from_ops([focal]).unwrap(),
+            EditStack::from_ops([focal.clone()]).unwrap(),
             EditStack::from_ops([Op::Sharpen(1.0), focal, Op::Sepia(0.5)]).unwrap(),
         ];
         for stack in &stacks {
@@ -4878,6 +5392,216 @@ mod tests {
         assert_eq!(g.lightbox.as_ref().unwrap().glow.radius(), 0.8);
     }
 
+    fn text_of_store(store: &Memory) -> Option<TextBox> {
+        match store.0.lock().unwrap().get(OpKind::Text) {
+            Some(Op::Text(t)) => Some(t),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn typed_text_previews_then_commits_one_undoable_edit() {
+        let store = Arc::new(Memory(Default::default()));
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        let _ = g.update(Message::TextTool(true));
+        let _ = g.update(Message::TextInput("H".into()));
+        let _ = g.update(Message::TextInput("Hi".into()));
+        let lb = g.lightbox.as_ref().unwrap();
+        assert!(matches!(&lb.drag, Some(Op::Text(t)) if t.text() == "Hi"));
+        assert!(
+            store.0.lock().unwrap().journal_is_empty(),
+            "nothing saved yet"
+        );
+        let _ = g.update(Message::TextSubmit);
+        assert_eq!(text_of_store(&store).unwrap().text(), "Hi");
+        assert_eq!(store.0.lock().unwrap().journal().len(), 1);
+        assert_eq!(store.0.lock().unwrap().ops().len(), 1);
+
+        // Leaving the tool stores text still being typed.
+        let _ = g.update(Message::TextInput("Hi there".into()));
+        let _ = g.update(Message::TextTool(false));
+        assert_eq!(text_of_store(&store).unwrap().text(), "Hi there");
+        assert_eq!(store.0.lock().unwrap().journal().len(), 2);
+        let _ = g.update(Message::Undo);
+        assert_eq!(text_of_store(&store).unwrap().text(), "Hi");
+    }
+
+    fn retouch_of_store(store: &Memory) -> RetouchStack {
+        match store.0.lock().unwrap().get(OpKind::Retouch) {
+            Some(Op::Retouch(l)) => l,
+            _ => RetouchStack::new(),
+        }
+    }
+
+    #[test]
+    fn two_clicks_with_the_retouch_tool_commit_one_patch_and_hover_commits_none() {
+        let store = Arc::new(Memory(Default::default()));
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        g.lightbox.as_mut().unwrap().base = Some(Arc::new(Decoded {
+            width: 40,
+            height: 20,
+            rgba: vec![128; 40 * 20 * 4],
+        }));
+        let _ = g.update(Message::RetouchTool(true));
+        let _ = g.update(Message::Hover(0.25, 0.5));
+        let _ = g.update(Message::RetouchPlace);
+        let lb = g.lightbox.as_ref().unwrap();
+        let t = lb.retouch_target.expect("the blemish is marked");
+        assert!(
+            (t[0] - 0.25).abs() < 0.01 && (t[1] - 0.5).abs() < 0.01,
+            "{t:?}"
+        );
+        assert!(store.0.lock().unwrap().journal_is_empty());
+
+        // Moving the pointer previews the heal and stores nothing.
+        let _ = g.update(Message::Hover(0.75, 0.5));
+        let lb = g.lightbox.as_ref().unwrap();
+        assert_eq!(lb.retouch_preview.as_ref().map(|l| l.len()), Some(1));
+        assert!(lb.drag.is_none());
+        assert!(store.0.lock().unwrap().journal_is_empty());
+
+        // Escape drops the pending blemish and its preview, and stays open.
+        let _ = g.on_key(&Key::Named(Named::Escape));
+        let lb = g
+            .lightbox
+            .as_ref()
+            .expect("Escape only cancelled the patch");
+        assert!(lb.retouch_target.is_none() && lb.retouch_preview.is_none());
+
+        let _ = g.update(Message::Hover(0.25, 0.5));
+        let _ = g.update(Message::RetouchPlace);
+        let _ = g.update(Message::Hover(0.75, 0.5));
+        let _ = g.update(Message::RetouchPlace);
+        let list = retouch_of_store(&store);
+        assert_eq!(list.len(), 1);
+        assert_eq!(store.0.lock().unwrap().journal().len(), 1);
+        let lb = g.lightbox.as_ref().unwrap();
+        assert!(lb.retouch_target.is_none() && lb.retouch_preview.is_none());
+
+        // Remove is one more undo step; Remove all on an empty list is none.
+        let _ = g.update(Message::RetouchRemove(0));
+        assert!(retouch_of_store(&store).is_empty());
+        assert_eq!(store.0.lock().unwrap().journal().len(), 2);
+
+        // Toggling the tool off clears a pending blemish.
+        let _ = g.update(Message::Hover(0.5, 0.5));
+        let _ = g.update(Message::RetouchPlace);
+        let _ = g.update(Message::RetouchTool(false));
+        let lb = g.lightbox.as_ref().unwrap();
+        assert!(lb.retouch_target.is_none() && !lb.retouch_tool);
+        assert_eq!(store.0.lock().unwrap().journal().len(), 2);
+    }
+
+    #[test]
+    fn clicking_the_photo_with_the_text_tool_moves_only_the_centre() {
+        let store = Arc::new(Memory(Default::default()));
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        let _ = g.update(Message::TextTool(true));
+        let _ = g.update(Message::TextInput("Hi".into()));
+        let _ = g.update(Message::TextSubmit);
+        let before = text_of_store(&store).unwrap();
+        let _ = g.update(Message::Hover(0.25, 0.75));
+        let _ = g.update(Message::TextPlace);
+        let after = text_of_store(&store).unwrap();
+        assert_eq!(after.position(), [0.25, 0.75]);
+        assert_eq!(after, before.with_position(0.25, 0.75).unwrap());
+        assert_eq!(store.0.lock().unwrap().journal().len(), 2);
+
+        // With the tool closed a click does nothing.
+        let _ = g.update(Message::TextTool(false));
+        let _ = g.update(Message::Hover(0.9, 0.9));
+        let _ = g.update(Message::TextPlace);
+        assert_eq!(text_of_store(&store).unwrap(), after);
+    }
+
+    #[test]
+    fn changing_the_text_fill_changes_only_the_fill() {
+        let store = Arc::new(Memory(Default::default()));
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        let _ = g.update(Message::TextTool(true));
+        let _ = g.update(Message::TextInput("Hi".into()));
+        let _ = g.update(Message::TextSubmit);
+        let before = text_of_store(&store).unwrap();
+        let _ = g.update(Message::TextFill(TEXT_SWATCHES[2]));
+        let after = text_of_store(&store).unwrap();
+        assert_eq!(after.fill(), TEXT_SWATCHES[2]);
+        assert_eq!(after, before.with_fill(TEXT_SWATCHES[2]).unwrap());
+    }
+
+    #[test]
+    fn a_text_slider_previews_and_commits_on_release() {
+        let store = Arc::new(Memory(Default::default()));
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        let _ = g.update(Message::TextTool(true));
+        let _ = g.update(Message::TextInput("Hi".into()));
+        let _ = g.update(Message::TextSubmit);
+        let _ = g.update(Message::TextSlide(TextField::Size, 60.0));
+        let _ = g.update(Message::TextSlide(TextField::Rotation, 90.0));
+        assert_eq!(store.0.lock().unwrap().journal().len(), 1, "not saved yet");
+        let _ = g.update(Message::Commit);
+        let t = text_of_store(&store).unwrap();
+        assert_eq!(t.size(), 60.0);
+        assert!((t.rotation() - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        assert_eq!(store.0.lock().unwrap().journal().len(), 2);
+    }
+
+    #[test]
+    fn resetting_the_text_removes_the_op() {
+        let store = Arc::new(Memory(Default::default()));
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        let _ = g.update(Message::TextTool(true));
+        let _ = g.update(Message::TextInput("Hi".into()));
+        let _ = g.update(Message::TextSubmit);
+        assert!(text_of_store(&store).is_some());
+        let _ = g.update(Message::Reset(OpKind::Text));
+        assert!(text_of_store(&store).is_none());
+        let _ = g.update(Message::Undo);
+        assert_eq!(text_of_store(&store).unwrap().text(), "Hi");
+    }
+
+    #[test]
+    fn banded_render_with_a_text_op_equals_apply() {
+        let (w, h) = (48u32, 40u32);
+        let mut rgba = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                rgba.extend_from_slice(&[(x * 5) as u8, (y * 6) as u8, ((x ^ y) * 4) as u8, 255]);
+            }
+        }
+        let d = Decoded {
+            width: w,
+            height: h,
+            rgba,
+        };
+        let text = TextBox::new("Hi", TextBox::DEFAULT_FAMILY)
+            .unwrap()
+            .with_size(30.0)
+            .unwrap()
+            .with_rotation(0.4)
+            .unwrap();
+        let stack = EditStack::from_ops([
+            Op::Sharpen(0.5),
+            Op::Sepia(0.5),
+            Op::FilmGrain(FilmGrain::new(0.3, 7).unwrap()),
+            Op::Text(text),
+        ])
+        .unwrap();
+        let whole = fotella_edit::apply(&stack, w, h, &d.rgba, 3);
+        for threads in [1, 2, 3, 7] {
+            assert_eq!(
+                render_bands(&stack, &d, 3, threads),
+                whole,
+                "{threads} threads"
+            );
+        }
+    }
+
     #[test]
     fn graduated_tint_bands_meet_without_a_seam() {
         let (w, h) = (32u32, 32u32);
@@ -4897,7 +5621,7 @@ mod tests {
         let grad =
             Op::GraduatedTint(GraduatedTint::new([123, 180, 216], 1.0, 0.5, 1.0, 0.5).unwrap());
         let stacks = [
-            EditStack::from_ops([grad]).unwrap(),
+            EditStack::from_ops([grad.clone()]).unwrap(),
             EditStack::from_ops([Op::Sharpen(1.0), grad, Op::Sepia(0.5)]).unwrap(),
         ];
         for stack in &stacks {

@@ -36,7 +36,7 @@
 use fotella_catalog::PicasaIni;
 
 use crate::error::{EditError, Result};
-use crate::op::{Op, OpKind};
+use crate::op::{Op, OpKind, TextBox};
 use crate::record::{Applied, EditStack, ExportMetadata};
 
 /// The section-name prefix fotella writes its edit stack under. The photo's
@@ -121,7 +121,7 @@ pub fn redo_section(filename: &str) -> String {
 fn serialize_applied(applied: &Applied) -> String {
     let kind = applied.op.kind();
     let new = applied.op.serialize_value();
-    let prev = match applied.previous {
+    let prev = match &applied.previous {
         Some(p) => p.serialize_value(),
         None => NO_PREVIOUS.to_string(),
     };
@@ -183,6 +183,9 @@ pub fn read_stack(ini: &PicasaIni, filename: &str) -> Result<EditStack> {
             // preserves it.
         }
     }
+    if let Some(text) = legacy_text(ini, filename) {
+        ops.push(Op::Text(text));
+    }
     let mut stack = EditStack::from_ops(ops)?;
     stack.set_export_metadata(export_metadata);
 
@@ -193,6 +196,35 @@ pub fn read_stack(ini: &PicasaIni, filename: &str) -> Result<EditStack> {
     let redo = read_indexed_section(ini, &redo_section(filename))?;
     stack.set_redo(redo);
     Ok(stack)
+}
+
+/// The courtesy read of Picasa's legacy text record, one way.
+///
+/// A photo Picasa captioned with its Text tool carries `text=1;...` in the
+/// photo's own `[<filename>]` section. When Fotella has never written any
+/// state for this photo (no edit, undo or redo section under either prefix),
+/// that record seeds a text op, decoded by [`TextBox::from_picasa_record`].
+/// Once Fotella writes its own record the legacy one is never consulted again,
+/// so deleting the box in Fotella cannot bring it back, and Fotella never
+/// writes, updates or removes the Picasa key. `textactive=0` means Picasa had
+/// the text switched off, so nothing is seeded.
+fn legacy_text(ini: &PicasaIni, filename: &str) -> Option<TextBox> {
+    let ours = [
+        edit_section(filename),
+        undo_section(filename),
+        redo_section(filename),
+    ];
+    if ours
+        .iter()
+        .any(|name| section_or_legacy(ini, name).is_some())
+    {
+        return None;
+    }
+    let picasa = ini.section(filename)?;
+    if picasa.get("textactive").map(str::trim) == Some("0") {
+        return None;
+    }
+    TextBox::from_picasa_record(picasa.get("text")?)
 }
 
 /// Move a pre-rename section out of the sidecar once its contents have been

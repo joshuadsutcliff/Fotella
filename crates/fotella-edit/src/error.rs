@@ -30,6 +30,14 @@ pub enum EditError {
     #[error("crop rectangle is invalid: {0}")]
     InvalidCrop(&'static str),
 
+    /// A text box string or font family was too long, or the family blank.
+    #[error("text box is invalid: {0}")]
+    InvalidText(&'static str),
+
+    /// A retouch list held more patches than the cap allows.
+    #[error("retouch is invalid: {0}")]
+    InvalidRetouch(&'static str),
+
     /// A serialised edit value in a sidecar could not be parsed back into the
     /// typed operation. Carries the raw text so the caller can log it.
     #[error("cannot parse edit value {0:?}")]

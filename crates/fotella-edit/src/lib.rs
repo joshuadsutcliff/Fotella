@@ -25,25 +25,37 @@
 //!    RGBA8 buffer, geometry first then tone and colour, returning the new
 //!    dimensions since crop and rotate change them.
 //!
+//! 5. [`text`]: shapes and rasterises the Text op with `cosmic-text`, the font
+//!    stack iced already ships, and reports a missing font family so the UI
+//!    can flag the fallback without rewriting the stored family.
+//!
 //! Core crates carry no UI dependency (design section 2); this crate holds none.
-//! It depends only on `fotella-catalog` for the sidecar durability path.
+//! It depends on `fotella-catalog` for the sidecar durability path and on
+//! `cosmic-text` for font discovery and glyph rasterisation.
 
 pub mod error;
 pub mod op;
 pub mod record;
 pub mod render;
 pub mod sidecar;
+pub mod text;
 
 pub use error::{EditError, Result};
 pub use fotella_image::analysis_sample;
 pub use op::{
     auto_color, auto_levels, neutral_balance_from_sample, Band, Bounds, CropRect, FilmGrain,
-    FilteredBw, FocalBw, Glow, GraduatedTint, Levels, NeutralBalance, Op, OpKind, RedEye, Rotate,
-    SoftFocus, Tint, MAX_RED_EYE_REGIONS, MIN_LEVELS_SPAN,
+    FilteredBw, FocalBw, Glow, GraduatedTint, Levels, NeutralBalance, Op, OpKind, Patch, RedEye,
+    RetouchStack, Rotate, SoftFocus, TextAlign, TextBox, Tint, MAX_FONT_FAMILY_BYTES,
+    MAX_RED_EYE_REGIONS, MAX_RETOUCH_PATCHES, MAX_TEXT_BYTES, MIN_LEVELS_SPAN,
+    RETOUCH_RENDER_VERSION,
 };
 pub use record::{Applied, EditStack, ExportMetadata};
-pub use render::{apply, apply_band, source_fingerprint};
+pub use render::{
+    apply, apply_band, apply_retouch, retouch_status, source_fingerprint, Coverage, FrameMap,
+    PatchStatus,
+};
 pub use sidecar::{
     edit_section, read_stack, redo_section, undo_section, write_stack, EDIT_SECTION_PREFIX,
     EXPORT_METADATA_KEY, REDO_SECTION_PREFIX, UNDO_SECTION_PREFIX,
 };
+pub use text::{font_families, resolve_family, FontResolution};

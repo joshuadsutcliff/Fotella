@@ -1679,6 +1679,7 @@ dependencies = [
 name = "fotella-edit"
 version = "0.1.0"
 dependencies = [
+ "cosmic-text",
  "fotella-catalog",
  "fotella-image",
  "thiserror 1.0.69",

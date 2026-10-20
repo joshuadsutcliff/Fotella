@@ -27,7 +27,9 @@ the figure originally claimed (622 ms against 275 to 294 ms), and that discrepan
 
 ## Engine and features
 
-- [ ] Printing, including the 17 layouts Picasa carried.
+- [ ] Printing. Open council decision, not a reproduction of Picasa's 17 layouts (doctrine, 2026-10-20).
+      Kiro and Argon cost and compare reproducing the old layout set against designing the equivalent
+      feature as Picasa would build it today, advisors review, Josh rules.
 - [ ] Tuning beyond exposure: fill light, highlights, shadows, colour temperature, neutral colour picker.
 - [ ] Basic Fixes tools:
   - [ ] Crop: the engine op exists; the crop rectangle tool is not built.
@@ -36,7 +38,9 @@ the figure originally claimed (622 ms against 275 to 294 ms), and that discrepan
   - [x] Auto colour: grey-world in linear light, stored as an ordinary `neutralbalance`, gains clamped to [0.5, 2]; a no-op within 0.02 of neutral.
   - [x] Red eye, manual: dragged regions (up to 8) and strength stored as `redeye(...)`, feathered elliptical mask.
   - [ ] Red eye, automatic detector.
-  - [ ] Retouch.
+  - [x] Retouch: non-destructive patch vectors under one `retouch(1;...)` key, placed in the original frame,
+        rendered after red eye and before levels, flattened only at export (`docs/2026-10-20-retouch-op.md`).
+        Open: a stage marker for the pending blemish, and in-place adjustment of a placed patch.
   - [ ] Text.
 - [ ] RAW decode with colour management.
 - [ ] Video playback.
@@ -45,11 +49,23 @@ the figure originally claimed (622 ms against 275 to 294 ms), and that discrepan
 - [ ] Places, feeding the Places collection.
 - [ ] Cloud drives.
 
-## Picasa import
+## Device and folder import
 
-- [ ] Import Picasa's library: albums, stars, captions, faces and the old `.pmp` database. Designed, not built.
-- [ ] Prove the face-name mapping.
-- [ ] Confirm the YuNet and AuraFace-v1 model licences.
+Import means bringing photos in from devices and folders, not from Picasa. Picasa is not a source (doctrine,
+2026-10-20). Model the behaviour on how Picasa handled device import, which is the behaviour bar.
+
+- [ ] Device detection and a guided import flow: show the source, the shoot grouping and the count before
+      anything is copied.
+- [ ] Per-photo selection, with star and caption during import rather than afterwards.
+- [ ] A destination rule the user sets once and can override per import: a dated folder pattern plus a
+      per-device subfolder.
+- [ ] Content-based duplicate detection against the library, by content rather than by filename.
+- [ ] Optional erase from the source only after a verified copy, never by default.
+- [ ] Cancellable progress that never leaves a half-imported, half-erased card.
+- [ ] Update the library index from the imported files, with no second copy of the pixels.
+- [ ] Optional one-way `.picasa.ini` courtesy read for stars and captions on imported photos. Never a
+      format Fotella writes.
+- [ ] Confirm the YuNet and AuraFace-v1 model licences. (Carried over; not import-specific.)
 
 ## Known defects
 

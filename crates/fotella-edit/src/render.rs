@@ -16,13 +16,16 @@
 //! # Order
 //!
 //! Operations are applied in the canonical [`OpKind::ALL`] order: geometry
-//! first (rotate, crop, straighten), then red eye (it reads source colours) and
+//! first (rotate, crop, straighten), then red eye (it reads source colours),
+//! retouch (so every later op sees one healed photo) and
 //! levels (auto contrast), then tone (exposure, contrast, fill light,
 //! highlights, shadows), colour (legacy white balance, colour temperature,
 //! neutral balance, saturation), and effects (sharpen, filtered black and
 //! white, focal black and white, graduated tint, sepia, tint, soft focus, glow,
-//! film grain). Soft focus then glow are whole-buffer blurs placed after all
+//! film grain, text). Soft focus then glow are whole-buffer blurs placed after all
 //! colour work (glow after soft focus so the bloom is not blurred twice).
+//! Text composites last, over the whole finished buffer, so its fixed colours
+//! are never toned, blurred or grained.
 //! Geometry first means
 //! the pixel maths runs over exactly the pixels the user kept. Film grain is
 //! last so sharpening never sharpens its noise. Position-dependent operations
@@ -37,8 +40,19 @@
 //! corners it exposes with transparent pixels. `apply` therefore returns the
 //! new `(width, height)` alongside the buffer rather than assuming the input
 //! dimensions survived.
+//!
+//! # Retouch
+//!
+//! Retouch patches are stored in the original frame, before any geometry, so
+//! they stay on their blemish when the crop, rotate or straighten changes. A
+//! [`FrameMap`] carries a point from the original frame into the rendered one
+//! and back. Retouch is a whole-buffer op that also needs the original frame's
+//! size, so a caller rendering in stages runs it with [`apply_retouch`] and the
+//! full stack, never through [`apply_band`]. A patch whose source the current
+//! geometry has cut away is reported by [`retouch_status`] and is not healed
+//! from whatever pixels happen to be nearest.
 
-use crate::op::{Band, CropRect, Op, Rotate};
+use crate::op::{Band, CropRect, Op, OpKind, Patch, RetouchStack, Rotate};
 use crate::record::EditStack;
 use fotella_image::ops as pixel;
 
@@ -123,7 +137,16 @@ pub fn apply(
         }
     }
 
-    apply_in_place(stack, &mut buf, w, h, source_id, Band::whole(h));
+    let frame = FrameMap::new(stack, width, height);
+    apply_in_place(
+        stack,
+        &mut buf,
+        w,
+        h,
+        source_id,
+        Band::whole(h),
+        Some(&frame),
+    );
 
     (w, h, buf)
 }
@@ -137,8 +160,10 @@ pub fn apply(
 /// Geometry operations are skipped: a band of rows cannot be rotated, cropped or
 /// straightened alone, so callers band only the non-geometry stages. Kernels
 /// that look at neighbouring rows (sharpen) see only the band's own rows.
-/// `SoftFocus` and `Glow` are whole-buffer blurs that callers must not band:
-/// run them as a separate pass over the whole image (debug builds assert). A
+/// `SoftFocus`, `Glow` and `Text` are whole-buffer ops that callers must not band:
+/// run them as a separate pass over the whole image (debug builds assert).
+/// `Retouch` is whole-buffer too and also needs the original frame, so it is
+/// never run here: use [`apply_retouch`] (debug builds assert). A
 /// degenerate input (zero area or a mismatched length) is left untouched.
 pub fn apply_band(
     stack: &EditStack,
@@ -157,14 +182,34 @@ pub fn apply_band(
     {
         return;
     }
-    apply_in_place(stack, rgba, width, height, source_id, band);
+    apply_in_place(stack, rgba, width, height, source_id, band, None);
 }
 
-/// Tone, colour and effects, in place, dimensions unchanged.
-fn apply_in_place(stack: &EditStack, buf: &mut [u8], w: u32, h: u32, source_id: u64, band: Band) {
+/// Tone, colour and effects, in place, dimensions unchanged. `frame` maps the
+/// original frame into this buffer for retouch; without it retouch is skipped.
+fn apply_in_place(
+    stack: &EditStack,
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    source_id: u64,
+    band: Band,
+    frame: Option<&FrameMap>,
+) {
     for op in stack.ops() {
         match op {
             Op::RedEye(r) => pixel::red_eye(buf, w, band, r.strength(), r.regions()),
+            // A patch reads a source disc anywhere in the photo, so like the
+            // blurs it must never see a band, and it needs the original frame.
+            Op::Retouch(r) => {
+                debug_assert!(
+                    band.top == 0 && band.full_height == h && frame.is_some(),
+                    "Retouch is a whole-buffer op and must not be banded"
+                );
+                if let Some(frame) = frame {
+                    heal(frame, &r, buf, w, h);
+                }
+            }
             Op::Levels(l) => pixel::levels(buf, l.black(), l.white()),
             Op::Exposure(stops) => exposure(buf, stops),
             Op::Contrast(mult) => contrast(buf, mult),
@@ -221,7 +266,291 @@ fn apply_in_place(stack: &EditStack, buf: &mut [u8], w: u32, h: u32, source_id: 
             Op::FilmGrain(grain) => {
                 pixel::film_grain(buf, w, h, grain.amount(), grain.seed(), source_id);
             }
+            // Text reads its position in the whole image and a turned glyph
+            // crosses rows, so like the blurs it must never see a band.
+            Op::Text(text) => {
+                debug_assert!(
+                    band.top == 0 && band.full_height == h,
+                    "Text is a whole-buffer op and must not be banded"
+                );
+                crate::text::render_text(buf, w, h, &text);
+            }
             _ => {}
+        }
+    }
+}
+
+/// Run the stack's retouch patches in place over `buf`, the photo after
+/// geometry and red eye, `w` by `h`. The stack's own geometry and the size of
+/// the original frame it was rendered from, `original_width` by
+/// `original_height`, place each patch. Returns each patch's status in order;
+/// a patch whose target or source is wholly unavailable is skipped.
+///
+/// This is the staged-render entry for callers that run retouch apart from
+/// [`apply`]; `apply` itself runs it in its place in the order. A stack without
+/// retouch, a buffer whose size is not what the geometry produces, or a
+/// degenerate buffer is left untouched.
+pub fn apply_retouch(
+    stack: &EditStack,
+    original_width: u32,
+    original_height: u32,
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+) -> Vec<PatchStatus> {
+    let Some(Op::Retouch(r)) = stack.get(OpKind::Retouch) else {
+        return Vec::new();
+    };
+    if original_width == 0
+        || original_height == 0
+        || (w as usize).saturating_mul(h as usize).saturating_mul(4) != buf.len()
+    {
+        return Vec::new();
+    }
+    let frame = FrameMap::new(stack, original_width, original_height);
+    heal(&frame, &r, buf, w, h)
+}
+
+/// Where each of the stack's retouch patches lands in the frame its geometry
+/// renders, for a photo `original_width` by `original_height`: whether its
+/// target and source discs are wholly, partly or not at all on the photo.
+/// Empty when the stack has no retouch.
+pub fn retouch_status(
+    stack: &EditStack,
+    original_width: u32,
+    original_height: u32,
+) -> Vec<PatchStatus> {
+    let Some(Op::Retouch(r)) = stack.get(OpKind::Retouch) else {
+        return Vec::new();
+    };
+    let frame = FrameMap::new(stack, original_width.max(1), original_height.max(1));
+    r.patches().iter().map(|p| frame.status(p)).collect()
+}
+
+fn heal(frame: &FrameMap, r: &RetouchStack, buf: &mut [u8], w: u32, h: u32) -> Vec<PatchStatus> {
+    let statuses: Vec<PatchStatus> = r.patches().iter().map(|p| frame.status(p)).collect();
+    if frame.current_size() != (w, h) {
+        debug_assert!(false, "retouch frame does not match the buffer");
+        return statuses;
+    }
+    for (p, status) in r.patches().iter().zip(&statuses) {
+        if status.heals() {
+            pixel::retouch_patch(
+                buf,
+                w,
+                h,
+                frame.to_current(p.target()),
+                frame.to_current(p.source()),
+                frame.radius_px(p.radius()),
+                p.feather(),
+                p.opacity(),
+            );
+        }
+    }
+    statuses
+}
+
+/// How much of a patch disc lies on the rendered photo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Coverage {
+    /// The whole disc.
+    Full,
+    /// Part of it: off the edge, or over a transparent straighten corner.
+    Partial,
+    /// None of it: the geometry has cut it away.
+    None,
+}
+
+/// Where a retouch patch's two discs land in the rendered frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PatchStatus {
+    /// The disc being healed.
+    pub target: Coverage,
+    /// The disc being copied from.
+    pub source: Coverage,
+}
+
+impl PatchStatus {
+    /// Whether the patch heals anything. A patch with no source left is not
+    /// healed from the nearest pixels instead; it is skipped and flagged.
+    pub fn heals(&self) -> bool {
+        self.target != Coverage::None && self.source != Coverage::None
+    }
+}
+
+/// Maps points between the original frame (the decoded photo before any
+/// geometry) and the frame a stack's rotate, crop and straighten render, using
+/// exactly the pixel arithmetic [`apply`] uses. Points in the original frame
+/// are fractions of its width and height; points in the rendered frame are
+/// continuous pixel coordinates, pixel `i` covering `i..i + 1`. No geometry op
+/// scales, so a length in pixels is the same in both.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameMap {
+    original: (u32, u32),
+    rotate: Rotate,
+    /// Crop origin in the turned frame and the cropped size.
+    crop: (u32, u32, u32, u32),
+    /// Sine and cosine of the straighten angle, when there is one.
+    straighten: Option<(f64, f64)>,
+    current: (u32, u32),
+}
+
+impl FrameMap {
+    /// The map for `stack`'s geometry over a photo `width` by `height`.
+    pub fn new(stack: &EditStack, width: u32, height: u32) -> Self {
+        let (width, height) = (width.max(1), height.max(1));
+        let rotate = match stack.get(OpKind::Rotate) {
+            Some(Op::Rotate(r)) => r,
+            _ => Rotate::None,
+        };
+        let turned = match rotate {
+            Rotate::Cw90 | Rotate::Cw270 => (height, width),
+            Rotate::None | Rotate::Cw180 => (width, height),
+        };
+        let crop = match stack.get(OpKind::Crop) {
+            Some(Op::Crop(rect)) => {
+                let (x0, y0, cw, ch) = crop_bounds(turned.0, turned.1, rect);
+                (x0 as u32, y0 as u32, cw as u32, ch as u32)
+            }
+            _ => (0, 0, turned.0, turned.1),
+        };
+        let (straighten, current) = match stack.get(OpKind::Straighten) {
+            Some(Op::Straighten(deg)) if deg != 0.0 => {
+                let (sin, cos) = (deg as f64).to_radians().sin_cos();
+                (Some((sin, cos)), straighten_size(crop.2, crop.3, sin, cos))
+            }
+            _ => (None, (crop.2, crop.3)),
+        };
+        Self {
+            original: (width, height),
+            rotate,
+            crop,
+            straighten,
+            current,
+        }
+    }
+
+    /// The rendered frame's size in pixels.
+    pub fn current_size(&self) -> (u32, u32) {
+        self.current
+    }
+
+    /// A radius stored as a fraction of half the original frame's longer side,
+    /// in pixels.
+    pub fn radius_px(&self, radius: f32) -> f64 {
+        radius as f64 * 0.5 * self.original.0.max(self.original.1) as f64
+    }
+
+    /// The inverse of [`radius_px`](Self::radius_px).
+    pub fn radius_fraction(&self, px: f64) -> f32 {
+        (px / (0.5 * self.original.0.max(self.original.1) as f64)) as f32
+    }
+
+    /// A point in the original frame, as fractions, in rendered pixels.
+    pub fn to_current(&self, p: [f32; 2]) -> [f64; 2] {
+        let (ow, oh) = (self.original.0 as f64, self.original.1 as f64);
+        let (x, y) = (p[0] as f64 * ow, p[1] as f64 * oh);
+        let (x, y) = match self.rotate {
+            Rotate::None => (x, y),
+            Rotate::Cw90 => (oh - y, x),
+            Rotate::Cw180 => (ow - x, oh - y),
+            Rotate::Cw270 => (y, ow - x),
+        };
+        let (x, y) = (x - self.crop.0 as f64, y - self.crop.1 as f64);
+        match self.straighten {
+            None => [x, y],
+            Some((sin, cos)) => {
+                let (sx, sy) = (x - self.crop.2 as f64 / 2.0, y - self.crop.3 as f64 / 2.0);
+                [
+                    sx * cos - sy * sin + self.current.0 as f64 / 2.0,
+                    sx * sin + sy * cos + self.current.1 as f64 / 2.0,
+                ]
+            }
+        }
+    }
+
+    /// A point in rendered pixels, as fractions of the original frame. The
+    /// inverse of [`to_current`](Self::to_current); a point off the photo maps
+    /// to fractions outside `[0, 1]`.
+    pub fn to_original(&self, p: [f64; 2]) -> [f64; 2] {
+        let [x, y] = self.unstraighten(p);
+        let (x, y) = (x + self.crop.0 as f64, y + self.crop.1 as f64);
+        let (ow, oh) = (self.original.0 as f64, self.original.1 as f64);
+        let (x, y) = match self.rotate {
+            Rotate::None => (x, y),
+            Rotate::Cw90 => (y, oh - x),
+            Rotate::Cw180 => (ow - x, oh - y),
+            Rotate::Cw270 => (ow - y, x),
+        };
+        [x / ow, y / oh]
+    }
+
+    /// A rendered point in the cropped frame, before straighten.
+    fn unstraighten(&self, p: [f64; 2]) -> [f64; 2] {
+        match self.straighten {
+            None => p,
+            Some((sin, cos)) => {
+                let (rx, ry) = (
+                    p[0] - self.current.0 as f64 / 2.0,
+                    p[1] - self.current.1 as f64 / 2.0,
+                );
+                [
+                    rx * cos + ry * sin + self.crop.2 as f64 / 2.0,
+                    -rx * sin + ry * cos + self.crop.3 as f64 / 2.0,
+                ]
+            }
+        }
+    }
+
+    /// Whether a rendered point shows photo: inside the frame and, after a
+    /// straighten, not in a transparent corner.
+    fn shows_photo(&self, p: [f64; 2]) -> bool {
+        let (w, h) = (self.current.0 as f64, self.current.1 as f64);
+        if !(0.0..w).contains(&p[0]) || !(0.0..h).contains(&p[1]) {
+            return false;
+        }
+        if self.straighten.is_none() {
+            return true;
+        }
+        // Straighten samples transparent outside the source pixel centres.
+        let [x, y] = self.unstraighten(p);
+        let (cw, ch) = (self.crop.2 as f64, self.crop.3 as f64);
+        (0.5..=cw - 0.5).contains(&x) && (0.5..=ch - 0.5).contains(&y)
+    }
+
+    /// How much of the disc of `radius` pixels about `centre` shows photo,
+    /// probed at 49 points: a 9 by 9 grid across the disc, kept inside it.
+    fn coverage(&self, centre: [f64; 2], radius: f64) -> Coverage {
+        let (mut on, mut off) = (0, 0);
+        for j in -4i32..=4 {
+            for i in -4i32..=4 {
+                if i * i + j * j > 16 {
+                    continue;
+                }
+                let p = [
+                    centre[0] + radius * f64::from(i) / 4.0,
+                    centre[1] + radius * f64::from(j) / 4.0,
+                ];
+                if self.shows_photo(p) {
+                    on += 1;
+                } else {
+                    off += 1;
+                }
+            }
+        }
+        match (on, off) {
+            (0, _) => Coverage::None,
+            (_, 0) => Coverage::Full,
+            _ => Coverage::Partial,
+        }
+    }
+
+    /// Where `patch` lands in the rendered frame.
+    pub fn status(&self, patch: &Patch) -> PatchStatus {
+        let r = self.radius_px(patch.radius());
+        PatchStatus {
+            target: self.coverage(self.to_current(patch.target()), r),
+            source: self.coverage(self.to_current(patch.source()), r),
         }
     }
 }
@@ -280,10 +609,7 @@ fn rotate(w: u32, h: u32, src: &[u8], r: Rotate) -> (u32, u32, Vec<u8>) {
 /// produce an empty buffer.
 fn crop(w: u32, h: u32, src: &[u8], rect: CropRect) -> (u32, u32, Vec<u8>) {
     let wu = w as usize;
-    let x0 = (rect.x * w as f32).round().clamp(0.0, (w - 1) as f32) as usize;
-    let y0 = (rect.y * h as f32).round().clamp(0.0, (h - 1) as f32) as usize;
-    let cw = ((rect.w * w as f32).round() as usize).clamp(1, wu - x0);
-    let ch = ((rect.h * h as f32).round() as usize).clamp(1, h as usize - y0);
+    let (x0, y0, cw, ch) = crop_bounds(w, h, rect);
 
     let mut dst = vec![0u8; cw * ch * 4];
     for y in 0..ch {
@@ -292,6 +618,23 @@ fn crop(w: u32, h: u32, src: &[u8], rect: CropRect) -> (u32, u32, Vec<u8>) {
         dst[dst_row..dst_row + cw * 4].copy_from_slice(&src[src_row..src_row + cw * 4]);
     }
     (cw as u32, ch as u32, dst)
+}
+
+/// The pixel origin and size [`crop`] keeps of a `w` by `h` image.
+fn crop_bounds(w: u32, h: u32, rect: CropRect) -> (usize, usize, usize, usize) {
+    let x0 = (rect.x * w as f32).round().clamp(0.0, (w - 1) as f32) as usize;
+    let y0 = (rect.y * h as f32).round().clamp(0.0, (h - 1) as f32) as usize;
+    let cw = ((rect.w * w as f32).round() as usize).clamp(1, w as usize - x0);
+    let ch = ((rect.h * h as f32).round() as usize).clamp(1, h as usize - y0);
+    (x0, y0, cw, ch)
+}
+
+/// The canvas [`straighten`] grows a `w` by `h` image to.
+fn straighten_size(w: u32, h: u32, sin: f64, cos: f64) -> (u32, u32) {
+    let (wf, hf) = (w as f64, h as f64);
+    let nw = (wf * cos.abs() + hf * sin.abs()).ceil().max(1.0) as u32;
+    let nh = (wf * sin.abs() + hf * cos.abs()).ceil().max(1.0) as u32;
+    (nw, nh)
 }
 
 /// Straighten: rotate about the centre by `deg` degrees and grow the canvas to
@@ -307,10 +650,7 @@ fn straighten(w: u32, h: u32, src: &[u8], deg: f32) -> (u32, u32, Vec<u8>) {
     let (wf, hf) = (w as f64, h as f64);
 
     // Bounding box of the rotated image.
-    let nw_f = wf * cos.abs() + hf * sin.abs();
-    let nh_f = wf * sin.abs() + hf * cos.abs();
-    let nw = nw_f.ceil().max(1.0) as u32;
-    let nh = nh_f.ceil().max(1.0) as u32;
+    let (nw, nh) = straighten_size(w, h, sin, cos);
 
     let (wu, hu) = (w as usize, h as usize);
     let src_cx = wf / 2.0;

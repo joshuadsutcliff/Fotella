@@ -27,8 +27,9 @@ pub use ext::{
     RASTER_EXTENSIONS, RAW_EXTENSIONS,
 };
 pub use ops::{
-    analysis_sample, auto_color, auto_levels, box_blur, color_temperature, fill_light, film_grain,
-    filtered_bw, focal_bw, glow, graduated_tint, highlights, levels, neutral_balance,
-    neutral_balance_from_linear, neutral_balance_from_sample, red_eye, sepia, shadows, sharpen,
-    soft_focus, tint, Band, NeutralBalance, RED_EYE_MAX_REGIONS,
+    analysis_sample, auto_color, auto_levels, box_blur, color_temperature, composite_text,
+    fill_light, film_grain, filtered_bw, focal_bw, glow, graduated_tint, highlights, levels,
+    neutral_balance, neutral_balance_from_linear, neutral_balance_from_sample, outline_coverage,
+    red_eye, retouch_patch, sepia, shadows, sharpen, soft_focus, tint, Band, NeutralBalance,
+    TextLayer, RED_EYE_MAX_REGIONS, RETOUCH_MIN_FEATHER,
 };

@@ -71,10 +71,12 @@ fn crop_and_straighten_together_round_trip_the_sidecar_exactly() {
 #[test]
 fn red_eye_then_levels_sit_between_straighten_and_exposure() {
     let all = OpKind::ALL;
-    assert_eq!(all.len(), 23);
+    // 25 since Retouch joined between red eye and levels.
+    assert_eq!(all.len(), 25);
     let at = |k| all.iter().position(|x| *x == k).unwrap();
     assert_eq!(at(OpKind::RedEye), at(OpKind::Straighten) + 1);
-    assert_eq!(at(OpKind::Levels), at(OpKind::RedEye) + 1);
+    assert_eq!(at(OpKind::Retouch), at(OpKind::RedEye) + 1);
+    assert_eq!(at(OpKind::Levels), at(OpKind::Retouch) + 1);
     assert_eq!(at(OpKind::Exposure), at(OpKind::Levels) + 1);
     assert_eq!(OpKind::from_key("redeye"), Some(OpKind::RedEye));
     assert_eq!(OpKind::from_key("levels"), Some(OpKind::Levels));

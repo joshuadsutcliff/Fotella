@@ -793,7 +793,7 @@ fn tone_and_colour_ops_change_pixels_without_resizing() {
         Op::Saturation(0.0),
     ] {
         let mut stack = EditStack::new();
-        stack.set(op).unwrap();
+        stack.set(op.clone()).unwrap();
         let (ow, oh, out) = apply(&stack, w, h, &src, 0);
         assert_eq!((ow, oh), (w, h), "{op:?} must not resize");
         assert_ne!(out, src, "{op:?} must change at least some pixels");

@@ -506,6 +506,88 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn retouch_export_flatten_equals_reference() {
+        use fotella_edit::{Patch, RetouchStack};
+        use image::{ImageDecoder, ImageEncoder};
+        let dir = tempdir("retouch-export");
+        let p = dir.join("a.png");
+        // A graded photo with a dark blemish, tagged with an ICC profile.
+        let (w, h) = (48u32, 32u32);
+        let mut rgb = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let dark = (30..=32).contains(&x) && (14..=16).contains(&y);
+                let v = if dark { 10 } else { (60 + x * 2) as u8 };
+                rgb.extend_from_slice(&[v, (80 + y) as u8, 140]);
+            }
+        }
+        let icc: Vec<u8> = (0..512).map(|i| (i % 251) as u8).collect();
+        let mut file = std::fs::File::create(&p).unwrap();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut file);
+        encoder.set_icc_profile(icc.clone()).unwrap();
+        encoder
+            .write_image(&rgb, w, h, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        drop(file);
+        let source = std::fs::read(&p).unwrap();
+
+        let patches = RetouchStack::from_patches(vec![
+            Patch::new(
+                [31.5 / 48.0, 15.5 / 32.0],
+                [36.5 / 48.0, 15.5 / 32.0],
+                0.12,
+                0.5,
+                1.0,
+            )
+            .unwrap(),
+            Patch::new([0.2, 0.3], [0.4, 0.7], 0.2, 0.8, 0.7).unwrap(),
+        ])
+        .unwrap();
+        let mut stack = EditStack::new();
+        stack
+            .set(Op::Crop(fotella_edit::CropRect {
+                x: 0.1,
+                y: 0.0,
+                w: 0.9,
+                h: 1.0,
+            }))
+            .unwrap();
+        stack.set(Op::Retouch(patches)).unwrap();
+
+        // The reference: the same stack rendered over the full decode.
+        let d = decode(&p, u32::MAX).unwrap();
+        let source_id = fotella_edit::source_fingerprint(&p).unwrap_or(0);
+        let reference = fotella_edit::apply(&stack, d.width, d.height, &d.rgba, source_id);
+        assert_ne!(
+            reference,
+            fotella_edit::apply(&EditStack::new(), d.width, d.height, &d.rgba, 0),
+            "the patches change the render"
+        );
+
+        for choice in [MetadataChoice::Keep, MetadataChoice::Strip] {
+            let out = SidecarEdits::new().export(&p, &stack, choice).unwrap();
+            let png = fotella_image::decode_file(&out).unwrap();
+            assert_eq!(
+                (png.width, png.height, png.rgba),
+                reference,
+                "{choice:?}: the export bakes exactly the preview render"
+            );
+            let mut decoder = image::codecs::png::PngDecoder::new(std::io::BufReader::new(
+                std::fs::File::open(&out).unwrap(),
+            ))
+            .unwrap();
+            assert_eq!(
+                decoder.icc_profile().unwrap(),
+                Some(icc.clone()),
+                "{choice:?}: ICC kept"
+            );
+        }
+        assert_eq!(std::fs::read(&p).unwrap(), source, "the photo is untouched");
+        assert!(!dir.join(SIDECAR).exists(), "export writes no sidecar");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// EXIF and XMP of an image file, read back through the decoder.
     fn metadata(path: &Path) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
         use image::ImageDecoder;
