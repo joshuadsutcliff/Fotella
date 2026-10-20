@@ -220,6 +220,14 @@ impl Sections {
         self.placed(width).last().map_or(0.0, |p| p.end)
     }
 
+    /// Where section `section`'s header starts at `width`: scrolled there,
+    /// the header sits at the top of the view. `None` if it is empty.
+    pub fn section_top(&self, width: f32, section: usize) -> Option<f32> {
+        self.placed(width)
+            .find(|p| p.section == section)
+            .map(|p| p.y)
+    }
+
     /// Positions on rows intersecting `[scroll_y, scroll_y + viewport_h)`,
     /// widened by `overscan` rows each side within every section it touches.
     pub fn visible_items(
@@ -343,6 +351,17 @@ impl Sections {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_section_top_is_its_header_and_an_empty_section_has_none() {
+        let s = sections(&[5, 0, 3]);
+        let w = 500.0;
+        assert_eq!(s.section_top(w, 0), Some(0.0));
+        assert_eq!(s.section_top(w, 1), None);
+        let third = s.placed(w).last().unwrap();
+        assert_eq!(s.section_top(w, 2), Some(third.y));
+        assert!(third.y > 0.0 && third.y < s.content_height(w));
+    }
 
     fn sections(lens: &[usize]) -> Sections {
         Sections {

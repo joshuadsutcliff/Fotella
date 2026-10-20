@@ -16,6 +16,8 @@ use iced::advanced::renderer::{self, Quad};
 use iced::advanced::widget::{Tree, Widget};
 use iced::{Border, Color, Element, Length, Rectangle, Size};
 
+use crate::theme;
+
 /// One icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Glyph {
@@ -158,21 +160,20 @@ type Mask = [&'static str; 16];
 
 /// A mask character's colour: ink, two blues, the Share green, a red, a
 /// star yellow, white, and the folder's three tans (front, back, edge), as
-/// the rail's folder icons show them in `library-full.png`. `.` is
+/// sampled from the rail's folder icons in `library-left-panel.png`. `.` is
 /// transparent.
 fn colour(c: u8) -> Option<Color> {
-    let rgb = |v: u32| Color::from_rgb8((v >> 16) as u8, (v >> 8) as u8, v as u8);
     Some(match c {
-        b'#' => rgb(0x3c3c3c),
-        b'b' => rgb(0x2f6fb5),
-        b'l' => rgb(0x9cc3e6),
-        b'g' => rgb(0x3b8f00),
-        b'r' => rgb(0xd22b2b),
-        b'y' => rgb(0xf2c230),
-        b'w' => rgb(0xffffff),
-        b'o' => rgb(0xf3d58c),
-        b'e' => rgb(0xe2b866),
-        b'd' => rgb(0xb8893a),
+        b'#' => theme::GLYPH_INK,
+        b'b' => theme::GLYPH_BLUE,
+        b'l' => theme::GLYPH_BLUE_LIGHT,
+        b'g' => theme::SHARE,
+        b'r' => theme::GLYPH_RED,
+        b'y' => theme::GLYPH_YELLOW,
+        b'w' => theme::ON_ACCENT,
+        b'o' => theme::GLYPH_FOLDER_FRONT,
+        b'e' => theme::GLYPH_FOLDER_BACK,
+        b'd' => theme::GLYPH_FOLDER_EDGE,
         _ => return None,
     })
 }

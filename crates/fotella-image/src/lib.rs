@@ -27,6 +27,8 @@ pub use ext::{
     RASTER_EXTENSIONS, RAW_EXTENSIONS,
 };
 pub use ops::{
-    color_temperature, fill_light, film_grain, highlights, neutral_balance,
-    neutral_balance_from_sample, sepia, shadows, sharpen, tint, NeutralBalance,
+    analysis_sample, auto_color, auto_levels, box_blur, color_temperature, fill_light, film_grain,
+    filtered_bw, focal_bw, glow, graduated_tint, highlights, levels, neutral_balance,
+    neutral_balance_from_linear, neutral_balance_from_sample, red_eye, sepia, shadows, sharpen,
+    soft_focus, tint, Band, NeutralBalance, RED_EYE_MAX_REGIONS,
 };

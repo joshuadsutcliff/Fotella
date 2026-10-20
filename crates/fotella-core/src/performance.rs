@@ -115,13 +115,44 @@ impl Settings {
             }
         };
         let bytes = std::fs::read(&path).map_err(SettingsLoadError::Io)?;
-        let settings =
-            serde_json::from_slice::<Self>(&bytes).map_err(SettingsLoadError::InvalidJson)?;
+        // A file from before the unification holds the performance fields
+        // flat at the top. Read as `Settings` they would be unknown keys and
+        // silently default, so the flat shape is tried first; it denies
+        // unknown fields, so a unified file never matches it.
+        let settings = match serde_json::from_slice::<PerformanceSettings>(&bytes) {
+            Ok(performance) => Settings {
+                performance,
+                ..Settings::default()
+            },
+            Err(_) => {
+                serde_json::from_slice::<Self>(&bytes).map_err(SettingsLoadError::InvalidJson)?
+            }
+        };
         settings
             .performance
             .validate()
             .map_err(SettingsLoadError::InvalidValue)?;
         Ok(settings)
+    }
+
+    /// Whether the file at `path` already carries presentation preferences.
+    /// A missing file, a legacy `performance.json` or one written before the
+    /// unification does not, so an older preference file may still be read.
+    pub fn has_presentation(path: &Path) -> bool {
+        std::fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .is_some_and(|v| v.get("presentation").is_some())
+    }
+
+    /// Write `performance` into the settings file at `path`, keeping the
+    /// presentation preferences already in it.
+    pub fn save_performance(path: &Path, performance: &PerformanceSettings) -> std::io::Result<()> {
+        Settings {
+            performance: performance.clone(),
+            ..Settings::load(path)
+        }
+        .save(path)
     }
 
     /// Write through a temporary file, so a short write never replaces a good file.
@@ -288,6 +319,36 @@ mod tests {
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ))
+    }
+
+    #[test]
+    fn both_halves_of_the_one_file_survive_each_others_saves() {
+        let p = path("halves");
+        let perf = PerformanceSettings {
+            backend: ComputeBackend::Cpu,
+            memory_budget_mb: 3000,
+            worker_threads: 5,
+        };
+        // A pre-unification file: the performance fields flat at the top.
+        perf.save(&p).unwrap();
+        let read = Settings::try_load(&p).unwrap();
+        assert_eq!(read.performance, perf, "a flat file is not defaulted");
+        assert!(!Settings::has_presentation(&p));
+
+        // A presentation save keeps the performance half...
+        let mut s = read;
+        s.presentation.button_labels = true;
+        s.save(&p).unwrap();
+        // ...and a performance save keeps the presentation half.
+        let faster = PerformanceSettings {
+            worker_threads: 7,
+            ..perf
+        };
+        Settings::save_performance(&p, &faster).unwrap();
+        let after = Settings::try_load(&p).unwrap();
+        assert_eq!(after.performance, faster);
+        assert!(after.presentation.button_labels);
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]

@@ -78,6 +78,21 @@ impl Presentation {
         settings.presentation.filename_captions = self.captions;
         settings.save(path)
     }
+
+    /// Carry a `presentation.ini` written before the settings were unified
+    /// into the settings file at `settings`, once. Nothing happens unless the
+    /// ini exists and the settings file holds no presentation preferences
+    /// yet; then the ini is read, saved through [`Presentation::save`] and
+    /// renamed to `presentation.ini.migrated` so it is never read again.
+    pub fn migrate_legacy(ini: &Path, settings: &Path) -> io::Result<Option<Presentation>> {
+        if !ini.is_file() || fotella_core::Settings::has_presentation(settings) {
+            return Ok(None);
+        }
+        let p = Presentation::parse(&std::fs::read_to_string(ini)?);
+        p.save(settings)?;
+        std::fs::rename(ini, ini.with_extension("ini.migrated"))?;
+        Ok(Some(p))
+    }
 }
 
 #[cfg(test)]
@@ -136,6 +151,63 @@ mod tests {
             Presentation::load(&path.join("missing.json")),
             Presentation::default()
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_legacy_ini_migrates_once_and_keeps_the_performance_half() {
+        let dir = temp_dir("migrate");
+        let (ini, path) = (dir.join("presentation.ini"), dir.join("settings.json"));
+        std::fs::write(&ini, "button_labels=on\nfilename_captions=off\n").unwrap();
+        // Written before the unification: performance only, no presentation key.
+        std::fs::write(
+            &path,
+            r#"{"performance":{"backend":"cpu","memory_budget_mb":4096,"worker_threads":3}}"#,
+        )
+        .unwrap();
+
+        let got = Presentation::migrate_legacy(&ini, &path).unwrap();
+        let want = Presentation {
+            labels: true,
+            captions: false,
+        };
+        assert_eq!(got, Some(want));
+        assert_eq!(Presentation::load(&path), want);
+        assert!(!ini.exists() && dir.join("presentation.ini.migrated").exists());
+        assert_eq!(
+            fotella_core::Settings::load(&path)
+                .performance
+                .memory_budget_mb,
+            4096
+        );
+        // A second run has nothing to do.
+        assert_eq!(Presentation::migrate_legacy(&ini, &path).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_legacy_ini_migrates_when_there_is_no_settings_file() {
+        let dir = temp_dir("migrate-fresh");
+        let (ini, path) = (dir.join("presentation.ini"), dir.join("settings.json"));
+        std::fs::write(&ini, "filename_captions=on\n").unwrap();
+        let got = Presentation::migrate_legacy(&ini, &path).unwrap();
+        assert_eq!(got.map(|p| p.captions), Some(true));
+        assert!(Presentation::load(&path).captions);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_settings_file_with_preferences_wins_over_a_legacy_ini() {
+        let dir = temp_dir("migrate-skip");
+        let (ini, path) = (dir.join("presentation.ini"), dir.join("settings.json"));
+        Presentation::default().save(&path).unwrap();
+        std::fs::write(&ini, "button_labels=on\n").unwrap();
+        assert_eq!(Presentation::migrate_legacy(&ini, &path).unwrap(), None);
+        assert!(ini.exists(), "the ini is left alone");
+        assert_eq!(Presentation::load(&path), Presentation::default());
+        // And with no ini there is nothing to do.
+        let none = dir.join("absent.ini");
+        assert_eq!(Presentation::migrate_legacy(&none, &path).unwrap(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1647,6 +1647,7 @@ dependencies = [
  "fotella-image",
  "fotella-thumb",
  "fotella-ui",
+ "iced",
  "image",
  "kamadak-exif",
 ]

@@ -77,6 +77,10 @@ pub const FOLDER_FILL: Color = hex(0xfff9e3);
 /// x=2419, rows 378 to 380.
 pub const SELECTION: Color = hex(0x009eff);
 pub const SELECTION_INNER: Color = hex(0xffffff);
+/// A hovered menu item. Not in any capture; the selection blue would be
+/// the natural fill, but white on #009eff is 2.86:1, so it is darkened in
+/// the same hue to #0073c4, 4.94:1.
+pub const MENU_HOVER: Color = hex(0x0073c4);
 
 // The status bar, `library-full.png`.
 
@@ -125,6 +129,76 @@ pub const STRIP_BADGE: Color = hex(0xc62828);
 /// A held photo's frame in the tray: the Share green.
 pub const HELD: Color = SHARE;
 
+// Overlays, buttons and marks that are fotella's own.
+
+/// The modal scrim over the whole window: not in any capture; fotella's own.
+pub const SCRIM: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.35);
+/// The settings panel's warning text, a dark amber that reads on the popup's
+/// white: not in any capture; fotella's own.
+pub const WARN: Color = Color::from_rgb(0.62, 0.32, 0.0);
+/// The palette's warning hue: not in any capture; fotella's own.
+pub const WARNING: Color = hex(0xf2c230);
+/// The facts strip's right-hand notes, a paler blue-white than its facts.
+/// Not in any capture; fotella's own. Was #e4eef6, 2.96:1 on [`STRIP`];
+/// lightened in the same hue to #eaf3fa.
+pub const STRIP_NOTES: Color = hex(0xeaf3fa);
+/// Text and glyphs on a saturated fill (Share, a hovered menu item, the
+/// STRIP badge): not in any capture; fotella's own.
+pub const ON_ACCENT: Color = hex(0xffffff);
+/// Text on the Edit stage. Not in any capture; fotella's own. White on
+/// [`STAGE`] is 3.95:1, so it is dark ink instead.
+pub const STAGE_TEXT: Color = hex(0x101010);
+/// The histogram's red channel: not in any capture; fotella's own.
+pub const HIST_RED: Color = Color::from_rgba(0.9, 0.3, 0.3, 0.6);
+/// The histogram's green channel: not in any capture; fotella's own.
+pub const HIST_GREEN: Color = Color::from_rgba(0.3, 0.75, 0.3, 0.6);
+/// The histogram's blue channel: not in any capture; fotella's own.
+pub const HIST_BLUE: Color = Color::from_rgba(0.35, 0.5, 1.0, 0.6);
+/// A hovered flat tool button: not in any capture; fotella's own.
+pub const TOOL_HOVER: Color = hex(0xf6f6f6);
+/// A pressed button: not in any capture; fotella's own.
+pub const PRESSED: Color = hex(0xdadada);
+/// A hovered raised button or rail row: not in any capture; fotella's own.
+pub const RAISED_HOVER: Color = hex(0xfafafa);
+/// A raised button at rest: not in any capture; fotella's own.
+pub const RAISED: Color = hex(0xf0f0f0);
+/// A tool button shown as on: not in any capture; fotella's own.
+pub const TOOL_ON: Color = hex(0xd4dde6);
+/// The Share button hovered: not in any capture; fotella's own.
+pub const SHARE_HOVER: Color = hex(0x46a300);
+/// The Share button disabled: not in any capture; fotella's own.
+pub const SHARE_DISABLED: Color = hex(0x7fb35a);
+/// The Share button's edge: not in any capture; fotella's own.
+pub const SHARE_EDGE: Color = hex(0x2d6e00);
+
+// The icon masks in `icons.rs`: pixel art drawn by fotella, not sampled.
+
+/// Glyph ink: not in any capture; fotella's own.
+pub const GLYPH_INK: Color = hex(0x3c3c3c);
+/// Glyph blue: not in any capture; fotella's own.
+pub const GLYPH_BLUE: Color = hex(0x2f6fb5);
+/// Glyph light blue: not in any capture; fotella's own.
+pub const GLYPH_BLUE_LIGHT: Color = hex(0x9cc3e6);
+/// Glyph red: not in any capture; fotella's own.
+pub const GLYPH_RED: Color = hex(0xd22b2b);
+/// Glyph star yellow: not in any capture; fotella's own.
+pub const GLYPH_YELLOW: Color = hex(0xf2c230);
+// The open-folder icon on every rail row, `library-left-panel.png`: the
+// most common saturated colours in box (18,60)-(32,329), the icon column.
+// The header's large folder ([`FOLDER_EDGE`], [`FOLDER_FILL`]) is paler.
+
+/// The folder glyph's front: #f9dca1.
+pub const GLYPH_FOLDER_FRONT: Color = hex(0xf9dca1);
+/// The folder glyph's back tab: #e9c98c.
+pub const GLYPH_FOLDER_BACK: Color = hex(0xe9c98c);
+/// The folder glyph's edge, a muted brown: #ab8981.
+pub const GLYPH_FOLDER_EDGE: Color = hex(0xab8981);
+
+/// A swatch built from data (an 8-bit sampled colour), not from the palette.
+pub fn swatch(c: [u8; 3]) -> Color {
+    Color::from_rgb8(c[0], c[1], c[2])
+}
+
 /// WCAG 2 contrast ratio between two colours, 1 to 21.
 pub fn contrast(a: Color, b: Color) -> f32 {
     fn lum(c: Color) -> f32 {
@@ -151,7 +225,7 @@ pub fn picasa() -> Theme {
             text: INK,
             primary: SELECTION,
             success: SHARE,
-            warning: hex(0xf2c230),
+            warning: WARNING,
             danger: STRIP_BADGE,
         },
     )
@@ -189,8 +263,8 @@ pub fn tool(_: &Theme, status: button::Status) -> button::Style {
         ..button::Style::default()
     };
     match status {
-        button::Status::Hovered => raised(hex(0xf6f6f6)),
-        button::Status::Pressed => raised(hex(0xdadada)),
+        button::Status::Hovered => raised(TOOL_HOVER),
+        button::Status::Pressed => raised(PRESSED),
         button::Status::Active => button::Style {
             text_color: INK,
             ..button::Style::default()
@@ -205,7 +279,7 @@ pub fn tool(_: &Theme, status: button::Status) -> button::Style {
 /// A tool button shown as on: the flat view toggle, the open menu title.
 pub fn tool_on(_: &Theme, _: button::Status) -> button::Style {
     button::Style {
-        background: Some(hex(0xd4dde6).into()),
+        background: Some(TOOL_ON.into()),
         text_color: INK,
         border: Border {
             color: FIELD_BORDER,
@@ -220,8 +294,8 @@ pub fn tool_on(_: &Theme, _: button::Status) -> button::Style {
 pub fn menu_item(_: &Theme, status: button::Status) -> button::Style {
     match status {
         button::Status::Hovered | button::Status::Pressed => button::Style {
-            background: Some(SELECTION.into()),
-            text_color: hex(0xffffff),
+            background: Some(MENU_HOVER.into()),
+            text_color: ON_ACCENT,
             ..button::Style::default()
         },
         button::Status::Disabled => button::Style {
@@ -240,7 +314,7 @@ pub fn rail_row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
     move |_, status| {
         let background = match (selected, status) {
             (true, _) => RAIL_SELECTED,
-            (false, button::Status::Hovered) => hex(0xfafafa),
+            (false, button::Status::Hovered) => RAISED_HOVER,
             (false, _) => RAIL_ROW,
         };
         button::Style {
@@ -258,15 +332,15 @@ pub fn rail_row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
 /// The green Share button, and the Edit screen's green Play.
 pub fn share(_: &Theme, status: button::Status) -> button::Style {
     let bg = match status {
-        button::Status::Hovered => hex(0x46a300),
-        button::Status::Disabled => hex(0x7fb35a),
+        button::Status::Hovered => SHARE_HOVER,
+        button::Status::Disabled => SHARE_DISABLED,
         _ => SHARE,
     };
     button::Style {
         background: Some(bg.into()),
-        text_color: hex(0xffffff),
+        text_color: ON_ACCENT,
         border: Border {
-            color: hex(0x2d6e00),
+            color: SHARE_EDGE,
             width: 1.0,
             radius: 2.0.into(),
         },
@@ -277,9 +351,9 @@ pub fn share(_: &Theme, status: button::Status) -> button::Style {
 /// A raised box button: Back to Library, Undo, Redo, the sidebar tabs.
 pub fn raised(_: &Theme, status: button::Status) -> button::Style {
     let bg = match status {
-        button::Status::Hovered => hex(0xfafafa),
-        button::Status::Pressed => hex(0xdadada),
-        _ => hex(0xf0f0f0),
+        button::Status::Hovered => RAISED_HOVER,
+        button::Status::Pressed => PRESSED,
+        _ => RAISED,
     };
     button::Style {
         background: Some(bg.into()),
@@ -336,10 +410,27 @@ mod tests {
             ("button label", BUTTON_LABEL, TRAY_ACTIONS, 4.5),
             ("tool", TOOL_TEXT, TOOLBAR, 4.5),
             ("strip, kept", STRIP_TEXT, STRIP, 3.0),
-            ("share, kept", hex(0xffffff), SHARE, 3.0),
+            ("share, kept", ON_ACCENT, SHARE, 3.0),
             ("camera info, kept", HIST_TEXT, TOOLBAR, 3.0),
             ("faint, kept", FAINT, ACTIVE_HEADER, 3.0),
             ("disabled", DISABLED, TOOLBAR, 2.5),
+        ];
+        for (name, fg, bg, floor) in pairs {
+            let c = contrast(fg, bg);
+            assert!(c >= floor, "{name}: {c:.2} < {floor}");
+        }
+    }
+
+    /// The pairs added when every literal moved here, and the 3.0 floor for
+    /// the ones that are large or bold.
+    #[test]
+    fn swept_text_pairs_meet_their_floor() {
+        let pairs = [
+            ("menu item hover", ON_ACCENT, MENU_HOVER, 4.5),
+            ("warning", WARN, MENU_BAR, 4.5),
+            ("stage", STAGE_TEXT, STAGE, 4.5),
+            ("strip badge", ON_ACCENT, STRIP_BADGE, 4.5),
+            ("strip notes, kept", STRIP_NOTES, STRIP, 3.0),
         ];
         for (name, fg, bg, floor) in pairs {
             let c = contrast(fg, bg);
@@ -352,7 +443,47 @@ mod tests {
         assert!((contrast(INK, MENU_BAR) - 21.0).abs() < 0.01);
         assert!((contrast(STRIP, STRIP) - 1.0).abs() < 0.001);
         // The sampled values that were replaced really do fail badly.
-        assert!(contrast(hex(0xffffff), hex(0x97a0a5)) < 3.0);
+        assert!(contrast(ON_ACCENT, hex(0x97a0a5)) < 3.0);
         assert!(contrast(hex(0xc3c3c3), TRAY) < 3.0);
+    }
+
+    /// `theme.rs` is the only source of colour values in the app UI. The
+    /// toolkit benchmark, `bench.rs`, is not the app and is left out.
+    #[test]
+    fn no_other_ui_file_holds_a_colour_literal() {
+        let files = [
+            ("lib.rs", include_str!("lib.rs")),
+            ("edit.rs", include_str!("edit.rs")),
+            ("gallery.rs", include_str!("gallery.rs")),
+            ("grid.rs", include_str!("grid.rs")),
+            ("icons.rs", include_str!("icons.rs")),
+            ("loader.rs", include_str!("loader.rs")),
+            ("metrics.rs", include_str!("metrics.rs")),
+            ("photo_grid.rs", include_str!("photo_grid.rs")),
+            ("prefs.rs", include_str!("prefs.rs")),
+            (
+                "gallery/edit_screen.rs",
+                include_str!("gallery/edit_screen.rs"),
+            ),
+            (
+                "gallery/settings_panel.rs",
+                include_str!("gallery/settings_panel.rs"),
+            ),
+            ("gallery/shell.rs", include_str!("gallery/shell.rs")),
+        ];
+        let banned = [
+            "Color::from_rgb",
+            "Color::from_rgba",
+            "from_rgb8",
+            "Color::WHITE",
+            "Color::BLACK",
+            "hex(0x",
+            "Color {",
+        ];
+        for (name, src) in files {
+            for pattern in banned {
+                assert!(!src.contains(pattern), "{name} holds `{pattern}`");
+            }
+        }
     }
 }

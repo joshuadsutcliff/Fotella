@@ -23,13 +23,35 @@
 
 use crate::error::{EditError, Result};
 
-pub use fotella_image::NeutralBalance;
+pub use fotella_image::{Band, NeutralBalance};
+
+/// Maximum number of red-eye regions one [`RedEye`] operation can hold.
+pub const MAX_RED_EYE_REGIONS: usize = fotella_image::RED_EYE_MAX_REGIONS;
+
+/// Smallest allowed `white - black` for [`Levels`], in linear light. Rejects
+/// degenerate stretches that would blow noise up to full range.
+pub const MIN_LEVELS_SPAN: f32 = fotella_image::ops::MIN_LEVELS_SPAN;
 
 /// Compute the Bradford LMS balance that makes an sRGB sample neutral. The UI
 /// can call this pure function with the picked pixel, then store the returned
 /// value as [`Op::NeutralBalance`].
 pub fn neutral_balance_from_sample(sample: [u8; 3]) -> NeutralBalance {
     fotella_image::neutral_balance_from_sample(sample)
+}
+
+/// Analyse RGBA8 pixels and return the grey-world Bradford balance for Auto
+/// Colour, or `None` when the photo is already neutral. Stored as
+/// [`Op::NeutralBalance`]; see [`fotella_image::auto_color`].
+pub fn auto_color(rgba: &[u8]) -> Option<NeutralBalance> {
+    fotella_image::auto_color(rgba)
+}
+
+/// Analyse RGBA8 pixels and return validated [`Levels`] for Auto Contrast, or
+/// `None` when the photo already uses its range. See
+/// [`fotella_image::auto_levels`].
+pub fn auto_levels(rgba: &[u8]) -> Option<Levels> {
+    let (black, white) = fotella_image::auto_levels(rgba)?;
+    Levels::new(black, white).ok()
 }
 
 /// The inclusive numeric bound and identity (no-op) value of a scalar op.
@@ -136,6 +158,174 @@ pub enum Rotate {
     Cw270,
 }
 
+/// Black and white points for a linear-light levels stretch (Auto Contrast).
+/// Both are linear-light fractions, identity `(0, 1)`. Every channel uses the
+/// same pair, so the stretch adds no colour cast.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Levels {
+    black: f32,
+    white: f32,
+}
+
+impl Levels {
+    /// The identity: nothing is stretched.
+    pub const IDENTITY: Levels = Levels {
+        black: 0.0,
+        white: 1.0,
+    };
+
+    /// Build levels. Both values must be finite with `0 <= black < white <= 1`
+    /// and `white - black >= 0.05`; anything else is rejected, never clamped.
+    pub fn new(black: f32, white: f32) -> Result<Self> {
+        let levels = Self { black, white };
+        levels.check()?;
+        Ok(levels)
+    }
+
+    fn check(&self) -> Result<()> {
+        for v in [self.black, self.white] {
+            if !v.is_finite() || !(0.0..=1.0).contains(&v) {
+                return Err(EditError::OutOfBounds {
+                    op: "levels",
+                    value: v,
+                    min: 0.0,
+                    max: 1.0,
+                });
+            }
+        }
+        let span = self.white - self.black;
+        if span < MIN_LEVELS_SPAN {
+            return Err(EditError::OutOfBounds {
+                op: "levels",
+                value: span,
+                min: MIN_LEVELS_SPAN,
+                max: 1.0,
+            });
+        }
+        Ok(())
+    }
+
+    /// Linear-light black point.
+    pub fn black(self) -> f32 {
+        self.black
+    }
+
+    /// Linear-light white point.
+    pub fn white(self) -> f32 {
+        self.white
+    }
+
+    /// Whether this is the identity `(0, 1)`.
+    pub fn is_identity(self) -> bool {
+        self == Self::IDENTITY
+    }
+}
+
+/// Manual red-eye reduction: up to [`MAX_RED_EYE_REGIONS`] normalised
+/// rectangles (the same `x, y, w, h` rules as [`CropRect`]) and one strength in
+/// `[0, 1]`. Copy-able fixed-capacity storage keeps [`Op`] `Copy`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RedEye {
+    strength: f32,
+    regions: [[f32; 4]; MAX_RED_EYE_REGIONS],
+    count: u8,
+}
+
+impl RedEye {
+    /// An empty, neutral red-eye op at full strength.
+    pub const EMPTY: RedEye = RedEye {
+        strength: 1.0,
+        regions: [[0.0; 4]; MAX_RED_EYE_REGIONS],
+        count: 0,
+    };
+
+    /// Build from a strength and a region list. Rejects a strength outside
+    /// `[0, 1]`, more than 8 regions, and any region that is not finite, has
+    /// non-positive size, a negative origin, or extends past the unit square.
+    pub fn new(strength: f32, regions: &[[f32; 4]]) -> Result<Self> {
+        if regions.len() > MAX_RED_EYE_REGIONS {
+            return Err(EditError::InvalidCrop("too many red-eye regions"));
+        }
+        let mut out = Self {
+            strength,
+            regions: [[0.0; 4]; MAX_RED_EYE_REGIONS],
+            count: 0,
+        };
+        for region in regions {
+            out.push_region(*region)?;
+        }
+        out.check()?;
+        Ok(out)
+    }
+
+    fn check(&self) -> Result<()> {
+        Bounds {
+            min: 0.0,
+            max: 1.0,
+            identity: 0.0,
+        }
+        .check("redeye", self.strength)?;
+        if self.count as usize > MAX_RED_EYE_REGIONS {
+            return Err(EditError::InvalidCrop("too many red-eye regions"));
+        }
+        for region in self.regions() {
+            CropRect {
+                x: region[0],
+                y: region[1],
+                w: region[2],
+                h: region[3],
+            }
+            .validate()?;
+        }
+        Ok(())
+    }
+
+    /// Append a validated region, rejecting it when full or malformed.
+    pub fn push_region(&mut self, region: [f32; 4]) -> Result<()> {
+        if self.count as usize >= MAX_RED_EYE_REGIONS {
+            return Err(EditError::InvalidCrop("too many red-eye regions"));
+        }
+        CropRect {
+            x: region[0],
+            y: region[1],
+            w: region[2],
+            h: region[3],
+        }
+        .validate()?;
+        self.regions[self.count as usize] = region;
+        self.count += 1;
+        Ok(())
+    }
+
+    /// The same op with one more validated region.
+    pub fn with_region(mut self, region: [f32; 4]) -> Result<Self> {
+        self.push_region(region)?;
+        Ok(self)
+    }
+
+    /// The same regions with a new, validated strength.
+    pub fn with_strength(self, strength: f32) -> Result<Self> {
+        let out = Self { strength, ..self };
+        out.check()?;
+        Ok(out)
+    }
+
+    /// Correction strength. Zero is neutral.
+    pub fn strength(self) -> f32 {
+        self.strength
+    }
+
+    /// The stored regions as `[x, y, w, h]`.
+    pub fn regions(&self) -> &[[f32; 4]] {
+        &self.regions[..(self.count as usize).min(MAX_RED_EYE_REGIONS)]
+    }
+
+    /// Whether this op changes nothing: no regions, or zero strength.
+    pub fn is_identity(self) -> bool {
+        self.count == 0 || self.strength == 0.0
+    }
+}
+
 /// Parameters for the user-colour duotone effect.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tint {
@@ -163,6 +353,319 @@ impl Tint {
     /// A byte-exact neutral tint for the supplied picker colour.
     pub fn identity(color: [u8; 3]) -> Self {
         Self { color, amount: 0.0 }
+    }
+}
+
+/// Parameters for black and white through a coloured optical filter.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FilteredBw {
+    color: [u8; 3],
+    amount: f32,
+}
+
+impl FilteredBw {
+    /// Build a filtered black and white from an sRGB filter colour and blend
+    /// amount in `[0, 1]`.
+    pub fn new(color: [u8; 3], amount: f32) -> Result<Self> {
+        OpKind::FilteredBw
+            .bounds()
+            .unwrap()
+            .check("filteredbw", amount)?;
+        Ok(Self { color, amount })
+    }
+
+    /// The optical filter's sRGB colour.
+    pub fn color(self) -> [u8; 3] {
+        self.color
+    }
+
+    /// Blend amount. Zero is neutral and one is full black and white.
+    pub fn amount(self) -> f32 {
+        self.amount
+    }
+
+    /// A byte-exact neutral filtered black and white for the supplied colour.
+    pub fn identity(color: [u8; 3]) -> Self {
+        Self { color, amount: 0.0 }
+    }
+}
+
+/// Parameters for focal black and white: colour inside a radial region,
+/// monochrome outside it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FocalBw {
+    amount: f32,
+    size: f32,
+    sharpness: f32,
+    cx: f32,
+    cy: f32,
+}
+
+impl FocalBw {
+    /// A neutral focal black and white with a centred, medium-sized,
+    /// medium-sharpness region. The UI starts from this shape.
+    pub const DEFAULT: FocalBw = FocalBw {
+        amount: 0.0,
+        size: 0.3,
+        sharpness: 0.5,
+        cx: 0.5,
+        cy: 0.5,
+    };
+
+    /// Build a focal black and white. Every parameter must be finite and in
+    /// `[0, 1]`: `amount` is the monochrome strength, `size` the colour radius
+    /// as a fraction of half the longer side, `sharpness` how hard the edge is,
+    /// and `cx`/`cy` the region's centre as fractions of width and height.
+    pub fn new(amount: f32, size: f32, sharpness: f32, cx: f32, cy: f32) -> Result<Self> {
+        let bounds = OpKind::FocalBw.bounds().unwrap();
+        for value in [amount, size, sharpness, cx, cy] {
+            bounds.check("focalbw", value)?;
+        }
+        Ok(Self {
+            amount,
+            size,
+            sharpness,
+            cx,
+            cy,
+        })
+    }
+
+    /// Monochrome strength outside the region. Zero is neutral.
+    pub fn amount(self) -> f32 {
+        self.amount
+    }
+
+    /// Colour radius as a fraction of half the longer side.
+    pub fn size(self) -> f32 {
+        self.size
+    }
+
+    /// Edge hardness; one is the narrowest feather.
+    pub fn sharpness(self) -> f32 {
+        self.sharpness
+    }
+
+    /// Region centre as fractions of the image width and height.
+    pub fn centre(self) -> [f32; 2] {
+        [self.cx, self.cy]
+    }
+
+    /// A byte-exact neutral focal black and white keeping the supplied shape.
+    pub fn identity(size: f32, sharpness: f32, cx: f32, cy: f32) -> Self {
+        Self {
+            amount: 0.0,
+            size,
+            sharpness,
+            cx,
+            cy,
+        }
+    }
+
+    /// The same shape with a new, validated amount.
+    pub fn with_amount(self, amount: f32) -> Result<Self> {
+        Self::new(amount, self.size, self.sharpness, self.cx, self.cy)
+    }
+}
+
+/// Parameters for soft focus: a blur that fades out toward a sharp radial
+/// region. Same shape as [`FocalBw`]. It is a whole-buffer neighbourhood op.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SoftFocus {
+    amount: f32,
+    size: f32,
+    sharpness: f32,
+    cx: f32,
+    cy: f32,
+}
+
+impl SoftFocus {
+    /// A neutral soft focus with a centred, medium-sized, medium-sharpness
+    /// sharp region. Same shape values as [`FocalBw::DEFAULT`].
+    pub const DEFAULT: SoftFocus = SoftFocus {
+        amount: 0.0,
+        size: 0.3,
+        sharpness: 0.5,
+        cx: 0.5,
+        cy: 0.5,
+    };
+
+    /// Build a soft focus. Every parameter must be finite and in `[0, 1]`.
+    pub fn new(amount: f32, size: f32, sharpness: f32, cx: f32, cy: f32) -> Result<Self> {
+        let bounds = OpKind::SoftFocus.bounds().unwrap();
+        for value in [amount, size, sharpness, cx, cy] {
+            bounds.check("softfocus", value)?;
+        }
+        Ok(Self {
+            amount,
+            size,
+            sharpness,
+            cx,
+            cy,
+        })
+    }
+
+    /// Blur strength outside the sharp region. Zero is neutral.
+    pub fn amount(self) -> f32 {
+        self.amount
+    }
+
+    /// Sharp-region radius as a fraction of half the longer side.
+    pub fn size(self) -> f32 {
+        self.size
+    }
+
+    /// Edge hardness; one is the narrowest feather.
+    pub fn sharpness(self) -> f32 {
+        self.sharpness
+    }
+
+    /// Region centre as fractions of the image width and height.
+    pub fn centre(self) -> [f32; 2] {
+        [self.cx, self.cy]
+    }
+
+    /// A byte-exact neutral soft focus keeping the supplied shape.
+    pub fn identity(size: f32, sharpness: f32, cx: f32, cy: f32) -> Self {
+        Self {
+            amount: 0.0,
+            size,
+            sharpness,
+            cx,
+            cy,
+        }
+    }
+
+    /// The same shape with a new, validated amount.
+    pub fn with_amount(self, amount: f32) -> Result<Self> {
+        Self::new(amount, self.size, self.sharpness, self.cx, self.cy)
+    }
+}
+
+/// Parameters for glow: a bloom from the bright areas. It is a whole-buffer
+/// neighbourhood op.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Glow {
+    intensity: f32,
+    radius: f32,
+}
+
+impl Glow {
+    /// A neutral glow with a medium radius. The UI starts from this shape.
+    pub const DEFAULT: Glow = Glow {
+        intensity: 0.0,
+        radius: 0.35,
+    };
+
+    /// Build a glow. Both parameters must be finite and in `[0, 1]`.
+    pub fn new(intensity: f32, radius: f32) -> Result<Self> {
+        let bounds = OpKind::Glow.bounds().unwrap();
+        for value in [intensity, radius] {
+            bounds.check("glow", value)?;
+        }
+        Ok(Self { intensity, radius })
+    }
+
+    /// Bloom strength. Zero is neutral.
+    pub fn intensity(self) -> f32 {
+        self.intensity
+    }
+
+    /// Bloom spread.
+    pub fn radius(self) -> f32 {
+        self.radius
+    }
+
+    /// A byte-exact neutral glow keeping the supplied radius.
+    pub fn identity(radius: f32) -> Self {
+        Self {
+            intensity: 0.0,
+            radius,
+        }
+    }
+
+    /// The same radius with a new, validated intensity.
+    pub fn with_intensity(self, intensity: f32) -> Result<Self> {
+        Self::new(intensity, self.radius)
+    }
+}
+
+/// Parameters for a graduated tint: a coloured, darkened band fading out
+/// down the frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GraduatedTint {
+    color: [u8; 3],
+    amount: f32,
+    shade: f32,
+    feather: f32,
+    split: f32,
+}
+
+impl GraduatedTint {
+    /// Picasa's preset: its blue, off, half shade, a wide feather, split at
+    /// mid-frame. The UI starts from this shape.
+    pub const DEFAULT: GraduatedTint = GraduatedTint {
+        color: [123, 180, 216],
+        amount: 0.0,
+        shade: 0.5,
+        feather: 0.6,
+        split: 0.5,
+    };
+
+    /// Build a graduated tint. `amount`, `shade`, `feather` and `split` must be
+    /// finite and in `[0, 1]`; values are rejected, never clamped.
+    pub fn new(color: [u8; 3], amount: f32, shade: f32, feather: f32, split: f32) -> Result<Self> {
+        let bounds = OpKind::GraduatedTint.bounds().unwrap();
+        for value in [amount, shade, feather, split] {
+            bounds.check("graduatedtint", value)?;
+        }
+        Ok(Self {
+            color,
+            amount,
+            shade,
+            feather,
+            split,
+        })
+    }
+
+    /// Tint colour in sRGB.
+    pub fn color(self) -> [u8; 3] {
+        self.color
+    }
+
+    /// Strength. Zero is neutral.
+    pub fn amount(self) -> f32 {
+        self.amount
+    }
+
+    /// Darkening strength within the tinted region.
+    pub fn shade(self) -> f32 {
+        self.shade
+    }
+
+    /// Width of the fade, as a fraction of the image height.
+    pub fn feather(self) -> f32 {
+        self.feather
+    }
+
+    /// Fade midpoint as a fraction of the image height from the top.
+    pub fn split(self) -> f32 {
+        self.split
+    }
+
+    /// A byte-exact neutral graduated tint keeping the supplied shape.
+    pub fn identity(color: [u8; 3], shade: f32, feather: f32, split: f32) -> Self {
+        Self {
+            color,
+            amount: 0.0,
+            shade,
+            feather,
+            split,
+        }
+    }
+
+    /// The same shape with a new, validated amount.
+    pub fn with_amount(self, amount: f32) -> Result<Self> {
+        Self::new(self.color, amount, self.shade, self.feather, self.split)
     }
 }
 
@@ -225,10 +728,16 @@ impl Rotate {
 /// One non-destructive operation. Each variant carries its parameter; the
 /// bounds live on the [`OpKind`] so they can be queried without an instance.
 ///
-/// Geometry is followed by tone, colour, and effects in a stable canonical
+/// Geometry is followed by red eye and levels, then tone, colour, and effects in a stable canonical
 /// order. Existing B&W, Warmify, and Saturation controls use `Saturation(0)`,
 /// `WhiteBalance(40)`, and `Saturation(value)` respectively, so they share this
-/// operation model without duplicate variants.
+/// operation model without duplicate variants. [`Op::FilteredBw`] is separate:
+/// it is a linear-light kernel with its own filter colour, not a `Saturation`
+/// preset. [`Op::FocalBw`] and [`Op::GraduatedTint`] are spatial: their mask depends on position in the whole
+/// image, so it is rendered with a [`Band`] saying where the buffer sits.
+/// [`Op::SoftFocus`] and [`Op::Glow`] are neither pixel-local nor positional
+/// bands: they blur across neighbouring rows, so they run as a whole-buffer
+/// stage after Tint and before film grain, and callers must not band them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Op {
     /// Fixed 90-degree orientation.
@@ -237,6 +746,10 @@ pub enum Op {
     Crop(CropRect),
     /// Fine rotation in degrees to level a horizon, `[-45, 45]`.
     Straighten(f32),
+    /// Manual red-eye reduction over up to eight regions.
+    RedEye(RedEye),
+    /// Linear-light black and white points (Auto Contrast).
+    Levels(Levels),
     /// Exposure in stops, `[-5, 5]`, identity `0`.
     Exposure(f32),
     /// Contrast as a multiplier, `[0, 2]`, identity `1`.
@@ -258,10 +771,22 @@ pub enum Op {
     NeutralBalance(NeutralBalance),
     /// Radius-1 unsharp mask, amount `[0, 2]`, identity `0`.
     Sharpen(f32),
+    /// Black and white through a coloured filter, linear-light Rec.709.
+    FilteredBw(FilteredBw),
+    /// Colour inside a radial region, linear-light Rec.709 monochrome outside.
+    FocalBw(FocalBw),
+    /// Coloured, darkened band fading down the frame, linear light.
+    GraduatedTint(GraduatedTint),
     /// Warm duotone blend, `[0, 1]`, identity `0`.
     Sepia(f32),
     /// User-colour duotone.
     Tint(Tint),
+    /// Blur that fades out toward a sharp radial region. A whole-buffer
+    /// neighbourhood op: never render it in row bands.
+    SoftFocus(SoftFocus),
+    /// Bloom from the bright areas. A whole-buffer neighbourhood op: never
+    /// render it in row bands.
+    Glow(Glow),
     /// Deterministic monochrome grain.
     FilmGrain(FilmGrain),
 }
@@ -277,6 +802,10 @@ pub enum OpKind {
     Crop,
     /// See [`Op::Straighten`].
     Straighten,
+    /// See [`Op::RedEye`].
+    RedEye,
+    /// See [`Op::Levels`].
+    Levels,
     /// See [`Op::Exposure`].
     Exposure,
     /// See [`Op::Contrast`].
@@ -297,22 +826,62 @@ pub enum OpKind {
     NeutralBalance,
     /// See [`Op::Sharpen`].
     Sharpen,
+    /// See [`Op::FilteredBw`].
+    FilteredBw,
+    /// See [`Op::FocalBw`].
+    FocalBw,
+    /// See [`Op::GraduatedTint`].
+    GraduatedTint,
     /// See [`Op::Sepia`].
     Sepia,
     /// See [`Op::Tint`].
     Tint,
+    /// See [`Op::SoftFocus`].
+    SoftFocus,
+    /// See [`Op::Glow`].
+    Glow,
     /// See [`Op::FilmGrain`].
     FilmGrain,
 }
 
+/// The colour model the linear-light ops compute in: linear-light sRGB with
+/// Rec.709 luminance weights. Written after the op value as `;color_model=` on save
+/// and optional on read, so sidecars from before the marker still load.
+pub const LINEAR_REC709: &str = "linear-rec709";
+
+/// The sidecar key of the colour-model marker.
+const COLOR_MODEL_KEY: &str = "color_model";
+
 impl OpKind {
+    /// The colour model this kind computes in, if it records one: the
+    /// linear-light ops (black and white, tints, blurs, red eye, levels,
+    /// neutral balance) name [`LINEAR_REC709`]; the rest return `None`.
+    pub fn color_model(self) -> Option<&'static str> {
+        match self {
+            OpKind::FilteredBw
+            | OpKind::FocalBw
+            | OpKind::GraduatedTint
+            | OpKind::Glow
+            | OpKind::SoftFocus
+            | OpKind::RedEye
+            | OpKind::Levels
+            | OpKind::NeutralBalance => Some(LINEAR_REC709),
+            _ => None,
+        }
+    }
+
     /// Every operation kind, in canonical pipeline order: geometry first
-    /// (rotate, crop, straighten), then tone and colour. A deterministic order
+    /// (rotate, crop, straighten), then red eye (so it reads source colours)
+    /// and levels, then tone and colour, then the two
+    /// whole-buffer blurs (soft focus, then glow, so the bloom is not blurred
+    /// twice), with film grain last. A deterministic order
     /// means a serialised stack is stable and two equal stacks compare equal.
-    pub const ALL: [OpKind; 16] = [
+    pub const ALL: [OpKind; 23] = [
         OpKind::Rotate,
         OpKind::Crop,
         OpKind::Straighten,
+        OpKind::RedEye,
+        OpKind::Levels,
         OpKind::Exposure,
         OpKind::Contrast,
         OpKind::FillLight,
@@ -323,8 +892,13 @@ impl OpKind {
         OpKind::NeutralBalance,
         OpKind::Saturation,
         OpKind::Sharpen,
+        OpKind::FilteredBw,
+        OpKind::FocalBw,
+        OpKind::GraduatedTint,
         OpKind::Sepia,
         OpKind::Tint,
+        OpKind::SoftFocus,
+        OpKind::Glow,
         OpKind::FilmGrain,
     ];
 
@@ -337,6 +911,8 @@ impl OpKind {
             OpKind::Rotate => "rotate",
             OpKind::Crop => "crop",
             OpKind::Straighten => "straighten",
+            OpKind::RedEye => "redeye",
+            OpKind::Levels => "levels",
             OpKind::Exposure => "exposure",
             OpKind::Contrast => "contrast",
             OpKind::WhiteBalance => "whitebalance",
@@ -347,8 +923,13 @@ impl OpKind {
             OpKind::ColorTemperature => "colortemperature",
             OpKind::NeutralBalance => "neutralbalance",
             OpKind::Sharpen => "sharpen",
+            OpKind::FilteredBw => "filteredbw",
+            OpKind::FocalBw => "focalbw",
+            OpKind::GraduatedTint => "graduatedtint",
             OpKind::Sepia => "sepia",
             OpKind::Tint => "tint",
+            OpKind::SoftFocus => "softfocus",
+            OpKind::Glow => "glow",
             OpKind::FilmGrain => "filmgrain",
         }
     }
@@ -359,12 +940,16 @@ impl OpKind {
     }
 
     /// The slider bounds for this kind, or `None` for operations whose values
-    /// validate structurally. For tint and film grain this describes the
-    /// `amount` member.
+    /// validate structurally. For tint, filtered and focal black and white, and
+    /// film grain this describes the `amount` member.
     pub fn bounds(self) -> Option<Bounds> {
         let b = |min, max, identity| Some(Bounds { min, max, identity });
         match self {
-            OpKind::Rotate | OpKind::Crop | OpKind::NeutralBalance => None,
+            OpKind::Rotate
+            | OpKind::Crop
+            | OpKind::NeutralBalance
+            | OpKind::RedEye
+            | OpKind::Levels => None,
             OpKind::Straighten => b(-45.0, 45.0, 0.0),
             OpKind::Exposure => b(-5.0, 5.0, 0.0),
             OpKind::Contrast => b(0.0, 2.0, 1.0),
@@ -373,7 +958,14 @@ impl OpKind {
             OpKind::FillLight => b(0.0, 1.0, 0.0),
             OpKind::Highlights | OpKind::Shadows | OpKind::ColorTemperature => b(-1.0, 1.0, 0.0),
             OpKind::Sharpen => b(0.0, 2.0, 0.0),
-            OpKind::Sepia | OpKind::Tint | OpKind::FilmGrain => b(0.0, 1.0, 0.0),
+            OpKind::Sepia
+            | OpKind::Tint
+            | OpKind::FilteredBw
+            | OpKind::FocalBw
+            | OpKind::GraduatedTint
+            | OpKind::SoftFocus
+            | OpKind::Glow
+            | OpKind::FilmGrain => b(0.0, 1.0, 0.0),
         }
     }
 
@@ -390,6 +982,8 @@ impl Op {
             Op::Rotate(_) => OpKind::Rotate,
             Op::Crop(_) => OpKind::Crop,
             Op::Straighten(_) => OpKind::Straighten,
+            Op::RedEye(_) => OpKind::RedEye,
+            Op::Levels(_) => OpKind::Levels,
             Op::Exposure(_) => OpKind::Exposure,
             Op::Contrast(_) => OpKind::Contrast,
             Op::WhiteBalance(_) => OpKind::WhiteBalance,
@@ -400,6 +994,11 @@ impl Op {
             Op::ColorTemperature(_) => OpKind::ColorTemperature,
             Op::NeutralBalance(_) => OpKind::NeutralBalance,
             Op::Sharpen(_) => OpKind::Sharpen,
+            Op::FilteredBw(_) => OpKind::FilteredBw,
+            Op::FocalBw(_) => OpKind::FocalBw,
+            Op::GraduatedTint(_) => OpKind::GraduatedTint,
+            Op::SoftFocus(_) => OpKind::SoftFocus,
+            Op::Glow(_) => OpKind::Glow,
             Op::Sepia(_) => OpKind::Sepia,
             Op::Tint(_) => OpKind::Tint,
             Op::FilmGrain(_) => OpKind::FilmGrain,
@@ -421,6 +1020,14 @@ impl Op {
                     .bounds()
                     .unwrap()
                     .check("straighten", *v)?;
+                Ok(*self)
+            }
+            Op::RedEye(v) => {
+                v.check()?;
+                Ok(*self)
+            }
+            Op::Levels(v) => {
+                v.check()?;
                 Ok(*self)
             }
             Op::Exposure(v) => {
@@ -466,6 +1073,34 @@ impl Op {
             }
             Op::Sharpen(v) => validate_scalar(*self, OpKind::Sharpen, "sharpen", *v),
             Op::Sepia(v) => validate_scalar(*self, OpKind::Sepia, "sepia", *v),
+            Op::FilteredBw(v) => validate_scalar(*self, OpKind::FilteredBw, "filteredbw", v.amount),
+            Op::FocalBw(v) => {
+                for value in [v.amount, v.size, v.sharpness, v.cx, v.cy] {
+                    OpKind::FocalBw.bounds().unwrap().check("focalbw", value)?;
+                }
+                Ok(*self)
+            }
+            Op::SoftFocus(v) => {
+                let bounds = OpKind::SoftFocus.bounds().unwrap();
+                for value in [v.amount, v.size, v.sharpness, v.cx, v.cy] {
+                    bounds.check("softfocus", value)?;
+                }
+                Ok(*self)
+            }
+            Op::Glow(v) => {
+                let bounds = OpKind::Glow.bounds().unwrap();
+                for value in [v.intensity, v.radius] {
+                    bounds.check("glow", value)?;
+                }
+                Ok(*self)
+            }
+            Op::GraduatedTint(v) => {
+                let bounds = OpKind::GraduatedTint.bounds().unwrap();
+                for value in [v.amount, v.shade, v.feather, v.split] {
+                    bounds.check("graduatedtint", value)?;
+                }
+                Ok(*self)
+            }
             Op::Tint(v) => validate_scalar(*self, OpKind::Tint, "tint", v.amount),
             Op::FilmGrain(v) => validate_scalar(*self, OpKind::FilmGrain, "filmgrain", v.amount),
         }
@@ -478,6 +1113,8 @@ impl Op {
             Op::Rotate(r) => *r == Rotate::None,
             Op::Crop(r) => r.is_full(),
             Op::Straighten(v) => *v == 0.0,
+            Op::RedEye(v) => v.is_identity(),
+            Op::Levels(v) => v.is_identity(),
             Op::Exposure(v) => *v == 0.0,
             Op::Contrast(v) => *v == 1.0,
             Op::WhiteBalance(v) => *v == 0.0,
@@ -489,6 +1126,11 @@ impl Op {
             | Op::Sharpen(v)
             | Op::Sepia(v) => *v == 0.0,
             Op::NeutralBalance(v) => v.is_identity(),
+            Op::FilteredBw(v) => v.amount == 0.0,
+            Op::FocalBw(v) => v.amount == 0.0,
+            Op::GraduatedTint(v) => v.amount == 0.0,
+            Op::SoftFocus(v) => v.amount == 0.0,
+            Op::Glow(v) => v.intensity == 0.0,
             Op::Tint(v) => v.amount == 0.0,
             Op::FilmGrain(v) => v.amount == 0.0,
         }
@@ -496,7 +1138,25 @@ impl Op {
 
     /// Serialise the operation's *value* to the compact text a sidecar stores.
     /// The key is [`OpKind::key`]; this is the value half.
+    ///
+    /// Ops that compute in linear light carry a trailing
+    /// `;color_model=linear-rec709` (see [`LINEAR_REC709`]).
     pub fn serialize_value(&self) -> String {
+        let mut text = self.serialize_body();
+        if let Some(model) = self.color_model() {
+            text.push_str(&format!(";{COLOR_MODEL_KEY}={model}"));
+        }
+        text
+    }
+
+    /// The colour model this operation computes in, when it names one:
+    /// `Some(`[`LINEAR_REC709`]`)` for the linear-light ops, `None` for the
+    /// scalar, geometry, tint and grain ops that work on encoded values.
+    pub fn color_model(&self) -> Option<&'static str> {
+        self.kind().color_model()
+    }
+
+    fn serialize_body(&self) -> String {
         match self {
             Op::Rotate(r) => format!("rotate({})", r.quarter_turns()),
             Op::Crop(c) => format!("rect({},{},{},{})", fmt(c.x), fmt(c.y), fmt(c.w), fmt(c.h)),
@@ -511,7 +1171,56 @@ impl Op {
             | Op::ColorTemperature(v)
             | Op::Sharpen(v)
             | Op::Sepia(v) => fmt(*v),
+            Op::RedEye(v) => {
+                let mut text = format!("redeye({}", fmt(v.strength));
+                for r in v.regions() {
+                    text.push_str(&format!(
+                        ";{},{},{},{}",
+                        fmt(r[0]),
+                        fmt(r[1]),
+                        fmt(r[2]),
+                        fmt(r[3])
+                    ));
+                }
+                text.push(')');
+                text
+            }
+            Op::Levels(v) => format!("levels({},{})", fmt(v.black), fmt(v.white)),
             Op::NeutralBalance(v) => format!("balance({},{},{})", fmt(v.l), fmt(v.m), fmt(v.s)),
+            Op::FilteredBw(v) => format!(
+                "filteredbw({},{},{},{})",
+                v.color[0],
+                v.color[1],
+                v.color[2],
+                fmt(v.amount)
+            ),
+            Op::FocalBw(v) => format!(
+                "focalbw({},{},{},{},{})",
+                fmt(v.amount),
+                fmt(v.size),
+                fmt(v.sharpness),
+                fmt(v.cx),
+                fmt(v.cy)
+            ),
+            Op::SoftFocus(v) => format!(
+                "softfocus({},{},{},{},{})",
+                fmt(v.amount),
+                fmt(v.size),
+                fmt(v.sharpness),
+                fmt(v.cx),
+                fmt(v.cy)
+            ),
+            Op::Glow(v) => format!("glow({},{})", fmt(v.intensity), fmt(v.radius)),
+            Op::GraduatedTint(v) => format!(
+                "graduatedtint({},{},{},{},{},{},{})",
+                v.color[0],
+                v.color[1],
+                v.color[2],
+                fmt(v.amount),
+                fmt(v.shade),
+                fmt(v.feather),
+                fmt(v.split)
+            ),
             Op::Tint(v) => format!(
                 "tint({},{},{},{})",
                 v.color[0],
@@ -524,7 +1233,37 @@ impl Op {
     }
 
     /// Parse an operation from its kind and serialised value, validating it.
+    ///
+    /// An optional trailing `;color_model=<model>` after the last `)` is
+    /// accepted on the linear-light kinds when it names [`LINEAR_REC709`];
+    /// any other model, or a marker on another kind, is a parse error.
     pub fn parse(kind: OpKind, value: &str) -> Result<Op> {
+        let bad = || EditError::Parse(value.to_string());
+        let (body, model) = match value.rfind(')') {
+            Some(close) => {
+                let tail = value[close + 1..].trim();
+                if tail.is_empty() {
+                    (value, None)
+                } else {
+                    let model = tail
+                        .strip_prefix(';')
+                        .and_then(|t| t.trim_start().strip_prefix(COLOR_MODEL_KEY))
+                        .and_then(|t| t.trim_start().strip_prefix('='))
+                        .ok_or_else(bad)?;
+                    (&value[..=close], Some(model.trim()))
+                }
+            }
+            None => (value, None),
+        };
+        if let Some(model) = model {
+            if kind.color_model() != Some(model) {
+                return Err(bad());
+            }
+        }
+        Self::parse_body(kind, body)
+    }
+
+    fn parse_body(kind: OpKind, value: &str) -> Result<Op> {
         let op = match kind {
             OpKind::Rotate => {
                 let n = parse_wrapped(value, "rotate")
@@ -553,6 +1292,41 @@ impl Op {
                     h: parts[3],
                 })
             }
+            OpKind::Levels => {
+                let values = parse_float_list(value, "levels", 2)?;
+                Op::Levels(Levels {
+                    black: values[0],
+                    white: values[1],
+                })
+            }
+            OpKind::RedEye => {
+                let bad = || EditError::Parse(value.to_string());
+                let inner = parse_wrapped(value, "redeye").ok_or_else(bad)?;
+                let mut groups = inner.split(';');
+                let strength = groups
+                    .next()
+                    .ok_or_else(bad)?
+                    .trim()
+                    .parse::<f32>()
+                    .map_err(|_| bad())?;
+                let mut red = RedEye {
+                    strength,
+                    ..RedEye::EMPTY
+                };
+                for group in groups {
+                    let parts = group
+                        .split(',')
+                        .map(|p| p.trim().parse::<f32>())
+                        .collect::<std::result::Result<Vec<_>, _>>()
+                        .map_err(|_| bad())?;
+                    if parts.len() != 4 || red.count as usize >= MAX_RED_EYE_REGIONS {
+                        return Err(bad());
+                    }
+                    red.regions[red.count as usize] = [parts[0], parts[1], parts[2], parts[3]];
+                    red.count += 1;
+                }
+                Op::RedEye(red)
+            }
             OpKind::NeutralBalance => {
                 let values = parse_float_list(value, "balance", 3)?;
                 Op::NeutralBalance(NeutralBalance {
@@ -577,6 +1351,76 @@ impl Op {
                     .parse::<f32>()
                     .map_err(|_| EditError::Parse(value.to_string()))?;
                 Op::Tint(Tint { color, amount })
+            }
+            OpKind::FilteredBw => {
+                let inner = parse_wrapped(value, "filteredbw")
+                    .ok_or_else(|| EditError::Parse(value.to_string()))?;
+                let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+                if parts.len() != 4 {
+                    return Err(EditError::Parse(value.to_string()));
+                }
+                let color = [
+                    parse_u8(parts[0], value)?,
+                    parse_u8(parts[1], value)?,
+                    parse_u8(parts[2], value)?,
+                ];
+                let amount = parts[3]
+                    .parse::<f32>()
+                    .map_err(|_| EditError::Parse(value.to_string()))?;
+                Op::FilteredBw(FilteredBw { color, amount })
+            }
+            OpKind::FocalBw => {
+                let values = parse_float_list(value, "focalbw", 5)?;
+                Op::FocalBw(FocalBw {
+                    amount: values[0],
+                    size: values[1],
+                    sharpness: values[2],
+                    cx: values[3],
+                    cy: values[4],
+                })
+            }
+            OpKind::SoftFocus => {
+                let values = parse_float_list(value, "softfocus", 5)?;
+                Op::SoftFocus(SoftFocus {
+                    amount: values[0],
+                    size: values[1],
+                    sharpness: values[2],
+                    cx: values[3],
+                    cy: values[4],
+                })
+            }
+            OpKind::Glow => {
+                let values = parse_float_list(value, "glow", 2)?;
+                Op::Glow(Glow {
+                    intensity: values[0],
+                    radius: values[1],
+                })
+            }
+            OpKind::GraduatedTint => {
+                let inner = parse_wrapped(value, "graduatedtint")
+                    .ok_or_else(|| EditError::Parse(value.to_string()))?;
+                let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+                if parts.len() != 7 {
+                    return Err(EditError::Parse(value.to_string()));
+                }
+                let color = [
+                    parse_u8(parts[0], value)?,
+                    parse_u8(parts[1], value)?,
+                    parse_u8(parts[2], value)?,
+                ];
+                let mut floats = [0.0f32; 4];
+                for (slot, part) in floats.iter_mut().zip(&parts[3..]) {
+                    *slot = part
+                        .parse::<f32>()
+                        .map_err(|_| EditError::Parse(value.to_string()))?;
+                }
+                Op::GraduatedTint(GraduatedTint {
+                    color,
+                    amount: floats[0],
+                    shade: floats[1],
+                    feather: floats[2],
+                    split: floats[3],
+                })
             }
             OpKind::FilmGrain => {
                 let inner = parse_wrapped(value, "grain")
@@ -612,8 +1456,15 @@ impl Op {
                     OpKind::Sepia => Op::Sepia(v),
                     OpKind::Rotate
                     | OpKind::Crop
+                    | OpKind::RedEye
+                    | OpKind::Levels
                     | OpKind::NeutralBalance
                     | OpKind::Tint
+                    | OpKind::FilteredBw
+                    | OpKind::FocalBw
+                    | OpKind::GraduatedTint
+                    | OpKind::SoftFocus
+                    | OpKind::Glow
                     | OpKind::FilmGrain => unreachable!("handled above"),
                 }
             }

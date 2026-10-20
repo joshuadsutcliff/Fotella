@@ -7,7 +7,7 @@ authority is now Picasa 3.9 itself: twenty captures of the running program at
 indexed in `INDEX.md` there. Where this document and a capture disagree, the capture wins.
 
 What the guide got wrong, recorded so nobody re-derives it: the menu bar is eight menus, not five. The toolbar
-is navigation and filtering, not Slideshow, Timeline and Gift CD. The Edit screen's three tabs sit in the LEFT
+is navigation and filtering, not Slideshow, Timeline and Gift CD. The Edit screen's five tabs sit in the LEFT
 sidebar, not the right, and the right side is the adjustment panel for whichever tool is open. The caption field
 lives in the bottom status bar, not under the photo. Basic Fixes also contains Retouch, Text and Edit in Picnik.
 
@@ -32,14 +32,18 @@ the implementing agent for catching both against the capture.
 | Element | Measured at 2560x1440 | Ratio | Scaling rule |
 |---|---|---|---|
 | Left rail width | 245 px | 9.6 percent of width | max of 9.6 percent and 16.5 times body type, clamp 180 to 360 px |
-| Menu bar height | 19 px | 1.35 percent of height | clamp 22 to 30 px |
-| Toolbar height | 39 px | 3.1 percent of height | clamp 40 to 60 px |
+| Menu bar height | 19 px | 1.35 percent of height | clamp 18 to 30 px |
+| Toolbar height | 39 px | 3.1 percent of height | clamp 38 to 60 px |
 | Folder header height | about 123 px | 8.7 percent of height | clamp 96 to 160 px, floored so its four lines fit |
 | Bottom band, facts strip | about 18 px | 1.2 percent of height | clamp 18 to 26 px |
 | Bottom band, tray row | about 95 px | 6.6 percent of height | clamp 72 to 124 px |
 | Edit sidebar width | 282 px | 11 percent of width | clamp 240 to 420 px |
 | Shared gutter | | 0.47 percent of width | clamp 8 to 16 px |
 | Main canvas width | 2315 px | 90.4 percent of width | 100 percent minus the rail |
+
+The menu bar and toolbar clamp floors were lowered to 18 px and 38 px so the clamp admits the measured 19 px
+and 39 px heights at the reference. The measurement wins over the earlier 22 px and 40 px floors, which had
+excluded the very numbers they were meant to bound.
 
 Body type runs in four steps, 12 / 13 / 14 px at the three reference sizes and 16 px at 4K. Icons follow the
 step at 16 / 16 / 20, and 24 at 4K.
@@ -170,15 +174,23 @@ Left: `Back to Library` with a left arrow, then the `Library` and `Import` tabs.
 Right: a small icon, a green `Play` button, left and right navigation arrows, and four small preview thumbnails
 showing states of the current photo.
 
-### Left sidebar, about 20 percent of the window
+### Left sidebar, about 11 percent of the window
 
-The editing controls live HERE, not on the right.
+The editing controls live HERE, not on the right. The measurement table above is the authority: 282 px at
+the 2560 by 1440 reference, 11 percent of the width, clamped 240 to 420 px. An earlier "about 20 percent"
+here was wrong against that table; the table wins.
 
-At the top, three tabs as icons with labels, in a horizontal tab row:
+At the top, five tabs as icons with labels, in a horizontal tab row. Three carry content; the last two are
+Picasa's further effects pages and render disabled until their engines exist:
 
 1. **Basic Fixes**
 2. **Tuning**
 3. **Effects**
+4. **Effects 2**, drawn disabled
+5. **Effects 3**, drawn disabled
+
+Five, not three: the captures and the Edit screen implementation both show five icon tabs, so five wins over
+the earlier count of three.
 
 Below the tab row, the open tab's content. Undo and Redo sit at the bottom of the tab. At the very bottom of the
 sidebar is a histogram box with camera information, showing `No EXIF data available.` when there is none.
@@ -212,7 +224,11 @@ than a missing one: it teaches the user that the app is broken rather than unfin
 ambiguous.
 
 Wired today and therefore enabled: exposure, rotate, undo, redo, export with the metadata choice, strip marks,
-album export, zoom, selection, navigation, folder filtering.
+album export, zoom, selection, navigation, folder filtering. On the Edit screen, Fill Light, Highlights,
+Shadows, Color Temperature and the neutral colour picker drive real ops, as do seven of the twelve Effects
+tiles: Sharpen, Sepia, B&W, Warmify, Film Grain, Tint and Saturation. The five remaining effect tiles, Soft
+Focus, Glow, Filtered B&W, Focal B&W and Graduated Tint, render disabled. This list was stale and is
+corrected against the Edit screen's own control table, which is what the app reports.
 
 ## Non-goals
 

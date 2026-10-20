@@ -4,18 +4,30 @@
 //! data: it describes an edit without ever touching a pixel, which is what lets
 //! the same stack drive a full render, a thumbnail, a preview, or an undo. This
 //! module is the one place that turns that description into pixels. It is kept
-//! deliberately free of hidden state and I/O. The round-11 tone and colour
-//! kernels live in `fotella-image`; they work in linear-light sRGB and use
-//! CIE XYZ plus Bradford LMS where chromatic adaptation is required.
+//! deliberately free of hidden state and I/O. The round-11 and later tone,
+//! colour and effect kernels live in `fotella-image`; they work in linear-light
+//! sRGB and use CIE XYZ plus Bradford LMS where chromatic adaptation is
+//! required. The four older kernels in this file (exposure, contrast, white
+//! balance, saturation) work directly on gamma-encoded sRGB bytes. They are
+//! frozen so saved sidecars render as they always have, not because they are
+//! the canonical colour model, which is linear-light Rec.709; they migrate only
+//! behind sidecar versioning.
 //!
 //! # Order
 //!
 //! Operations are applied in the canonical [`OpKind::ALL`] order: geometry
-//! first (rotate, crop, straighten), then tone (exposure, contrast, fill light,
+//! first (rotate, crop, straighten), then red eye (it reads source colours) and
+//! levels (auto contrast), then tone (exposure, contrast, fill light,
 //! highlights, shadows), colour (legacy white balance, colour temperature,
-//! neutral balance, saturation), and effects (sharpen, sepia, tint, film
-//! grain). Geometry first means the pixel maths runs over exactly the pixels
-//! the user kept. Film grain is last so sharpening never sharpens its noise.
+//! neutral balance, saturation), and effects (sharpen, filtered black and
+//! white, focal black and white, graduated tint, sepia, tint, soft focus, glow,
+//! film grain). Soft focus then glow are whole-buffer blurs placed after all
+//! colour work (glow after soft focus so the bloom is not blurred twice).
+//! Geometry first means
+//! the pixel maths runs over exactly the pixels the user kept. Film grain is
+//! last so sharpening never sharpens its noise. Position-dependent operations
+//! (focal black and white, graduated tint) read their place in the whole image from a [`Band`],
+//! which lets a caller render the non-geometry stages in horizontal row bands.
 //!
 //! # Dimensions
 //!
@@ -26,7 +38,7 @@
 //! new `(width, height)` alongside the buffer rather than assuming the input
 //! dimensions survived.
 
-use crate::op::{CropRect, Op, Rotate};
+use crate::op::{Band, CropRect, Op, Rotate};
 use crate::record::EditStack;
 use fotella_image::ops as pixel;
 
@@ -111,29 +123,107 @@ pub fn apply(
         }
     }
 
-    // Tone and colour, in place, dimensions unchanged.
+    apply_in_place(stack, &mut buf, w, h, source_id, Band::whole(h));
+
+    (w, h, buf)
+}
+
+/// Apply the non-geometry stages of `stack` in place to a band of whole rows.
+///
+/// `rgba` is rows `band.top..band.top + height` of an image `band.full_height`
+/// tall, `width` pixels wide, row-major RGBA8 of length `width * height * 4`.
+/// Position-dependent operations such as focal black and white read their place
+/// from `band`, so banding them gives the same bytes as one whole-image pass.
+/// Geometry operations are skipped: a band of rows cannot be rotated, cropped or
+/// straightened alone, so callers band only the non-geometry stages. Kernels
+/// that look at neighbouring rows (sharpen) see only the band's own rows.
+/// `SoftFocus` and `Glow` are whole-buffer blurs that callers must not band:
+/// run them as a separate pass over the whole image (debug builds assert). A
+/// degenerate input (zero area or a mismatched length) is left untouched.
+pub fn apply_band(
+    stack: &EditStack,
+    width: u32,
+    height: u32,
+    rgba: &mut [u8],
+    source_id: u64,
+    band: Band,
+) {
+    if (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4)
+        != rgba.len()
+        || width == 0
+        || height == 0
+    {
+        return;
+    }
+    apply_in_place(stack, rgba, width, height, source_id, band);
+}
+
+/// Tone, colour and effects, in place, dimensions unchanged.
+fn apply_in_place(stack: &EditStack, buf: &mut [u8], w: u32, h: u32, source_id: u64, band: Band) {
     for op in stack.ops() {
         match op {
-            Op::Exposure(stops) => exposure(&mut buf, stops),
-            Op::Contrast(mult) => contrast(&mut buf, mult),
-            Op::WhiteBalance(shift) => white_balance(&mut buf, shift),
-            Op::Saturation(mult) => saturation(&mut buf, mult),
-            Op::FillLight(amount) => pixel::fill_light(&mut buf, amount),
-            Op::Highlights(amount) => pixel::highlights(&mut buf, amount),
-            Op::Shadows(amount) => pixel::shadows(&mut buf, amount),
-            Op::ColorTemperature(amount) => pixel::color_temperature(&mut buf, amount),
-            Op::NeutralBalance(balance) => pixel::neutral_balance(&mut buf, balance),
-            Op::Sharpen(amount) => pixel::sharpen(&mut buf, w, h, amount),
-            Op::Sepia(amount) => pixel::sepia(&mut buf, amount),
-            Op::Tint(tint) => pixel::tint(&mut buf, tint.color(), tint.amount()),
+            Op::RedEye(r) => pixel::red_eye(buf, w, band, r.strength(), r.regions()),
+            Op::Levels(l) => pixel::levels(buf, l.black(), l.white()),
+            Op::Exposure(stops) => exposure(buf, stops),
+            Op::Contrast(mult) => contrast(buf, mult),
+            Op::WhiteBalance(shift) => white_balance(buf, shift),
+            Op::Saturation(mult) => saturation(buf, mult),
+            Op::FillLight(amount) => pixel::fill_light(buf, amount),
+            Op::Highlights(amount) => pixel::highlights(buf, amount),
+            Op::Shadows(amount) => pixel::shadows(buf, amount),
+            Op::ColorTemperature(amount) => pixel::color_temperature(buf, amount),
+            Op::NeutralBalance(balance) => pixel::neutral_balance(buf, balance),
+            Op::Sharpen(amount) => pixel::sharpen(buf, w, h, amount),
+            Op::FilteredBw(f) => pixel::filtered_bw(buf, f.color(), f.amount()),
+            Op::FocalBw(f) => {
+                pixel::focal_bw(
+                    buf,
+                    w,
+                    band,
+                    f.amount(),
+                    f.size(),
+                    f.sharpness(),
+                    f.centre(),
+                );
+            }
+            Op::GraduatedTint(g) => {
+                pixel::graduated_tint(
+                    buf,
+                    w,
+                    band,
+                    g.color(),
+                    g.amount(),
+                    g.shade(),
+                    g.feather(),
+                    g.split(),
+                );
+            }
+            // SoftFocus and Glow are whole-buffer neighbourhood ops: they blur
+            // across rows, so they must never see a band.
+            Op::SoftFocus(s) => {
+                debug_assert!(
+                    band.top == 0 && band.full_height == h,
+                    "SoftFocus is a whole-buffer op and must not be banded"
+                );
+                pixel::soft_focus(buf, w, h, s.amount(), s.size(), s.sharpness(), s.centre());
+            }
+            Op::Glow(g) => {
+                debug_assert!(
+                    band.top == 0 && band.full_height == h,
+                    "Glow is a whole-buffer op and must not be banded"
+                );
+                pixel::glow(buf, w, h, g.intensity(), g.radius());
+            }
+            Op::Sepia(amount) => pixel::sepia(buf, amount),
+            Op::Tint(tint) => pixel::tint(buf, tint.color(), tint.amount()),
             Op::FilmGrain(grain) => {
-                pixel::film_grain(&mut buf, w, h, grain.amount(), grain.seed(), source_id);
+                pixel::film_grain(buf, w, h, grain.amount(), grain.seed(), source_id);
             }
             _ => {}
         }
     }
-
-    (w, h, buf)
 }
 
 /// Fixed 90-degree rotation. 90 and 270 swap width and height; 180 keeps them.
@@ -278,8 +368,10 @@ fn straighten(w: u32, h: u32, src: &[u8], deg: f32) -> (u32, u32, Vec<u8>) {
     (nw, nh, dst)
 }
 
-/// Exposure in stops: multiply linear-ish RGB by `2^stops`. Applied in gamma
-/// space as a preview approximation; alpha is untouched.
+/// Exposure in stops: multiply the gamma-encoded byte values by `2^stops`, as a
+/// preview approximation; alpha is untouched. Gamma-encoded sRGB, per channel,
+/// no luma weighting; frozen for existing sidecar compatibility, not the
+/// canonical colour model.
 fn exposure(buf: &mut [u8], stops: f32) {
     let gain = 2f32.powf(stops);
     for px in buf.as_chunks_mut::<4>().0 {
@@ -289,7 +381,10 @@ fn exposure(buf: &mut [u8], stops: f32) {
     }
 }
 
-/// Contrast as a multiplier about the mid grey pivot (0.5). Identity is 1.0.
+/// Contrast as a multiplier about the mid grey pivot (0.5), applied to
+/// gamma-encoded bytes. Identity is 1.0. Gamma-encoded sRGB, per channel, no
+/// luma weighting; frozen for existing sidecar compatibility, not the canonical
+/// colour model.
 fn contrast(buf: &mut [u8], mult: f32) {
     for px in buf.as_chunks_mut::<4>().0 {
         for c in px.iter_mut().take(3) {
@@ -302,8 +397,10 @@ fn contrast(buf: &mut [u8], mult: f32) {
 
 /// White-balance temperature shift in `[-100, 100]`: negative cools (lifts
 /// blue, drops red), positive warms (lifts red, drops blue). Green is the
-/// anchor. The shift is scaled so the full range moves a channel by up to ~30
-/// levels, enough to see without clipping a neutral grey.
+/// anchor. Works on gamma-encoded bytes. The shift is scaled so the full range
+/// moves a channel by up to ~30 levels, enough to see without clipping a
+/// neutral grey. Gamma-encoded sRGB, per channel, no luma weighting; frozen for
+/// existing sidecar compatibility, not the canonical colour model.
 fn white_balance(buf: &mut [u8], shift: f32) {
     let delta = shift * 0.3; // +-100 -> +-30 levels
     for px in buf.as_chunks_mut::<4>().0 {
@@ -315,7 +412,9 @@ fn white_balance(buf: &mut [u8], shift: f32) {
 }
 
 /// Saturation as a multiplier about the pixel's luma. 0 is greyscale, 1 is
-/// identity, 2 is doubled chroma. Uses Rec.601 luma weights.
+/// identity, 2 is doubled chroma. Uses Rec.601 luma weights on gamma-encoded
+/// bytes. Gamma-encoded sRGB with Rec.601 luma; frozen for existing sidecar
+/// compatibility, not the canonical colour model.
 fn saturation(buf: &mut [u8], mult: f32) {
     for px in buf.as_chunks_mut::<4>().0 {
         let r = px[0] as f32;

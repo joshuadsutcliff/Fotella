@@ -781,12 +781,17 @@ where
                 };
                 quad(renderer, square, edge, Color::TRANSPARENT);
                 let badge = Rectangle {
-                    x: x + 2.0,
-                    y: y + 2.0,
+                    x: x + st.pad / 2.0,
+                    y: y + st.pad / 2.0,
                     width: (Metrics::text_width("STRIP", st.small) + st.pad).min(g.cell),
                     height: st.small * 1.35,
                 };
-                quad(renderer, badge, border::rounded(2), theme::STRIP_BADGE);
+                quad(
+                    renderer,
+                    badge,
+                    border::rounded((st.pad / 2.0).round()),
+                    theme::STRIP_BADGE,
+                );
                 renderer.fill_text(
                     Text {
                         content: "STRIP".to_owned(),
@@ -800,7 +805,7 @@ where
                         wrapping: text::Wrapping::None,
                     },
                     badge.center(),
-                    Color::WHITE,
+                    theme::ON_ACCENT,
                     badge,
                 );
             }

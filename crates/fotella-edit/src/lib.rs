@@ -35,12 +35,14 @@ pub mod render;
 pub mod sidecar;
 
 pub use error::{EditError, Result};
+pub use fotella_image::analysis_sample;
 pub use op::{
-    neutral_balance_from_sample, Bounds, CropRect, FilmGrain, NeutralBalance, Op, OpKind, Rotate,
-    Tint,
+    auto_color, auto_levels, neutral_balance_from_sample, Band, Bounds, CropRect, FilmGrain,
+    FilteredBw, FocalBw, Glow, GraduatedTint, Levels, NeutralBalance, Op, OpKind, RedEye, Rotate,
+    SoftFocus, Tint, MAX_RED_EYE_REGIONS, MIN_LEVELS_SPAN,
 };
 pub use record::{Applied, EditStack, ExportMetadata};
-pub use render::{apply, source_fingerprint};
+pub use render::{apply, apply_band, source_fingerprint};
 pub use sidecar::{
     edit_section, read_stack, redo_section, undo_section, write_stack, EDIT_SECTION_PREFIX,
     EXPORT_METADATA_KEY, REDO_SECTION_PREFIX, UNDO_SECTION_PREFIX,

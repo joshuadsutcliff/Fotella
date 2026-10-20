@@ -32,3 +32,8 @@ kamadak-exif = "=0.6.1"
 # The thumbnail downscale and the fast PNG encode for cache inserts. Same pin
 # and codec set as fotella-image, so the graph keeps one `image` version.
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
+
+[dev-dependencies]
+# The thumbnail bench (src/thumb_bench.rs) drives `fotella_ui::loader::Pipeline`,
+# whose result channel is iced's futures mpsc. Same spec as fotella-ui.
+iced = { version = "0.14", features = ["image", "advanced"] }

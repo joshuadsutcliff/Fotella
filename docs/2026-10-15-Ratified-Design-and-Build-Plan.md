@@ -220,7 +220,13 @@ filenames must be proven separately. Recorded as an open item, not as a delivera
 
 Picasa Web Albums, Google Plus, Blogger, TiVo, Gmail and FTP upload, and online print ordering, all dead.
 Gift CDs, backup-to-disc sets and the screen saver. Picasa's EBGM engine. Decoding `.yt`. Writing `.pmp`.
-Picasa's 52 compiled native filters and the Picnik graphs, replaced by a modern filter set.
+
+Picasa's filter library is replaced by a modern filter set, with one carve-out. The twelve filters on the
+Effects tab are kept, because sections 4 and 15.1 and the layout spec require exact parity with Picasa 3.9's
+twelve Effects-tab tiles: the ten compiled native filters Sharpen, Sepia, B&W, Warmify, Saturation, Soft
+Focus, Glow, Filtered B&W, Focal B&W and Graduated Tint, plus the two Picnik filter graphs Film Grain and
+Tint. Only native filters outside that tab are cut. This cut does not reach the twelve core Effects-tab
+filters.
 
 ## 12. Deferred past 1.0
 
@@ -281,13 +287,21 @@ than replacing it. Numbering follows the sequence in section 13.
 
 ### 15.2 Performance settings. Attaches to step 3 and to section 2's decode-isolation rule.
 
-- CPU or GPU execution, user selectable, in the manner of Adobe's applications. This is a user-facing
-  switch over the existing decoder and op dispatch, not a new pipeline. Inference: `wgpu` is already the
-  assumed backend for the video work in section 6, so a GPU path has a home; the ops that can actually run
-  on it must be named rather than implied.
-- A memory budget the user can raise or lower, likewise user-facing. It bounds the thumbnail cache, the
-  decode worker count and the resident index. The measured baseline to design against is a cold pass over
-  1,127 photos at about 498 MB resident with 9 workers.
+- CPU or GPU execution, user selectable, in the manner of Adobe's applications. The setting exists and the
+  choice persists, but no backend runs on the GPU today. The settings panel carries an unconditional
+  `GPU_UNAVAILABLE_REASON`: every decode and every edit op runs on the CPU, and choosing GPU falls back to
+  the CPU with that reason stated in its own line. The panel must say this plainly rather than imply an
+  acceleration path that does not exist. When a GPU backend is built, the ops that actually run on it must
+  be named at that point; until then there are none to name. The resolved side: the code is right that
+  nothing is accelerated, so the plan is corrected to describe a setting that selects an intent and reports
+  the real backend, not a live CPU/GPU dispatch.
+- A memory budget the user can raise or lower, likewise user-facing. It caps the thumbnail cache alone, on
+  disk and in memory, and is not a cap on the whole program. Lowering it evicts the least recently used
+  thumbnails at once. The decode worker count is a separate setting with its own stepper, and the resident
+  index is not bounded by this budget. The measured baseline to design against is a cold pass over 1,127
+  photos at about 498 MB resident with 9 workers. The resolved side: the settings panel's narrower scope
+  is the honest one, so the plan is corrected to it; the earlier claim that the budget also bounded the
+  worker count and the resident index was wrong.
 - Both settings persist across restarts and are visible in one place. The toolbar settings menu in 15.1 is
   that place unless review decides otherwise.
 - Section 7 already requires the application to report which processor a face model actually used. The same
@@ -303,6 +317,12 @@ than replacing it. Numbering follows the sequence in section 13.
   preview scale, and changing an earlier operation must not reshuffle the grain.
 - This is a correctness item ahead of the remaining eight effects in step 3, because the same seeding rule is
   shared by the noise-shaped ops.
+
+The new monochrome and spatial effects are implemented in linear-light Rec.709 under the named assumption
+`color_model: linear-rec709`. This does not reproduce Picasa 3.9's gamma-space byte maths exactly: midtones
+land darker and the green channel reads brighter than Picasa's 2011 output. The plain B&W tile stays on the
+legacy gamma path, Rec.601 on gamma-encoded bytes, until sidecars carry a version field to gate the change,
+so saved `saturation=0` edits keep re-rendering the way they were saved.
 
 ### 15.4 Effect of this addition on the sequence and the estimate
 

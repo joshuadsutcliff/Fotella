@@ -37,9 +37,9 @@ pub struct Metrics {
     /// 0 to 3: which type step the window gets.
     pub step: usize,
     pub text: Type,
-    /// The menu bar; Picasa's is 19 px at 1440.
+    /// The menu bar; Picasa's is 19 px at 1440, ours floors at 1.7 lines of body type.
     pub menu_h: f32,
-    /// The toolbar under it; Picasa's is 39 px at 1440.
+    /// The toolbar under it; Picasa's is 39 px at 1440, ours floors at its icon, pads and caption.
     pub toolbar_h: f32,
     /// The folder rail, 9.6 percent of the width (245 of 2560).
     pub rail_w: f32,
@@ -116,6 +116,7 @@ impl Metrics {
         let icon: f32 = [16.0, 16.0, 20.0, 24.0][step];
         let pad = (icon / 4.0).round();
         let row_h = (text.body * 1.7).round();
+        let tray_h = share(h, 0.066, 72.0, 124.0);
         // Title, date, an action row and the prompt, with a gap round each:
         // the least a folder header can be and still hold its four lines.
         let header_min = (text.title * 1.3
@@ -129,8 +130,8 @@ impl Metrics {
             scale_factor: sf,
             step,
             text,
-            menu_h: share(h, 0.0135, 22.0, 30.0).max((text.body * 1.7).round()),
-            toolbar_h: share(h, 0.031, 40.0, 60.0)
+            menu_h: share(h, 0.0135, 18.0, 30.0).max((text.body * 1.7).round()),
+            toolbar_h: share(h, 0.031, 38.0, 60.0)
                 .max((icon + 2.0 * pad + text.small * 1.4).ceil()),
             // Picasa's rail holds about 30 characters of its 11 px type; ours
             // is larger on smaller windows, so the rail keeps room for about
@@ -143,7 +144,7 @@ impl Metrics {
             rail_max: (w * 0.3).max(360.0),
             header_h: share(h, 0.087, 96.0, 160.0).max(header_min),
             strip_h: share(h, 0.012, 18.0, 26.0).max((text.small * 1.5).round()),
-            tray_h: share(h, 0.066, 72.0, 124.0),
+            tray_h,
             gutter: share(w, 0.0047, 8.0, 16.0),
             row_h,
             icon,
@@ -152,7 +153,7 @@ impl Metrics {
             menu_list_w: (text.body * 24.0).round(),
             side_w: share(w, 0.11, 240.0, 420.0),
             caption_h: (text.body * 2.2).round(),
-            tray_thumb: (share(h, 0.066, 72.0, 124.0) * 0.6).round(),
+            tray_thumb: (tray_h * 0.6).round(),
             hairline: 1.0 / sf,
         }
     }
@@ -161,6 +162,11 @@ impl Metrics {
     /// below, and its border.
     fn action_h(icon: f32, pad: f32) -> f32 {
         icon + pad + 2.0
+    }
+
+    /// The main canvas: the window less a rail of `rail` px (dragged or not).
+    pub fn canvas_w(&self, rail: f32) -> f32 {
+        (self.window.width - rail).max(0.0)
     }
 
     /// The header action buttons' height at these metrics.
@@ -249,12 +255,58 @@ mod tests {
         assert_eq!(m.rail_w, 198.0, "held up by its type: 16.5 of 12 px");
         assert_eq!(m.tray_h, 72.0);
         assert_eq!(m.header_h, 96.0);
-        assert!(m.menu_h >= 22.0 && m.toolbar_h >= 40.0);
+        assert!(m.menu_h >= 18.0 && m.toolbar_h >= 38.0);
         // The body keeps most of the window.
         let body = 800.0 - m.top_h() - m.bottom_h();
         assert!(body > 560.0, "{body}");
         // The header floor holds its four lines at this step.
         assert!(m.header_h >= m.text.title + m.text.small + m.icon + m.text.body);
+    }
+
+    #[test]
+    fn the_reference_window_pins_menu_and_toolbar() {
+        let m = at(2560.0, 1440.0);
+        assert_eq!(
+            (m.menu_h, m.toolbar_h),
+            (24.0, 49.0),
+            "spec measures 19 and 39; ours are held up by 14 px body type against Picasa's ~11"
+        );
+    }
+
+    #[test]
+    fn every_band_respects_its_spec_clamp() {
+        for (w, h) in [
+            (800.0, 600.0),
+            (1280.0, 800.0),
+            (1760.0, 1100.0),
+            (2560.0, 1440.0),
+            (6144.0, 3456.0),
+        ] {
+            let m = at(w, h);
+            let ok = |v: f32, lo: f32, hi: f32| v >= lo && v <= hi;
+            let at_ = format!("{w}x{h}");
+            assert!(m.menu_h >= 18.0, "menu {at_}");
+            assert!(m.toolbar_h >= 38.0, "toolbar {at_}");
+            assert!(ok(m.rail_w, 180.0, 360.0), "rail {at_}");
+            assert!(m.header_h >= 96.0, "header {at_}");
+            assert!(ok(m.strip_h, 18.0, 26.0), "strip {at_}");
+            assert!(ok(m.tray_h, 72.0, 124.0), "tray {at_}");
+            assert!(ok(m.side_w, 240.0, 420.0), "side {at_}");
+            assert!(ok(m.gutter, 8.0, 16.0), "gutter {at_}");
+            assert_eq!(m.tray_thumb, (m.tray_h * 0.6).round(), "thumb {at_}");
+            assert_eq!(m.canvas_w(m.rail_w), w - m.rail_w, "canvas {at_}");
+        }
+    }
+
+    #[test]
+    fn metrics_respond_to_resizing() {
+        let (small, big) = (at(1280.0, 800.0), at(2560.0, 1440.0));
+        assert_ne!(small, big);
+        assert_ne!(
+            (small.tray_h, small.header_h, small.rail_w),
+            (big.tray_h, big.header_h, big.rail_w)
+        );
+        assert_eq!(at(1760.0, 1100.0), at(1760.0, 1100.0));
     }
 
     #[test]

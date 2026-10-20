@@ -20,9 +20,6 @@ use super::{
 use crate::edit::PerfSet;
 use crate::theme;
 
-/// The panel's warning text, a dark amber that reads on the popup's white.
-const WARN: Color = Color::from_rgb(0.62, 0.32, 0.0);
-
 impl Gallery {
     pub(super) fn settings_panel(&self, focus: PanelRow) -> Element<'_, Message> {
         let m = self.m();
@@ -114,7 +111,7 @@ impl Gallery {
                 text(face)
                     .size(m.text.small)
                     .color(if b == ComputeBackend::Gpu {
-                        WARN
+                        theme::WARN
                     } else {
                         theme::INK
                     }),
@@ -135,7 +132,7 @@ impl Gallery {
                     backend_name(sel.active)
                 ))
                 .size(m.text.small)
-                .color(WARN),
+                .color(theme::WARN),
                 None => small(format!(
                 "Running on the {}. Every operation is CPU-only today; GPU would fall back ({}).",
                 backend_name(sel.active),
@@ -259,7 +256,7 @@ impl Gallery {
             body = body.push(
                 text(self.perf_note.clone())
                     .size(m.text.small)
-                    .color(if warn { WARN } else { theme::INK }),
+                    .color(if warn { theme::WARN } else { theme::INK }),
             );
         }
         body = body
@@ -286,9 +283,7 @@ impl Gallery {
                     .on_press(Message::PanelFocus(focus)),
                 )
                 .center(Length::Fill)
-                .style(|_| {
-                    container::Style::default().background(Color::from_rgba(0.0, 0.0, 0.0, 0.35))
-                }),
+                .style(|_| container::Style::default().background(theme::SCRIM)),
             )
             .on_press(Message::Panel(false)),
         )

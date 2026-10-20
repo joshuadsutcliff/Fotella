@@ -26,8 +26,8 @@
 //! [`fotella_edit::apply`] on a worker thread, at most one render in
 //! flight, from a proxy of the photo downscaled to the pixels the stage shows
 //! it at; releasing it records one undo journal entry and saves through the
-//! [`EditStore`]. A reset, the neutral colour picker, a Tint swatch and the
-//! B&W and Warmify tiles each record one entry at once. Undo (the button or
+//! [`EditStore`]. A reset, the neutral colour picker, a Tint or Filtered B&W
+//! swatch and the B&W and Warmify tiles each record one entry at once. Undo (the button or
 //! Cmd/Ctrl+Z) pops that journal and Redo (the button, Cmd/Ctrl+Shift+Z or
 //! Cmd/Ctrl+Y) replays it; the store persists both, so they still work after
 //! a restart. Export renders the same stack at full resolution.
@@ -37,7 +37,7 @@
 //! can also be marked to strip (M in the grid, or the box in the lightbox);
 //! a marked cell carries a STRIP badge. Export Album (File menu) writes every photo,
 //! stripping the marked ones and keeping the rest, and reports each file.
-//! Marks last for the session; they are not written to the sidecar.
+//! Marks are saved to the photo's sidecar, so they survive a restart.
 //!
 //! The settings panel (Cmd/Ctrl+comma, or Performance... in the gear menu)
 //! holds the two presentation toggles and the performance settings. The
@@ -53,7 +53,10 @@ use std::time::{Instant, SystemTime};
 
 use bytes::Bytes;
 use fotella_core::{ComputeBackend, PerformanceSettings};
-use fotella_edit::{EditStack, FilmGrain, NeutralBalance, Op, OpKind, Rotate, Tint};
+use fotella_edit::{
+    Band, CropRect, EditStack, FilmGrain, FilteredBw, FocalBw, Glow, GraduatedTint, Levels,
+    NeutralBalance, Op, OpKind, RedEye, Rotate, SoftFocus, Tint,
+};
 use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, key::Named, Key};
 use iced::widget::image::Handle;
@@ -114,8 +117,6 @@ enum Effect {
     Apply(Op),
     /// Opens this op's controls under the tiles.
     Slider(OpKind),
-    /// No engine: the tile is disabled, with this reason.
-    Off(&'static str),
 }
 
 /// Picasa's twelve effects, in the order `edit-effects.png` shows them. B&W
@@ -124,25 +125,19 @@ enum Effect {
 const EFFECTS: [(&str, Effect); 12] = [
     ("Sharpen", Effect::Slider(OpKind::Sharpen)),
     ("Sepia", Effect::Slider(OpKind::Sepia)),
+    // TODO: B&W stays on gamma Saturation(0) so saved sidecars do not change;
+    // move it onto the linear FilteredBw kernel in a deliberate, announced
+    // migration once sidecars carry a version.
     ("B&W", Effect::Apply(Op::Saturation(0.0))),
     ("Warmify", Effect::Apply(Op::WhiteBalance(40.0))),
     ("Film Grain", Effect::Slider(OpKind::FilmGrain)),
     ("Tint", Effect::Slider(OpKind::Tint)),
     ("Saturation", Effect::Slider(OpKind::Saturation)),
-    ("Soft Focus", Effect::Off("No soft focus engine yet")),
-    ("Glow", Effect::Off("No glow engine yet")),
-    (
-        "Filtered B&W",
-        Effect::Off("No filtered black and white engine yet"),
-    ),
-    (
-        "Focal B&W",
-        Effect::Off("No focal black and white engine yet"),
-    ),
-    (
-        "Graduated Tint",
-        Effect::Off("No graduated tint engine yet"),
-    ),
+    ("Soft Focus", Effect::Slider(OpKind::SoftFocus)),
+    ("Glow", Effect::Slider(OpKind::Glow)),
+    ("Filtered B&W", Effect::Slider(OpKind::FilteredBw)),
+    ("Focal B&W", Effect::Slider(OpKind::FocalBw)),
+    ("Graduated Tint", Effect::Slider(OpKind::GraduatedTint)),
 ];
 
 /// The Tint effect's colour choices, Picasa's sepia brown first.
@@ -156,17 +151,47 @@ pub(super) const TINT_SWATCHES: [[u8; 3]; 7] = [
     [60, 60, 60],
 ];
 
+/// The Filtered B&W effect's optical filter colours, red first.
+pub(super) const FILTER_SWATCHES: [[u8; 3]; 7] = [
+    [220, 50, 40],
+    [230, 130, 30],
+    [230, 200, 40],
+    [60, 170, 70],
+    [50, 180, 200],
+    [50, 90, 210],
+    [150, 70, 190],
+];
+
 /// The op an effect tile's preview renders over the current photo: the
 /// effect at a strength that reads at tile size.
-fn effect_preview(e: usize, tint: [u8; 3], seed: u64) -> Option<Op> {
+fn effect_preview(
+    e: usize,
+    tint: [u8; 3],
+    filter: [u8; 3],
+    grad: [u8; 3],
+    seed: u64,
+) -> Option<Op> {
     match EFFECTS[e].1 {
         Effect::Apply(op) => Some(op),
         Effect::Slider(OpKind::Sharpen) => Some(Op::Sharpen(2.0)),
         Effect::Slider(OpKind::Sepia) => Some(Op::Sepia(1.0)),
         Effect::Slider(OpKind::FilmGrain) => FilmGrain::new(1.0, seed).ok().map(Op::FilmGrain),
         Effect::Slider(OpKind::Tint) => Tint::new(tint, 0.8).ok().map(Op::Tint),
+        Effect::Slider(OpKind::FilteredBw) => FilteredBw::new(filter, 1.0).ok().map(Op::FilteredBw),
+        Effect::Slider(OpKind::FocalBw) => FocalBw::DEFAULT.with_amount(1.0).ok().map(Op::FocalBw),
+        Effect::Slider(OpKind::GraduatedTint) => {
+            let d = GraduatedTint::DEFAULT;
+            GraduatedTint::new(grad, 1.0, d.shade(), d.feather(), d.split())
+                .ok()
+                .map(Op::GraduatedTint)
+        }
         Effect::Slider(OpKind::Saturation) => Some(Op::Saturation(1.6)),
-        Effect::Slider(_) | Effect::Off(_) => None,
+        Effect::Slider(OpKind::SoftFocus) => {
+            SoftFocus::DEFAULT.with_amount(1.0).ok().map(Op::SoftFocus)
+        }
+        // Picasa's default Glow intensity.
+        Effect::Slider(OpKind::Glow) => Glow::new(0.65, Glow::DEFAULT.radius()).ok().map(Op::Glow),
+        Effect::Slider(_) => None,
     }
 }
 
@@ -384,15 +409,44 @@ struct Lightbox {
     source_id: u64,
     /// The Tint effect's colour.
     tint: [u8; 3],
+    /// The Filtered B&W effect's filter colour.
+    filter: [u8; 3],
+    /// The Focal B&W effect's shape: size, sharpness and centre; its amount is
+    /// the slider's.
+    focal: FocalBw,
+    /// The Soft Focus effect's shape, as Focal B&W's; its amount is the slider's.
+    soft: SoftFocus,
+    /// The Glow effect's radius; its intensity is the slider's.
+    glow: Glow,
+    /// The Graduated Tint effect's colour, its own so no other op recolours.
+    grad_colour: [u8; 3],
+    /// The Graduated Tint effect's shade, feather and split; its amount is the
+    /// slider's and its colour is `grad_colour`.
+    grad: GraduatedTint,
     /// The effect tile whose controls show under the tiles.
     effect: Option<usize>,
     /// The neutral colour picker is armed: the next click on the photo sets
     /// the neutral point.
     picking: bool,
+    /// The red-eye tool is armed: dragging on the photo adds a region.
+    red_eye: bool,
+    /// Where the red-eye drag began, as fractions of the shown photo.
+    red_press: Option<(f32, f32)>,
+    /// The crop tool is open: the rectangle being shaped, which only Apply
+    /// stores. While it is open the stage shows the photo with its rotation
+    /// alone (no crop, no straighten), so pointer fractions are crop space.
+    crop: Option<CropRect>,
+    /// The crop drag in progress, from a press to the release.
+    crop_grab: Option<CropGrab>,
+    /// The Straighten panel is open.
+    straighten: bool,
     /// The pointer over the photo, as fractions of its shown size.
     hover: Option<(f32, f32)>,
     /// The colour the neutral picker last sampled.
     sampled: Option<[u8; 3]>,
+    /// An edit was saved while this photo was open, so its grid thumbnail is
+    /// stale. Closing without one leaves the thumbnail alone.
+    edited: bool,
     rendering: bool,
     /// The slider moved while a render was in flight; render again after it.
     dirty: bool,
@@ -437,6 +491,23 @@ struct Facts {
     modified: Option<SystemTime>,
 }
 
+/// One of the Focal B&W or Soft Focus shape sliders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FocalField {
+    Size,
+    Sharpness,
+    CentreX,
+    CentreY,
+}
+
+/// One of the Graduated Tint shape sliders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GradField {
+    Shade,
+    Feather,
+    Split,
+}
+
 #[derive(Debug, Clone)]
 enum Message {
     Visible(Visible),
@@ -458,18 +529,52 @@ enum Message {
     Effect(usize),
     /// A Tint swatch was chosen.
     TintColour([u8; 3]),
+    /// A Filtered B&W swatch was chosen.
+    FilterColour([u8; 3]),
+    /// A Focal B&W shape slider moved: the field, and the value.
+    FocalShape(FocalField, f32),
+    /// A Soft Focus shape slider moved: the field, and the value.
+    SoftShape(FocalField, f32),
+    /// The Glow radius slider moved.
+    GlowRadius(f32),
+    /// A Graduated Tint swatch was chosen.
+    GradColour([u8; 3]),
+    /// A Graduated Tint shape slider moved: the field, and the value.
+    GradShape(GradField, f32),
     /// Arm or disarm the neutral colour picker.
     NeutralPick(bool),
     /// The pointer moved over the photo, as fractions of its shown size.
     Hover(f32, f32),
     /// The photo was clicked while the neutral picker was armed.
     StageClick,
+    /// Auto Contrast: analyse the kept pixels and store a levels stretch.
+    AutoContrast,
+    /// Auto Color: analyse the kept pixels and store a neutral balance.
+    AutoColor,
+    /// Open (true) or cancel (false) the crop tool.
+    CropTool(bool),
+    /// The mouse went down on the photo while the crop tool was open.
+    CropPress,
+    /// The mouse came up on the photo while the crop tool was open.
+    CropRelease,
+    /// Store the crop rectangle as one edit and close the tool.
+    CropApply,
+    /// Put the crop tool's rectangle back to the whole photo.
+    CropReset,
+    /// Open or close the Straighten panel.
+    StraightenPanel(bool),
+    /// Arm or disarm the red-eye drag tool.
+    RedEyeTool(bool),
+    /// The mouse went down on the photo while the red-eye tool was armed.
+    RedEyePress,
+    /// The mouse came up on the photo while the red-eye tool was armed.
+    RedEyeRelease,
     /// A preview render finished. `None` if the worker died.
     Rendered(u64, Option<Arc<Render>>),
     Undo,
     Redo,
     Export,
-    Exported(u64, Result<PathBuf, String>),
+    Exported(u64, Result<PathBuf, String>, MetadataChoice),
     /// The "Keep metadata on export" item changed.
     KeepMetadata(bool),
     /// Set or clear one photo's strip mark.
@@ -486,7 +591,7 @@ enum Message {
     Search(String),
     /// Select a folder in the left panel, or every folder.
     PickFolder(Option<usize>),
-    /// Clear the folder and the search: show every photo.
+    /// Clear the search: show every photo.
     ShowAll,
     /// Expand or collapse one of the left panel's collections.
     Collapse(usize),
@@ -556,7 +661,8 @@ struct Gallery {
     folders: Vec<Folder>,
     /// Entry index to folder index.
     folder_of: Vec<usize>,
-    /// The folder selected in the left panel, if one is.
+    /// The folder selected in the left panel, if one is. Picasa scrolls the
+    /// grid to it; it never narrows what the grid shows.
     folder: Option<usize>,
     search: String,
     /// What the grid shows: entry indices, ascending, so a position maps to an
@@ -615,6 +721,7 @@ impl Gallery {
         let pipeline = Pipeline::new(
             paths.clone(),
             config.loader.clone(),
+            Some(config.edits.clone()),
             THUMB_EDGE,
             config.workers,
             tx,
@@ -818,7 +925,8 @@ impl Gallery {
         self.perf = next;
         let saved = match &self.config.performance.path {
             None => " Kept for this session only.".to_owned(),
-            Some(path) => match self.perf.save(path) {
+            // The file the presentation preferences share: keep them.
+            Some(path) => match fotella_core::Settings::save_performance(path, &self.perf) {
                 Ok(()) => String::new(),
                 Err(e) => format!(" Could not save to {}: {e}.", path.display()),
             },
@@ -927,13 +1035,11 @@ impl Gallery {
         self.shown.binary_search(&i).ok()
     }
 
-    /// Recompute what the grid shows from the folder and the search field.
+    /// Recompute what the grid shows from the search field. Every folder
+    /// stays in the grid; selecting one scrolls to it instead.
     fn refilter(&mut self) {
         let q = self.search.trim().to_lowercase();
-        let range = self.folder.map_or(0..self.config.entries.len(), |f| {
-            self.folders[f].range.clone()
-        });
-        self.shown = range
+        self.shown = (0..self.config.entries.len())
             .filter(|&i| {
                 let e = &self.config.entries[i];
                 q.is_empty()
@@ -948,6 +1054,35 @@ impl Gallery {
                 Some((last, count)) if *last == f => *count += 1,
                 _ => self.sections.push((f, 1)),
             }
+        }
+    }
+
+    /// The scroll offset that puts folder `f`'s header at the top of the
+    /// grid, held within the grid's scroll range. `None` when a search hides
+    /// every photo in it.
+    fn folder_scroll_y(&self, f: usize) -> Option<f32> {
+        let section = self.sections.iter().position(|&(s, _)| s == f)?;
+        // Before the grid first reports its size, the canvas beside the rail.
+        let width = if self.visible.width > 0.0 {
+            self.visible.width
+        } else {
+            self.metrics.canvas_w(self.rail_width()) - 2.0 * self.metrics.gutter
+        };
+        let layout = self.layout();
+        let top = layout.section_top(width, section)?;
+        let room = (layout.content_height(width) - self.visible.height).max(0.0);
+        Some(top.min(room))
+    }
+
+    /// Scroll the grid to the selected folder, as Picasa does.
+    fn scroll_to_folder(&mut self) -> Task<Message> {
+        match self.folder.and_then(|f| self.folder_scroll_y(f)) {
+            Some(y) => {
+                self.visible.top = y;
+                self.request_visible();
+                operation::scroll_to(GRID_ID, AbsoluteOffset { x: 0.0, y })
+            }
+            None => Task::none(),
         }
     }
 
@@ -1068,8 +1203,155 @@ impl Gallery {
                 let Some(lb) = self.lightbox.as_mut() else {
                     return Task::none();
                 };
-                // Two decimals, so the sidecar stores 0.7 rather than 0.70000005.
-                lb.drag = op_for(lb, kind, (v * 100.0).round() / 100.0);
+                // Two decimals, so the sidecar stores 0.7 rather than 0.70000005;
+                // Straighten's degrees take one.
+                let scale = if kind == OpKind::Straighten {
+                    10.0
+                } else {
+                    100.0
+                };
+                lb.drag = op_for(lb, kind, (v * scale).round() / scale);
+                self.render()
+            }
+            Message::FocalShape(field, v) => {
+                if self.lightbox.as_ref().is_none_or(|lb| lb.stack.is_err()) {
+                    return Task::none();
+                }
+                // Moving a second slider releases the first.
+                if self
+                    .lightbox
+                    .as_ref()
+                    .and_then(|lb| lb.drag)
+                    .is_some_and(|d| d.kind() != OpKind::FocalBw)
+                {
+                    self.commit();
+                }
+                let Some(lb) = self.lightbox.as_mut() else {
+                    return Task::none();
+                };
+                let v = (v * 100.0).round() / 100.0;
+                let [cx, cy] = lb.focal.centre();
+                let (mut size, mut sharpness, mut cx, mut cy) =
+                    (lb.focal.size(), lb.focal.sharpness(), cx, cy);
+                match field {
+                    FocalField::Size => size = v,
+                    FocalField::Sharpness => sharpness = v,
+                    FocalField::CentreX => cx = v,
+                    FocalField::CentreY => cy = v,
+                }
+                let Ok(shape) = FocalBw::new(0.0, size, sharpness, cx, cy) else {
+                    return Task::none();
+                };
+                lb.focal = shape;
+                // The shape reshapes a focal effect in force as the same drag;
+                // with none, it waits for the amount slider.
+                let amount = value_of(lb, OpKind::FocalBw);
+                if amount > 0.0 {
+                    lb.drag = op_for(lb, OpKind::FocalBw, amount);
+                }
+                self.render()
+            }
+            Message::SoftShape(field, v) => {
+                if self.lightbox.as_ref().is_none_or(|lb| lb.stack.is_err()) {
+                    return Task::none();
+                }
+                // Moving a second slider releases the first.
+                if self
+                    .lightbox
+                    .as_ref()
+                    .and_then(|lb| lb.drag)
+                    .is_some_and(|d| d.kind() != OpKind::SoftFocus)
+                {
+                    self.commit();
+                }
+                let Some(lb) = self.lightbox.as_mut() else {
+                    return Task::none();
+                };
+                let v = (v * 100.0).round() / 100.0;
+                let [cx, cy] = lb.soft.centre();
+                let (mut size, mut sharpness, mut cx, mut cy) =
+                    (lb.soft.size(), lb.soft.sharpness(), cx, cy);
+                match field {
+                    FocalField::Size => size = v,
+                    FocalField::Sharpness => sharpness = v,
+                    FocalField::CentreX => cx = v,
+                    FocalField::CentreY => cy = v,
+                }
+                let Ok(shape) = SoftFocus::new(0.0, size, sharpness, cx, cy) else {
+                    return Task::none();
+                };
+                lb.soft = shape;
+                // The shape reshapes a soft focus in force as the same drag;
+                // with none, it waits for the amount slider.
+                let amount = value_of(lb, OpKind::SoftFocus);
+                if amount > 0.0 {
+                    lb.drag = op_for(lb, OpKind::SoftFocus, amount);
+                }
+                self.render()
+            }
+            Message::GlowRadius(v) => {
+                if self.lightbox.as_ref().is_none_or(|lb| lb.stack.is_err()) {
+                    return Task::none();
+                }
+                // Moving a second slider releases the first.
+                if self
+                    .lightbox
+                    .as_ref()
+                    .and_then(|lb| lb.drag)
+                    .is_some_and(|d| d.kind() != OpKind::Glow)
+                {
+                    self.commit();
+                }
+                let Some(lb) = self.lightbox.as_mut() else {
+                    return Task::none();
+                };
+                let Ok(shape) = Glow::new(0.0, (v * 100.0).round() / 100.0) else {
+                    return Task::none();
+                };
+                lb.glow = shape;
+                // The radius reshapes a glow in force as the same drag; with
+                // none, it waits for the intensity slider.
+                let intensity = value_of(lb, OpKind::Glow);
+                if intensity > 0.0 {
+                    lb.drag = op_for(lb, OpKind::Glow, intensity);
+                }
+                self.render()
+            }
+            Message::GradShape(field, v) => {
+                if self.lightbox.as_ref().is_none_or(|lb| lb.stack.is_err()) {
+                    return Task::none();
+                }
+                // Moving a second slider releases the first.
+                if self
+                    .lightbox
+                    .as_ref()
+                    .and_then(|lb| lb.drag)
+                    .is_some_and(|d| d.kind() != OpKind::GraduatedTint)
+                {
+                    self.commit();
+                }
+                let Some(lb) = self.lightbox.as_mut() else {
+                    return Task::none();
+                };
+                let v = (v * 100.0).round() / 100.0;
+                let (mut shade, mut feather, mut split) =
+                    (lb.grad.shade(), lb.grad.feather(), lb.grad.split());
+                match field {
+                    GradField::Shade => shade = v,
+                    GradField::Feather => feather = v,
+                    GradField::Split => split = v,
+                }
+                let Ok(shape) = GraduatedTint::new(lb.grad_colour, 0.0, shade, feather, split)
+                else {
+                    return Task::none();
+                };
+                lb.grad = shape;
+                // The shape reshapes a graduated tint in force as the same
+                // drag; with none, it waits for the amount slider.
+                let amount = value_of(lb, OpKind::GraduatedTint);
+                if amount > 0.0 {
+                    lb.drag = op_for(lb, OpKind::GraduatedTint, amount);
+                }
                 self.render()
             }
             Message::Commit => {
@@ -1096,7 +1378,7 @@ impl Gallery {
                         lb.effect = (lb.effect != Some(e)).then_some(e);
                         Task::none()
                     }
-                    Some(Effect::Off(_)) | None => Task::none(),
+                    None => Task::none(),
                 }
             }
             Message::TintColour(c) => {
@@ -1112,24 +1394,142 @@ impl Gallery {
                     _ => self.render(),
                 }
             }
+            Message::FilterColour(c) => {
+                let Some(lb) = self.lightbox.as_mut() else {
+                    return Task::none();
+                };
+                lb.filter = c;
+                // A filter in force takes the new colour as one edit; otherwise
+                // the colour waits for the amount slider.
+                let amount = value_of(lb, OpKind::FilteredBw);
+                match FilteredBw::new(c, amount) {
+                    Ok(f) if amount > 0.0 => self.edit_now(Op::FilteredBw(f)),
+                    _ => self.render(),
+                }
+            }
+            Message::GradColour(c) => {
+                let Some(lb) = self.lightbox.as_mut() else {
+                    return Task::none();
+                };
+                lb.grad_colour = c;
+                // A graduated tint in force takes the new colour as one edit,
+                // keeping its shape; otherwise the colour waits for the amount
+                // slider.
+                let amount = value_of(lb, OpKind::GraduatedTint);
+                match GraduatedTint::new(
+                    c,
+                    amount,
+                    lb.grad.shade(),
+                    lb.grad.feather(),
+                    lb.grad.split(),
+                ) {
+                    Ok(g) if amount > 0.0 => self.edit_now(Op::GraduatedTint(g)),
+                    _ => self.render(),
+                }
+            }
             Message::NeutralPick(on) => {
+                let mut was_cropping = false;
                 if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.stack.is_ok()) {
+                    was_cropping = on && lb.crop.take().is_some();
+                    lb.crop_grab = None;
                     lb.picking = on;
+                    lb.red_eye = false;
+                    lb.red_press = None;
                     lb.status = if on {
                         "Click a spot in the photo that should be grey or white".into()
                     } else {
                         String::new()
                     };
                 }
-                Task::none()
+                if was_cropping {
+                    self.render()
+                } else {
+                    Task::none()
+                }
             }
             Message::Hover(x, y) => {
                 if let Some(lb) = self.lightbox.as_mut() {
                     lb.hover = Some((x, y));
+                    if let (Some(_), Some(grab)) = (lb.crop, lb.crop_grab) {
+                        lb.crop = Some(grab.rect((x, y)));
+                    }
                 }
                 Task::none()
             }
             Message::StageClick => self.pick_neutral(),
+            Message::AutoContrast => self.auto_contrast(),
+            Message::AutoColor => self.auto_colour(),
+            Message::RedEyeTool(on) => {
+                let mut was_cropping = false;
+                if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.stack.is_ok()) {
+                    was_cropping = on && lb.crop.take().is_some();
+                    lb.crop_grab = None;
+                    lb.red_eye = on;
+                    lb.red_press = None;
+                    lb.picking = false;
+                    lb.status = if on {
+                        "Drag a box around each red eye".into()
+                    } else {
+                        String::new()
+                    };
+                }
+                if was_cropping {
+                    self.render()
+                } else {
+                    Task::none()
+                }
+            }
+            Message::CropTool(on) => self.crop_tool(on),
+            Message::CropPress => {
+                if let Some(lb) = self.lightbox.as_mut() {
+                    // A press always replaces any stale grab.
+                    lb.crop_grab = match (lb.crop, lb.hover) {
+                        (Some(r), Some(p)) => Some(CropGrab::press(r, p)),
+                        _ => None,
+                    };
+                }
+                Task::none()
+            }
+            Message::CropRelease => {
+                if let Some(lb) = self.lightbox.as_mut() {
+                    lb.crop_grab = None;
+                }
+                Task::none()
+            }
+            Message::CropApply => self.crop_apply(),
+            Message::CropReset => {
+                if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.crop.is_some()) {
+                    lb.crop = Some(CropRect::FULL);
+                    lb.crop_grab = None;
+                }
+                Task::none()
+            }
+            Message::StraightenPanel(on) => {
+                self.commit();
+                let mut was_cropping = false;
+                if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.stack.is_ok()) {
+                    was_cropping = on && lb.crop.take().is_some();
+                    lb.crop_grab = None;
+                    lb.straighten = on;
+                    if on {
+                        lb.picking = false;
+                        lb.red_eye = false;
+                        lb.red_press = None;
+                    }
+                }
+                if was_cropping {
+                    self.render()
+                } else {
+                    Task::none()
+                }
+            }
+            Message::RedEyePress => {
+                if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.red_eye) {
+                    lb.red_press = lb.hover;
+                }
+                Task::none()
+            }
+            Message::RedEyeRelease => self.add_red_eye_region(),
             Message::Rendered(serial, r) => {
                 let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.serial == serial) else {
                     return Task::none();
@@ -1175,13 +1575,13 @@ impl Gallery {
             Message::ExportAlbum => self.export_album(),
             Message::ExportTray => self.export_tray(),
             Message::AlbumDone(batch, results) => self.batch_done(batch, results),
-            Message::Exported(serial, r) => {
+            Message::Exported(serial, r, metadata) => {
                 let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.serial == serial) else {
                     return Task::none();
                 };
                 lb.exporting = false;
                 lb.status = match r {
-                    Ok(p) => format!("Exported to {}", p.display()),
+                    Ok(p) => format!("Exported to {}{}", p.display(), kept_note(metadata)),
                     Err(e) => format!("Export failed: {e}"),
                 };
                 if self.script.is_some() {
@@ -1219,12 +1619,13 @@ impl Gallery {
                 self.filter_changed()
             }
             Message::PickFolder(f) => {
-                // Selecting the selected folder again shows every folder.
+                // Selecting the selected folder again clears the selection.
                 self.folder = if f == self.folder { None } else { f };
-                self.filter_changed()
+                self.scroll_to_folder()
             }
             Message::ShowAll => {
-                (self.folder, self.search) = (None, String::new());
+                // Only a search narrows the grid; the selected folder stays.
+                self.search.clear();
                 self.filter_changed()
             }
             Message::Collapse(c) => {
@@ -1265,10 +1666,18 @@ impl Gallery {
             Message::Edit(i) if i < self.config.entries.len() => self.open(i),
             Message::Edit(_) => Task::none(),
             Message::Tab(tab) => {
+                let mut was_cropping = false;
                 if let Some(lb) = self.lightbox.as_mut() {
                     lb.tab = tab;
+                    // The crop tool lives on Basic Fixes; leaving it cancels.
+                    was_cropping = tab != EditTab::BasicFixes && lb.crop.take().is_some();
+                    lb.crop_grab = None;
                 }
-                Task::none()
+                if was_cropping {
+                    self.render()
+                } else {
+                    Task::none()
+                }
             }
             Message::Facts(i, f) => {
                 if self.current() == Some(i) {
@@ -1393,6 +1802,22 @@ impl Gallery {
         self.lightbox.as_ref().map(|lb| lb.index).or(self.selected)
     }
 
+    /// The sizes the debug overlay prints, in the order scripts parse them.
+    fn metrics_line(&self) -> String {
+        let m = &self.metrics;
+        format!(
+            "menu={} toolbar={} rail={} header={} strip={} tray={} gutter={} icon={}",
+            m.menu_h,
+            m.toolbar_h,
+            self.rail_width(),
+            m.header_h,
+            m.strip_h,
+            m.tray_h,
+            m.gutter,
+            m.icon
+        )
+    }
+
     /// The folder rail's width: dragged, or its share of the window.
     fn rail_width(&self) -> f32 {
         self.panel_w.unwrap_or(self.metrics.rail_w)
@@ -1432,6 +1857,28 @@ impl Gallery {
             self.learn_turns(i, s);
         }
         self.picked = Some(stack);
+    }
+
+    /// Forget photo `i`'s thumbnail so it is rendered again with its current
+    /// edit stack. A thumbnail still in flight is left to land: it reads the
+    /// stack when it renders.
+    fn drop_thumb(&mut self, i: usize) {
+        if matches!(self.slots[i], Slot::Ready(_)) {
+            self.ready -= 1;
+        }
+        if matches!(self.slots[i], Slot::Ready(_) | Slot::Failed) {
+            self.slots[i] = Slot::Empty;
+        }
+    }
+
+    /// [`Self::drop_thumb`] and ask for it again, in whichever screen shows it.
+    fn refresh_thumb(&mut self, i: usize) {
+        self.drop_thumb(i);
+        if self.lightbox.is_some() {
+            self.request_strip(i);
+        } else {
+            self.request_visible();
+        }
     }
 
     fn learn_turns(&mut self, i: usize, stack: &EditStack) {
@@ -1484,6 +1931,11 @@ impl Gallery {
         lb.rendering = true;
         lb.dirty = false;
         let mut preview = lb.stack.clone().unwrap_or_default();
+        if lb.crop.is_some() {
+            // The crop tool draws over the photo as rotated: no crop, no straighten.
+            preview.clear(OpKind::Crop);
+            preview.clear(OpKind::Straighten);
+        }
         if let Some(op) = lb.drag {
             // Every slider's range is its op's bounds, so this cannot fail.
             let _ = preview.set(op);
@@ -1497,7 +1949,12 @@ impl Gallery {
             .find(|p| p.width.max(p.height) == edge)
             .cloned();
         let tiles: Vec<(usize, Op)> = (0..EFFECTS.len())
-            .filter_map(|e| Some((e, effect_preview(e, lb.tint, lb.grain_seed)?)))
+            .filter_map(|e| {
+                Some((
+                    e,
+                    effect_preview(e, lb.tint, lb.filter, lb.grad_colour, lb.grain_seed)?,
+                ))
+            })
             .collect();
         let serial = lb.serial;
         let source_id = lb.source_id;
@@ -1571,7 +2028,10 @@ impl Gallery {
         lb.status = match stack.set(op) {
             Err(e) => format!("Could not apply {}: {e}", op.kind().key()),
             Ok(_) => match self.config.edits.save(path, stack) {
-                Ok(()) => format!("Saved {}", describe(op)),
+                Ok(()) => {
+                    lb.edited = true;
+                    format!("Saved {}", describe(op))
+                }
                 Err(e) => format!("Could not save the edit: {e}"),
             },
         };
@@ -1620,6 +2080,158 @@ impl Gallery {
         t
     }
 
+    /// The pixels the user kept, as a small analysis sample: the decoded photo
+    /// subsampled to about one megapixel FIRST (so the UI thread never walks
+    /// the full decode), then only the stack's rotate and crop applied. Straighten
+    /// is skipped on purpose: it only rotates already-cropped pixels, so the
+    /// histogram and mean match up to bilinear smoothing, and skipping it keeps
+    /// the 0<alpha<255 edge pixels from being over-weighted in the sample.
+    fn kept_pixels(&self) -> Option<std::borrow::Cow<'_, [u8]>> {
+        let lb = self.lightbox.as_ref()?;
+        let base = lb.base.as_ref()?;
+        let stack = lb.stack.as_ref().ok()?;
+        let geometry = EditStack::from_ops(
+            stack
+                .ops()
+                .into_iter()
+                .filter(|op| matches!(op.kind(), OpKind::Rotate | OpKind::Crop)),
+        )
+        .unwrap_or_default();
+        let (w, h, small) = fotella_edit::analysis_sample(base.width, base.height, &base.rgba);
+        if geometry.is_empty() {
+            return Some(small);
+        }
+        let (_, _, px) = fotella_edit::apply(&geometry, w, h, &small, lb.source_id);
+        Some(std::borrow::Cow::Owned(px))
+    }
+
+    /// Auto Contrast: store a levels stretch from the kept pixels, or say the
+    /// photo already uses its range and store nothing.
+    fn auto_contrast(&mut self) -> Task<Message> {
+        let levels = self.kept_pixels().map(|px| fotella_edit::auto_levels(&px));
+        let Some(levels) = levels else {
+            return Task::none();
+        };
+        match levels {
+            Some(l) => {
+                // Four decimals keep the sidecar tidy.
+                let r = |v: f32| (v * 1e4).round() / 1e4;
+                let l = Levels::new(r(l.black()), r(l.white())).unwrap_or(l);
+                self.edit_now(Op::Levels(l))
+            }
+            None => {
+                if let Some(lb) = self.lightbox.as_mut() {
+                    lb.status = "This photo already uses its full range; nothing changed".into();
+                }
+                Task::none()
+            }
+        }
+    }
+
+    /// Auto Color: store a grey-world neutral balance from the kept pixels, or
+    /// say the photo is already neutral and store nothing.
+    fn auto_colour(&mut self) -> Task<Message> {
+        let balance = self.kept_pixels().map(|px| fotella_edit::auto_color(&px));
+        let Some(balance) = balance else {
+            return Task::none();
+        };
+        match balance {
+            Some(b) => {
+                let r = |g: f32| (g * 1e4).round() / 1e4;
+                self.edit_now(Op::NeutralBalance(NeutralBalance {
+                    l: r(b.l),
+                    m: r(b.m),
+                    s: r(b.s),
+                }))
+            }
+            None => {
+                if let Some(lb) = self.lightbox.as_mut() {
+                    lb.status = "This photo is already neutral; nothing changed".into();
+                }
+                Task::none()
+            }
+        }
+    }
+
+    /// Open the crop tool on the stored rectangle (else the whole photo), or
+    /// cancel it, leaving the stack and journal as they were.
+    fn crop_tool(&mut self, on: bool) -> Task<Message> {
+        if on {
+            self.commit();
+        }
+        let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.stack.is_ok()) else {
+            return Task::none();
+        };
+        let was = lb.crop.is_some();
+        lb.crop_grab = None;
+        if on {
+            let stored = match lb.stack.as_ref().ok().and_then(|s| s.get(OpKind::Crop)) {
+                Some(Op::Crop(r)) => r,
+                _ => CropRect::FULL,
+            };
+            lb.crop = Some(stored);
+            lb.straighten = false;
+            lb.picking = false;
+            lb.red_eye = false;
+            lb.red_press = None;
+            lb.status = "Drag the corners or the box, then Apply".into();
+        } else {
+            lb.crop = None;
+            lb.status = String::new();
+        }
+        if was == on {
+            Task::none()
+        } else {
+            self.render()
+        }
+    }
+
+    /// Store the crop tool's rectangle as one edit (the whole photo removes
+    /// the crop) and close the tool.
+    fn crop_apply(&mut self) -> Task<Message> {
+        let Some(lb) = self.lightbox.as_mut() else {
+            return Task::none();
+        };
+        let Some(rect) = lb.crop.take() else {
+            return Task::none();
+        };
+        lb.crop_grab = None;
+        lb.status = String::new();
+        self.edit_now(Op::Crop(rect))
+    }
+
+    /// The red-eye drag ended: turn press and release into a region, ignoring
+    /// a drag under 1% of a side, and add it to the stored red-eye op.
+    fn add_red_eye_region(&mut self) -> Task<Message> {
+        let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.red_eye) else {
+            return Task::none();
+        };
+        let (Some(start), Some(end)) = (lb.red_press.take(), lb.hover) else {
+            return Task::none();
+        };
+        let unit = |v: f32| v.clamp(0.0, 1.0);
+        let (x0, x1) = (unit(start.0.min(end.0)), unit(start.0.max(end.0)));
+        let (y0, y1) = (unit(start.1.min(end.1)), unit(start.1.max(end.1)));
+        let (w, h) = (x1 - x0, y1 - y0);
+        if w < 0.01 || h < 0.01 {
+            return Task::none();
+        }
+        let Ok(stack) = &lb.stack else {
+            return Task::none();
+        };
+        let current = match stack.get(OpKind::RedEye) {
+            Some(Op::RedEye(r)) => r,
+            _ => RedEye::EMPTY,
+        };
+        match current.with_region([x0, y0, w, h]) {
+            Ok(r) => self.edit_now(Op::RedEye(r)),
+            Err(e) => {
+                lb.status = format!("Could not add that red-eye region: {e}");
+                Task::none()
+            }
+        }
+    }
+
     fn undo(&mut self) -> Task<Message> {
         if self.lightbox.is_none() {
             return self.library_history(false);
@@ -1637,13 +2249,26 @@ impl Gallery {
             Ok(None) => "Nothing to undo".into(),
             Err(e) => format!("Could not undo: {e}"),
             Ok(Some(a)) => match self.config.edits.save(path, stack) {
-                Ok(()) => format!("Undid {}", a.op.kind().key()),
+                Ok(()) => {
+                    lb.edited = true;
+                    format!("Undid {}", a.op.kind().key())
+                }
                 Err(e) => format!("Undid {}, but could not save: {e}", a.op.kind().key()),
             },
         };
-        learn_effects(&mut lb.grain_seed, &mut lb.tint, stack);
+        learn_effects(
+            &mut lb.grain_seed,
+            &mut lb.tint,
+            &mut lb.filter,
+            &mut lb.focal,
+            &mut lb.grad_colour,
+            &mut lb.grad,
+            stack,
+        );
+        learn_blurs(&mut lb.soft, &mut lb.glow, stack);
         let (i, t) = (lb.index, turns_of(stack));
         (self.turns[i], self.turns_known[i]) = (t, true);
+        resync_crop(&mut lb.crop, &mut lb.crop_grab, stack);
         self.render()
     }
 
@@ -1668,13 +2293,26 @@ impl Gallery {
             Ok(None) => "Nothing to redo".into(),
             Err(e) => format!("Could not redo: {e}"),
             Ok(Some(a)) => match self.config.edits.save(path, stack) {
-                Ok(()) => format!("Redid {}", a.op.kind().key()),
+                Ok(()) => {
+                    lb.edited = true;
+                    format!("Redid {}", a.op.kind().key())
+                }
                 Err(e) => format!("Redid {}, but could not save: {e}", a.op.kind().key()),
             },
         };
-        learn_effects(&mut lb.grain_seed, &mut lb.tint, stack);
+        learn_effects(
+            &mut lb.grain_seed,
+            &mut lb.tint,
+            &mut lb.filter,
+            &mut lb.focal,
+            &mut lb.grad_colour,
+            &mut lb.grad,
+            stack,
+        );
+        learn_blurs(&mut lb.soft, &mut lb.glow, stack);
         let (i, t) = (lb.index, turns_of(stack));
         (self.turns[i], self.turns_known[i]) = (t, true);
+        resync_crop(&mut lb.crop, &mut lb.crop_grab, stack);
         self.render()
     }
 
@@ -1706,6 +2344,7 @@ impl Gallery {
         };
         let t = turns_of(stack);
         (self.turns[i], self.turns_known[i]) = (t, true);
+        self.refresh_thumb(i);
         Task::none()
     }
 
@@ -1759,12 +2398,14 @@ impl Gallery {
             let Ok(stack) = lb.stack.as_mut() else {
                 return Task::none();
             };
-            lb.status = turn(
+            let (status, saved) = turn(
                 stack,
                 step,
                 self.config.edits.as_ref(),
                 &self.config.entries[i].path,
             );
+            lb.status = status;
+            lb.edited |= saved;
             let t = turns_of(stack);
             (self.turns[i], self.turns_known[i]) = (t, true);
             return self.render();
@@ -1780,9 +2421,11 @@ impl Gallery {
             step,
             self.config.edits.as_ref(),
             &self.config.entries[i].path,
-        );
+        )
+        .0;
         let t = turns_of(stack);
         (self.turns[i], self.turns_known[i]) = (t, true);
+        self.refresh_thumb(i);
         Task::none()
     }
 
@@ -1859,8 +2502,17 @@ impl Gallery {
             .find_map(|r| r.outcome.as_ref().ok().and_then(|out| out.parent()))
             .map(|dir| format!(" to {}", dir.display()))
             .unwrap_or_default();
+        let stripped = results
+            .iter()
+            .filter(|r| r.outcome.is_ok() && r.metadata == MetadataChoice::Strip)
+            .count();
+        let stripped = if stripped == 0 {
+            String::new()
+        } else {
+            format!(", {stripped} with metadata stripped, colour profile kept")
+        };
         self.album_status = format!(
-            "{}: {} exported{into}, {} failed{}{}",
+            "{}: {} exported{into}{stripped}, {} failed{}{}",
             match batch {
                 Batch::Album => "Album",
                 Batch::Tray => "Tray",
@@ -1883,7 +2535,11 @@ impl Gallery {
                 format!("{:?}", r.metadata).to_lowercase(),
             );
             match &r.outcome {
-                Ok(out) => println!("{tag} photo={photo} metadata={m} ok={}", out.display()),
+                Ok(out) => println!(
+                    "{tag} photo={photo} metadata={m} ok={}{}",
+                    out.display(),
+                    kept_note(r.metadata)
+                ),
                 Err(e) => println!("{tag} photo={photo} metadata={m} failed={e:?}"),
             }
         }
@@ -1921,6 +2577,7 @@ impl Gallery {
             Message::Exported(
                 serial,
                 r.unwrap_or_else(|_| Err("export thread died".into())),
+                metadata,
             )
         })
     }
@@ -1951,6 +2608,11 @@ impl Gallery {
             | EditStep::Edit
             | EditStep::Set(..)
             | EditStep::Tint(..)
+            | EditStep::FilteredBw(..)
+            | EditStep::FocalBw(..)
+            | EditStep::SoftFocus(..)
+            | EditStep::Glow(..)
+            | EditStep::GraduatedTint(..)
             | EditStep::Grain(..)
             | EditStep::Neutral(..)
             | EditStep::Reset(_)
@@ -2015,6 +2677,59 @@ impl Gallery {
                 self.print_status("tint");
                 Task::batch([t, c, self.script_idle()])
             }
+            EditStep::FilteredBw(c, amount) => {
+                let f = self.update(Message::FilterColour(c));
+                let t = self.update(Message::Slide(OpKind::FilteredBw, amount));
+                let c = self.update(Message::Commit);
+                self.print_status("filteredbw");
+                Task::batch([f, t, c, self.script_idle()])
+            }
+            EditStep::FocalBw(amount, size, sharpness, cx, cy) => {
+                if let (Some(lb), Ok(shape)) = (
+                    self.lightbox.as_mut(),
+                    FocalBw::new(0.0, size, sharpness, cx, cy),
+                ) {
+                    lb.focal = shape;
+                }
+                let t = self.update(Message::Slide(OpKind::FocalBw, amount));
+                let c = self.update(Message::Commit);
+                self.print_status("focalbw");
+                Task::batch([t, c, self.script_idle()])
+            }
+            EditStep::SoftFocus(amount, size, sharpness, cx, cy) => {
+                if let (Some(lb), Ok(shape)) = (
+                    self.lightbox.as_mut(),
+                    SoftFocus::new(0.0, size, sharpness, cx, cy),
+                ) {
+                    lb.soft = shape;
+                }
+                let t = self.update(Message::Slide(OpKind::SoftFocus, amount));
+                let c = self.update(Message::Commit);
+                self.print_status("softfocus");
+                Task::batch([t, c, self.script_idle()])
+            }
+            EditStep::Glow(intensity, radius) => {
+                if let (Some(lb), Ok(shape)) = (self.lightbox.as_mut(), Glow::new(0.0, radius)) {
+                    lb.glow = shape;
+                }
+                let t = self.update(Message::Slide(OpKind::Glow, intensity));
+                let c = self.update(Message::Commit);
+                self.print_status("glow");
+                Task::batch([t, c, self.script_idle()])
+            }
+            EditStep::GraduatedTint(c, amount, shade, feather, split) => {
+                if let (Some(lb), Ok(shape)) = (
+                    self.lightbox.as_mut(),
+                    GraduatedTint::new(c, 0.0, shade, feather, split),
+                ) {
+                    lb.grad_colour = c;
+                    lb.grad = shape;
+                }
+                let t = self.update(Message::Slide(OpKind::GraduatedTint, amount));
+                let c = self.update(Message::Commit);
+                self.print_status("graduatedtint");
+                Task::batch([t, c, self.script_idle()])
+            }
             EditStep::Grain(amount, seed) => {
                 if let (Some(lb), Some(seed)) = (self.lightbox.as_mut(), seed) {
                     lb.grain_seed = seed;
@@ -2045,19 +2760,14 @@ impl Gallery {
                 Task::batch([t, self.script_idle()])
             }
             EditStep::Effect(e) => {
-                let (name, effect) = EFFECTS[e];
+                let (name, _) = EFFECTS[e];
                 let t = self.update(Message::Effect(e));
-                match effect {
-                    Effect::Off(why) => println!("EDIT effect name={name:?} disabled={why:?}"),
-                    _ => {
-                        let lb = self.lightbox.as_ref();
-                        println!(
-                            "EDIT effect name={name:?} open={} status={:?}",
-                            lb.is_some_and(|lb| lb.effect == Some(e)),
-                            lb.map_or("", |lb| lb.status.as_str())
-                        );
-                    }
-                }
+                let lb = self.lightbox.as_ref();
+                println!(
+                    "EDIT effect name={name:?} open={} status={:?}",
+                    lb.is_some_and(|lb| lb.effect == Some(e)),
+                    lb.map_or("", |lb| lb.status.as_str())
+                );
                 Task::batch([t, self.script_idle()])
             }
             EditStep::Undo => {
@@ -2096,9 +2806,14 @@ impl Gallery {
             }
             EditStep::Folder(f) => {
                 self.folder = f;
-                let t = self.filter_changed();
+                let t = self.scroll_to_folder();
                 let name = f.map_or("all", |f| self.folders[f].name.as_str());
-                println!("EDIT folder name={name:?} shown={}", self.shown.len());
+                let y = f.and_then(|f| self.folder_scroll_y(f));
+                println!(
+                    "EDIT folder name={name:?} shown={} scroll={}",
+                    self.shown.len(),
+                    y.map_or("none".into(), |y| y.to_string())
+                );
                 Task::batch([t, self.script_idle()])
             }
             EditStep::Search(q) => {
@@ -2190,7 +2905,7 @@ impl Gallery {
                 let m = &self.metrics;
                 println!(
                     "EDIT prefs labels={} captions={} grid_caption_px={} window={}x{} scale={} step={} \
-                     type={}/{}/{}/{} menu={} toolbar={} rail={} header={} strip={} tray={} gutter={} icon={} \
+                     type={}/{}/{}/{} {} \
                      file={}",
                     on_off(self.prefs.labels),
                     on_off(self.prefs.captions),
@@ -2203,14 +2918,7 @@ impl Gallery {
                     m.text.body,
                     m.text.header,
                     m.text.title,
-                    m.menu_h,
-                    m.toolbar_h,
-                    self.rail_width(),
-                    m.header_h,
-                    m.strip_h,
-                    m.tray_h,
-                    m.gutter,
-                    m.icon,
+                    self.metrics_line(),
                     self.config.prefs_path.as_ref().map_or("none".into(), |p| p.display().to_string())
                 );
                 self.script_idle()
@@ -2390,6 +3098,11 @@ impl Gallery {
 
     fn open(&mut self, index: usize) -> Task<Message> {
         self.commit();
+        // Stepping on from an edited photo: its grid thumbnail is stale too.
+        if let Some(prev) = self.lightbox.as_ref().filter(|lb| lb.edited) {
+            let i = prev.index;
+            self.drop_thumb(i);
+        }
         self.selected = Some(index);
         self.serial += 1;
         let serial = self.serial;
@@ -2404,16 +3117,46 @@ impl Gallery {
         }
         self.picked = Some(stack.clone());
         // Stepping to the next photo keeps the tab, as Picasa does, and the
-        // effect showing and its tint colour.
-        let (tab, effect, mut tint) = self
+        // effect showing and its tint and filter colours.
+        let (tab, effect, mut tint, mut filter, mut focal, mut grad_colour, mut grad) =
+            self.lightbox.as_ref().map_or(
+                (
+                    EditTab::default(),
+                    None,
+                    TINT_SWATCHES[0],
+                    FILTER_SWATCHES[0],
+                    FocalBw::DEFAULT,
+                    GraduatedTint::DEFAULT.color(),
+                    GraduatedTint::DEFAULT,
+                ),
+                |lb| {
+                    (
+                        lb.tab,
+                        lb.effect,
+                        lb.tint,
+                        lb.filter,
+                        lb.focal,
+                        lb.grad_colour,
+                        lb.grad,
+                    )
+                },
+            );
+        let (mut soft, mut glow) = self
             .lightbox
             .as_ref()
-            .map_or((EditTab::default(), None, TINT_SWATCHES[0]), |lb| {
-                (lb.tab, lb.effect, lb.tint)
-            });
+            .map_or((SoftFocus::DEFAULT, Glow::DEFAULT), |lb| (lb.soft, lb.glow));
         let mut grain_seed = fresh_seed(&path);
         if let Ok(s) = &stack {
-            learn_effects(&mut grain_seed, &mut tint, s);
+            learn_effects(
+                &mut grain_seed,
+                &mut tint,
+                &mut filter,
+                &mut focal,
+                &mut grad_colour,
+                &mut grad,
+                s,
+            );
+            learn_blurs(&mut soft, &mut glow, s);
         }
         self.lightbox = Some(Lightbox {
             index,
@@ -2428,10 +3171,22 @@ impl Gallery {
             grain_seed,
             source_id: fotella_edit::source_fingerprint(&path).unwrap_or(0),
             tint,
+            filter,
+            focal,
+            soft,
+            glow,
+            grad_colour,
+            grad,
             effect,
             picking: false,
+            red_eye: false,
+            red_press: None,
+            crop: None,
+            crop_grab: None,
+            straighten: false,
             hover: None,
             sampled: None,
+            edited: false,
             rendering: false,
             dirty: false,
             exporting: false,
@@ -2463,6 +3218,11 @@ impl Gallery {
         let Some(lb) = self.lightbox.take() else {
             return Task::none();
         };
+        // Edits saved on the Edit screen show in the grid's thumbnail; a visit
+        // that saved none leaves it as it was.
+        if lb.edited {
+            self.drop_thumb(lb.index);
+        }
         // The Edit screen narrowed the loader to its filmstrip; widen it back
         // to the grid, which may not scroll and so may not report itself.
         self.request_visible();
@@ -2565,6 +3325,17 @@ impl Gallery {
         }
         self.pending += todo.len();
         self.pipeline.request(&todo, self.covering(around));
+    }
+
+    /// The thumbnail the Edit screen's filmstrip draws for photo `i`: for the
+    /// open photo the current preview, shrunk, so its edits and an unreleased
+    /// drag show; until one has rendered, and for every other photo, its slot.
+    fn strip_thumb<'a>(&'a self, lb: &'a Lightbox, i: usize) -> Option<&'a Thumb> {
+        match (&lb.small, &self.slots[i]) {
+            (Some(t), _) if i == lb.index => Some(t),
+            (_, Slot::Ready(t)) => Some(t),
+            _ => None,
+        }
     }
 
     /// Keep decoded thumbnails within budget by dropping the furthest ones.
@@ -2706,8 +3477,10 @@ impl CellSource for Gallery {
         self.strip[self.shown[pos]] || !self.keep_metadata
     }
 
-    fn quarter_turns(&self, pos: usize) -> u8 {
-        self.turns[self.shown[pos]]
+    /// The thumbnail is rendered with its edit stack, rotation included, so
+    /// the grid adds no turn of its own.
+    fn quarter_turns(&self, _pos: usize) -> u8 {
+        0
     }
 
     /// Picasa's folder header: title, date, the folder's actions, the
@@ -2802,19 +3575,37 @@ fn date_label(date: Option<SystemTime>) -> String {
     format!("{} {day}, {year}", MONTHS[(month - 1) as usize])
 }
 
-/// Turn `stack` by `step` clockwise quarter turns and save it. The status line.
-fn turn(stack: &mut EditStack, step: u8, edits: &dyn EditStore, path: &std::path::Path) -> String {
+/// Turn `stack` by `step` clockwise quarter turns and save it. The status line,
+/// and whether the turn was saved.
+fn turn(
+    stack: &mut EditStack,
+    step: u8,
+    edits: &dyn EditStore,
+    path: &std::path::Path,
+) -> (String, bool) {
     let to = Rotate::from_quarter_turns(i64::from(turns_of(stack) + step));
     match stack.set(Op::Rotate(to)) {
-        Err(e) => format!("Could not rotate: {e}"),
+        Err(e) => (format!("Could not rotate: {e}"), false),
         Ok(_) => match edits.save(path, stack) {
-            Ok(()) => format!(
-                "Rotated {} to {} degrees",
-                file_name(path),
-                u16::from(to.quarter_turns()) * 90
+            Ok(()) => (
+                format!(
+                    "Rotated {} to {} degrees",
+                    file_name(path),
+                    u16::from(to.quarter_turns()) * 90
+                ),
+                true,
             ),
-            Err(e) => format!("Could not save the rotation: {e}"),
+            Err(e) => (format!("Could not save the rotation: {e}"), false),
         },
+    }
+}
+
+/// What an export did to the metadata, for the status line. Stripping drops
+/// EXIF, XMP and IPTC but the ICC profile is always kept.
+fn kept_note(metadata: MetadataChoice) -> &'static str {
+    match metadata {
+        MetadataChoice::Keep => "",
+        MetadataChoice::Strip => ", metadata stripped, colour profile kept",
     }
 }
 
@@ -2848,7 +3639,7 @@ fn layout(sections: &[(usize, usize)], cell: f32, header: f32, caption: f32) -> 
     }
 }
 
-/// A slider op's value: the scalar, or the amount of a tint or film grain.
+/// A slider op's value: the scalar, an effect's amount, or Glow's intensity.
 fn scalar_of(op: Op) -> Option<f32> {
     match op {
         Op::Straighten(v)
@@ -2863,8 +3654,13 @@ fn scalar_of(op: Op) -> Option<f32> {
         | Op::Sharpen(v)
         | Op::Sepia(v) => Some(v),
         Op::Tint(t) => Some(t.amount()),
+        Op::FilteredBw(f) => Some(f.amount()),
+        Op::FocalBw(f) => Some(f.amount()),
+        Op::GraduatedTint(g) => Some(g.amount()),
+        Op::SoftFocus(f) => Some(f.amount()),
+        Op::Glow(g) => Some(g.intensity()),
         Op::FilmGrain(g) => Some(g.amount()),
-        Op::Rotate(_) | Op::Crop(_) | Op::NeutralBalance(_) => None,
+        Op::Rotate(_) | Op::Crop(_) | Op::NeutralBalance(_) | Op::RedEye(_) | Op::Levels(_) => None,
     }
 }
 
@@ -2879,8 +3675,8 @@ fn value_of(lb: &Lightbox, kind: OpKind) -> f32 {
         .unwrap_or(0.0)
 }
 
-/// The op a slider of `kind` sets at `v`, with the lightbox's tint colour
-/// and grain seed; `None` for a kind no slider drives or a value outside
+/// The op a slider of `kind` sets at `v`, with the lightbox's tint and filter
+/// colours and grain seed; `None` for a kind no slider drives or a value outside
 /// its bounds.
 fn op_for(lb: &Lightbox, kind: OpKind, v: f32) -> Option<Op> {
     match kind {
@@ -2893,7 +3689,22 @@ fn op_for(lb: &Lightbox, kind: OpKind, v: f32) -> Option<Op> {
         OpKind::ColorTemperature => Op::ColorTemperature(v),
         OpKind::Sharpen => Op::Sharpen(v),
         OpKind::Sepia => Op::Sepia(v),
+        OpKind::Straighten => Op::Straighten(v),
         OpKind::Tint => Op::Tint(Tint::new(lb.tint, v).ok()?),
+        OpKind::FilteredBw => Op::FilteredBw(FilteredBw::new(lb.filter, v).ok()?),
+        OpKind::FocalBw => Op::FocalBw(lb.focal.with_amount(v).ok()?),
+        OpKind::SoftFocus => Op::SoftFocus(lb.soft.with_amount(v).ok()?),
+        OpKind::Glow => Op::Glow(lb.glow.with_intensity(v).ok()?),
+        OpKind::GraduatedTint => Op::GraduatedTint(
+            GraduatedTint::new(
+                lb.grad_colour,
+                v,
+                lb.grad.shade(),
+                lb.grad.feather(),
+                lb.grad.split(),
+            )
+            .ok()?,
+        ),
         OpKind::FilmGrain => Op::FilmGrain(FilmGrain::new(v, lb.grain_seed).ok()?),
         _ => return None,
     }
@@ -2901,11 +3712,132 @@ fn op_for(lb: &Lightbox, kind: OpKind, v: f32) -> Option<Op> {
     .ok()
 }
 
+/// The least a crop may keep of each side, so its rectangle is never empty.
+const MIN_CROP: f32 = 0.02;
+/// How near a corner, per axis as a fraction of the side, a press grabs it.
+const CROP_GRAB: f32 = 0.04;
+
+/// What a press on the crop stage took hold of.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CropGrab {
+    /// A corner: the opposite corner stays where it is.
+    Corner { fx: f32, fy: f32 },
+    /// The inside: the box moves, keeping its size and where it was held.
+    Body { dx: f32, dy: f32, w: f32, h: f32 },
+    /// Outside: a new box from the press point.
+    Fresh { sx: f32, sy: f32 },
+}
+
+impl CropGrab {
+    /// What a press at `p` takes hold of on `r`.
+    fn press(r: CropRect, p: (f32, f32)) -> CropGrab {
+        let (x1, y1) = (r.x + r.w, r.y + r.h);
+        let corners = [
+            ((r.x, r.y), (x1, y1)),
+            ((x1, r.y), (r.x, y1)),
+            ((r.x, y1), (x1, r.y)),
+            ((x1, y1), (r.x, r.y)),
+        ];
+        let near = corners
+            .iter()
+            .filter(|((cx, cy), _)| (p.0 - cx).abs() <= CROP_GRAB && (p.1 - cy).abs() <= CROP_GRAB)
+            .min_by(|((ax, ay), _), ((bx, by), _)| {
+                let d = |cx: f32, cy: f32| (p.0 - cx).powi(2) + (p.1 - cy).powi(2);
+                d(*ax, *ay).total_cmp(&d(*bx, *by))
+            });
+        if let Some(&(_, (fx, fy))) = near {
+            CropGrab::Corner { fx, fy }
+        } else if p.0 >= r.x && p.0 <= x1 && p.1 >= r.y && p.1 <= y1 {
+            CropGrab::Body {
+                dx: p.0 - r.x,
+                dy: p.1 - r.y,
+                w: r.w,
+                h: r.h,
+            }
+        } else {
+            CropGrab::Fresh {
+                sx: p.0.clamp(0.0, 1.0),
+                sy: p.1.clamp(0.0, 1.0),
+            }
+        }
+    }
+
+    /// The rectangle with the pointer at `p`: always valid, inside the photo
+    /// and at least [`MIN_CROP`] of each side.
+    fn rect(self, p: (f32, f32)) -> CropRect {
+        match self {
+            CropGrab::Corner { fx, fy } | CropGrab::Fresh { sx: fx, sy: fy } => {
+                let (x0, x1) = crop_span(fx, p.0);
+                let (y0, y1) = crop_span(fy, p.1);
+                crop_rect(x0, y0, x1 - x0, y1 - y0)
+            }
+            CropGrab::Body { dx, dy, w, h } => crop_rect(
+                (p.0 - dx).clamp(0.0, 1.0 - w),
+                (p.1 - dy).clamp(0.0, 1.0 - h),
+                w,
+                h,
+            ),
+        }
+    }
+}
+
+/// The ends of the span from `fixed` toward `p`, clamped to the photo and
+/// kept at least [`MIN_CROP`] long.
+fn crop_span(fixed: f32, p: f32) -> (f32, f32) {
+    let p = if p.is_finite() {
+        p.clamp(0.0, 1.0)
+    } else {
+        fixed
+    };
+    let mut q = if p >= fixed {
+        fixed + (p - fixed).max(MIN_CROP)
+    } else {
+        fixed - (fixed - p).max(MIN_CROP)
+    };
+    if q > 1.0 {
+        q = fixed - MIN_CROP;
+    } else if q < 0.0 {
+        q = fixed + MIN_CROP;
+    }
+    (fixed.min(q), fixed.max(q))
+}
+
+/// A crop rectangle to four decimals, which the sidecar keeps tidy, nudged
+/// in by a float step where rounding would push its far edge past the photo.
+fn crop_rect(x: f32, y: f32, w: f32, h: f32) -> CropRect {
+    let q = |v: f32| (v * 1e4).round() / 1e4;
+    let mut r = CropRect {
+        x: q(x).clamp(0.0, 1.0),
+        y: q(y).clamp(0.0, 1.0),
+        w: q(w).clamp(MIN_CROP, 1.0),
+        h: q(h).clamp(MIN_CROP, 1.0),
+    };
+    while r.x + r.w > 1.0 {
+        r.w = f32::from_bits(r.w.to_bits() - 1);
+    }
+    while r.y + r.h > 1.0 {
+        r.h = f32::from_bits(r.h.to_bits() - 1);
+    }
+    r
+}
+
 /// The op that puts `kind` back to neutral.
 fn neutral_op(lb: &Lightbox, kind: OpKind) -> Option<Op> {
     match kind {
         OpKind::NeutralBalance => Some(Op::NeutralBalance(NeutralBalance::IDENTITY)),
+        OpKind::Levels => Some(Op::Levels(Levels::IDENTITY)),
+        OpKind::RedEye => Some(Op::RedEye(RedEye::EMPTY)),
         OpKind::Tint => Some(Op::Tint(Tint::identity(lb.tint))),
+        OpKind::FilteredBw => Some(Op::FilteredBw(FilteredBw::identity(lb.filter))),
+        OpKind::FocalBw => Some(Op::FocalBw(lb.focal.with_amount(0.0).ok()?)),
+        OpKind::SoftFocus => Some(Op::SoftFocus(lb.soft.with_amount(0.0).ok()?)),
+        OpKind::Glow => Some(Op::Glow(lb.glow.with_intensity(0.0).ok()?)),
+        OpKind::GraduatedTint => Some(Op::GraduatedTint(GraduatedTint::identity(
+            lb.grad_colour,
+            lb.grad.shade(),
+            lb.grad.feather(),
+            lb.grad.split(),
+        ))),
         OpKind::FilmGrain => Some(Op::FilmGrain(FilmGrain::identity(lb.grain_seed))),
         _ => op_for(lb, kind, kind.identity()?),
     }
@@ -2919,13 +3851,65 @@ fn describe(op: Op) -> String {
     }
 }
 
-/// Take the stored grain seed and tint colour from `stack`, where it has them.
-fn learn_effects(seed: &mut u64, tint: &mut [u8; 3], stack: &EditStack) {
+/// Take the stored Soft Focus shape and Glow radius from `stack`, where it
+/// has them.
+/// After undo or redo with the crop tool open, the working rectangle follows
+/// the stack's crop (the whole photo when there is none) and any grab ends.
+fn resync_crop(crop: &mut Option<CropRect>, grab: &mut Option<CropGrab>, stack: &EditStack) {
+    if crop.is_some() {
+        *crop = Some(match stack.get(OpKind::Crop) {
+            Some(Op::Crop(r)) => r,
+            _ => CropRect::FULL,
+        });
+        *grab = None;
+    }
+}
+
+fn learn_blurs(soft: &mut SoftFocus, glow: &mut Glow, stack: &EditStack) {
+    if let Some(Op::SoftFocus(f)) = stack.get(OpKind::SoftFocus) {
+        let [cx, cy] = f.centre();
+        if let Ok(shape) = SoftFocus::new(0.0, f.size(), f.sharpness(), cx, cy) {
+            *soft = shape;
+        }
+    }
+    if let Some(Op::Glow(g)) = stack.get(OpKind::Glow) {
+        if let Ok(shape) = Glow::new(0.0, g.radius()) {
+            *glow = shape;
+        }
+    }
+}
+
+/// Take the stored grain seed, the tint and filter colours and the focal
+/// shape from `stack`, where it has them.
+fn learn_effects(
+    seed: &mut u64,
+    tint: &mut [u8; 3],
+    filter: &mut [u8; 3],
+    focal: &mut FocalBw,
+    grad_colour: &mut [u8; 3],
+    grad: &mut GraduatedTint,
+    stack: &EditStack,
+) {
+    if let Some(Op::GraduatedTint(g)) = stack.get(OpKind::GraduatedTint) {
+        *grad_colour = g.color();
+        if let Ok(shape) = GraduatedTint::new(g.color(), 0.0, g.shade(), g.feather(), g.split()) {
+            *grad = shape;
+        }
+    }
+    if let Some(Op::FocalBw(f)) = stack.get(OpKind::FocalBw) {
+        let [cx, cy] = f.centre();
+        if let Ok(shape) = FocalBw::new(0.0, f.size(), f.sharpness(), cx, cy) {
+            *focal = shape;
+        }
+    }
     if let Some(Op::FilmGrain(g)) = stack.get(OpKind::FilmGrain) {
         *seed = g.seed();
     }
     if let Some(Op::Tint(t)) = stack.get(OpKind::Tint) {
         *tint = t.color();
+    }
+    if let Some(Op::FilteredBw(f)) = stack.get(OpKind::FilteredBw) {
+        *filter = f.color();
     }
 }
 
@@ -2991,7 +3975,7 @@ fn sample_under(stack: &EditStack, base: &Decoded, x: f32, y: f32, source_id: u6
     let tone = stack.ops().into_iter().filter(|op| {
         !matches!(
             op.kind(),
-            OpKind::Rotate | OpKind::Crop | OpKind::Straighten
+            OpKind::Rotate | OpKind::Crop | OpKind::Straighten | OpKind::RedEye
         ) && rank(op.kind()) < before
     });
     let pre = EditStack::from_ops(tone).unwrap_or_default();
@@ -3001,9 +3985,26 @@ fn sample_under(stack: &EditStack, base: &Decoded, x: f32, y: f32, source_id: u6
 
 /// [`fotella_edit::apply`], byte for byte, with the ops that work on each
 /// pixel alone run over bands of rows on every core. Geometry, Sharpen (which
-/// reads its neighbours) and Film Grain (which fingerprints the whole buffer
-/// and numbers its pixels) run whole, in their places in the canonical order.
+/// reads its neighbours) and Film Grain (which is seeded from the source photo
+/// id and numbers its pixels by index in the whole buffer) run whole, in their
+/// places in the canonical order. Filtered B&W works on each pixel alone, so it
+/// runs banded in the finish stage with Sepia and Tint. Focal B&W reads its
+/// position in the whole image, so each band is told its first row and the full
+/// height, and it runs in the finish stage too. Soft Focus and Glow blur across
+/// rows, so after the finish stage they run whole, in one whole-buffer stage of
+/// their own, before Film Grain.
 fn render_banded(stack: &EditStack, d: &Decoded, source_id: u64) -> (u32, u32, Vec<u8>) {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    render_bands(stack, d, source_id, threads)
+}
+
+/// [`render_banded`] over `threads` bands, so a test can pick the seams.
+fn render_bands(
+    stack: &EditStack,
+    d: &Decoded,
+    source_id: u64,
+    threads: usize,
+) -> (u32, u32, Vec<u8>) {
     let ops = stack.ops();
     let pick = |keep: &dyn Fn(OpKind) -> bool| {
         EditStack::from_ops(ops.iter().copied().filter(|op| keep(op.kind()))).unwrap_or_default()
@@ -3021,16 +4022,35 @@ fn render_banded(stack: &EditStack, d: &Decoded, source_id: u64) -> (u32, u32, V
                 | OpKind::Crop
                 | OpKind::Straighten
                 | OpKind::Sharpen
+                | OpKind::FilteredBw
+                | OpKind::FocalBw
+                | OpKind::GraduatedTint
                 | OpKind::Sepia
                 | OpKind::Tint
+                | OpKind::SoftFocus
+                | OpKind::Glow
                 | OpKind::FilmGrain
         )
     });
-    let finish = pick(&|k| matches!(k, OpKind::Sepia | OpKind::Tint));
+    let finish = pick(&|k| {
+        matches!(
+            k,
+            OpKind::FilteredBw
+                | OpKind::FocalBw
+                | OpKind::GraduatedTint
+                | OpKind::Sepia
+                | OpKind::Tint
+        )
+    });
     for (stage, banded) in [
         (tone, true),
         (pick(&|k| k == OpKind::Sharpen), false),
         (finish, true),
+        // The blurs read across rows, so they run whole-buffer, never banded.
+        (
+            pick(&|k| matches!(k, OpKind::SoftFocus | OpKind::Glow)),
+            false,
+        ),
         (pick(&|k| k == OpKind::FilmGrain), false),
     ] {
         if stage.is_empty() {
@@ -3040,15 +4060,17 @@ fn render_banded(stack: &EditStack, d: &Decoded, source_id: u64) -> (u32, u32, V
             buf = fotella_edit::apply(&stage, w, h, &buf, source_id).2;
             continue;
         }
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let rows = (h as usize).div_ceil(threads).max(1);
         std::thread::scope(|s| {
-            for band in buf.chunks_mut(rows * w as usize * 4) {
+            for (i, band) in buf.chunks_mut(rows * w as usize * 4).enumerate() {
                 let stage = &stage;
                 s.spawn(move || {
                     let bh = (band.len() / (w as usize * 4)) as u32;
-                    let out = fotella_edit::apply(stage, w, bh, band, source_id).2;
-                    band.copy_from_slice(&out);
+                    let at = Band {
+                        top: (i * rows) as u32,
+                        full_height: h,
+                    };
+                    fotella_edit::apply_band(stage, w, bh, band, source_id, at);
                 });
             }
         });
@@ -3223,6 +4245,134 @@ mod tests {
         })
     }
 
+    /// A gallery over no photos whose preferences live at `prefs`.
+    fn prefs_gallery(prefs: &std::path::Path) -> Gallery {
+        Gallery::new(Config {
+            title: String::new(),
+            entries: Vec::new(),
+            folders: Vec::new(),
+            loader: Arc::new(Budgeted(std::sync::Mutex::new(64))),
+            edits: Arc::new(NoEdits),
+            workers: 1,
+            smoke: false,
+            edit_script: Vec::new(),
+            prefs_path: Some(prefs.to_path_buf()),
+            performance: Performance {
+                settings: PerformanceSettings::default(),
+                path: None,
+                load_error: None,
+            },
+            window: None,
+            snapshot: None,
+        })
+        .0
+    }
+
+    #[test]
+    fn selecting_a_folder_scrolls_the_grid_to_it_rather_than_filtering() {
+        let names = ["Year 3", "Year 2", "Year 1"];
+        let mut entries = Vec::new();
+        let mut folders = Vec::new();
+        for (f, name) in names.iter().enumerate() {
+            let start = entries.len();
+            for n in 0..12 {
+                entries.push(Entry {
+                    path: PathBuf::from(format!("/lib/{name}/f{f}-{n}.jpg")),
+                    caption: String::new(),
+                });
+            }
+            folders.push(Folder {
+                name: (*name).into(),
+                path: PathBuf::from(format!("/lib/{name}")),
+                date: None,
+                range: start..entries.len(),
+            });
+        }
+        let (mut g, _) = Gallery::new(Config {
+            title: String::new(),
+            entries,
+            folders,
+            loader: Arc::new(Budgeted(std::sync::Mutex::new(64))),
+            edits: Arc::new(NoEdits),
+            workers: 1,
+            smoke: false,
+            edit_script: Vec::new(),
+            prefs_path: None,
+            performance: Performance {
+                settings: PerformanceSettings::default(),
+                path: None,
+                load_error: None,
+            },
+            window: None,
+            snapshot: None,
+        });
+        g.visible = Visible {
+            width: 900.0,
+            top: 0.0,
+            height: 400.0,
+        };
+
+        let _ = g.update(Message::PickFolder(Some(1)));
+        assert_eq!(g.folder, Some(1), "the rail row is selected");
+        assert_eq!(g.shown.len(), 36, "every folder stays in the grid");
+        assert_eq!(g.sections.len(), 3);
+        // The grid scrolled to the folder's header, and the headers run in
+        // the rail's order.
+        let ys: Vec<f32> = (0..3).map(|f| g.folder_scroll_y(f).unwrap()).collect();
+        assert_eq!(ys[0], 0.0);
+        assert!(ys[0] < ys[1] && ys[1] < ys[2], "{ys:?}");
+        assert_eq!(g.visible.top, ys[1], "the view moved to Year 2");
+
+        // A search still narrows; a folder it hides has nowhere to scroll to.
+        let _ = g.update(Message::Search("f0-".into()));
+        assert_eq!(g.shown.len(), 12);
+        assert_eq!(g.folder_scroll_y(1), None);
+        assert_eq!(g.folder_scroll_y(0), Some(0.0));
+
+        // Picking the selected folder again clears the selection only.
+        let _ = g.update(Message::Search(String::new()));
+        let _ = g.update(Message::PickFolder(Some(1)));
+        assert_eq!((g.folder, g.shown.len()), (None, 36));
+    }
+
+    #[test]
+    fn the_labels_toggle_reaches_the_drawn_headers_and_persists() {
+        let dir = std::env::temp_dir().join(format!("gf-labels-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("settings.json");
+        let mut g = prefs_gallery(&path);
+        assert!(!g.grid_header_style().labels, "icons alone by default");
+        let _ = g.update(Message::Labels(true));
+        assert!(
+            g.grid_header_style().labels,
+            "the headers draw labels at once"
+        );
+        // The next launch reads the choice back.
+        assert!(prefs_gallery(&path).grid_header_style().labels);
+        let _ = g.update(Message::Labels(false));
+        assert!(!prefs_gallery(&path).grid_header_style().labels);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn captions_are_off_by_default_and_the_toggle_reaches_the_grid() {
+        let dir = std::env::temp_dir().join(format!("gf-captions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("settings.json");
+        let mut g = prefs_gallery(&path);
+        // The grid draws captions exactly when its layout reserves room.
+        assert_eq!(g.layout().spec.caption, 0.0, "no captions by default");
+        let _ = g.update(Message::Captions(true));
+        assert!(g.layout().spec.caption > 0.0, "room for a caption at once");
+        assert!(
+            prefs_gallery(&path).layout().spec.caption > 0.0,
+            "persisted"
+        );
+        let _ = g.update(Message::Captions(false));
+        assert_eq!(prefs_gallery(&path).layout().spec.caption, 0.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_settings_panel_is_driven_by_the_keyboard_and_saves_both_files() {
         let dir = std::env::temp_dir().join(format!("gf-panel-{}", std::process::id()));
@@ -3306,7 +4456,9 @@ mod tests {
             }
         );
         assert_eq!(
-            fotella_core::try_load(&perf_path).unwrap(),
+            fotella_core::Settings::try_load(&perf_path)
+                .unwrap()
+                .performance,
             PerformanceSettings {
                 backend: ComputeBackend::Gpu,
                 memory_budget_mb: 128,
@@ -3369,9 +4521,14 @@ mod tests {
     #[test]
     fn every_effect_preview_is_an_op_the_engine_accepts() {
         for (e, (name, effect)) in EFFECTS.iter().enumerate() {
-            let preview = effect_preview(e, TINT_SWATCHES[0], 7);
+            let preview = effect_preview(
+                e,
+                TINT_SWATCHES[0],
+                FILTER_SWATCHES[0],
+                GraduatedTint::DEFAULT.color(),
+                7,
+            );
             match effect {
-                Effect::Off(_) => assert_eq!(preview, None, "{name}"),
                 Effect::Apply(op) => assert_eq!(preview, Some(*op), "{name}"),
                 Effect::Slider(kind) => {
                     let op = preview.unwrap_or_else(|| panic!("{name} has no preview"));
@@ -3487,6 +4644,57 @@ mod tests {
     }
 
     #[test]
+    fn a_filter_swatch_recolours_filtered_bw_and_leaves_tint_alone() {
+        let store = Arc::new(Memory(Default::default()));
+        let (mut g, _) = Gallery::new(Config {
+            title: String::new(),
+            entries: vec![Entry {
+                path: "a.png".into(),
+                caption: "a.png".into(),
+            }],
+            folders: Vec::new(),
+            loader: Arc::new(Budgeted(std::sync::Mutex::new(64))),
+            edits: store.clone(),
+            workers: 1,
+            smoke: false,
+            edit_script: Vec::new(),
+            prefs_path: None,
+            performance: Performance::default(),
+            window: None,
+            snapshot: None,
+        });
+        let _ = g.open(0);
+        let saved = || store.0.lock().unwrap().clone();
+
+        let _ = g.update(Message::Slide(OpKind::Tint, 0.5));
+        let _ = g.update(Message::Slide(OpKind::FilteredBw, 0.6));
+        let _ = g.update(Message::Commit);
+        let journal = saved().journal().len();
+        let _ = g.update(Message::FilterColour(FILTER_SWATCHES[4]));
+        // One edit recoloured the filter in force; the tint did not move.
+        assert_eq!(
+            saved().get(OpKind::FilteredBw),
+            Some(Op::FilteredBw(
+                FilteredBw::new(FILTER_SWATCHES[4], 0.6).unwrap()
+            ))
+        );
+        assert_eq!(
+            saved().get(OpKind::Tint),
+            Some(Op::Tint(Tint::new(TINT_SWATCHES[0], 0.5).unwrap()))
+        );
+        assert_eq!(saved().journal().len(), journal + 1);
+        assert_eq!(g.lightbox.as_ref().unwrap().tint, TINT_SWATCHES[0]);
+
+        // With no filter in force a swatch only waits for the slider.
+        let _ = g.update(Message::Reset(OpKind::FilteredBw));
+        let journal = saved().journal().len();
+        let _ = g.update(Message::FilterColour(FILTER_SWATCHES[1]));
+        assert_eq!(saved().get(OpKind::FilteredBw), None);
+        assert_eq!(saved().journal().len(), journal);
+        assert_eq!(g.lightbox.as_ref().unwrap().filter, FILTER_SWATCHES[1]);
+    }
+
+    #[test]
     fn the_banded_render_is_the_engines_render_byte_for_byte() {
         // An odd size, so the bands are uneven, with every kind of pixel.
         let (w, h) = (37u32, 23u32);
@@ -3500,6 +4708,8 @@ mod tests {
         };
         let every = [
             Op::Rotate(Rotate::Cw90),
+            Op::RedEye(RedEye::new(1.0, &[[0.1, 0.2, 0.6, 0.5], [0.4, 0.4, 0.5, 0.5]]).unwrap()),
+            Op::Levels(Levels::new(0.04, 0.8).unwrap()),
             Op::Exposure(0.4),
             Op::Contrast(1.2),
             Op::FillLight(0.5),
@@ -3510,23 +4720,319 @@ mod tests {
             Op::NeutralBalance(fotella_edit::neutral_balance_from_sample([200, 150, 100])),
             Op::Saturation(1.3),
             Op::Sharpen(1.5),
+            Op::FilteredBw(FilteredBw::new([220, 50, 40], 0.7).unwrap()),
+            Op::FocalBw(FocalBw::new(0.9, 0.25, 0.3, 0.4, 0.55).unwrap()),
+            Op::GraduatedTint(GraduatedTint::new([123, 180, 216], 0.8, 0.5, 0.6, 0.4).unwrap()),
             Op::Sepia(0.4),
             Op::Tint(Tint::new([60, 110, 190], 0.5).unwrap()),
+            Op::SoftFocus(SoftFocus::new(0.8, 0.25, 0.4, 0.4, 0.55).unwrap()),
+            Op::Glow(Glow::new(0.7, 0.5).unwrap()),
             Op::FilmGrain(FilmGrain::new(0.6, 99).unwrap()),
         ];
-        // Each op alone, then all of them together.
+        // Each op alone, then all of them together, over bands a few rows
+        // tall: a blur run on bands would clip its taps at every seam.
         let stacks = every
             .iter()
             .map(|&op| EditStack::from_ops([op]).unwrap())
             .chain([EditStack::from_ops(every).unwrap(), EditStack::new()]);
         for stack in stacks {
-            assert_eq!(
-                render_banded(&stack, &d, 0),
-                fotella_edit::apply(&stack, w, h, &d.rgba, 0),
-                "{:?}",
-                stack.ops()
-            );
+            let whole = fotella_edit::apply(&stack, w, h, &d.rgba, 0);
+            assert_eq!(render_banded(&stack, &d, 0), whole, "{:?}", stack.ops());
+            for threads in [2, 3, 7, 37] {
+                assert_eq!(
+                    render_bands(&stack, &d, 0, threads),
+                    whole,
+                    "{threads} threads, {:?}",
+                    stack.ops()
+                );
+            }
         }
+    }
+
+    #[test]
+    fn focal_bw_bands_meet_without_a_seam() {
+        let (w, h) = (32u32, 32u32);
+        let mut rgba = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                rgba.extend_from_slice(&[(x * 7) as u8, (y * 7) as u8, ((x ^ y) * 5) as u8, 255]);
+            }
+        }
+        let d = Decoded {
+            width: w,
+            height: h,
+            rgba,
+        };
+        // A feather as wide as the radius allows puts every 8-row boundary in it.
+        let focal = Op::FocalBw(FocalBw::new(1.0, 0.25, 0.0, 0.5, 0.5).unwrap());
+        let stacks = [
+            EditStack::from_ops([focal]).unwrap(),
+            EditStack::from_ops([Op::Sharpen(1.0), focal, Op::Sepia(0.5)]).unwrap(),
+        ];
+        for stack in &stacks {
+            let whole = fotella_edit::apply(stack, w, h, &d.rgba, 0);
+            assert_ne!(whole.2, d.rgba, "the op did something");
+            for threads in [1, 2, 3, 4, 7, 32] {
+                assert_eq!(
+                    render_bands(stack, &d, 0, threads),
+                    whole,
+                    "{threads} threads"
+                );
+            }
+        }
+        // The focal op alone changes pixels on both sides of each 8-row seam.
+        let whole = fotella_edit::apply(&stacks[0], w, h, &d.rgba, 0).2;
+        let row_changed = |y: u32| {
+            let r = (y * w * 4) as usize..((y + 1) * w * 4) as usize;
+            whole[r.clone()] != d.rgba[r]
+        };
+        for seam in [8, 16, 24] {
+            assert!(row_changed(seam - 1), "row {} changed", seam - 1);
+            assert!(row_changed(seam), "row {seam} changed");
+        }
+    }
+
+    #[test]
+    fn a_focal_shape_slider_reshapes_focal_bw_and_keeps_its_amount() {
+        let store = Arc::new(Memory(Default::default()));
+        let (mut g, _) = Gallery::new(Config {
+            title: String::new(),
+            entries: vec![Entry {
+                path: "a.png".into(),
+                caption: "a.png".into(),
+            }],
+            folders: Vec::new(),
+            loader: Arc::new(Budgeted(std::sync::Mutex::new(64))),
+            edits: store.clone(),
+            workers: 1,
+            smoke: false,
+            edit_script: Vec::new(),
+            prefs_path: None,
+            performance: Performance::default(),
+            window: None,
+            snapshot: None,
+        });
+        let _ = g.open(0);
+        let saved = || store.0.lock().unwrap().clone();
+
+        let _ = g.update(Message::Slide(OpKind::FocalBw, 0.8));
+        let _ = g.update(Message::FocalShape(FocalField::Size, 0.5));
+        let _ = g.update(Message::Commit);
+        assert_eq!(
+            saved().get(OpKind::FocalBw),
+            Some(Op::FocalBw(FocalBw::new(0.8, 0.5, 0.5, 0.5, 0.5).unwrap()))
+        );
+
+        let _ = g.update(Message::Reset(OpKind::FocalBw));
+        assert_eq!(saved().get(OpKind::FocalBw), None);
+        // The shape outlives the reset, waiting for the amount slider.
+        assert_eq!(g.lightbox.as_ref().unwrap().focal.size(), 0.5);
+    }
+
+    #[test]
+    fn the_blur_shape_sliders_reshape_their_effects_and_keep_their_strength() {
+        let store = Arc::new(Memory(Default::default()));
+        let (mut g, _) = Gallery::new(Config {
+            title: String::new(),
+            entries: vec![Entry {
+                path: "a.png".into(),
+                caption: "a.png".into(),
+            }],
+            folders: Vec::new(),
+            loader: Arc::new(Budgeted(std::sync::Mutex::new(64))),
+            edits: store.clone(),
+            workers: 1,
+            smoke: false,
+            edit_script: Vec::new(),
+            prefs_path: None,
+            performance: Performance::default(),
+            window: None,
+            snapshot: None,
+        });
+        let _ = g.open(0);
+        let saved = || store.0.lock().unwrap().clone();
+
+        let _ = g.update(Message::Slide(OpKind::SoftFocus, 0.6));
+        let _ = g.update(Message::SoftShape(FocalField::CentreX, 0.25));
+        let _ = g.update(Message::Commit);
+        assert_eq!(
+            saved().get(OpKind::SoftFocus),
+            Some(Op::SoftFocus(
+                SoftFocus::new(0.6, 0.3, 0.5, 0.25, 0.5).unwrap()
+            ))
+        );
+        let _ = g.update(Message::Reset(OpKind::SoftFocus));
+        assert_eq!(saved().get(OpKind::SoftFocus), None);
+        assert_eq!(g.lightbox.as_ref().unwrap().soft.centre(), [0.25, 0.5]);
+
+        let _ = g.update(Message::Slide(OpKind::Glow, 0.65));
+        let _ = g.update(Message::GlowRadius(0.8));
+        let _ = g.update(Message::Commit);
+        assert_eq!(
+            saved().get(OpKind::Glow),
+            Some(Op::Glow(Glow::new(0.65, 0.8).unwrap()))
+        );
+        let _ = g.update(Message::Reset(OpKind::Glow));
+        assert_eq!(saved().get(OpKind::Glow), None);
+        // The radius outlives the reset, waiting for the intensity slider.
+        assert_eq!(g.lightbox.as_ref().unwrap().glow.radius(), 0.8);
+    }
+
+    #[test]
+    fn graduated_tint_bands_meet_without_a_seam() {
+        let (w, h) = (32u32, 32u32);
+        let mut rgba = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                rgba.extend_from_slice(&[(x * 7) as u8, (y * 7) as u8, ((x ^ y) * 5) as u8, 255]);
+            }
+        }
+        let d = Decoded {
+            width: w,
+            height: h,
+            rgba,
+        };
+        // A feather of 1.0 spreads the transition over the whole height, so
+        // every 8-row boundary is inside it.
+        let grad =
+            Op::GraduatedTint(GraduatedTint::new([123, 180, 216], 1.0, 0.5, 1.0, 0.5).unwrap());
+        let stacks = [
+            EditStack::from_ops([grad]).unwrap(),
+            EditStack::from_ops([Op::Sharpen(1.0), grad, Op::Sepia(0.5)]).unwrap(),
+        ];
+        for stack in &stacks {
+            let whole = fotella_edit::apply(stack, w, h, &d.rgba, 0);
+            assert_ne!(whole.2, d.rgba, "the op did something");
+            for threads in [1, 2, 3, 4, 7, 32] {
+                assert_eq!(
+                    render_bands(stack, &d, 0, threads),
+                    whole,
+                    "{threads} threads"
+                );
+            }
+        }
+        // The op alone changes pixels on both sides of the seams in its
+        // transition; rows below it are untouched by design.
+        let whole = fotella_edit::apply(&stacks[0], w, h, &d.rgba, 0).2;
+        let row_changed = |y: u32| {
+            let r = (y * w * 4) as usize..((y + 1) * w * 4) as usize;
+            whole[r.clone()] != d.rgba[r]
+        };
+        for seam in [8, 16, 24] {
+            assert!(row_changed(seam - 1), "row {} changed", seam - 1);
+            assert!(row_changed(seam), "row {seam} changed");
+        }
+    }
+
+    #[test]
+    fn a_graduated_shape_slider_reshapes_the_tint_and_keeps_its_amount() {
+        let store = Arc::new(Memory(Default::default()));
+        let (mut g, _) = Gallery::new(Config {
+            title: String::new(),
+            entries: vec![Entry {
+                path: "a.png".into(),
+                caption: "a.png".into(),
+            }],
+            folders: Vec::new(),
+            loader: Arc::new(Budgeted(std::sync::Mutex::new(64))),
+            edits: store.clone(),
+            workers: 1,
+            smoke: false,
+            edit_script: Vec::new(),
+            prefs_path: None,
+            performance: Performance::default(),
+            window: None,
+            snapshot: None,
+        });
+        let _ = g.open(0);
+        let saved = || store.0.lock().unwrap().clone();
+
+        let _ = g.update(Message::Slide(OpKind::GraduatedTint, 0.8));
+        let _ = g.update(Message::GradShape(GradField::Shade, 0.9));
+        let _ = g.update(Message::Commit);
+        assert_eq!(
+            saved().get(OpKind::GraduatedTint),
+            Some(Op::GraduatedTint(
+                GraduatedTint::new([123, 180, 216], 0.8, 0.9, 0.6, 0.5).unwrap()
+            ))
+        );
+
+        let _ = g.update(Message::Reset(OpKind::GraduatedTint));
+        assert_eq!(saved().get(OpKind::GraduatedTint), None);
+        // The shape outlives the reset, waiting for the amount slider.
+        assert_eq!(g.lightbox.as_ref().unwrap().grad.shade(), 0.9);
+    }
+
+    #[test]
+    fn a_graduated_colour_is_its_own_and_recolours_only_its_op() {
+        let store = Arc::new(Memory(Default::default()));
+        let (mut g, _) = Gallery::new(Config {
+            title: String::new(),
+            entries: vec![Entry {
+                path: "a.png".into(),
+                caption: "a.png".into(),
+            }],
+            folders: Vec::new(),
+            loader: Arc::new(Budgeted(std::sync::Mutex::new(64))),
+            edits: store.clone(),
+            workers: 1,
+            smoke: false,
+            edit_script: Vec::new(),
+            prefs_path: None,
+            performance: Performance::default(),
+            window: None,
+            snapshot: None,
+        });
+        let _ = g.open(0);
+        let saved = || store.0.lock().unwrap().clone();
+
+        let _ = g.update(Message::Slide(OpKind::GraduatedTint, 0.6));
+        let _ = g.update(Message::GradShape(GradField::Split, 0.3));
+        let _ = g.update(Message::Commit);
+        let _ = g.update(Message::Slide(OpKind::Tint, 0.5));
+        let _ = g.update(Message::Commit);
+        let _ = g.update(Message::Slide(OpKind::FilteredBw, 0.4));
+        let _ = g.update(Message::Commit);
+
+        // Picking a graduated colour keeps the amount and shape, and moves
+        // no other op's colour.
+        let _ = g.update(Message::GradColour(TINT_SWATCHES[2]));
+        assert_eq!(
+            saved().get(OpKind::GraduatedTint),
+            Some(Op::GraduatedTint(
+                GraduatedTint::new(TINT_SWATCHES[2], 0.6, 0.5, 0.6, 0.3).unwrap()
+            ))
+        );
+        let tint = saved().get(OpKind::Tint);
+        let filtered = saved().get(OpKind::FilteredBw);
+        assert_eq!(
+            tint,
+            Some(Op::Tint(Tint::new(TINT_SWATCHES[0], 0.5).unwrap()))
+        );
+        assert_eq!(
+            filtered,
+            Some(Op::FilteredBw(
+                FilteredBw::new(FILTER_SWATCHES[0], 0.4).unwrap()
+            ))
+        );
+
+        // And the other way round.
+        let _ = g.update(Message::TintColour(TINT_SWATCHES[4]));
+        let _ = g.update(Message::FilterColour(FILTER_SWATCHES[3]));
+        let lb = g.lightbox.as_ref().unwrap();
+        assert_eq!(lb.grad_colour, TINT_SWATCHES[2]);
+        assert!(matches!(
+            saved().get(OpKind::GraduatedTint),
+            Some(Op::GraduatedTint(gt)) if gt.color() == TINT_SWATCHES[2]
+        ));
+
+        // With none in force a swatch only waits for the slider.
+        let _ = g.update(Message::Reset(OpKind::GraduatedTint));
+        let journal = saved().journal().len();
+        let _ = g.update(Message::GradColour(TINT_SWATCHES[5]));
+        assert_eq!(saved().get(OpKind::GraduatedTint), None);
+        assert_eq!(saved().journal().len(), journal);
+        assert_eq!(g.lightbox.as_ref().unwrap().grad_colour, TINT_SWATCHES[5]);
     }
 
     #[test]
@@ -3594,6 +5100,388 @@ mod tests {
     }
 
     #[test]
+    fn the_neutral_sample_ignores_red_eye_but_carries_levels() {
+        let base = Decoded {
+            width: 4,
+            height: 4,
+            rgba: [200u8, 30, 30, 255].repeat(16),
+        };
+        let mut stack = EditStack::new();
+        stack
+            .set(Op::RedEye(
+                RedEye::new(1.0, &[[0.0, 0.0, 1.0, 1.0]]).unwrap(),
+            ))
+            .unwrap();
+        assert_eq!(sample_under(&stack, &base, 0.5, 0.5, 0), [200, 30, 30]);
+        stack
+            .set(Op::Levels(Levels::new(0.0, 0.5).unwrap()))
+            .unwrap();
+        let s = sample_under(&stack, &base, 0.5, 0.5, 0);
+        assert!(s[0] > 200, "levels brighten the sample: {s:?}");
+    }
+
+    #[test]
+    fn the_red_eye_tool_and_auto_tiles_are_live_only_with_a_loaded_photo() {
+        // Without a lightbox there is nothing to arm; the messages are inert.
+        let mut g = one_photo(Arc::new(Memory(Default::default())));
+        let _ = g.update(Message::RedEyeTool(true));
+        let _ = g.update(Message::AutoContrast);
+        let _ = g.update(Message::AutoColor);
+        let _ = g.update(Message::RedEyePress);
+        let _ = g.update(Message::RedEyeRelease);
+        assert!(g.lightbox.is_none());
+    }
+
+    fn crop_of(g: &Gallery) -> Option<CropRect> {
+        g.lightbox.as_ref().unwrap().crop
+    }
+
+    fn drag_on_stage(g: &mut Gallery, from: (f32, f32), to: (f32, f32)) {
+        let _ = g.update(Message::Hover(from.0, from.1));
+        let _ = g.update(Message::CropPress);
+        let _ = g.update(Message::Hover(to.0, to.1));
+        let _ = g.update(Message::CropRelease);
+    }
+
+    #[test]
+    fn crop_mode_opens_on_the_whole_photo_or_the_stored_rectangle() {
+        let store = Arc::new(Memory(Default::default()));
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        assert_eq!(crop_of(&g), None);
+        let _ = g.update(Message::CropTool(true));
+        assert_eq!(crop_of(&g), Some(CropRect::FULL));
+        let _ = g.update(Message::CropTool(false));
+        assert_eq!(crop_of(&g), None);
+
+        let stored = CropRect {
+            x: 0.1,
+            y: 0.2,
+            w: 0.5,
+            h: 0.4,
+        };
+        let _ = g.close();
+        store.0.lock().unwrap().set(Op::Crop(stored)).unwrap();
+        let _ = g.open(0);
+        let _ = g.update(Message::CropTool(true));
+        assert_eq!(crop_of(&g), Some(stored));
+    }
+
+    #[test]
+    fn leaving_the_stage_mid_grab_stops_the_rectangle_following_the_pointer() {
+        let mut g = one_photo(Arc::new(Memory(Default::default())));
+        let _ = g.open(0);
+        let _ = g.update(Message::CropTool(true));
+        let _ = g.update(Message::Hover(1.0, 1.0));
+        let _ = g.update(Message::CropPress);
+        let _ = g.update(Message::Hover(0.5, 0.5));
+        let moved = crop_of(&g);
+        assert_ne!(moved, Some(CropRect::FULL));
+        // The button is released off the stage: only the exit arrives.
+        let _ = g.update(Message::CropRelease);
+        assert!(g.lightbox.as_ref().unwrap().crop_grab.is_none());
+        let _ = g.update(Message::Hover(0.2, 0.2));
+        assert_eq!(crop_of(&g), moved);
+    }
+
+    #[test]
+    fn undo_and_redo_resync_the_open_crop_tool_to_the_stack() {
+        let mut g = one_photo(Arc::new(Memory(Default::default())));
+        let _ = g.open(0);
+        let _ = g.update(Message::CropTool(true));
+        drag_on_stage(&mut g, (1.0, 1.0), (0.5, 0.5));
+        let _ = g.update(Message::CropApply);
+        let want = CropRect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.5,
+            h: 0.5,
+        };
+        let _ = g.update(Message::CropTool(true));
+        assert_eq!(crop_of(&g), Some(want));
+        let _ = g.update(Message::Hover(1.0, 1.0));
+        let _ = g.update(Message::CropPress);
+        let _ = g.update(Message::Undo);
+        assert_eq!(crop_of(&g), Some(CropRect::FULL));
+        assert!(g.lightbox.as_ref().unwrap().crop_grab.is_none());
+        let _ = g.update(Message::Redo);
+        assert_eq!(crop_of(&g), Some(want));
+    }
+
+    #[test]
+    fn crop_drags_clamp_to_the_photo_and_keep_a_minimum_size() {
+        let from_full = CropGrab::press(CropRect::FULL, (1.0, 1.0));
+        assert!(matches!(from_full, CropGrab::Corner { .. }));
+        // Far past every edge: the box stays on the photo.
+        for p in [(-3.0, -3.0), (9.0, 9.0), (-3.0, 9.0), (f32::NAN, 0.5)] {
+            let r = from_full.rect(p);
+            assert!(r.validate().is_ok(), "{p:?} gave {r:?}");
+        }
+        assert_eq!(from_full.rect((-3.0, -3.0)).x, 0.0);
+        // Dragging a corner onto the opposite one keeps the minimum.
+        let r = from_full.rect((0.0, 0.0));
+        assert!(r.w >= MIN_CROP && r.h >= MIN_CROP, "{r:?}");
+        // The minimum holds against the photo's far edge too.
+        let at_edge = CropGrab::Fresh { sx: 1.0, sy: 1.0 };
+        let r = at_edge.rect((1.0, 1.0));
+        assert!(
+            r.validate().is_ok() && r.w >= MIN_CROP && r.h >= MIN_CROP,
+            "{r:?}"
+        );
+        let r = (CropGrab::Fresh { sx: 0.0, sy: 0.0 }).rect((0.001, 0.001));
+        assert!(
+            r.validate().is_ok() && r.w >= MIN_CROP && r.h >= MIN_CROP,
+            "{r:?}"
+        );
+        // A box dragged far off the photo stops at its edges, size intact.
+        let body = CropGrab::Body {
+            dx: 0.1,
+            dy: 0.1,
+            w: 0.3,
+            h: 0.3,
+        };
+        let r = body.rect((5.0, 5.0));
+        assert_eq!((r.x + r.w, r.y + r.h), (1.0, 1.0));
+        let r = body.rect((-5.0, -5.0));
+        assert_eq!((r.x, r.y, r.w, r.h), (0.0, 0.0, 0.3, 0.3));
+    }
+
+    #[test]
+    fn a_corner_drag_resizes_and_a_body_drag_moves_and_outside_starts_afresh() {
+        let mut g = one_photo(Arc::new(Memory(Default::default())));
+        let _ = g.open(0);
+        let _ = g.update(Message::CropTool(true));
+        // Pull the bottom-right corner in to the middle.
+        drag_on_stage(&mut g, (1.0, 1.0), (0.5, 0.5));
+        assert_eq!(
+            crop_of(&g),
+            Some(CropRect {
+                x: 0.0,
+                y: 0.0,
+                w: 0.5,
+                h: 0.5
+            })
+        );
+        // Press inside, away from every corner, and move by (0.25, 0.25).
+        drag_on_stage(&mut g, (0.25, 0.25), (0.5, 0.5));
+        assert_eq!(
+            crop_of(&g),
+            Some(CropRect {
+                x: 0.25,
+                y: 0.25,
+                w: 0.5,
+                h: 0.5
+            })
+        );
+        // Press outside the box and drag out a new one.
+        drag_on_stage(&mut g, (0.9, 0.9), (0.8, 0.7));
+        let r = crop_of(&g).unwrap();
+        assert!(
+            (r.x - 0.8).abs() < 1e-6 && (r.y - 0.7).abs() < 1e-6,
+            "{r:?}"
+        );
+        assert!(
+            (r.w - 0.1).abs() < 1e-3 && (r.h - 0.2).abs() < 1e-3,
+            "{r:?}"
+        );
+        // Moves without a press change nothing.
+        let before = crop_of(&g);
+        let _ = g.update(Message::Hover(0.1, 0.1));
+        assert_eq!(crop_of(&g), before);
+        // Nothing of this touched the stack.
+        let lb = g.lightbox.as_ref().unwrap();
+        assert!(lb.stack.as_ref().unwrap().journal_is_empty());
+    }
+
+    #[test]
+    fn crop_apply_is_one_edit_cancel_is_none_and_reset_removes_the_crop() {
+        let store = Arc::new(Memory(Default::default()));
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        let saved = || store.0.lock().unwrap().clone();
+
+        // Cancel leaves the stack and journal as they were.
+        let _ = g.update(Message::CropTool(true));
+        drag_on_stage(&mut g, (1.0, 1.0), (0.5, 0.5));
+        let _ = g.update(Message::CropTool(false));
+        assert_eq!(crop_of(&g), None);
+        assert!(saved().is_empty() && saved().journal_is_empty());
+        assert!(g
+            .lightbox
+            .as_ref()
+            .unwrap()
+            .stack
+            .as_ref()
+            .unwrap()
+            .journal_is_empty());
+
+        // Apply is exactly one Crop op and one journal entry.
+        let _ = g.update(Message::CropTool(true));
+        drag_on_stage(&mut g, (1.0, 1.0), (0.5, 0.5));
+        let _ = g.update(Message::CropApply);
+        let want = CropRect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.5,
+            h: 0.5,
+        };
+        assert_eq!(saved().ops(), [Op::Crop(want)]);
+        assert_eq!(saved().journal().len(), 1);
+        assert_eq!(crop_of(&g), None, "applying closes the tool");
+
+        // Reopened it shows the stored rectangle; Reset then Apply removes it.
+        let _ = g.update(Message::CropTool(true));
+        assert_eq!(crop_of(&g), Some(want));
+        let _ = g.update(Message::CropReset);
+        assert_eq!(crop_of(&g), Some(CropRect::FULL));
+        let _ = g.update(Message::CropApply);
+        assert!(saved().ops().is_empty());
+        assert_eq!(saved().journal().len(), 2);
+
+        // Undo restores the prior state, then the one before it.
+        let _ = g.update(Message::Undo);
+        assert_eq!(saved().ops(), [Op::Crop(want)]);
+        let _ = g.update(Message::Undo);
+        assert!(saved().ops().is_empty());
+        let _ = g.update(Message::Redo);
+        assert_eq!(saved().ops(), [Op::Crop(want)]);
+
+        // Applying the whole photo with no crop stored is not an edit.
+        let mut g = one_photo(Arc::new(Memory(Default::default())));
+        let _ = g.open(0);
+        let _ = g.update(Message::CropTool(true));
+        let _ = g.update(Message::CropApply);
+        assert!(g
+            .lightbox
+            .as_ref()
+            .unwrap()
+            .stack
+            .as_ref()
+            .unwrap()
+            .journal_is_empty());
+    }
+
+    #[test]
+    fn straighten_previews_without_a_journal_entry_and_commits_one_on_release() {
+        let store = Arc::new(Memory(Default::default()));
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        let saved = || store.0.lock().unwrap().clone();
+        let _ = g.update(Message::StraightenPanel(true));
+        assert!(g.lightbox.as_ref().unwrap().straighten);
+
+        let _ = g.update(Message::Slide(OpKind::Straighten, 3.04));
+        let _ = g.update(Message::Slide(OpKind::Straighten, 3.26));
+        let lb = g.lightbox.as_ref().unwrap();
+        assert_eq!(lb.drag, Some(Op::Straighten(3.3)), "rounded to a tenth");
+        assert!(lb.stack.as_ref().unwrap().journal_is_empty());
+        assert!(saved().journal_is_empty());
+        let _ = g.update(Message::Commit);
+        assert_eq!(saved().ops(), [Op::Straighten(3.3)]);
+        assert_eq!(saved().journal().len(), 1);
+
+        // Out of range values are not offered by the slider; the ends hold.
+        let _ = g.update(Message::Slide(OpKind::Straighten, 45.0));
+        assert_eq!(
+            g.lightbox.as_ref().unwrap().drag,
+            Some(Op::Straighten(45.0))
+        );
+        let _ = g.update(Message::Slide(OpKind::Straighten, 90.0));
+        assert_eq!(g.lightbox.as_ref().unwrap().drag, None, "past the bound");
+        let _ = g.update(Message::Slide(OpKind::Straighten, -45.0));
+        let _ = g.update(Message::Commit);
+        assert_eq!(saved().ops(), [Op::Straighten(-45.0)]);
+
+        // Zero removes the op rather than storing it.
+        let _ = g.update(Message::Slide(OpKind::Straighten, 0.04));
+        let _ = g.update(Message::Commit);
+        assert!(saved().get(OpKind::Straighten).is_none());
+        assert_eq!(saved().journal().len(), 3);
+        // Zero with nothing stored is not an edit.
+        let _ = g.update(Message::Slide(OpKind::Straighten, 0.0));
+        let _ = g.update(Message::Commit);
+        assert_eq!(saved().journal().len(), 3);
+
+        // Reset is one commit back to zero; undo brings the angle back.
+        let _ = g.update(Message::Slide(OpKind::Straighten, 7.5));
+        let _ = g.update(Message::Commit);
+        let _ = g.update(Message::Reset(OpKind::Straighten));
+        assert!(saved().get(OpKind::Straighten).is_none());
+        let _ = g.update(Message::Undo);
+        assert_eq!(saved().ops(), [Op::Straighten(7.5)]);
+    }
+
+    #[test]
+    fn the_straighten_panel_reads_the_stored_angle_on_open() {
+        let store = Arc::new(Memory(Default::default()));
+        store.0.lock().unwrap().set(Op::Straighten(-2.5)).unwrap();
+        let mut g = one_photo(store);
+        let _ = g.open(0);
+        let lb = g.lightbox.as_ref().unwrap();
+        assert_eq!(value_of(lb, OpKind::Straighten), -2.5);
+        // A fresh photo reads zero.
+        let mut g = one_photo(Arc::new(Memory(Default::default())));
+        let _ = g.open(0);
+        assert_eq!(
+            value_of(g.lightbox.as_ref().unwrap(), OpKind::Straighten),
+            0.0
+        );
+    }
+
+    #[test]
+    fn crop_and_straighten_survive_a_save_and_reload() {
+        let store = Arc::new(Memory(Default::default()));
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        let _ = g.update(Message::CropTool(true));
+        drag_on_stage(&mut g, (1.0, 1.0), (0.7, 0.6));
+        let _ = g.update(Message::CropApply);
+        let _ = g.update(Message::Slide(OpKind::Straighten, -4.2));
+        let _ = g.update(Message::Commit);
+        let saved = store.0.lock().unwrap().clone();
+        assert_eq!(saved.ops().len(), 2);
+        // The sidecar text of each op reads back to the same op.
+        for op in saved.ops() {
+            let text = op.serialize_value();
+            assert_eq!(Op::parse(op.kind(), &text).unwrap(), op, "{text}");
+        }
+        // Reopened through the store, both are on the stack and the tool.
+        let _ = g.close();
+        let _ = g.open(0);
+        let lb = g.lightbox.as_ref().unwrap();
+        assert_eq!(lb.stack.as_ref().unwrap().ops(), saved.ops());
+        assert_eq!(value_of(lb, OpKind::Straighten), -4.2);
+        let _ = g.update(Message::CropTool(true));
+        let Some(Op::Crop(want)) = saved.get(OpKind::Crop) else {
+            panic!("no crop saved")
+        };
+        assert_eq!(crop_of(&g), Some(want));
+    }
+
+    #[test]
+    fn leaving_a_photo_or_the_tab_exits_crop_and_straighten() {
+        let mut g = one_photo(Arc::new(Memory(Default::default())));
+        let _ = g.open(0);
+        let _ = g.update(Message::CropTool(true));
+        let _ = g.update(Message::Tab(EditTab::Tuning));
+        assert_eq!(crop_of(&g), None, "another tab cancels the crop");
+        let _ = g.update(Message::CropTool(true));
+        let _ = g.update(Message::StraightenPanel(true));
+        assert_eq!(crop_of(&g), None, "the two tools do not overlap");
+        let _ = g.update(Message::CropTool(true));
+        assert!(!g.lightbox.as_ref().unwrap().straighten);
+        let _ = g.update(Message::StraightenPanel(true));
+        let _ = g.close();
+        let _ = g.open(0);
+        let lb = g.lightbox.as_ref().unwrap();
+        assert!(lb.crop.is_none() && !lb.straighten && lb.crop_grab.is_none());
+        // With the tool closed, its messages are inert.
+        let _ = g.update(Message::CropApply);
+        let _ = g.update(Message::CropReset);
+        assert!(g.lightbox.as_ref().unwrap().crop.is_none());
+    }
+
+    #[test]
     fn folders_that_do_not_cover_the_entries_fall_back_to_one() {
         let f = |range: Range<usize>| Folder {
             name: "f".into(),
@@ -3605,5 +5493,266 @@ mod tests {
         assert_eq!(folders_covering(&[f(0..2), f(3..5)], 5).len(), 1, "a gap");
         assert_eq!(folders_covering(&[f(0..2)], 5).len(), 1, "short");
         assert_eq!(folders_covering(&[], 3)[0].range, 0..3);
+    }
+
+    #[test]
+    fn the_metrics_line_follows_every_resize_and_clamps_a_dragged_rail() {
+        let (mut g, _) = Gallery::new(Config {
+            title: String::new(),
+            entries: Vec::new(),
+            folders: Vec::new(),
+            loader: Arc::new(Budgeted(std::sync::Mutex::new(64))),
+            edits: Arc::new(Memory(Default::default())),
+            workers: 1,
+            smoke: false,
+            edit_script: Vec::new(),
+            prefs_path: None,
+            performance: Performance::default(),
+            window: None,
+            snapshot: None,
+        });
+        let mut lines = Vec::new();
+        for size in [Size::new(1280.0, 800.0), Size::new(2560.0, 1440.0)] {
+            let _ = g.update(Message::Resized(size));
+            let m = Metrics::new(size, g.metrics.scale_factor);
+            assert_eq!(g.metrics, m);
+            let want = format!(
+                "menu={} toolbar={} rail={} header={} strip={} tray={} gutter={} icon={}",
+                m.menu_h, m.toolbar_h, m.rail_w, m.header_h, m.strip_h, m.tray_h, m.gutter, m.icon
+            );
+            assert_eq!(g.metrics_line(), want);
+            lines.push(want);
+        }
+        assert_ne!(lines[0], lines[1]);
+
+        // A rail dragged wide on a big window cannot outgrow a small one.
+        g.panel_w = Some(g.metrics.rail_max);
+        let _ = g.update(Message::Resized(Size::new(1280.0, 800.0)));
+        assert_eq!(g.rail_width(), g.metrics.rail_max);
+        assert!(g.rail_width() <= 384.0 + f32::EPSILON);
+    }
+
+    /// A gallery over one photo `a.png`, edits held in `store`.
+    fn one_photo(store: Arc<Memory>) -> Gallery {
+        Gallery::new(Config {
+            title: String::new(),
+            entries: vec![Entry {
+                path: "a.png".into(),
+                caption: "a.png".into(),
+            }],
+            folders: Vec::new(),
+            loader: Arc::new(Budgeted(std::sync::Mutex::new(64))),
+            edits: store,
+            workers: 1,
+            smoke: false,
+            edit_script: Vec::new(),
+            prefs_path: None,
+            performance: Performance::default(),
+            window: None,
+            snapshot: None,
+        })
+        .0
+    }
+
+    #[test]
+    fn stripped_export_label_says_the_colour_profile_was_kept() {
+        let mut g = one_photo(Arc::new(Memory(Default::default())));
+        let _ = g.open(0);
+        let serial = g.lightbox.as_ref().unwrap().serial;
+        let out = || Ok(PathBuf::from("/out/a-edited.png"));
+
+        let _ = g.update(Message::Exported(serial, out(), MetadataChoice::Strip));
+        let status = g.lightbox.as_ref().unwrap().status.clone();
+        assert!(status.contains("metadata stripped"), "{status}");
+        assert!(status.contains("colour profile kept"), "{status}");
+
+        let _ = g.update(Message::Exported(serial, out(), MetadataChoice::Keep));
+        let status = g.lightbox.as_ref().unwrap().status.clone();
+        assert!(status.starts_with("Exported to "), "{status}");
+        assert!(!status.contains("strip"), "{status}");
+    }
+
+    #[test]
+    fn stripped_album_summary_says_the_colour_profile_was_kept() {
+        let mut g = one_photo(Arc::new(Memory(Default::default())));
+        let result = |metadata| AlbumResult {
+            photo: "a.png".into(),
+            metadata,
+            outcome: Ok(PathBuf::from("/out/a.png")),
+        };
+        let _ = g.batch_done(Batch::Album, vec![result(MetadataChoice::Strip)]);
+        assert!(g
+            .album_status
+            .contains("1 with metadata stripped, colour profile kept"));
+        let _ = g.batch_done(Batch::Album, vec![result(MetadataChoice::Keep)]);
+        assert!(!g.album_status.contains("strip"), "{}", g.album_status);
+    }
+
+    #[test]
+    fn rotating_from_the_grid_refreshes_the_thumbnail_without_turning_it_twice() {
+        let store = Arc::new(Memory(Default::default()));
+        let mut g = one_photo(store);
+        g.visible = Visible {
+            width: 900.0,
+            top: 0.0,
+            height: 400.0,
+        };
+        g.slots[0] = Slot::Ready(to_thumb(Decoded {
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4],
+        }));
+        g.ready = 1;
+        g.select(0);
+        let _ = g.update(Message::Rotate(RotateDir::Right));
+        assert_eq!(g.turns[0], 1, "the stored turn is still tracked");
+        assert_eq!(
+            CellSource::quarter_turns(&g, 0),
+            0,
+            "the rendered thumbnail already carries the turn"
+        );
+        assert!(
+            !matches!(g.slots[0], Slot::Ready(_)),
+            "the stale thumbnail is dropped and asked for again"
+        );
+        assert_eq!(g.ready, 0);
+    }
+
+    /// A gallery over `a.png` and `b.png` with the grid laid out and both
+    /// thumbnails ready, `w` pixels wide for `a` and `w + 1` for `b`.
+    fn two_ready(store: Arc<Memory>, w: u32) -> Gallery {
+        let entry = |n: &str| Entry {
+            path: n.into(),
+            caption: n.into(),
+        };
+        let (mut g, _) = Gallery::new(Config {
+            title: String::new(),
+            entries: vec![entry("a.png"), entry("b.png")],
+            folders: Vec::new(),
+            loader: Arc::new(Budgeted(std::sync::Mutex::new(64))),
+            edits: store,
+            workers: 1,
+            smoke: false,
+            edit_script: Vec::new(),
+            prefs_path: None,
+            performance: Performance::default(),
+            window: None,
+            snapshot: None,
+        });
+        g.visible = Visible {
+            width: 900.0,
+            top: 0.0,
+            height: 400.0,
+        };
+        for (i, w) in [w, w + 1].into_iter().enumerate() {
+            g.slots[i] = Slot::Ready(to_thumb(Decoded {
+                width: w,
+                height: 1,
+                rgba: vec![0; 4 * w as usize],
+            }));
+        }
+        g.ready = 2;
+        g
+    }
+
+    #[test]
+    fn closing_the_edit_screen_without_an_edit_keeps_the_grid_thumbnail() {
+        let mut g = two_ready(Arc::new(Memory(Default::default())), 1);
+        let _ = g.open(0);
+        let _ = g.close();
+        assert!(matches!(g.slots[0], Slot::Ready(_)), "nothing to re-render");
+        assert_eq!(g.ready, 2);
+    }
+
+    #[test]
+    fn closing_after_a_saved_edit_renders_the_grid_thumbnail_again() {
+        let mut g = two_ready(Arc::new(Memory(Default::default())), 1);
+        let _ = g.open(0);
+        let _ = g.update(Message::Slide(OpKind::Exposure, 0.5));
+        assert!(
+            !g.lightbox.as_ref().unwrap().edited,
+            "not saved until released"
+        );
+        // Closing records the unreleased drag, which counts.
+        let _ = g.close();
+        assert!(
+            !matches!(g.slots[0], Slot::Ready(_)),
+            "dropped and asked for"
+        );
+        assert!(
+            matches!(g.slots[1], Slot::Ready(_)),
+            "the neighbour is untouched"
+        );
+    }
+
+    #[test]
+    fn a_button_edit_and_a_rotation_both_mark_the_photo_edited() {
+        let mut g = two_ready(Arc::new(Memory(Default::default())), 1);
+        let _ = g.open(0);
+        let _ = g.update(Message::Reset(OpKind::FillLight));
+        assert!(
+            !g.lightbox.as_ref().unwrap().edited,
+            "a no-op saves nothing"
+        );
+        let _ = g.update(Message::Rotate(RotateDir::Right));
+        assert!(g.lightbox.as_ref().unwrap().edited);
+        let _ = g.close();
+        assert!(!matches!(g.slots[0], Slot::Ready(_)));
+    }
+
+    #[test]
+    fn an_undo_that_saves_marks_the_photo_edited() {
+        let store = Arc::new(Memory(Default::default()));
+        let mut stack = EditStack::new();
+        stack.set(Op::Exposure(1.0)).unwrap();
+        *store.0.lock().unwrap() = stack;
+        let mut g = two_ready(store, 1);
+        let _ = g.open(0);
+        assert!(
+            !g.lightbox.as_ref().unwrap().edited,
+            "opening is not editing"
+        );
+        let _ = g.update(Message::Undo);
+        assert!(g.lightbox.as_ref().unwrap().edited);
+        let _ = g.update(Message::Redo);
+        let _ = g.close();
+        assert!(!matches!(g.slots[0], Slot::Ready(_)));
+    }
+
+    #[test]
+    fn the_filmstrip_shows_the_open_photos_preview_and_the_others_thumbnails() {
+        let mut g = two_ready(Arc::new(Memory(Default::default())), 1);
+        let _ = g.open(0);
+        let serial = g.lightbox.as_ref().unwrap().serial;
+        fn lb(g: &Gallery) -> &Lightbox {
+            g.lightbox.as_ref().unwrap()
+        }
+        let width = |t: Option<&Thumb>| t.map(|t| t.width);
+
+        // Before a render the open photo falls back to its slot.
+        assert_eq!(width(g.strip_thumb(lb(&g), 0)), Some(1));
+
+        let px = |w: u32| Decoded {
+            width: w,
+            height: 1,
+            rgba: vec![0; 4 * w as usize],
+        };
+        let _ = g.update(Message::Rendered(
+            serial,
+            Some(Arc::new(Render {
+                image: px(4),
+                mean: 0.0,
+                hash: 0,
+                ms: 0.0,
+                histogram: Box::new([[0; HIST_BINS]; 3]),
+                small: px(7),
+                effects: Vec::new(),
+                proxy: None,
+            })),
+        ));
+        assert_eq!(width(g.strip_thumb(lb(&g), 0)), Some(7), "the preview");
+        assert_eq!(width(g.strip_thumb(lb(&g), 1)), Some(2), "the slot");
+        g.slots[1] = Slot::Empty;
+        assert!(g.strip_thumb(lb(&g), 1).is_none());
     }
 }

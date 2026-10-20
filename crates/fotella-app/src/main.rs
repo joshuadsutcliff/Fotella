@@ -29,6 +29,8 @@
 mod edits;
 #[cfg(test)]
 mod fixtures;
+#[cfg(test)]
+mod thumb_bench;
 mod thumbs;
 
 use std::collections::BTreeMap;
@@ -51,9 +53,12 @@ const USAGE: &str = "usage: fotella <folder> [--index <file.sqlite>] [--thumbs <
      labels=on|off,captions=on|off,prefs,window=<W>x<H>|full,screenshot=<file.png>,\
      perf,perf=backend:auto|cpu|gpu,perf=budget:<MiB>|default,perf=workers:<n>|default,panel=open|close,\
      filllight=<0..1>,highlights=<-1..1>,shadows=<-1..1>,colortemperature=<-1..1>,sharpen=<0..2>,sepia=<0..1>,\
-     saturation=<0..2>,tint=<rrggbb>:<0..1>,filmgrain=<0..1>[:<seed>],neutral=<x>:<y>,reset=<op>,drag=<op>:<value>,\
+     saturation=<0..2>,tint=<rrggbb>:<0..1>,filteredbw=<rrggbb>:<0..1>,focalbw=<0..1>:<size>:<sharpness>:<cx>:<cy>,softfocus=<0..1>:<size>:<sharpness>:<cx>:<cy>,glow=<0..1>:<radius>,graduatedtint=<rrggbb>:<0..1>:<shade>:<feather>:<split>,filmgrain=<0..1>[:<seed>],neutral=<x>:<y>,reset=<op>,drag=<op>:<value>,\
      effect=sharpen|sepia|bw|warmify|filmgrain|tint|saturation|softfocus|glow|filteredbw|focalbw|graduatedtint]";
 /// The presentation preferences' file name, beside the index and thumbnails.
+/// Where the presentation preferences lived before they joined the settings
+/// file, beside the index and thumbnails; read once to migrate them.
+const LEGACY_PREFS_FILE: &str = "presentation.ini";
 /// Must match the edge the gallery requests thumbnails at, or every request
 /// bypasses the cache.
 const THUMB_EDGE: u32 = gallery::THUMB_EDGE;
@@ -192,6 +197,10 @@ fn main() -> Result<()> {
             .map_or(String::new(), |r| format!(" ({r})"))
     );
 
+    // One settings file for both halves of the toolbar settings menu.
+    let prefs_path = args.prefs.unwrap_or(settings_path_for_prefs);
+    migrate_presentation(&prefs_path);
+
     let t = Instant::now();
     let loader = Arc::new(
         ThumbLoader::open(&thumbs_dir, THUMB_EDGE, &settings)
@@ -204,20 +213,17 @@ fn main() -> Result<()> {
         settings.memory_budget_mb
     );
 
+    let edits = Arc::new(SidecarEdits::new());
     gallery::run(gallery::Config {
         title: format!("fotella: {} ({} photos)", root.display(), entries.len()),
         entries,
         folders,
         loader: loader.clone(),
-        edits: Arc::new(SidecarEdits),
+        edits: edits.clone(),
         workers,
         smoke: args.smoke,
         edit_script: args.edit_script,
-        prefs_path: Some(match args.prefs {
-            Some(p) => p,
-            // One settings file for both halves of the toolbar settings menu.
-            None => settings_path_for_prefs.clone(),
-        }),
+        prefs_path: Some(prefs_path),
         performance: gallery::Performance {
             settings,
             path: Some(settings_path),
@@ -227,6 +233,7 @@ fn main() -> Result<()> {
         snapshot: Some(save_png),
     })?;
 
+    println!("sidecar parses: {}", edits.parses());
     let s = loader.finish().context("cannot flush thumbnail cache")?;
     println!(
         "thumbnail cache: {} hits, {} misses, {} generated, {} failed, {} entries",
@@ -247,8 +254,9 @@ fn main() -> Result<()> {
 /// The performance settings at `path`, and why they could not be read if
 /// they could not. A missing file is the first run, not an error.
 fn read_settings(path: &Path) -> (fotella_core::PerformanceSettings, Option<String>) {
-    match fotella_core::try_load(path) {
-        Ok(s) => (s, None),
+    // The one settings file: its performance half, flat or unified.
+    match fotella_core::Settings::try_load(path) {
+        Ok(s) => (s.performance, None),
         Err(fotella_core::SettingsLoadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
             (fotella_core::load(path), None)
         }
@@ -335,6 +343,8 @@ struct AlbumPass {
 /// scan, the way a user reopening the folder would.
 fn album_check(root: &Path, index_path: &Path, passes: usize) -> Result<Vec<AlbumPass>> {
     let mut reports = Vec::new();
+    // One store for every pass, so its sidecar cache sees every write.
+    let edits = SidecarEdits::new();
     for pass in 0..=passes {
         let photos: Vec<PathBuf> = scan_and_index(root, index_path)?
             .into_iter()
@@ -348,7 +358,7 @@ fn album_check(root: &Path, index_path: &Path, passes: usize) -> Result<Vec<Albu
                 .iter()
                 .map(|p| (p.clone(), MetadataChoice::Keep))
                 .collect();
-            for r in export_album(&SidecarEdits, &plan) {
+            for r in export_album(&edits, &plan) {
                 match r.outcome {
                     Ok(out) => written.push(out),
                     Err(e) => failed.push(format!("{}: {e}", r.photo.display())),
@@ -467,6 +477,36 @@ fn cache_dir() -> Result<PathBuf> {
     let dir = cache.join("fotella");
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     Ok(dir)
+}
+
+/// Carry button-label and caption choices saved before the settings were
+/// unified into `prefs`. They lived in `presentation.ini` in the cache
+/// directory, and before the rename in the `grainfold` one beside it. A
+/// failure is reported and the app opens with what it has.
+fn migrate_presentation(prefs: &Path) {
+    let Ok(cache) = cache_dir() else { return };
+    let legacy = [cache.join(LEGACY_PREFS_FILE)].into_iter().chain(
+        cache
+            .parent()
+            .map(|c| c.join("grainfold").join(LEGACY_PREFS_FILE)),
+    );
+    for ini in legacy {
+        match fotella_ui::prefs::Presentation::migrate_legacy(&ini, prefs) {
+            Ok(Some(_)) => {
+                println!(
+                    "presentation preferences: {} -> {}",
+                    ini.display(),
+                    prefs.display()
+                );
+                return;
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!(
+                "presentation preferences: cannot migrate {}: {e}",
+                ini.display()
+            ),
+        }
+    }
 }
 
 /// FNV-1a, so the index file name for a folder is stable across builds.

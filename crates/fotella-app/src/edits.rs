@@ -7,6 +7,12 @@
 //! writes a temporary file in the same folder and renames it over, so a crash
 //! mid-save leaves the old sidecar whole rather than half written.
 //!
+//! The grid loads a stack per thumbnail, so each sidecar's parse is cached per
+//! folder and trusted only while the file's mtime and length both match the
+//! stat taken before it was read. A save writes through: the store keeps the
+//! ini it just renamed into place. An outside write that changes neither
+//! length nor mtime tick goes unseen until the next change.
+//!
 //! Export decodes the original at full resolution, applies the stack and
 //! writes `<stem>-fotella.<ext>` into the album's marked export directory,
 //! `<album>/fotella-exports/`, or `<stem>-fotella-2.<ext>` and so on when
@@ -23,12 +29,17 @@
 //! retried stripped, because that would silently drop what the user asked to
 //! keep.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
-use fotella_catalog::PicasaIni;
+use fotella_catalog::{is_export_directory, PicasaIni};
 use fotella_edit::EditStack;
 use fotella_export::{
     ensure_export_directory, export_rgba_with_metadata, ExportError, ExportFormat, MetadataPolicy,
+    EXPORT_DIR_NAME, EXPORT_MARKER_NAME,
 };
 use fotella_ui::edit::{EditStore, MetadataChoice};
 
@@ -38,26 +49,122 @@ const SIDECAR: &str = ".picasa.ini";
 /// Export names tried before giving up, `-fotella` through `-fotella-999`.
 const EXPORT_NAMES: u32 = 999;
 
-pub struct SidecarEdits;
+/// The store over every folder's `.picasa.ini`. It keeps each sidecar it has
+/// parsed, so a grid of N thumbnails in one folder parses that file once, not
+/// N times. See the module docs for when an entry is trusted.
+#[derive(Default)]
+pub struct SidecarEdits {
+    /// One slot per sidecar path. The map lock is held only to fetch or insert
+    /// a slot; the slot lock is held across stat, read and parse, so racing
+    /// cold misses on one folder parse once.
+    slots: Mutex<HashMap<PathBuf, Slot>>,
+    parses: AtomicU64,
+}
+
+type Slot = Arc<Mutex<Option<Entry>>>;
+
+/// A parsed sidecar and the stat it is valid for.
+struct Entry {
+    ini: Arc<PicasaIni>,
+    mtime: SystemTime,
+    len: u64,
+}
+
+impl SidecarEdits {
+    pub fn new() -> SidecarEdits {
+        SidecarEdits::default()
+    }
+
+    /// How many times a sidecar has been parsed from disk. A save's own write
+    /// does not count: the store keeps what it wrote.
+    pub fn parses(&self) -> u64 {
+        self.parses.load(Ordering::Relaxed)
+    }
+
+    fn slot(&self, sidecar: &Path) -> Slot {
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        slots.entry(sidecar.to_path_buf()).or_default().clone()
+    }
+
+    /// The sidecar's current parse, from `entry` if the file still has the
+    /// mtime and length it was parsed at, else read and parsed afresh. The
+    /// entry is keyed by the stat taken before the read, so a write that races
+    /// the read leaves an entry that misses next time rather than a stale hit.
+    /// A missing file is an empty sidecar and is not cached. A failure clears
+    /// the entry.
+    fn current(&self, sidecar: &Path, entry: &mut Option<Entry>) -> Result<Arc<PicasaIni>, String> {
+        let stat = match std::fs::metadata(sidecar) {
+            Ok(m) => m,
+            Err(e) => {
+                *entry = None;
+                return if e.kind() == std::io::ErrorKind::NotFound {
+                    Ok(Arc::new(PicasaIni::default()))
+                } else {
+                    Err(format!("cannot read {}: {e}", sidecar.display()))
+                };
+            }
+        };
+        let mtime = stat.modified().ok();
+        if let (Some(e), Some(mtime)) = (entry.as_ref(), mtime) {
+            if e.mtime == mtime && e.len == stat.len() {
+                return Ok(e.ini.clone());
+            }
+        }
+        *entry = None;
+        let ini = Arc::new(read_ini(sidecar)?);
+        self.parses.fetch_add(1, Ordering::Relaxed);
+        if let Some(mtime) = mtime {
+            *entry = Some(Entry {
+                ini: ini.clone(),
+                mtime,
+                len: stat.len(),
+            });
+        }
+        Ok(ini)
+    }
+}
 
 impl EditStore for SidecarEdits {
     fn load(&self, photo: &Path) -> Result<EditStack, String> {
         let (sidecar, name) = locate(photo)?;
-        let ini = read_ini(&sidecar)?;
+        let slot = self.slot(&sidecar);
+        let ini = {
+            let mut entry = slot.lock().unwrap_or_else(|e| e.into_inner());
+            self.current(&sidecar, &mut entry)?
+        };
         fotella_edit::read_stack(&ini, name).map_err(|e| format!("{}: {e}", sidecar.display()))
     }
 
+    /// Read-modify-write under the folder's slot lock. A successful write is
+    /// kept as the entry, stat after the rename, so our own write never has to
+    /// be noticed through its mtime; a failed one clears the entry.
     fn save(&self, photo: &Path, stack: &EditStack) -> Result<(), String> {
         let (sidecar, name) = locate(photo)?;
-        let mut ini = read_ini(&sidecar)?;
+        let slot = self.slot(&sidecar);
+        let mut entry = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ini = (*self.current(&sidecar, &mut entry)?).clone();
         fotella_edit::write_stack(&mut ini, name, stack);
+        let text = ini.to_string_lossless();
         let tmp = sidecar.with_file_name(format!("{SIDECAR}.fotella-{}.tmp", std::process::id()));
-        std::fs::write(&tmp, ini.to_string_lossless())
+        *entry = None;
+        std::fs::write(&tmp, &text)
             .and_then(|()| std::fs::rename(&tmp, &sidecar))
             .map_err(|e| {
                 let _ = std::fs::remove_file(&tmp);
                 format!("cannot write {}: {e}", sidecar.display())
-            })
+            })?;
+        // Keep the write only if the file on disk is the size we wrote; a
+        // different size means someone else got in after the rename.
+        if let Ok(stat) = std::fs::metadata(&sidecar) {
+            if let (Ok(mtime), true) = (stat.modified(), stat.len() == text.len() as u64) {
+                *entry = Some(Entry {
+                    ini: Arc::new(ini),
+                    mtime,
+                    len: stat.len(),
+                });
+            }
+        }
+        Ok(())
     }
 
     fn export(
@@ -75,7 +182,23 @@ impl EditStore for SidecarEdits {
             .ok_or("photo has no file name")?
             .to_string_lossy();
         let album = photo.parent().ok_or("photo has no folder")?;
-        let exports = ensure_export_directory(album).map_err(|e| e.to_string())?;
+        // A photo already inside a marked export directory exports into that
+        // directory; creating `fotella-exports` within it would nest forever.
+        let (exports, created) = if is_export_directory(album) {
+            (album.to_path_buf(), false)
+        } else {
+            let existed = album.join(EXPORT_DIR_NAME).exists();
+            let dir = ensure_export_directory(album).map_err(|e| e.to_string())?;
+            (dir, !existed)
+        };
+        // A failed export must not leave behind the directory it created.
+        // `remove_dir` is non-recursive, so anything else in there keeps it.
+        let discard = |exports: &Path| {
+            if created {
+                let _ = std::fs::remove_file(exports.join(EXPORT_MARKER_NAME));
+                let _ = std::fs::remove_dir(exports);
+            }
+        };
         let ext = photo
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
@@ -99,7 +222,10 @@ impl EditStore for SidecarEdits {
             match export_rgba_with_metadata(width, height, &rgba, format, &out, policy) {
                 Ok(()) => return Ok(out),
                 Err(ExportError::DestinationExists { .. }) => continue,
-                Err(e) => return Err(explain(&e, metadata)),
+                Err(e) => {
+                    discard(&exports);
+                    return Err(explain(&e, metadata));
+                }
             }
         }
         Err(format!("{EXPORT_NAMES} exports of {stem} already exist"))
@@ -157,7 +283,6 @@ fn read_ini(sidecar: &Path) -> Result<PicasaIni, String> {
 mod tests {
     use super::*;
     use fotella_edit::Op;
-    use fotella_export::EXPORT_DIR_NAME;
 
     fn tempdir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("gf-edits-{name}-{}", std::process::id()));
@@ -181,10 +306,10 @@ mod tests {
         let picasa = "[a.png]\r\nstar=yes\r\n[.album:x]\r\nname=Trip\r\n";
         std::fs::write(dir.join(SIDECAR), picasa).unwrap();
 
-        let mut stack = SidecarEdits.load(&p).unwrap();
+        let mut stack = SidecarEdits::new().load(&p).unwrap();
         assert!(stack.is_empty() && stack.journal_is_empty());
         stack.set(Op::Exposure(1.5)).unwrap();
-        SidecarEdits.save(&p, &stack).unwrap();
+        SidecarEdits::new().save(&p, &stack).unwrap();
         drop(stack);
 
         // Nothing carried over but the file: a new store, a new read.
@@ -193,7 +318,7 @@ mod tests {
             text.starts_with(picasa),
             "Picasa's own lines are untouched:\n{text}"
         );
-        let mut again = SidecarEdits.load(&p).unwrap();
+        let mut again = SidecarEdits::new().load(&p).unwrap();
         assert_eq!(
             again.get(fotella_edit::OpKind::Exposure),
             Some(Op::Exposure(1.5))
@@ -201,8 +326,8 @@ mod tests {
         assert_eq!(again.journal().len(), 1);
         assert!(again.undo().unwrap().is_some());
         assert!(again.is_empty());
-        SidecarEdits.save(&p, &again).unwrap();
-        let undone = SidecarEdits.load(&p).unwrap();
+        SidecarEdits::new().save(&p, &again).unwrap();
+        let undone = SidecarEdits::new().load(&p).unwrap();
         assert!(undone.is_empty() && undone.journal_is_empty());
         assert!(!dir.read_dir().unwrap().any(|e| e
             .unwrap()
@@ -212,14 +337,133 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    fn exposure(v: f32) -> EditStack {
+        let mut stack = EditStack::new();
+        stack.set(Op::Exposure(v)).unwrap();
+        stack
+    }
+
+    fn exposure_of(stack: &EditStack) -> Option<Op> {
+        stack.get(fotella_edit::OpKind::Exposure)
+    }
+
+    /// `n` photos `p0.png`.. with a Picasa key each and a stack on every one.
+    fn folder_of(name: &str, n: usize) -> (PathBuf, Vec<PathBuf>) {
+        let dir = tempdir(name);
+        let mut ini = PicasaIni::parse("");
+        let paths: Vec<PathBuf> = (0..n)
+            .map(|i| {
+                let file = format!("p{i}.png");
+                fotella_edit::write_stack(&mut ini, &file, &exposure(0.5));
+                photo(&dir, &file)
+            })
+            .collect();
+        let mut text: String = (0..n)
+            .map(|i| format!("[p{i}.png]\r\nstar=yes\r\n"))
+            .collect();
+        text.push_str(&ini.to_string_lossless());
+        std::fs::write(dir.join(SIDECAR), text).unwrap();
+        (dir, paths)
+    }
+
+    #[test]
+    fn a_folder_of_photos_parses_its_sidecar_once() {
+        let (dir, paths) = folder_of("parse-once", 200);
+        let store = SidecarEdits::new();
+        for p in &paths {
+            assert_eq!(
+                exposure_of(&store.load(p).unwrap()),
+                Some(Op::Exposure(0.5))
+            );
+        }
+        assert_eq!(store.parses(), 1);
+
+        // Eight threads on a cold cache still make one parse.
+        let cold = SidecarEdits::new();
+        std::thread::scope(|s| {
+            for t in 0..8 {
+                let (cold, paths) = (&cold, &paths);
+                s.spawn(move || {
+                    for p in paths.iter().skip(t) {
+                        assert!(!cold.load(p).unwrap().is_empty());
+                    }
+                });
+            }
+        });
+        assert_eq!(cold.parses(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_save_writes_through_and_the_next_load_sees_it_without_a_reparse() {
+        let (dir, paths) = folder_of("write-through", 3);
+        let store = SidecarEdits::new();
+        assert_eq!(
+            exposure_of(&store.load(&paths[0]).unwrap()),
+            Some(Op::Exposure(0.5))
+        );
+        store.save(&paths[0], &exposure(1.25)).unwrap();
+        assert_eq!(
+            exposure_of(&store.load(&paths[0]).unwrap()),
+            Some(Op::Exposure(1.25))
+        );
+        assert_eq!(
+            exposure_of(&store.load(&paths[1]).unwrap()),
+            Some(Op::Exposure(0.5)),
+            "a neighbour keeps its own stack"
+        );
+        assert_eq!(store.parses(), 1, "the save kept what it wrote");
+        // What was kept is what is on disk.
+        let fresh = SidecarEdits::new();
+        assert_eq!(
+            exposure_of(&fresh.load(&paths[0]).unwrap()),
+            Some(Op::Exposure(1.25))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_outside_write_of_a_different_size_is_seen_by_the_next_load() {
+        let (dir, paths) = folder_of("outside", 2);
+        let store = SidecarEdits::new();
+        assert!(!store.load(&paths[0]).unwrap().is_empty());
+        std::fs::write(dir.join(SIDECAR), "[p0.png]\nstar=yes\n").unwrap();
+        assert!(store.load(&paths[0]).unwrap().is_empty());
+        assert_eq!(store.parses(), 2);
+        std::fs::remove_file(dir.join(SIDECAR)).unwrap();
+        assert!(store.load(&paths[0]).unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_thumbnail_load_after_a_save_never_returns_the_old_stack() {
+        let (dir, paths) = folder_of("stale", 2);
+        let store = SidecarEdits::new();
+        // The grid has thumbnailed both photos.
+        for p in &paths {
+            store.load(p).unwrap();
+        }
+        store.save(&paths[1], &exposure(-0.75)).unwrap();
+        // The next thumbnail for that photo, and for its neighbour.
+        assert_eq!(
+            exposure_of(&store.load(&paths[1]).unwrap()),
+            Some(Op::Exposure(-0.75))
+        );
+        assert_eq!(
+            exposure_of(&store.load(&paths[0]).unwrap()),
+            Some(Op::Exposure(0.5))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_non_utf8_sidecar_is_an_error_and_is_not_rewritten() {
         let dir = tempdir("latin1");
         let p = photo(&dir, "a.png");
         let bytes = b"[a.png]\r\ncaption=caf\xe9\r\n";
         std::fs::write(dir.join(SIDECAR), bytes).unwrap();
-        assert!(SidecarEdits.load(&p).is_err());
-        assert!(SidecarEdits.save(&p, &EditStack::new()).is_err());
+        assert!(SidecarEdits::new().load(&p).is_err());
+        assert!(SidecarEdits::new().save(&p, &EditStack::new()).is_err());
         assert_eq!(std::fs::read(dir.join(SIDECAR)).unwrap(), bytes);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -232,7 +476,7 @@ mod tests {
         let mut stack = EditStack::new();
         stack.set(Op::Exposure(1.0)).unwrap();
 
-        let first = SidecarEdits
+        let first = SidecarEdits::new()
             .export(&p, &stack, MetadataChoice::Keep)
             .unwrap();
         let exports = dir.join(EXPORT_DIR_NAME);
@@ -241,7 +485,7 @@ mod tests {
             exports.join("a-fotella.png"),
             "into the export directory, not beside the photo"
         );
-        let second = SidecarEdits
+        let second = SidecarEdits::new()
             .export(&p, &stack, MetadataChoice::Strip)
             .unwrap();
         assert_eq!(
@@ -289,7 +533,7 @@ mod tests {
         std::fs::write(exports.join("b-fotella.jpg"), b"someone else's").unwrap();
         let mut stack = EditStack::new();
         stack.set(Op::Exposure(0.5)).unwrap();
-        SidecarEdits.save(&photos[0], &stack).unwrap();
+        SidecarEdits::new().save(&photos[0], &stack).unwrap();
 
         for marks in [[false; 4], [false, true, false, true], [true; 4]] {
             let plan: Vec<_> = photos
@@ -297,7 +541,7 @@ mod tests {
                 .zip(marks)
                 .map(|(p, m)| (p.clone(), if m { Strip } else { Keep }))
                 .collect();
-            for (r, marked) in export_album(&SidecarEdits, &plan).iter().zip(marks) {
+            for (r, marked) in export_album(&SidecarEdits::new(), &plan).iter().zip(marks) {
                 let out = r.outcome.as_ref().unwrap();
                 let (exif, xmp) = metadata(out);
                 if marked {
@@ -343,7 +587,7 @@ mod tests {
         );
         std::fs::write(&p, &bytes).unwrap();
 
-        let err = SidecarEdits
+        let err = SidecarEdits::new()
             .export(&p, &EditStack::new(), MetadataChoice::Keep)
             .unwrap_err();
         assert!(err.contains("not exported"), "{err}");
@@ -351,6 +595,67 @@ mod tests {
             !dir.join(EXPORT_DIR_NAME).join("a-fotella.png").exists(),
             "no stripped copy was written instead"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A PNG whose XMP cannot be carried, so a Keep export fails.
+    fn unreadable_metadata_photo(dir: &Path) -> PathBuf {
+        let p = photo(dir, "a.png");
+        let mut bytes = std::fs::read(&p).unwrap();
+        let iend = bytes.len() - 12;
+        bytes.splice(
+            iend..iend,
+            crate::fixtures::png_chunk(b"iTXt", b"XML:com.adobe.xmp\0\x01\0\0\0not zlib"),
+        );
+        std::fs::write(&p, &bytes).unwrap();
+        p
+    }
+
+    #[test]
+    fn exporting_from_inside_an_export_directory_does_not_nest_another() {
+        let dir = tempdir("nested");
+        let exports = ensure_export_directory(&dir).unwrap();
+        let p = photo(&exports, "a.png");
+
+        let out = SidecarEdits::new()
+            .export(&p, &EditStack::new(), MetadataChoice::Keep)
+            .unwrap();
+        assert_eq!(out, exports.join("a-fotella.png"));
+        assert!(
+            !exports.join(EXPORT_DIR_NAME).exists(),
+            "no export directory nested inside the export directory"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_keep_export_leaves_no_export_directory() {
+        let dir = tempdir("failed-keep");
+        let p = unreadable_metadata_photo(&dir);
+        SidecarEdits::new()
+            .export(&p, &EditStack::new(), MetadataChoice::Keep)
+            .unwrap_err();
+        assert!(
+            !dir.join(EXPORT_DIR_NAME).exists(),
+            "a failed export left an empty export directory behind"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_export_leaves_a_pre_existing_export_directory_untouched() {
+        let dir = tempdir("failed-keep-existing");
+        let exports = ensure_export_directory(&dir).unwrap();
+        std::fs::write(exports.join("earlier-fotella.jpg"), b"earlier").unwrap();
+        let p = unreadable_metadata_photo(&dir);
+        SidecarEdits::new()
+            .export(&p, &EditStack::new(), MetadataChoice::Keep)
+            .unwrap_err();
+        assert_eq!(
+            std::fs::read(exports.join("earlier-fotella.jpg")).unwrap(),
+            b"earlier"
+        );
+        assert!(exports.join(fotella_export::EXPORT_MARKER_NAME).is_file());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

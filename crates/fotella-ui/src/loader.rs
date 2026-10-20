@@ -16,6 +16,8 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use iced::futures::channel::mpsc::UnboundedSender;
 
+use crate::edit::EditStore;
+
 /// Decoded RGBA8 pixels.
 #[derive(Debug, Clone)]
 pub struct Decoded {
@@ -110,6 +112,7 @@ pub struct Pipeline {
     shared: Arc<Shared>,
     paths: Arc<[PathBuf]>,
     loader: Arc<dyn Loader>,
+    edits: Option<Arc<dyn EditStore>>,
     max_edge: u32,
     tx: UnboundedSender<Loaded>,
 }
@@ -118,6 +121,7 @@ impl Pipeline {
     pub fn new(
         paths: Arc<[PathBuf]>,
         loader: Arc<dyn Loader>,
+        edits: Option<Arc<dyn EditStore>>,
         max_edge: u32,
         workers: usize,
         tx: UnboundedSender<Loaded>,
@@ -137,6 +141,7 @@ impl Pipeline {
             shared,
             paths,
             loader,
+            edits,
             max_edge,
             tx,
         };
@@ -151,16 +156,17 @@ impl Pipeline {
         let mut q = self.shared.queue.lock().unwrap();
         q.target = n.max(1);
         while q.alive < q.target {
-            let (shared, paths, loader, tx) = (
+            let (shared, paths, loader, edits, tx) = (
                 self.shared.clone(),
                 self.paths.clone(),
                 self.loader.clone(),
+                self.edits.clone(),
                 self.tx.clone(),
             );
             let max_edge = self.max_edge;
             std::thread::Builder::new()
                 .name(format!("gf-load-{}", q.spawned))
-                .spawn(move || work(&shared, &paths, &*loader, max_edge, &tx))
+                .spawn(move || work(&shared, &paths, &*loader, edits.as_deref(), max_edge, &tx))
                 .expect("spawn loader thread");
             q.alive += 1;
             q.spawned += 1;
@@ -199,10 +205,37 @@ impl Drop for Pipeline {
     }
 }
 
+/// The thumbnail as the photo's edit stack leaves it, through the same
+/// render as export. The rendered thumbnail is never cached, because a stack
+/// changes without the file, and the stack is loaded from the store on every
+/// call; a store may cache the sidecar parse behind that. A stack that will not
+/// load, or an empty one, leaves the raw decode.
+fn render_edits(edits: Option<&dyn EditStore>, path: &Path, d: Decoded) -> Decoded {
+    let Some(stack) = edits
+        .and_then(|e| e.load(path).ok())
+        .filter(|s| !s.is_empty())
+    else {
+        return d;
+    };
+    let (width, height, rgba) = fotella_edit::apply(
+        &stack,
+        d.width,
+        d.height,
+        &d.rgba,
+        fotella_edit::source_fingerprint(path).unwrap_or(0),
+    );
+    Decoded {
+        width,
+        height,
+        rgba,
+    }
+}
+
 fn work(
     shared: &Shared,
     paths: &[PathBuf],
     loader: &dyn Loader,
+    edits: Option<&dyn EditStore>,
     max_edge: u32,
     tx: &UnboundedSender<Loaded>,
 ) {
@@ -225,7 +258,17 @@ fn work(
             }
         };
         let msg = if relevant {
-            Loaded::Done(index, loader.load(&paths[index], max_edge))
+            let decoded = loader.load(&paths[index], max_edge);
+            // A decode can take long enough for the user to scroll past; a
+            // render for a photo nobody will see is skipped.
+            if shared.queue.lock().unwrap().window.contains(&index) {
+                Loaded::Done(
+                    index,
+                    decoded.map(|d| render_edits(edits, &paths[index], d)),
+                )
+            } else {
+                Loaded::Skipped(index)
+            }
         } else {
             Loaded::Skipped(index)
         };
@@ -276,7 +319,7 @@ mod tests {
     #[test]
     fn every_request_gets_exactly_one_answer_and_errors_are_reported() {
         let (tx, mut rx) = mpsc::unbounded();
-        let p = Pipeline::new(paths(20), Arc::new(Fake), 8, 4, tx);
+        let p = Pipeline::new(paths(20), Arc::new(Fake), None, 8, 4, tx);
         let items: Vec<usize> = (0..20).collect();
         p.request(&items, 0..20);
         let got = collect(&mut rx, 20);
@@ -305,7 +348,7 @@ mod tests {
     fn items_outside_the_window_are_skipped_not_decoded() {
         let (tx, mut rx) = mpsc::unbounded();
         // Queue before any worker exists so the window change is seen first.
-        let p = Pipeline::new(paths(10), Arc::new(Fake), 8, 1, tx);
+        let p = Pipeline::new(paths(10), Arc::new(Fake), None, 8, 1, tx);
         {
             let mut q = p.shared.queue.lock().unwrap();
             q.stack.extend([0, 1, 2, 7, 8]);
@@ -327,7 +370,7 @@ mod tests {
     #[test]
     fn newest_request_is_served_first() {
         let (tx, mut rx) = mpsc::unbounded();
-        let p = Pipeline::new(paths(10), Arc::new(Fake), 8, 1, tx);
+        let p = Pipeline::new(paths(10), Arc::new(Fake), None, 8, 1, tx);
         {
             let mut q = p.shared.queue.lock().unwrap();
             q.window = 0..10;
@@ -360,7 +403,7 @@ mod tests {
     #[test]
     fn the_pool_resizes_while_running_and_keeps_every_request() {
         let (tx, mut rx) = mpsc::unbounded();
-        let p = Pipeline::new(paths(40), Arc::new(Fake), 8, 4, tx);
+        let p = Pipeline::new(paths(40), Arc::new(Fake), None, 8, 4, tx);
         assert_eq!(p.workers(), (4, 4));
         p.set_workers(1);
         assert_eq!(p.workers().0, 1);
@@ -379,5 +422,98 @@ mod tests {
         // Zero is clamped to one thread, never none.
         p.set_workers(0);
         assert!(eventually(|| p.workers() == (1, 1)), "{:?}", p.workers());
+    }
+
+    use crate::edit::MetadataChoice;
+    use fotella_edit::{EditStack, Op};
+
+    /// A loader whose pixels are a gradient, so an edit visibly changes them.
+    struct Gradient;
+    impl Loader for Gradient {
+        fn load(&self, _: &Path, _: u32) -> Result<Decoded, String> {
+            let rgba = (0..4 * 4)
+                .flat_map(|i| [(i * 16) as u8, 200, 30, 255])
+                .collect();
+            Ok(Decoded {
+                width: 4,
+                height: 4,
+                rgba,
+            })
+        }
+    }
+
+    /// Holds one stack for every photo.
+    struct Stored(EditStack);
+    impl EditStore for Stored {
+        fn load(&self, _: &Path) -> Result<EditStack, String> {
+            Ok(self.0.clone())
+        }
+        fn save(&self, _: &Path, _: &EditStack) -> Result<(), String> {
+            Ok(())
+        }
+        fn export(&self, _: &Path, _: &EditStack, _: MetadataChoice) -> Result<PathBuf, String> {
+            Err("no export in this test".into())
+        }
+    }
+
+    #[test]
+    fn grid_thumbnail_renders_the_edit_stack() {
+        let mut stack = EditStack::new();
+        stack.set(Op::Saturation(0.0)).unwrap();
+        let raw = Gradient.load(Path::new("p0"), 8).unwrap();
+        let want = fotella_edit::apply(
+            &stack,
+            raw.width,
+            raw.height,
+            &raw.rgba,
+            fotella_edit::source_fingerprint(Path::new("p0")).unwrap_or(0),
+        );
+        assert_ne!(want.2, raw.rgba, "the edit must change the pixels");
+
+        let (tx, mut rx) = mpsc::unbounded();
+        let store: Arc<dyn EditStore> = Arc::new(Stored(stack));
+        let p = Pipeline::new(paths(1), Arc::new(Gradient), Some(store), 8, 1, tx);
+        p.request(&[0], 0..1);
+        match collect(&mut rx, 1).remove(0) {
+            Loaded::Done(0, Ok(d)) => {
+                assert_eq!((d.width, d.height), (want.0, want.1));
+                assert_eq!(d.rgba, want.2, "the thumbnail is the export's render");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// Blocks inside `load` until the test lets it go.
+    struct Gated {
+        decoded: Mutex<std::sync::mpsc::Sender<()>>,
+        go: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+    impl Loader for Gated {
+        fn load(&self, path: &Path, max_edge: u32) -> Result<Decoded, String> {
+            self.decoded.lock().unwrap().send(()).unwrap();
+            self.go.lock().unwrap().recv().unwrap();
+            Gradient.load(path, max_edge)
+        }
+    }
+
+    #[test]
+    fn an_item_that_leaves_the_window_during_decode_is_skipped_not_rendered() {
+        let (dtx, drx) = std::sync::mpsc::channel();
+        let (gtx, grx) = std::sync::mpsc::channel();
+        let gated = Gated {
+            decoded: Mutex::new(dtx),
+            go: Mutex::new(grx),
+        };
+        let mut stack = EditStack::new();
+        stack.set(Op::Saturation(0.0)).unwrap();
+        let (tx, mut rx) = mpsc::unbounded();
+        let store: Arc<dyn EditStore> = Arc::new(Stored(stack));
+        let p = Pipeline::new(paths(10), Arc::new(gated), Some(store), 8, 1, tx);
+        p.request(&[0], 0..1);
+        drx.recv().unwrap();
+        // The user scrolls away while the decode is running.
+        p.shared.queue.lock().unwrap().window = 5..6;
+        gtx.send(()).unwrap();
+        assert!(matches!(collect(&mut rx, 1).remove(0), Loaded::Skipped(0)));
     }
 }

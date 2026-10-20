@@ -27,7 +27,8 @@ use iced::{mouse, Alignment, Color, ContentFit, Element, Length};
 
 use super::shell::{band, off_slider, NO_WEB};
 use super::{
-    value_of, Effect, Gallery, Lightbox, Message, Slot, EFFECTS, HIST_BINS, TINT_SWATCHES,
+    value_of, Effect, FocalField, Gallery, GradField, Lightbox, Message, Slot, EFFECTS,
+    FILTER_SWATCHES, HIST_BINS, TINT_SWATCHES,
 };
 use crate::edit::EditTab;
 use crate::icons::{icon, Glyph};
@@ -38,18 +39,12 @@ use fotella_edit::{Op, OpKind};
 /// The Basic Fixes tools other than Fill Light, in capture order, with why
 /// each is disabled.
 const BASIC: [(&str, &str); 9] = [
-    (
-        "Crop",
-        "The engine has a crop op; the crop rectangle tool is not built yet",
-    ),
-    (
-        "Straighten",
-        "The engine has a straighten op; its slider panel is not built yet",
-    ),
-    ("Redeye", "No redeye engine yet"),
+    ("Crop", NO_PICK),
+    ("Straighten", NO_PICK),
+    ("Redeye", NO_PICK),
     ("I'm Feeling Lucky", "No automatic fix engine yet"),
-    ("Auto Contrast", "No automatic contrast analysis yet"),
-    ("Auto Color", "No automatic colour analysis yet"),
+    ("Auto Contrast", NO_PICK),
+    ("Auto Color", NO_PICK),
     ("Retouch", "No retouch engine yet"),
     ("Text", "No text overlay engine yet"),
     (
@@ -120,15 +115,18 @@ impl Gallery {
         ];
         c.extend(EditTab::ALL.map(|t| on(t.label())));
         c.extend(MORE_TABS.map(|(n, why, _)| off(n, why)));
-        c.extend(BASIC.map(|(n, why)| off(n, why)));
+        c.extend(BASIC.map(|(n, why)| {
+            if matches!(n, "Redeye" | "Auto Contrast" | "Auto Color") {
+                maybe(n, editable && lb.base.is_some(), why)
+            } else {
+                off(n, why)
+            }
+        }));
         c.push(maybe("Fill Light", editable, NO_EDIT));
         c.extend(TUNING.map(|(n, _)| maybe(n, editable, NO_EDIT)));
         c.push(maybe(PICKER, editable && lb.base.is_some(), NO_PICK));
         c.push(off(AUTO_TUNING.0, AUTO_TUNING.1));
-        c.extend(EFFECTS.map(|(n, effect)| match effect {
-            Effect::Off(why) => off(n, why),
-            Effect::Apply(_) | Effect::Slider(_) => maybe(n, editable, NO_EDIT),
-        }));
+        c.extend(EFFECTS.map(|(n, _)| maybe(n, editable, NO_EDIT)));
         c.push(Control {
             name: "Undo",
             why: undo.err(),
@@ -239,13 +237,13 @@ impl Gallery {
         let cells = self.shown[start..(start + 4).min(self.shown.len())]
             .iter()
             .map(|&i| {
-                let thumb: Element<'_, Message> = match &self.slots[i] {
-                    Slot::Ready(t) => image(t.handle.clone())
+                let thumb: Element<'_, Message> = match self.strip_thumb(lb, i) {
+                    Some(t) => image(t.handle.clone())
                         .width(w)
                         .height(h)
                         .content_fit(ContentFit::Cover)
                         .into(),
-                    _ => space().width(w).height(h).into(),
+                    None => space().width(w).height(h).into(),
                 };
                 let current = i == lb.index;
                 button(thumb)
@@ -371,6 +369,71 @@ impl Gallery {
         (w, (w * 0.66).round())
     }
 
+    /// A tool tile that works when `press` is `Some`, and is otherwise drawn
+    /// disabled with `why` on hover. The red-eye tile shows as armed.
+    fn live_tile<'a>(
+        &'a self,
+        lb: &'a Lightbox,
+        name: &'a str,
+        why: &'a str,
+        press: Option<Message>,
+    ) -> Element<'a, Message> {
+        let Some(press) = press else {
+            return self.tile(lb, name, why);
+        };
+        let m = self.m();
+        let (w, h) = self.tile_icon();
+        let armed = match name {
+            "Redeye" => lb.red_eye,
+            "Crop" => lb.crop.is_some(),
+            "Straighten" => lb.straighten,
+            _ => false,
+        };
+        let icon: Element<'_, Message> = match &lb.small {
+            Some(t) => image(t.handle.clone())
+                .width(w)
+                .height(h)
+                .content_fit(ContentFit::Cover)
+                .into(),
+            None => space().width(w).height(h).into(),
+        };
+        let tip = match name {
+            "Redeye" if armed => "Redeye: click to stop; drag a box around each red eye",
+            "Redeye" => "Redeye: click, then drag a box around each red eye",
+            "Crop" if armed => "Crop: click to cancel",
+            "Crop" => "Crop: drag a rectangle to keep, then Apply",
+            "Straighten" if armed => "Straighten: click to close the panel",
+            "Straighten" => "Straighten: level a tilted horizon",
+            "Auto Contrast" => "Auto Contrast: stretch the photo to its full tonal range",
+            _ => "Auto Color: remove the overall colour cast",
+        };
+        self.hint(
+            button(
+                column![
+                    container(icon).style(move |_| container::Style::default().border(
+                        iced::Border {
+                            width: if armed { 2.0 } else { 0.0 },
+                            color: theme::SELECTION,
+                            radius: 0.0.into(),
+                        }
+                    )),
+                    text(name)
+                        .size(m.text.small)
+                        .color(theme::TOOL_TEXT)
+                        .center()
+                ]
+                .spacing(m.pad * 0.5)
+                .align_x(Alignment::Center),
+            )
+            .on_press(press)
+            .width(Length::Fill)
+            .padding([m.pad, m.hairline])
+            .style(theme::tool),
+            tip.to_string(),
+            Position::Right,
+        )
+    }
+
     /// A disabled tool tile: the current photo as its icon, dimmed, and the
     /// tool's name, with the reason on hover.
     fn tile<'a>(&'a self, lb: &'a Lightbox, name: &'a str, why: &'a str) -> Element<'a, Message> {
@@ -486,6 +549,43 @@ impl Gallery {
         .into()
     }
 
+    /// One effect shape slider over 0 to 1: its name left, its value right,
+    /// the slider under; off, with the reason on hover, when editing is off.
+    fn shape_slider<'a>(
+        &'a self,
+        lb: &'a Lightbox,
+        name: &'a str,
+        v: f32,
+        on_move: impl Fn(f32) -> Message + 'a,
+    ) -> Element<'a, Message> {
+        let m = self.m();
+        let control: Element<'_, Message> = if lb.stack.is_ok() {
+            slider(0.0..=1.0, v, on_move)
+                .step(0.01f32)
+                .on_release(Message::Commit)
+                .into()
+        } else {
+            self.hint(
+                off_slider(v, m.side_w - m.gutter * 2.0, m),
+                format!("{name}: {NO_EDIT}"),
+                Position::Top,
+            )
+        };
+        column![
+            row![
+                text(name).size(m.text.body),
+                space().width(Length::Fill),
+                text(format!("{v:.2}"))
+                    .size(m.text.small)
+                    .color(theme::HIST_TEXT),
+            ]
+            .align_y(Alignment::Center),
+            control,
+        ]
+        .spacing(m.pad)
+        .into()
+    }
+
     fn fill_light<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
         self.op_slider(lb, "Fill Light", OpKind::FillLight)
     }
@@ -493,9 +593,23 @@ impl Gallery {
     fn basic_fixes<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
         let m = self.m();
         let grid = column(BASIC.chunks(3).map(|three| {
-            row(three.iter().map(|&(name, why)| self.tile(lb, name, why)))
-                .spacing(m.pad)
-                .into()
+            row(three.iter().map(|&(name, why)| {
+                let live = lb.stack.is_ok() && lb.base.is_some();
+                let press = match name {
+                    "Crop" => Some(Message::CropTool(lb.crop.is_none())),
+                    "Straighten" => Some(Message::StraightenPanel(!lb.straighten)),
+                    "Redeye" => Some(Message::RedEyeTool(!lb.red_eye)),
+                    "Auto Contrast" => Some(Message::AutoContrast),
+                    "Auto Color" => Some(Message::AutoColor),
+                    _ => None,
+                };
+                match press {
+                    Some(msg) => self.live_tile(lb, name, why, live.then_some(msg)),
+                    None => self.tile(lb, name, why),
+                }
+            }))
+            .spacing(m.pad)
+            .into()
         }))
         .spacing(m.pad * 2.0);
         let (w, h) = self.tile_icon();
@@ -507,13 +621,130 @@ impl Gallery {
                 .into(),
             None => space().width(w).height(h).into(),
         };
-        column![
-            grid,
+        let mut col = column![grid].spacing(m.pad * 3.0);
+        if let Some(r) = lb.crop {
+            col = col.push(self.crop_panel(r));
+        }
+        if lb.straighten {
+            col = col.push(self.straighten_panel(lb));
+        }
+        col.push(
             row![icon, self.fill_light(lb)]
                 .spacing(m.pad * 2.0)
-                .align_y(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .into()
+    }
+
+    /// The crop tool's panel: the rectangle as percentages of the photo, and
+    /// Apply, Reset and Cancel.
+    fn crop_panel<'a>(&'a self, r: fotella_edit::CropRect) -> Element<'a, Message> {
+        let m = self.m();
+        let pct = |v: f32| (v * 100.0).round();
+        column![
+            text("Crop").size(m.text.body),
+            text(format!(
+                "Keeping {}% x {}% of the photo, from {}% across and {}% down",
+                pct(r.w),
+                pct(r.h),
+                pct(r.x),
+                pct(r.y)
+            ))
+            .size(m.text.small)
+            .color(theme::HIST_TEXT),
+            row![
+                self.small_button("Apply", Some(Message::CropApply), ""),
+                self.small_button(
+                    "Reset",
+                    (!r.is_full()).then_some(Message::CropReset),
+                    "The crop already keeps the whole photo"
+                ),
+                self.small_button("Cancel", Some(Message::CropTool(false)), ""),
+            ]
+            .spacing(m.pad),
         ]
-        .spacing(m.pad * 3.0)
+        .spacing(m.pad)
+        .into()
+    }
+
+    /// The Straighten panel: degrees from -45 to 45 in tenths, and a reset.
+    fn straighten_panel<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
+        let m = self.m();
+        let b = OpKind::Straighten
+            .bounds()
+            .expect("straighten is a scalar op");
+        let v = value_of(lb, OpKind::Straighten);
+        column![
+            row![
+                text("Straighten").size(m.text.body),
+                space().width(Length::Fill),
+                text(format!("{v:+.1} deg"))
+                    .size(m.text.small)
+                    .color(theme::HIST_TEXT),
+                self.small_button(
+                    "Reset",
+                    (v != b.identity).then_some(Message::Reset(OpKind::Straighten)),
+                    AT_NEUTRAL
+                ),
+            ]
+            .spacing(m.pad)
+            .align_y(Alignment::Center),
+            slider(b.min..=b.max, v, |v| Message::Slide(OpKind::Straighten, v))
+                .step(0.1f32)
+                .on_release(Message::Commit),
+        ]
+        .spacing(m.pad)
+        .into()
+    }
+
+    /// The crop rectangle over the `w` by `h` photo: the outside dimmed, the
+    /// box outlined, a square on each corner.
+    fn crop_overlay<'a>(&self, r: fotella_edit::CropRect, w: f32, h: f32) -> Element<'a, Message> {
+        use iced::alignment::{Horizontal, Vertical};
+        let dim = |w: f32, h: f32| {
+            container(space())
+                .width(w.max(0.0))
+                .height(h.max(0.0))
+                .style(|_| container::Style::default().background(theme::INK.scale_alpha(0.55)))
+        };
+        let (x, y, bw, bh) = (r.x * w, r.y * h, r.w * w, r.h * h);
+        let grip = |hx: Horizontal, vy: Vertical| {
+            container(container(space().width(8.0).height(8.0)).style(|_| {
+                container::Style::default()
+                    .background(theme::SELECTION_INNER)
+                    .border(iced::Border {
+                        color: theme::INK,
+                        width: 1.0,
+                        radius: 0.0.into(),
+                    })
+            }))
+            .width(bw)
+            .height(bh)
+            .align_x(hx)
+            .align_y(vy)
+        };
+        let frame = stack![
+            container(space().width(bw).height(bh)).style(|_| container::Style::default().border(
+                iced::Border {
+                    color: theme::SELECTION_INNER,
+                    width: 1.0,
+                    radius: 0.0.into(),
+                }
+            )),
+            grip(Horizontal::Left, Vertical::Top),
+            grip(Horizontal::Right, Vertical::Top),
+            grip(Horizontal::Left, Vertical::Bottom),
+            grip(Horizontal::Right, Vertical::Bottom),
+        ]
+        .width(bw)
+        .height(bh);
+        column![
+            dim(w, y),
+            row![dim(x, bh), frame, dim(w - x - bw, bh)],
+            dim(w, h - y - bh),
+        ]
+        .width(w)
+        .height(h)
         .into()
     }
 
@@ -522,7 +753,7 @@ impl Gallery {
         container(space().width(size).height(size))
             .style(move |_| {
                 container::Style::default()
-                    .background(Color::from_rgb8(c[0], c[1], c[2]))
+                    .background(theme::swatch(c))
                     .border(iced::Border {
                         radius: (size / 2.0).into(),
                         width: if ring { 2.0 } else { 1.0 },
@@ -584,8 +815,8 @@ impl Gallery {
     }
 
     /// The twelve effects in a three-column grid, each showing its render of
-    /// the current photo where it has an engine, and under the grid the
-    /// controls of the effect last pressed.
+    /// the current photo, and under the grid the controls of the effect last
+    /// pressed.
     fn effects<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
         let m = self.m();
         let (_, h) = self.tile_icon();
@@ -600,7 +831,7 @@ impl Gallery {
                     .into(),
                 None => space().height(h).into(),
             };
-            let live = editable && !matches!(effect, Effect::Off(_));
+            let live = editable;
             let b = button(
                 column![
                     preview,
@@ -621,7 +852,6 @@ impl Gallery {
             .style(theme::tab(lb.effect == Some(e)))
             .on_press_maybe(live.then_some(Message::Effect(e)));
             let tip = match effect {
-                Effect::Off(why) => format!("{name}: {why}"),
                 _ if !editable => format!("{name}: {NO_EDIT}"),
                 Effect::Apply(_) => format!("{name}: applies at once; Undo takes it off"),
                 Effect::Slider(_) => format!("{name}: opens its controls below"),
@@ -637,8 +867,9 @@ impl Gallery {
     }
 
     /// The controls of the effect last pressed: its amount slider, Tint's
-    /// colour swatches, Film Grain's seed, or for B&W and Warmify, whether
-    /// the photo has it and a reset.
+    /// colour swatches, Filtered B&W's filter swatches, Focal B&W's and Soft
+    /// Focus's four shape sliders, Glow's radius, Film Grain's seed, or
+    /// for B&W and Warmify, whether the photo has it and a reset.
     fn effect_controls<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
         let m = self.m();
         let Some(e) = lb.effect else {
@@ -646,7 +877,6 @@ impl Gallery {
         };
         let (name, effect) = EFFECTS[e];
         match effect {
-            Effect::Off(_) => space().into(),
             Effect::Apply(op) => {
                 let kind = op.kind();
                 let on = lb.stack.as_ref().is_ok_and(|s| s.get(kind) == Some(op));
@@ -675,6 +905,71 @@ impl Gallery {
                             .into()
                     });
                     col = col.push(row(swatches).spacing(m.pad));
+                }
+                if kind == OpKind::FilteredBw {
+                    let size = (m.icon * 1.1).round();
+                    let swatches = FILTER_SWATCHES.map(|c| -> Element<'a, Message> {
+                        button(self.well(c, size, c == lb.filter))
+                            .padding(0)
+                            .style(|_, _| button::Style::default())
+                            .on_press_maybe(lb.stack.is_ok().then_some(Message::FilterColour(c)))
+                            .into()
+                    });
+                    col = col.push(row(swatches).spacing(m.pad));
+                }
+                if kind == OpKind::FocalBw {
+                    let [cx, cy] = lb.focal.centre();
+                    for (name, field, v) in [
+                        ("Size", FocalField::Size, lb.focal.size()),
+                        ("Sharpness", FocalField::Sharpness, lb.focal.sharpness()),
+                        ("Centre X", FocalField::CentreX, cx),
+                        ("Centre Y", FocalField::CentreY, cy),
+                    ] {
+                        col = col.push(
+                            self.shape_slider(lb, name, v, move |v| Message::FocalShape(field, v)),
+                        );
+                    }
+                }
+                if kind == OpKind::SoftFocus {
+                    let [cx, cy] = lb.soft.centre();
+                    for (name, field, v) in [
+                        ("Size", FocalField::Size, lb.soft.size()),
+                        ("Sharpness", FocalField::Sharpness, lb.soft.sharpness()),
+                        ("Centre X", FocalField::CentreX, cx),
+                        ("Centre Y", FocalField::CentreY, cy),
+                    ] {
+                        col = col.push(
+                            self.shape_slider(lb, name, v, move |v| Message::SoftShape(field, v)),
+                        );
+                    }
+                }
+                if kind == OpKind::Glow {
+                    col = col.push(self.shape_slider(
+                        lb,
+                        "Radius",
+                        lb.glow.radius(),
+                        Message::GlowRadius,
+                    ));
+                }
+                if kind == OpKind::GraduatedTint {
+                    let size = (m.icon * 1.1).round();
+                    let swatches = TINT_SWATCHES.map(|c| -> Element<'a, Message> {
+                        button(self.well(c, size, c == lb.grad_colour))
+                            .padding(0)
+                            .style(|_, _| button::Style::default())
+                            .on_press_maybe(lb.stack.is_ok().then_some(Message::GradColour(c)))
+                            .into()
+                    });
+                    col = col.push(row(swatches).spacing(m.pad));
+                    for (name, field, v) in [
+                        ("Shade", GradField::Shade, lb.grad.shade()),
+                        ("Feather", GradField::Feather, lb.grad.feather()),
+                        ("Split", GradField::Split, lb.grad.split()),
+                    ] {
+                        col = col.push(
+                            self.shape_slider(lb, name, v, move |v| Message::GradShape(field, v)),
+                        );
+                    }
                 }
                 if kind == OpKind::FilmGrain {
                     let stored = lb.stack.as_ref().is_ok_and(|s| {
@@ -712,11 +1007,7 @@ impl Gallery {
                     .max()
                     .unwrap_or(1)
                     .max(1) as f32;
-                let colours = [
-                    Color::from_rgba(0.9, 0.3, 0.3, 0.6),
-                    Color::from_rgba(0.3, 0.75, 0.3, 0.6),
-                    Color::from_rgba(0.35, 0.5, 1.0, 0.6),
-                ];
+                let colours = [theme::HIST_RED, theme::HIST_GREEN, theme::HIST_BLUE];
                 let layers = (0..3).map(|c| {
                     let colour = colours[c];
                     row((0..HIST_BINS).map(|b| {
@@ -794,11 +1085,28 @@ impl Gallery {
                     .clamp(0.01, 1.0);
                 let (w, h) = (t.width as f32 * s, t.height as f32 * s);
                 let img = image(t.handle.clone()).width(w).height(h);
-                let img: Element<'_, Message> = if lb.picking {
+                let img: Element<'_, Message> = if let Some(r) = lb.crop {
+                    mouse_area(stack![img, self.crop_overlay(r, w, h)].width(w).height(h))
+                        .interaction(mouse::Interaction::Crosshair)
+                        .on_move(move |p| Message::Hover(p.x / w, p.y / h))
+                        .on_press(Message::CropPress)
+                        .on_release(Message::CropRelease)
+                        // Leaving the stage ends the grab, so a release off
+                        // the stage cannot leave the rectangle following.
+                        .on_exit(Message::CropRelease)
+                        .into()
+                } else if lb.picking {
                     mouse_area(img)
                         .interaction(mouse::Interaction::Crosshair)
                         .on_move(move |p| Message::Hover(p.x / w, p.y / h))
                         .on_press(Message::StageClick)
+                        .into()
+                } else if lb.red_eye {
+                    mouse_area(img)
+                        .interaction(mouse::Interaction::Crosshair)
+                        .on_move(move |p| Message::Hover(p.x / w, p.y / h))
+                        .on_press(Message::RedEyePress)
+                        .on_release(Message::RedEyeRelease)
                         .into()
                 } else {
                     img.into()
@@ -810,9 +1118,12 @@ impl Gallery {
             }
             (Some(Err(e)), _) => text(format!("Could not open this photo: {e}"))
                 .size(m.text.body)
-                .color(Color::WHITE)
+                .color(theme::STAGE_TEXT)
                 .into(),
-            (None, _) => text("Loading").size(m.text.body).color(Color::WHITE).into(),
+            (None, _) => text("Loading")
+                .size(m.text.body)
+                .color(theme::STAGE_TEXT)
+                .into(),
         };
         container(photo)
             .center(Length::Fill)

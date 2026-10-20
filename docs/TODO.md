@@ -7,18 +7,11 @@ The running list. Newest instructions from Josh are at the top of each section, 
 - [ ] **Scale, alignment and sizing across the whole program** (Josh, 2026-10-17). Every element measured
       against the real Picasa captures and expressed as a scalable metric, not a magic number. Must be
       user-friendly and respond dynamically to display resolution and window size.
-- [ ] **Palette matches Picasa** (Josh, 2026-10-17). The captures are pale grey with a blue selection, a muted
-      blue strip and green primary actions. fotella is currently dark, which is the largest remaining visual
-      difference.
-- [ ] **Icon buttons by default, text togglable** (Josh, 2026-10-17). Picasa uses icons. A toolbar settings menu
-      toggles the labels on.
-- [ ] **Filename captions off by default** (Josh, 2026-10-17), togglable in the same toolbar settings menu.
-- [ ] **Toolbar settings menu.** The home for the two toggles above, and for performance settings.
+  - [x] Layout sizes come from one `Metrics` set that is rebuilt on every window resize.
+  - [ ] Fixed pixel values still in the UI moved into the metrics: scrollbar width, tooltip gap, the
+        edit-screen paddings and spacings.
+  - [ ] Every element checked against the captures.
 - [ ] Icons to replace text buttons throughout, matching the captures.
-- [ ] Folder rows carry their per-folder icon, per the capture.
-- [ ] Effect tiles preview the current photo for all twelve, not three.
-- [ ] Grid should not show file-name captions by default, per the capture.
-- [ ] Selecting a folder should scroll the grid to it, as Picasa does, rather than filter to it.
 
 ## Performance
 
@@ -36,8 +29,15 @@ the figure originally claimed (622 ms against 275 to 294 ms), and that discrepan
 
 - [ ] Printing, including the 17 layouts Picasa carried.
 - [ ] Tuning beyond exposure: fill light, highlights, shadows, colour temperature, neutral colour picker.
-- [ ] The twelve effects. Three have real ops today (B&W, Warmify, Saturation); nine do not.
-- [ ] Basic Fixes tools: crop, straighten, red eye, auto contrast, auto colour, retouch, text.
+- [ ] Basic Fixes tools:
+  - [ ] Crop: the engine op exists; the crop rectangle tool is not built.
+  - [ ] Straighten: the engine op exists; its slider panel is not built.
+  - [x] Auto contrast: `levels(black,white)` in linear light, from 0.5% luma percentiles; a no-op on an image that already spans its range.
+  - [x] Auto colour: grey-world in linear light, stored as an ordinary `neutralbalance`, gains clamped to [0.5, 2]; a no-op within 0.02 of neutral.
+  - [x] Red eye, manual: dragged regions (up to 8) and strength stored as `redeye(...)`, feathered elliptical mask.
+  - [ ] Red eye, automatic detector.
+  - [ ] Retouch.
+  - [ ] Text.
 - [ ] RAW decode with colour management.
 - [ ] Video playback.
 - [ ] Face recognition, local, with named faces feeding the People collection.
@@ -53,19 +53,14 @@ the figure originally claimed (622 ms against 275 to 294 ms), and that discrepan
 
 ## Known defects
 
-- [ ] **Film grain is not stable and round 11's claim that it was is wrong.** `fotella-image/src/ops.rs:229`
-      seeds the grain from an FNV-1a hash of the OPERATION'S INPUT BUFFER rather than the source photo. Two
-      consequences, both confirmed by reading the code: changing an earlier operation reshuffles the grain, and
-      a downscaled preview hashes differently from a full-size export, so preview and export never agree.
-      Round 11 reported the opposite. Fix: seed from the source photo's identity, not the op's input.
-- [ ] Grid thumbnails do not show edits; only the preview and the export do.
-- [ ] The label on a stripped export does not mention the colour profile was kept.
-- [ ] Opening `fotella-exports` itself as a library root nests another export directory inside it.
-- [ ] A metadata-read failure under Keep leaves an empty export directory behind.
 - [ ] Untested: whether Picasa itself tolerates a Unix-ended sidecar. All three voters agreed this can wait.
+- [ ] Parity note, not a bug: a neutral Filtered B&W does not match the plain B&W (saturation 0) result, because Filtered B&W is linear-light Rec.709 and the legacy saturation kernel is gamma-encoded Rec.601. This stays true until the legacy tile migrates behind sidecar versioning.
 
 ## Closed
 
+- [x] Film grain seeded from the op's input buffer: fixed in `7c6ccf0`, which seeds it from
+      `render.rs::source_fingerprint` (path and length) at every call site; pinned by
+      `film_grain_follows_the_source_not_the_buffer`.
 - [x] `.picasa.ini` line endings: unanimous council decision, CRLF for new content.
 - [x] Redo, persisting across restarts.
 - [x] Export metadata carry or strip, per photo.
@@ -75,3 +70,22 @@ the figure originally claimed (622 ms against 275 to 294 ms), and that discrepan
 - [x] Strip marks persisted to the sidecar.
 - [x] Picasa library shell: menu bar, toolbar, left rail, grid headers, bottom bar.
 - [x] Edit screen with the three left-hand tabs.
+- [x] The twelve effects. All twelve have real ops and none is missing: Sharpen, Sepia, B&W, Warmify, Film
+      Grain, Tint, Saturation, Soft Focus, Glow, Filtered B&W, Focal B&W, Graduated Tint.
+- [x] Effect tiles preview the current photo for all twelve.
+- [x] **Palette matches Picasa** (Josh, 2026-10-17). The captures are pale grey with a blue selection, a muted
+      blue strip and green primary actions. fotella is currently dark, which is the largest remaining visual
+      difference.
+- [x] **Icon buttons by default, text togglable** (Josh, 2026-10-17). Picasa uses icons. A toolbar settings menu
+      toggles the labels on.
+- [x] **Filename captions off by default** (Josh, 2026-10-17), togglable in the same toolbar settings menu.
+- [x] **Toolbar settings menu.** The home for the two toggles above, and for performance settings.
+- [x] Folder rows carry their per-folder icon, per the capture.
+- [x] Grid should not show file-name captions by default, per the capture.
+- [x] Selecting a folder should scroll the grid to it, as Picasa does, rather than filter to it.
+- [x] Grid thumbnails do not show edits; only the preview and the export do.
+- [x] The label on a stripped export does not mention the colour profile was kept.
+- [x] Opening `fotella-exports` itself as a library root nests another export directory inside it.
+- [x] A metadata-read failure under Keep leaves an empty export directory behind.
+- [ ] Crop is applied before straighten in render order, so the crop tool cannot trim the transparent corners
+      straighten exposes. Fixing it needs an engine order change or an auto-fit, and either changes sidecar semantics.

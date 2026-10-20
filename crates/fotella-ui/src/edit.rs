@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use fotella_edit::{EditStack, OpKind};
+use fotella_edit::{EditStack, FocalBw, Glow, GraduatedTint, OpKind, SoftFocus};
 
 /// Whether an export keeps the source photo's EXIF and XMP or writes pixels
 /// only. Keep is the default: losing a date, camera and location by accident
@@ -101,8 +101,8 @@ pub enum EditStep {
     Unmark(usize),
     /// Press Export Album and wait for every file, printing one line each.
     Album,
-    /// Select folder n in the left panel (`folder=<n>`), or every folder
-    /// (`folder=all`), filtering the lightbox.
+    /// Select folder n in the left panel (`folder=<n>`), scrolling the grid
+    /// to it as Picasa does, or clear the selection (`folder=all`).
     Folder(Option<usize>),
     /// Type this into the search field; `search=` clears it.
     Search(String),
@@ -153,6 +153,21 @@ pub enum EditStep {
     /// Choose the Tint colour and move its amount slider
     /// (`tint=<rrggbb>:<amount>`).
     Tint([u8; 3], f32),
+    /// Choose the Filtered B&W filter colour and move its amount slider
+    /// (`filteredbw=<rrggbb>:<amount>`).
+    FilteredBw([u8; 3], f32),
+    /// Set the Focal B&W shape and move its amount slider
+    /// (`focalbw=<amount>:<size>:<sharpness>:<cx>:<cy>`).
+    FocalBw(f32, f32, f32, f32, f32),
+    /// Set the Soft Focus shape and move its amount slider
+    /// (`softfocus=<amount>:<size>:<sharpness>:<cx>:<cy>`).
+    SoftFocus(f32, f32, f32, f32, f32),
+    /// Set the Glow radius and move its intensity slider
+    /// (`glow=<intensity>:<radius>`).
+    Glow(f32, f32),
+    /// Set the Graduated Tint colour and shape and move its amount slider
+    /// (`graduatedtint=<rrggbb>:<amount>:<shade>:<feather>:<split>`).
+    GraduatedTint([u8; 3], f32, f32, f32, f32),
     /// Move the Film Grain slider (`filmgrain=<amount>`), optionally fixing
     /// the seed first (`filmgrain=<amount>:<seed>`) so a run is repeatable.
     Grain(f32, Option<u64>),
@@ -387,6 +402,71 @@ impl EditStep {
                         .ok_or_else(|| format!("bad tint {v}; want rrggbb:amount"))?;
                     Ok(EditStep::Tint(hex_colour(c)?, bounded(OpKind::Tint, a)?))
                 }
+                Some(("filteredbw", v)) => {
+                    let (c, a) = v
+                        .split_once(':')
+                        .ok_or_else(|| format!("bad filteredbw {v}; want rrggbb:amount"))?;
+                    Ok(EditStep::FilteredBw(
+                        hex_colour(c)?,
+                        bounded(OpKind::FilteredBw, a)?,
+                    ))
+                }
+                Some(("focalbw", v)) => {
+                    let bad = || format!("bad focalbw {v}; want amount:size:sharpness:cx:cy");
+                    let n: Vec<f32> = v
+                        .split(':')
+                        .map(|p| p.parse().map_err(|_| bad()))
+                        .collect::<Result<_, _>>()?;
+                    let [amount, size, sharpness, cx, cy] = n[..] else {
+                        return Err(bad());
+                    };
+                    FocalBw::new(amount, size, sharpness, cx, cy).map_err(|_| bad())?;
+                    Ok(EditStep::FocalBw(amount, size, sharpness, cx, cy))
+                }
+                Some(("softfocus", v)) => {
+                    let bad = || format!("bad softfocus {v}; want amount:size:sharpness:cx:cy");
+                    let n: Vec<f32> = v
+                        .split(':')
+                        .map(|p| p.parse().map_err(|_| bad()))
+                        .collect::<Result<_, _>>()?;
+                    let [amount, size, sharpness, cx, cy] = n[..] else {
+                        return Err(bad());
+                    };
+                    SoftFocus::new(amount, size, sharpness, cx, cy).map_err(|_| bad())?;
+                    Ok(EditStep::SoftFocus(amount, size, sharpness, cx, cy))
+                }
+                Some(("glow", v)) => {
+                    let bad = || format!("bad glow {v}; want intensity:radius");
+                    let n: Vec<f32> = v
+                        .split(':')
+                        .map(|p| p.parse().map_err(|_| bad()))
+                        .collect::<Result<_, _>>()?;
+                    let [intensity, radius] = n[..] else {
+                        return Err(bad());
+                    };
+                    Glow::new(intensity, radius).map_err(|_| bad())?;
+                    Ok(EditStep::Glow(intensity, radius))
+                }
+                Some(("graduatedtint", v)) => {
+                    let bad =
+                        || format!("bad graduatedtint {v}; want rrggbb:amount:shade:feather:split");
+                    let p: Vec<&str> = v.split(':').collect();
+                    let [c, amount, shade, feather, split] = p[..] else {
+                        return Err(bad());
+                    };
+                    let colour = hex_colour(c)?;
+                    let n: Vec<f32> = [amount, shade, feather, split]
+                        .iter()
+                        .map(|p| p.parse().map_err(|_| bad()))
+                        .collect::<Result<_, _>>()?;
+                    let [amount, shade, feather, split] = n[..] else {
+                        return Err(bad());
+                    };
+                    GraduatedTint::new(colour, amount, shade, feather, split).map_err(|_| bad())?;
+                    Ok(EditStep::GraduatedTint(
+                        colour, amount, shade, feather, split,
+                    ))
+                }
                 Some(("filmgrain", v)) => match v.split_once(':') {
                     None => Ok(EditStep::Grain(bounded(OpKind::FilmGrain, v)?, None)),
                     Some((a, s)) => Ok(EditStep::Grain(
@@ -400,7 +480,17 @@ impl EditStep {
                         .ok_or_else(|| format!("bad drag {v}; want <op>:<value>"))?;
                     let kind = OpKind::from_key(k)
                         .filter(|k| {
-                            SLIDERS.contains(k) || matches!(k, OpKind::Tint | OpKind::FilmGrain)
+                            SLIDERS.contains(k)
+                                || matches!(
+                                    k,
+                                    OpKind::Tint
+                                        | OpKind::FilteredBw
+                                        | OpKind::FocalBw
+                                        | OpKind::SoftFocus
+                                        | OpKind::Glow
+                                        | OpKind::GraduatedTint
+                                        | OpKind::FilmGrain
+                                )
                         })
                         .ok_or_else(|| format!("bad drag {v}; {k} is not a slider"))?;
                     bounded(kind, x).map(|x| EditStep::Drag(kind, x))
@@ -412,6 +502,11 @@ impl EditStep {
                             || matches!(
                                 k,
                                 OpKind::Tint
+                                    | OpKind::FilteredBw
+                                    | OpKind::FocalBw
+                                    | OpKind::SoftFocus
+                                    | OpKind::Glow
+                                    | OpKind::GraduatedTint
                                     | OpKind::FilmGrain
                                     | OpKind::NeutralBalance
                                     | OpKind::Exposure
@@ -524,7 +619,7 @@ mod tests {
         assert_eq!(
             EditStep::parse_script(
                 "filllight=0.5,highlights=-0.4,shadows=0.3,colortemperature=0.6,sharpen=1.5,sepia=0.8,\
-                 saturation=1.4,tint=3c6eBe:0.7,filmgrain=0.5,filmgrain=0.5:42,neutral=0.25:0.75,\
+                 saturation=1.4,tint=3c6eBe:0.7,filteredbw=dc3228:0.6,focalbw=0.8:0.3:0.5:0.5:0.5,softfocus=0.6:0.25:0.4:0.5:0.5,glow=0.65:0.35,graduatedtint=7BB4d8:0.7:0.5:0.6:0.4,filmgrain=0.5,filmgrain=0.5:42,neutral=0.25:0.75,\
                  reset=filllight,reset=neutralbalance,effect=bw,effect=graduatedtint"
             )
             .unwrap(),
@@ -537,6 +632,11 @@ mod tests {
                 EditStep::Set(OpKind::Sepia, 0.8),
                 EditStep::Set(OpKind::Saturation, 1.4),
                 EditStep::Tint([0x3c, 0x6e, 0xbe], 0.7),
+                EditStep::FilteredBw([0xdc, 0x32, 0x28], 0.6),
+                EditStep::FocalBw(0.8, 0.3, 0.5, 0.5, 0.5),
+                EditStep::SoftFocus(0.6, 0.25, 0.4, 0.5, 0.5),
+                EditStep::Glow(0.65, 0.35),
+                EditStep::GraduatedTint([0x7b, 0xb4, 0xd8], 0.7, 0.5, 0.6, 0.4),
                 EditStep::Grain(0.5, None),
                 EditStep::Grain(0.5, Some(42)),
                 EditStep::Neutral(0.25, 0.75),
@@ -560,6 +660,26 @@ mod tests {
             "tint=red:0.5",
             "tint=3c6ebe",
             "tint=3c6ebe:2",
+            "filteredbw=red:0.5",
+            "filteredbw=dc3228",
+            "filteredbw=dc3228:2",
+            "focalbw=0.8:0.3:0.5:0.5",
+            "focalbw=0.8:0.3:0.5:0.5:1.01",
+            "focalbw=NaN:0.3:0.5:0.5:0.5",
+            "softfocus=0.6:0.25:0.4:0.5",
+            "softfocus=0.6:0.25:0.4:0.5:1.01",
+            "softfocus=NaN:0.25:0.4:0.5:0.5",
+            "softfocus=-0.01:0.25:0.4:0.5:0.5",
+            "glow=0.65",
+            "glow=0.65:0.35:0.1",
+            "glow=1.01:0.35",
+            "glow=0.65:NaN",
+            "glow=-0.01:0.35",
+            "graduatedtint=7bb4d8:0.7:0.5:0.6",
+            "graduatedtint=7bb4d8:0.7:0.5:0.6:0.4:0.1",
+            "graduatedtint=7bb4d8:0.7:0.5:0.6:1.01",
+            "graduatedtint=7bb4d8:NaN:0.5:0.6:0.4",
+            "graduatedtint=red:0.7:0.5:0.6:0.4",
             "filmgrain=0.5:x",
             "neutral=0.5",
             "neutral=2:0",

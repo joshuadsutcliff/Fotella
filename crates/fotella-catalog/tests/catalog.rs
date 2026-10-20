@@ -618,6 +618,18 @@ fn marked_export_directory_is_skipped_by_scan() {
     );
 }
 
+/// Opening an export directory itself as the library root indexes nothing:
+/// the root entry is subject to the same marker prune as any other directory.
+#[test]
+fn scanning_a_marked_export_directory_as_the_root_indexes_nothing() {
+    let dir = tempdir();
+    let exports = make_export_dir(dir.path());
+    write_file(&exports.join("original-fotella.jpg"), b"exported bytes");
+
+    let photos = Scanner::with_defaults().scan(&exports).unwrap();
+    assert!(photos.is_empty(), "scanned {photos:?}");
+}
+
 /// A directory with the same NAME but no marker is a user's ordinary folder and
 /// must still be scanned; its photos are indexed.
 #[test]

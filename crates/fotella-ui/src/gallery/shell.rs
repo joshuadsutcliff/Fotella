@@ -20,7 +20,7 @@ use iced::widget::{
     button, column, container, image, mouse_area, opaque, row, scrollable, slider, space, stack,
     text, text_input, tooltip,
 };
-use iced::{mouse, Alignment, Color, ContentFit, Element, Length, Radians, Rotation};
+use iced::{mouse, Alignment, Color, ContentFit, Element, Length};
 
 use super::{
     date_label, file_name, photos, Gallery, MenuId, Message, Slot, CELL_DEFAULT, CELL_MAX,
@@ -120,7 +120,7 @@ impl Gallery {
                         .style(theme::popup),
                     )
                     .center(Length::Fill)
-                    .style(|_| container::Style::default().background(Color::from_rgba(0.0, 0.0, 0.0, 0.35))),
+                    .style(|_| container::Style::default().background(theme::SCRIM)),
                 )
                 .on_press(Message::About(false)),
             ));
@@ -486,7 +486,8 @@ impl Gallery {
         let m = self.m();
         let divider = mouse_area(
             row![
-                container(space().width(3.0).height(Length::Fill)).style(theme::fill(theme::RAIL)),
+                container(space().width(m.pad * 0.6).height(Length::Fill))
+                    .style(theme::fill(theme::RAIL)),
                 container(space().width(m.hairline).height(Length::Fill))
                     .style(theme::fill(theme::RULE)),
             ]
@@ -602,17 +603,22 @@ impl Gallery {
         scrollable(col).height(Length::Fill).into()
     }
 
+    /// How the grid draws its folder headers, labels included. The
+    /// scrollable's padding is the gutter, so the folder icon and the first
+    /// thumbnail column share it; the header is inset by 0.
+    pub(super) fn grid_header_style(&self) -> HeaderStyle {
+        HeaderStyle {
+            gutter: 0.0,
+            ..HeaderStyle::new(self.m(), self.prefs.labels)
+        }
+    }
+
     fn grid_area(&self) -> Element<'_, Message> {
         let m = self.m();
         let mut area = column![];
-        if self.folder.is_some() || !self.search.trim().is_empty() {
-            let mut what = Vec::new();
-            if let Some(f) = self.folder {
-                what.push(format!("folder {}", self.folders[f].name));
-            }
-            if !self.search.trim().is_empty() {
-                what.push(format!("matching \"{}\"", self.search.trim()));
-            }
+        // Only a search narrows the grid; a selected folder is scrolled to.
+        if !self.search.trim().is_empty() {
+            let what = [format!("matching \"{}\"", self.search.trim())];
             area = area.push(
                 container(
                     row![
@@ -648,12 +654,7 @@ impl Gallery {
             .style(theme::fill(theme::CANVAS))
             .into()
         } else {
-            // The scrollable's padding is the gutter, so the folder icon and
-            // the first thumbnail column share it; the header is inset by 0.
-            let style = HeaderStyle {
-                gutter: 0.0,
-                ..HeaderStyle::new(m, self.prefs.labels)
-            };
+            let style = self.grid_header_style();
             let active = self
                 .folder
                 .and_then(|f| self.sections.iter().position(|&(s, _)| s == f));
@@ -718,7 +719,7 @@ impl Gallery {
         let m = self.m();
         match self.lightbox {
             Some(_) => m.side_w + m.hairline + m.gutter,
-            None => self.rail_width() + 3.0 + m.hairline + m.gutter,
+            None => self.rail_width() + m.pad * 0.6 + m.hairline + m.gutter,
         }
     }
 
@@ -731,9 +732,9 @@ impl Gallery {
         let in_edit = self.lightbox.is_some();
         let marked = self.strip.iter().filter(|&&s| s).count();
         let metadata = match (self.keep_metadata, marked) {
-            (false, _) => "exports strip all metadata".to_owned(),
+            (false, _) => "exports strip metadata, keep colour profile".to_owned(),
             (true, 0) => "exports keep metadata".to_owned(),
-            (true, n) => format!("{n} marked STRIP"),
+            (true, n) => format!("{n} marked STRIP, colour profile kept"),
         };
         let action = self
             .lightbox
@@ -760,12 +761,7 @@ impl Gallery {
                     theme::STRIP_TEXT
                 ),
                 space().width(Length::Fill),
-                self.fitted(
-                    notes,
-                    notes_w,
-                    m.text.small,
-                    Color::from_rgb8(0xe4, 0xee, 0xf6)
-                ),
+                self.fitted(notes, notes_w, m.text.small, theme::STRIP_NOTES),
             ]
             .spacing(m.gutter)
             .padding([0.0, m.gutter])
@@ -963,9 +959,6 @@ impl Gallery {
                 .height(edge)
                 .content_fit(ContentFit::Contain)
                 .filter_method(FilterMethod::Linear)
-                .rotation(Rotation::Solid(Radians(
-                    f32::from(self.turns[i]) * std::f32::consts::FRAC_PI_2,
-                )))
                 .into(),
             _ => space().width(edge).height(edge).into(),
         };
@@ -1003,7 +996,7 @@ impl Gallery {
     pub(super) fn glyph_label<'a>(&self, g: Glyph, dim: bool) -> Element<'a, Message> {
         let m = self.m();
         let colour = if g == Glyph::Share {
-            Color::WHITE
+            theme::ON_ACCENT
         } else if dim {
             theme::DISABLED
         } else {
