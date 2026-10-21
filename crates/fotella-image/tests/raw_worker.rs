@@ -1,0 +1,297 @@
+//! Tests for the RAW seam: the engine-free contract, the wire codec, and
+//! process containment against the real `fotella-raw-worker` executable.
+//! Tests that need a real DNG read its path from `FOTELLA_RAW_DNG`.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use fotella_image::raw::wire::{read_frame, write_frame};
+use fotella_image::raw::{
+    CfaPattern, ColorMatrix, IsolatedRawDecoder, RawDecodeError, RawDecoder, RawFrame, RawPixels,
+    SampleLayout, WorkerLimits,
+};
+
+const WORKER: &str = env!("CARGO_BIN_EXE_fotella-raw-worker");
+
+fn decoder(limits: WorkerLimits) -> IsolatedRawDecoder {
+    IsolatedRawDecoder::new(WORKER, limits)
+}
+
+fn real_dng() -> Option<PathBuf> {
+    let p = PathBuf::from(std::env::var_os("FOTELLA_RAW_DNG")?);
+    p.exists().then_some(p)
+}
+
+/// Temp file removed on drop so tests clean up on every path.
+struct Temp(PathBuf);
+impl Temp {
+    fn new(name: &str, bytes: &[u8]) -> Temp {
+        let dir = std::env::temp_dir().join(format!("fotella-raw-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        Temp(p)
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_dir(self.0.parent().unwrap());
+    }
+}
+
+fn synthetic_frame() -> RawFrame {
+    RawFrame {
+        width: 4,
+        height: 2,
+        bits_per_sample: 12,
+        channels: 1,
+        layout: SampleLayout::Cfa(CfaPattern {
+            name: "RGGB".into(),
+            width: 2,
+            height: 2,
+            colors: vec![0, 1, 1, 2],
+        }),
+        black_levels: vec![64.0],
+        white_levels: vec![4095],
+        wb_coeffs: [2.0, 1.0, 1.5, f32::NAN],
+        color_matrices: vec![
+            ColorMatrix {
+                illuminant: 17,
+                xyz_to_cam: vec![1.0; 9],
+            },
+            ColorMatrix {
+                illuminant: 21,
+                xyz_to_cam: vec![0.5; 9],
+            },
+        ],
+        orientation: 6,
+        make: "Stub".into(),
+        model: "Synthetic".into(),
+        pixels: RawPixels::U16((0..8).collect()),
+    }
+}
+
+struct StubDecoder;
+impl RawDecoder for StubDecoder {
+    fn name(&self) -> &'static str {
+        "stub"
+    }
+    fn decode(&self, _: &Path) -> Result<RawFrame, RawDecodeError> {
+        Ok(synthetic_frame())
+    }
+}
+
+#[test]
+fn raw_contract_holds_without_a_decoder() {
+    let dec: &dyn RawDecoder = &StubDecoder;
+    let frame = dec.decode(Path::new("ignored")).unwrap();
+    frame.validate().unwrap();
+
+    let mut buf = Vec::new();
+    write_frame(&mut buf, &frame).unwrap();
+    let back = read_frame(&mut buf.as_slice(), 1000).unwrap();
+    back.validate().unwrap();
+    assert_eq!(back.layout, frame.layout);
+    assert_eq!(back.pixels, frame.pixels);
+    assert_eq!(back.color_matrices, frame.color_matrices);
+    assert_eq!(back.orientation, 6);
+    assert_eq!(
+        (back.make.as_str(), back.model.as_str()),
+        ("Stub", "Synthetic")
+    );
+    for i in 0..4 {
+        assert_eq!(back.wb_coeffs[i].to_bits(), frame.wb_coeffs[i].to_bits());
+    }
+    assert!(back.wb_coeffs[3].is_nan());
+
+    let mut f = synthetic_frame();
+    f.pixels = RawPixels::U16(vec![0; 7]);
+    assert!(matches!(f.validate(), Err(RawDecodeError::Contract(_))));
+    let mut f = synthetic_frame();
+    f.white_levels.clear();
+    assert!(matches!(f.validate(), Err(RawDecodeError::Contract(_))));
+    // No as-shot white balance (all NaN) is allowed; a partial NaN is not.
+    let mut f = synthetic_frame();
+    f.wb_coeffs = [f32::NAN; 4];
+    f.validate().unwrap();
+    f.wb_coeffs = [2.0, f32::NAN, 1.5, f32::NAN];
+    assert!(matches!(f.validate(), Err(RawDecodeError::Contract(_))));
+}
+
+#[test]
+fn wire_rejects_truncated_and_oversized_frames() {
+    let mut buf = Vec::new();
+    write_frame(&mut buf, &synthetic_frame()).unwrap();
+    // Every strict prefix is rejected, never accepted or panicking.
+    for cut in 0..buf.len() {
+        assert!(
+            read_frame(&mut &buf[..cut], 1000).is_err(),
+            "prefix {cut} accepted"
+        );
+    }
+    // Sample count above the caller's limit.
+    assert!(read_frame(&mut buf.as_slice(), 7)
+        .unwrap_err()
+        .contains("exceeds"));
+    // Trailing bytes.
+    let mut extra = buf.clone();
+    extra.push(0);
+    assert!(read_frame(&mut extra.as_slice(), 1000)
+        .unwrap_err()
+        .contains("trailing"));
+    // Bad magic.
+    let mut bad = buf.clone();
+    bad[0] = b'X';
+    assert!(read_frame(&mut bad.as_slice(), 1000).is_err());
+    // A string length field claiming 4 GiB is refused before allocating.
+    let mut huge = buf.clone();
+    // Offset of the CFA name length: magic 4 + version 4 + 4 u32 + tag 1.
+    huge[25..29].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(read_frame(&mut huge.as_slice(), 1000)
+        .unwrap_err()
+        .contains("cap"));
+}
+
+#[test]
+fn real_dng_decodes_with_levels_wb_and_matrix() {
+    let Some(dng) = real_dng() else {
+        eprintln!("skip: FOTELLA_RAW_DNG not set");
+        return;
+    };
+    let (f, report) = decoder(WorkerLimits::default())
+        .decode_with_report(&dng)
+        .unwrap();
+    eprintln!(
+        "elapsed={:?} peak_rss={:?}",
+        report.elapsed, report.peak_rss_bytes
+    );
+    assert!(f.width > 0 && f.height > 0);
+    assert!(f.bits_per_sample > 0);
+    assert!(!f.black_levels.is_empty() && !f.white_levels.is_empty());
+    let max_black = f.black_levels.iter().cloned().fold(f32::MIN, f32::max);
+    assert!(f.white_levels.iter().all(|&w| w as f32 > max_black));
+    assert!(f.wb_coeffs[..3].iter().all(|c| c.is_finite() && *c > 0.0));
+    assert!(f
+        .color_matrices
+        .iter()
+        .any(|m| m.xyz_to_cam.len() == 9 && m.xyz_to_cam.iter().any(|v| *v != 0.0)));
+    assert!(f.orientation <= 8);
+    f.validate().unwrap();
+}
+
+#[test]
+fn incomplete_dng_is_a_decode_error_not_a_crash() {
+    let Some(dng) = real_dng() else {
+        eprintln!("skip: FOTELLA_RAW_DNG not set");
+        return;
+    };
+    let bytes = std::fs::read(&dng).unwrap();
+    let t = Temp::new("truncated.dng", &bytes[..bytes.len().min(1 << 20)]);
+    let r = decoder(WorkerLimits::default()).decode(&t.0);
+    assert!(matches!(r, Err(RawDecodeError::Decode { .. })), "got {r:?}");
+}
+
+#[test]
+fn garbage_raw_is_a_decode_error_at_worker_boundary() {
+    let mut bytes = b"II*\0".to_vec();
+    bytes.extend((0..400u32).map(|i| (i.wrapping_mul(7919) >> 3) as u8));
+    let t = Temp::new("x.dng", &bytes);
+    let r = decoder(WorkerLimits::default()).decode(&t.0);
+    // Either rawler returns an error (exit 2 -> Decode) or it panics, which the
+    // adapter also reports as Decode. A crash exit would show as WorkerCrashed.
+    assert!(matches!(r, Err(RawDecodeError::Decode { .. })), "got {r:?}");
+}
+
+#[test]
+fn worker_death_is_reported_as_decode_error() {
+    let d = decoder(WorkerLimits::default());
+    for probe in ["panic", "abort"] {
+        let r = d.run_probe(&[probe]);
+        assert!(
+            matches!(r, Err(RawDecodeError::WorkerCrashed { .. })),
+            "{probe}: {r:?}"
+        );
+    }
+}
+
+#[test]
+fn worker_timeout_is_enforced() {
+    let d = decoder(WorkerLimits {
+        timeout: Duration::from_millis(300),
+        ..Default::default()
+    });
+    let t = Instant::now();
+    let r = d.run_probe(&["hang"]);
+    assert!(
+        matches!(r, Err(RawDecodeError::Timeout { .. })),
+        "got {r:?}"
+    );
+    assert!(t.elapsed() < Duration::from_secs(5));
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn worker_memory_ceiling_is_enforced() {
+    let limit = 128u64 << 20;
+    let d = decoder(WorkerLimits {
+        timeout: Duration::from_secs(20),
+        rss_ceiling_bytes: limit,
+        ..Default::default()
+    });
+    match d.run_probe(&["allocate", "512"]) {
+        Err(RawDecodeError::MemoryCeiling {
+            peak_bytes,
+            limit_bytes,
+            ..
+        }) => {
+            assert_eq!(limit_bytes, limit);
+            assert!(peak_bytes > limit_bytes);
+        }
+        other => panic!("expected MemoryCeiling, got {other:?}"),
+    }
+}
+
+#[test]
+fn oversized_file_is_refused_before_spawn() {
+    let t = Temp::new("big.dng", &[0u8; 64]);
+    // The worker path does not exist: TooLarge proves nothing was spawned.
+    let d = IsolatedRawDecoder::new(
+        "/nonexistent/worker",
+        WorkerLimits {
+            max_file_bytes: 10,
+            ..Default::default()
+        },
+    );
+    assert!(matches!(
+        d.decode(&t.0),
+        Err(RawDecodeError::TooLarge { .. })
+    ));
+}
+
+/// Throwaway: cost of process isolation versus an in-process decode.
+#[test]
+#[ignore]
+fn measure_isolation_cost() {
+    use fotella_image::raw::RawlerDecoder;
+    let Some(dng) = real_dng() else {
+        eprintln!("skip: FOTELLA_RAW_DNG not set");
+        return;
+    };
+    let iso = decoder(WorkerLimits::default());
+    let n = 10;
+    let t = Instant::now();
+    for _ in 0..n {
+        iso.decode(&dng).unwrap();
+    }
+    let iso_ms = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+    let t = Instant::now();
+    for _ in 0..n {
+        RawlerDecoder.decode(&dng).unwrap();
+    }
+    let in_ms = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+    eprintln!(
+        "isolated={iso_ms:.1}ms in_process={in_ms:.1}ms difference={:.1}ms",
+        iso_ms - in_ms
+    );
+}

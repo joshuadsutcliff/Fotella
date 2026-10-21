@@ -1,0 +1,109 @@
+//! The rawler engine adapter. Compiled only with the `rawler` feature, which
+//! only the `fotella-raw-worker` executable enables for itself.
+//!
+//! Licence consequence: rawler is LGPL-2.1 while the workspace is MIT OR
+//! Apache-2.0. The build therefore ships rawler attribution plus source and
+//! relinking material with the worker binary, and no other binary links it. The
+//! release licence audit is a gate for this.
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
+
+use rawler::rawimage::{RawImage, RawImageData, RawPhotometricInterpretation};
+use rawler::Orientation;
+
+use super::{
+    CfaPattern, ColorMatrix, RawDecodeError, RawDecoder, RawFrame, RawPixels, SampleLayout,
+};
+
+/// Decodes RAW files in-process with rawler 0.8.0. Call it only inside the
+/// worker; everything else should go through `IsolatedRawDecoder`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RawlerDecoder;
+
+impl RawDecoder for RawlerDecoder {
+    fn name(&self) -> &'static str {
+        "rawler-0.8.0"
+    }
+
+    fn decode(&self, path: &Path) -> Result<RawFrame, RawDecodeError> {
+        let decode_err = |message: String| RawDecodeError::Decode {
+            path: path.to_path_buf(),
+            message,
+        };
+        // Defence in depth: rawler may panic on malformed input. The process
+        // boundary is the real containment; this just turns the common case
+        // into a clean error instead of a crash exit.
+        let image = catch_unwind(AssertUnwindSafe(|| rawler::decode_file(path)))
+            .map_err(|_| decode_err("rawler panicked".into()))?
+            .map_err(|e| decode_err(e.to_string()))?;
+        let frame = to_frame(image)?;
+        frame.validate()?;
+        Ok(frame)
+    }
+}
+
+fn to_frame(image: RawImage) -> Result<RawFrame, RawDecodeError> {
+    let dim = |v: usize, what: &str| {
+        u32::try_from(v).map_err(|_| RawDecodeError::Contract(format!("{what} {v} overflows u32")))
+    };
+    let layout = match &image.photometric {
+        RawPhotometricInterpretation::Cfa(c) => {
+            let (w, h) = (c.cfa.width, c.cfa.height);
+            let mut colors = Vec::with_capacity(w * h);
+            for row in 0..h {
+                for col in 0..w {
+                    colors.push(c.cfa.color_at(row, col) as u8);
+                }
+            }
+            SampleLayout::Cfa(CfaPattern {
+                name: c.cfa.name.clone(),
+                width: dim(w, "cfa width")?,
+                height: dim(h, "cfa height")?,
+                colors,
+            })
+        }
+        RawPhotometricInterpretation::LinearRaw => SampleLayout::LinearRaw,
+        RawPhotometricInterpretation::BlackIsZero => SampleLayout::BlackIsZero,
+    };
+    // Read `color_matrix`, not `xyz_to_cam`: the latter is deprecated and was
+    // all zeros on the spike's DNGs.
+    let mut color_matrices: Vec<ColorMatrix> = image
+        .color_matrix
+        .iter()
+        .map(|(ill, m)| ColorMatrix {
+            illuminant: *ill as u16,
+            xyz_to_cam: m.clone(),
+        })
+        .collect();
+    color_matrices.sort_by_key(|m| m.illuminant);
+    let orientation = match image.orientation {
+        Orientation::Normal => 1,
+        Orientation::HorizontalFlip => 2,
+        Orientation::Rotate180 => 3,
+        Orientation::VerticalFlip => 4,
+        Orientation::Transpose => 5,
+        Orientation::Rotate90 => 6,
+        Orientation::Transverse => 7,
+        Orientation::Rotate270 => 8,
+        Orientation::Unknown => 0,
+    };
+    Ok(RawFrame {
+        width: dim(image.width, "width")?,
+        height: dim(image.height, "height")?,
+        bits_per_sample: dim(image.bps, "bps")?,
+        channels: dim(image.cpp, "cpp")?,
+        layout,
+        black_levels: image.blacklevel.as_vec(),
+        white_levels: image.whitelevel.0.clone(),
+        wb_coeffs: image.wb_coeffs,
+        color_matrices,
+        orientation,
+        make: image.make.clone(),
+        model: image.model.clone(),
+        pixels: match image.data {
+            RawImageData::Integer(v) => RawPixels::U16(v),
+            RawImageData::Float(v) => RawPixels::F32(v),
+        },
+    })
+}

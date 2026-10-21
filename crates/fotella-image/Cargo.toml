@@ -14,8 +14,29 @@ rust-version.workspace = true
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
 # thiserror: workspace-shared typed errors (no UI dependency in a core crate).
 thiserror.workspace = true
+# rawler: the RAW decode engine behind the worker executable. Exact pin because
+# DNGLab describes rawler as alpha with a non-SemVer API that may panic on
+# malformed input; 0.8.0 is the release the 2026-10-20 RAW decoder spike
+# measured. LGPL-2.1, so it is optional and only the worker links it.
+rawler = { version = "=0.8.0", optional = true }
+
+[features]
+default = []
+# rawler is LGPL-2.1 while the workspace is MIT OR Apache-2.0, so only the
+# separate `fotella-raw-worker` executable links it. That confines the LGPL
+# relinking and source-offer obligation to that one binary and keeps rawler out
+# of every crate that depends on fotella-image.
+rawler = ["dep:rawler"]
+
+[[bin]]
+name = "fotella-raw-worker"
+path = "src/bin/fotella-raw-worker.rs"
+required-features = ["rawler"]
 
 [dev-dependencies]
 # image's encoder is used only in tests to synthesise fixtures on disk, so the
 # decode tests do not depend on checked-in binary blobs.
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
+# Self dev-dependency: lets `cargo test` build the worker bin and the rawler
+# adapter by turning the `rawler` feature on for this crate's own tests.
+fotella-image = { path = ".", features = ["rawler"] }

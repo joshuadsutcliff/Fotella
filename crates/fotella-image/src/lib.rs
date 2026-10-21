@@ -11,6 +11,12 @@
 //!    RAW and the other wide formats (design section 6) are deferred; their
 //!    extensions are recognised now so the catalog does not drop them.
 //!
+//! 3. [`raw`]: the RAW decode seam. An engine-free [`RawFrame`], the
+//!    [`RawDecoder`] trait, and [`IsolatedRawDecoder`], which runs the
+//!    rawler-backed `fotella-raw-worker` executable under a timeout and memory
+//!    ceiling. rawler itself is LGPL-2.1 and sits behind the off-by-default
+//!    `rawler` feature, so only the worker links it.
+//!
 //! Core crates carry no UI dependency (design section 2); this crate holds none.
 //! Decode is a pure function of bytes so it can run on a worker thread or inside
 //! the crash-isolated decoder process the design mandates.
@@ -19,6 +25,7 @@ pub mod decode;
 pub mod error;
 pub mod ext;
 pub mod ops;
+pub mod raw;
 
 pub use decode::{decode_bytes, decode_file, DecodedImage};
 pub use error::{ImageError, Result};
@@ -32,4 +39,8 @@ pub use ops::{
     neutral_balance, neutral_balance_from_linear, neutral_balance_from_sample, outline_coverage,
     red_eye, retouch_patch, sepia, shadows, sharpen, soft_focus, tint, Band, NeutralBalance,
     TextLayer, RED_EYE_MAX_REGIONS, RETOUCH_MIN_FEATHER,
+};
+pub use raw::{
+    CfaPattern, ColorMatrix, IsolatedRawDecoder, RawDecodeError, RawDecoder, RawFrame, RawPixels,
+    SampleLayout, WorkerLimits, WorkerReport,
 };
