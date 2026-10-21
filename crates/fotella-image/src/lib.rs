@@ -17,6 +17,11 @@
 //!    ceiling. rawler itself is LGPL-2.1 and sits behind the off-by-default
 //!    `rawler` feature, so only the worker links it.
 //!
+//! 4. [`linear`]: the float core. [`LinearImage`] is scene-referred linear-light
+//!    Rec.709 as straight RGBA `f32`, entered through the sRGB transfer and
+//!    clipped only on output, with `linear::exposure` as its first kernel. The
+//!    type keeps byte kernels and float kernels from being mixed up.
+//!
 //! Core crates carry no UI dependency (design section 2); this crate holds none.
 //! Decode is a pure function of bytes so it can run on a worker thread or inside
 //! the crash-isolated decoder process the design mandates.
@@ -24,6 +29,7 @@
 pub mod decode;
 pub mod error;
 pub mod ext;
+pub mod linear;
 pub mod ops;
 pub mod raw;
 
@@ -33,6 +39,7 @@ pub use ext::{
     is_decodable_extension, is_photo_extension, DECODABLE_EXTENSIONS, PHOTO_EXTENSIONS,
     RASTER_EXTENSIONS, RAW_EXTENSIONS,
 };
+pub use linear::{LinearImage, LinearImageError};
 pub use ops::{
     analysis_sample, auto_color, auto_levels, box_blur, color_temperature, composite_text,
     fill_light, film_grain, filtered_bw, focal_bw, glow, graduated_tint, highlights, levels,
