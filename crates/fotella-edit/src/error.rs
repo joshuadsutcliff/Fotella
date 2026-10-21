@@ -42,4 +42,48 @@ pub enum EditError {
     /// typed operation. Carries the raw text so the caller can log it.
     #[error("cannot parse edit value {0:?}")]
     Parse(String),
+
+    /// A version key held a value this build does not know: not an integer, or
+    /// a version from the future. Never defaulted, so a newer photo is never
+    /// silently rendered with older semantics.
+    #[error("unsupported {key} value {value:?}")]
+    UnsupportedVersion {
+        /// The sidecar key (`schema_version` or `render_version`).
+        key: &'static str,
+        /// The raw stored value.
+        value: String,
+    },
+
+    /// The two version keys disagree, or only one of them is present. Valid
+    /// pairs are both absent, `1`/`1` and `2`/`2`.
+    #[error("schema_version {schema} does not match render_version {render}")]
+    VersionMismatch {
+        /// The stored schema version, or `absent`.
+        schema: String,
+        /// The stored render version, or `absent`.
+        render: String,
+    },
+
+    /// The byte loader was handed a record of another render version.
+    #[error("record is render version {found}, this loader reads version {expected}")]
+    WrongRenderVersion {
+        /// The version the loader reads.
+        expected: u32,
+        /// The version the record carries.
+        found: u32,
+    },
+
+    /// A stack of this render version holds an op that has not been ported to
+    /// it yet. There is no fallback to another version's kernels.
+    #[error("op {op} is not available in render version {version}")]
+    NotInRenderVersion {
+        /// The op's sidecar key.
+        op: &'static str,
+        /// The render version asked for.
+        version: u32,
+    },
+
+    /// The float core refused an image or parameter.
+    #[error("float core: {0}")]
+    Linear(#[from] fotella_image::linear::LinearImageError),
 }

@@ -38,6 +38,9 @@ use fotella_catalog::PicasaIni;
 use crate::error::{EditError, Result};
 use crate::op::{Op, OpKind, TextBox};
 use crate::record::{Applied, EditStack, ExportMetadata};
+use crate::version::{
+    FloatStack, RenderVersion, StackRecord, RENDER_VERSION_KEY, SCHEMA_VERSION_KEY,
+};
 
 /// The section-name prefix fotella writes its edit stack under. The photo's
 /// file name is appended, e.g. `fotella.edit:IMG_0001.JPG`, so each photo in
@@ -159,7 +162,82 @@ fn parse_applied(value: &str) -> Result<Applied> {
 /// The returned stack also carries its restored undo journal, read back from
 /// the `fotella.undo:<file>` section, so [`EditStack::undo`] works right
 /// after a reload with no in-memory state carried across the restart.
+///
+/// This is the v1 byte path's loader. It checks the version keys first: a v2
+/// record is refused with [`EditError::WrongRenderVersion`], and an unknown or
+/// inconsistent version is refused too. A sidecar with no version keys is v1
+/// and reads exactly as it always has. Use [`read_record`] to load either.
 pub fn read_stack(ini: &PicasaIni, filename: &str) -> Result<EditStack> {
+    match read_version(ini, filename)? {
+        RenderVersion::V1 => read_edit_stack(ini, filename, true),
+        RenderVersion::V2 => Err(EditError::WrongRenderVersion {
+            expected: RenderVersion::V1.as_u32(),
+            found: RenderVersion::V2.as_u32(),
+        }),
+    }
+}
+
+/// Read the record for `filename` as whichever render version it was saved
+/// under. The version comes only from the stored keys: both absent or `1`/`1`
+/// is [`StackRecord::V1`], `2`/`2` is [`StackRecord::V2`], anything else is an
+/// error. A v2 record is read from the same op keys, export metadata, undo
+/// journal and redo section as v1, and never seeds the legacy Picasa text
+/// record.
+pub fn read_record(ini: &PicasaIni, filename: &str) -> Result<StackRecord> {
+    match read_version(ini, filename)? {
+        RenderVersion::V1 => Ok(StackRecord::V1(read_edit_stack(ini, filename, true)?)),
+        RenderVersion::V2 => Ok(StackRecord::V2(FloatStack::from_inner(read_edit_stack(
+            ini, filename, false,
+        )?))),
+    }
+}
+
+/// Decide the render version from the two keys in the edit section.
+///
+/// Both absent is v1 (every sidecar written before the gate). `1`/`1` is v1 and
+/// `2`/`2` is v2. A value that is not exactly `1` or `2` once trimmed is
+/// [`EditError::UnsupportedVersion`], so a future version is refused rather
+/// than defaulted. Any other combination, including a lone key, is
+/// [`EditError::VersionMismatch`].
+fn read_version(ini: &PicasaIni, filename: &str) -> Result<RenderVersion> {
+    let section = section_or_legacy(ini, &edit_section(filename));
+    let get = |key: &str| {
+        section
+            .as_ref()
+            .and_then(|s| s.get(key))
+            .map(|v| v.trim().to_string())
+    };
+    let parse = |key: &'static str, value: &str| match value {
+        "1" => Ok(1u32),
+        "2" => Ok(2u32),
+        _ => Err(EditError::UnsupportedVersion {
+            key,
+            value: value.to_string(),
+        }),
+    };
+    let schema = get(SCHEMA_VERSION_KEY);
+    let render = get(RENDER_VERSION_KEY);
+    let schema_n = schema
+        .as_deref()
+        .map(|v| parse(SCHEMA_VERSION_KEY, v))
+        .transpose()?;
+    let render_n = render
+        .as_deref()
+        .map(|v| parse(RENDER_VERSION_KEY, v))
+        .transpose()?;
+    match (schema_n, render_n) {
+        (None, None) | (Some(1), Some(1)) => Ok(RenderVersion::V1),
+        (Some(2), Some(2)) => Ok(RenderVersion::V2),
+        _ => Err(EditError::VersionMismatch {
+            schema: schema.unwrap_or_else(|| "absent".to_string()),
+            render: render.unwrap_or_else(|| "absent".to_string()),
+        }),
+    }
+}
+
+/// The shared body of [`read_stack`] and [`read_record`]. `seed_legacy_text`
+/// allows the one-way Picasa text courtesy read.
+fn read_edit_stack(ini: &PicasaIni, filename: &str, seed_legacy_text: bool) -> Result<EditStack> {
     let section_name = edit_section(filename);
     let mut ops: Vec<Op> = Vec::new();
     let mut export_metadata = ExportMetadata::Carry;
@@ -183,8 +261,10 @@ pub fn read_stack(ini: &PicasaIni, filename: &str) -> Result<EditStack> {
             // preserves it.
         }
     }
-    if let Some(text) = legacy_text(ini, filename) {
-        ops.push(Op::Text(text));
+    if seed_legacy_text {
+        if let Some(text) = legacy_text(ini, filename) {
+            ops.push(Op::Text(text));
+        }
     }
     let mut stack = EditStack::from_ops(ops)?;
     stack.set_export_metadata(export_metadata);
@@ -283,11 +363,71 @@ fn read_journal(ini: &PicasaIni, filename: &str) -> Result<Vec<Applied>> {
 /// `fotella.undo:<file>` section so undo survives a restart. Because it only
 /// ever calls [`PicasaIni::set`] and removes fotella keys, a parse-then-write
 /// with no change is byte-exact.
+///
+/// The version keys are neither added nor removed here: a v2 record's keys must
+/// survive a v1 writer untouched, because stripping them would silently
+/// downgrade the record. Use [`write_record`] to choose the version explicitly.
 pub fn write_stack(ini: &mut PicasaIni, filename: &str, stack: &EditStack) {
+    write_parts(
+        ini,
+        filename,
+        &stack.ops(),
+        stack.export_metadata(),
+        stack.journal(),
+        stack.redo_stack(),
+    );
+}
+
+/// Write a record under its own render version.
+///
+/// V1 is written exactly as [`write_stack`] does and then both version keys are
+/// removed: absence means v1, and like the export metadata mark only the
+/// non-default is ever written. V2 writes the same op, metadata, journal and
+/// redo keys, then sets `schema_version=2` and `render_version=2` in the edit
+/// section. An empty v2 stack still writes the two keys, so the section
+/// survives and the photo stays identifiable as v2. The empty-section cleanup
+/// never removes a section that still holds the version keys, which is the
+/// intended result; it only removes the v1 section once the keys are gone.
+pub fn write_record(ini: &mut PicasaIni, filename: &str, record: &StackRecord) {
+    let section_name = edit_section(filename);
+    match record {
+        StackRecord::V1(stack) => {
+            write_stack(ini, filename, stack);
+            ini.remove(&section_name, SCHEMA_VERSION_KEY);
+            ini.remove(&section_name, RENDER_VERSION_KEY);
+            ini.remove_section_if_empty(&section_name);
+        }
+        StackRecord::V2(stack) => {
+            // Version keys first so the section is never empty during the
+            // write and a fresh section lists them at the top.
+            ini.set(&section_name, SCHEMA_VERSION_KEY, "2");
+            ini.set(&section_name, RENDER_VERSION_KEY, "2");
+            write_parts(
+                ini,
+                filename,
+                &stack.ops(),
+                stack.export_metadata(),
+                stack.journal(),
+                stack.redo_stack(),
+            );
+        }
+    }
+}
+
+/// The shared body of [`write_stack`] and [`write_record`], taking the parts of
+/// a record so it never needs to know which record type they came from.
+fn write_parts(
+    ini: &mut PicasaIni,
+    filename: &str,
+    ops: &[Op],
+    export_metadata: ExportMetadata,
+    journal: &[Applied],
+    redo: &[Applied],
+) {
     let section_name = edit_section(filename);
 
     // Set every op currently in the stack.
-    for op in stack.ops() {
+    for op in ops {
         ini.set(&section_name, op.kind().key(), &op.serialize_value());
     }
 
@@ -295,7 +435,7 @@ pub fn write_stack(ini: &mut PicasaIni, filename: &str, stack: &EditStack) {
     // remove so nothing else in the sidecar is disturbed. A no-op when the key
     // was not there, so a parse-then-write with no change stays byte-exact.
     for kind in OpKind::ALL {
-        if stack.get(kind).is_none() {
+        if !ops.iter().any(|op| op.kind() == kind) {
             ini.remove(&section_name, kind.key());
         }
     }
@@ -304,7 +444,7 @@ pub fn write_stack(ini: &mut PicasaIni, filename: &str, stack: &EditStack) {
     // section. Only the non-default `Strip` is written; `Carry` removes the
     // key so an unmarked photo adds nothing and a cleared mark leaves no
     // residue. We never write `keep`, which would churn every sidecar.
-    match stack.export_metadata() {
+    match export_metadata {
         ExportMetadata::Strip => {
             ini.set(&section_name, EXPORT_METADATA_KEY, EXPORT_METADATA_STRIP);
         }
@@ -313,9 +453,9 @@ pub fn write_stack(ini: &mut PicasaIni, filename: &str, stack: &EditStack) {
         }
     }
 
-    write_journal(ini, filename, stack);
+    write_journal(ini, filename, journal);
     retire_legacy_section(ini, &format!("{LEGACY_EDIT_SECTION_PREFIX}{filename}"));
-    write_redo(ini, filename, stack);
+    write_redo(ini, filename, redo);
 
     // Do not leave an empty fotella header behind when its last key is gone
     // (for example an undo back to no edits, or an exhausted redo stack). This
@@ -327,15 +467,15 @@ pub fn write_stack(ini: &mut PicasaIni, filename: &str, stack: &EditStack) {
 }
 
 /// Persist the stack's undo journal to the `fotella.undo:<file>` section.
-fn write_journal(ini: &mut PicasaIni, filename: &str, stack: &EditStack) {
-    write_indexed_section(ini, &undo_section(filename), stack.journal());
+fn write_journal(ini: &mut PicasaIni, filename: &str, journal: &[Applied]) {
+    write_indexed_section(ini, &undo_section(filename), journal);
     retire_legacy_section(ini, &format!("{LEGACY_UNDO_SECTION_PREFIX}{filename}"));
 }
 
 /// Persist the stack's redo stack to the `fotella.redo:<file>` section, so
 /// redo survives a restart exactly as the undo journal does.
-fn write_redo(ini: &mut PicasaIni, filename: &str, stack: &EditStack) {
-    write_indexed_section(ini, &redo_section(filename), stack.redo_stack());
+fn write_redo(ini: &mut PicasaIni, filename: &str, redo: &[Applied]) {
+    write_indexed_section(ini, &redo_section(filename), redo);
     retire_legacy_section(ini, &format!("{LEGACY_REDO_SECTION_PREFIX}{filename}"));
 }
 
@@ -365,5 +505,44 @@ fn write_indexed_section(ini: &mut PicasaIni, section_name: &str, entries: &[App
     }
     for key in stale {
         ini.remove(section_name, &key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::version::{FloatStack, StackRecord};
+
+    /// Reachable only from inside the crate: the strip mark on a v2 record.
+    #[test]
+    fn v2_record_round_trips_losslessly() {
+        let file = "IMG_0001.JPG";
+        let mut inner = EditStack::new();
+        inner.set(Op::Exposure(0.5)).unwrap();
+        inner.set(Op::Exposure(1.0)).unwrap();
+        inner.undo().unwrap();
+        inner.set_export_metadata(ExportMetadata::Strip);
+        assert!(!inner.journal_is_empty() && !inner.redo_is_empty());
+        let record = StackRecord::V2(FloatStack::from_inner(inner));
+
+        let mut ini = PicasaIni::parse("; kept comment\n[IMG_0001.JPG]\nstar=yes\n");
+        write_record(&mut ini, file, &record);
+        let text = ini.to_string_lossless();
+        assert!(text.contains("schema_version=2") && text.contains("render_version=2"));
+        assert!(text.contains("; kept comment") && text.contains("star=yes"));
+        assert!(text.contains("export_metadata=strip"));
+        assert!(text.contains("[fotella.undo:IMG_0001.JPG]"));
+        assert!(text.contains("[fotella.redo:IMG_0001.JPG]"));
+
+        let mut reread = PicasaIni::parse(&text);
+        let back = read_record(&reread, file).unwrap();
+        assert_eq!(back, record);
+
+        write_record(&mut reread, file, &back);
+        assert_eq!(
+            reread.to_string_lossless(),
+            text,
+            "second write is byte-stable"
+        );
     }
 }

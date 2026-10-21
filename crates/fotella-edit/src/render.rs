@@ -52,8 +52,11 @@
 //! geometry has cut away is reported by [`retouch_status`] and is not healed
 //! from whatever pixels happen to be nearest.
 
+use crate::error::{EditError, Result};
 use crate::op::{Band, CropRect, Op, OpKind, Patch, RetouchStack, Rotate};
 use crate::record::EditStack;
+use crate::version::{RenderVersion, StackRecord};
+use fotella_image::linear::{self, LinearImage};
 use fotella_image::ops as pixel;
 
 /// A stable identity for a source photo, used to seed film grain.
@@ -765,4 +768,70 @@ fn saturation(buf: &mut [u8], mult: f32) {
         px[1] = (luma + (g - luma) * mult).round().clamp(0.0, 255.0) as u8;
         px[2] = (luma + (b - luma) * mult).round().clamp(0.0, 255.0) as u8;
     }
+}
+
+/// The output of [`render`], tagged by the pipeline that produced it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Rendered {
+    /// A render v1 result: dimensions and an sRGB RGBA8 buffer, exactly what
+    /// [`apply`] returns.
+    Byte {
+        /// Output width in pixels.
+        width: u32,
+        /// Output height in pixels.
+        height: u32,
+        /// Output sRGB RGBA8 pixels.
+        rgba: Vec<u8>,
+    },
+    /// A render v2 result in linear Rec.709 float, not yet clipped or encoded.
+    Float(LinearImage),
+}
+
+/// Render a versioned record onto an sRGB RGBA8 source.
+///
+/// The dispatch rule: the render version comes only from the record, which the
+/// sidecar reader set from the stored keys. A [`StackRecord::V1`] always goes to
+/// the frozen byte kernels through [`apply`]. A [`StackRecord::V2`] always goes
+/// to the float kernels. An op in a v2 stack that has not been ported to float
+/// is [`EditError::NotInRenderVersion`]. There is no fallback in either
+/// direction, and the version is never inferred from which ops are present.
+///
+/// `source_id` seeds only the v1 kernels today; v2 does not use it yet.
+pub fn render(
+    record: &StackRecord,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    source_id: u64,
+) -> Result<Rendered> {
+    match record {
+        StackRecord::V1(stack) => {
+            let (width, height, rgba) = apply(stack, width, height, rgba, source_id);
+            Ok(Rendered::Byte {
+                width,
+                height,
+                rgba,
+            })
+        }
+        StackRecord::V2(stack) => render_float(&stack.ops(), width, height, rgba),
+    }
+}
+
+/// The render v2 pipeline. Every op is checked before any pixel is touched, so
+/// an unported op never yields a partial render, and the byte kernels are
+/// unreachable from here.
+fn render_float(ops: &[Op], width: u32, height: u32, rgba: &[u8]) -> Result<Rendered> {
+    if let Some(op) = ops.iter().find(|op| !matches!(op, Op::Exposure(_))) {
+        return Err(EditError::NotInRenderVersion {
+            op: op.kind().key(),
+            version: RenderVersion::V2.as_u32(),
+        });
+    }
+    let mut image = LinearImage::from_srgb8(width, height, rgba)?;
+    for op in ops {
+        if let Op::Exposure(stops) = op {
+            linear::exposure(&mut image, *stops)?;
+        }
+    }
+    Ok(Rendered::Float(image))
 }

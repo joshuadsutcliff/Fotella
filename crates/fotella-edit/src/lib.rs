@@ -29,6 +29,10 @@
 //!    stack iced already ships, and reports a missing font family so the UI
 //!    can flag the fallback without rewriting the stored family.
 //!
+//! 6. [`version`]: the render version gate. [`StackRecord`](version::StackRecord)
+//!    tags a stack with the render semantics it was made under, and
+//!    [`render`](render::render) dispatches on that tag only.
+//!
 //! Core crates carry no UI dependency (design section 2); this crate holds none.
 //! It depends on `fotella-catalog` for the sidecar durability path and on
 //! `cosmic-text` for font discovery and glyph rasterisation.
@@ -39,6 +43,7 @@ pub mod record;
 pub mod render;
 pub mod sidecar;
 pub mod text;
+pub mod version;
 
 pub use error::{EditError, Result};
 pub use fotella_image::analysis_sample;
@@ -51,11 +56,12 @@ pub use op::{
 };
 pub use record::{Applied, EditStack, ExportMetadata};
 pub use render::{
-    apply, apply_band, apply_retouch, retouch_status, source_fingerprint, Coverage, FrameMap,
-    PatchStatus,
+    apply, apply_band, apply_retouch, render, retouch_status, source_fingerprint, Coverage,
+    FrameMap, PatchStatus, Rendered,
 };
 pub use sidecar::{
-    edit_section, read_stack, redo_section, undo_section, write_stack, EDIT_SECTION_PREFIX,
-    EXPORT_METADATA_KEY, REDO_SECTION_PREFIX, UNDO_SECTION_PREFIX,
+    edit_section, read_record, read_stack, redo_section, undo_section, write_record, write_stack,
+    EDIT_SECTION_PREFIX, EXPORT_METADATA_KEY, REDO_SECTION_PREFIX, UNDO_SECTION_PREFIX,
 };
 pub use text::{font_families, resolve_family, FontResolution};
+pub use version::{FloatStack, RenderVersion, StackRecord, RENDER_VERSION_KEY, SCHEMA_VERSION_KEY};
