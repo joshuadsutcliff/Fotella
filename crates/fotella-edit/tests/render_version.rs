@@ -6,6 +6,13 @@
 //! were captured from the tree before the version gate existed. They are
 //! frozen: if one fails, the change altered v1 output, and the answer is to
 //! restore the old path or add a new render version, never to re-bless.
+//!
+//! The bundled-font baseline is the one recorded pre-release correction. Text
+//! shipped in commit `04c1934`, so version-1 records can contain a Text op.
+//! Fotella has had no release, which means no saved user library can contain
+//! one. Pinning Andale Mono to embedded Liberation Mono changed only `text.rgba`
+//! and `mixed.rgba`; those two files were replaced once when the bundle landed.
+//! Future changes remain subject to the bump rule.
 
 use std::path::PathBuf;
 
@@ -22,7 +29,8 @@ const H: u32 = 48;
 /// Fixed source identity handed to `apply`, so film grain and retouch are
 /// deterministic.
 const SOURCE_ID: u64 = 0x5EED;
-/// The family the text goldens were captured with.
+/// The stored family in the text goldens. Resolution pins this stable alias to
+/// bundled Liberation Mono and leaves the record unchanged.
 const TEXT_FAMILY: &str = "Andale Mono";
 
 /// Deterministic 64 by 48 RGBA8 source: a gradient, some XOR structure and a
@@ -144,15 +152,12 @@ fn decode(bytes: &[u8]) -> (u32, u32, &[u8]) {
     (w, h, &bytes[8..])
 }
 
-/// Fail loudly when the host cannot reproduce the text goldens.
+/// Fail loudly if the stable alias stops resolving to the bundled face.
 fn guard_text_font() {
     let r = resolve_family(TEXT_FAMILY);
-    assert!(
-        !r.substituted && r.used == TEXT_FAMILY,
-        "the text goldens were captured on a host with {TEXT_FAMILY}, and this host's font set \
-         differs (resolved to {:?}); the text and mixed goldens cannot be compared here",
-        r.used
-    );
+    assert_eq!(r.requested, TEXT_FAMILY);
+    assert_eq!(r.used, "Liberation Mono");
+    assert!(!r.substituted, "the bundled alias is not a missing font");
 }
 
 fn needs_text(name: &str) -> bool {

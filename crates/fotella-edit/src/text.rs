@@ -1,24 +1,30 @@
 //! Shape and rasterise a [`TextBox`] with the font stack iced already ships.
 //!
-//! `cosmic-text` finds the host's fonts through `fontdb`, shapes the string and
-//! rasterises each glyph through `swash`. This module turns that into two
-//! coverage masks (fill and outline) and hands them to the pure
+//! Fotella registers its bundled Liberation faces before it scans the host.
+//! `cosmic-text` shapes the string and `swash` rasterises each glyph. This
+//! module turns that into two coverage masks (fill and outline) and hands them
+//! to the pure
 //! [`composite_text`](fotella_image::composite_text) kernel, which turns and
 //! blends them over the finished photo.
 //!
 //! # Missing fonts
 //!
-//! A sidecar can name a family this host does not have. The render then falls
-//! back to the host's sans-serif face, and [`resolve_family`] reports the
-//! substitution so the edit screen can flag it. The stored family is never
-//! touched: the [`TextBox`] is read-only here, so moving the library back to a
-//! host with the font restores the intended face.
+//! Arial and Liberation Sans always use bundled Liberation Sans. Courier New,
+//! Andale Mono and Liberation Mono always use bundled Liberation Mono. A
+//! family absent from both the bundle and the host uses bundled Liberation
+//! Sans, and [`resolve_family`] reports the substitution so the edit screen can
+//! flag it. The stored family is never touched: the [`TextBox`] is read-only
+//! here, so moving the library to a host with the named face restores it.
 //!
 //! # Determinism
 //!
-//! The font database is loaded once per process and the glyph rasteriser is
-//! deterministic, so the same box over the same pixels on the same host renders
-//! the same bytes every time.
+//! For bundled faces and the bundled missing-family fallback, shaping does not
+//! depend on host hinting, host substitution or system fallback order. The
+//! database selects an exact embedded family and `swash` rasterises those
+//! embedded bytes in-process. The host database is consulted only for a family
+//! that the record explicitly names and Fotella does not bundle. Tests render
+//! against both an empty host database and the populated host database and
+//! require byte-identical pixels for the portable paths.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -32,6 +38,27 @@ use crate::op::{TextAlign, TextBox};
 /// Line height as a multiple of the font size.
 const LINE_SPACING: f32 = 1.2;
 
+const LIBERATION_SANS: &str = "Liberation Sans";
+const LIBERATION_MONO: &str = "Liberation Mono";
+const BUNDLED_FONTS: [&[u8]; 4] = [
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/fonts/liberation-2.1.5/LiberationSans-Regular.ttf"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/fonts/liberation-2.1.5/LiberationSans-Bold.ttf"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/fonts/liberation-2.1.5/LiberationMono-Regular.ttf"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/fonts/liberation-2.1.5/LiberationMono-Bold.ttf"
+    )),
+];
+
 /// The process-wide font database and glyph cache. Loading the host's fonts
 /// takes a noticeable moment, so it happens once, on the first text render or
 /// font query, never per render.
@@ -40,14 +67,42 @@ struct Fonts {
     cache: SwashCache,
 }
 
+struct RasterizedText {
+    width: u32,
+    height: u32,
+    fill: Vec<u8>,
+    origin: [f32; 2],
+    anchor: [f32; 2],
+    rotation: f32,
+    fill_argb: u32,
+    outline_argb: u32,
+    outline_px: f32,
+}
+
+impl Fonts {
+    fn new(load_host_fonts: bool) -> Self {
+        let mut db = fontdb::Database::new();
+        for bytes in BUNDLED_FONTS {
+            db.load_font_data(bytes.to_vec());
+        }
+        if load_host_fonts {
+            db.load_system_fonts();
+        }
+        db.set_sans_serif_family(LIBERATION_SANS);
+        db.set_monospace_family(LIBERATION_MONO);
+        Self {
+            // A fixed locale keeps cosmic-text's fallback setup independent of
+            // the operating system. Exact bundled families cover every
+            // portable render path before that fallback can be consulted.
+            system: FontSystem::new_with_locale_and_db("en-US".to_string(), db),
+            cache: SwashCache::new(),
+        }
+    }
+}
+
 fn fonts() -> &'static Mutex<Fonts> {
     static FONTS: OnceLock<Mutex<Fonts>> = OnceLock::new();
-    FONTS.get_or_init(|| {
-        Mutex::new(Fonts {
-            system: FontSystem::new(),
-            cache: SwashCache::new(),
-        })
-    })
+    FONTS.get_or_init(|| Mutex::new(Fonts::new(true)))
 }
 
 fn lock() -> std::sync::MutexGuard<'static, Fonts> {
@@ -64,17 +119,26 @@ pub struct FontResolution {
     /// The family the render actually uses.
     pub used: String,
     /// Whether `used` is a fallback because `requested` is not installed.
+    /// Stable aliases such as Arial are mapped to the bundle without setting
+    /// this flag.
     pub substituted: bool,
 }
 
-/// Resolve `family` against the host's fonts. A family that is not installed
-/// resolves to the host's sans-serif face with `substituted` set.
+/// Resolve `family` against the bundle, then the host. A family absent from
+/// both resolves to bundled Liberation Sans with `substituted` set.
 pub fn resolve_family(family: &str) -> FontResolution {
     let fonts = lock();
     resolve(fonts.system.db(), family)
 }
 
 fn resolve(db: &fontdb::Database, family: &str) -> FontResolution {
+    if let Some(bundled) = bundled_family(family) {
+        return FontResolution {
+            requested: family.to_string(),
+            used: bundled.to_string(),
+            substituted: false,
+        };
+    }
     let query = fontdb::Query {
         families: &[Family::Name(family)],
         ..fontdb::Query::default()
@@ -85,9 +149,22 @@ fn resolve(db: &fontdb::Database, family: &str) -> FontResolution {
         used: if available {
             family.to_string()
         } else {
-            db.family_name(&Family::SansSerif).to_string()
+            LIBERATION_SANS.to_string()
         },
         substituted: !available,
+    }
+}
+
+fn bundled_family(family: &str) -> Option<&'static str> {
+    if family.eq_ignore_ascii_case("Arial") || family.eq_ignore_ascii_case(LIBERATION_SANS) {
+        Some(LIBERATION_SANS)
+    } else if family.eq_ignore_ascii_case("Courier New")
+        || family.eq_ignore_ascii_case("Andale Mono")
+        || family.eq_ignore_ascii_case(LIBERATION_MONO)
+    {
+        Some(LIBERATION_MONO)
+    } else {
+        None
     }
 }
 
@@ -101,6 +178,8 @@ pub fn font_families() -> Vec<String> {
         .faces()
         .filter_map(|face| face.families.first().map(|(name, _)| name.clone()))
         .collect();
+    // Keep stable aliases selectable even on hosts that do not install them.
+    names.extend(["Arial".to_string(), "Andale Mono".to_string()]);
     names.sort_by_key(|n| n.to_lowercase());
     names.dedup();
     names
@@ -109,7 +188,23 @@ pub fn font_families() -> Vec<String> {
 /// Draw `text` over the whole RGBA8 buffer and report how its family resolved.
 /// An empty string draws nothing. A degenerate buffer is left untouched.
 pub fn render_text(buf: &mut [u8], width: u32, height: u32, text: &TextBox) -> FontResolution {
-    let mut fonts = lock();
+    let (resolution, rasterized) = {
+        let mut fonts = lock();
+        rasterize_text(buf.len(), width, height, text, &mut fonts)
+    };
+    if let Some(rasterized) = rasterized {
+        composite_rasterized(buf, width, height, rasterized);
+    }
+    resolution
+}
+
+fn rasterize_text(
+    buffer_len: usize,
+    width: u32,
+    height: u32,
+    text: &TextBox,
+    fonts: &mut Fonts,
+) -> (FontResolution, Option<RasterizedText>) {
     let Fonts { system, cache } = &mut *fonts;
     let resolution = resolve(system.db(), text.family());
     if text.is_identity()
@@ -118,9 +213,9 @@ pub fn render_text(buf: &mut [u8], width: u32, height: u32, text: &TextBox) -> F
         || (width as usize)
             .saturating_mul(height as usize)
             .saturating_mul(4)
-            != buf.len()
+            != buffer_len
     {
-        return resolution;
+        return (resolution, None);
     }
 
     // An em of `size / 360` of the longer side, the scale the decoded Picasa
@@ -129,11 +224,7 @@ pub fn render_text(buf: &mut [u8], width: u32, height: u32, text: &TextBox) -> F
     let mut layout = Buffer::new(system, Metrics::new(px, px * LINE_SPACING));
     layout.set_wrap(system, Wrap::None);
     layout.set_size(system, None, None);
-    let family = if resolution.substituted {
-        Family::SansSerif
-    } else {
-        Family::Name(text.family())
-    };
+    let family = Family::Name(&resolution.used);
     let attrs = Attrs::new().family(family).weight(Weight(text.weight()));
     layout.set_text(system, text.text(), &attrs, Shaping::Advanced, None);
 
@@ -144,7 +235,7 @@ pub fn render_text(buf: &mut [u8], width: u32, height: u32, text: &TextBox) -> F
     let block_w = runs.iter().map(|r| r.0).fold(0.0f32, f32::max);
     let block_h = runs.iter().map(|r| r.2).fold(0.0f32, f32::max);
     if block_w <= 0.0 || block_h <= 0.0 {
-        return resolution;
+        return (resolution, None);
     }
 
     // A margin wide enough for the outline and the glyphs' own overhang.
@@ -168,7 +259,7 @@ pub fn render_text(buf: &mut [u8], width: u32, height: u32, text: &TextBox) -> F
         [width, height],
         outline_px.ceil() + 2.0,
     ) else {
-        return resolution;
+        return (resolution, None);
     };
     let (ww, wh) = (wx1 - wx0, wy1 - wy0);
     let mut fill = vec![0u8; ww * wh];
@@ -196,27 +287,45 @@ pub fn render_text(buf: &mut [u8], width: u32, height: u32, text: &TextBox) -> F
             );
         }
     }
-    // The masks are built; the outline and the blend need no fonts, so let a
-    // font query from the UI in while they run.
-    drop(fonts);
-    let outline = outline_coverage(&fill, ww as u32, wh as u32, outline_px);
-    composite_text(
-        buf,
-        width,
-        height,
-        &TextLayer {
+    (
+        resolution,
+        Some(RasterizedText {
             width: ww as u32,
             height: wh as u32,
-            fill: &fill,
-            outline: &outline,
+            fill,
             origin: [origin[0] - wx0 as f32, origin[1] - wy0 as f32],
             anchor,
             rotation: text.rotation(),
             fill_argb: text.fill(),
             outline_argb: text.outline(),
+            outline_px,
+        }),
+    )
+}
+
+fn composite_rasterized(buf: &mut [u8], width: u32, height: u32, rasterized: RasterizedText) {
+    let outline = outline_coverage(
+        &rasterized.fill,
+        rasterized.width,
+        rasterized.height,
+        rasterized.outline_px,
+    );
+    composite_text(
+        buf,
+        width,
+        height,
+        &TextLayer {
+            width: rasterized.width,
+            height: rasterized.height,
+            fill: &rasterized.fill,
+            outline: &outline,
+            origin: rasterized.origin,
+            anchor: rasterized.anchor,
+            rotation: rasterized.rotation,
+            fill_argb: rasterized.fill_argb,
+            outline_argb: rasterized.outline_argb,
         },
     );
-    resolution
 }
 
 /// The part of a `layer` that, turned by `rotation` about `origin` and placed
@@ -254,4 +363,126 @@ fn visible_window(
         clip((y1 + pad).ceil(), layer[1]),
     ];
     (window[2] > window[0] && window[3] > window[1]).then_some(window)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UNKNOWN_FAMILY: &str = "Fotella Missing Family 4815162342";
+
+    fn grey(width: u32, height: u32) -> Vec<u8> {
+        let mut pixels = vec![96; (width * height * 4) as usize];
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        pixels
+    }
+
+    fn box_for(family: &str) -> TextBox {
+        TextBox::new("Portable text 123", family)
+            .and_then(|text| text.with_size(48.0))
+            .and_then(|text| text.with_position(0.5, 0.5))
+            .and_then(|text| text.with_weight(700))
+            .unwrap()
+    }
+
+    fn render_with(fonts: &mut Fonts, family: &str) -> (Vec<u8>, FontResolution) {
+        let (width, height) = (240, 160);
+        let mut pixels = grey(width, height);
+        let original = pixels.clone();
+        let (resolution, rasterized) =
+            rasterize_text(pixels.len(), width, height, &box_for(family), fonts);
+        composite_rasterized(
+            &mut pixels,
+            width,
+            height,
+            rasterized.expect("the portable sample must rasterise"),
+        );
+        assert_ne!(pixels, original, "the selected bundled face must draw");
+        (pixels, resolution)
+    }
+
+    fn assert_embedded_face(db: &fontdb::Database, family: &str, weight: u16) {
+        let id = db
+            .query(&fontdb::Query {
+                families: &[Family::Name(family)],
+                weight: fontdb::Weight(weight),
+                ..fontdb::Query::default()
+            })
+            .unwrap_or_else(|| panic!("missing bundled {family} weight {weight}"));
+        assert!(
+            matches!(db.face(id).unwrap().source, fontdb::Source::Binary(_)),
+            "{family} weight {weight} resolved outside the embedded bytes"
+        );
+    }
+
+    #[test]
+    fn bundled_assets_are_complete_and_selected_ahead_of_the_host() {
+        assert_eq!(
+            BUNDLED_FONTS.map(<[u8]>::len),
+            [410_712, 414_456, 319_508, 307_996]
+        );
+        let license = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/fonts/liberation-2.1.5/LICENSE"
+        ));
+        assert!(license.contains("SIL OPEN FONT LICENSE Version 1.1"));
+
+        let empty_host = Fonts::new(false);
+        assert_eq!(empty_host.system.db().len(), 4);
+        for (family, weight) in [
+            (LIBERATION_SANS, 400),
+            (LIBERATION_SANS, 700),
+            (LIBERATION_MONO, 400),
+            (LIBERATION_MONO, 700),
+        ] {
+            assert_embedded_face(empty_host.system.db(), family, weight);
+        }
+
+        let populated_host = Fonts::new(true);
+        assert!(
+            populated_host.system.db().len() > 4,
+            "portability test requires a populated host font database"
+        );
+        for (family, weight) in [
+            (LIBERATION_SANS, 400),
+            (LIBERATION_SANS, 700),
+            (LIBERATION_MONO, 400),
+            (LIBERATION_MONO, 700),
+        ] {
+            assert_embedded_face(populated_host.system.db(), family, weight);
+        }
+    }
+
+    #[test]
+    fn portable_paths_ignore_host_fonts_and_system_fallback_order() {
+        let mut empty_host = Fonts::new(false);
+        let mut populated_host = Fonts::new(true);
+        assert!(
+            populated_host.system.db().len() > empty_host.system.db().len(),
+            "portability test requires host fonts and must not be skipped"
+        );
+
+        for (requested, used, substituted) in [
+            ("Arial", LIBERATION_SANS, false),
+            ("Liberation Sans", LIBERATION_SANS, false),
+            ("Andale Mono", LIBERATION_MONO, false),
+            (UNKNOWN_FAMILY, LIBERATION_SANS, true),
+        ] {
+            let (without_host, empty_resolution) = render_with(&mut empty_host, requested);
+            let (with_host, host_resolution) = render_with(&mut populated_host, requested);
+            assert_eq!(
+                empty_resolution, host_resolution,
+                "resolution for {requested}"
+            );
+            assert_eq!(host_resolution.requested, requested);
+            assert_eq!(host_resolution.used, used);
+            assert_eq!(host_resolution.substituted, substituted);
+            assert_eq!(
+                without_host, with_host,
+                "host fonts changed pixels for {requested}"
+            );
+        }
+    }
 }
