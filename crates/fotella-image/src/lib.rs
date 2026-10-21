@@ -22,6 +22,11 @@
 //!    clipped only on output, with `linear::exposure` as its first kernel. The
 //!    type keeps byte kernels and float kernels from being mixed up.
 //!
+//! 5. [`raw::develop`]: the RAW develop. [`raw::plan`] decides levels, white
+//!    balance, the dual-illuminant camera matrix, demosaic and orientation into
+//!    a [`RawDevelopRecipe`]; [`raw::develop`] applies a recipe to a
+//!    [`RawFrame`] and returns a [`LinearImage`], deciding nothing.
+//!
 //! Core crates carry no UI dependency (design section 2); this crate holds none.
 //! Decode is a pure function of bytes so it can run on a worker thread or inside
 //! the crash-isolated decoder process the design mandates.
@@ -48,6 +53,7 @@ pub use ops::{
     TextLayer, RED_EYE_MAX_REGIONS, RETOUCH_MIN_FEATHER,
 };
 pub use raw::{
-    CfaPattern, ColorMatrix, IsolatedRawDecoder, RawDecodeError, RawDecoder, RawFrame, RawPixels,
-    SampleLayout, WorkerLimits, WorkerReport,
+    CfaPattern, ColorMatrix, Demosaic, DevelopError, IsolatedRawDecoder, MatrixRule,
+    RawDecodeError, RawDecoder, RawDevelopRecipe, RawFrame, RawPixels, SampleLayout,
+    WhiteBalanceSource, WorkerLimits, WorkerReport, RAW_RECIPE_VERSION,
 };

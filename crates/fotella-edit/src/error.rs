@@ -86,4 +86,10 @@ pub enum EditError {
     /// The float core refused an image or parameter.
     #[error("float core: {0}")]
     Linear(#[from] fotella_image::linear::LinearImageError),
+
+    /// The RAW develop recipe stored in a v2 record is partial or malformed.
+    /// A hard error, never a silent drop: a photo that lost its recipe would
+    /// develop differently from the one the user saw.
+    #[error("raw develop recipe: {0}")]
+    RawRecipe(#[from] fotella_image::raw::DevelopError),
 }

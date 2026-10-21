@@ -34,6 +34,7 @@
 //! `.picasa.ini` stays the single durability path.
 
 use fotella_catalog::PicasaIni;
+use fotella_image::RawDevelopRecipe;
 
 use crate::error::{EditError, Result};
 use crate::op::{Op, OpKind, TextBox};
@@ -101,6 +102,12 @@ pub const EXPORT_METADATA_KEY: &str = "export_metadata";
 /// The value written under [`EXPORT_METADATA_KEY`] when a photo is marked to
 /// strip its descriptive metadata on export.
 const EXPORT_METADATA_STRIP: &str = "strip";
+
+/// The key prefix, inside the `[fotella.edit:<file>]` section, under which the
+/// RAW develop recipe fields are stored as `raw.<field>`. No [`OpKind::key`]
+/// contains a dot, so these keys can never collide with an op key, and
+/// `read_edit_stack` matches keys exactly so it ignores them.
+pub const RAW_RECIPE_KEY_PREFIX: &str = "raw.";
 
 /// The section name fotella uses for `filename`'s edit stack.
 pub fn edit_section(filename: &str) -> String {
@@ -186,10 +193,32 @@ pub fn read_stack(ini: &PicasaIni, filename: &str) -> Result<EditStack> {
 pub fn read_record(ini: &PicasaIni, filename: &str) -> Result<StackRecord> {
     match read_version(ini, filename)? {
         RenderVersion::V1 => Ok(StackRecord::V1(read_edit_stack(ini, filename, true)?)),
-        RenderVersion::V2 => Ok(StackRecord::V2(FloatStack::from_inner(read_edit_stack(
-            ini, filename, false,
-        )?))),
+        RenderVersion::V2 => {
+            let mut stack = FloatStack::from_inner(read_edit_stack(ini, filename, false)?);
+            stack.set_raw_develop(read_raw_recipe(ini, filename)?);
+            Ok(StackRecord::V2(stack))
+        }
     }
+}
+
+/// Read the RAW develop recipe from the `raw.*` keys of the edit section. No
+/// such key is `None`; any such key means a recipe is expected, and a partial
+/// or malformed one is a hard error.
+fn read_raw_recipe(ini: &PicasaIni, filename: &str) -> Result<Option<RawDevelopRecipe>> {
+    let Some(section) = section_or_legacy(ini, &edit_section(filename)) else {
+        return Ok(None);
+    };
+    let key = |name: &str| format!("{RAW_RECIPE_KEY_PREFIX}{name}");
+    if !RawDevelopRecipe::FIELD_NAMES
+        .iter()
+        .any(|name| section.get(&key(name)).is_some())
+    {
+        return Ok(None);
+    }
+    let recipe = RawDevelopRecipe::from_fields(|name| {
+        section.get(&key(name)).map(|v| v.trim().to_string())
+    })?;
+    Ok(Some(recipe))
 }
 
 /// Decide the render version from the two keys in the edit section.
@@ -393,6 +422,10 @@ pub fn write_record(ini: &mut PicasaIni, filename: &str, record: &StackRecord) {
     match record {
         StackRecord::V1(stack) => {
             write_stack(ini, filename, stack);
+            // A v1 record has no recipe: clear any left by a v2 write.
+            for name in RawDevelopRecipe::FIELD_NAMES {
+                ini.remove(&section_name, &format!("{RAW_RECIPE_KEY_PREFIX}{name}"));
+            }
             ini.remove(&section_name, SCHEMA_VERSION_KEY);
             ini.remove(&section_name, RENDER_VERSION_KEY);
             ini.remove_section_if_empty(&section_name);
@@ -410,6 +443,24 @@ pub fn write_record(ini: &mut PicasaIni, filename: &str, record: &StackRecord) {
                 stack.journal(),
                 stack.redo_stack(),
             );
+            // Recipe keys after write_parts; the version keys above keep the
+            // section alive through its empty-section cleanup.
+            match stack.raw_develop() {
+                Some(recipe) => {
+                    for (name, value) in recipe.to_fields() {
+                        ini.set(
+                            &section_name,
+                            &format!("{RAW_RECIPE_KEY_PREFIX}{name}"),
+                            &value,
+                        );
+                    }
+                }
+                None => {
+                    for name in RawDevelopRecipe::FIELD_NAMES {
+                        ini.remove(&section_name, &format!("{RAW_RECIPE_KEY_PREFIX}{name}"));
+                    }
+                }
+            }
         }
     }
 }
@@ -544,5 +595,61 @@ mod tests {
             text,
             "second write is byte-stable"
         );
+    }
+
+    fn sample_recipe() -> RawDevelopRecipe {
+        RawDevelopRecipe {
+            recipe_version: fotella_image::RAW_RECIPE_VERSION,
+            decoder: "test".into(),
+            make: "Make".into(),
+            model: "Model".into(),
+            width: 16,
+            height: 12,
+            cfa: vec![0, 1, 1, 2],
+            black_levels: vec![512.0],
+            white_levels: vec![16383],
+            wb_gains: [2.0, 1.0, 1.5],
+            wb_source: fotella_image::WhiteBalanceSource::AsShot,
+            illuminants: vec![17, 21],
+            cct_kelvin: Some(5503.25),
+            matrix_weight: 0.3,
+            matrix_rule: fotella_image::MatrixRule::Interpolated,
+            cam_to_rec709: [1.0, 0.1, -0.1, 0.2, 0.9, 0.3, 0.0, 0.1, 1.1],
+            demosaic: fotella_image::Demosaic::Bilinear,
+            orientation: 6,
+        }
+    }
+
+    #[test]
+    fn raw_recipe_round_trips_and_clears() {
+        let file = "IMG_0002.DNG";
+        let mut stack = FloatStack::new();
+        stack.set_raw_develop(Some(sample_recipe()));
+        let record = StackRecord::V2(stack);
+        let mut ini = PicasaIni::parse("; c\n[IMG_0002.DNG]\nstar=yes\n");
+        write_record(&mut ini, file, &record);
+        let text = ini.to_string_lossless();
+        assert!(text.contains("raw.end=1"));
+        let mut reread = PicasaIni::parse(&text);
+        let back = read_record(&reread, file).unwrap();
+        assert_eq!(back, record);
+        write_record(&mut reread, file, &back);
+        assert_eq!(reread.to_string_lossless(), text);
+
+        // Clearing removes every raw key; a v1 write does too.
+        let mut cleared = StackRecord::V2(FloatStack::new());
+        write_record(&mut reread, file, &cleared);
+        assert!(!reread.to_string_lossless().contains("raw."));
+        write_record(&mut reread, file, &record);
+        cleared = StackRecord::V1(EditStack::new());
+        write_record(&mut reread, file, &cleared);
+        assert!(!reread.to_string_lossless().contains("raw."));
+
+        // read_edit_stack ignores raw keys on a v1 loader path.
+        write_record(&mut reread, file, &record);
+        assert!(matches!(
+            read_stack(&reread, file),
+            Err(EditError::WrongRenderVersion { .. })
+        ));
     }
 }

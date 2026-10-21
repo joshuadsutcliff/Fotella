@@ -12,11 +12,16 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod develop;
 pub mod isolated;
 #[cfg(feature = "rawler")]
 pub mod rawler_adapter;
 pub mod wire;
 
+pub use develop::{
+    develop, develop_as_shot, plan, Demosaic, DevelopError, MatrixRule, RawDevelopRecipe,
+    WhiteBalanceSource, RAW_RECIPE_VERSION,
+};
 pub use isolated::{IsolatedRawDecoder, WorkerLimits, WorkerReport};
 #[cfg(feature = "rawler")]
 pub use rawler_adapter::RawlerDecoder;

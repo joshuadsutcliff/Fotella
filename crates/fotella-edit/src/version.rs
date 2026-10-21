@@ -29,6 +29,17 @@
 //! never exposes an `EditStack` (no deref, no accessor, no conversion), so a v2
 //! record cannot be handed to the byte kernels by accident.
 //!
+//! # The RAW develop recipe
+//!
+//! A [`FloatStack`] may also carry a [`RawDevelopRecipe`]: every decision the
+//! RAW develop made (levels, white balance, camera matrix, demosaic,
+//! orientation), so a re-opened photo develops bit-identically. The recipe keys
+//! (`raw.<field>`, see the `sidecar` module) are an additive optional part of
+//! schema 2 with no version bump: no v2 record has shipped yet and v2's grammar
+//! is still being defined, so there is no stored record to protect. The dispatch
+//! rules in `read_version` are unchanged (absent/absent, 1/1, 2/2). A v1 record
+//! never carries a recipe.
+//!
 //! # THE BUMP RULE
 //!
 //! This is for a future author who has not read the plan. A kernel or pipeline
@@ -60,6 +71,7 @@
 use crate::error::Result;
 use crate::op::{Op, OpKind};
 use crate::record::{Applied, EditStack, ExportMetadata};
+use fotella_image::RawDevelopRecipe;
 
 /// The sidecar key holding the record grammar version.
 pub const SCHEMA_VERSION_KEY: &str = "schema_version";
@@ -93,6 +105,8 @@ impl RenderVersion {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FloatStack {
     edits: EditStack,
+    // Boxed: the recipe is several hundred bytes and most records have none.
+    raw_develop: Option<Box<RawDevelopRecipe>>,
 }
 
 impl FloatStack {
@@ -105,6 +119,7 @@ impl FloatStack {
     pub fn from_ops<I: IntoIterator<Item = Op>>(ops: I) -> Result<Self> {
         Ok(Self {
             edits: EditStack::from_ops(ops)?,
+            raw_develop: None,
         })
     }
 
@@ -138,6 +153,17 @@ impl FloatStack {
         self.edits.is_empty()
     }
 
+    /// The RAW develop recipe, when the source is a RAW file.
+    pub fn raw_develop(&self) -> Option<&RawDevelopRecipe> {
+        self.raw_develop.as_deref()
+    }
+
+    /// Set or clear the RAW develop recipe. The recipe is a property of the RAW
+    /// source, not an op, so this is not journalled for undo.
+    pub fn set_raw_develop(&mut self, recipe: Option<RawDevelopRecipe>) {
+        self.raw_develop = recipe.map(Box::new);
+    }
+
     /// Always [`RenderVersion::V2`].
     pub fn render_version(&self) -> RenderVersion {
         RenderVersion::V2
@@ -146,7 +172,10 @@ impl FloatStack {
     /// Wrap a stack the sidecar reader rebuilt. Crate-private so the inner
     /// stack can go in but never come back out.
     pub(crate) fn from_inner(edits: EditStack) -> Self {
-        Self { edits }
+        Self {
+            edits,
+            raw_develop: None,
+        }
     }
 
     pub(crate) fn journal(&self) -> &[Applied] {

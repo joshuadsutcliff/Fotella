@@ -31,7 +31,8 @@
 //!
 //! 6. [`version`]: the render version gate. [`StackRecord`](version::StackRecord)
 //!    tags a stack with the render semantics it was made under, and
-//!    [`render`](render::render) dispatches on that tag only.
+//!    [`render`](render::render) dispatches on that tag only. A v2 record can
+//!    also carry the RAW develop recipe (`raw.<field>` keys in the edit section).
 //!
 //! Core crates carry no UI dependency (design section 2); this crate holds none.
 //! It depends on `fotella-catalog` for the sidecar durability path and on
@@ -61,7 +62,8 @@ pub use render::{
 };
 pub use sidecar::{
     edit_section, read_record, read_stack, redo_section, undo_section, write_record, write_stack,
-    EDIT_SECTION_PREFIX, EXPORT_METADATA_KEY, REDO_SECTION_PREFIX, UNDO_SECTION_PREFIX,
+    EDIT_SECTION_PREFIX, EXPORT_METADATA_KEY, RAW_RECIPE_KEY_PREFIX, REDO_SECTION_PREFIX,
+    UNDO_SECTION_PREFIX,
 };
 pub use text::{font_families, resolve_family, FontResolution};
 pub use version::{FloatStack, RenderVersion, StackRecord, RENDER_VERSION_KEY, SCHEMA_VERSION_KEY};
