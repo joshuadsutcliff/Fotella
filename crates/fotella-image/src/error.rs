@@ -40,6 +40,18 @@ pub enum ImageError {
         #[source]
         source: image::ImageError,
     },
+
+    /// The file embedded an ICC profile that Fotella refuses: malformed, or a
+    /// colour space or device class it does not convert. The pixels are not
+    /// decoded under a guessed profile instead.
+    #[error("colour profile of {path}: {source}")]
+    Colour {
+        /// Path of the file.
+        path: PathBuf,
+        /// Why the profile or its transform was refused.
+        #[source]
+        source: crate::colour::ColourError,
+    },
 }
 
 impl ImageError {

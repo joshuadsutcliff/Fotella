@@ -19,6 +19,11 @@ crc32fast = "=1.5.2"
 # the image/png tree and lets CarryFrom preserve those packets too.
 flate2 = "=1.1.10"
 
+# Colour management: the ICC engine stays behind fotella-image's `colour`
+# module, so export converts pixels and builds its output profile through that
+# API and links no colour engine of its own.
+fotella-image = { path = "../fotella-image" }
+
 [dev-dependencies]
 # Tests read the exported field through an independent EXIF parser.
 kamadak-exif = "=0.6.1"

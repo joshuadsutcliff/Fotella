@@ -1,5 +1,13 @@
-//! Encode edited RGBA8 pixels as a new JPEG or PNG file, with an explicit
-//! per-photo metadata policy.
+//! Encode edited pixels as a new JPEG or PNG file, with an explicit per-photo
+//! metadata policy and an honest colour profile.
+//!
+//! Colour rule, from the float RAW pipeline plan, section 3: export converts
+//! pixels into the output profile and embeds that profile, so the embedded
+//! profile always describes the written pixels. Year one has one output
+//! profile, Fotella's built-in sRGB. A source photo's ICC profile is read to
+//! convert from, never pasted onto the output. Every export returns a
+//! [`ColourRecord`] saying what came in, what went out, and whether pixels
+//! were converted.
 
 use std::error::Error;
 use std::fmt;
@@ -8,6 +16,9 @@ use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
 use flate2::read::ZlibDecoder;
+use fotella_image::{
+    BuiltinProfile, ColourError, LinearImage, Profile, ProfileInfo, SourceColour, Transform,
+};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader};
@@ -18,7 +29,7 @@ const JPEG_ICC_HEADER: &[u8] = b"ICC_PROFILE\0";
 const JPEG_IPTC_HEADER: &[u8] = b"Photoshop 3.0\0";
 const PNG_XMP_KEYWORD: &[u8] = b"XML:com.adobe.xmp";
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
-const DEFAULT_ICC_PROFILE_NAME: &[u8] = b"ICC Profile";
+const OUTPUT_ICC_PROFILE_NAME: &[u8] = b"sRGB IEC61966-2.1";
 const MAX_JPEG_ICC_CHUNK: usize = u16::MAX as usize - 2 - 14;
 const EXPORT_MARKER_CONTENT: &[u8] = b"fotella-exports v1\n";
 
@@ -52,12 +63,47 @@ pub enum ExportFormat {
 }
 
 /// Select which source metadata is attached to one exported photo.
+///
+/// The policy governs descriptive metadata only. Under both policies the
+/// output embeds the sRGB profile its pixels were converted into; the source
+/// photo's own profile is used to convert from and is never copied.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MetadataPolicy<'a> {
-    /// Keep the source ICC profile while omitting descriptive metadata.
+    /// Omit EXIF, XMP and IPTC. The output still embeds its sRGB profile.
     Strip(&'a Path),
-    /// Copy the source ICC profile and descriptive metadata.
+    /// Carry EXIF, XMP and IPTC from the source. The output embeds its sRGB
+    /// profile, not the source profile.
     CarryFrom(&'a Path),
+}
+
+impl<'a> MetadataPolicy<'a> {
+    fn source(self) -> &'a Path {
+        match self {
+            Self::Strip(source) | Self::CarryFrom(source) => source,
+        }
+    }
+}
+
+/// How the colour space of an export's source was established.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SourceSpace {
+    /// Read from the profile the source embedded.
+    Measured,
+    /// The source embedded no profile, so sRGB was assumed.
+    AssumedSrgb,
+}
+
+/// The per-export colour diagnostic: what the UI reports for one export.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ColourRecord {
+    /// The profile the source embedded, if it had one.
+    pub input_profile: Option<ProfileInfo>,
+    /// Whether the source space came from that profile or was assumed.
+    pub source_space: SourceSpace,
+    /// The profile embedded in the output, which describes its pixels.
+    pub export_space: ProfileInfo,
+    /// Whether pixel values went through a colour conversion on the way out.
+    pub converted: bool,
 }
 
 /// A recoverable export failure.
@@ -113,6 +159,19 @@ pub enum ExportError {
         path: PathBuf,
         /// Why the profile could not be reconstructed.
         reason: &'static str,
+    },
+    /// The source embedded an ICC profile Fotella refuses: malformed, or a
+    /// colour space or device class it does not convert. Nothing is written.
+    IccProfile {
+        /// Source photo containing the profile.
+        path: PathBuf,
+        /// Why the profile was refused.
+        source: ColourError,
+    },
+    /// Converting the pixels into the output profile failed.
+    ColourConvert {
+        /// The engine's reason.
+        source: ColourError,
     },
     /// An ICC profile cannot be represented by the selected output container.
     IccEncode {
@@ -180,6 +239,12 @@ impl fmt::Display for ExportError {
             Self::IccRead { path, reason } => {
                 write!(f, "reading ICC profile from {}: {reason}", path.display())
             }
+            Self::IccProfile { path, source } => {
+                write!(f, "colour profile of {}: {source}", path.display())
+            }
+            Self::ColourConvert { source } => {
+                write!(f, "converting pixels to the export profile: {source}")
+            }
             Self::IccEncode { format, reason } => {
                 write!(f, "encoding ICC profile in {format:?} export: {reason}")
             }
@@ -200,6 +265,7 @@ impl Error for ExportError {
             Self::Encode { source, .. } => Some(source),
             Self::MetadataRead { source, .. } => Some(source),
             Self::Io { source, .. } => Some(source),
+            Self::IccProfile { source, .. } | Self::ColourConvert { source } => Some(source),
             Self::InvalidBufferLength { .. }
             | Self::DestinationExists { .. }
             | Self::XmpRead { .. }
@@ -251,20 +317,30 @@ pub fn ensure_export_directory(album_root: &Path) -> Result<PathBuf, ExportError
     Ok(export_directory)
 }
 
+/// Descriptive metadata to write. The colour profile is not part of it: the
+/// output profile is chosen by the colour conversion, not by the policy.
 #[derive(Default)]
 struct Metadata {
     exif: Option<Vec<u8>>,
     xmp: Option<Vec<u8>>,
-    icc: Option<IccProfile>,
     iptc: Vec<Vec<u8>>,
 }
 
+#[derive(Debug)]
 struct IccProfile {
     name: Vec<u8>,
     data: Vec<u8>,
 }
 
-/// Write an RGBA8 image to a new file.
+/// The export profile. Year one has exactly one.
+fn output_profile() -> &'static Profile {
+    Profile::builtin(BuiltinProfile::Srgb)
+}
+
+/// Write sRGB-encoded RGBA8 pixels with no source photo to a new file.
+///
+/// With no source there is no profile to read, so the pixels are taken as
+/// sRGB, written unchanged, and described by the embedded sRGB profile.
 ///
 /// The destination is opened with the operating system's exclusive-create
 /// operation. If anything already occupies `path`, this function returns
@@ -275,21 +351,20 @@ pub fn export_rgba(
     rgba: &[u8],
     format: ExportFormat,
     path: &Path,
-) -> Result<(), ExportError> {
+) -> Result<ColourRecord, ExportError> {
     validate_buffer(width, height, rgba)?;
-    write_encoded(width, height, rgba, format, path, &Metadata::default())
+    write_encoded(width, height, rgba, format, path, &Metadata::default())?;
+    Ok(ColourRecord {
+        input_profile: None,
+        source_space: SourceSpace::AssumedSrgb,
+        export_space: output_profile().info().clone(),
+        converted: false,
+    })
 }
 
-/// Write an RGBA8 image to a new file under a per-photo metadata policy.
-///
-/// Both policies preserve the source ICC color profile. `CarryFrom` also reads
-/// EXIF, standard XMP, and JPEG Photoshop APP13 IPTC. `Strip` omits those
-/// descriptive payloads. A present payload is either written or reported as an
-/// error; it is never silently dropped.
-///
-/// The destination uses the operating system's exclusive-create operation in
-/// both modes. If anything already occupies `path`, this function returns
-/// [`ExportError::DestinationExists`] without changing its contents.
+/// Write RGBA8 pixels in the source photo's encoding to a new file under a
+/// per-photo metadata policy. See [`export_rgba_with_report`], which this
+/// calls and whose colour record it discards.
 pub fn export_rgba_with_metadata(
     width: u32,
     height: u32,
@@ -298,12 +373,154 @@ pub fn export_rgba_with_metadata(
     path: &Path,
     metadata: MetadataPolicy<'_>,
 ) -> Result<(), ExportError> {
+    export_rgba_with_report(width, height, rgba, format, path, metadata).map(|_| ())
+}
+
+/// Write RGBA8 pixels in the source photo's encoding (the render-v1 byte
+/// path) to a new file, and report what happened to their colour.
+///
+/// The source photo's embedded profile describes `rgba`: the byte renderer
+/// edits encoded values without changing their colour space. If the source
+/// has a profile it is validated, the pixels are converted from it into sRGB,
+/// and the sRGB profile is embedded. If it has none the pixels are taken as
+/// sRGB, written unchanged, and the sRGB profile is embedded. A profile that
+/// is malformed or of an unsupported kind is refused with
+/// [`ExportError::IccProfile`] and nothing is written. The source profile is
+/// never copied onto the output, under either policy.
+///
+/// `CarryFrom` also carries EXIF, standard XMP, and JPEG Photoshop APP13 IPTC;
+/// `Strip` omits them. A present payload is either written or reported as an
+/// error; it is never silently dropped.
+///
+/// The destination uses the operating system's exclusive-create operation in
+/// both modes. If anything already occupies `path`, this function returns
+/// [`ExportError::DestinationExists`] without changing its contents.
+pub fn export_rgba_with_report(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    format: ExportFormat,
+    path: &Path,
+    metadata: MetadataPolicy<'_>,
+) -> Result<ColourRecord, ExportError> {
     validate_buffer(width, height, rgba)?;
-    let metadata = match metadata {
-        MetadataPolicy::Strip(source) => read_metadata(source, false)?,
-        MetadataPolicy::CarryFrom(source) => read_metadata(source, true)?,
+    let source_path = metadata.source();
+    let source_bytes = read_source(source_path)?;
+    let source_profile = read_icc_profile(&source_bytes)
+        .map_err(|reason| ExportError::IccRead {
+            path: source_path.to_owned(),
+            reason,
+        })?
+        .map(|icc| Profile::parse(&icc.data))
+        .transpose()
+        .map_err(|source| ExportError::IccProfile {
+            path: source_path.to_owned(),
+            source,
+        })?;
+    let descriptive = read_descriptive(source_path, &source_bytes, metadata)?;
+    let output = output_profile();
+
+    let Some(source_profile) = source_profile else {
+        write_encoded(width, height, rgba, format, path, &descriptive)?;
+        return Ok(ColourRecord {
+            input_profile: None,
+            source_space: SourceSpace::AssumedSrgb,
+            export_space: output.info().clone(),
+            converted: false,
+        });
     };
-    write_encoded(width, height, rgba, format, path, &metadata)
+    let record = |converted| ColourRecord {
+        input_profile: Some(source_profile.info().clone()),
+        source_space: SourceSpace::Measured,
+        export_space: output.info().clone(),
+        converted,
+    };
+    // A source that already embeds Fotella's exact output profile is already
+    // in the output encoding; converting would only add rounding.
+    if source_profile.icc_bytes() == output.icc_bytes() {
+        write_encoded(width, height, rgba, format, path, &descriptive)?;
+        return Ok(record(false));
+    }
+    let transform = Transform::new(&source_profile, output)
+        .map_err(|source| ExportError::ColourConvert { source })?;
+    let (pixels, _) = rgba.as_chunks::<4>();
+    let rgb: Vec<[f32; 3]> = pixels
+        .iter()
+        .map(|p| [p[0], p[1], p[2]].map(|c| f32::from(c) / 255.0))
+        .collect();
+    let converted = transform
+        .convert_rgb(&rgb)
+        .map_err(|source| ExportError::ColourConvert { source })?;
+    let out = quantise(&converted, pixels.iter().map(|p| f32::from(p[3]) / 255.0));
+    write_encoded(width, height, &out, format, path, &descriptive)?;
+    Ok(record(true))
+}
+
+/// Write a working-space image (linear Rec.709) to a new file, and report
+/// what happened to its colour.
+///
+/// The pixels are converted from linear Rec.709 into sRGB through the colour
+/// engine, clipped to the sRGB gamut at this boundary, rounded to eight bits,
+/// and written with the sRGB profile embedded. `source` is what
+/// [`fotella_image::decode_working_bytes`] recorded about the input; it goes
+/// into the record and nothing else. The source photo named by `metadata` is
+/// read only for descriptive metadata under `CarryFrom`; its profile is never
+/// read or copied, because these pixels already left that space at decode.
+///
+/// The destination uses the operating system's exclusive-create operation. If
+/// anything already occupies `path`, this function returns
+/// [`ExportError::DestinationExists`] without changing its contents.
+pub fn export_linear(
+    image: &LinearImage,
+    source: &SourceColour,
+    format: ExportFormat,
+    path: &Path,
+    metadata: MetadataPolicy<'_>,
+) -> Result<ColourRecord, ExportError> {
+    let descriptive = match metadata {
+        MetadataPolicy::Strip(_) => Metadata::default(),
+        MetadataPolicy::CarryFrom(source_path) => {
+            let bytes = read_source(source_path)?;
+            read_descriptive(source_path, &bytes, metadata)?
+        }
+    };
+    let output = output_profile();
+    let transform =
+        Transform::from_working(output).map_err(|source| ExportError::ColourConvert { source })?;
+    let rgb: Vec<[f32; 3]> = image.pixels().iter().map(|p| [p[0], p[1], p[2]]).collect();
+    let converted = transform
+        .convert_rgb(&rgb)
+        .map_err(|source| ExportError::ColourConvert { source })?;
+    let out = quantise(&converted, image.pixels().iter().map(|p| p[3]));
+    write_encoded(
+        image.width(),
+        image.height(),
+        &out,
+        format,
+        path,
+        &descriptive,
+    )?;
+    let (input_profile, source_space) = match source {
+        SourceColour::Embedded(info) => (Some(info.clone()), SourceSpace::Measured),
+        SourceColour::AssumedSrgb => (None, SourceSpace::AssumedSrgb),
+    };
+    Ok(ColourRecord {
+        input_profile,
+        source_space,
+        export_space: output.info().clone(),
+        converted: true,
+    })
+}
+
+/// Clip encoded output samples to `0.0..=1.0` and round to RGBA8. This is the
+/// export's gamut boundary: out-of-gamut colour is clipped per channel here
+/// and nowhere earlier.
+fn quantise(rgb: &[[f32; 3]], alpha: impl Iterator<Item = f32>) -> Vec<u8> {
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    rgb.iter()
+        .zip(alpha)
+        .flat_map(|(c, a)| [byte(c[0]), byte(c[1]), byte(c[2]), byte(a)])
+        .collect()
 }
 
 fn write_encoded(
@@ -337,22 +554,22 @@ fn write_encoded(
     })
 }
 
-fn read_metadata(path: &Path, carry_descriptive: bool) -> Result<Metadata, ExportError> {
-    let bytes = std::fs::read(path).map_err(|source| ExportError::MetadataRead {
+fn read_source(path: &Path) -> Result<Vec<u8>, ExportError> {
+    std::fs::read(path).map_err(|source| ExportError::MetadataRead {
         path: path.to_owned(),
         source: image::ImageError::IoError(source),
-    })?;
-    let icc = read_icc_profile(&bytes).map_err(|reason| ExportError::IccRead {
-        path: path.to_owned(),
-        reason,
-    })?;
-    if !carry_descriptive {
-        return Ok(Metadata {
-            icc,
-            ..Metadata::default()
-        });
+    })
+}
+
+fn read_descriptive(
+    path: &Path,
+    bytes: &[u8],
+    policy: MetadataPolicy<'_>,
+) -> Result<Metadata, ExportError> {
+    if matches!(policy, MetadataPolicy::Strip(_)) {
+        return Ok(Metadata::default());
     }
-    let reader = ImageReader::new(Cursor::new(&bytes))
+    let reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|source| ExportError::MetadataRead {
             path: path.to_owned(),
@@ -373,20 +590,15 @@ fn read_metadata(path: &Path, carry_descriptive: bool) -> Result<Metadata, Expor
     if let Some(exif) = &mut exif {
         normalize_exif_orientation(exif);
     }
-    let xmp = read_xmp_packet(&bytes).map_err(|reason| ExportError::XmpRead {
+    let xmp = read_xmp_packet(bytes).map_err(|reason| ExportError::XmpRead {
         path: path.to_owned(),
         reason,
     })?;
-    let iptc = read_jpeg_iptc(&bytes).map_err(|reason| ExportError::IptcRead {
+    let iptc = read_jpeg_iptc(bytes).map_err(|reason| ExportError::IptcRead {
         path: path.to_owned(),
         reason,
     })?;
-    Ok(Metadata {
-        exif,
-        xmp,
-        icc,
-        iptc,
-    })
+    Ok(Metadata { exif, xmp, iptc })
 }
 
 // Fotella exports display-order pixels, so retaining a camera-storage
@@ -506,7 +718,7 @@ fn read_jpeg_icc(jpeg: &[u8]) -> Result<Option<IccProfile>, &'static str> {
         data.extend_from_slice(&chunk.expect("checked above"));
     }
     Ok(Some(IccProfile {
-        name: DEFAULT_ICC_PROFILE_NAME.to_vec(),
+        name: b"ICC Profile".to_vec(),
         data,
     }))
 }
@@ -851,11 +1063,18 @@ fn encode_rgba(
     };
 
     result.map_err(|source| ExportError::Encode { format, source })?;
-    if let Some(icc) = &metadata.icc {
-        match format {
-            ExportFormat::Jpeg => insert_jpeg_icc(&mut encoded, &icc.data)?,
-            ExportFormat::Png => insert_png_icc(&mut encoded, icc)?,
-        }
+    // The profile that describes the written pixels: every caller has already
+    // converted them into it.
+    let icc = output_profile().icc_bytes();
+    match format {
+        ExportFormat::Jpeg => insert_jpeg_icc(&mut encoded, icc)?,
+        ExportFormat::Png => insert_png_icc(
+            &mut encoded,
+            &IccProfile {
+                name: OUTPUT_ICC_PROFILE_NAME.to_vec(),
+                data: icc.to_vec(),
+            },
+        )?,
     }
     if !metadata.iptc.is_empty() {
         insert_jpeg_iptc(&mut encoded, &metadata.iptc)?;
@@ -1097,8 +1316,17 @@ mod tests {
     const IPTC_PAYLOAD: &[u8] =
         b"Photoshop 3.0\08BIM\x04\x04\0\0\0\0\0\x0c\x1c\x02\x78\0\x07caption";
 
-    fn icc_profile() -> Vec<u8> {
-        (0..1024).map(|index| (index % 251) as u8).collect()
+    /// A real wide-gamut source profile: Display P3, generated in-process by
+    /// the colour engine from the published P3-D65 primaries and the sRGB
+    /// transfer, so no third-party profile file is checked in.
+    fn p3_profile() -> Vec<u8> {
+        Profile::builtin(BuiltinProfile::DisplayP3)
+            .icc_bytes()
+            .to_vec()
+    }
+
+    fn srgb_profile() -> Vec<u8> {
+        output_profile().icc_bytes().to_vec()
     }
 
     fn exif_date_chunk() -> Vec<u8> {
@@ -1152,7 +1380,7 @@ mod tests {
         let path = source_with_metadata(dir);
         let mut bytes = std::fs::read(&path).unwrap();
         let mut segments = Vec::new();
-        append_jpeg_icc_segment(&mut segments, 0, 1, &icc_profile()).unwrap();
+        append_jpeg_icc_segment(&mut segments, 0, 1, &p3_profile()).unwrap();
         let iptc_len = u16::try_from(IPTC_PAYLOAD.len() + 2).unwrap();
         segments.extend_from_slice(&[0xff, 0xed]);
         segments.extend_from_slice(&iptc_len.to_be_bytes());
@@ -1173,7 +1401,7 @@ mod tests {
             &mut bytes,
             &IccProfile {
                 name: b"Test profile".to_vec(),
-                data: icc_profile(),
+                data: p3_profile(),
             },
         )
         .unwrap();
@@ -1409,7 +1637,7 @@ mod tests {
     }
 
     #[test]
-    fn strip_keeps_icc_and_omits_exif_xmp_and_iptc() {
+    fn strip_embeds_the_output_profile_and_omits_exif_xmp_and_iptc() {
         let dir = TempDir::new();
         let source = jpeg_source_with_all_metadata(&dir);
         let (width, height, rgba) = fixture();
@@ -1425,7 +1653,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(read_icc(&stripped), Some(icc_profile()));
+        assert_eq!(read_icc(&stripped), Some(srgb_profile()));
         let file = std::fs::File::open(&stripped).unwrap();
         assert!(
             exif::Reader::new()
@@ -1438,24 +1666,37 @@ mod tests {
     }
 
     #[test]
-    fn jpeg_icc_is_byte_identical_under_strip() {
+    fn source_profile_is_never_copied_onto_the_output() {
         let dir = TempDir::new();
-        let source = jpeg_source_with_all_metadata(&dir);
-        let output = dir.join("icc-strip.jpg");
+        let jpeg_source = jpeg_source_with_all_metadata(&dir);
+        let png_source = png_source_with_icc(&dir);
         let (width, height, rgba) = fixture();
 
-        export_rgba_with_metadata(
-            width,
-            height,
-            &rgba,
-            ExportFormat::Jpeg,
-            &output,
-            MetadataPolicy::Strip(&source),
-        )
-        .unwrap();
-
-        assert_eq!(read_icc(&output), read_icc(&source));
-        assert_eq!(read_icc(&output), Some(icc_profile()));
+        for (index, (source, format)) in [
+            (&jpeg_source, ExportFormat::Jpeg),
+            (&png_source, ExportFormat::Png),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (policy_name, policy) in [
+                ("strip", MetadataPolicy::Strip(source.as_path())),
+                ("carry", MetadataPolicy::CarryFrom(source.as_path())),
+            ] {
+                let output = dir.join(&format!("never-copied-{index}-{policy_name}.out"));
+                let record =
+                    export_rgba_with_report(width, height, &rgba, format, &output, policy).unwrap();
+                assert_eq!(read_icc(source), Some(p3_profile()));
+                assert_eq!(read_icc(&output), Some(srgb_profile()));
+                assert_eq!(record.source_space, SourceSpace::Measured);
+                assert_eq!(
+                    record.input_profile.as_ref(),
+                    Some(Profile::builtin(BuiltinProfile::DisplayP3).info())
+                );
+                assert_eq!(&record.export_space, output_profile().info());
+                assert!(record.converted);
+            }
+        }
     }
 
     #[test]
@@ -1486,13 +1727,13 @@ mod tests {
         .unwrap();
 
         assert_eq!(read_iptc(&carried), vec![IPTC_PAYLOAD.to_vec()]);
-        assert_eq!(read_icc(&carried), Some(icc_profile()));
+        assert_eq!(read_icc(&carried), Some(srgb_profile()));
         assert!(read_iptc(&stripped).is_empty());
-        assert_eq!(read_icc(&stripped), Some(icc_profile()));
+        assert_eq!(read_icc(&stripped), Some(srgb_profile()));
     }
 
     #[test]
-    fn png_iccp_is_byte_identical_under_both_policies() {
+    fn png_iccp_is_the_srgb_output_profile_under_both_policies() {
         let dir = TempDir::new();
         let source = png_source_with_icc(&dir);
         let (width, height, rgba) = fixture();
@@ -1504,35 +1745,26 @@ mod tests {
             let output = dir.join(name);
             export_rgba_with_metadata(width, height, &rgba, ExportFormat::Png, &output, policy)
                 .unwrap();
-            assert_eq!(read_icc(&output), Some(icc_profile()));
+            assert_eq!(read_icc(&output), Some(srgb_profile()));
         }
     }
 
     #[test]
     fn jpeg_icc_profiles_are_split_and_reassembled_without_loss() {
+        // The container mechanics, independent of which profile is written:
+        // a payload over two APP2 segments long splits and reassembles.
         let dir = TempDir::new();
         let source = source_with_metadata(&dir);
         let large_profile: Vec<u8> = (0..(MAX_JPEG_ICC_CHUNK * 2 + 17))
             .map(|index| (index % 251) as u8)
             .collect();
-        let mut source_bytes = std::fs::read(&source).unwrap();
-        insert_jpeg_icc(&mut source_bytes, &large_profile).unwrap();
-        std::fs::write(&source, source_bytes).unwrap();
-        let output = dir.join("large-icc.jpg");
-        let (width, height, rgba) = fixture();
+        let mut output_bytes = std::fs::read(&source).unwrap();
+        insert_jpeg_icc(&mut output_bytes, &large_profile).unwrap();
 
-        export_rgba_with_metadata(
-            width,
-            height,
-            &rgba,
-            ExportFormat::Jpeg,
-            &output,
-            MetadataPolicy::Strip(&source),
-        )
-        .unwrap();
-
-        assert_eq!(read_icc(&output).as_deref(), Some(large_profile.as_slice()));
-        let output_bytes = std::fs::read(&output).unwrap();
+        assert_eq!(
+            read_icc_profile(&output_bytes).unwrap().map(|p| p.data),
+            Some(large_profile)
+        );
         let segment_count = read_jpeg_segments(&output_bytes)
             .unwrap()
             .into_iter()
@@ -1614,5 +1846,327 @@ mod tests {
             }
         ));
         assert!(!path.exists());
+    }
+
+    // ---- Colour: convert, then embed the profile that describes the output.
+
+    /// Linear P3-D65 to linear Rec.709 (sRGB primaries). Published constants,
+    /// written out here so the acceptance test does not check the colour
+    /// engine against itself.
+    const P3_TO_REC709: [[f64; 3]; 3] = [
+        [1.224_940_1, -0.224_940_4, 0.0],
+        [-0.042_056_9, 1.042_057_1, 0.0],
+        [-0.019_637_6, -0.078_636_1, 1.098_273_5],
+    ];
+
+    fn srgb_eotf(x: f64) -> f64 {
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn srgb_oetf(v: f64) -> f64 {
+        if v <= 0.003_130_8 {
+            12.92 * v
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        }
+    }
+
+    /// Linear Rec.709 for an 8-bit P3-encoded pixel.
+    fn p3_code_to_linear_709(code: [u8; 3]) -> [f64; 3] {
+        let lin = code.map(|c| srgb_eotf(f64::from(c) / 255.0));
+        P3_TO_REC709.map(|row| row[0] * lin[0] + row[1] * lin[1] + row[2] * lin[2])
+    }
+
+    fn png_with_profile(path: &Path, rgb: &[u8], width: u32, height: u32, icc: Option<&[u8]>) {
+        let mut bytes = Vec::new();
+        let mut encoder = PngEncoder::new(&mut bytes);
+        if let Some(icc) = icc {
+            encoder.set_icc_profile(icc.to_vec()).unwrap();
+        }
+        encoder
+            .write_image(rgb, width, height, ExtendedColorType::Rgb8)
+            .unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// P3-encoded patches whose colours sit inside the sRGB gamut, so the
+    /// export does not need to clip them.
+    const P3_PATCHES: [[u8; 3]; 5] = [
+        [200, 120, 80],
+        [90, 160, 200],
+        [128, 128, 128],
+        [120, 180, 110],
+        [230, 200, 90],
+    ];
+
+    /// The acceptance test the plan names for increment 5. A Display P3
+    /// photo is decoded into the working space and exported. The output must
+    /// embed sRGB, not P3, and decoding its pixels through the embedded
+    /// profile must give the source colours: every channel within one 8-bit
+    /// code of an independent matrix oracle. Reading the same pixels as P3,
+    /// which is what pasting the source profile would claim, must miss by
+    /// more, so the test can tell the honest file from the old one.
+    #[test]
+    fn export_profile_describes_transformed_pixels() {
+        let dir = TempDir::new();
+        let source = dir.join("p3.png");
+        let rgb: Vec<u8> = P3_PATCHES.concat();
+        let width = P3_PATCHES.len() as u32;
+        png_with_profile(&source, &rgb, width, 1, Some(&p3_profile()));
+
+        let decoded = fotella_image::decode_working_file(&source).unwrap();
+        let p3_info = Profile::builtin(BuiltinProfile::DisplayP3).info().clone();
+        assert_eq!(decoded.source, SourceColour::Embedded(p3_info.clone()));
+
+        let output = dir.join("p3-fotella.png");
+        let record = export_linear(
+            &decoded.image,
+            &decoded.source,
+            ExportFormat::Png,
+            &output,
+            MetadataPolicy::Strip(&source),
+        )
+        .unwrap();
+        assert_eq!(
+            record,
+            ColourRecord {
+                input_profile: Some(p3_info),
+                source_space: SourceSpace::Measured,
+                export_space: output_profile().info().clone(),
+                converted: true,
+            }
+        );
+
+        let embedded = read_icc(&output).expect("output embeds a profile");
+        assert_eq!(embedded, srgb_profile(), "output embeds sRGB");
+        assert_ne!(embedded, p3_profile(), "the source profile is not pasted");
+        let described = Profile::parse(&embedded).unwrap();
+        assert_eq!(
+            described.info().description.as_deref(),
+            Some("sRGB IEC61966-2.1")
+        );
+
+        let written = ImageReader::open(&output)
+            .unwrap()
+            .decode()
+            .unwrap()
+            .to_rgb8()
+            .into_raw();
+        let mut worst_honest = 0i32;
+        let mut worst_lie = 0i32;
+        for (patch, out) in P3_PATCHES.iter().zip(written.as_chunks::<3>().0) {
+            let want = p3_code_to_linear_709(*patch);
+            for (c, &w) in want.iter().enumerate() {
+                assert!((0.0..=1.0).contains(&w), "patch {patch:?} must be in gamut");
+                let want_code = (srgb_oetf(w) * 255.0).round() as i32;
+                worst_honest = worst_honest.max((i32::from(out[c]) - want_code).abs());
+            }
+            // Read the written pixels as if the P3 profile described them.
+            let as_p3 = p3_code_to_linear_709(*out);
+            for c in 0..3 {
+                let lie_code = (srgb_oetf(as_p3[c].clamp(0.0, 1.0)) * 255.0).round() as i32;
+                let want_code = (srgb_oetf(want[c]) * 255.0).round() as i32;
+                worst_lie = worst_lie.max((lie_code - want_code).abs());
+            }
+        }
+        assert!(
+            worst_honest <= 1,
+            "worst error through the embedded profile {worst_honest}"
+        );
+        assert!(
+            worst_lie > 3,
+            "reading as P3 must be detectably wrong, got {worst_lie}"
+        );
+        println!(
+            "acceptance: worst honest error {worst_honest} code(s), as-P3 error {worst_lie} codes"
+        );
+    }
+
+    #[test]
+    fn no_profile_source_falls_back_to_srgb_and_records_the_assumption() {
+        let dir = TempDir::new();
+        let source = dir.join("untagged.png");
+        let rgb = [12u8, 130, 250, 64, 64, 64];
+        png_with_profile(&source, &rgb, 2, 1, None);
+
+        // Working-space path: decode records the assumption, export keeps it.
+        let decoded = fotella_image::decode_working_file(&source).unwrap();
+        assert_eq!(decoded.source, SourceColour::AssumedSrgb);
+        let linear_out = dir.join("linear.png");
+        let record = export_linear(
+            &decoded.image,
+            &decoded.source,
+            ExportFormat::Png,
+            &linear_out,
+            MetadataPolicy::CarryFrom(&source),
+        )
+        .unwrap();
+        assert_eq!(record.input_profile, None);
+        assert_eq!(record.source_space, SourceSpace::AssumedSrgb);
+        assert!(record.converted);
+        assert_eq!(read_icc(&linear_out), Some(srgb_profile()));
+        let written = ImageReader::open(&linear_out)
+            .unwrap()
+            .decode()
+            .unwrap()
+            .to_rgb8();
+        for (got, want) in written.as_raw().iter().zip(rgb) {
+            assert!(
+                got.abs_diff(want) <= 1,
+                "sRGB in, sRGB out: {got} vs {want}"
+            );
+        }
+
+        // Byte path: the pixels are already sRGB, so they are written as is.
+        let byte_out = dir.join("bytes.png");
+        let rgba = [12u8, 130, 250, 255, 64, 64, 64, 255];
+        let record = export_rgba_with_report(
+            2,
+            1,
+            &rgba,
+            ExportFormat::Png,
+            &byte_out,
+            MetadataPolicy::Strip(&source),
+        )
+        .unwrap();
+        assert_eq!(record.source_space, SourceSpace::AssumedSrgb);
+        assert!(!record.converted);
+        assert_eq!(read_icc(&byte_out), Some(srgb_profile()));
+        let written = ImageReader::open(&byte_out)
+            .unwrap()
+            .decode()
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(written.into_raw(), rgba);
+    }
+
+    #[test]
+    fn byte_export_converts_source_profile_pixels_into_srgb() {
+        let dir = TempDir::new();
+        let source = dir.join("p3.png");
+        let rgb: Vec<u8> = P3_PATCHES.concat();
+        let width = P3_PATCHES.len() as u32;
+        png_with_profile(&source, &rgb, width, 1, Some(&p3_profile()));
+        let rgba: Vec<u8> = P3_PATCHES
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect();
+
+        let output = dir.join("bytes.png");
+        let record = export_rgba_with_report(
+            width,
+            1,
+            &rgba,
+            ExportFormat::Png,
+            &output,
+            MetadataPolicy::Strip(&source),
+        )
+        .unwrap();
+
+        assert!(record.converted);
+        assert_eq!(read_icc(&output), Some(srgb_profile()));
+        let written = ImageReader::open(&output)
+            .unwrap()
+            .decode()
+            .unwrap()
+            .to_rgb8();
+        for (patch, out) in P3_PATCHES.iter().zip(written.as_raw().as_chunks::<3>().0) {
+            let want = p3_code_to_linear_709(*patch);
+            for c in 0..3 {
+                let want_code = (srgb_oetf(want[c]) * 255.0).round() as i32;
+                assert!(
+                    (i32::from(out[c]) - want_code).abs() <= 1,
+                    "patch {patch:?} channel {c}: {} vs {want_code}",
+                    out[c]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn same_pixels_export_to_the_same_bytes_twice() {
+        let dir = TempDir::new();
+        let source = dir.join("p3.png");
+        let rgb: Vec<u8> = P3_PATCHES.concat();
+        png_with_profile(
+            &source,
+            &rgb,
+            P3_PATCHES.len() as u32,
+            1,
+            Some(&p3_profile()),
+        );
+        let decoded = fotella_image::decode_working_file(&source).unwrap();
+
+        for format in [ExportFormat::Png, ExportFormat::Jpeg] {
+            let first = dir.join(&format!("first-{format:?}"));
+            let second = dir.join(&format!("second-{format:?}"));
+            for path in [&first, &second] {
+                export_linear(
+                    &decoded.image,
+                    &decoded.source,
+                    format,
+                    path,
+                    MetadataPolicy::Strip(&source),
+                )
+                .unwrap();
+            }
+            let first = std::fs::read(first).unwrap();
+            assert!(!first.is_empty());
+            assert_eq!(
+                first,
+                std::fs::read(second).unwrap(),
+                "{format:?} bytes differ"
+            );
+        }
+    }
+
+    #[test]
+    fn broken_or_unknown_source_profile_is_refused_and_writes_nothing() {
+        let dir = TempDir::new();
+        let garbage: Vec<u8> = (0..1024).map(|index| (index % 251) as u8).collect();
+        let mut cmyk = srgb_profile();
+        cmyk[16..20].copy_from_slice(b"CMYK");
+        let (width, height, rgba) = fixture();
+
+        for (name, icc) in [("garbage", garbage), ("cmyk", cmyk)] {
+            let source = dir.join(&format!("{name}.png"));
+            png_with_profile(
+                &source,
+                &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+                2,
+                2,
+                Some(&icc),
+            );
+            for policy in [
+                MetadataPolicy::Strip(source.as_path()),
+                MetadataPolicy::CarryFrom(source.as_path()),
+            ] {
+                let output = dir.join(&format!("{name}-out.png"));
+                let error = export_rgba_with_report(
+                    width,
+                    height,
+                    &rgba,
+                    ExportFormat::Png,
+                    &output,
+                    policy,
+                )
+                .unwrap_err();
+                assert!(
+                    matches!(&error, ExportError::IccProfile { path, .. } if *path == source),
+                    "{name}: {error}"
+                );
+                assert!(error.to_string().contains("colour profile of"), "{error}");
+                assert!(!output.exists(), "{name}: nothing is written");
+            }
+            // The working-space decode refuses the same file.
+            assert!(matches!(
+                fotella_image::decode_working_file(&source),
+                Err(fotella_image::ImageError::Colour { .. })
+            ));
+        }
     }
 }

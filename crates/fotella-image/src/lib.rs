@@ -27,10 +27,16 @@
 //!    a [`RawDevelopRecipe`]; [`raw::develop`] applies a recipe to a
 //!    [`RawFrame`] and returns a [`LinearImage`], deciding nothing.
 //!
+//! 6. [`colour`]: ICC colour management. Embedded profiles convert raster
+//!    input into linear Rec.709 through [`colour::decode_working_bytes`], an
+//!    untagged file is assumed sRGB and says so, and [`colour::Transform`]
+//!    gives export its working-space-to-output conversion.
+//!
 //! Core crates carry no UI dependency (design section 2); this crate holds none.
 //! Decode is a pure function of bytes so it can run on a worker thread or inside
 //! the crash-isolated decoder process the design mandates.
 
+pub mod colour;
 pub mod decode;
 pub mod error;
 pub mod ext;
@@ -38,6 +44,10 @@ pub mod linear;
 pub mod ops;
 pub mod raw;
 
+pub use colour::{
+    decode_working_bytes, decode_working_file, BuiltinProfile, ColourError, Profile, ProfileInfo,
+    ProfileSpace, SourceColour, Transform, WorkingDecode,
+};
 pub use decode::{decode_bytes, decode_file, DecodedImage};
 pub use error::{ImageError, Result};
 pub use ext::{

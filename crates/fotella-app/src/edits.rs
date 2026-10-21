@@ -512,7 +512,9 @@ mod tests {
         use image::{ImageDecoder, ImageEncoder};
         let dir = tempdir("retouch-export");
         let p = dir.join("a.png");
-        // A graded photo with a dark blemish, tagged with an ICC profile.
+        // A graded photo with a dark blemish, tagged with Fotella's own sRGB
+        // profile: the pixels are already in the export encoding, so export
+        // embeds that profile without converting and the bytes stay exact.
         let (w, h) = (48u32, 32u32);
         let mut rgb = Vec::new();
         for y in 0..h {
@@ -522,7 +524,9 @@ mod tests {
                 rgb.extend_from_slice(&[v, (80 + y) as u8, 140]);
             }
         }
-        let icc: Vec<u8> = (0..512).map(|i| (i % 251) as u8).collect();
+        let icc = fotella_image::Profile::builtin(fotella_image::BuiltinProfile::Srgb)
+            .icc_bytes()
+            .to_vec();
         let mut file = std::fs::File::create(&p).unwrap();
         let mut encoder = image::codecs::png::PngEncoder::new(&mut file);
         encoder.set_icc_profile(icc.clone()).unwrap();

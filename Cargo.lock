@@ -1771,6 +1771,7 @@ version = "0.1.0"
 dependencies = [
  "crc32fast",
  "flate2",
+ "fotella-image",
  "image",
  "kamadak-exif",
 ]
@@ -1793,6 +1794,7 @@ version = "0.1.0"
 dependencies = [
  "fotella-image",
  "image",
+ "moxcms",
  "rawler",
  "thiserror 1.0.69",
 ]

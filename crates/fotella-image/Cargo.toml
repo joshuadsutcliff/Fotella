@@ -12,6 +12,21 @@ rust-version.workspace = true
 # codecs are enabled. That keeps the dependency surface and compile time small
 # and avoids pulling codecs we have not yet validated. Pinned.
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
+# moxcms: the ICC colour engine (colour.rs). Decision, increment 5: the plan
+# named Little CMS 2 through `lcms2`. Both are permissive (lcms2 and lcms2-sys
+# MIT, Little CMS MIT; moxcms BSD-3-Clause OR Apache-2.0). lcms2-sys either
+# finds a system liblcms2 through pkg-config or compiles the vendored C source
+# with `cc`, so it adds a C toolchain requirement on macOS, Windows (MSVC) and
+# Linux and a second CMS beside the one `image` already links. moxcms is pure
+# Rust, is already compiled into every build as `image` 0.25.10's colour
+# engine, and parses ICC v2 and v4 matrix-shaper and LUT profiles with f32
+# transforms. Naming it adds no crate to Cargo.lock. Exact pin to the version
+# `image` resolved. `extended_range` lets f32 matrix-shaper transforms use the
+# analytic curves without clamping, so wide-gamut input keeps its negative and
+# above-one Rec.709 values; it only acts when a transform opts in, so `image`'s
+# own use is unchanged. Engine types stay private to colour.rs; Little CMS
+# remains the fallback if a fixture shows moxcms out of tolerance.
+moxcms = { version = "=0.8.1", features = ["extended_range"] }
 # thiserror: workspace-shared typed errors (no UI dependency in a core crate).
 thiserror.workspace = true
 # rawler: the RAW decode engine behind the worker executable. Exact pin because
