@@ -58,7 +58,7 @@ fn second_run_is_all_hits_and_regenerates_nothing() {
     // ---- First run: cold cache. Every key misses and is generated. ----
     let mut generated_first = 0usize;
     {
-        let mut cache = ThumbCache::open(&cache_dir).unwrap();
+        let mut cache = ThumbCache::open_unbounded_diagnostic(&cache_dir).unwrap();
         let pool = ThumbPool::new(4);
         let mut outstanding = 0;
         for (path, mtime) in &sources {
@@ -81,7 +81,7 @@ fn second_run_is_all_hits_and_regenerates_nothing() {
     );
 
     // ---- Second run: fresh handle on the same cache dir, same files. ----
-    let mut cache = ThumbCache::open(&cache_dir).unwrap();
+    let mut cache = ThumbCache::open_unbounded_diagnostic(&cache_dir).unwrap();
     assert_eq!(cache.len(), 40, "persisted index must survive reopen");
 
     let pool = ThumbPool::new(4);
@@ -120,7 +120,7 @@ fn changed_mtime_misses_and_regenerates() {
     let path = write_png(&photos_dir, "edit.png", 300, 200, [10, 20, 30, 255]);
     let mtime0 = std::fs::metadata(&path).unwrap().modified().ok();
 
-    let mut cache = ThumbCache::open(&cache_dir).unwrap();
+    let mut cache = ThumbCache::open_unbounded_diagnostic(&cache_dir).unwrap();
     let key0 = ThumbKey::new(&path, mtime0, box_edge);
     let thumb = fotella_thumb::generate(&path, box_edge).unwrap();
     cache.insert(key0, &thumb).unwrap();

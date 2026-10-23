@@ -66,7 +66,7 @@ fn main() {
     let pool = ThumbPool::from_settings(&settings);
     println!("worker threads: {}", pool.worker_count());
     println!("memory budget: {} MiB", settings.memory_budget_mb);
-    let mut cache = ThumbCache::open_with_settings(&cache_dir, &settings).unwrap();
+    let mut cache = ThumbCache::open_with_settings_diagnostic(&cache_dir, &settings).unwrap();
 
     let t0 = Instant::now();
     let mut outstanding = 0;
@@ -106,7 +106,7 @@ fn main() {
     );
 
     // ---- Run 2: warm cache, fresh handle ----
-    let mut cache = ThumbCache::open_with_settings(&cache_dir, &settings).unwrap();
+    let mut cache = ThumbCache::open_with_settings_diagnostic(&cache_dir, &settings).unwrap();
     let t1 = Instant::now();
     let mut hits = 0usize;
     let mut misses = 0usize;

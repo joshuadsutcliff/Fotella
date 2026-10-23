@@ -13,6 +13,12 @@ rust-version.workspace = true
 # round-trip stays byte-exact on the keys it does not change. No cycle: catalog
 # does not depend on edit.
 fotella-catalog = { path = "../fotella-catalog" }
+# fotella-core owns the shared resident-pixel memory governor and pressure
+# planner used by the tiled float render path.
+fotella-core = { path = "../fotella-core" }
+# fotella-export streams the executor's full-resolution export. No cycle:
+# export depends on image and core only.
+fotella-export = { path = "../fotella-export" }
 # fotella-image owns the dependency-free pixel maths. The edit crate keeps
 # operations as durable data and calls those pure kernels from its renderer.
 fotella-image = { path = "../fotella-image" }
@@ -23,3 +29,10 @@ fotella-image = { path = "../fotella-image" }
 cosmic-text = "0.15"
 # thiserror: workspace-shared error derive (workspace pin is 1.x).
 thiserror.workspace = true
+
+[dev-dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
+# The increment 7 metadata-bomb case writes a compressed PNG XMP chunk by
+# hand. Both are the exact versions fotella-export already pins.
+crc32fast = "=1.5.2"
+flate2 = "=1.1.10"

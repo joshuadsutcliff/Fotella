@@ -52,6 +52,16 @@ pub enum ImageError {
         #[source]
         source: crate::colour::ColourError,
     },
+
+    /// The shared memory governor refused the decode before it allocated.
+    #[error("decoding {path}: {source}")]
+    Memory {
+        /// Path of the file.
+        path: PathBuf,
+        /// The governor's refusal.
+        #[source]
+        source: fotella_core::MemoryError,
+    },
 }
 
 impl ImageError {

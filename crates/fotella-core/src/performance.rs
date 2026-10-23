@@ -36,6 +36,25 @@ impl Default for PerformanceSettings {
 }
 
 impl PerformanceSettings {
+    /// The single resident-pixel ceiling in bytes.
+    pub fn memory_budget_bytes(&self) -> Result<u64, crate::MemoryError> {
+        self.memory_budget_mb.checked_mul(crate::MIB).ok_or(
+            crate::MemoryError::ArithmeticOverflow {
+                context: "memory_budget_mb to bytes",
+            },
+        )
+    }
+
+    /// The thumbnail cache's declared share of the one resident-pixel budget.
+    pub fn thumbnail_budget_bytes(&self) -> Result<u64, crate::MemoryError> {
+        Ok(self.memory_budget_bytes()? / crate::THUMBNAIL_SHARE_DIVISOR)
+    }
+
+    /// Construct the shared governor described by this settings record.
+    pub fn memory_governor(&self) -> Result<crate::MemoryGovernor, crate::MemoryError> {
+        crate::MemoryGovernor::new(self.memory_budget_bytes()?)
+    }
+
     /// Save pretty JSON, creating the parent directory when one is present.
     /// The temporary-file rename prevents a short write from replacing a good
     /// settings file.
@@ -62,6 +81,9 @@ impl PerformanceSettings {
     fn validate(&self) -> Result<(), String> {
         if self.memory_budget_mb == 0 {
             return Err("memory_budget_mb must be greater than zero".into());
+        }
+        if self.memory_budget_bytes().is_err() {
+            return Err("memory_budget_mb is too large to convert to bytes".into());
         }
         if self.worker_threads == 0 {
             return Err("worker_threads must be greater than zero".into());

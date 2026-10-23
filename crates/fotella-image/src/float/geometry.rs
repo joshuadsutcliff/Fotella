@@ -69,7 +69,8 @@ pub fn crop(
             width: w,
             height: h,
             expected: (iw as usize) * (ih as usize),
-            actual: (x0 as usize).saturating_add(w as usize)
+            actual: (x0 as usize)
+                .saturating_add(w as usize)
                 .saturating_mul((y0 as usize).saturating_add(h as usize)),
         });
     }

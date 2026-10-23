@@ -7,26 +7,30 @@
 //! and removes the temp frame file.
 
 use std::ffi::OsString;
-use std::io::{BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::wire::read_frame;
-use super::{RawDecodeError, RawDecoder, RawFrame};
+use fotella_core::{MemoryGovernor, MemoryKind, MemoryLease};
+
+use super::{
+    decode_reservation, decoder_hint, probe_reservation, DecoderIdentity, RawDecodeError,
+    RawFrame, RawProbeRecord, ReservationEvidence, SAMPLER_OVERSHOOT_BYTES,
+};
 
 /// Resource limits for one worker run.
 ///
-/// These are provisional until the increment 7 governor measures real
-/// multipliers. For scale, the 2026-10-20 spike measured a 166 MB peak for a
-/// 12 MP DNG.
+/// Memory is absent here by design. Production admission comes only from the
+/// shared [`MemoryGovernor`] and the measured decoder reservation.
 #[derive(Clone, Debug)]
 pub struct WorkerLimits {
     /// Wall-clock limit before the worker is killed.
     pub timeout: Duration,
-    /// Resident memory ceiling in bytes.
-    pub rss_ceiling_bytes: u64,
     /// Largest source file accepted by the preflight.
     pub max_file_bytes: u64,
     /// Largest sample count the frame reader will accept.
@@ -37,7 +41,6 @@ impl Default for WorkerLimits {
     fn default() -> Self {
         Self {
             timeout: Duration::from_secs(30),
-            rss_ceiling_bytes: 1 << 30,
             max_file_bytes: 512 << 20,
             max_samples: 400_000_000,
         }
@@ -51,6 +54,18 @@ pub struct WorkerReport {
     pub elapsed: Duration,
     /// Highest sampled resident size, or `None` where sampling is unsupported.
     pub peak_rss_bytes: Option<u64>,
+    /// Decoder-specific probe reservation selected from the source header.
+    pub probe_reservation_bytes: u64,
+    /// Reservation selected from the worker's checked probe record.
+    pub decode_reservation_bytes: u64,
+    /// Maximum held by the in-place probe-to-decode lease upgrade.
+    pub authorized_bytes: u64,
+    /// Sampled bytes above the reservation but within the hard ceiling.
+    pub sampler_overrun_bytes: u64,
+    /// Decoder identity returned by the worker, not inferred from frame shape.
+    pub decoder_identity: Option<DecoderIdentity>,
+    /// Measurement status attached to the selected decode formula.
+    pub reservation_evidence: Option<ReservationEvidence>,
 }
 
 /// A [`RawDecoder`] that runs the engine in a supervised child process.
@@ -60,6 +75,47 @@ pub struct WorkerReport {
 pub struct IsolatedRawDecoder {
     worker: PathBuf,
     limits: WorkerLimits,
+    governor: MemoryGovernor,
+}
+
+/// A decoded frame whose exact pixel payload stays charged to the governor.
+pub struct LeasedRawFrame {
+    frame: RawFrame,
+    _lease: MemoryLease,
+}
+
+impl Deref for LeasedRawFrame {
+    type Target = RawFrame;
+
+    fn deref(&self) -> &Self::Target {
+        &self.frame
+    }
+}
+
+impl std::fmt::Debug for LeasedRawFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LeasedRawFrame")
+            .field("width", &self.frame.width)
+            .field("height", &self.frame.height)
+            .field("leased_bytes", &self._lease.bytes())
+            .finish()
+    }
+}
+
+impl LeasedRawFrame {
+    /// Bytes the frame's lease holds.
+    pub fn leased_bytes(&self) -> u64 {
+        self._lease.bytes()
+    }
+
+    /// Diagnostic only: release the pixel lease and return the frame, whose
+    /// pixels then sit outside the governor. Tests and oracles use it; no
+    /// production path may, because the frame stays allocated after its bytes
+    /// have been returned.
+    pub fn into_unleased_diagnostic(self) -> RawFrame {
+        let Self { frame, _lease } = self;
+        frame
+    }
 }
 
 /// Removes the temp frame file on every path out of a run.
@@ -86,19 +142,50 @@ fn temp_frame_path() -> PathBuf {
 }
 
 impl IsolatedRawDecoder {
-    /// Build a decoder that launches `worker_exe` under `limits`.
-    pub fn new(worker_exe: impl Into<PathBuf>, limits: WorkerLimits) -> Self {
+    /// Build a decoder that launches `worker_exe` under `limits` and admits
+    /// every decode against the application's one memory governor. There is
+    /// no constructor that makes a governor of its own.
+    pub fn with_governor(
+        worker_exe: impl Into<PathBuf>,
+        limits: WorkerLimits,
+        governor: MemoryGovernor,
+    ) -> Self {
         Self {
             worker: worker_exe.into(),
             limits,
+            governor,
         }
     }
 
-    /// Decode and also report elapsed time and peak resident memory.
-    pub fn decode_with_report(
+    /// The shared governor used by this decoder, exposed for job accounting
+    /// and diagnostics.
+    pub fn memory_governor(&self) -> MemoryGovernor {
+        self.governor.clone()
+    }
+
+    /// The engine name recorded in develop recipes.
+    pub fn name(&self) -> &'static str {
+        "rawler-isolated"
+    }
+
+    /// Diagnostic only: decode, report, and return the frame outside the
+    /// governor (see [`LeasedRawFrame::into_unleased_diagnostic`]).
+    pub fn decode_unleased_diagnostic(
         &self,
         path: &Path,
     ) -> Result<(RawFrame, WorkerReport), RawDecodeError> {
+        self.decode_leased_with_report(path)
+            .map(|(frame, report)| (frame.into_unleased_diagnostic(), report))
+    }
+
+    /// Decode while keeping the returned pixel payload leased until drop. The
+    /// decode holds the governor's job lock shared, so a job whose plan
+    /// serializes decode and render does not overlap it.
+    pub fn decode_leased_with_report(
+        &self,
+        path: &Path,
+    ) -> Result<(LeasedRawFrame, WorkerReport), RawDecodeError> {
+        let _job = self.governor.shared_job();
         let bytes = std::fs::metadata(path)
             .map_err(|source| RawDecodeError::Io {
                 path: path.to_path_buf(),
@@ -112,15 +199,378 @@ impl IsolatedRawDecoder {
                 limit: self.limits.max_file_bytes,
             });
         }
-        let max_samples = self.limits.max_samples;
-        self.supervise(path, false, |out| {
-            vec![
-                "decode".into(),
+        self.supervise_managed(path, bytes)
+    }
+
+    fn supervise_managed(
+        &self,
+        path: &Path,
+        source_bytes: u64,
+    ) -> Result<(LeasedRawFrame, WorkerReport), RawDecodeError> {
+        let hint = decoder_hint(path);
+        let probe_bytes =
+            probe_reservation(hint, source_bytes).map_err(|error| RawDecodeError::Admission {
+                path: path.to_path_buf(),
+                message: error.to_string(),
+            })?;
+        let mut lease = self
+            .governor
+            .try_acquire(MemoryKind::Decode, probe_bytes)
+            .map_err(|error| RawDecodeError::Admission {
+                path: path.to_path_buf(),
+                message: error.to_string(),
+            })?;
+        let mut hard_ceiling = lease
+            .bytes()
+            .checked_add(SAMPLER_OVERSHOOT_BYTES)
+            .ok_or_else(|| RawDecodeError::Admission {
+                path: path.to_path_buf(),
+                message: "worker ceiling arithmetic overflowed".into(),
+            })?;
+
+        let out = TempGuard(temp_frame_path());
+        let mut command = Command::new(&self.worker);
+        command
+            .args([
+                OsString::from("decode-managed"),
                 path.as_os_str().to_owned(),
-                out.as_os_str().to_owned(),
-                max_samples.to_string().into(),
-            ]
-        })
+                out.0.as_os_str().to_owned(),
+                self.limits.max_samples.to_string().into(),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let started = Instant::now();
+        let mut child = command.spawn().map_err(|source| RawDecodeError::Spawn {
+            worker: self.worker.clone(),
+            source,
+        })?;
+
+        let mut stderr = child.stderr.take();
+        let drain = std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            if let Some(stream) = stderr.as_mut() {
+                let mut buffer = [0u8; 1024];
+                while let Ok(read) = stream.read(&mut buffer) {
+                    if read == 0 {
+                        break;
+                    }
+                    let room = 4096usize.saturating_sub(kept.len());
+                    kept.extend_from_slice(&buffer[..read.min(room)]);
+                }
+            }
+            String::from_utf8_lossy(&kept).trim().to_string()
+        });
+        let stderr_text = |drain: std::thread::JoinHandle<String>| {
+            drain
+                .join()
+                .unwrap_or_else(|_| "worker stderr reader panicked".into())
+        };
+
+        let stdout = child.stdout.take().expect("managed worker stdout is piped");
+        let (probe_tx, probe_rx) = mpsc::sync_channel(1);
+        let probe_reader = std::thread::spawn(move || {
+            let mut line = Vec::new();
+            let read = BufReader::new(stdout)
+                .take(4097)
+                .read_until(b'\n', &mut line);
+            let result = match read {
+                Ok(_) if line.len() <= 4096 && line.ends_with(b"\n") => {
+                    String::from_utf8(line).map_err(|_| "probe record is not UTF-8".to_string())
+                }
+                Ok(_) if line.len() > 4096 => Err("probe record exceeds 4096 bytes".into()),
+                Ok(_) => Err("worker closed stdout before the probe record".into()),
+                Err(error) => Err(format!("reading probe record: {error}")),
+            };
+            let _ = probe_tx.send(result);
+        });
+
+        let pid = child.id();
+        let mut peak = None;
+        let probe_line = loop {
+            match probe_rx.try_recv() {
+                Ok(Ok(line)) => break line,
+                Ok(Err(message)) => {
+                    if message == "worker closed stdout before the probe record" {
+                        let status = child.wait().map_err(|source| RawDecodeError::Io {
+                            path: path.to_path_buf(),
+                            source,
+                        })?;
+                        let _ = probe_reader.join();
+                        let text = stderr_text(drain);
+                        return match status.code() {
+                            Some(2) => Err(RawDecodeError::Decode {
+                                path: path.to_path_buf(),
+                                message: text,
+                            }),
+                            _ => Err(RawDecodeError::WorkerCrashed {
+                                path: path.to_path_buf(),
+                                status: describe(&status),
+                            }),
+                        };
+                    }
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = probe_reader.join();
+                    let _ = stderr_text(drain);
+                    return Err(RawDecodeError::Protocol {
+                        path: path.to_path_buf(),
+                        message,
+                    });
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = probe_reader.join();
+                    let _ = stderr_text(drain);
+                    return Err(RawDecodeError::Protocol {
+                        path: path.to_path_buf(),
+                        message: "probe record channel closed".into(),
+                    });
+                }
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let _ = probe_reader.join();
+                    let text = stderr_text(drain);
+                    return match status.code() {
+                        Some(2) => Err(RawDecodeError::Decode {
+                            path: path.to_path_buf(),
+                            message: text,
+                        }),
+                        _ => Err(RawDecodeError::WorkerCrashed {
+                            path: path.to_path_buf(),
+                            status: describe(&status),
+                        }),
+                    };
+                }
+                Ok(None) => {}
+                Err(source) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = probe_reader.join();
+                    let _ = stderr_text(drain);
+                    return Err(RawDecodeError::Io {
+                        path: path.to_path_buf(),
+                        source,
+                    });
+                }
+            }
+            if let Some(rss) = resident_bytes(pid) {
+                peak = Some(peak.map_or(rss, |value: u64| value.max(rss)));
+                if rss > hard_ceiling {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = probe_reader.join();
+                    let _ = stderr_text(drain);
+                    return Err(RawDecodeError::MemoryCeiling {
+                        path: path.to_path_buf(),
+                        peak_bytes: rss,
+                        limit_bytes: hard_ceiling,
+                        overrun_bytes: rss.saturating_sub(lease.bytes()),
+                    });
+                }
+            }
+            if started.elapsed() > self.limits.timeout {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = probe_reader.join();
+                let _ = stderr_text(drain);
+                return Err(RawDecodeError::Timeout {
+                    path: path.to_path_buf(),
+                    limit_ms: self.limits.timeout.as_millis() as u64,
+                });
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let _ = probe_reader.join();
+
+        let probe = RawProbeRecord::parse_wire(&probe_line).map_err(|error| {
+            let _ = child.kill();
+            let _ = child.wait();
+            RawDecodeError::Protocol {
+                path: path.to_path_buf(),
+                message: error.to_string(),
+            }
+        })?;
+        if probe.source_bytes != source_bytes {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stderr_text(drain);
+            return Err(RawDecodeError::Protocol {
+                path: path.to_path_buf(),
+                message: format!(
+                    "source size changed from {source_bytes} to {} bytes",
+                    probe.source_bytes
+                ),
+            });
+        }
+        if hint != DecoderIdentity::Unknown && hint != probe.decoder_identity {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stderr_text(drain);
+            return Err(RawDecodeError::Protocol {
+                path: path.to_path_buf(),
+                message: format!(
+                    "header hint {hint:?} disagrees with worker identity {:?}",
+                    probe.decoder_identity
+                ),
+            });
+        }
+        if probe.sample_count > self.limits.max_samples {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stderr_text(drain);
+            return Err(RawDecodeError::Admission {
+                path: path.to_path_buf(),
+                message: format!(
+                    "probe sample count {} exceeds limit {}",
+                    probe.sample_count, self.limits.max_samples
+                ),
+            });
+        }
+        let decode = decode_reservation(probe).map_err(|error| {
+            let _ = child.kill();
+            let _ = child.wait();
+            RawDecodeError::Admission {
+                path: path.to_path_buf(),
+                message: error.to_string(),
+            }
+        })?;
+        if let Err(error) = lease.upgrade_to(decode.bytes) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stderr_text(drain);
+            return Err(RawDecodeError::Admission {
+                path: path.to_path_buf(),
+                message: error.to_string(),
+            });
+        }
+        let authorized_bytes = lease.bytes();
+        hard_ceiling = match authorized_bytes.checked_add(SAMPLER_OVERSHOOT_BYTES) {
+            Some(value) => value,
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stderr_text(drain);
+                return Err(RawDecodeError::Admission {
+                    path: path.to_path_buf(),
+                    message: "worker ceiling arithmetic overflowed".into(),
+                });
+            }
+        };
+        let mut stdin = child.stdin.take().expect("managed worker stdin is piped");
+        if let Err(source) = stdin.write_all(b"AUTHORIZE\n") {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stderr_text(drain);
+            return Err(RawDecodeError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+        drop(stdin);
+
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {}
+                Err(source) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stderr_text(drain);
+                    return Err(RawDecodeError::Io {
+                        path: path.to_path_buf(),
+                        source,
+                    });
+                }
+            }
+            if let Some(rss) = resident_bytes(pid) {
+                peak = Some(peak.map_or(rss, |value| value.max(rss)));
+                if rss > hard_ceiling {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stderr_text(drain);
+                    return Err(RawDecodeError::MemoryCeiling {
+                        path: path.to_path_buf(),
+                        peak_bytes: rss,
+                        limit_bytes: hard_ceiling,
+                        overrun_bytes: rss.saturating_sub(authorized_bytes),
+                    });
+                }
+            }
+            if started.elapsed() > self.limits.timeout {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stderr_text(drain);
+                return Err(RawDecodeError::Timeout {
+                    path: path.to_path_buf(),
+                    limit_ms: self.limits.timeout.as_millis() as u64,
+                });
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+
+        let text = stderr_text(drain);
+        match status.code() {
+            Some(0) => {}
+            Some(2) => {
+                return Err(RawDecodeError::Decode {
+                    path: path.to_path_buf(),
+                    message: text,
+                })
+            }
+            _ => {
+                return Err(RawDecodeError::WorkerCrashed {
+                    path: path.to_path_buf(),
+                    status: describe(&status),
+                })
+            }
+        }
+
+        let protocol = |message: String| RawDecodeError::Protocol {
+            path: path.to_path_buf(),
+            message,
+        };
+        let file = std::fs::File::open(&out.0).map_err(|error| protocol(error.to_string()))?;
+        let frame =
+            read_frame(&mut BufReader::new(file), self.limits.max_samples).map_err(protocol)?;
+        frame.validate()?;
+        let payload_bytes = match &frame.pixels {
+            super::RawPixels::U16(values) => (values.len() as u64).checked_mul(2),
+            super::RawPixels::F32(values) => (values.len() as u64).checked_mul(4),
+        }
+        .ok_or_else(|| RawDecodeError::Protocol {
+            path: path.to_path_buf(),
+            message: "decoded payload byte count overflowed".into(),
+        })?;
+        if payload_bytes != probe.payload_bytes {
+            return Err(RawDecodeError::Protocol {
+                path: path.to_path_buf(),
+                message: format!(
+                    "decoded payload is {payload_bytes} bytes, probe authorized {}",
+                    probe.payload_bytes
+                ),
+            });
+        }
+        lease.shrink_to(payload_bytes);
+        Ok((
+            LeasedRawFrame {
+                frame,
+                _lease: lease,
+            },
+            WorkerReport {
+                elapsed: started.elapsed(),
+                peak_rss_bytes: peak,
+                probe_reservation_bytes: probe_bytes,
+                decode_reservation_bytes: decode.bytes,
+                authorized_bytes,
+                sampler_overrun_bytes: peak.unwrap_or(0).saturating_sub(authorized_bytes),
+                decoder_identity: Some(probe.decoder_identity),
+                reservation_evidence: Some(decode.evidence),
+            },
+        ))
     }
 
     /// Run a containment probe in the real worker under the same supervision
@@ -128,15 +578,26 @@ impl IsolatedRawDecoder {
     /// which this sets.
     #[doc(hidden)]
     pub fn run_probe(&self, args: &[&str]) -> Result<(RawFrame, WorkerReport), RawDecodeError> {
+        self.run_probe_with_ceiling(args, self.governor.budget_bytes())
+    }
+
+    /// Run a containment probe with a test-only hard ceiling.
+    #[doc(hidden)]
+    pub fn run_probe_with_ceiling(
+        &self,
+        args: &[&str],
+        ceiling_bytes: u64,
+    ) -> Result<(RawFrame, WorkerReport), RawDecodeError> {
         let mut full: Vec<OsString> = vec!["probe".into()];
         full.extend(args.iter().map(OsString::from));
-        self.supervise(Path::new("<probe>"), true, |_| full)
+        self.supervise(Path::new("<probe>"), true, ceiling_bytes, |_| full)
     }
 
     fn supervise(
         &self,
         src: &Path,
         probes: bool,
+        ceiling_bytes: u64,
         args: impl FnOnce(&Path) -> Vec<OsString>,
     ) -> Result<(RawFrame, WorkerReport), RawDecodeError> {
         let out = TempGuard(temp_frame_path());
@@ -190,13 +651,14 @@ impl IsolatedRawDecoder {
             }
             if let Some(rss) = resident_bytes(pid) {
                 peak = Some(peak.map_or(rss, |p| p.max(rss)));
-                if rss > self.limits.rss_ceiling_bytes {
+                if rss > ceiling_bytes {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(RawDecodeError::MemoryCeiling {
                         path: src.to_path_buf(),
                         peak_bytes: rss,
-                        limit_bytes: self.limits.rss_ceiling_bytes,
+                        limit_bytes: ceiling_bytes,
+                        overrun_bytes: rss.saturating_sub(ceiling_bytes),
                     });
                 }
             }
@@ -227,6 +689,12 @@ impl IsolatedRawDecoder {
                     WorkerReport {
                         elapsed: started.elapsed(),
                         peak_rss_bytes: peak,
+                        probe_reservation_bytes: 0,
+                        decode_reservation_bytes: 0,
+                        authorized_bytes: ceiling_bytes,
+                        sampler_overrun_bytes: peak.unwrap_or(0).saturating_sub(ceiling_bytes),
+                        decoder_identity: None,
+                        reservation_evidence: None,
                     },
                 ))
             }
@@ -251,16 +719,6 @@ fn describe(status: &std::process::ExitStatus) -> String {
         }
     }
     status.to_string()
-}
-
-impl RawDecoder for IsolatedRawDecoder {
-    fn name(&self) -> &'static str {
-        "rawler-isolated"
-    }
-
-    fn decode(&self, path: &Path) -> Result<RawFrame, RawDecodeError> {
-        self.decode_with_report(path).map(|(frame, _)| frame)
-    }
 }
 
 // Why there is no `setrlimit(RLIMIT_AS)` in the worker: the 2026-10-20 spike

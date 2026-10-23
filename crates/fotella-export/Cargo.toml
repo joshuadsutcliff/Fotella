@@ -23,6 +23,7 @@ flate2 = "=1.1.10"
 # module, so export converts pixels and builds its output profile through that
 # API and links no colour engine of its own.
 fotella-image = { path = "../fotella-image" }
+fotella-core = { path = "../fotella-core" }
 
 [dev-dependencies]
 # Tests read the exported field through an independent EXIF parser.

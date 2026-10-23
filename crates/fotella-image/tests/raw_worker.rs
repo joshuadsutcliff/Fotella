@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use fotella_core::MemoryGovernor;
 use fotella_image::raw::wire::{read_frame, write_frame};
 use fotella_image::raw::{
     CfaPattern, ColorMatrix, IsolatedRawDecoder, RawDecodeError, RawDecoder, RawFrame, RawPixels,
@@ -15,8 +16,10 @@ use fotella_image::raw::{
 const WORKER: &str = env!("CARGO_BIN_EXE_fotella-raw-worker");
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
+/// A decoder under its own test governor; every production decoder shares
+/// the application's one governor through `with_governor`.
 fn decoder(limits: WorkerLimits) -> IsolatedRawDecoder {
-    IsolatedRawDecoder::new(WORKER, limits)
+    IsolatedRawDecoder::with_governor(WORKER, limits, MemoryGovernor::new(1 << 30).unwrap())
 }
 
 fn real_dng() -> Option<PathBuf> {
@@ -165,9 +168,10 @@ fn real_dng_decodes_with_levels_wb_and_matrix() {
         eprintln!("skip: FOTELLA_RAW_DNG not set");
         return;
     };
-    let (f, report) = decoder(WorkerLimits::default())
-        .decode_with_report(&dng)
-        .unwrap();
+    let governor = MemoryGovernor::new(1 << 30).unwrap();
+    let managed =
+        IsolatedRawDecoder::with_governor(WORKER, WorkerLimits::default(), governor.clone());
+    let (f, report) = managed.decode_leased_with_report(&dng).unwrap();
     eprintln!(
         "elapsed={:?} peak_rss={:?}",
         report.elapsed, report.peak_rss_bytes
@@ -184,6 +188,22 @@ fn real_dng_decodes_with_levels_wb_and_matrix() {
         .any(|m| m.xyz_to_cam.len() == 9 && m.xyz_to_cam.iter().any(|v| *v != 0.0)));
     assert!(f.orientation <= 8);
     f.validate().unwrap();
+    let payload = match &f.pixels {
+        RawPixels::U16(values) => values.len() as u64 * 2,
+        RawPixels::F32(values) => values.len() as u64 * 4,
+    };
+    assert_eq!(governor.snapshot().active_bytes, payload);
+    assert_eq!(
+        report.authorized_bytes,
+        report
+            .probe_reservation_bytes
+            .max(report.decode_reservation_bytes)
+    );
+    drop(f);
+    let accounting = governor.snapshot();
+    assert_eq!(accounting.active_bytes, 0);
+    assert_eq!(accounting.granted_bytes, accounting.returned_bytes);
+    assert_eq!(accounting.active_leases, 0);
 }
 
 #[test]
@@ -194,7 +214,7 @@ fn incomplete_dng_is_a_decode_error_not_a_crash() {
     };
     let bytes = std::fs::read(&dng).unwrap();
     let t = Temp::new("truncated.dng", &bytes[..bytes.len().min(1 << 20)]);
-    let r = decoder(WorkerLimits::default()).decode(&t.0);
+    let r = decoder(WorkerLimits::default()).decode_leased_with_report(&t.0);
     assert!(matches!(r, Err(RawDecodeError::Decode { .. })), "got {r:?}");
 }
 
@@ -203,10 +223,16 @@ fn garbage_raw_is_a_decode_error_at_worker_boundary() {
     let mut bytes = b"II*\0".to_vec();
     bytes.extend((0..400u32).map(|i| (i.wrapping_mul(7919) >> 3) as u8));
     let t = Temp::new("x.dng", &bytes);
-    let r = decoder(WorkerLimits::default()).decode(&t.0);
+    let governor = MemoryGovernor::new(1 << 30).unwrap();
+    let d = IsolatedRawDecoder::with_governor(WORKER, WorkerLimits::default(), governor.clone());
+    let r = d.decode_leased_with_report(&t.0);
     // Either rawler returns an error (exit 2 -> Decode) or it panics, which the
     // adapter also reports as Decode. A crash exit would show as WorkerCrashed.
     assert!(matches!(r, Err(RawDecodeError::Decode { .. })), "got {r:?}");
+    let accounting = governor.snapshot();
+    assert_eq!(accounting.active_bytes, 0);
+    assert_eq!(accounting.granted_bytes, accounting.returned_bytes);
+    assert_eq!(accounting.active_leases, 0);
 }
 
 #[test]
@@ -242,10 +268,9 @@ fn worker_memory_ceiling_is_enforced() {
     let limit = 128u64 << 20;
     let d = decoder(WorkerLimits {
         timeout: Duration::from_secs(20),
-        rss_ceiling_bytes: limit,
         ..Default::default()
     });
-    match d.run_probe(&["allocate", "512"]) {
+    match d.run_probe_with_ceiling(&["allocate", "512"], limit) {
         Err(RawDecodeError::MemoryCeiling {
             peak_bytes,
             limit_bytes,
@@ -262,15 +287,16 @@ fn worker_memory_ceiling_is_enforced() {
 fn oversized_file_is_refused_before_spawn() {
     let t = Temp::new("big.dng", &[0u8; 64]);
     // The worker path does not exist: TooLarge proves nothing was spawned.
-    let d = IsolatedRawDecoder::new(
+    let d = IsolatedRawDecoder::with_governor(
         "/nonexistent/worker",
         WorkerLimits {
             max_file_bytes: 10,
             ..Default::default()
         },
+        MemoryGovernor::new(1 << 30).unwrap(),
     );
     assert!(matches!(
-        d.decode(&t.0),
+        d.decode_leased_with_report(&t.0),
         Err(RawDecodeError::TooLarge { .. })
     ));
 }
@@ -288,7 +314,7 @@ fn measure_isolation_cost() {
     let n = 10;
     let t = Instant::now();
     for _ in 0..n {
-        iso.decode(&dng).unwrap();
+        iso.decode_leased_with_report(&dng).unwrap();
     }
     let iso_ms = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
     let t = Instant::now();

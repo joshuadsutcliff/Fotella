@@ -21,6 +21,14 @@
 //! photo. The exporter refuses to overwrite, so a race with another writer
 //! costs a number, never a photo.
 //!
+//! A version 1 record exports through the frozen byte renderer, unchanged.
+//! A version 2 record exports through the memory governor the whole
+//! application shares: the original is decoded under a lease, the job is
+//! planned from its peak-live lease schedule, and the accepted plan is
+//! executed, which on a frame too large for the budget means evicting the
+//! resident thumbnails, serializing decode and render, rendering on spilled
+//! tiles and streaming the export.
+//!
 //! [`MetadataChoice::Keep`] carries the original's EXIF, XMP, IPTC and ICC
 //! profile through `MetadataPolicy::CarryFrom`; [`MetadataChoice::Strip`]
 //! drops EXIF, XMP and IPTC through `MetadataPolicy::Strip` but still carries
@@ -36,7 +44,8 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use fotella_catalog::{is_export_directory, PicasaIni};
-use fotella_edit::EditStack;
+use fotella_core::MemoryGovernor;
+use fotella_edit::{EditStack, StackRecord};
 use fotella_export::{
     ensure_export_directory, export_rgba_with_metadata, ExportError, ExportFormat, MetadataPolicy,
     EXPORT_DIR_NAME, EXPORT_MARKER_NAME,
@@ -52,13 +61,14 @@ const EXPORT_NAMES: u32 = 999;
 /// The store over every folder's `.picasa.ini`. It keeps each sidecar it has
 /// parsed, so a grid of N thumbnails in one folder parses that file once, not
 /// N times. See the module docs for when an entry is trusted.
-#[derive(Default)]
 pub struct SidecarEdits {
     /// One slot per sidecar path. The map lock is held only to fetch or insert
     /// a slot; the slot lock is held across stat, read and parse, so racing
     /// cold misses on one folder parse once.
     slots: Mutex<HashMap<PathBuf, Slot>>,
     parses: AtomicU64,
+    /// The application's one memory governor.
+    governor: MemoryGovernor,
 }
 
 type Slot = Arc<Mutex<Option<Entry>>>;
@@ -71,8 +81,92 @@ struct Entry {
 }
 
 impl SidecarEdits {
+    /// A store whose full-resolution work leases from `governor`, the one
+    /// the rest of the application uses.
+    pub fn with_governor(governor: MemoryGovernor) -> SidecarEdits {
+        SidecarEdits {
+            slots: Mutex::default(),
+            parses: AtomicU64::new(0),
+            governor,
+        }
+    }
+
+    /// A store under a 1 GiB test governor.
+    #[cfg(test)]
     pub fn new() -> SidecarEdits {
-        SidecarEdits::default()
+        SidecarEdits::with_governor(MemoryGovernor::new(1 << 30).unwrap())
+    }
+
+    /// The stored record for `photo`, of either render version.
+    fn record(&self, photo: &Path) -> Result<StackRecord, String> {
+        let (sidecar, name) = locate(photo)?;
+        let slot = self.slot(&sidecar);
+        let ini = {
+            let mut entry = slot.lock().unwrap_or_else(|e| e.into_inner());
+            self.current(&sidecar, &mut entry)?
+        };
+        fotella_edit::read_record(&ini, name).map_err(|e| format!("{}: {e}", sidecar.display()))
+    }
+
+    /// Render a version 2 record through the governor: decode under a lease,
+    /// plan from the job's schedule, and execute the accepted plan.
+    fn export_v2(
+        &self,
+        photo: &Path,
+        record: &StackRecord,
+        metadata: MetadataChoice,
+    ) -> Result<PathBuf, String> {
+        use fotella_image::tiled::Srgb8TileSource;
+        let (decoded, decode_lease) =
+            fotella_image::decode_file_governed(photo, &self.governor).map_err(|e| e.to_string())?;
+        let source_id = fotella_edit::source_fingerprint(photo).unwrap_or(0);
+        // Spill files go to the process temporary directory. Where free space
+        // cannot be read (Windows today) the planner sees none, so a job that
+        // must spill is refused with `TemporaryDiskUnmeasured` instead of
+        // filling the disk; a job that fits without spilling runs.
+        let measured = fotella_core::free_disk_bytes(&std::env::temp_dir());
+        write_export(photo, |out, format, policy| {
+            let failed = |e: fotella_edit::EditError| match e {
+                fotella_edit::EditError::ExportDestinationExists { .. } => Attempt::Exists,
+                other => Attempt::Failed(other.to_string()),
+            };
+            let mut source = Srgb8TileSource::new(decoded.width, decoded.height, &decoded.rgba)
+                .map_err(|e| Attempt::Failed(e.to_string()))?;
+            let target = fotella_edit::ExportTarget {
+                format,
+                path: out,
+                source_colour: &fotella_image::SourceColour::AssumedSrgb,
+                metadata: policy,
+            };
+            let plan = {
+                let work = fotella_edit::FloatWork {
+                    record,
+                    source: &source,
+                    retained_bytes: decode_lease.bytes(),
+                    interactive: false,
+                    export: Some(target.shape().map_err(failed)?),
+                    available_temporary_bytes: measured.unwrap_or(0),
+                };
+                fotella_edit::plan_float_work(&work, &self.governor)
+                    .map_err(|e| match e {
+                        fotella_edit::EditError::Memory(m) => {
+                            fotella_edit::EditError::Memory(fotella_core::disk_refusal(measured, m))
+                        }
+                        other => other,
+                    })
+                    .map_err(failed)?
+            };
+            fotella_edit::execute_plan(
+                record,
+                &plan,
+                &mut source,
+                source_id,
+                &self.governor,
+                Some(target),
+            )
+            .map_err(failed)?;
+            Ok(())
+        }, metadata)
     }
 
     /// How many times a sidecar has been parsed from disk. A save's own write
@@ -177,59 +271,97 @@ impl EditStore for SidecarEdits {
         let source_id = fotella_edit::source_fingerprint(photo).unwrap_or(0);
         let (width, height, rgba) =
             fotella_edit::apply(stack, d.width, d.height, &d.rgba, source_id);
-        let stem = photo
-            .file_stem()
-            .ok_or("photo has no file name")?
-            .to_string_lossy();
-        let album = photo.parent().ok_or("photo has no folder")?;
-        // A photo already inside a marked export directory exports into that
-        // directory; creating `fotella-exports` within it would nest forever.
-        let (exports, created) = if is_export_directory(album) {
-            (album.to_path_buf(), false)
-        } else {
-            let existed = album.join(EXPORT_DIR_NAME).exists();
-            let dir = ensure_export_directory(album).map_err(|e| e.to_string())?;
-            (dir, !existed)
-        };
-        // A failed export must not leave behind the directory it created.
-        // `remove_dir` is non-recursive, so anything else in there keeps it.
-        let discard = |exports: &Path| {
-            if created {
-                let _ = std::fs::remove_file(exports.join(EXPORT_MARKER_NAME));
-                let _ = std::fs::remove_dir(exports);
-            }
-        };
-        let ext = photo
-            .extension()
-            .map(|e| e.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_default();
-        let (format, ext) = match ext.as_str() {
-            "png" => (ExportFormat::Png, "png"),
-            "jpeg" => (ExportFormat::Jpeg, "jpeg"),
-            _ => (ExportFormat::Jpeg, "jpg"),
-        };
-        let policy = match metadata {
-            MetadataChoice::Keep => MetadataPolicy::CarryFrom(photo),
-            MetadataChoice::Strip => MetadataPolicy::Strip(photo),
-        };
-        for n in 1..=EXPORT_NAMES {
-            let suffix = if n == 1 {
-                String::new()
-            } else {
-                format!("-{n}")
-            };
-            let out = exports.join(format!("{stem}-fotella{suffix}.{ext}"));
-            match export_rgba_with_metadata(width, height, &rgba, format, &out, policy) {
-                Ok(()) => return Ok(out),
-                Err(ExportError::DestinationExists { .. }) => continue,
-                Err(e) => {
-                    discard(&exports);
-                    return Err(explain(&e, metadata));
+        write_export(
+            photo,
+            |out, format, policy| {
+                match export_rgba_with_metadata(width, height, &rgba, format, out, policy) {
+                    Ok(()) => Ok(()),
+                    Err(ExportError::DestinationExists { .. }) => Err(Attempt::Exists),
+                    Err(e) => Err(Attempt::Failed(explain(&e, metadata))),
                 }
+            },
+            metadata,
+        )
+    }
+
+    /// Dispatch on the stored render version: version 1 through the byte
+    /// renderer exactly as before, version 2 through the governed plan.
+    fn export_saved(&self, photo: &Path, metadata: MetadataChoice) -> Result<PathBuf, String> {
+        match self.record(photo)? {
+            StackRecord::V1(stack) => self.export(photo, &stack, metadata),
+            record @ StackRecord::V2(_) => self.export_v2(photo, &record, metadata),
+        }
+    }
+}
+
+/// One attempt at an export name.
+enum Attempt {
+    /// The name was taken; try the next.
+    Exists,
+    /// The export failed with this message.
+    Failed(String),
+}
+
+/// Choose the export directory and the first free `<stem>-fotella<n>.<ext>`
+/// name, and call `write` for each name until one is free. A failed export
+/// removes the directory it created.
+fn write_export(
+    photo: &Path,
+    mut write: impl FnMut(&Path, ExportFormat, MetadataPolicy<'_>) -> Result<(), Attempt>,
+    metadata: MetadataChoice,
+) -> Result<PathBuf, String> {
+    let stem = photo
+        .file_stem()
+        .ok_or("photo has no file name")?
+        .to_string_lossy();
+    let album = photo.parent().ok_or("photo has no folder")?;
+    // A photo already inside a marked export directory exports into that
+    // directory; creating `fotella-exports` within it would nest forever.
+    let (exports, created) = if is_export_directory(album) {
+        (album.to_path_buf(), false)
+    } else {
+        let existed = album.join(EXPORT_DIR_NAME).exists();
+        let dir = ensure_export_directory(album).map_err(|e| e.to_string())?;
+        (dir, !existed)
+    };
+    // A failed export must not leave behind the directory it created.
+    // `remove_dir` is non-recursive, so anything else in there keeps it.
+    let discard = |exports: &Path| {
+        if created {
+            let _ = std::fs::remove_file(exports.join(EXPORT_MARKER_NAME));
+            let _ = std::fs::remove_dir(exports);
+        }
+    };
+    let ext = photo
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let (format, ext) = match ext.as_str() {
+        "png" => (ExportFormat::Png, "png"),
+        "jpeg" => (ExportFormat::Jpeg, "jpeg"),
+        _ => (ExportFormat::Jpeg, "jpg"),
+    };
+    let policy = match metadata {
+        MetadataChoice::Keep => MetadataPolicy::CarryFrom(photo),
+        MetadataChoice::Strip => MetadataPolicy::Strip(photo),
+    };
+    for n in 1..=EXPORT_NAMES {
+        let suffix = if n == 1 {
+            String::new()
+        } else {
+            format!("-{n}")
+        };
+        let out = exports.join(format!("{stem}-fotella{suffix}.{ext}"));
+        match write(&out, format, policy) {
+            Ok(()) => return Ok(out),
+            Err(Attempt::Exists) => continue,
+            Err(Attempt::Failed(message)) => {
+                discard(&exports);
+                return Err(message);
             }
         }
-        Err(format!("{EXPORT_NAMES} exports of {stem} already exist"))
     }
+    Err(format!("{EXPORT_NAMES} exports of {stem} already exist"))
 }
 
 /// The message the user sees for a failed export. A metadata failure says the
@@ -788,5 +920,63 @@ mod tests {
                 "{strip}"
             );
         }
+    }
+
+    /// A version 2 record exports through the plan and the executor: on the
+    /// contiguous path under a roomy budget and on spilled tiles under a budget
+    /// the contiguous job cannot fit. Both give the bytes of the contiguous
+    /// oracle, and every lease comes back.
+    #[test]
+    fn version_2_records_export_through_the_governed_plan() {
+        use fotella_edit::{write_record, FloatStack};
+        let dir = tempdir("v2");
+        let p = dir.join("v2.png");
+        image::RgbImage::from_fn(700, 500, |x, y| {
+            image::Rgb([(x % 251) as u8, (y % 241) as u8, ((x ^ y) % 239) as u8])
+        })
+        .save(&p)
+        .unwrap();
+        let record =
+            StackRecord::V2(FloatStack::from_ops([Op::Exposure(0.4), Op::Sharpen(0.7)]).unwrap());
+        let mut ini = PicasaIni::default();
+        write_record(&mut ini, "v2.png", &record);
+        std::fs::write(dir.join(SIDECAR), ini.to_string_lossless()).unwrap();
+
+        // The contiguous oracle, outside any budget.
+        let decoded = fotella_image::decode_file(&p).unwrap();
+        let linear =
+            fotella_image::LinearImage::from_srgb8(decoded.width, decoded.height, &decoded.rgba)
+                .unwrap();
+        let source_id = fotella_edit::source_fingerprint(&p).unwrap_or(0);
+        let rendered = fotella_edit::render_linear_diagnostic(&record, linear, source_id).unwrap();
+        let oracle = dir.join("oracle.png");
+        fotella_export::export_linear(
+            &rendered,
+            &fotella_image::SourceColour::AssumedSrgb,
+            ExportFormat::Png,
+            &oracle,
+            MetadataPolicy::Strip(&p),
+            &MemoryGovernor::new(u64::MAX).unwrap(),
+        )
+        .unwrap();
+        let want = std::fs::read(&oracle).unwrap();
+
+        // 700 x 500 contiguous with sharpen's scratch is over 22 MB.
+        for (label, budget) in [("roomy", 1u64 << 30), ("tight", 8 << 20)] {
+            let governor = MemoryGovernor::new(budget).unwrap();
+            let store = SidecarEdits::with_governor(governor.clone());
+            let out = store.export_saved(&p, MetadataChoice::Strip).unwrap();
+            assert!(
+                std::fs::read(&out).unwrap() == want,
+                "{label}: the export differs from the oracle"
+            );
+            std::fs::remove_file(&out).unwrap();
+            let s = governor.snapshot();
+            println!("{label}: {s:?}");
+            assert!(s.peak_bytes <= budget, "{label}: over budget");
+            assert_eq!((s.active_bytes, s.active_leases), (0, 0), "{label}");
+            assert_eq!(s.granted_bytes, s.returned_bytes, "{label}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

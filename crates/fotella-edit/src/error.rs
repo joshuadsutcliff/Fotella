@@ -92,4 +92,51 @@ pub enum EditError {
     /// develop differently from the one the user saw.
     #[error("raw develop recipe: {0}")]
     RawRecipe(#[from] fotella_image::raw::DevelopError),
+
+    /// Tiled storage refused a tiled render pass.
+    #[error("tiled storage: {0}")]
+    Tiled(String),
+
+    /// The shared memory governor refused a lease or pressure plan.
+    #[error(transparent)]
+    Memory(#[from] fotella_core::MemoryError),
+
+    /// Execution was handed a frame, source or target the accepted plan did
+    /// not describe.
+    #[error("plan mismatch: {0}")]
+    PlanMismatch(String),
+
+    /// The streaming export refused or failed.
+    #[error("export: {0}")]
+    Export(String),
+
+    /// The export destination already existed and was left untouched.
+    #[error("export destination already exists: {path}")]
+    ExportDestinationExists {
+        /// The path that was occupied.
+        path: std::path::PathBuf,
+    },
+}
+
+impl From<fotella_export::ExportError> for EditError {
+    fn from(err: fotella_export::ExportError) -> Self {
+        match err {
+            fotella_export::ExportError::Memory { source } => EditError::Memory(source),
+            fotella_export::ExportError::Tiled { source } => EditError::from(source),
+            fotella_export::ExportError::DestinationExists { path } => {
+                EditError::ExportDestinationExists { path }
+            }
+            other => EditError::Export(other.to_string()),
+        }
+    }
+}
+
+impl From<fotella_image::tiled::TiledImageError> for EditError {
+    fn from(err: fotella_image::tiled::TiledImageError) -> Self {
+        match err {
+            fotella_image::tiled::TiledImageError::Linear(e) => EditError::Linear(e),
+            fotella_image::tiled::TiledImageError::Memory(e) => EditError::Memory(e),
+            other => EditError::Tiled(other.to_string()),
+        }
+    }
 }

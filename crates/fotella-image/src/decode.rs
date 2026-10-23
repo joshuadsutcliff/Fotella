@@ -93,6 +93,61 @@ pub fn decode_file(path: impl AsRef<Path>) -> Result<DecodedImage> {
     decode_bytes(&bytes, path)
 }
 
+/// [`decode_file`] under the shared memory governor. The header is read
+/// first for the dimensions and native pixel layout, and the decode's
+/// buffers are leased before any of them is allocated: the file's bytes, the
+/// native decoded frame, an orientation copy of it, and the RGBA8 result.
+/// Once the decode returns only the RGBA8 result is alive, so the lease
+/// shrinks to it and stays with the caller for as long as the pixels are
+/// kept. The decode holds the governor's job lock shared, so a job whose plan
+/// serializes decode and render does not overlap it.
+pub fn decode_file_governed(
+    path: impl AsRef<Path>,
+    governor: &fotella_core::MemoryGovernor,
+) -> Result<(DecodedImage, fotella_core::MemoryLease)> {
+    let path = path.as_ref();
+    let ext = ext_of(path);
+    if !DECODABLE_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(ImageError::UnsupportedExtension {
+            path: path.to_path_buf(),
+            ext,
+        });
+    }
+    let _job = governor.shared_job();
+    let file_bytes = std::fs::metadata(path)
+        .map_err(|e| ImageError::io(path, e))?
+        .len();
+    let (width, height, native) = {
+        let decoder = ImageReader::open(path)
+            .map_err(|e| ImageError::io(path, e))?
+            .with_guessed_format()
+            .map_err(|e| ImageError::io(path, e))?
+            .into_decoder()
+            .map_err(|e| ImageError::decode(path, e))?;
+        let (w, h) = decoder.dimensions();
+        (w, h, u64::from(decoder.color_type().bytes_per_pixel()))
+    };
+    let pixels = u64::from(width) * u64::from(height);
+    let refuse = |source| ImageError::Memory {
+        path: path.to_path_buf(),
+        source,
+    };
+    let bound = native
+        .checked_mul(2)
+        .and_then(|n| n.checked_add(4))
+        .and_then(|per_pixel| pixels.checked_mul(per_pixel))
+        .and_then(|bytes| bytes.checked_add(file_bytes))
+        .ok_or(refuse(fotella_core::MemoryError::ArithmeticOverflow {
+            context: "decode lease",
+        }))?;
+    let mut lease = governor
+        .try_acquire(fotella_core::MemoryKind::Decode, bound)
+        .map_err(refuse)?;
+    let decoded = decode_file(path)?;
+    lease.shrink_to((decoded.rgba.len() as u64).min(bound));
+    Ok((decoded, lease))
+}
+
 /// Decode JPEG or PNG bytes already in memory. `path` is used only for error
 /// context. This is the entry point a crash-isolated worker would call with
 /// bytes it read itself.

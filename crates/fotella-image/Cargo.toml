@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+fotella-core = { path = "../fotella-core" }
 # image: the decode path for raster formats. The ratified design (section 6)
 # names `image` as the carrier for "wide formats"; this iteration implements
 # only JPEG and PNG decode, so default-features are off and only those two

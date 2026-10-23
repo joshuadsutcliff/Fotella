@@ -16,8 +16,10 @@ use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
 use flate2::read::ZlibDecoder;
+use fotella_core::{MemoryError, MemoryGovernor, MemoryKind};
 use fotella_image::{
-    BuiltinProfile, ColourError, LinearImage, Profile, ProfileInfo, SourceColour, Transform,
+    BuiltinProfile, ColourError, LinearImage, Profile, ProfileInfo, SourceColour, TiledImage,
+    TiledImageError, Transform,
 };
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
@@ -201,6 +203,16 @@ pub enum ExportError {
         /// Underlying filesystem error.
         source: std::io::Error,
     },
+    /// A tiled frame could not be read during streaming export.
+    Tiled {
+        /// Underlying tiled store error.
+        source: TiledImageError,
+    },
+    /// The shared memory governor refused a lease during streaming export.
+    Memory {
+        /// Underlying governor error.
+        source: MemoryError,
+    },
 }
 
 impl fmt::Display for ExportError {
@@ -255,6 +267,8 @@ impl fmt::Display for ExportError {
                 write!(f, "encoding IPTC in {format:?} export: {reason}")
             }
             Self::Io { path, source } => write!(f, "writing {}: {source}", path.display()),
+            Self::Tiled { source } => write!(f, "reading tiled export source: {source}"),
+            Self::Memory { source } => write!(f, "memory governor refused export: {source}"),
         }
     }
 }
@@ -266,6 +280,8 @@ impl Error for ExportError {
             Self::MetadataRead { source, .. } => Some(source),
             Self::Io { source, .. } => Some(source),
             Self::IccProfile { source, .. } | Self::ColourConvert { source } => Some(source),
+            Self::Tiled { source } => Some(source),
+            Self::Memory { source } => Some(source),
             Self::InvalidBufferLength { .. }
             | Self::DestinationExists { .. }
             | Self::XmpRead { .. }
@@ -275,6 +291,18 @@ impl Error for ExportError {
             | Self::IptcRead { .. }
             | Self::IptcEncode { .. } => None,
         }
+    }
+}
+
+impl From<TiledImageError> for ExportError {
+    fn from(source: TiledImageError) -> Self {
+        Self::Tiled { source }
+    }
+}
+
+impl From<MemoryError> for ExportError {
+    fn from(source: MemoryError) -> Self {
+        Self::Memory { source }
     }
 }
 
@@ -476,7 +504,193 @@ pub fn export_linear(
     format: ExportFormat,
     path: &Path,
     metadata: MetadataPolicy<'_>,
+    governor: &MemoryGovernor,
 ) -> Result<ColourRecord, ExportError> {
+    let (w, pixels) = (image.width() as usize, image.pixels());
+    export_rows(
+        image.width(),
+        image.height(),
+        &mut |y, row| {
+            let start = y as usize * w;
+            row[..w].copy_from_slice(&pixels[start..start + w]);
+            Ok(())
+        },
+        source,
+        format,
+        path,
+        metadata,
+        governor,
+    )
+}
+
+/// Stream a working-space [`TiledImage`] to a new JPEG or PNG file. Rows are
+/// read one at a time from the tile store, converted and encoded, so neither
+/// a contiguous frame, a full RGBA8 buffer nor the encoded file is held in
+/// memory. The bytes are the same as [`export_linear`] writes for the same
+/// pixels, because both run the one streaming writer.
+pub fn export_tiled(
+    image: &TiledImage,
+    source: &SourceColour,
+    format: ExportFormat,
+    path: &Path,
+    metadata: MetadataPolicy<'_>,
+    governor: &MemoryGovernor,
+) -> Result<ColourRecord, ExportError> {
+    export_rows(
+        image.width(),
+        image.height(),
+        &mut |y, row| Ok(image.read_row(y, row)?),
+        source,
+        format,
+        path,
+        metadata,
+        governor,
+    )
+}
+
+/// Bytes a streaming export leases for its own buffers on a `width`-pixel
+/// image: a float row, the colour engine's input and output rows, the
+/// quantised row, and the encoder's buffers. For PNG those are the previous
+/// and current raw rows, two filtered rows and the IDAT chunk buffer; for
+/// JPEG, a 16-row RGB band the encoder reads its MCUs from. The deflate and
+/// JPEG encoder state is bounded by [`ENCODER_STATE_BOUND_BYTES`], an
+/// estimate rather than a measured figure.
+pub fn stream_scratch_bytes(format: ExportFormat, width: u32) -> u64 {
+    let w = u64::from(width);
+    let rows = w * (16 + 12 + 12 + 4);
+    rows + ENCODER_STATE_BOUND_BYTES
+        + match format {
+            ExportFormat::Png => w * 4 + 2 * (w * 4 + 1) + PNG_IDAT_CHUNK_BYTES as u64,
+            ExportFormat::Jpeg => u64::from(JPEG_BAND_ROWS) * w * 3,
+        }
+}
+
+/// Largest XMP packet a carried export inflates from a compressed PNG iTXt
+/// chunk: 16 MiB. The limit applies during decompression: the inflater stops
+/// one byte past it and the export fails with [`ExportError::XmpRead`], so a
+/// small file cannot expand into memory no lease describes. Ordinary packets
+/// are kilobytes, and this writer's JPEG export holds at most one APP1
+/// segment of XMP (65,504 bytes after its 29-byte header) in any case, so the
+/// limit refuses no packet Fotella could otherwise write to JPEG. At 16 MiB a refused packet costs at most 1.6 percent of a
+/// 1 GiB budget, and it is inside the metadata lease.
+pub const MAX_INFLATED_XMP_BYTES: u64 = 16 << 20;
+
+/// Fixed state the metadata read holds outside its buffers: the image
+/// decoder's parser state and the inflater's window and tables. An
+/// allowance, like [`ENCODER_STATE_BOUND_BYTES`], not a measurement.
+const METADATA_PARSER_STATE_BYTES: u64 = 1 << 20;
+
+/// The largest standard JPEG XMP segment the writer can emit.
+const JPEG_XMP_SEGMENT_MAX: u64 = u16::MAX as u64 + 2;
+
+/// Bytes the export's metadata lease takes before the source is read. The
+/// lease covers everything the export holds for metadata, so the planner
+/// schedules all of it:
+///
+/// - under [`MetadataPolicy::Strip`], the output profile the writer embeds
+///   ([`output_profile_write_bytes`]);
+/// - under [`MetadataPolicy::CarryFrom`], with `F` the source file's length
+///   and `A` the inflate allowance ([`MAX_INFLATED_XMP_BYTES`] plus one when
+///   the source is a PNG, zero otherwise), `6F + 2A`, one standard JPEG XMP
+///   segment, the output profile and [`METADATA_PARSER_STATE_BYTES`]. `6F`
+///   is the source bytes (`F`); what the image decoder holds while it reads
+///   the EXIF (`2F`, assumed: a full copy of its input plus the segments it
+///   keeps, which bounds it without measuring its internals); the parsed
+///   EXIF, XMP and IPTC copies with their vector headers (`2F`, since the
+///   copies are disjoint regions of the file and every APP13 segment is at
+///   least 18 bytes); and the writer's EXIF clone and segment framing (`F`).
+///   `2A` is the inflated packet and its PNG iTXt copy.
+///
+/// Once the metadata is parsed the source bytes are gone, and the lease
+/// settles to what stays live: the parsed metadata and the writer's copies
+/// of it, measured from the parsed vectors.
+pub fn metadata_lease_bytes(
+    metadata: MetadataPolicy<'_>,
+    format: ExportFormat,
+) -> Result<u64, ExportError> {
+    let profile = output_profile_write_bytes(format);
+    let MetadataPolicy::CarryFrom(path) = metadata else {
+        return Ok(profile);
+    };
+    let read_error = |source| ExportError::MetadataRead {
+        path: path.to_owned(),
+        source: image::ImageError::IoError(source),
+    };
+    let file = std::fs::metadata(path).map_err(read_error)?.len();
+    let mut signature = [0u8; 8];
+    let is_png = std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut signature))
+        .is_ok()
+        && signature == PNG_SIGNATURE;
+    let inflate = if is_png { MAX_INFLATED_XMP_BYTES + 1 } else { 0 };
+    file.checked_mul(6)
+        .and_then(|b| b.checked_add(2 * inflate))
+        .and_then(|b| b.checked_add(JPEG_XMP_SEGMENT_MAX + profile + METADATA_PARSER_STATE_BYTES))
+        .ok_or(ExportError::Memory {
+            source: MemoryError::ArithmeticOverflow {
+                context: "metadata lease",
+            },
+        })
+}
+
+/// Bytes the writer allocates to embed the output profile. For JPEG, its
+/// APP2 segments, written into the insertion buffer. For PNG, the profile
+/// copy, the compressor's output vector (which may double while growing)
+/// and the iCCP chunk data, each bounded by twice the profile plus 64 bytes
+/// of zlib framing.
+pub fn output_profile_write_bytes(format: ExportFormat) -> u64 {
+    let n = output_profile().icc_bytes().len() as u64;
+    match format {
+        ExportFormat::Jpeg => jpeg_icc_segments_len(n as usize) as u64,
+        ExportFormat::Png => {
+            let compressed = 2 * n + 64;
+            OUTPUT_ICC_PROFILE_NAME.len() as u64 + n + 2 * compressed + (2 + compressed)
+        }
+    }
+}
+
+/// Bytes the JPEG writer's insertion buffer holds: the XMP segment, the IPTC
+/// segments and the output profile's APP2 segments.
+fn jpeg_insert_len(metadata: &Metadata) -> usize {
+    let xmp = metadata
+        .xmp
+        .as_ref()
+        .map_or(0, |x| 4 + JPEG_XMP_HEADER.len() + x.len());
+    let iptc: usize = metadata.iptc.iter().map(|p| 4 + p.len()).sum();
+    xmp + iptc + jpeg_icc_segments_len(output_profile().icc_bytes().len())
+}
+
+/// Upper bound on encoder-owned state outside the leased rows: the deflate
+/// compressor's window, hash chains and output buffer for PNG, and the JPEG
+/// encoder's tables and block buffers. An estimate, not a measurement.
+pub const ENCODER_STATE_BOUND_BYTES: u64 = 1 << 20;
+
+/// IDAT chunk payload size the PNG writer buffers before emitting a chunk.
+const PNG_IDAT_CHUNK_BYTES: usize = 1 << 16;
+
+/// Rows of RGB the JPEG writer keeps for the encoder: one MCU row at the
+/// largest sampling factor. Every planned tile edge is a multiple of this.
+const JPEG_BAND_ROWS: u32 = 16;
+
+/// Reads working-space row `y` into the given buffer.
+type RowReader<'a> = dyn FnMut(u32, &mut [[f32; 4]]) -> Result<(), ExportError> + 'a;
+
+/// The one streaming writer behind [`export_linear`] and [`export_tiled`].
+#[allow(clippy::too_many_arguments)]
+fn export_rows(
+    width: u32,
+    height: u32,
+    read_row: &mut RowReader<'_>,
+    source: &SourceColour,
+    format: ExportFormat,
+    path: &Path,
+    metadata: MetadataPolicy<'_>,
+    governor: &MemoryGovernor,
+) -> Result<ColourRecord, ExportError> {
+    let mut metadata_lease = governor.try_acquire(
+        MemoryKind::CpuScratch,
+        metadata_lease_bytes(metadata, format)?,
+    )?;
     let descriptive = match metadata {
         MetadataPolicy::Strip(_) => Metadata::default(),
         MetadataPolicy::CarryFrom(source_path) => {
@@ -484,22 +698,49 @@ pub fn export_linear(
             read_descriptive(source_path, &bytes, metadata)?
         }
     };
+    // The source bytes and the parser are gone. What stays until the file is
+    // written is the parsed metadata and the writer's copies of it; the
+    // lease settles to that, growing first in the case the bound missed.
+    let live = descriptive.heap_bytes() + descriptive.write_bytes(format);
+    metadata_lease.upgrade_to(live)?;
+    metadata_lease.shrink_to(live);
+    if format == ExportFormat::Png && !descriptive.iptc.is_empty() {
+        return Err(ExportError::IptcEncode {
+            format,
+            reason: "JPEG Photoshop APP13 IPTC has no lossless PNG mapping",
+        });
+    }
     let output = output_profile();
     let transform =
         Transform::from_working(output).map_err(|source| ExportError::ColourConvert { source })?;
-    let rgb: Vec<[f32; 3]> = image.pixels().iter().map(|p| [p[0], p[1], p[2]]).collect();
-    let converted = transform
-        .convert_rgb(&rgb)
-        .map_err(|source| ExportError::ColourConvert { source })?;
-    let out = quantise(&converted, image.pixels().iter().map(|p| p[3]));
-    write_encoded(
-        image.width(),
-        image.height(),
-        &out,
-        format,
-        path,
-        &descriptive,
-    )?;
+    let _stream_lease =
+        governor.try_acquire(MemoryKind::CpuScratch, stream_scratch_bytes(format, width))?;
+    let mut rows = RowConverter::new(width, &transform, read_row);
+
+    let file = match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(file) => file,
+        Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(ExportError::DestinationExists {
+                path: path.to_owned(),
+            });
+        }
+        Err(source) => {
+            return Err(ExportError::Io {
+                path: path.to_owned(),
+                source,
+            });
+        }
+    };
+    // This call created the file, so a failure below removes it: a partial
+    // export never stays behind.
+    let mut partial = PartialFile { path, keep: false };
+    match format {
+        ExportFormat::Png => write_png_stream(file, width, height, &mut rows, &descriptive, path)?,
+        ExportFormat::Jpeg => {
+            write_jpeg_stream(file, width, height, &mut rows, &descriptive, path)?
+        }
+    }
+    partial.keep = true;
     let (input_profile, source_space) = match source {
         SourceColour::Embedded(info) => (Some(info.clone()), SourceSpace::Measured),
         SourceColour::AssumedSrgb => (None, SourceSpace::AssumedSrgb),
@@ -512,15 +753,409 @@ pub fn export_linear(
     })
 }
 
+impl Metadata {
+    /// Heap bytes the parsed metadata holds, from the vectors' capacities.
+    fn heap_bytes(&self) -> u64 {
+        let exif = self.exif.as_ref().map_or(0, Vec::capacity);
+        let xmp = self.xmp.as_ref().map_or(0, Vec::capacity);
+        let iptc: usize = self.iptc.iter().map(Vec::capacity).sum::<usize>()
+            + self.iptc.capacity() * std::mem::size_of::<Vec<u8>>();
+        (exif + xmp + iptc) as u64
+    }
+
+    /// Bytes the streaming writer copies out of this metadata. JPEG: the
+    /// encoder's EXIF clone and the insertion buffer. PNG: the iTXt chunk
+    /// data and the output profile's iCCP buffers. EXIF is written to PNG
+    /// straight from the parsed vector.
+    fn write_bytes(&self, format: ExportFormat) -> u64 {
+        match format {
+            ExportFormat::Jpeg => {
+                let exif = self.exif.as_ref().map_or(0, Vec::len);
+                (exif + jpeg_insert_len(self)) as u64
+            }
+            ExportFormat::Png => {
+                let xmp = self
+                    .xmp
+                    .as_ref()
+                    .map_or(0, |x| (PNG_XMP_KEYWORD.len() + 5 + x.len()) as u64);
+                xmp + output_profile_write_bytes(format)
+            }
+        }
+    }
+}
+
+/// Removes a file this export created unless the export completed.
+struct PartialFile<'a> {
+    path: &'a Path,
+    keep: bool,
+}
+
+impl Drop for PartialFile<'_> {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = std::fs::remove_file(self.path);
+        }
+    }
+}
+
+/// Reads working-space rows and turns each into sRGB-encoded RGBA8 through
+/// the colour engine, the same conversion and gamut clip for every caller.
+struct RowConverter<'a> {
+    transform: &'a Transform,
+    read_row: &'a mut RowReader<'a>,
+    float_row: Vec<[f32; 4]>,
+    rgb_row: Vec<[f32; 3]>,
+    rgba_row: Vec<u8>,
+}
+
+impl<'a> RowConverter<'a> {
+    fn new(
+        width: u32,
+        transform: &'a Transform,
+        read_row: &'a mut RowReader<'a>,
+    ) -> Self {
+        let w = width as usize;
+        Self {
+            transform,
+            read_row,
+            float_row: vec![[0.0; 4]; w],
+            rgb_row: Vec::with_capacity(w),
+            rgba_row: vec![0; w * 4],
+        }
+    }
+
+    /// Convert row `y` and return it as RGBA8.
+    fn rgba(&mut self, y: u32) -> Result<&[u8], ExportError> {
+        (self.read_row)(y, &mut self.float_row)?;
+        self.rgb_row.clear();
+        self.rgb_row
+            .extend(self.float_row.iter().map(|p| [p[0], p[1], p[2]]));
+        let converted = self
+            .transform
+            .convert_rgb(&self.rgb_row)
+            .map_err(|source| ExportError::ColourConvert { source })?;
+        quantise_into(
+            &converted,
+            self.float_row.iter().map(|p| p[3]),
+            &mut self.rgba_row,
+        );
+        Ok(&self.rgba_row)
+    }
+}
+
+fn write_png_chunk(out: &mut impl Write, kind: &[u8; 4], data: &[u8]) -> std::io::Result<()> {
+    let len = u32::try_from(data.len())
+        .map_err(|_| std::io::Error::other("PNG chunk exceeds the size limit"))?;
+    out.write_all(&len.to_be_bytes())?;
+    out.write_all(kind)?;
+    out.write_all(data)?;
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(kind);
+    crc.update(data);
+    out.write_all(&crc.finalize().to_be_bytes())
+}
+
+/// Collects the zlib stream and writes it out as IDAT chunks.
+struct IdatWriter<W: Write> {
+    out: W,
+    buf: Vec<u8>,
+}
+
+impl<W: Write> IdatWriter<W> {
+    fn flush_chunk(&mut self) -> std::io::Result<()> {
+        if !self.buf.is_empty() {
+            write_png_chunk(&mut self.out, b"IDAT", &self.buf)?;
+            self.buf.clear();
+        }
+        Ok(())
+    }
+}
+
+impl<W: Write> Write for IdatWriter<W> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let room = PNG_IDAT_CHUNK_BYTES - self.buf.len();
+        let n = data.len().min(room);
+        self.buf.extend_from_slice(&data[..n]);
+        if self.buf.len() == PNG_IDAT_CHUNK_BYTES {
+            self.flush_chunk()?;
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
+/// PNG filter heuristic: try the five filters on a row and keep the one with
+/// the least sum of absolute signed bytes.
+fn filter_row(raw: &[u8], prev: &[u8], best: &mut Vec<u8>, trial: &mut Vec<u8>) {
+    const BPP: usize = 4;
+    let mut best_score = u64::MAX;
+    for kind in 0u8..=4 {
+        trial.clear();
+        trial.push(kind);
+        for i in 0..raw.len() {
+            let a = if i >= BPP { raw[i - BPP] } else { 0 };
+            let b = prev[i];
+            let c = if i >= BPP { prev[i - BPP] } else { 0 };
+            let predicted = match kind {
+                0 => 0,
+                1 => a,
+                2 => b,
+                3 => ((u16::from(a) + u16::from(b)) / 2) as u8,
+                _ => {
+                    let p = i16::from(a) + i16::from(b) - i16::from(c);
+                    let (pa, pb, pc) = (
+                        (p - i16::from(a)).abs(),
+                        (p - i16::from(b)).abs(),
+                        (p - i16::from(c)).abs(),
+                    );
+                    if pa <= pb && pa <= pc {
+                        a
+                    } else if pb <= pc {
+                        b
+                    } else {
+                        c
+                    }
+                }
+            };
+            trial.push(raw[i].wrapping_sub(predicted));
+        }
+        let score: u64 = trial[1..]
+            .iter()
+            .map(|&v| u64::from((v as i8).unsigned_abs()))
+            .sum();
+        if score < best_score {
+            best_score = score;
+            std::mem::swap(best, trial);
+        }
+    }
+}
+
+fn write_png_stream(
+    file: std::fs::File,
+    width: u32,
+    height: u32,
+    rows: &mut RowConverter<'_>,
+    metadata: &Metadata,
+    path: &Path,
+) -> Result<(), ExportError> {
+    let io = |source| ExportError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    let mut out = file;
+    out.write_all(PNG_SIGNATURE).map_err(io)?;
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    write_png_chunk(&mut out, b"IHDR", &ihdr).map_err(io)?;
+    if let Some(exif) = &metadata.exif {
+        write_png_chunk(&mut out, b"eXIf", exif).map_err(io)?;
+    }
+    let icc = png_iccp_data(&IccProfile {
+        name: OUTPUT_ICC_PROFILE_NAME.to_vec(),
+        data: output_profile().icc_bytes().to_vec(),
+    })?;
+    write_png_chunk(&mut out, b"iCCP", &icc).map_err(io)?;
+    if let Some(xmp) = &metadata.xmp {
+        write_png_chunk(&mut out, b"iTXt", &png_xmp_itxt_data(xmp)?).map_err(io)?;
+    }
+
+    let w = width as usize;
+    let mut prev = vec![0u8; w * 4];
+    let mut best = Vec::with_capacity(w * 4 + 1);
+    let mut trial = Vec::with_capacity(w * 4 + 1);
+    let idat = IdatWriter {
+        out,
+        buf: Vec::with_capacity(PNG_IDAT_CHUNK_BYTES),
+    };
+    let mut zlib = flate2::write::ZlibEncoder::new(idat, flate2::Compression::default());
+    for y in 0..height {
+        let raw = rows.rgba(y)?;
+        filter_row(raw, &prev, &mut best, &mut trial);
+        prev.copy_from_slice(raw);
+        zlib.write_all(&best).map_err(io)?;
+    }
+    let mut idat = zlib.finish().map_err(io)?;
+    idat.flush_chunk().map_err(io)?;
+    write_png_chunk(&mut idat.out, b"IEND", &[]).map_err(io)?;
+    idat.out.flush().map_err(io)
+}
+
+/// Passes the encoder's bytes through and writes `insert` straight after the
+/// two-byte SOI marker, which is where the buffered path spliced the same
+/// segments.
+struct AfterSoi<W: Write> {
+    out: W,
+    insert: Vec<u8>,
+    seen: usize,
+}
+
+impl<W: Write> Write for AfterSoi<W> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.seen >= 2 {
+            return self.out.write(data);
+        }
+        let n = data.len().min(2 - self.seen);
+        self.out.write_all(&data[..n])?;
+        self.seen += n;
+        if self.seen == 2 {
+            self.out.write_all(&self.insert)?;
+            self.insert = Vec::new();
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
+/// An RGB8 view the JPEG encoder reads by pixel, loading 16-row bands on
+/// demand. The encoder walks MCU rows top to bottom, so each band loads once.
+struct BandView<'r, 'a> {
+    width: u32,
+    height: u32,
+    band: std::cell::RefCell<Band<'r, 'a>>,
+}
+
+struct Band<'r, 'a> {
+    rows: &'r mut RowConverter<'a>,
+    start: u32,
+    loaded: u32,
+    rgb: Vec<u8>,
+    error: Option<ExportError>,
+}
+
+impl Band<'_, '_> {
+    fn load(&mut self, y: u32, width: u32, height: u32) {
+        let start = y / JPEG_BAND_ROWS * JPEG_BAND_ROWS;
+        let end = (start + JPEG_BAND_ROWS).min(height);
+        let w = width as usize;
+        for row in start..end {
+            match self.rows.rgba(row) {
+                Ok(rgba) => {
+                    let dst = (row - start) as usize * w * 3;
+                    for (out, px) in self.rgb[dst..dst + w * 3]
+                        .as_chunks_mut::<3>()
+                        .0
+                        .iter_mut()
+                        .zip(rgba.as_chunks::<4>().0)
+                    {
+                        out.copy_from_slice(&px[..3]);
+                    }
+                }
+                Err(e) => {
+                    self.error.get_or_insert(e);
+                    return;
+                }
+            }
+        }
+        self.start = start;
+        self.loaded = end - start;
+    }
+}
+
+impl image::GenericImageView for BandView<'_, '_> {
+    type Pixel = image::Rgb<u8>;
+
+    fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    fn get_pixel(&self, x: u32, y: u32) -> image::Rgb<u8> {
+        let mut band = self.band.borrow_mut();
+        if band.error.is_some() {
+            return image::Rgb([0, 0, 0]);
+        }
+        if y < band.start || y >= band.start + band.loaded {
+            band.load(y, self.width, self.height);
+            if band.error.is_some() {
+                return image::Rgb([0, 0, 0]);
+            }
+        }
+        let i = ((y - band.start) as usize * self.width as usize + x as usize) * 3;
+        image::Rgb([band.rgb[i], band.rgb[i + 1], band.rgb[i + 2]])
+    }
+}
+
+fn write_jpeg_stream(
+    file: std::fs::File,
+    width: u32,
+    height: u32,
+    rows: &mut RowConverter<'_>,
+    metadata: &Metadata,
+    path: &Path,
+) -> Result<(), ExportError> {
+    let format = ExportFormat::Jpeg;
+    // The buffered path spliced ICC, then IPTC, then XMP at offset 2, so the
+    // file reads SOI, XMP, IPTC, ICC, then the encoder's own segments. The
+    // segments are written straight into one buffer of the size the metadata
+    // lease admitted for them, so no other copy exists.
+    let mut insert = Vec::with_capacity(jpeg_insert_len(metadata));
+    if let Some(xmp) = &metadata.xmp {
+        append_jpeg_xmp_segment(&mut insert, xmp)?;
+    }
+    append_jpeg_iptc_segments(&mut insert, &metadata.iptc)?;
+    append_jpeg_icc_segments(&mut insert, output_profile().icc_bytes())?;
+    debug_assert_eq!(insert.len(), insert.capacity(), "the leased insert size is exact");
+    let mut writer = AfterSoi {
+        out: std::io::BufWriter::new(file),
+        insert,
+        seen: 0,
+    };
+    let view = BandView {
+        width,
+        height,
+        band: std::cell::RefCell::new(Band {
+            rows,
+            start: 0,
+            loaded: 0,
+            rgb: vec![0; JPEG_BAND_ROWS as usize * width as usize * 3],
+            error: None,
+        }),
+    };
+    {
+        let mut encoder = JpegEncoder::new_with_quality(&mut writer, 90);
+        if let Some(exif) = &metadata.exif {
+            encoder
+                .set_exif_metadata(exif.clone())
+                .map_err(image::ImageError::Unsupported)
+                .map_err(|source| ExportError::Encode { format, source })?;
+        }
+        encoder
+            .encode_image(&view)
+            .map_err(|source| ExportError::Encode { format, source })?;
+    }
+    if let Some(e) = view.band.into_inner().error {
+        return Err(e);
+    }
+    writer.flush().map_err(|source| ExportError::Io {
+        path: path.to_owned(),
+        source,
+    })
+}
+
 /// Clip encoded output samples to `0.0..=1.0` and round to RGBA8. This is the
 /// export's gamut boundary: out-of-gamut colour is clipped per channel here
 /// and nowhere earlier.
 fn quantise(rgb: &[[f32; 3]], alpha: impl Iterator<Item = f32>) -> Vec<u8> {
+    let mut out = vec![0u8; rgb.len() * 4];
+    quantise_into(rgb, alpha, &mut out);
+    out
+}
+
+fn quantise_into(rgb: &[[f32; 3]], alpha: impl Iterator<Item = f32>, dst: &mut [u8]) {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    rgb.iter()
-        .zip(alpha)
-        .flat_map(|(c, a)| [byte(c[0]), byte(c[1]), byte(c[2]), byte(a)])
-        .collect()
+    for ((c, a), slot) in rgb.iter().zip(alpha).zip(dst.as_chunks_mut::<4>().0) {
+        slot[0] = byte(c[0]);
+        slot[1] = byte(c[1]);
+        slot[2] = byte(c[2]);
+        slot[3] = byte(a);
+    }
 }
 
 fn write_encoded(
@@ -575,18 +1210,22 @@ fn read_descriptive(
             path: path.to_owned(),
             source: image::ImageError::IoError(source),
         })?;
-    let mut decoder = reader
-        .into_decoder()
-        .map_err(|source| ExportError::MetadataRead {
-            path: path.to_owned(),
-            source,
-        })?;
-    let mut exif = decoder
-        .exif_metadata()
-        .map_err(|source| ExportError::MetadataRead {
-            path: path.to_owned(),
-            source,
-        })?;
+    // The decoder is dropped once it has given up the EXIF, so its state is
+    // not live while the other copies are made.
+    let mut exif = {
+        let mut decoder = reader
+            .into_decoder()
+            .map_err(|source| ExportError::MetadataRead {
+                path: path.to_owned(),
+                source,
+            })?;
+        decoder
+            .exif_metadata()
+            .map_err(|source| ExportError::MetadataRead {
+                path: path.to_owned(),
+                source,
+            })?
+    };
     if let Some(exif) = &mut exif {
         normalize_exif_orientation(exif);
     }
@@ -677,12 +1316,14 @@ fn read_icc_profile(bytes: &[u8]) -> Result<Option<IccProfile>, &'static str> {
 }
 
 fn read_jpeg_icc(jpeg: &[u8]) -> Result<Option<IccProfile>, &'static str> {
-    let segments = read_jpeg_segments(jpeg)?;
     let mut chunks: Vec<Option<Vec<u8>>> = Vec::new();
 
-    for (marker, payload) in segments {
+    // A malformed segment list is reported before any ICC numbering error,
+    // as it was when the segments were collected first.
+    for_each_jpeg_segment(jpeg, |_, _| Ok(()))?;
+    for_each_jpeg_segment(jpeg, |marker, payload| {
         if marker != 0xe2 || !payload.starts_with(JPEG_ICC_HEADER) {
-            continue;
+            return Ok(());
         }
         let sequence = usize::from(*payload.get(12).ok_or("truncated JPEG ICC header")?);
         let count = usize::from(*payload.get(13).ok_or("truncated JPEG ICC header")?);
@@ -700,7 +1341,8 @@ fn read_jpeg_icc(jpeg: &[u8]) -> Result<Option<IccProfile>, &'static str> {
         {
             return Err("duplicate JPEG ICC chunk sequence number");
         }
-    }
+        Ok(())
+    })?;
 
     if chunks.is_empty() {
         return Ok(None);
@@ -776,22 +1418,45 @@ fn read_png_icc(png: &[u8]) -> Result<Option<IccProfile>, &'static str> {
     Ok(profile)
 }
 
+/// The source's APP13 IPTC payloads, in file order. The segments are counted
+/// first so the result is allocated once at its exact size: the parse holds
+/// the payload copies and their vector headers and nothing else.
 fn read_jpeg_iptc(jpeg: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
-    if !jpeg.starts_with(&[0xff, 0xd8]) {
-        return Ok(Vec::new());
-    }
-    Ok(read_jpeg_segments(jpeg)?
-        .into_iter()
-        .filter(|(marker, payload)| *marker == 0xed && payload.starts_with(JPEG_IPTC_HEADER))
-        .map(|(_, payload)| payload.to_vec())
-        .collect())
+    let is_iptc = |marker: u8, payload: &[u8]| marker == 0xed && payload.starts_with(JPEG_IPTC_HEADER);
+    let mut count = 0;
+    for_each_jpeg_segment(jpeg, |marker, payload| {
+        count += usize::from(is_iptc(marker, payload));
+        Ok(())
+    })?;
+    let mut iptc = Vec::with_capacity(count);
+    for_each_jpeg_segment(jpeg, |marker, payload| {
+        if is_iptc(marker, payload) {
+            iptc.push(payload.to_vec());
+        }
+        Ok(())
+    })?;
+    Ok(iptc)
 }
 
+#[cfg(test)]
 fn read_jpeg_segments(jpeg: &[u8]) -> Result<Vec<(u8, &[u8])>, &'static str> {
-    if !jpeg.starts_with(&[0xff, 0xd8]) {
-        return Ok(Vec::new());
-    }
     let mut segments = Vec::new();
+    for_each_jpeg_segment(jpeg, |marker, payload| {
+        segments.push((marker, payload));
+        Ok(())
+    })?;
+    Ok(segments)
+}
+
+/// Call `visit` with each marker segment before the scan, in file order,
+/// without collecting them. A non-JPEG input has none.
+fn for_each_jpeg_segment<'a>(
+    jpeg: &'a [u8],
+    mut visit: impl FnMut(u8, &'a [u8]) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    if !jpeg.starts_with(&[0xff, 0xd8]) {
+        return Ok(());
+    }
     let mut offset = 2;
     while offset < jpeg.len() {
         if jpeg[offset] != 0xff {
@@ -822,10 +1487,10 @@ fn read_jpeg_segments(jpeg: &[u8]) -> Result<Vec<(u8, &[u8])>, &'static str> {
             .checked_add(length)
             .filter(|end| *end <= jpeg.len())
             .ok_or("truncated JPEG segment")?;
-        segments.push((marker, &jpeg[payload_start..payload_end]));
+        visit(marker, &jpeg[payload_start..payload_end])?;
         offset = payload_end;
     }
-    Ok(segments)
+    Ok(())
 }
 
 fn validate_png_crc(
@@ -956,6 +1621,30 @@ fn read_png_xmp(png: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
     Ok(xmp)
 }
 
+/// Inflate a zlib stream, or return `None` once it inflates past `limit`
+/// bytes. The decoder reads at most `limit + 1` bytes, and the output grows
+/// by doubling but never past that, so a refused stream costs at most
+/// `limit + 1` bytes of output.
+fn inflate_limited(compressed: &[u8], limit: u64) -> std::io::Result<Option<Vec<u8>>> {
+    let most = usize::try_from(limit.saturating_add(1)).unwrap_or(usize::MAX);
+    let mut decoder = ZlibDecoder::new(compressed).take(most as u64);
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 16 << 10];
+    loop {
+        let n = decoder.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        let needed = out.len() + n;
+        if needed > out.capacity() {
+            let grown = (out.capacity() * 2).max(needed).max(chunk.len()).min(most);
+            out.reserve_exact(grown - out.len());
+        }
+        out.extend_from_slice(&chunk[..n]);
+    }
+    Ok((out.len() as u64 <= limit).then_some(out))
+}
+
 fn parse_png_itxt_xmp(data: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
     let keyword_end = data
         .iter()
@@ -989,13 +1678,9 @@ fn parse_png_itxt_xmp(data: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
 
     let packet = match compression_flag {
         0 => text.to_vec(),
-        1 => {
-            let mut packet = Vec::new();
-            ZlibDecoder::new(text)
-                .read_to_end(&mut packet)
-                .map_err(|_| "invalid compressed PNG XMP packet")?;
-            packet
-        }
+        1 => inflate_limited(text, MAX_INFLATED_XMP_BYTES)
+            .map_err(|_| "invalid compressed PNG XMP packet")?
+            .ok_or("compressed PNG XMP packet inflates past the 16 MiB carry limit")?,
         _ => return Err("invalid PNG XMP compression flag"),
     };
     std::str::from_utf8(&packet).map_err(|_| "PNG XMP packet is not valid UTF-8")?;
@@ -1089,19 +1774,35 @@ fn encode_rgba(
 }
 
 fn insert_jpeg_icc(jpeg: &mut Vec<u8>, profile: &[u8]) -> Result<(), ExportError> {
+    let segments = jpeg_icc_segments(profile)?;
+    jpeg.splice(2..2, segments);
+    Ok(())
+}
+
+fn jpeg_icc_segments(profile: &[u8]) -> Result<Vec<u8>, ExportError> {
+    let mut segments = Vec::new();
+    append_jpeg_icc_segments(&mut segments, profile)?;
+    Ok(segments)
+}
+
+/// Bytes [`append_jpeg_icc_segments`] writes for a profile of `len` bytes:
+/// each APP2 segment adds its marker, length, header and sequence numbers.
+fn jpeg_icc_segments_len(len: usize) -> usize {
+    len + len.div_ceil(MAX_JPEG_ICC_CHUNK).max(1) * (4 + JPEG_ICC_HEADER.len() + 2)
+}
+
+fn append_jpeg_icc_segments(segments: &mut Vec<u8>, profile: &[u8]) -> Result<(), ExportError> {
     let chunk_count = profile.len().div_ceil(MAX_JPEG_ICC_CHUNK).max(1);
     let chunk_count_u8 = u8::try_from(chunk_count).map_err(|_| ExportError::IccEncode {
         format: ExportFormat::Jpeg,
         reason: "profile exceeds the JPEG ICC limit of 255 APP2 segments",
     })?;
-    let mut segments = Vec::new();
     for (index, chunk) in profile.chunks(MAX_JPEG_ICC_CHUNK).enumerate() {
-        append_jpeg_icc_segment(&mut segments, index, chunk_count_u8, chunk)?;
+        append_jpeg_icc_segment(segments, index, chunk_count_u8, chunk)?;
     }
     if profile.is_empty() {
-        append_jpeg_icc_segment(&mut segments, 0, 1, &[])?;
+        append_jpeg_icc_segment(segments, 0, 1, &[])?;
     }
-    jpeg.splice(2..2, segments);
     Ok(())
 }
 
@@ -1130,7 +1831,21 @@ fn append_jpeg_icc_segment(
 }
 
 fn insert_jpeg_iptc(jpeg: &mut Vec<u8>, payloads: &[Vec<u8>]) -> Result<(), ExportError> {
+    let segments = jpeg_iptc_segments(payloads)?;
+    jpeg.splice(2..2, segments);
+    Ok(())
+}
+
+fn jpeg_iptc_segments(payloads: &[Vec<u8>]) -> Result<Vec<u8>, ExportError> {
     let mut segments = Vec::new();
+    append_jpeg_iptc_segments(&mut segments, payloads)?;
+    Ok(segments)
+}
+
+fn append_jpeg_iptc_segments(
+    segments: &mut Vec<u8>,
+    payloads: &[Vec<u8>],
+) -> Result<(), ExportError> {
     for payload in payloads {
         let segment_len = payload
             .len()
@@ -1144,11 +1859,33 @@ fn insert_jpeg_iptc(jpeg: &mut Vec<u8>, payloads: &[Vec<u8>]) -> Result<(), Expo
         segments.extend_from_slice(&segment_len.to_be_bytes());
         segments.extend_from_slice(payload);
     }
-    jpeg.splice(2..2, segments);
     Ok(())
 }
 
 fn insert_png_icc(png: &mut Vec<u8>, profile: &IccProfile) -> Result<(), ExportError> {
+    let data = png_iccp_data(profile)?;
+    let data_len = u32::try_from(data.len()).map_err(|_| ExportError::IccEncode {
+        format: ExportFormat::Png,
+        reason: "profile exceeds the PNG chunk size limit",
+    })?;
+    let idat = find_png_chunk(png, b"IDAT").ok_or(ExportError::IccEncode {
+        format: ExportFormat::Png,
+        reason: "encoder produced a PNG without an IDAT chunk",
+    })?;
+
+    let mut chunk = Vec::with_capacity(data.len() + 12);
+    chunk.extend_from_slice(&data_len.to_be_bytes());
+    chunk.extend_from_slice(b"iCCP");
+    chunk.extend_from_slice(&data);
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(b"iCCP");
+    crc.update(&data);
+    chunk.extend_from_slice(&crc.finalize().to_be_bytes());
+    png.splice(idat..idat, chunk);
+    Ok(())
+}
+
+fn png_iccp_data(profile: &IccProfile) -> Result<Vec<u8>, ExportError> {
     if profile.name.is_empty()
         || profile.name.len() > 79
         || profile.name.contains(&0)
@@ -1176,28 +1913,26 @@ fn insert_png_icc(png: &mut Vec<u8>, profile: &IccProfile) -> Result<(), ExportE
     data.extend_from_slice(&profile.name);
     data.extend_from_slice(&[0, 0]);
     data.extend_from_slice(&compressed);
-    let data_len = u32::try_from(data.len()).map_err(|_| ExportError::IccEncode {
+    u32::try_from(data.len()).map_err(|_| ExportError::IccEncode {
         format: ExportFormat::Png,
         reason: "profile exceeds the PNG chunk size limit",
     })?;
-    let idat = find_png_chunk(png, b"IDAT").ok_or(ExportError::IccEncode {
-        format: ExportFormat::Png,
-        reason: "encoder produced a PNG without an IDAT chunk",
-    })?;
-
-    let mut chunk = Vec::with_capacity(data.len() + 12);
-    chunk.extend_from_slice(&data_len.to_be_bytes());
-    chunk.extend_from_slice(b"iCCP");
-    chunk.extend_from_slice(&data);
-    let mut crc = crc32fast::Hasher::new();
-    crc.update(b"iCCP");
-    crc.update(&data);
-    chunk.extend_from_slice(&crc.finalize().to_be_bytes());
-    png.splice(idat..idat, chunk);
-    Ok(())
+    Ok(data)
 }
 
 fn insert_jpeg_xmp(jpeg: &mut Vec<u8>, xmp: &[u8]) -> Result<(), ExportError> {
+    let segment = jpeg_xmp_segment(xmp)?;
+    jpeg.splice(2..2, segment);
+    Ok(())
+}
+
+fn jpeg_xmp_segment(xmp: &[u8]) -> Result<Vec<u8>, ExportError> {
+    let mut segment = Vec::new();
+    append_jpeg_xmp_segment(&mut segment, xmp)?;
+    Ok(segment)
+}
+
+fn append_jpeg_xmp_segment(segment: &mut Vec<u8>, xmp: &[u8]) -> Result<(), ExportError> {
     let payload_len =
         JPEG_XMP_HEADER
             .len()
@@ -1214,25 +1949,16 @@ fn insert_jpeg_xmp(jpeg: &mut Vec<u8>, xmp: &[u8]) -> Result<(), ExportError> {
             reason: "packet exceeds one standard JPEG APP1 segment",
         })?;
 
-    let mut segment = Vec::with_capacity(payload_len + 4);
+    segment.reserve_exact(payload_len + 4);
     segment.extend_from_slice(&[0xff, 0xe1]);
     segment.extend_from_slice(&segment_len.to_be_bytes());
     segment.extend_from_slice(JPEG_XMP_HEADER);
     segment.extend_from_slice(xmp);
-    jpeg.splice(2..2, segment);
     Ok(())
 }
 
 fn insert_png_xmp(png: &mut Vec<u8>, xmp: &[u8]) -> Result<(), ExportError> {
-    std::str::from_utf8(xmp).map_err(|_| ExportError::XmpEncode {
-        format: ExportFormat::Png,
-        reason: "packet is not valid UTF-8 for a PNG iTXt chunk",
-    })?;
-
-    let mut data = Vec::with_capacity(PNG_XMP_KEYWORD.len() + 5 + xmp.len());
-    data.extend_from_slice(PNG_XMP_KEYWORD);
-    data.extend_from_slice(&[0, 0, 0, 0, 0]);
-    data.extend_from_slice(xmp);
+    let data = png_xmp_itxt_data(xmp)?;
     let data_len = u32::try_from(data.len()).map_err(|_| ExportError::XmpEncode {
         format: ExportFormat::Png,
         reason: "packet exceeds the PNG chunk size limit",
@@ -1255,6 +1981,22 @@ fn insert_png_xmp(png: &mut Vec<u8>, xmp: &[u8]) -> Result<(), ExportError> {
     Ok(())
 }
 
+fn png_xmp_itxt_data(xmp: &[u8]) -> Result<Vec<u8>, ExportError> {
+    std::str::from_utf8(xmp).map_err(|_| ExportError::XmpEncode {
+        format: ExportFormat::Png,
+        reason: "packet is not valid UTF-8 for a PNG iTXt chunk",
+    })?;
+    let mut data = Vec::with_capacity(PNG_XMP_KEYWORD.len() + 5 + xmp.len());
+    data.extend_from_slice(PNG_XMP_KEYWORD);
+    data.extend_from_slice(&[0, 0, 0, 0, 0]);
+    data.extend_from_slice(xmp);
+    u32::try_from(data.len()).map_err(|_| ExportError::XmpEncode {
+        format: ExportFormat::Png,
+        reason: "packet exceeds the PNG chunk size limit",
+    })?;
+    Ok(data)
+}
+
 fn find_png_chunk(png: &[u8], wanted: &[u8; 4]) -> Option<usize> {
     let mut offset: usize = 8;
     while offset.checked_add(12)? <= png.len() {
@@ -1274,6 +2016,10 @@ fn find_png_chunk(png: &[u8], wanted: &[u8; 4]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn governor() -> MemoryGovernor {
+        MemoryGovernor::new(1 << 30).unwrap()
+    }
     use exif::{In, Tag, Value};
     use image::ImageReader;
     use std::io::BufReader;
@@ -1929,6 +2675,7 @@ mod tests {
             ExportFormat::Png,
             &output,
             MetadataPolicy::Strip(&source),
+                &governor(),
         )
         .unwrap();
         assert_eq!(
@@ -2003,6 +2750,7 @@ mod tests {
             ExportFormat::Png,
             &linear_out,
             MetadataPolicy::CarryFrom(&source),
+                &governor(),
         )
         .unwrap();
         assert_eq!(record.input_profile, None);
@@ -2111,6 +2859,7 @@ mod tests {
                     format,
                     path,
                     MetadataPolicy::Strip(&source),
+                &governor(),
                 )
                 .unwrap();
             }
@@ -2168,5 +2917,190 @@ mod tests {
                 Err(fotella_image::ImageError::Colour { .. })
             ));
         }
+    }
+
+    /// The streaming writer must carry metadata exactly as the buffered writer
+    /// does. JPEG goes through the same encoder, so for the same RGBA8 pixels
+    /// the streamed file is byte-identical to the buffered one, which pins
+    /// the segment order after SOI. PNG uses its own row encoder, so its
+    /// IDAT differs, but every other chunk must match in content and order
+    /// and the decoded pixels must be equal.
+    #[test]
+    fn streamed_export_carries_metadata_like_the_buffered_writer() {
+        let dir = TempDir::new();
+        let (w, h) = (37u32, 23u32);
+        let srgb: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                [(x * 7) as u8, (y * 11) as u8, ((x * y) % 251) as u8, 255]
+            })
+            .collect();
+        let image = LinearImage::from_srgb8(w, h, &srgb).unwrap();
+        // The RGBA8 the streaming writer quantises to, built by its own
+        // converter so the buffered writer gets the same pixels.
+        let transform = Transform::from_working(output_profile()).unwrap();
+        let px = image.pixels();
+        let mut read = |y: u32, row: &mut [[f32; 4]]| {
+            let s = (y * w) as usize;
+            row.copy_from_slice(&px[s..s + w as usize]);
+            Ok(())
+        };
+        let mut rows = RowConverter::new(w, &transform, &mut read);
+        let mut rgba = Vec::new();
+        for y in 0..h {
+            rgba.extend_from_slice(rows.rgba(y).unwrap());
+        }
+        let chunks = |png: &[u8]| -> Vec<([u8; 4], Vec<u8>)> {
+            let mut out = Vec::new();
+            let mut at = 8;
+            while at + 12 <= png.len() {
+                let len = u32::from_be_bytes(png[at..at + 4].try_into().unwrap()) as usize;
+                let kind: [u8; 4] = png[at + 4..at + 8].try_into().unwrap();
+                if &kind != b"IDAT" {
+                    out.push((kind, png[at + 8..at + 8 + len].to_vec()));
+                }
+                at += 12 + len;
+            }
+            out
+        };
+
+        let jpeg_source = jpeg_source_with_all_metadata(&dir);
+        let png_source = png_source_with_compressed_xmp_after_pixels(&dir);
+        let governor = governor();
+        for (format, source, ext) in [
+            (ExportFormat::Jpeg, &jpeg_source, "jpg"),
+            (ExportFormat::Png, &png_source, "png"),
+        ] {
+            let policy = MetadataPolicy::CarryFrom(source);
+            let streamed = dir.join(&format!("streamed.{ext}"));
+            export_linear(
+                &image,
+                &SourceColour::AssumedSrgb,
+                format,
+                &streamed,
+                policy,
+                &governor,
+            )
+            .unwrap();
+            assert!(governor.snapshot().is_settled());
+            let bytes = std::fs::read(source).unwrap();
+            let descriptive = read_descriptive(source, &bytes, policy).unwrap();
+            let buffered = dir.join(&format!("buffered.{ext}"));
+            write_encoded(w, h, &rgba, format, &buffered, &descriptive).unwrap();
+            let (got, want) = (std::fs::read(&streamed).unwrap(), std::fs::read(&buffered).unwrap());
+            assert_exif_date(&streamed);
+            assert_eq!(read_xmp(&streamed).as_deref(), Some(XMP_PACKET));
+            assert_eq!(read_icc(&streamed), Some(srgb_profile()));
+            match format {
+                ExportFormat::Jpeg => {
+                    assert_eq!(read_iptc(&streamed), vec![IPTC_PAYLOAD.to_vec()]);
+                    assert!(got == want, "streamed JPEG differs from the buffered writer");
+                }
+                ExportFormat::Png => {
+                    assert_eq!(chunks(&got), chunks(&want));
+                    let decode = |p: &Path| ImageReader::open(p).unwrap().decode().unwrap().to_rgba8();
+                    assert_eq!(decode(&streamed).into_raw(), rgba);
+                    assert_eq!(decode(&buffered).into_raw(), rgba);
+                }
+            }
+        }
+    }
+
+    /// A failed streaming export removes the file it created.
+    #[test]
+    fn failed_streamed_export_leaves_no_file() {
+        let dir = TempDir::new();
+        let (w, h) = (16u32, 16u32);
+        let out = dir.join("partial.png");
+        let governor = governor();
+        let mut read = |y: u32, _row: &mut [[f32; 4]]| -> Result<(), ExportError> {
+            if y == 9 {
+                return Err(ExportError::Memory {
+                    source: MemoryError::ArithmeticOverflow { context: "planted" },
+                });
+            }
+            Ok(())
+        };
+        let err = export_rows(
+            w,
+            h,
+            &mut read,
+            &SourceColour::AssumedSrgb,
+            ExportFormat::Png,
+            &out,
+            MetadataPolicy::Strip(&out),
+            &governor,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ExportError::Memory { .. }));
+        assert!(!out.exists());
+        assert!(governor.snapshot().is_settled());
+    }
+
+    /// The tiled export reads one tile at a time and must write the same file
+    /// as the contiguous export. The source is 37 x 23 RGB8, so an 8-pixel
+    /// tile grid has partial tiles on the right and bottom edges, and both
+    /// memory-backed and spilled storage are exported.
+    #[test]
+    fn export_tiled_matches_export_linear_and_releases_leases() {
+        let dir = TempDir::new();
+        let (width, height) = (37u32, 23u32);
+        let rgb: Vec<u8> = (0..width * height)
+            .flat_map(|i| {
+                let (x, y) = (i % width, i / width);
+                [
+                    (x * 255 / (width - 1)) as u8,
+                    (y * 255 / (height - 1)) as u8,
+                    ((x * 7 + y * 13) % 256) as u8,
+                ]
+            })
+            .collect();
+        let source = dir.join("source.png");
+        png_with_profile(&source, &rgb, width, height, Some(&p3_profile()));
+        let decoded = fotella_image::decode_working_file(&source).unwrap();
+        let governor = MemoryGovernor::new(64 * 1024 * 1024).unwrap();
+        let memory = TiledImage::from_linear(&decoded.image, 8, 2, &governor).unwrap();
+        let spilled = TiledImage::spill_from_linear(&decoded.image, 8, 2, &governor).unwrap();
+        assert_eq!(memory.tile_grid(), (5, 3));
+        let frames_bytes = governor.snapshot().active_bytes;
+
+        for (format, ext) in [(ExportFormat::Jpeg, "jpg"), (ExportFormat::Png, "png")] {
+            let linear_out = dir.join(&format!("linear.{ext}"));
+            let r_lin = export_linear(
+                &decoded.image,
+                &decoded.source,
+                format,
+                &linear_out,
+                MetadataPolicy::Strip(&source),
+                &governor,
+            )
+            .unwrap();
+            let want = std::fs::read(&linear_out).unwrap();
+            for (label, tiled) in [("memory", &memory), ("spilled", &spilled)] {
+                let tiled_out = dir.join(&format!("tiled-{label}.{ext}"));
+                let r_til = export_tiled(
+                    tiled,
+                    &decoded.source,
+                    format,
+                    &tiled_out,
+                    MetadataPolicy::Strip(&source),
+                    &governor,
+                )
+                .unwrap();
+                assert_eq!(r_lin, r_til);
+                assert_eq!(want, std::fs::read(&tiled_out).unwrap(), "{label} {ext}");
+                // The frames still hold their own leases; the export's
+                // leases all came back.
+                let snap = governor.snapshot();
+                assert_eq!(snap.active_bytes, frames_bytes);
+                assert_eq!(snap.active_leases, 2);
+            }
+        }
+        drop((memory, spilled));
+        let snap = governor.snapshot();
+        assert!(snap.leases_opened > 2);
+        assert_eq!(snap.active_bytes, 0);
+        assert_eq!(snap.granted_bytes, snap.returned_bytes);
+        assert_eq!(snap.active_leases, 0);
     }
 }

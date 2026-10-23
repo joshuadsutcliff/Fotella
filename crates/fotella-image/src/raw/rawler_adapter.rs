@@ -10,10 +10,12 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
 use rawler::rawimage::{RawImage, RawImageData, RawPhotometricInterpretation};
+use rawler::rawsource::RawSource;
 use rawler::Orientation;
 
 use super::{
-    CfaPattern, ColorMatrix, RawDecodeError, RawDecoder, RawFrame, RawPixels, SampleLayout,
+    CfaPattern, ColorMatrix, DecoderIdentity, RawDecodeError, RawDecoder, RawFrame,
+    RawPhotometricLayout, RawPixels, RawProbeRecord, RawStorageKind, SampleLayout,
 };
 
 /// Decodes RAW files in-process with rawler 0.8.0. Call it only inside the
@@ -41,6 +43,58 @@ impl RawDecoder for RawlerDecoder {
         frame.validate()?;
         Ok(frame)
     }
+}
+
+/// Run rawler's pixel-free path against an already-open source.
+pub fn probe_source(source: &RawSource, path: &Path) -> Result<RawProbeRecord, RawDecodeError> {
+    let decode_err = |message: String| RawDecodeError::Decode {
+        path: path.to_path_buf(),
+        message,
+    };
+    let decoder = rawler::get_decoder(source).map_err(|error| decode_err(error.to_string()))?;
+    let decoder_identity = match format!("{:?}", decoder.format_hint()).as_str() {
+        "CR2" => DecoderIdentity::Cr2,
+        "DNG" => DecoderIdentity::Dng,
+        "RAF" => DecoderIdentity::Raf,
+        _ => DecoderIdentity::Unknown,
+    };
+    let image = rawler::decode_dummy(source).map_err(|error| decode_err(error.to_string()))?;
+    let layout = match image.photometric {
+        RawPhotometricInterpretation::Cfa(_) => RawPhotometricLayout::Cfa,
+        RawPhotometricInterpretation::LinearRaw => RawPhotometricLayout::LinearRaw,
+        RawPhotometricInterpretation::BlackIsZero => RawPhotometricLayout::BlackIsZero,
+    };
+    let storage = match image.data {
+        RawImageData::Integer(_) => RawStorageKind::U16,
+        RawImageData::Float(_) => RawStorageKind::F32,
+    };
+    RawProbeRecord::checked(
+        decoder_identity,
+        image.width,
+        image.height,
+        image.cpp,
+        layout,
+        image.bps,
+        storage,
+        source.len() as u64,
+    )
+    .map_err(|error| RawDecodeError::Contract(error.to_string()))
+}
+
+/// Decode pixels from the same source used by [`probe_source`].
+pub fn decode_source(source: &RawSource, path: &Path) -> Result<RawFrame, RawDecodeError> {
+    let decode_err = |message: String| RawDecodeError::Decode {
+        path: path.to_path_buf(),
+        message,
+    };
+    let image = catch_unwind(AssertUnwindSafe(|| {
+        rawler::decode(source, &rawler::decoders::RawDecodeParams::default())
+    }))
+    .map_err(|_| decode_err("rawler panicked".into()))?
+    .map_err(|error| decode_err(error.to_string()))?;
+    let frame = to_frame(image)?;
+    frame.validate()?;
+    Ok(frame)
 }
 
 fn to_frame(image: RawImage) -> Result<RawFrame, RawDecodeError> {

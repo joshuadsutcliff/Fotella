@@ -20,7 +20,7 @@
 //! ```no_run
 //! use fotella_thumb::{ThumbCache, ThumbPool, ThumbKey};
 //! # fn run() -> fotella_thumb::Result<()> {
-//! let mut cache = ThumbCache::open("/tmp/fotella-thumbs")?;
+//! let mut cache = ThumbCache::open_unbounded_diagnostic("/tmp/fotella-thumbs")?;
 //! let pool = ThumbPool::with_default_threads();
 //! let photos: Vec<(std::path::PathBuf, Option<std::time::SystemTime>)> = vec![];
 //! let box_edge = 256;

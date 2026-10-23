@@ -1750,6 +1750,7 @@ version = "0.1.0"
 name = "fotella-core"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "system-memory",
@@ -1760,8 +1761,13 @@ name = "fotella-edit"
 version = "0.1.0"
 dependencies = [
  "cosmic-text",
+ "crc32fast",
+ "flate2",
  "fotella-catalog",
+ "fotella-core",
+ "fotella-export",
  "fotella-image",
+ "image",
  "thiserror 1.0.69",
 ]
 
@@ -1771,6 +1777,7 @@ version = "0.1.0"
 dependencies = [
  "crc32fast",
  "flate2",
+ "fotella-core",
  "fotella-image",
  "image",
  "kamadak-exif",
@@ -1792,6 +1799,7 @@ version = "0.1.0"
 name = "fotella-image"
 version = "0.1.0"
 dependencies = [
+ "fotella-core",
  "fotella-image",
  "image",
  "moxcms",

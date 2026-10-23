@@ -11,7 +11,7 @@ use fotella_edit::{read_record, write_record, FloatStack, Op, StackRecord};
 use fotella_image::linear::LinearImage;
 use fotella_image::raw::{develop, develop_as_shot, plan};
 use fotella_image::{
-    CfaPattern, ColorMatrix, DevelopError, MatrixRule, RawDecoder, RawDevelopRecipe, RawFrame,
+    CfaPattern, ColorMatrix, DevelopError, MatrixRule, RawDevelopRecipe, RawFrame,
     RawPixels, SampleLayout, WhiteBalanceSource,
 };
 
@@ -306,9 +306,13 @@ fn raw_develop_real_dng_reopens_identically() {
         eprintln!("skipped: {dng:?} or {worker:?} does not exist");
         return;
     }
-    let decoder =
-        fotella_image::IsolatedRawDecoder::new(worker, fotella_image::WorkerLimits::default());
-    let frame = decoder.decode(&dng).expect("decode");
+    let governor = fotella_core::MemoryGovernor::new(1 << 30).unwrap();
+    let decoder = fotella_image::IsolatedRawDecoder::with_governor(
+        worker,
+        fotella_image::WorkerLimits::default(),
+        governor,
+    );
+    let (frame, _) = decoder.decode_leased_with_report(&dng).expect("decode");
     let started = Instant::now();
     let (image, recipe) = match develop_as_shot(&frame, decoder.name()) {
         Ok(v) => v,

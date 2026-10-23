@@ -238,6 +238,132 @@ pub fn render_text_float(image: &mut fotella_image::linear::LinearImage, text: &
     }
 }
 
+/// [`render_text_float`] with its masks leased: the fill, distance and
+/// outline masks are admitted by `governor` before the fill mask is
+/// allocated, and the lease shrinks to the two finished masks once the
+/// outline is built. The pixels are the same as the unleased call.
+#[doc(hidden)]
+pub fn render_text_float_governed(
+    image: &mut fotella_image::linear::LinearImage,
+    text: &TextBox,
+    governor: &fotella_core::MemoryGovernor,
+) -> Result<(), fotella_core::MemoryError> {
+    let (width, height) = (image.width(), image.height());
+    if let Some((rasterized, outline, _lease)) = rasterize_leased(width, height, text, governor)? {
+        fotella_image::float::composite::composite_text(image, &rasterized.layer(&outline));
+    }
+    Ok(())
+}
+
+/// Draw the same glyph masks as [`render_text_float`] over a
+/// [`fotella_image::tiled::TiledImage`], with the masks leased as in
+/// [`render_text_float_governed`].
+#[doc(hidden)]
+pub fn render_text_tiled(
+    image: &mut fotella_image::tiled::TiledImage,
+    text: &TextBox,
+    governor: &fotella_core::MemoryGovernor,
+) -> std::result::Result<(), fotella_image::tiled::TiledImageError> {
+    let (width, height) = (image.width(), image.height());
+    if let Some((rasterized, outline, _lease)) = rasterize_leased(width, height, text, governor)? {
+        fotella_image::tiled::composite_text_tiled(image, &rasterized.layer(&outline), governor)?;
+    }
+    Ok(())
+}
+
+/// Bytes the text masks of a `ww` by `wh` window hold: while the outline is
+/// built, then once both masks are finished. Read from
+/// [`fotella_image::outline_coverage`]: the fill mask, its `f64` distance
+/// plane, two `f64` lines of the longer side, and then either the two 1-D
+/// transform buffers (`usize` and `f64`, one longer than the side) or the
+/// finished outline mask.
+fn mask_bytes(ww: usize, wh: usize, outline_px: f32) -> (u64, u64) {
+    let n = (ww as u64) * (wh as u64);
+    if outline_px <= 0.0 {
+        return (n, n);
+    }
+    let m = ww.max(wh) as u64;
+    let build = n + 8 * n + 16 * m + (16 * m + 8).max(n);
+    (build, 2 * n)
+}
+
+/// The mask bytes `text` needs on a `width` by `height` frame, as
+/// `(while building, once built)`, or `None` when it draws nothing. This lays
+/// the text out but rasterises nothing, so the planner can admit the masks
+/// before any is allocated.
+pub(crate) fn text_mask_bytes(width: u32, height: u32, text: &TextBox) -> Option<(u64, u64)> {
+    let buffer_len = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
+    let (_, prepared) = {
+        let mut fonts = lock();
+        prepare_text(buffer_len, width, height, text, &mut fonts)
+    };
+    prepared.map(|p| {
+        let [wx0, wy0, wx1, wy1] = p.window;
+        mask_bytes(wx1 - wx0, wy1 - wy0, p.outline_px)
+    })
+}
+
+/// Lay out and rasterise `text` with its masks leased before allocation.
+fn rasterize_leased(
+    width: u32,
+    height: u32,
+    text: &TextBox,
+    governor: &fotella_core::MemoryGovernor,
+) -> Result<Option<(RasterizedText, Vec<u8>, fotella_core::MemoryLease)>, fotella_core::MemoryError>
+{
+    let buffer_len = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
+    let mut fonts = lock();
+    let (_, prepared) = prepare_text(buffer_len, width, height, text, &mut fonts);
+    let Some(prepared) = prepared else {
+        return Ok(None);
+    };
+    let [wx0, wy0, wx1, wy1] = prepared.window;
+    let (build, kept) = mask_bytes(wx1 - wx0, wy1 - wy0, prepared.outline_px);
+    let mut lease = governor.try_acquire(fotella_core::MemoryKind::CpuScratch, build)?;
+    let rasterized = draw_text(prepared, text, &mut fonts);
+    drop(fonts);
+    let outline = outline_coverage(
+        &rasterized.fill,
+        rasterized.width,
+        rasterized.height,
+        rasterized.outline_px,
+    );
+    lease.shrink_to(kept);
+    Ok(Some((rasterized, outline, lease)))
+}
+
+impl RasterizedText {
+    fn layer<'a>(&'a self, outline: &'a [u8]) -> TextLayer<'a> {
+        TextLayer {
+            width: self.width,
+            height: self.height,
+            fill: &self.fill,
+            outline,
+            origin: self.origin,
+            anchor: self.anchor,
+            rotation: self.rotation,
+            fill_argb: self.fill_argb,
+            outline_argb: self.outline_argb,
+        }
+    }
+}
+
+/// A text layout and the part of its layer that can land on the photo.
+struct Prepared {
+    layout: Buffer,
+    runs: Vec<(f32, f32, f32)>,
+    block_w: f32,
+    margin: f32,
+    window: [usize; 4],
+    origin: [f32; 2],
+    anchor: [f32; 2],
+    outline_px: f32,
+}
+
 fn rasterize_text(
     buffer_len: usize,
     width: u32,
@@ -245,7 +371,18 @@ fn rasterize_text(
     text: &TextBox,
     fonts: &mut Fonts,
 ) -> (FontResolution, Option<RasterizedText>) {
-    let Fonts { system, cache } = &mut *fonts;
+    let (resolution, prepared) = prepare_text(buffer_len, width, height, text, fonts);
+    (resolution, prepared.map(|p| draw_text(p, text, fonts)))
+}
+
+fn prepare_text(
+    buffer_len: usize,
+    width: u32,
+    height: u32,
+    text: &TextBox,
+    fonts: &mut Fonts,
+) -> (FontResolution, Option<Prepared>) {
+    let Fonts { system, .. } = &mut *fonts;
     let resolution = resolve(system.db(), text.family());
     if text.is_identity()
         || width == 0
@@ -291,7 +428,7 @@ fn rasterize_text(
 
     // Rasterise only the part of the layer that can land on the photo, so a
     // huge box hanging off the frame never allocates its whole extent.
-    let Some([wx0, wy0, wx1, wy1]) = visible_window(
+    let Some(window) = visible_window(
         [layer_w, layer_h],
         origin,
         anchor,
@@ -301,6 +438,33 @@ fn rasterize_text(
     ) else {
         return (resolution, None);
     };
+    (
+        resolution,
+        Some(Prepared {
+            layout,
+            runs,
+            block_w,
+            margin,
+            window,
+            origin,
+            anchor,
+            outline_px,
+        }),
+    )
+}
+
+fn draw_text(prepared: Prepared, text: &TextBox, fonts: &mut Fonts) -> RasterizedText {
+    let Fonts { system, cache } = &mut *fonts;
+    let Prepared {
+        layout,
+        runs,
+        block_w,
+        margin,
+        window: [wx0, wy0, wx1, wy1],
+        origin,
+        anchor,
+        outline_px,
+    } = prepared;
     let (ww, wh) = (wx1 - wx0, wy1 - wy0);
     let mut fill = vec![0u8; ww * wh];
     let align = match text.align() {
@@ -327,20 +491,17 @@ fn rasterize_text(
             );
         }
     }
-    (
-        resolution,
-        Some(RasterizedText {
-            width: ww as u32,
-            height: wh as u32,
-            fill,
-            origin: [origin[0] - wx0 as f32, origin[1] - wy0 as f32],
-            anchor,
-            rotation: text.rotation(),
-            fill_argb: text.fill(),
-            outline_argb: text.outline(),
-            outline_px,
-        }),
-    )
+    RasterizedText {
+        width: ww as u32,
+        height: wh as u32,
+        fill,
+        origin: [origin[0] - wx0 as f32, origin[1] - wy0 as f32],
+        anchor,
+        rotation: text.rotation(),
+        fill_argb: text.fill(),
+        outline_argb: text.outline(),
+        outline_px,
+    }
 }
 
 fn composite_rasterized(buf: &mut [u8], width: u32, height: u32, rasterized: RasterizedText) {

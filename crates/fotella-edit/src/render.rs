@@ -875,9 +875,599 @@ fn render_float(
         ops.iter()
             .map(|op| (op.kind().key(), float_kernel_available(op))),
     )?;
-    let mut image = LinearImage::from_srgb8(width, height, rgba)?;
-    let frame = FrameMap::from_ops(ops, width, height);
+    let image = LinearImage::from_srgb8(width, height, rgba)?;
+    let out = render_float_ops(ops, image, source_id)?;
+    Ok(Rendered::Float(out))
+}
+
+/// Render a version 2 [`StackRecord`] directly over an existing [`LinearImage`].
+/// Refuses a version 1 record with [`EditError::WrongRenderVersion`].
+///
+/// Diagnostic only: the kernels' scratch is allocated outside the governor.
+/// Tests and oracles use it; production work goes through
+/// [`crate::execute_plan`].
+pub fn render_linear_diagnostic(
+    record: &StackRecord,
+    image: LinearImage,
+    source_id: u64,
+) -> Result<LinearImage> {
+    let StackRecord::V2(stack) = record else {
+        return Err(EditError::WrongRenderVersion {
+            expected: RenderVersion::V2.as_u32(),
+            found: record.render_version().as_u32(),
+        });
+    };
+    let ops = stack.ops();
+    ensure_float_kernels(
+        ops.iter()
+            .map(|op| (op.kind().key(), float_kernel_available(op))),
+    )?;
+    render_float_ops(&ops, image, source_id)
+}
+
+fn render_float_ops(ops: &[Op], mut image: LinearImage, source_id: u64) -> Result<LinearImage> {
+    let frame = FrameMap::from_ops(ops, image.width(), image.height());
     for op in ops {
+        image = apply_float_op(op, image, &frame, source_id)?;
+    }
+    Ok(image)
+}
+
+/// One contiguous float operation. Geometry returns a new frame; every other
+/// operation changes `image` in place and returns it.
+fn apply_float_op(
+    op: &Op,
+    mut image: LinearImage,
+    frame: &FrameMap,
+    source_id: u64,
+) -> Result<LinearImage> {
+    match op {
+        Op::Rotate(turn) => {
+            let turn = match turn {
+                Rotate::None => return Ok(image),
+                Rotate::Cw90 => geometry::QuarterTurn::Cw90,
+                Rotate::Cw180 => geometry::QuarterTurn::Cw180,
+                Rotate::Cw270 => geometry::QuarterTurn::Cw270,
+            };
+            image = geometry::rotate(&image, turn);
+        }
+        Op::Crop(rect) => {
+            let (x, y, w, h) = crop_bounds(image.width(), image.height(), *rect);
+            image = geometry::crop(&image, x as u32, y as u32, w as u32, h as u32)?;
+        }
+        Op::Straighten(deg) => image = geometry::straighten(&image, *deg)?,
+        Op::RedEye(r) => effects::red_eye(&mut image, r.strength(), r.regions())?,
+        Op::Retouch(r) => {
+            debug_assert_eq!(frame.current_size(), (image.width(), image.height()));
+            for patch in r.patches() {
+                if frame.status(patch).heals() {
+                    composite::retouch_patch(
+                        &mut image,
+                        frame.to_current(patch.target()),
+                        frame.to_current(patch.source()),
+                        frame.radius_px(patch.radius()),
+                        patch.feather(),
+                        patch.opacity(),
+                    )?;
+                }
+            }
+        }
+        Op::Levels(l) => tone::levels(&mut image, l.black(), l.white())?,
+        Op::Exposure(stops) => tone::exposure(&mut image, *stops)?,
+        Op::Contrast(mult) => tone::contrast(&mut image, *mult)?,
+        Op::FillLight(amount) => tone::fill_light(&mut image, *amount)?,
+        Op::Highlights(amount) => tone::highlights(&mut image, *amount)?,
+        Op::Shadows(amount) => tone::shadows(&mut image, *amount)?,
+        Op::WhiteBalance(shift) => tone::white_balance(&mut image, *shift)?,
+        Op::ColorTemperature(amount) => tone::color_temperature(&mut image, *amount)?,
+        Op::NeutralBalance(balance) => tone::neutral_balance(&mut image, *balance)?,
+        Op::Saturation(mult) => tone::saturation(&mut image, *mult)?,
+        Op::Sharpen(amount) => effects::sharpen(&mut image, *amount)?,
+        Op::FilteredBw(f) => effects::filtered_bw(&mut image, f.color(), f.amount())?,
+        Op::FocalBw(f) => {
+            effects::focal_bw(&mut image, f.amount(), f.size(), f.sharpness(), f.centre())?;
+        }
+        Op::GraduatedTint(g) => effects::graduated_tint(
+            &mut image,
+            g.color(),
+            g.amount(),
+            g.shade(),
+            g.feather(),
+            g.split(),
+        )?,
+        Op::Sepia(amount) => effects::sepia(&mut image, *amount)?,
+        Op::Tint(t) => effects::tint(&mut image, t.color(), t.amount())?,
+        Op::SoftFocus(s) => {
+            effects::soft_focus(&mut image, s.amount(), s.size(), s.sharpness(), s.centre())?;
+        }
+        Op::Glow(g) => effects::glow(&mut image, g.intensity(), g.radius())?,
+        Op::FilmGrain(g) => {
+            effects::film_grain(&mut image, g.amount(), g.seed(), source_id)?;
+        }
+        Op::Text(text) => crate::text::render_text_float(&mut image, text),
+    }
+    Ok(image)
+}
+
+/// Size of the frame after `op` on a `w` by `h` frame.
+fn op_output_size(op: &Op, w: u32, h: u32) -> (u32, u32) {
+    match op {
+        Op::Rotate(Rotate::Cw90 | Rotate::Cw270) => (h, w),
+        Op::Crop(rect) => {
+            let (_, _, cw, ch) = crop_bounds(w, h, *rect);
+            (cw as u32, ch as u32)
+        }
+        Op::Straighten(deg) => geometry::straighten_size(w, h, *deg),
+        _ => (w, h),
+    }
+}
+
+/// Whether `op` writes a new frame rather than changing its input in place.
+fn is_new_frame(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Rotate(Rotate::Cw90 | Rotate::Cw180 | Rotate::Cw270) | Op::Crop(_) | Op::Straighten(_)
+    )
+}
+
+/// Frozen source bytes of every healing patch of `r` on the current frame.
+fn retouch_frozen_bytes<'a>(
+    r: &'a crate::op::RetouchStack,
+    frame: &'a FrameMap,
+    w: u32,
+    h: u32,
+) -> impl Iterator<Item = Option<u64>> + 'a {
+    r.patches()
+        .iter()
+        .filter(|patch| frame.status(patch).heals())
+        .map(move |patch| {
+            fotella_image::tiled::retouch_frozen_size(
+                w,
+                h,
+                frame.to_current(patch.target()),
+                frame.to_current(patch.source()),
+                frame.radius_px(patch.radius()),
+                patch.opacity(),
+            )
+            .map(|(fw, fh)| (fw as u64) * (fh as u64) * 16)
+        })
+}
+
+/// Bytes a contiguous operation allocates beyond its input frame, read from
+/// the kernels: the new frame for geometry (a clone at zero degrees of
+/// straighten), `[f64; 3]` source and horizontal planes for sharpen (48 B/px),
+/// an RGB plane, its blurred copy and the box scratch for soft focus and glow
+/// (36 B/px), the frozen source box for retouch, and the text masks.
+fn contiguous_op_extra(op: &Op, w: u32, h: u32, frame: &FrameMap) -> u64 {
+    let px = u64::from(w) * u64::from(h);
+    match op {
+        Op::Rotate(Rotate::None) => 0,
+        _ if is_new_frame(op) => {
+            let (ow, oh) = op_output_size(op, w, h);
+            fotella_image::tiled::linear_bytes(ow, oh)
+        }
+        Op::Sharpen(amount) if *amount != 0.0 => 48 * px,
+        Op::SoftFocus(s) if s.amount() != 0.0 => 36 * px,
+        Op::Glow(g) if g.intensity() != 0.0 => 36 * px,
+        Op::Retouch(r) => retouch_frozen_bytes(r, frame, w, h)
+            .map(|b| b.unwrap_or(0))
+            .max()
+            .unwrap_or(0),
+        Op::Text(text) => crate::text::text_mask_bytes(w, h, text).map_or(0, |(b, k)| b.max(k)),
+        _ => 0,
+    }
+}
+
+/// [`render_float_ops`] with every allocation leased first: the new frame of
+/// a geometry operation, each kernel's scratch, each retouch patch's frozen
+/// box, and the text masks. The pixels are the same as the unleased loop.
+fn render_contiguous_governed(
+    ops: &[Op],
+    image: fotella_image::tiled::LeasedImage,
+    source_id: u64,
+    governor: &fotella_core::MemoryGovernor,
+) -> Result<fotella_image::tiled::LeasedImage> {
+    let frame = FrameMap::from_ops(ops, image.image().width(), image.image().height());
+    let (mut image, mut lease) = image.into_parts();
+    for op in ops {
+        let (w, h) = (image.width(), image.height());
+        match op {
+            Op::Text(text) => {
+                crate::text::render_text_float_governed(&mut image, text, governor)?;
+            }
+            Op::Retouch(r) => {
+                for patch in r.patches() {
+                    if !frame.status(patch).heals() {
+                        continue;
+                    }
+                    let (target, source) = (
+                        frame.to_current(patch.target()),
+                        frame.to_current(patch.source()),
+                    );
+                    let radius = frame.radius_px(patch.radius());
+                    let frozen = fotella_image::tiled::retouch_frozen_size(
+                        w,
+                        h,
+                        target,
+                        source,
+                        radius,
+                        patch.opacity(),
+                    )
+                    .map_or(0, |(fw, fh)| (fw as u64) * (fh as u64) * 16);
+                    let _frozen =
+                        governor.try_acquire(fotella_core::MemoryKind::CpuScratch, frozen)?;
+                    composite::retouch_patch(
+                        &mut image,
+                        target,
+                        source,
+                        radius,
+                        patch.feather(),
+                        patch.opacity(),
+                    )?;
+                }
+            }
+            _ if is_new_frame(op) => {
+                let next = governor.try_acquire(
+                    fotella_core::MemoryKind::CpuPixels,
+                    contiguous_op_extra(op, w, h, &frame),
+                )?;
+                image = apply_float_op(op, image, &frame, source_id)?;
+                lease = next;
+            }
+            _ => {
+                let _scratch = governor.try_acquire(
+                    fotella_core::MemoryKind::CpuScratch,
+                    contiguous_op_extra(op, w, h, &frame),
+                )?;
+                image = apply_float_op(op, image, &frame, source_id)?;
+            }
+        }
+    }
+    Ok(fotella_image::tiled::LeasedImage::new(image, lease))
+}
+
+/// Tile edge used to fill a contiguous frame or a proxy from a tile source.
+pub(crate) const SOURCE_READ_EDGE: u32 = 256;
+
+/// The export a plan must leave room for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExportShape {
+    /// Encoded format.
+    pub format: fotella_export::ExportFormat,
+    /// Bytes the export's metadata lease takes: the metadata read, the
+    /// writer's copies and the output profile
+    /// ([`fotella_export::metadata_lease_bytes`]).
+    pub metadata_bytes: u64,
+}
+
+/// A version 2 job to plan: the stack, where its pixels come from, and what
+/// it must produce.
+pub struct FloatWork<'a> {
+    /// The record to render. A version 1 record is refused.
+    pub record: &'a StackRecord,
+    /// The source frame, read through its tiles.
+    pub source: &'a dyn fotella_image::tiled::TileSource,
+    /// Bytes the source holds under a lease for the whole job.
+    pub retained_bytes: u64,
+    /// Interactive preview rather than a saved result.
+    pub interactive: bool,
+    /// The full-resolution export the job ends in, if any.
+    pub export: Option<ExportShape>,
+    /// Free bytes on the temporary-file filesystem.
+    pub available_temporary_bytes: u64,
+}
+
+/// The job's cost on every path, derived from the leases each pass takes.
+struct FloatCost<'a> {
+    ops: Vec<Op>,
+    width: u32,
+    height: u32,
+    source: &'a dyn fotella_image::tiled::TileSource,
+    export: Option<ExportShape>,
+}
+
+fn overflow(context: &'static str) -> fotella_core::MemoryError {
+    fotella_core::MemoryError::ArithmeticOverflow { context }
+}
+
+impl FloatCost<'_> {
+    fn source_scratch(&self, edge: u32) -> std::result::Result<u64, fotella_core::MemoryError> {
+        self.source
+            .scratch_bytes(edge)
+            .map_err(|_| overflow("source scratch bytes"))
+    }
+
+    fn export_stage(&self, width: u32) -> u64 {
+        self.export.map_or(0, |e| {
+            e.metadata_bytes + fotella_export::stream_scratch_bytes(e.format, width)
+        })
+    }
+
+    /// Peak of the contiguous kernels over a `w` by `h` start.
+    fn contiguous_ops_peak(&self, w: u32, h: u32) -> (u64, u32, u32) {
+        let frame = FrameMap::from_ops(&self.ops, w, h);
+        let (mut w, mut h) = (w, h);
+        let mut peak = 0;
+        for op in &self.ops {
+            peak = peak.max(
+                fotella_image::tiled::linear_bytes(w, h) + contiguous_op_extra(op, w, h, &frame),
+            );
+            (w, h) = op_output_size(op, w, h);
+        }
+        (peak, w, h)
+    }
+
+    /// The tiled job on edge `edge`: its largest halo, its peak-live leases
+    /// and the most spill bytes alive at once.
+    fn tiled_schedule(&self, edge: u32) -> std::result::Result<(u32, u64, u64), fotella_core::MemoryError> {
+        use fotella_image::tiled::schedule;
+        let tile = fotella_image::tiled::tile_bytes(edge);
+        let frame_bytes = |w: u32, h: u32| {
+            u64::from(w.div_ceil(edge))
+                .checked_mul(u64::from(h.div_ceil(edge)))
+                .and_then(|tiles| tiles.checked_mul(tile))
+                .ok_or(overflow("tiled spill bytes"))
+        };
+        let frame = FrameMap::from_ops(&self.ops, self.width, self.height);
+        let (mut w, mut h) = (self.width, self.height);
+        // Building the source frame: its scratch and the output tile.
+        let mut peak = self.source_scratch(edge)? + tile;
+        let mut spill = frame_bytes(w, h)?;
+        let mut halo = 1u32;
+        for op in &self.ops {
+            let input = frame_bytes(w, h)?;
+            let (ow, oh) = op_output_size(op, w, h);
+            let (adds, live) = match op {
+                Op::Rotate(Rotate::None) => (0, input),
+                Op::Rotate(_) | Op::Crop(_) => {
+                    (schedule::rotate_or_crop(edge), input + frame_bytes(ow, oh)?)
+                }
+                Op::Straighten(deg) => (schedule::straighten(edge, *deg), input + frame_bytes(ow, oh)?),
+                Op::Sharpen(amount) => (schedule::sharpen(edge, *amount), 2 * input),
+                Op::SoftFocus(s) => {
+                    if s.amount() != 0.0 {
+                        halo = halo.max(schedule::soft_focus_radius(w, h));
+                    }
+                    (schedule::soft_focus(edge, s.amount(), w, h), 3 * input)
+                }
+                Op::Glow(g) => {
+                    if g.intensity() != 0.0 {
+                        halo = halo.max(schedule::glow_radius(g.radius(), w, h));
+                    }
+                    (schedule::glow(edge, g.intensity(), g.radius(), w, h), 4 * input)
+                }
+                Op::FocalBw(f) => (if f.amount() == 0.0 { 0 } else { schedule::in_place(edge) }, input),
+                Op::GraduatedTint(g) => {
+                    (if g.amount() == 0.0 { 0 } else { schedule::in_place(edge) }, input)
+                }
+                Op::FilmGrain(g) => (if g.amount() == 0.0 { 0 } else { schedule::in_place(edge) }, input),
+                Op::RedEye(r) => {
+                    let idle = r.strength() == 0.0 || r.regions().is_empty();
+                    (if idle { 0 } else { schedule::in_place(edge) }, input)
+                }
+                Op::Retouch(r) => (
+                    retouch_frozen_bytes(r, &frame, w, h)
+                        .map(|frozen| schedule::retouch_patch(edge, frozen))
+                        .max()
+                        .unwrap_or(0),
+                    input,
+                ),
+                Op::Text(text) => (
+                    schedule::text(edge, crate::text::text_mask_bytes(w, h, text)),
+                    input,
+                ),
+                Op::Levels(_)
+                | Op::Exposure(_)
+                | Op::Contrast(_)
+                | Op::FillLight(_)
+                | Op::Highlights(_)
+                | Op::Shadows(_)
+                | Op::WhiteBalance(_)
+                | Op::ColorTemperature(_)
+                | Op::NeutralBalance(_)
+                | Op::Saturation(_)
+                | Op::FilteredBw(_)
+                | Op::Sepia(_)
+                | Op::Tint(_) => (schedule::pixel_local(edge, h), input),
+            };
+            // The input frame's one-tile lease is alive through every pass.
+            peak = peak.max(tile + adds);
+            spill = spill.max(live);
+            (w, h) = (ow, oh);
+        }
+        if self.export.is_some() {
+            peak = peak.max(tile + self.export_stage(w));
+        }
+        Ok((halo, peak, spill))
+    }
+}
+
+impl fotella_core::WorkCost for FloatCost<'_> {
+    fn contiguous_peak(&self) -> std::result::Result<u64, fotella_core::MemoryError> {
+        let build = fotella_image::tiled::schedule::linear_build(
+            SOURCE_READ_EDGE,
+            self.width,
+            self.height,
+            self.source_scratch(SOURCE_READ_EDGE)?,
+        );
+        let (ops, w, h) = self.contiguous_ops_peak(self.width, self.height);
+        let export = if self.export.is_some() {
+            fotella_image::tiled::linear_bytes(w, h) + self.export_stage(w)
+        } else {
+            0
+        };
+        Ok(build.max(ops).max(export))
+    }
+
+    fn proxy_peak(&self, width: u32, height: u32) -> std::result::Result<u64, fotella_core::MemoryError> {
+        let build = fotella_image::tiled::schedule::proxy_build(
+            SOURCE_READ_EDGE,
+            width,
+            height,
+            self.source_scratch(SOURCE_READ_EDGE)?,
+        );
+        let (ops, _, _) = self.contiguous_ops_peak(width, height);
+        Ok(build.max(ops))
+    }
+
+    fn tiled(&self, edge: u32) -> std::result::Result<Option<fotella_core::TiledCost>, fotella_core::MemoryError> {
+        let (halo, peak_bytes, temporary_bytes) = self.tiled_schedule(edge)?;
+        if halo >= edge {
+            return Ok(None);
+        }
+        Ok(Some(fotella_core::TiledCost {
+            halo,
+            peak_bytes,
+            temporary_bytes,
+        }))
+    }
+}
+
+fn v2_ops(record: &StackRecord) -> Result<Vec<Op>> {
+    let StackRecord::V2(stack) = record else {
+        return Err(EditError::WrongRenderVersion {
+            expected: RenderVersion::V2.as_u32(),
+            found: record.render_version().as_u32(),
+        });
+    };
+    let ops = stack.ops();
+    ensure_float_kernels(
+        ops.iter()
+            .map(|op| (op.kind().key(), float_kernel_available(op))),
+    )?;
+    Ok(ops)
+}
+
+/// Choose the pixel path for a version 2 job under `governor` from the
+/// job's peak-live lease schedule. The tiled path tries
+/// [`fotella_image::tiled::TILE_EDGE_CANDIDATES`] largest first and takes the
+/// first edge whose schedule fits; when none fits, the typed budget error
+/// comes back from here, before any pixel is allocated.
+pub fn plan_float_work(
+    work: &FloatWork<'_>,
+    governor: &fotella_core::MemoryGovernor,
+) -> Result<fotella_core::PressureDecision> {
+    let ops = v2_ops(work.record)?;
+    let (width, height) = work.source.dimensions();
+    let cost = FloatCost {
+        ops,
+        width,
+        height,
+        source: work.source,
+        export: work.export,
+    };
+    Ok(fotella_core::plan_image_work(
+        governor.budget_bytes(),
+        fotella_core::WorkRequest {
+            width,
+            height,
+            interactive: work.interactive,
+            full_export: work.export.is_some(),
+            retained_bytes: work.retained_bytes,
+            available_temporary_bytes: work.available_temporary_bytes,
+            tile_edges: &fotella_image::tiled::TILE_EDGE_CANDIDATES,
+        },
+        &cost,
+    )?)
+}
+
+/// The schedule the planner admits for `work` on tiles of `edge`: largest
+/// halo, peak-live leased bytes and spill bytes. `None` when the edge cannot
+/// carry the halo. Exposed so tests can hold it against the governor's
+/// measured peak at any edge.
+pub fn tiled_cost(work: &FloatWork<'_>, edge: u32) -> Result<Option<fotella_core::TiledCost>> {
+    use fotella_core::WorkCost;
+    let ops = v2_ops(work.record)?;
+    let (width, height) = work.source.dimensions();
+    let cost = FloatCost {
+        ops,
+        width,
+        height,
+        source: work.source,
+        export: work.export,
+    };
+    Ok(cost.tiled(edge)?)
+}
+
+/// The tile edge and halo an accepted plan selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TileGeometry {
+    /// Interior tile edge.
+    pub edge: u32,
+    /// Largest halo any pass of the stack needs.
+    pub halo: u32,
+}
+
+impl TileGeometry {
+    /// The geometry of a tiled plan, or `None` for another path.
+    pub fn of(plan: &fotella_core::PressureDecision) -> Option<Self> {
+        match plan.path {
+            fotella_core::PixelPath::Tiled { edge, halo } => Some(Self { edge, halo }),
+            _ => None,
+        }
+    }
+}
+
+/// Apply a pixel-local operation to each tile of `image` in place. The kernel
+/// takes a [`LinearImage`], so each tile's interior rows are copied into one;
+/// that copy is leased as scratch before it is made.
+fn apply_pixel_local_tiled(
+    image: &mut fotella_image::tiled::TiledImage,
+    governor: &fotella_core::MemoryGovernor,
+    mut op_fn: impl FnMut(&mut LinearImage) -> std::result::Result<(), fotella_image::LinearImageError>,
+) -> Result<()> {
+    let edge = image.tile_edge();
+    image.map_tiles_in_place(governor, |_tx, _ty, interior_w, interior_h, tile| {
+        if interior_w == 0 || interior_h == 0 {
+            return Ok(());
+        }
+        let rows_len = interior_h * edge as usize;
+        let _copy_lease =
+            governor.try_acquire(fotella_core::MemoryKind::CpuScratch, (rows_len as u64) * 16)?;
+        let sub_vec = tile[..rows_len].to_vec();
+        let mut sub = LinearImage::from_linear_rgba(edge, interior_h as u32, sub_vec)?;
+        op_fn(&mut sub)?;
+        tile[..rows_len].copy_from_slice(sub.pixels());
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// Render a version 2 [`StackRecord`] over a spilled
+/// [`fotella_image::tiled::TiledImage`] built to `tiles`, the geometry of an
+/// accepted plan. A frame of another edge or halo is refused, and so is a
+/// pass that needs a wider halo than the plan admitted.
+pub fn render_tiled(
+    record: &StackRecord,
+    mut image: fotella_image::tiled::TiledImage,
+    source_id: u64,
+    governor: &fotella_core::MemoryGovernor,
+    tiles: TileGeometry,
+) -> Result<fotella_image::tiled::TiledImage> {
+    use fotella_image::tiled::schedule;
+    let ops = v2_ops(record)?;
+    if (image.tile_edge(), image.halo()) != (tiles.edge, tiles.halo) {
+        return Err(EditError::PlanMismatch(format!(
+            "frame tiles are edge {} halo {}, the plan selected edge {} halo {}",
+            image.tile_edge(),
+            image.halo(),
+            tiles.edge,
+            tiles.halo
+        )));
+    }
+    let needs_halo = |needed: u32| {
+        if needed > tiles.halo {
+            Err(EditError::PlanMismatch(format!(
+                "a pass needs halo {needed}, the plan admitted {}",
+                tiles.halo
+            )))
+        } else {
+            Ok(())
+        }
+    };
+    let (width, height) = (image.width(), image.height());
+    let frame = FrameMap::from_ops(&ops, width, height);
+    for op in &ops {
         match op {
             Op::Rotate(turn) => {
                 let turn = match turn {
@@ -886,65 +1476,179 @@ fn render_float(
                     Rotate::Cw180 => geometry::QuarterTurn::Cw180,
                     Rotate::Cw270 => geometry::QuarterTurn::Cw270,
                 };
-                image = geometry::rotate(&image, turn);
+                image = fotella_image::tiled::rotate_tiled(&image, turn, governor)?;
             }
             Op::Crop(rect) => {
                 let (x, y, w, h) = crop_bounds(image.width(), image.height(), *rect);
-                image = geometry::crop(&image, x as u32, y as u32, w as u32, h as u32)?;
+                image = fotella_image::tiled::crop_tiled(
+                    &image,
+                    x as u32,
+                    y as u32,
+                    w as u32,
+                    h as u32,
+                    governor,
+                )?;
             }
-            Op::Straighten(deg) => image = geometry::straighten(&image, *deg)?,
-            Op::RedEye(r) => effects::red_eye(&mut image, r.strength(), r.regions())?,
+            Op::Straighten(deg) => {
+                image = fotella_image::tiled::straighten_tiled(&image, *deg, governor)?;
+            }
+            Op::RedEye(r) => {
+                fotella_image::tiled::red_eye_tiled(
+                    &mut image,
+                    r.strength(),
+                    r.regions(),
+                    governor,
+                )?;
+            }
             Op::Retouch(r) => {
                 debug_assert_eq!(frame.current_size(), (image.width(), image.height()));
                 for patch in r.patches() {
                     if frame.status(patch).heals() {
-                        composite::retouch_patch(
+                        fotella_image::tiled::retouch_patch_tiled(
                             &mut image,
                             frame.to_current(patch.target()),
                             frame.to_current(patch.source()),
                             frame.radius_px(patch.radius()),
                             patch.feather(),
                             patch.opacity(),
+                            governor,
                         )?;
                     }
                 }
             }
-            Op::Levels(l) => tone::levels(&mut image, l.black(), l.white())?,
-            Op::Exposure(stops) => tone::exposure(&mut image, *stops)?,
-            Op::Contrast(mult) => tone::contrast(&mut image, *mult)?,
-            Op::FillLight(amount) => tone::fill_light(&mut image, *amount)?,
-            Op::Highlights(amount) => tone::highlights(&mut image, *amount)?,
-            Op::Shadows(amount) => tone::shadows(&mut image, *amount)?,
-            Op::WhiteBalance(shift) => tone::white_balance(&mut image, *shift)?,
-            Op::ColorTemperature(amount) => tone::color_temperature(&mut image, *amount)?,
-            Op::NeutralBalance(balance) => tone::neutral_balance(&mut image, *balance)?,
-            Op::Saturation(mult) => tone::saturation(&mut image, *mult)?,
-            Op::Sharpen(amount) => effects::sharpen(&mut image, *amount)?,
-            Op::FilteredBw(f) => effects::filtered_bw(&mut image, f.color(), f.amount())?,
+            Op::Levels(l) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    tone::levels(sub, l.black(), l.white())
+                })?;
+            }
+            Op::Exposure(stops) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| tone::exposure(sub, *stops))?;
+            }
+            Op::Contrast(mult) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| tone::contrast(sub, *mult))?;
+            }
+            Op::FillLight(amount) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    tone::fill_light(sub, *amount)
+                })?;
+            }
+            Op::Highlights(amount) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    tone::highlights(sub, *amount)
+                })?;
+            }
+            Op::Shadows(amount) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| tone::shadows(sub, *amount))?;
+            }
+            Op::WhiteBalance(shift) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    tone::white_balance(sub, *shift)
+                })?;
+            }
+            Op::ColorTemperature(amount) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    tone::color_temperature(sub, *amount)
+                })?;
+            }
+            Op::NeutralBalance(balance) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    tone::neutral_balance(sub, *balance)
+                })?;
+            }
+            Op::Saturation(mult) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    tone::saturation(sub, *mult)
+                })?;
+            }
+            Op::Sharpen(amount) => {
+                needs_halo(1)?;
+                image = fotella_image::tiled::sharpen_to_tiled(&image, *amount, governor)?;
+            }
+            Op::FilteredBw(f) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    effects::filtered_bw(sub, f.color(), f.amount())
+                })?;
+            }
             Op::FocalBw(f) => {
-                effects::focal_bw(&mut image, f.amount(), f.size(), f.sharpness(), f.centre())?;
+                fotella_image::tiled::focal_bw_tiled(
+                    &mut image,
+                    f.amount(),
+                    f.size(),
+                    f.sharpness(),
+                    f.centre(),
+                    governor,
+                )?;
             }
-            Op::GraduatedTint(g) => effects::graduated_tint(
-                &mut image,
-                g.color(),
-                g.amount(),
-                g.shade(),
-                g.feather(),
-                g.split(),
-            )?,
-            Op::Sepia(amount) => effects::sepia(&mut image, *amount)?,
-            Op::Tint(t) => effects::tint(&mut image, t.color(), t.amount())?,
+            Op::GraduatedTint(g) => {
+                fotella_image::tiled::graduated_tint_tiled(
+                    &mut image,
+                    g.color(),
+                    g.amount(),
+                    g.shade(),
+                    g.feather(),
+                    g.split(),
+                    governor,
+                )?;
+            }
+            Op::Sepia(amount) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| effects::sepia(sub, *amount))?;
+            }
+            Op::Tint(t) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    effects::tint(sub, t.color(), t.amount())
+                })?;
+            }
             Op::SoftFocus(s) => {
-                effects::soft_focus(&mut image, s.amount(), s.size(), s.sharpness(), s.centre())?;
+                if s.amount() != 0.0 {
+                    needs_halo(schedule::soft_focus_radius(image.width(), image.height()))?;
+                }
+                image = fotella_image::tiled::soft_focus_tiled(
+                    &image,
+                    s.amount(),
+                    s.size(),
+                    s.sharpness(),
+                    s.centre(),
+                    governor,
+                )?;
             }
-            Op::Glow(g) => effects::glow(&mut image, g.intensity(), g.radius())?,
+            Op::Glow(g) => {
+                if g.intensity() != 0.0 {
+                    needs_halo(schedule::glow_radius(g.radius(), image.width(), image.height()))?;
+                }
+                image = fotella_image::tiled::glow_tiled(
+                    &image,
+                    g.intensity(),
+                    g.radius(),
+                    governor,
+                )?;
+            }
             Op::FilmGrain(g) => {
-                effects::film_grain(&mut image, g.amount(), g.seed(), source_id)?;
+                fotella_image::tiled::film_grain_tiled(
+                    &mut image,
+                    g.amount(),
+                    g.seed(),
+                    source_id,
+                    governor,
+                )?;
             }
-            Op::Text(text) => crate::text::render_text_float(&mut image, text),
+            Op::Text(text) => {
+                crate::text::render_text_tiled(&mut image, text, governor)?;
+            }
         }
     }
-    Ok(Rendered::Float(image))
+    Ok(image)
+}
+
+/// Render a version 2 record contiguous and governed: used by the executor's
+/// contiguous and proxy paths.
+pub(crate) fn render_contiguous(
+    record: &StackRecord,
+    image: fotella_image::tiled::LeasedImage,
+    source_id: u64,
+    governor: &fotella_core::MemoryGovernor,
+) -> Result<fotella_image::tiled::LeasedImage> {
+    let ops = v2_ops(record)?;
+    render_contiguous_governed(&ops, image, source_id, governor)
 }
 
 #[cfg(test)]

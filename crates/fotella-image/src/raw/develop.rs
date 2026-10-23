@@ -96,6 +96,25 @@ pub enum DevelopError {
     /// The float core refused the result.
     #[error("float core: {0}")]
     Linear(#[from] LinearImageError),
+
+    /// Tiled storage or the memory governor refused a tiled develop.
+    #[error("tiled develop: {0}")]
+    Tiled(String),
+}
+
+impl From<crate::tiled::TiledImageError> for DevelopError {
+    fn from(err: crate::tiled::TiledImageError) -> Self {
+        match err {
+            crate::tiled::TiledImageError::Linear(e) => DevelopError::Linear(e),
+            other => DevelopError::Tiled(other.to_string()),
+        }
+    }
+}
+
+impl From<fotella_core::MemoryError> for DevelopError {
+    fn from(err: fotella_core::MemoryError) -> Self {
+        DevelopError::Tiled(err.to_string())
+    }
 }
 
 /// The demosaic algorithm a recipe was developed with.
@@ -812,6 +831,245 @@ pub fn develop_as_shot(
     Ok((image, recipe))
 }
 
+/// The RAW develop as a [`crate::tiled::TileSource`]: each tile normalises
+/// only its own CFA window, so no full-frame float plane is allocated. The
+/// pixels are bit-identical to [`develop`].
+pub struct RawTileSource<'a> {
+    frame: &'a RawFrame,
+    recipe: &'a RawDevelopRecipe,
+    kind: Kind,
+    out_width: u32,
+    out_height: u32,
+    win_plane: Vec<f32>,
+}
+
+impl<'a> RawTileSource<'a> {
+    /// Check `frame` against `recipe` and prepare the source. Nothing is
+    /// allocated until the first tile is filled.
+    pub fn new(frame: &'a RawFrame, recipe: &'a RawDevelopRecipe) -> Result<Self, DevelopError> {
+        let kind = check_frame(frame)?;
+        check_recipe(frame, &kind, recipe)?;
+        if let RawPixels::F32(v) = &frame.pixels {
+            for (i, &s) in v.iter().enumerate() {
+                if !s.is_finite() {
+                    return Err(DevelopError::Inconsistent(format!(
+                        "sample {i} is not finite"
+                    )));
+                }
+            }
+        }
+        let (w, h) = (frame.width as usize, frame.height as usize);
+        let (ow, oh) = if (5..=8).contains(&recipe.orientation) {
+            (h, w)
+        } else {
+            (w, h)
+        };
+        ow.checked_mul(oh)
+            .ok_or_else(|| DevelopError::Inconsistent("output dimensions overflow".to_string()))?;
+        Ok(Self {
+            frame,
+            recipe,
+            kind,
+            out_width: ow as u32,
+            out_height: oh as u32,
+            win_plane: Vec::new(),
+        })
+    }
+
+    fn window_elems(&self, edge: u32) -> Result<usize, crate::tiled::TiledImageError> {
+        match self.kind {
+            Kind::Cfa(_) => (edge as usize + 2)
+                .checked_mul(edge as usize + 2)
+                .ok_or(crate::tiled::TiledImageError::Overflow {
+                    context: "RAW tile window",
+                }),
+            Kind::Linear => Ok(0),
+        }
+    }
+}
+
+impl crate::tiled::TileSource for RawTileSource<'_> {
+    fn dimensions(&self) -> (u32, u32) {
+        (self.out_width, self.out_height)
+    }
+
+    fn scratch_bytes(&self, edge: u32) -> Result<u64, crate::tiled::TiledImageError> {
+        Ok(self.window_elems(edge)? as u64 * 4)
+    }
+
+    fn fill_tile(
+        &mut self,
+        edge: u32,
+        tx: u32,
+        ty: u32,
+        interior_w: usize,
+        interior_h: usize,
+        dst_tile: &mut [[f32; 4]],
+    ) -> Result<(), crate::tiled::TiledImageError> {
+        let elems = self.window_elems(edge)?;
+        if self.win_plane.len() != elems {
+            // The caller leased `scratch_bytes(edge)` before this first fill.
+            self.win_plane = vec![0.0f32; elems];
+        }
+        let frame = self.frame;
+        let recipe = self.recipe;
+        let w = frame.width as usize;
+        let h = frame.height as usize;
+        let black = &recipe.black_levels;
+        let white = &recipe.white_levels;
+        let level = |v: &[f32], i: usize| if v.len() == 1 { v[0] } else { v[i] };
+        let level_w = |v: &[u32], i: usize| if v.len() == 1 { v[0] } else { v[i] } as f32;
+        let sample_at = |i: usize| -> f32 {
+            match &frame.pixels {
+                RawPixels::U16(v) => f32::from(v[i]),
+                RawPixels::F32(v) => v[i],
+            }
+        };
+        let edge_us = edge as usize;
+        let m = &recipe.cam_to_rec709;
+        let win_plane = &mut self.win_plane;
+        let dx0 = tx as usize * edge_us;
+        let dy0 = ty as usize * edge_us;
+        match &self.kind {
+            Kind::Cfa(p) => {
+                let (c0x, c0y) = source_of(recipe.orientation, dx0, dy0, w, h);
+                let (c1x, c1y) = source_of(
+                    recipe.orientation,
+                    dx0 + interior_w - 1,
+                    dy0 + interior_h - 1,
+                    w,
+                    h,
+                );
+                let (sx_min, sx_max) = (c0x.min(c1x), c0x.max(c1x));
+                let (sy_min, sy_max) = (c0y.min(c1y), c0y.max(c1y));
+                let win_x0 = sx_min.saturating_sub(1);
+                let win_x1 = (sx_max + 1).min(w - 1);
+                let win_y0 = sy_min.saturating_sub(1);
+                let win_y1 = (sy_max + 1).min(h - 1);
+                let win_w = win_x1 - win_x0 + 1;
+
+                for sy in win_y0..=win_y1 {
+                    let dst_row = (sy - win_y0) * win_w;
+                    let src_row = sy * w;
+                    let y_mod = (sy % 2) * 2;
+                    for sx in win_x0..=win_x1 {
+                        let s = sample_at(src_row + sx);
+                        let pos = y_mod + (sx % 2);
+                        let colour = p[pos] as usize;
+                        let b = level(black, pos);
+                        let range = level_w(white, pos) - b;
+                        let v = ((s - b) / range).clamp(0.0, 1.0);
+                        win_plane[dst_row + (sx - win_x0)] = (v * recipe.wb_gains[colour]).min(1.0);
+                    }
+                }
+
+                for ldy in 0..interior_h {
+                    let y = dy0 + ldy;
+                    let dst_row = ldy * edge_us;
+                    for ldx in 0..interior_w {
+                        let x = dx0 + ldx;
+                        let (sx, sy) = source_of(recipe.orientation, x, y, w, h);
+                        let native = p[(sy % 2) * 2 + (sx % 2)] as usize;
+                        let mut sum = [0.0f32; 3];
+                        let mut count = [0u32; 3];
+                        for dy in -1i64..=1 {
+                            for dx in -1i64..=1 {
+                                let nx = sx as i64 + dx;
+                                let ny = sy as i64 + dy;
+                                if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
+                                    continue;
+                                }
+                                let (nx, ny) = (nx as usize, ny as usize);
+                                let c = p[(ny % 2) * 2 + (nx % 2)] as usize;
+                                sum[c] += win_plane[(ny - win_y0) * win_w + (nx - win_x0)];
+                                count[c] += 1;
+                            }
+                        }
+                        let mut rgb = [0.0f32; 3];
+                        let centre_val = win_plane[(sy - win_y0) * win_w + (sx - win_x0)];
+                        for c in 0..3 {
+                            rgb[c] = if c == native {
+                                centre_val
+                            } else if count[c] > 0 {
+                                sum[c] / count[c] as f32
+                            } else {
+                                0.0
+                            };
+                        }
+                        dst_tile[dst_row + ldx] = [
+                            m[0] * rgb[0] + m[1] * rgb[1] + m[2] * rgb[2],
+                            m[3] * rgb[0] + m[4] * rgb[1] + m[5] * rgb[2],
+                            m[6] * rgb[0] + m[7] * rgb[1] + m[8] * rgb[2],
+                            1.0,
+                        ];
+                    }
+                }
+            }
+            Kind::Linear => {
+                for ldy in 0..interior_h {
+                    let y = dy0 + ldy;
+                    let dst_row = ldy * edge_us;
+                    for ldx in 0..interior_w {
+                        let x = dx0 + ldx;
+                        let (sx, sy) = source_of(recipe.orientation, x, y, w, h);
+                        let base = (sy * w + sx) * 3;
+                        let mut rgb = [0.0f32; 3];
+                        for (c, slot) in rgb.iter_mut().enumerate() {
+                            let s = sample_at(base + c);
+                            let b = level(black, c);
+                            let range = level_w(white, c) - b;
+                            let v = ((s - b) / range).clamp(0.0, 1.0);
+                            *slot = (v * recipe.wb_gains[c]).min(1.0);
+                        }
+                        dst_tile[dst_row + ldx] = [
+                            m[0] * rgb[0] + m[1] * rgb[1] + m[2] * rgb[2],
+                            m[3] * rgb[0] + m[4] * rgb[1] + m[5] * rgb[2],
+                            m[6] * rgb[0] + m[7] * rgb[1] + m[8] * rgb[2],
+                            1.0,
+                        ];
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Develop `frame` with `recipe` directly into a [`crate::tiled::TiledImage`]
+/// through [`RawTileSource`]. Produces bit-identical pixels to [`develop`].
+pub fn develop_tiled(
+    frame: &RawFrame,
+    recipe: &RawDevelopRecipe,
+    edge: u32,
+    halo: u32,
+    spill: bool,
+    governor: &fotella_core::MemoryGovernor,
+) -> Result<crate::tiled::TiledImage, DevelopError> {
+    let mut source = RawTileSource::new(frame, recipe)?;
+    Ok(crate::tiled::TiledImage::from_source(
+        &mut source,
+        edge,
+        halo,
+        spill,
+        governor,
+    )?)
+}
+
+/// [`plan`] then [`develop_tiled`]: the tiled as-shot develop of a freshly
+/// opened RAW frame.
+pub fn develop_as_shot_tiled(
+    frame: &RawFrame,
+    decoder: &str,
+    edge: u32,
+    halo: u32,
+    spill: bool,
+    governor: &fotella_core::MemoryGovernor,
+) -> Result<(crate::tiled::TiledImage, RawDevelopRecipe), DevelopError> {
+    let recipe = plan(frame, decoder)?;
+    let tiled = develop_tiled(frame, &recipe, edge, halo, spill, governor)?;
+    Ok((tiled, recipe))
+}
+
 // ---------------------------------------------------------------------------
 // Recipe grammar.
 //
@@ -1390,5 +1648,20 @@ mod tests {
             develop(&f, &bad),
             Err(DevelopError::RecipeMismatch(_))
         ));
+    }
+
+    #[test]
+    fn develop_tiled_is_bit_identical_to_develop_for_every_orientation() {
+        for orientation in 1..=8u8 {
+            let mut f = synth_frame(wb_for(&M_D65, XYZ_D65));
+            f.orientation = orientation;
+            let (want, recipe) = develop_as_shot(&f, "t").unwrap();
+            let governor = fotella_core::MemoryGovernor::new(1 << 30).unwrap();
+            let tiled = develop_tiled(&f, &recipe, 6, 1, true, &governor).unwrap();
+            let got = tiled.to_linear_diagnostic().unwrap();
+            assert_eq!(got, want, "orientation {orientation}");
+            drop(tiled);
+            assert!(governor.snapshot().is_settled());
+        }
     }
 }

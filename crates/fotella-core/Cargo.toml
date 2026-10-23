@@ -17,3 +17,9 @@ serde_json = "=1.0.154"
 # system-memory and mach2, while reusing errno/libc/rustc_version; this is much
 # lighter than the process and CPU inventory exposed by sysinfo.
 system-memory = "=0.2.1"
+
+[target.'cfg(unix)'.dependencies]
+# libc: statvfs for the free bytes on the temporary-file filesystem, which the
+# pressure planner checks spill against. Already in the graph through
+# system-memory, so this adds an edge, not a crate.
+libc = "=0.2.190"

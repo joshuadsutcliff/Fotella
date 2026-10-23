@@ -15,20 +15,23 @@
 //! count comes from the same `PerformanceSettings::worker_threads` that
 //! `ThumbPool::from_settings` reads (see `main.rs`).
 //!
-//! The cache's ceiling is the settings' memory budget, applied through
-//! `ThumbCache::open_with_settings`. Changing it from the Performance panel
-//! flushes the cache and reopens it with the new ceiling, which evicts the
-//! least recently used thumbnails to fit, so the change takes effect at once.
+//! The cache receives one eighth of the settings' shared pixel budget through
+//! the same [`MemoryGovernor`] used by the rest of the pipeline. Changing the
+//! setting evicts the least recently used thumbnails before lowering the one
+//! ceiling, so the change takes effect at once.
 //!
-//! On a miss the source goes through [`decode`]: `fotella_image::decode_file`
-//! returns display-order pixels with the EXIF orientation applied, and this
-//! module shrinks them with `image`'s area filter and stores a fast-compressed
-//! PNG. That is not `fotella_thumb::thumbnail_from_rgba`'s Lanczos3 pass,
+//! On a miss, and for every edge outside the cache, the source goes through
+//! [`decode_governed`]: `fotella_image::decode_file_governed` leases the
+//! decode against the same governor and returns display-order pixels with
+//! the EXIF orientation applied, and this module shrinks them with `image`'s
+//! area filter and stores a fast-compressed PNG. That is not `fotella_thumb::thumbnail_from_rgba`'s Lanczos3 pass,
 //! which measured about 45 percent slower on the 1,127-photo corpus.
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
+use fotella_core::{MemoryGovernor, MIB};
+#[cfg(test)]
 use fotella_core::PerformanceSettings;
 use fotella_thumb::{ThumbCache, ThumbError, ThumbKey, Thumbnail};
 use fotella_ui::loader::{CacheStatus, Decoded, Loader, PhotoInfo};
@@ -39,6 +42,7 @@ const FLUSH_EVERY: usize = 256;
 
 pub struct ThumbLoader {
     edge: u32,
+    governor: MemoryGovernor,
     state: Mutex<State>,
 }
 
@@ -71,19 +75,45 @@ pub struct Summary {
     pub status: CacheStatus,
 }
 
+/// Pressure relief: drop every resident thumbnail and its lease. The packed
+/// copies stay on disk and serve the next read. The governor calls this before
+/// a pressured job takes its first lease and before it takes the job lock, so
+/// a worker holding the cache across a decode only delays it.
+impl fotella_core::PressureRelief for ThumbLoader {
+    fn relieve(&self) -> u64 {
+        self.lock().cache.evict_resident()
+    }
+}
+
 impl ThumbLoader {
     /// Open the cache in `dir` for thumbnails of `edge` pixels, held to the
     /// settings' memory budget. A cache whose files are corrupt is deleted and
-    /// started again: it is rebuildable.
+    /// started again: it is rebuildable. Only the test bench reaches the cache
+    /// through `PerformanceSettings`; the application wires its governor in by
+    /// hand, so this convenience is test-only.
+    #[cfg(test)]
     pub fn open(
         dir: &Path,
         edge: u32,
         settings: &PerformanceSettings,
     ) -> Result<ThumbLoader, ThumbError> {
+        let governor = settings
+            .memory_governor()
+            .map_err(|error| ThumbError::CorruptCache(error.to_string()))?;
+        Self::open_with_governor(dir, edge, governor)
+    }
+
+    /// Open against the application-wide governor.
+    pub fn open_with_governor(
+        dir: &Path,
+        edge: u32,
+        governor: MemoryGovernor,
+    ) -> Result<ThumbLoader, ThumbError> {
         Ok(ThumbLoader {
             edge,
+            governor: governor.clone(),
             state: Mutex::new(State {
-                cache: open_cache(dir, settings)?,
+                cache: open_cache(dir, governor)?,
                 unflushed: 0,
                 generated: 0,
                 failed: 0,
@@ -131,7 +161,7 @@ impl ThumbLoader {
             }
         }
 
-        let made = decode(path, max_edge).and_then(|d| {
+        let made = decode_governed(path, max_edge, &self.governor).and_then(|d| {
             let png = to_png(&d)?;
             Ok((
                 Thumbnail {
@@ -171,7 +201,7 @@ impl Loader for ThumbLoader {
         if max_edge == self.edge {
             self.cached(path, max_edge)
         } else {
-            decode(path, max_edge)
+            decode_governed(path, max_edge, &self.governor)
         }
     }
 
@@ -191,25 +221,32 @@ impl Loader for ThumbLoader {
         let mut s = self.lock();
         s.cache.flush().map_err(|e| e.to_string())?;
         s.unflushed = 0;
-        let settings = PerformanceSettings {
-            memory_budget_mb: mb.max(1),
-            ..PerformanceSettings::default()
-        };
-        let fresh = open_cache(s.cache.dir(), &settings).map_err(|e| e.to_string())?;
-        let (hits, misses) = s.cache.stats();
-        let usage = s.cache.usage();
-        s.carried.hits += hits;
-        s.carried.misses += misses;
-        s.carried.evictions += usage.pack_evictions;
-        s.carried.resident_evictions += usage.resident_evictions;
-        s.cache = fresh;
+        let budget = mb
+            .max(1)
+            .checked_mul(MIB)
+            .ok_or_else(|| "memory budget overflows bytes".to_string())?;
+        let share = budget / fotella_core::THUMBNAIL_SHARE_DIVISOR;
+        let old_budget = self.governor.budget_bytes();
+        if budget < old_budget {
+            let old_share = s.cache.usage().budget_bytes.unwrap_or(0);
+            s.cache.set_budget_bytes(share);
+            if let Err(error) = self.governor.set_budget_bytes(budget) {
+                s.cache.set_budget_bytes(old_share);
+                return Err(error.to_string());
+            }
+        } else {
+            self.governor
+                .set_budget_bytes(budget)
+                .map_err(|error| error.to_string())?;
+            s.cache.set_budget_bytes(share);
+        }
         Ok(())
     }
 }
 
 /// Open the cache with the settings' ceiling, rebuilding a corrupt one.
-fn open_cache(dir: &Path, settings: &PerformanceSettings) -> Result<ThumbCache, ThumbError> {
-    match ThumbCache::open_with_settings(dir, settings) {
+fn open_cache(dir: &Path, governor: MemoryGovernor) -> Result<ThumbCache, ThumbError> {
+    match ThumbCache::open_with_governor(dir, governor.clone()) {
         Err(ThumbError::CorruptCache(why)) => {
             eprintln!(
                 "thumbnail cache in {} is corrupt ({why}); rebuilding",
@@ -218,7 +255,7 @@ fn open_cache(dir: &Path, settings: &PerformanceSettings) -> Result<ThumbCache, 
             for f in ["thumbs.pack", "thumbs.idx"] {
                 let _ = std::fs::remove_file(dir.join(f));
             }
-            ThumbCache::open_with_settings(dir, settings)
+            ThumbCache::open_with_governor(dir, governor)
         }
         r => r,
     }
@@ -280,8 +317,43 @@ pub fn photo_info(path: &Path) -> PhotoInfo {
     PhotoInfo { dimensions, camera }
 }
 
+/// [`decode`] under the application's governor. The decode leases its file
+/// bytes, native frame, orientation copy and RGBA8 result before allocating
+/// them (`decode_file_governed`), and the lease grows by the downscaled
+/// buffer before the downscale allocates it. The lease returns when this
+/// function does: the pixels then belong to the gallery.
+///
+/// A refusal waits once for the jobs in flight to finish, by taking the job
+/// lock exclusively and letting it go, and retries. A second refusal is the
+/// error: the photo is too large for the budget on its own.
+fn decode_governed(path: &Path, max_edge: u32, governor: &MemoryGovernor) -> Result<Decoded, String> {
+    let attempt = || fotella_image::decode_file_governed(path, governor);
+    let (d, mut lease) = match attempt() {
+        Err(fotella_image::ImageError::Memory { .. }) => {
+            drop(governor.exclusive_job());
+            attempt()
+        }
+        other => other,
+    }
+    .map_err(|e| e.to_string())?;
+    if d.width <= max_edge && d.height <= max_edge {
+        return Ok(Decoded {
+            width: d.width,
+            height: d.height,
+            rgba: d.rgba,
+        });
+    }
+    let small_bytes = u64::from(d.width.min(max_edge)) * u64::from(d.height.min(max_edge)) * 4;
+    lease
+        .upgrade_to(lease.bytes() + small_bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    downscale(d.width, d.height, d.rgba, max_edge)
+}
+
 /// Decode `path` to display-order RGBA8 no larger than `max_edge` on either
-/// side. Smaller images are not upscaled.
+/// side. Smaller images are not upscaled. Outside the governor: the version
+/// 1 export path decodes through this, and stays ungoverned until Josh
+/// decides that path's policy.
 pub fn decode(path: &Path, max_edge: u32) -> Result<Decoded, String> {
     let d = fotella_image::decode_file(path).map_err(|e| e.to_string())?;
     if d.width <= max_edge && d.height <= max_edge {
@@ -291,7 +363,11 @@ pub fn decode(path: &Path, max_edge: u32) -> Result<Decoded, String> {
             rgba: d.rgba,
         });
     }
-    let img = image::RgbaImage::from_raw(d.width, d.height, d.rgba)
+    downscale(d.width, d.height, d.rgba, max_edge)
+}
+
+fn downscale(width: u32, height: u32, rgba: Vec<u8>, max_edge: u32) -> Result<Decoded, String> {
+    let img = image::RgbaImage::from_raw(width, height, rgba)
         .ok_or("decoded buffer has the wrong length")?;
     // DynamicImage::thumbnail keeps the aspect ratio; imageops::thumbnail does not.
     let small = image::DynamicImage::ImageRgba8(img)
@@ -505,6 +581,37 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Thumbnail and lightbox decodes lease from the shared governor: a
+    /// photo whose decode does not fit the budget is refused, after one wait
+    /// for jobs in flight, and counted as a failure; one that fits returns
+    /// every decode byte once its pixels are handed over.
+    #[test]
+    fn decodes_lease_from_the_shared_governor() {
+        let dir = tempdir("governed");
+        let photo = dir.join("big.png");
+        image::RgbaImage::new(3000, 1500).save(&photo).unwrap();
+
+        // 3000 x 1500 RGBA: 18,000,000 bytes of result alone, over 8 MiB.
+        let tight = MemoryGovernor::new(8 << 20).unwrap();
+        let l = ThumbLoader::open_with_governor(&dir.join("tight"), 256, tight.clone()).unwrap();
+        let refused = l.load(&photo, 256).unwrap_err();
+        assert!(refused.contains("budget"), "{refused}");
+        assert!(l.load(&photo, 2560).is_err(), "the lightbox edge is governed too");
+        assert_eq!(summary(&l).failed, 1);
+        let s = tight.snapshot();
+        assert_eq!((s.active_bytes, s.active_leases), (0, 0), "{s:?}");
+
+        let roomy = MemoryGovernor::new(1 << 30).unwrap();
+        let l = ThumbLoader::open_with_governor(&dir.join("roomy"), 256, roomy.clone()).unwrap();
+        let full = l.load(&photo, 2560).unwrap();
+        assert_eq!((full.width, full.height), (2560, 1280));
+        let s = roomy.snapshot();
+        assert!(s.peak_bytes >= 3000 * 1500 * 4, "the decode was leased: {s:?}");
+        assert_eq!((s.active_bytes, s.active_leases), (0, 0), "{s:?}");
+        assert_eq!(s.granted_bytes, s.returned_bytes);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_corrupt_cache_is_rebuilt() {
         let dir = tempdir("corrupt");
@@ -562,7 +669,7 @@ mod tests {
             })
             .collect();
         let tight = PerformanceSettings {
-            memory_budget_mb: 1,
+            memory_budget_mb: 8,
             ..settings()
         };
         let l = ThumbLoader::open(&dir.join("cache"), 256, &tight).unwrap();
@@ -578,7 +685,7 @@ mod tests {
         );
 
         // Raising the budget keeps what is there; every photo then fits.
-        l.set_memory_budget_mb(8).unwrap();
+        l.set_memory_budget_mb(64).unwrap();
         for p in &photos {
             l.load(p, 256).unwrap();
         }
@@ -594,7 +701,7 @@ mod tests {
         );
 
         // Lowering it again evicts at once, before any further insert.
-        l.set_memory_budget_mb(1).unwrap();
+        l.set_memory_budget_mb(8).unwrap();
         let shrunk = l.cache_status().unwrap();
         assert!(
             shrunk.live_bytes <= 1 << 20 && shrunk.entries < 6,

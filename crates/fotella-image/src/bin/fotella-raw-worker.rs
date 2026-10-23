@@ -7,15 +7,20 @@
 //! point of view.
 //!
 //! The `probe` subcommands let tests prove containment against the real worker
-//! executable. They are inert unless `FOTELLA_RAW_WORKER_PROBES=1` is set.
+//! executable and measure rawler's pixel-free metadata path. They are inert
+//! unless `FOTELLA_RAW_WORKER_PROBES=1` is set.
 
-use std::io::{BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use fotella_image::raw::rawler_adapter::{decode_source, probe_source};
 use fotella_image::raw::wire::write_frame;
 use fotella_image::raw::{RawDecoder, RawlerDecoder};
+use rawler::rawimage::{RawImageData, RawPhotometricInterpretation};
+use rawler::rawsource::RawSource;
 
 fn fail(message: impl std::fmt::Display) -> ExitCode {
     eprintln!("{message}");
@@ -35,6 +40,119 @@ fn decode(src: &str, out: &str) -> ExitCode {
     match written {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => fail(format!("writing {out}: {e}")),
+    }
+}
+
+fn decode_managed(src: &str, out: &str, max_samples: u64) -> ExitCode {
+    let path = Path::new(src);
+    let source = match catch_unwind(AssertUnwindSafe(|| RawSource::new(path))) {
+        Ok(Ok(source)) => source,
+        Ok(Err(error)) => return fail(format!("opening {src}: {error}")),
+        Err(_) => return fail("rawler panicked opening source"),
+    };
+    let probe = match catch_unwind(AssertUnwindSafe(|| probe_source(&source, path))) {
+        Ok(Ok(probe)) => probe,
+        Ok(Err(error)) => return fail(error),
+        Err(_) => return fail("rawler panicked probing source"),
+    };
+    if probe.sample_count > max_samples {
+        return fail(format!(
+            "probe sample count {} exceeds limit {max_samples}",
+            probe.sample_count
+        ));
+    }
+    println!("{}", probe.wire_line());
+    if let Err(error) = std::io::stdout().flush() {
+        return fail(format!("writing probe record: {error}"));
+    }
+
+    let mut authorization = String::new();
+    let mut input = BufReader::new(std::io::stdin().take(32));
+    if let Err(error) = input.read_line(&mut authorization) {
+        return fail(format!("reading decode authorization: {error}"));
+    }
+    if authorization.trim_end() != "AUTHORIZE" {
+        return fail("decode was not authorized");
+    }
+
+    let frame = match decode_source(&source, path) {
+        Ok(frame) => frame,
+        Err(error) => return fail(error),
+    };
+    let same_shape = frame.width == probe.width
+        && frame.height == probe.height
+        && frame.channels == probe.channels
+        && frame.pixels.len() as u64 == probe.sample_count;
+    if !same_shape {
+        return fail("full decode shape differs from authorized probe");
+    }
+    let written = std::fs::File::create(out).and_then(|file| {
+        let mut writer = BufWriter::new(file);
+        write_frame(&mut writer, &frame)?;
+        writer.flush()
+    });
+    match written {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => fail(format!("writing {out}: {error}")),
+    }
+}
+
+fn json_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if ch.is_control() => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn decode_dummy_probe(src: &str) -> ExitCode {
+    let path = Path::new(src);
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let source = RawSource::new(path).map_err(|error| format!("opening {src}: {error}"))?;
+        let decoder = rawler::get_decoder(&source).map_err(|error| error.to_string())?;
+        let decoder_identity = format!("{:?}", decoder.format_hint());
+        let image = rawler::decode_dummy(&source).map_err(|error| error.to_string())?;
+        let layout = match image.photometric {
+            RawPhotometricInterpretation::Cfa(_) => "Cfa",
+            RawPhotometricInterpretation::LinearRaw => "LinearRaw",
+            RawPhotometricInterpretation::BlackIsZero => "BlackIsZero",
+        };
+        let storage_kind = match image.data {
+            RawImageData::Integer(_) => "U16",
+            RawImageData::Float(_) => "F32",
+        };
+        Ok::<_, String>(format!(
+            concat!(
+                "{{\"width\":{},\"height\":{},\"channels\":{},",
+                "\"photometric_layout\":{},\"declared_bits\":{},",
+                "\"storage_kind\":{},\"decoder_identity\":{}}}"
+            ),
+            image.width,
+            image.height,
+            image.cpp,
+            json_string(layout),
+            image.bps,
+            json_string(storage_kind),
+            json_string(&decoder_identity)
+        ))
+    }));
+    match result {
+        Ok(Ok(record)) => {
+            println!("{record}");
+            ExitCode::SUCCESS
+        }
+        Ok(Err(error)) => fail(error),
+        Err(_) => fail("rawler panicked"),
     }
 }
 
@@ -66,6 +184,7 @@ fn probe(args: &[String]) -> ExitCode {
             std::hint::black_box(&v);
             ExitCode::SUCCESS
         }
+        ["decode-dummy", src] => decode_dummy_probe(src),
         ["abort"] => std::process::abort(),
         _ => fail("unknown probe"),
     }
@@ -82,7 +201,13 @@ fn main() -> ExitCode {
             }
             decode(&args[1], &args[2])
         }
+        Some("decode-managed") if args.len() == 4 => {
+            let Ok(max_samples) = args[3].parse::<u64>() else {
+                return fail("max_samples must be an integer");
+            };
+            decode_managed(&args[1], &args[2], max_samples)
+        }
         Some("probe") => probe(&args[1..]),
-        _ => fail("usage: fotella-raw-worker decode <src> <out> <max_samples>"),
+        _ => fail("usage: fotella-raw-worker decode|decode-managed <src> <out> <max_samples>"),
     }
 }

@@ -202,18 +202,27 @@ fn main() -> Result<()> {
     migrate_presentation(&prefs_path);
 
     let t = Instant::now();
+    // The application's one memory governor: the thumbnail cache, decode,
+    // render and export all lease from it, and no other governor is made.
+    let memory_governor = settings
+        .memory_governor()
+        .map_err(|error| anyhow::anyhow!(error))?;
     let loader = Arc::new(
-        ThumbLoader::open(&thumbs_dir, THUMB_EDGE, &settings)
+        ThumbLoader::open_with_governor(&thumbs_dir, THUMB_EDGE, memory_governor.clone())
             .with_context(|| format!("cannot open thumbnail cache {}", thumbs_dir.display()))?,
     );
+    // Under pressure a plan's first step evicts the resident thumbnails.
+    let relief: Arc<dyn fotella_core::PressureRelief> = loader.clone();
+    memory_governor.register_relief(&relief);
     println!(
-        "thumbnail cache {} opened in {:.1} ms, budget {} MiB",
+        "thumbnail cache {} opened in {:.1} ms, share {} MiB of the {} MiB pixel budget",
         thumbs_dir.display(),
         t.elapsed().as_secs_f64() * 1e3,
+        settings.memory_budget_mb / fotella_core::THUMBNAIL_SHARE_DIVISOR,
         settings.memory_budget_mb
     );
 
-    let edits = Arc::new(SidecarEdits::new());
+    let edits = Arc::new(SidecarEdits::with_governor(memory_governor.clone()));
     gallery::run(gallery::Config {
         title: format!("fotella: {} ({} photos)", root.display(), entries.len()),
         entries,
@@ -343,8 +352,12 @@ struct AlbumPass {
 /// scan, the way a user reopening the folder would.
 fn album_check(root: &Path, index_path: &Path, passes: usize) -> Result<Vec<AlbumPass>> {
     let mut reports = Vec::new();
-    // One store for every pass, so its sidecar cache sees every write.
-    let edits = SidecarEdits::new();
+    // One store for every pass, so its sidecar cache sees every write. The
+    // check opens no thumbnail cache, so this governor is the process's one.
+    let governor = fotella_core::PerformanceSettings::default()
+        .memory_governor()
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let edits = SidecarEdits::with_governor(governor);
     for pass in 0..=passes {
         let photos: Vec<PathBuf> = scan_and_index(root, index_path)?
             .into_iter()

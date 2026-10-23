@@ -1,16 +1,17 @@
 //! A byte-budgeted packed thumbnail cache.
 //!
 //! The pack stores PNG payloads while the index maps cache keys to byte ranges.
-//! A configured budget caps both live pack payload and the resident LRU. Pack
-//! holes are reused before the file grows, and [`ThumbCache::flush`] compacts
-//! remaining holes so the file settles at header plus live payload bytes.
+//! A configured share caps both live pack payload and the resident LRU. Each
+//! resident payload also holds an exact lease from the shared pixel governor.
+//! Pack holes are reused before the file grows, and [`ThumbCache::flush`]
+//! compacts remaining holes so the file settles at header plus live bytes.
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use fotella_core::PerformanceSettings;
+use fotella_core::{MemoryGovernor, MemoryLease, PerformanceSettings};
 
 use crate::error::{Result, ThumbError};
 use crate::gen::{ThumbKey, Thumbnail};
@@ -32,10 +33,10 @@ struct Entry {
     last_used: u64,
 }
 
-#[derive(Clone)]
 struct ResidentEntry {
     thumb: Thumbnail,
     last_used: u64,
+    _lease: Option<MemoryLease>,
 }
 
 /// Observable cache state for diagnostics and tests.
@@ -67,6 +68,7 @@ pub struct ThumbCache {
     pack_len: u64,
     free_ranges: Vec<(u64, u64)>,
     max_bytes: Option<u64>,
+    governor: Option<MemoryGovernor>,
     live_bytes: u64,
     resident: HashMap<ThumbKey, ResidentEntry>,
     resident_bytes: u64,
@@ -80,31 +82,49 @@ pub struct ThumbCache {
 }
 
 impl ThumbCache {
-    /// Open without a ceiling for compatibility with older call sites.
-    /// Production code should use [`ThumbCache::open_with_settings`].
-    pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
-        Self::open_inner(dir.as_ref(), None)
+    /// Diagnostic only: open with no ceiling and no governor, so resident
+    /// thumbnails are unleased. Tests and the pipeline bench use it; the
+    /// application opens through [`ThumbCache::open_with_governor`].
+    pub fn open_unbounded_diagnostic(dir: impl AsRef<Path>) -> Result<Self> {
+        Self::open_inner(dir.as_ref(), None, None)
     }
 
-    /// Open with the cache ceiling from persisted performance settings.
-    pub fn open_with_settings(
+    /// Diagnostic only: open under a governor of its own, built from
+    /// `settings`. A second governor beside the application's would be a
+    /// second budget, so production code passes the one governor to
+    /// [`ThumbCache::open_with_governor`] instead.
+    pub fn open_with_settings_diagnostic(
         dir: impl AsRef<Path>,
         settings: &PerformanceSettings,
     ) -> Result<Self> {
-        Self::open_with_budget_mb(dir, settings.memory_budget_mb)
+        let governor = settings
+            .memory_governor()
+            .map_err(|error| ThumbError::CorruptCache(error.to_string()))?;
+        Self::open_with_governor(dir, governor)
     }
 
-    /// Open with a ceiling expressed in mebibytes.
-    pub fn open_with_budget_mb(dir: impl AsRef<Path>, memory_budget_mb: u64) -> Result<Self> {
-        Self::open_with_budget_bytes(dir, memory_budget_mb.saturating_mul(1024 * 1024))
+    /// Open with a share of an application-wide governor.
+    pub fn open_with_governor(dir: impl AsRef<Path>, governor: MemoryGovernor) -> Result<Self> {
+        let share = governor.thumbnail_share_bytes();
+        Self::open_inner(dir.as_ref(), Some(share), Some(governor))
     }
 
-    /// Open with an exact byte ceiling, useful for deterministic tests.
-    pub fn open_with_budget_bytes(dir: impl AsRef<Path>, budget_bytes: u64) -> Result<Self> {
-        Self::open_inner(dir.as_ref(), Some(budget_bytes))
+    /// Diagnostic only: open with an exact byte ceiling under a governor of
+    /// its own, for deterministic tests.
+    pub fn open_with_budget_bytes_diagnostic(
+        dir: impl AsRef<Path>,
+        budget_bytes: u64,
+    ) -> Result<Self> {
+        let governor = MemoryGovernor::new(budget_bytes)
+            .map_err(|error| ThumbError::CorruptCache(error.to_string()))?;
+        Self::open_inner(dir.as_ref(), Some(budget_bytes), Some(governor))
     }
 
-    fn open_inner(dir: &Path, max_bytes: Option<u64>) -> Result<Self> {
+    fn open_inner(
+        dir: &Path,
+        max_bytes: Option<u64>,
+        governor: Option<MemoryGovernor>,
+    ) -> Result<Self> {
         let dir = dir.to_path_buf();
         std::fs::create_dir_all(&dir).map_err(|e| ThumbError::io(&dir, e))?;
         let pack_path = dir.join("thumbs.pack");
@@ -153,6 +173,7 @@ impl ThumbCache {
             pack_len,
             free_ranges,
             max_bytes,
+            governor,
             live_bytes,
             resident: HashMap::new(),
             resident_bytes: 0,
@@ -448,24 +469,48 @@ impl ThumbCache {
             return;
         }
         self.remove_resident(&key, false);
+        while self.resident_bytes.saturating_add(len) > max {
+            let Some((&oldest, _)) = self
+                .resident
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+            else {
+                return;
+            };
+            self.remove_resident(&oldest, true);
+        }
+        let lease = loop {
+            let acquired = self.governor.as_ref().map(|governor| {
+                if max == governor.thumbnail_share_bytes() {
+                    governor.try_acquire_thumbnail(len)
+                } else {
+                    governor.try_acquire(fotella_core::MemoryKind::ResidentThumbnail, len)
+                }
+            });
+            match acquired {
+                None => break None,
+                Some(Ok(lease)) => break Some(lease),
+                Some(Err(_)) => {
+                    let Some((&oldest, _)) = self
+                        .resident
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.last_used)
+                    else {
+                        return;
+                    };
+                    self.remove_resident(&oldest, true);
+                }
+            }
+        };
         self.resident_bytes = self.resident_bytes.saturating_add(len);
         self.resident.insert(
             key,
             ResidentEntry {
                 thumb,
                 last_used: tick,
+                _lease: lease,
             },
         );
-        while self.resident_bytes > max {
-            let Some((&oldest, _)) = self
-                .resident
-                .iter()
-                .min_by_key(|(_, entry)| entry.last_used)
-            else {
-                break;
-            };
-            self.remove_resident(&oldest, true);
-        }
     }
 
     fn remove_resident(&mut self, key: &ThumbKey, count_eviction: bool) {
@@ -477,6 +522,18 @@ impl ThumbCache {
                 self.resident_evictions += 1;
             }
         }
+    }
+
+    /// Drop every resident payload and its lease, counting each as an
+    /// eviction, and return the bytes released. The packed entries stay on
+    /// disk. This is the cache's pressure relief.
+    pub fn evict_resident(&mut self) -> u64 {
+        let released = self.resident_bytes;
+        let keys: Vec<ThumbKey> = self.resident.keys().copied().collect();
+        for key in keys {
+            self.remove_resident(&key, true);
+        }
+        released
     }
 
     fn add_free_range(&mut self, offset: u64, len: u64) {
@@ -614,6 +671,27 @@ impl ThumbCache {
     pub fn dir(&self) -> &Path {
         &self.dir
     }
+
+    /// Apply a new cache share, evicting both resident and packed entries.
+    pub fn set_budget_bytes(&mut self, budget_bytes: u64) {
+        self.max_bytes = Some(budget_bytes);
+        self.evict_to_fit(0);
+        while self.resident_bytes > budget_bytes {
+            let Some((&oldest, _)) = self
+                .resident
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+            else {
+                break;
+            };
+            self.remove_resident(&oldest, true);
+        }
+    }
+
+    /// The shared governor, when this cache was opened with a budget.
+    pub fn governor(&self) -> Option<MemoryGovernor> {
+        self.governor.clone()
+    }
 }
 
 impl Drop for ThumbCache {
@@ -649,7 +727,7 @@ mod tests {
     #[test]
     fn insert_then_get_round_trips_bytes() {
         let dir = tmp_cache_dir();
-        let mut cache = ThumbCache::open(&dir).unwrap();
+        let mut cache = ThumbCache::open_unbounded_diagnostic(&dir).unwrap();
         let key = ThumbKey { hi: 1, lo: 2 };
         let thumb = fake_thumb(0xab, 64);
         cache.insert(key, &thumb).unwrap();
@@ -660,7 +738,7 @@ mod tests {
     #[test]
     fn miss_on_absent_key() {
         let dir = tmp_cache_dir();
-        let mut cache = ThumbCache::open(&dir).unwrap();
+        let mut cache = ThumbCache::open_unbounded_diagnostic(&dir).unwrap();
         assert!(cache.get(&ThumbKey { hi: 9, lo: 9 }).unwrap().is_none());
         assert_eq!(cache.stats(), (0, 1));
         std::fs::remove_dir_all(&dir).ok();
@@ -672,12 +750,12 @@ mod tests {
         let key1 = ThumbKey { hi: 1, lo: 1 };
         let key2 = ThumbKey { hi: 2, lo: 2 };
         {
-            let mut cache = ThumbCache::open(&dir).unwrap();
+            let mut cache = ThumbCache::open_unbounded_diagnostic(&dir).unwrap();
             cache.insert(key1, &fake_thumb(1, 10)).unwrap();
             cache.insert(key2, &fake_thumb(2, 20)).unwrap();
             cache.flush().unwrap();
         }
-        let mut cache = ThumbCache::open(&dir).unwrap();
+        let mut cache = ThumbCache::open_unbounded_diagnostic(&dir).unwrap();
         assert_eq!(cache.len(), 2);
         assert_eq!(cache.get(&key1).unwrap().unwrap().png, vec![1u8; 10]);
         assert_eq!(cache.get(&key2).unwrap().unwrap().png, vec![2u8; 20]);
@@ -688,7 +766,7 @@ mod tests {
     #[test]
     fn get_or_insert_with_only_makes_on_miss() {
         let dir = tmp_cache_dir();
-        let mut cache = ThumbCache::open(&dir).unwrap();
+        let mut cache = ThumbCache::open_unbounded_diagnostic(&dir).unwrap();
         let key = ThumbKey { hi: 7, lo: 7 };
         let mut calls = 0;
         let first = cache
@@ -716,7 +794,7 @@ mod tests {
         let key1 = ThumbKey { hi: 1, lo: 1 };
         let key2 = ThumbKey { hi: 2, lo: 2 };
         let key3 = ThumbKey { hi: 3, lo: 3 };
-        let mut cache = ThumbCache::open_with_budget_bytes(&dir, 128).unwrap();
+        let mut cache = ThumbCache::open_with_budget_bytes_diagnostic(&dir, 128).unwrap();
         cache.insert(key1, &fake_thumb(1, 64)).unwrap();
         cache.insert(key2, &fake_thumb(2, 64)).unwrap();
         cache.get(&key1).unwrap();
@@ -744,7 +822,7 @@ mod tests {
         );
         drop(cache);
 
-        let cache = ThumbCache::open_with_budget_bytes(&dir, 128).unwrap();
+        let cache = ThumbCache::open_with_budget_bytes_diagnostic(&dir, 128).unwrap();
         assert!(cache.contains(&key1));
         assert!(!cache.contains(&key2));
         assert!(cache.contains(&key3));
@@ -755,7 +833,7 @@ mod tests {
     fn thumbnail_larger_than_budget_is_not_cached() {
         let dir = tmp_cache_dir();
         let key = ThumbKey { hi: 1, lo: 1 };
-        let mut cache = ThumbCache::open_with_budget_bytes(&dir, 32).unwrap();
+        let mut cache = ThumbCache::open_with_budget_bytes_diagnostic(&dir, 32).unwrap();
         cache.insert(key, &fake_thumb(1, 64)).unwrap();
         assert!(!cache.contains(&key));
         assert_eq!(cache.usage().rejected_oversize, 1);
@@ -763,10 +841,50 @@ mod tests {
     }
 
     #[test]
+    fn resident_entries_hold_exact_shared_governor_leases() {
+        let dir = tmp_cache_dir();
+        let governor = MemoryGovernor::new(1024).unwrap();
+        {
+            let mut cache = ThumbCache::open_with_governor(&dir, governor.clone()).unwrap();
+            cache
+                .insert(ThumbKey { hi: 4, lo: 2 }, &fake_thumb(7, 64))
+                .unwrap();
+            assert_eq!(cache.usage().resident_bytes, 64);
+            assert_eq!(governor.snapshot().active_bytes, 64);
+        }
+        let accounting = governor.snapshot();
+        assert_eq!(accounting.active_bytes, 0);
+        assert_eq!(accounting.granted_bytes, accounting.returned_bytes);
+        assert_eq!(accounting.active_leases, 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Pressure relief drops every resident payload and its lease, and the
+    /// packed copy still serves the next read.
+    #[test]
+    fn evict_resident_returns_every_resident_lease() {
+        let dir = tmp_cache_dir();
+        let governor = MemoryGovernor::new(1024).unwrap();
+        let mut cache = ThumbCache::open_with_governor(&dir, governor.clone()).unwrap();
+        let (a, b) = (ThumbKey { hi: 4, lo: 2 }, ThumbKey { hi: 5, lo: 3 });
+        cache.insert(a, &fake_thumb(7, 40)).unwrap();
+        cache.insert(b, &fake_thumb(8, 24)).unwrap();
+        assert_eq!(governor.snapshot().active_bytes, 64);
+        assert_eq!(cache.evict_resident(), 64);
+        assert_eq!(cache.usage().resident_bytes, 0);
+        assert_eq!(cache.usage().resident_evictions, 2);
+        assert_eq!(governor.snapshot().active_bytes, 0);
+        assert_eq!(governor.snapshot().active_leases, 0);
+        assert!(cache.get(&a).unwrap().is_some(), "the packed copy remains");
+        drop(cache);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn corrupt_pack_header_is_reported_not_panicked() {
         let dir = tmp_cache_dir();
         std::fs::write(dir.join("thumbs.pack"), b"not a fotella pack at all").unwrap();
-        match ThumbCache::open(&dir) {
+        match ThumbCache::open_unbounded_diagnostic(&dir) {
             Err(ThumbError::CorruptCache(_)) => {}
             other => panic!("expected CorruptCache, got {:?}", other.map(|_| "Ok")),
         }

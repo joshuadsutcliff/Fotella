@@ -183,10 +183,10 @@ impl Gallery {
                 ]
                 .align_y(Alignment::Center),
                 small(format!(
-                    "Default {} MiB: an eighth of this machine's memory, kept within 256 to 4096 MiB. Caps the thumbnail cache, on disk and in \
-                     memory; it is not a cap on the whole program. Applies at once: lowering it evicts the least \
-                     recently used thumbnails.",
-                    self.perf_default.memory_budget_mb
+                    "Default {} MiB: an eighth of this machine's memory, kept within 256 to 4096 MiB. This is the one resident-pixel ceiling for decode, render, caches and queues. \
+                     Thumbnails receive a {} MiB share. Applies at once: lowering it evicts the least recently used thumbnails first.",
+                    self.perf_default.memory_budget_mb,
+                    mb / fotella_core::THUMBNAIL_SHARE_DIVISOR
                 )),
                 small(usage),
             ]

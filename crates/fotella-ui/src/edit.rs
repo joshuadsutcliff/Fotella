@@ -43,6 +43,14 @@ pub trait EditStore: Send + Sync + 'static {
         stack: &EditStack,
         metadata: MetadataChoice,
     ) -> Result<PathBuf, String>;
+    /// Export `photo` with whatever record is saved for it, at full
+    /// resolution. A store whose records can be of another render version
+    /// overrides this to dispatch on the stored version; the default loads
+    /// the version 1 stack and calls [`EditStore::export`].
+    fn export_saved(&self, photo: &Path, metadata: MetadataChoice) -> Result<PathBuf, String> {
+        self.load(photo)
+            .and_then(|stack| self.export(photo, &stack, metadata))
+    }
 }
 
 /// One photo's outcome in an album export.
@@ -62,9 +70,7 @@ pub fn export_album(store: &dyn EditStore, plan: &[(PathBuf, MetadataChoice)]) -
         .map(|(photo, metadata)| AlbumResult {
             photo: photo.clone(),
             metadata: *metadata,
-            outcome: store
-                .load(photo)
-                .and_then(|stack| store.export(photo, &stack, *metadata)),
+            outcome: store.export_saved(photo, *metadata),
         })
         .collect()
 }

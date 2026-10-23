@@ -47,12 +47,13 @@ pub mod float;
 pub mod linear;
 pub mod ops;
 pub mod raw;
+pub mod tiled;
 
 pub use colour::{
     decode_working_bytes, decode_working_file, BuiltinProfile, ColourError, Profile, ProfileInfo,
     ProfileSpace, SourceColour, Transform, WorkingDecode,
 };
-pub use decode::{decode_bytes, decode_file, DecodedImage};
+pub use decode::{decode_bytes, decode_file, decode_file_governed, DecodedImage};
 pub use error::{ImageError, Result};
 pub use ext::{
     is_decodable_extension, is_photo_extension, DECODABLE_EXTENSIONS, PHOTO_EXTENSIONS,
@@ -67,7 +68,15 @@ pub use ops::{
     TextLayer, RED_EYE_MAX_REGIONS, RETOUCH_MIN_FEATHER,
 };
 pub use raw::{
-    CfaPattern, ColorMatrix, Demosaic, DevelopError, IsolatedRawDecoder, MatrixRule,
-    RawDecodeError, RawDecoder, RawDevelopRecipe, RawFrame, RawPixels, SampleLayout,
-    WhiteBalanceSource, WorkerLimits, WorkerReport, RAW_RECIPE_VERSION,
+    develop_as_shot_tiled, develop_tiled, CfaPattern, ColorMatrix, Demosaic, DevelopError,
+    IsolatedRawDecoder, LeasedRawFrame, MatrixRule, RawDecodeError, RawDecoder, RawDevelopRecipe,
+    RawFrame, RawPixels, RawTileSource, SampleLayout, WhiteBalanceSource, WorkerLimits,
+    WorkerReport, RAW_RECIPE_VERSION,
+};
+pub use tiled::{
+    box_blur_one_pass_tiled, box_blur_three_pass_tiled, composite_text_tiled, crop_tiled,
+    film_grain_tiled, focal_bw_tiled, glow_tiled, graduated_tint_tiled, red_eye_tiled,
+    retouch_patch_tiled, rotate_tiled, sharpen_tiled_diagnostic, sharpen_to_tiled,
+    soft_focus_tiled, straighten_tiled, tile_bytes, FnTileSource, TileSource, TileView, TiledImage,
+    TiledImageError, DEFAULT_TILE_EDGE, DEFAULT_TILE_HALO,
 };

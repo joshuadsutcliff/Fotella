@@ -990,8 +990,9 @@ impl Gallery {
                     .set_memory_budget_mb(next.memory_budget_mb)
                 {
                     Ok(()) => format!(
-                        "Thumbnail cache budget now {} MiB, applied at once.",
-                        next.memory_budget_mb
+                        "Pixel-pipeline budget now {} MiB; thumbnails receive {} MiB, applied at once.",
+                        next.memory_budget_mb,
+                        next.memory_budget_mb / fotella_core::THUMBNAIL_SHARE_DIVISOR
                     ),
                     Err(e) => format!(
                         "Budget saved as {} MiB but not applied: {e}.",
@@ -2917,9 +2918,12 @@ impl Gallery {
         let Some(lb) = self.lightbox.as_mut() else {
             return Task::none();
         };
-        let Ok(stack) = lb.stack.clone() else {
-            return Task::none();
-        };
+        // The open stack is the version 1 record being edited, exported
+        // through the byte renderer as before. With no version 1 stack open,
+        // which is how the lightbox holds a version 2 record, the store
+        // exports the saved record: a version 2 one through the governed plan
+        // and executor, and an unreadable one fails with the reason.
+        let stack = lb.stack.clone().ok();
         if lb.exporting {
             return Task::none();
         }
@@ -2932,7 +2936,10 @@ impl Gallery {
         );
         let (tx, rx) = oneshot::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(edits.export(&path, &stack, metadata));
+            let _ = tx.send(match stack {
+                Some(stack) => edits.export(&path, &stack, metadata),
+                None => edits.export_saved(&path, metadata),
+            });
         });
         Task::perform(rx, move |r| {
             Message::Exported(
@@ -4653,7 +4660,7 @@ mod tests {
         fn cache_status(&self) -> Option<crate::loader::CacheStatus> {
             let mb = *self.0.lock().unwrap();
             Some(crate::loader::CacheStatus {
-                budget_bytes: Some(mb << 20),
+                budget_bytes: Some((mb << 20) / fotella_core::THUMBNAIL_SHARE_DIVISOR),
                 ..Default::default()
             })
         }
@@ -6257,7 +6264,7 @@ mod tests {
     }
 
     /// A gallery over one photo `a.png`, edits held in `store`.
-    fn one_photo(store: Arc<Memory>) -> Gallery {
+    fn one_photo(store: Arc<dyn EditStore>) -> Gallery {
         Gallery::new(Config {
             title: String::new(),
             entries: vec![Entry {
@@ -6276,6 +6283,59 @@ mod tests {
             snapshot: None,
         })
         .0
+    }
+
+    /// A store whose saved record is version 2. `load` refuses it, as the
+    /// sidecar reader does, so the lightbox opens with no editable stack;
+    /// each export entry point records that it was called.
+    #[derive(Default)]
+    struct SavedVersion2 {
+        saved: std::sync::Mutex<Vec<PathBuf>>,
+        open_stack: std::sync::atomic::AtomicUsize,
+    }
+    impl EditStore for SavedVersion2 {
+        fn load(&self, _: &std::path::Path) -> Result<EditStack, String> {
+            Err("render version 2: no version 1 stack to edit".into())
+        }
+        fn save(&self, _: &std::path::Path, _: &EditStack) -> Result<(), String> {
+            Err("no save in this test".into())
+        }
+        fn export(
+            &self,
+            _: &std::path::Path,
+            _: &EditStack,
+            _: MetadataChoice,
+        ) -> Result<PathBuf, String> {
+            self.open_stack
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err("the open stack was exported".into())
+        }
+        fn export_saved(&self, photo: &std::path::Path, _: MetadataChoice) -> Result<PathBuf, String> {
+            self.saved.lock().unwrap().push(photo.to_path_buf());
+            Ok(PathBuf::from("/out/a-fotella.png"))
+        }
+    }
+
+    /// The lightbox's Export on a version 2 record exports the saved record,
+    /// which the application's store sends through the governed plan, and
+    /// never a version 1 stack.
+    #[test]
+    fn lightbox_export_of_a_version_2_record_exports_the_saved_record() {
+        let store = Arc::new(SavedVersion2::default());
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        assert!(g.lightbox.as_ref().unwrap().stack.is_err());
+        let _ = g.update(Message::Export);
+        assert!(g.lightbox.as_ref().unwrap().exporting);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while store.saved.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(*store.saved.lock().unwrap(), vec![PathBuf::from("a.png")]);
+        assert_eq!(
+            store.open_stack.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
     }
 
     #[test]

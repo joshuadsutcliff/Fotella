@@ -14,15 +14,22 @@ use std::path::{Path, PathBuf};
 
 pub mod develop;
 pub mod isolated;
+pub mod memory;
 #[cfg(feature = "rawler")]
 pub mod rawler_adapter;
 pub mod wire;
 
 pub use develop::{
-    develop, develop_as_shot, plan, Demosaic, DevelopError, MatrixRule, RawDevelopRecipe,
-    WhiteBalanceSource, RAW_RECIPE_VERSION,
+    develop, develop_as_shot, develop_as_shot_tiled, develop_tiled, plan, Demosaic, DevelopError,
+    RawTileSource,
+    MatrixRule, RawDevelopRecipe, WhiteBalanceSource, RAW_RECIPE_VERSION,
 };
-pub use isolated::{IsolatedRawDecoder, WorkerLimits, WorkerReport};
+pub use isolated::{IsolatedRawDecoder, LeasedRawFrame, WorkerLimits, WorkerReport};
+pub use memory::{
+    decode_reservation, decoder_hint, probe_reservation, DecodeReservation, DecoderIdentity,
+    RawPhotometricLayout, RawProbeRecord, RawStorageKind, ReservationError, ReservationEvidence,
+    DNG_LINEAR_3CH_MAX_PIXELS, SAMPLER_OVERSHOOT_BYTES,
+};
 #[cfg(feature = "rawler")]
 pub use rawler_adapter::RawlerDecoder;
 
@@ -277,6 +284,17 @@ pub enum RawDecodeError {
         peak_bytes: u64,
         /// The ceiling.
         limit_bytes: u64,
+        /// Bytes observed above the reservation at the killing sample.
+        overrun_bytes: u64,
+    },
+
+    /// The shared governor or measured reservation refused the decode.
+    #[error("RAW decode admission refused for {path}: {message}")]
+    Admission {
+        /// Path that was not admitted.
+        path: PathBuf,
+        /// Checked arithmetic, budget, key, or evidence-cap reason.
+        message: String,
     },
 
     /// The frame file was missing, malformed or truncated.

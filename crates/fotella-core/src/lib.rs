@@ -1,7 +1,13 @@
 //! Shared application policy that has no UI dependency.
 
+mod memory;
 mod performance;
 
+pub use memory::{
+    disk_refusal, free_disk_bytes, plan_image_work, MemoryError, MemoryEstimate, MemoryEstimateKind, MemoryGovernor, MemoryKind,
+    MemoryLease, MemoryReport, MemorySnapshot, PixelPath, PressureDecision, PressureRelief,
+    PressureStep, TiledCost, WorkCost, WorkRequest, MIB, THUMBNAIL_SHARE_DIVISOR,
+};
 pub use performance::{
     default_path, load, resolve_backend, try_load, BackendSelection, ComputeBackend,
     PerformanceSettings, PresentationSettings, Settings, SettingsLoadError, GPU_UNAVAILABLE_REASON,
