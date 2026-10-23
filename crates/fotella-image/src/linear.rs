@@ -93,7 +93,9 @@ pub enum LinearImageError {
 /// - the pixel count is exactly `width * height`;
 /// - every RGB channel is finite. It may exceed `1.0` or drop below `0.0`
 ///   during edits; clipping happens only in [`LinearImage::to_srgb8`];
-/// - alpha is finite and in `0.0..=1.0`, and no float kernel changes alpha.
+/// - alpha is finite and in `0.0..=1.0`. Every float kernel leaves alpha
+///   unchanged except text compositing, which draws over the image and may
+///   raise alpha (the same exception `ops::composite_text` documents).
 ///
 /// The fields are private and there is no mutable pixel accessor, no `Deref`
 /// and no byte view. Byte kernels take `&mut [u8]` and so cannot receive a
@@ -183,6 +185,31 @@ impl LinearImage {
     /// Row-major linear RGBA pixels, `width * height` of them.
     pub fn pixels(&self) -> &[[f32; 4]] {
         &self.pixels
+    }
+
+    /// Mutable pixel access for in-crate float kernels. Not public, so the
+    /// sealed public surface is unchanged.
+    #[allow(dead_code)]
+    pub(crate) fn pixels_mut(&mut self) -> &mut [[f32; 4]] {
+        &mut self.pixels
+    }
+
+    /// Build without validating, for in-crate kernels that construct a new
+    /// image (for example geometry). The caller upholds the invariants; they
+    /// are only debug-asserted.
+    #[allow(dead_code)]
+    pub(crate) fn from_parts_unchecked(width: u32, height: u32, pixels: Vec<[f32; 4]>) -> Self {
+        debug_assert!(width > 0 && height > 0, "zero dimension");
+        debug_assert_eq!(
+            pixels.len(),
+            width as usize * height as usize,
+            "pixel count must be width * height"
+        );
+        Self {
+            width,
+            height,
+            pixels,
+        }
     }
 
     /// Build from sRGB-encoded RGBA8. RGB goes through the sRGB EOTF via a

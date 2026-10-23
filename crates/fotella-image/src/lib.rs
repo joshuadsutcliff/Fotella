@@ -32,6 +32,9 @@
 //!    untagged file is assumed sRGB and says so, and [`colour::Transform`]
 //!    gives export its working-space-to-output conversion.
 //!
+//! 7. [`float`]: the render version 2 float kernels over [`LinearImage`], split
+//!    into tone, effects, geometry and composite modules.
+//!
 //! Core crates carry no UI dependency (design section 2); this crate holds none.
 //! Decode is a pure function of bytes so it can run on a worker thread or inside
 //! the crash-isolated decoder process the design mandates.
@@ -40,6 +43,7 @@ pub mod colour;
 pub mod decode;
 pub mod error;
 pub mod ext;
+pub mod float;
 pub mod linear;
 pub mod ops;
 pub mod raw;

@@ -1,0 +1,4 @@
+# Numeric comparison policy for render-v2 graph output versus direct float kernels.
+# allowed_error = absolute_tolerance + relative_tolerance * max(abs(actual), abs(expected))
+absolute_tolerance = 0.000001
+relative_tolerance = 0.00001

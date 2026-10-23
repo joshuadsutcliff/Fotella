@@ -3,6 +3,7 @@
 //! Tests that need a real DNG read its path from `FOTELLA_RAW_DNG`.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use fotella_image::raw::wire::{read_frame, write_frame};
@@ -12,6 +13,7 @@ use fotella_image::raw::{
 };
 
 const WORKER: &str = env!("CARGO_BIN_EXE_fotella-raw-worker");
+static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 fn decoder(limits: WorkerLimits) -> IsolatedRawDecoder {
     IsolatedRawDecoder::new(WORKER, limits)
@@ -26,8 +28,12 @@ fn real_dng() -> Option<PathBuf> {
 struct Temp(PathBuf);
 impl Temp {
     fn new(name: &str, bytes: &[u8]) -> Temp {
-        let dir = std::env::temp_dir().join(format!("fotella-raw-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let id = TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "fotella-raw-test-{}-{name}-{id}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
         let p = dir.join(name);
         std::fs::write(&p, bytes).unwrap();
         Temp(p)

@@ -22,6 +22,7 @@ use fotella_edit::{
     EditError, EditStack, FloatStack, Glow, Op, Patch, RenderVersion, Rendered, RetouchStack,
     Rotate, SoftFocus, StackRecord, TextBox,
 };
+use fotella_image::float::{geometry, tone};
 use fotella_image::linear::{self, LinearImage};
 
 const W: u32 = 64;
@@ -372,19 +373,22 @@ fn empty_v2_record_keeps_its_version_keys() {
 }
 
 #[test]
-fn v2_refuses_ops_not_yet_ported_to_float() {
+fn v2_ported_ops_render_with_float_kernels() {
     let src = source();
-    for op in [Op::Contrast(1.3), Op::Rotate(Rotate::Cw90)] {
-        let name = op.kind().key();
-        let stack = FloatStack::from_ops([Op::Exposure(0.5), op]).unwrap();
-        assert_eq!(
-            render(&StackRecord::V2(stack), W, H, &src, SOURCE_ID),
-            Err(EditError::NotInRenderVersion {
-                op: name,
-                version: 2
-            })
-        );
-    }
+
+    let contrast = FloatStack::from_ops([Op::Contrast(1.3)]).unwrap();
+    let actual = render(&StackRecord::V2(contrast), W, H, &src, SOURCE_ID).unwrap();
+    let mut expected = LinearImage::from_srgb8(W, H, &src).unwrap();
+    tone::contrast(&mut expected, 1.3).unwrap();
+    assert_eq!(actual, Rendered::Float(expected));
+
+    let rotate = FloatStack::from_ops([Op::Rotate(Rotate::Cw90)]).unwrap();
+    let actual = render(&StackRecord::V2(rotate), W, H, &src, SOURCE_ID).unwrap();
+    let expected = geometry::rotate(
+        &LinearImage::from_srgb8(W, H, &src).unwrap(),
+        geometry::QuarterTurn::Cw90,
+    );
+    assert_eq!(actual, Rendered::Float(expected));
 }
 
 #[test]

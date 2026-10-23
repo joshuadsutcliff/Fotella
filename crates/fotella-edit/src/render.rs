@@ -56,7 +56,8 @@ use crate::error::{EditError, Result};
 use crate::op::{Band, CropRect, Op, OpKind, Patch, RetouchStack, Rotate};
 use crate::record::EditStack;
 use crate::version::{RenderVersion, StackRecord};
-use fotella_image::linear::{self, LinearImage};
+use fotella_image::float::{composite, effects, geometry, tone};
+use fotella_image::linear::LinearImage;
 use fotella_image::ops as pixel;
 
 /// A stable identity for a source photo, used to seed film grain.
@@ -401,25 +402,30 @@ pub struct FrameMap {
 impl FrameMap {
     /// The map for `stack`'s geometry over a photo `width` by `height`.
     pub fn new(stack: &EditStack, width: u32, height: u32) -> Self {
+        Self::from_ops(&stack.ops(), width, height)
+    }
+
+    /// The same geometry map for either render version's canonical ops.
+    fn from_ops(ops: &[Op], width: u32, height: u32) -> Self {
         let (width, height) = (width.max(1), height.max(1));
-        let rotate = match stack.get(OpKind::Rotate) {
-            Some(Op::Rotate(r)) => r,
+        let rotate = match ops.iter().find(|op| op.kind() == OpKind::Rotate) {
+            Some(Op::Rotate(r)) => *r,
             _ => Rotate::None,
         };
         let turned = match rotate {
             Rotate::Cw90 | Rotate::Cw270 => (height, width),
             Rotate::None | Rotate::Cw180 => (width, height),
         };
-        let crop = match stack.get(OpKind::Crop) {
+        let crop = match ops.iter().find(|op| op.kind() == OpKind::Crop) {
             Some(Op::Crop(rect)) => {
-                let (x0, y0, cw, ch) = crop_bounds(turned.0, turned.1, rect);
+                let (x0, y0, cw, ch) = crop_bounds(turned.0, turned.1, *rect);
                 (x0 as u32, y0 as u32, cw as u32, ch as u32)
             }
             _ => (0, 0, turned.0, turned.1),
         };
-        let (straighten, current) = match stack.get(OpKind::Straighten) {
-            Some(Op::Straighten(deg)) if deg != 0.0 => {
-                let (sin, cos) = (deg as f64).to_radians().sin_cos();
+        let (straighten, current) = match ops.iter().find(|op| op.kind() == OpKind::Straighten) {
+            Some(Op::Straighten(deg)) if *deg != 0.0 => {
+                let (sin, cos) = (*deg as f64).to_radians().sin_cos();
                 (Some((sin, cos)), straighten_size(crop.2, crop.3, sin, cos))
             }
             _ => (None, (crop.2, crop.3)),
@@ -792,11 +798,10 @@ pub enum Rendered {
 /// The dispatch rule: the render version comes only from the record, which the
 /// sidecar reader set from the stored keys. A [`StackRecord::V1`] always goes to
 /// the frozen byte kernels through [`apply`]. A [`StackRecord::V2`] always goes
-/// to the float kernels. An op in a v2 stack that has not been ported to float
-/// is [`EditError::NotInRenderVersion`]. There is no fallback in either
-/// direction, and the version is never inferred from which ops are present.
+/// to the float kernels in the same canonical operation order. The version is
+/// never inferred from which ops are present.
 ///
-/// `source_id` seeds only the v1 kernels today; v2 does not use it yet.
+/// `source_id` combines with the stack's grain seed in both render versions.
 pub fn render(
     record: &StackRecord,
     width: u32,
@@ -813,25 +818,147 @@ pub fn render(
                 rgba,
             })
         }
-        StackRecord::V2(stack) => render_float(&stack.ops(), width, height, rgba),
+        StackRecord::V2(stack) => render_float(&stack.ops(), width, height, rgba, source_id),
     }
 }
 
-/// The render v2 pipeline. Every op is checked before any pixel is touched, so
-/// an unported op never yields a partial render, and the byte kernels are
-/// unreachable from here.
-fn render_float(ops: &[Op], width: u32, height: u32, rgba: &[u8]) -> Result<Rendered> {
-    if let Some(op) = ops.iter().find(|op| !matches!(op, Op::Exposure(_))) {
+/// The render v2 pipeline. Decode once, carry linear float through every
+/// operation, and leave output encoding to the caller.
+fn ensure_float_kernels(support: impl IntoIterator<Item = (&'static str, bool)>) -> Result<()> {
+    if let Some((op, _)) = support.into_iter().find(|(_, available)| !available) {
         return Err(EditError::NotInRenderVersion {
-            op: op.kind().key(),
+            op,
             version: RenderVersion::V2.as_u32(),
         });
     }
+    Ok(())
+}
+
+fn float_kernel_available(op: &Op) -> bool {
+    match op {
+        Op::Rotate(_)
+        | Op::Crop(_)
+        | Op::Straighten(_)
+        | Op::RedEye(_)
+        | Op::Retouch(_)
+        | Op::Levels(_)
+        | Op::Exposure(_)
+        | Op::Contrast(_)
+        | Op::FillLight(_)
+        | Op::Highlights(_)
+        | Op::Shadows(_)
+        | Op::WhiteBalance(_)
+        | Op::ColorTemperature(_)
+        | Op::NeutralBalance(_)
+        | Op::Saturation(_)
+        | Op::Sharpen(_)
+        | Op::FilteredBw(_)
+        | Op::FocalBw(_)
+        | Op::GraduatedTint(_)
+        | Op::Sepia(_)
+        | Op::Tint(_)
+        | Op::SoftFocus(_)
+        | Op::Glow(_)
+        | Op::FilmGrain(_)
+        | Op::Text(_) => true,
+    }
+}
+
+fn render_float(
+    ops: &[Op],
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    source_id: u64,
+) -> Result<Rendered> {
+    ensure_float_kernels(
+        ops.iter()
+            .map(|op| (op.kind().key(), float_kernel_available(op))),
+    )?;
     let mut image = LinearImage::from_srgb8(width, height, rgba)?;
+    let frame = FrameMap::from_ops(ops, width, height);
     for op in ops {
-        if let Op::Exposure(stops) = op {
-            linear::exposure(&mut image, *stops)?;
+        match op {
+            Op::Rotate(turn) => {
+                let turn = match turn {
+                    Rotate::None => continue,
+                    Rotate::Cw90 => geometry::QuarterTurn::Cw90,
+                    Rotate::Cw180 => geometry::QuarterTurn::Cw180,
+                    Rotate::Cw270 => geometry::QuarterTurn::Cw270,
+                };
+                image = geometry::rotate(&image, turn);
+            }
+            Op::Crop(rect) => {
+                let (x, y, w, h) = crop_bounds(image.width(), image.height(), *rect);
+                image = geometry::crop(&image, x as u32, y as u32, w as u32, h as u32)?;
+            }
+            Op::Straighten(deg) => image = geometry::straighten(&image, *deg)?,
+            Op::RedEye(r) => effects::red_eye(&mut image, r.strength(), r.regions())?,
+            Op::Retouch(r) => {
+                debug_assert_eq!(frame.current_size(), (image.width(), image.height()));
+                for patch in r.patches() {
+                    if frame.status(patch).heals() {
+                        composite::retouch_patch(
+                            &mut image,
+                            frame.to_current(patch.target()),
+                            frame.to_current(patch.source()),
+                            frame.radius_px(patch.radius()),
+                            patch.feather(),
+                            patch.opacity(),
+                        )?;
+                    }
+                }
+            }
+            Op::Levels(l) => tone::levels(&mut image, l.black(), l.white())?,
+            Op::Exposure(stops) => tone::exposure(&mut image, *stops)?,
+            Op::Contrast(mult) => tone::contrast(&mut image, *mult)?,
+            Op::FillLight(amount) => tone::fill_light(&mut image, *amount)?,
+            Op::Highlights(amount) => tone::highlights(&mut image, *amount)?,
+            Op::Shadows(amount) => tone::shadows(&mut image, *amount)?,
+            Op::WhiteBalance(shift) => tone::white_balance(&mut image, *shift)?,
+            Op::ColorTemperature(amount) => tone::color_temperature(&mut image, *amount)?,
+            Op::NeutralBalance(balance) => tone::neutral_balance(&mut image, *balance)?,
+            Op::Saturation(mult) => tone::saturation(&mut image, *mult)?,
+            Op::Sharpen(amount) => effects::sharpen(&mut image, *amount)?,
+            Op::FilteredBw(f) => effects::filtered_bw(&mut image, f.color(), f.amount())?,
+            Op::FocalBw(f) => {
+                effects::focal_bw(&mut image, f.amount(), f.size(), f.sharpness(), f.centre())?;
+            }
+            Op::GraduatedTint(g) => effects::graduated_tint(
+                &mut image,
+                g.color(),
+                g.amount(),
+                g.shade(),
+                g.feather(),
+                g.split(),
+            )?,
+            Op::Sepia(amount) => effects::sepia(&mut image, *amount)?,
+            Op::Tint(t) => effects::tint(&mut image, t.color(), t.amount())?,
+            Op::SoftFocus(s) => {
+                effects::soft_focus(&mut image, s.amount(), s.size(), s.sharpness(), s.centre())?;
+            }
+            Op::Glow(g) => effects::glow(&mut image, g.intensity(), g.radius())?,
+            Op::FilmGrain(g) => {
+                effects::film_grain(&mut image, g.amount(), g.seed(), source_id)?;
+            }
+            Op::Text(text) => crate::text::render_text_float(&mut image, text),
         }
     }
     Ok(Rendered::Float(image))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synthetic_unported_v2_op_is_rejected() {
+        assert_eq!(
+            ensure_float_kernels([("synthetic_unported", false)]),
+            Err(EditError::NotInRenderVersion {
+                op: "synthetic_unported",
+                version: 2,
+            })
+        );
+    }
 }

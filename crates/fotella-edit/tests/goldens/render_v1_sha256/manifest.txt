@@ -1,0 +1,33 @@
+# Fotella render version 1 byte-exact SHA-256 corpus.
+# Hash input is width (u32 LE), height (u32 LE), then the complete RGBA8 render.
+# Columns: case width height artifact
+op_rotate 48 64 op_rotate.sha256
+op_crop 52 36 op_crop.sha256
+op_straighten 68 53 op_straighten.sha256
+op_redeye 64 48 op_redeye.sha256
+op_retouch 64 48 op_retouch.sha256
+op_levels 64 48 op_levels.sha256
+op_exposure 64 48 op_exposure.sha256
+op_contrast 64 48 op_contrast.sha256
+op_filllight 64 48 op_filllight.sha256
+op_highlights 64 48 op_highlights.sha256
+op_shadows 64 48 op_shadows.sha256
+op_whitebalance 64 48 op_whitebalance.sha256
+op_colortemperature 64 48 op_colortemperature.sha256
+op_neutralbalance 64 48 op_neutralbalance.sha256
+op_saturation 64 48 op_saturation.sha256
+op_sharpen 64 48 op_sharpen.sha256
+op_filteredbw 64 48 op_filteredbw.sha256
+op_focalbw 64 48 op_focalbw.sha256
+op_graduatedtint 64 48 op_graduatedtint.sha256
+op_sepia 64 48 op_sepia.sha256
+op_tint 64 48 op_tint.sha256
+op_softfocus 64 48 op_softfocus.sha256
+op_glow 64 48 op_glow.sha256
+op_filmgrain 64 48 op_filmgrain.sha256
+op_text 64 48 op_text.sha256
+order_retouch_before_levels 64 48 order_retouch_before_levels.sha256
+order_sharpen_before_film_grain 64 48 order_sharpen_before_film_grain.sha256
+order_soft_focus_then_glow 64 48 order_soft_focus_then_glow.sha256
+order_text_last_over_tone_and_grain 64 48 order_text_last_over_tone_and_grain.sha256
+full_stack_canonical 43 51 full_stack_canonical.sha256

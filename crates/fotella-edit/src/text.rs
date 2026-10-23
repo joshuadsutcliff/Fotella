@@ -198,6 +198,46 @@ pub fn render_text(buf: &mut [u8], width: u32, height: u32, text: &TextBox) -> F
     resolution
 }
 
+/// Draw the same glyph masks as v1 directly over linear float pixels.
+///
+/// This is public so render-v2 acceptance tests can call the text operation
+/// directly, alongside the other float kernels.
+#[doc(hidden)]
+pub fn render_text_float(image: &mut fotella_image::linear::LinearImage, text: &TextBox) {
+    let (_, rasterized) = {
+        let mut fonts = lock();
+        rasterize_text(
+            image.pixels().len() * 4,
+            image.width(),
+            image.height(),
+            text,
+            &mut fonts,
+        )
+    };
+    if let Some(rasterized) = rasterized {
+        let outline = outline_coverage(
+            &rasterized.fill,
+            rasterized.width,
+            rasterized.height,
+            rasterized.outline_px,
+        );
+        fotella_image::float::composite::composite_text(
+            image,
+            &TextLayer {
+                width: rasterized.width,
+                height: rasterized.height,
+                fill: &rasterized.fill,
+                outline: &outline,
+                origin: rasterized.origin,
+                anchor: rasterized.anchor,
+                rotation: rasterized.rotation,
+                fill_argb: rasterized.fill_argb,
+                outline_argb: rasterized.outline_argb,
+            },
+        );
+    }
+}
+
 fn rasterize_text(
     buffer_len: usize,
     width: u32,

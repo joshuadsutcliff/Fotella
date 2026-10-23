@@ -66,11 +66,14 @@ pub fn fill_light(buf: &mut [u8], amount: f32) {
     if amount == 0.0 {
         return;
     }
-    map_linear_rgb(buf, |rgb| {
-        let y = luminance(rgb);
-        let target = y + amount * 0.65 * y.sqrt() * (1.0 - y);
-        scale_luminance(rgb, y, target)
-    });
+    map_linear_rgb(buf, |rgb| fill_light_rgb(rgb, amount));
+}
+
+/// Per-pixel fill light on linear RGB; the body of [`fill_light`].
+pub(crate) fn fill_light_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
+    let y = luminance(rgb);
+    let target = y + amount * 0.65 * y.sqrt() * (1.0 - y);
+    scale_luminance(rgb, y, target)
 }
 
 /// Adjust the bright end. `amount` is expected in `[-1, 1]`; positive values
@@ -80,16 +83,19 @@ pub fn highlights(buf: &mut [u8], amount: f32) {
     if amount == 0.0 {
         return;
     }
-    map_linear_rgb(buf, |rgb| {
-        let y = luminance(rgb);
-        let mask = smoothstep(0.45, 1.0, y);
-        let target = if amount > 0.0 {
-            y + amount * mask * (1.0 - y)
-        } else {
-            y * (1.0 + amount * mask)
-        };
-        scale_luminance(rgb, y, target)
-    });
+    map_linear_rgb(buf, |rgb| highlights_rgb(rgb, amount));
+}
+
+/// Per-pixel highlights on linear RGB; the body of [`highlights`].
+pub(crate) fn highlights_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
+    let y = luminance(rgb);
+    let mask = smoothstep(0.45, 1.0, y);
+    let target = if amount > 0.0 {
+        y + amount * mask * (1.0 - y)
+    } else {
+        y * (1.0 + amount * mask)
+    };
+    scale_luminance(rgb, y, target)
 }
 
 /// Adjust the dark end. `amount` is expected in `[-1, 1]`; positive values
@@ -99,16 +105,19 @@ pub fn shadows(buf: &mut [u8], amount: f32) {
     if amount == 0.0 {
         return;
     }
-    map_linear_rgb(buf, |rgb| {
-        let y = luminance(rgb);
-        let mask = 1.0 - smoothstep(0.0, 0.55, y);
-        let target = if amount > 0.0 {
-            y + amount * mask * (0.55 - y).max(0.0)
-        } else {
-            y * (1.0 + amount * mask)
-        };
-        scale_luminance(rgb, y, target)
-    });
+    map_linear_rgb(buf, |rgb| shadows_rgb(rgb, amount));
+}
+
+/// Per-pixel shadows on linear RGB; the body of [`shadows`].
+pub(crate) fn shadows_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
+    let y = luminance(rgb);
+    let mask = 1.0 - smoothstep(0.0, 0.55, y);
+    let target = if amount > 0.0 {
+        y + amount * mask * (0.55 - y).max(0.0)
+    } else {
+        y * (1.0 + amount * mask)
+    };
+    scale_luminance(rgb, y, target)
 }
 
 /// Shift colour temperature using Bradford chromatic adaptation in CIE XYZ.
@@ -119,13 +128,19 @@ pub fn color_temperature(buf: &mut [u8], amount: f32) {
     if amount == 0.0 {
         return;
     }
+    let gains = color_temperature_gains(amount);
+    map_linear_rgb(buf, |rgb| apply_bradford_gains(rgb, gains));
+}
+
+/// Bradford LMS gains for [`color_temperature`], computed once per call. Apply
+/// them per pixel with `apply_bradford_gains`.
+pub(crate) fn color_temperature_gains(amount: f32) -> [f32; 3] {
     let kelvin = if amount > 0.0 {
         6504.0 - amount * 2504.0
     } else {
         6504.0 + (-amount) * 3496.0
     };
-    let gains = adaptation_gains(D65_XYZ, cct_white_xyz(kelvin as f64));
-    map_linear_rgb(buf, |rgb| apply_bradford_gains(rgb, gains));
+    adaptation_gains(D65_XYZ, cct_white_xyz(kelvin as f64))
 }
 
 /// Compute Bradford LMS gains that make an sRGB sample neutral at the same
@@ -175,8 +190,20 @@ pub fn neutral_balance(buf: &mut [u8], balance: NeutralBalance) {
     if balance.is_identity() {
         return;
     }
-    let gains = [balance.l, balance.m, balance.s];
+    let gains = neutral_balance_gains(balance);
     map_linear_rgb(buf, |rgb| apply_bradford_gains(rgb, gains));
+}
+
+/// Bradford LMS gains of a [`NeutralBalance`]. Apply them per pixel with
+/// `apply_bradford_gains`.
+pub(crate) fn neutral_balance_gains(balance: NeutralBalance) -> [f32; 3] {
+    [balance.l, balance.m, balance.s]
+}
+
+/// Per-pixel neutral balance on linear RGB; the body of [`neutral_balance`].
+#[allow(dead_code)]
+pub(crate) fn neutral_balance_rgb(rgb: [f32; 3], balance: NeutralBalance) -> [f32; 3] {
+    apply_bradford_gains(rgb, neutral_balance_gains(balance))
 }
 
 /// Apply a radius-1 Gaussian unsharp mask. `amount` is expected in `[0, 2]`;
@@ -232,13 +259,17 @@ pub fn sepia(buf: &mut [u8], amount: f32) {
     if amount == 0.0 {
         return;
     }
-    const SHADOW: [f32; 3] = [0.035, 0.012, 0.004];
-    const HIGHLIGHT: [f32; 3] = [1.0, 0.78, 0.48];
-    map_linear_rgb(buf, |rgb| {
-        let y = luminance(rgb);
-        let duo = lerp3(SHADOW, HIGHLIGHT, y);
-        lerp3(rgb, duo, amount)
-    });
+    map_linear_rgb(buf, |rgb| sepia_rgb(rgb, amount));
+}
+
+const SEPIA_SHADOW: [f32; 3] = [0.035, 0.012, 0.004];
+const SEPIA_HIGHLIGHT: [f32; 3] = [1.0, 0.78, 0.48];
+
+/// Per-pixel sepia on linear RGB; the body of [`sepia`].
+pub(crate) fn sepia_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
+    let y = luminance(rgb);
+    let duo = lerp3(SEPIA_SHADOW, SEPIA_HIGHLIGHT, y);
+    lerp3(rgb, duo, amount)
 }
 
 /// User-colour duotone. The selected sRGB colour supplies the shadow endpoint
@@ -249,16 +280,26 @@ pub fn tint(buf: &mut [u8], color: [u8; 3], amount: f32) {
     if amount == 0.0 {
         return;
     }
+    let shadow = tint_shadow(color);
+    map_linear_rgb(buf, |rgb| tint_rgb(rgb, shadow, amount));
+}
+
+/// Linear shadow endpoint of [`tint`] for a picked sRGB colour, computed once
+/// per call.
+pub(crate) fn tint_shadow(color: [u8; 3]) -> [f32; 3] {
     let picked = [
         srgb_to_linear(color[0]),
         srgb_to_linear(color[1]),
         srgb_to_linear(color[2]),
     ];
-    let shadow = [picked[0] * 0.08, picked[1] * 0.08, picked[2] * 0.08];
-    map_linear_rgb(buf, |rgb| {
-        let duo = lerp3(shadow, [1.0; 3], luminance(rgb));
-        lerp3(rgb, duo, amount)
-    });
+    [picked[0] * 0.08, picked[1] * 0.08, picked[2] * 0.08]
+}
+
+/// Per-pixel tint on linear RGB given the `tint_shadow` endpoint; the body of
+/// [`tint`].
+pub(crate) fn tint_rgb(rgb: [f32; 3], shadow: [f32; 3], amount: f32) -> [f32; 3] {
+    let duo = lerp3(shadow, [1.0; 3], luminance(rgb));
+    lerp3(rgb, duo, amount)
 }
 
 /// Black and white through a coloured optical filter, in linear-light Rec.709.
@@ -272,6 +313,13 @@ pub fn filtered_bw(buf: &mut [u8], color: [u8; 3], amount: f32) {
     if amount == 0.0 {
         return;
     }
+    let weights = filtered_bw_weights(color);
+    map_linear_rgb(buf, |rgb| filtered_bw_rgb(rgb, weights, amount));
+}
+
+/// Normalised channel weights of [`filtered_bw`] for a filter colour, computed
+/// once per call.
+pub(crate) fn filtered_bw_weights(color: [u8; 3]) -> [f32; 3] {
     const W709: [f32; 3] = [0.2126, 0.7152, 0.0722];
     let mut weights = [0.0f32; 3];
     for c in 0..3 {
@@ -281,16 +329,20 @@ pub fn filtered_bw(buf: &mut [u8], color: [u8; 3], amount: f32) {
     for weight in &mut weights {
         *weight /= total;
     }
-    map_linear_rgb(buf, |rgb| {
-        let y = weights[0] * rgb[0] + weights[1] * rgb[1] + weights[2] * rgb[2];
-        // Full strength returns the grey itself: a lerp at one can miss `y`
-        // by an ulp per channel and round the three channels apart.
-        if amount == 1.0 {
-            [y; 3]
-        } else {
-            lerp3(rgb, [y; 3], amount)
-        }
-    });
+    weights
+}
+
+/// Per-pixel filtered black and white on linear RGB given the
+/// `filtered_bw_weights`; the body of [`filtered_bw`].
+pub(crate) fn filtered_bw_rgb(rgb: [f32; 3], weights: [f32; 3], amount: f32) -> [f32; 3] {
+    let y = weights[0] * rgb[0] + weights[1] * rgb[1] + weights[2] * rgb[2];
+    // Full strength returns the grey itself: a lerp at one can miss `y`
+    // by an ulp per channel and round the three channels apart.
+    if amount == 1.0 {
+        [y; 3]
+    } else {
+        lerp3(rgb, [y; 3], amount)
+    }
 }
 
 /// Keep colour inside a radial region and go linear-light Rec.709 monochrome
@@ -637,13 +689,17 @@ pub fn levels(buf: &mut [u8], black: f32, white: f32) {
         return;
     }
     let span = white - black;
-    map_linear_rgb(buf, |rgb| {
-        [
-            ((rgb[0] - black) / span).clamp(0.0, 1.0),
-            ((rgb[1] - black) / span).clamp(0.0, 1.0),
-            ((rgb[2] - black) / span).clamp(0.0, 1.0),
-        ]
-    });
+    map_linear_rgb(buf, |rgb| levels_rgb(rgb, black, span));
+}
+
+/// Per-pixel levels on linear RGB, with `span = white - black`; the body of
+/// [`levels`].
+pub(crate) fn levels_rgb(rgb: [f32; 3], black: f32, span: f32) -> [f32; 3] {
+    [
+        ((rgb[0] - black) / span).clamp(0.0, 1.0),
+        ((rgb[1] - black) / span).clamp(0.0, 1.0),
+        ((rgb[2] - black) / span).clamp(0.0, 1.0),
+    ]
 }
 
 /// Pixel budget of [`analysis_sample`]: about one megapixel.
@@ -1345,7 +1401,7 @@ fn map_linear_rgb(buf: &mut [u8], mut map: impl FnMut([f32; 3]) -> [f32; 3]) {
     }
 }
 
-fn srgb_to_linear(v: u8) -> f32 {
+pub(crate) fn srgb_to_linear(v: u8) -> f32 {
     let x = v as f32 / 255.0;
     if x <= 0.04045 {
         x / 12.92
@@ -1364,11 +1420,11 @@ fn linear_to_srgb(v: f32) -> u8 {
     (x * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
-fn luminance(rgb: [f32; 3]) -> f32 {
+pub(crate) fn luminance(rgb: [f32; 3]) -> f32 {
     0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
 }
 
-fn scale_luminance(rgb: [f32; 3], old: f32, new: f32) -> [f32; 3] {
+pub(crate) fn scale_luminance(rgb: [f32; 3], old: f32, new: f32) -> [f32; 3] {
     if old <= 1.0e-6 {
         [new; 3]
     } else {
@@ -1377,12 +1433,12 @@ fn scale_luminance(rgb: [f32; 3], old: f32, new: f32) -> [f32; 3] {
     }
 }
 
-fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
+pub(crate) fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
     let t = ((value - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+pub(crate) fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [
         a[0] + (b[0] - a[0]) * t,
         a[1] + (b[1] - a[1]) * t,
@@ -1390,29 +1446,29 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     ]
 }
 
-const RGB_TO_XYZ: [[f32; 3]; 3] = [
+pub(crate) const RGB_TO_XYZ: [[f32; 3]; 3] = [
     [0.412_456_4, 0.357_576_1, 0.180_437_5],
     [0.212_672_9, 0.715_152_2, 0.072_175],
     [0.019_333_9, 0.119_192, 0.950_304_1],
 ];
-const XYZ_TO_RGB: [[f32; 3]; 3] = [
+pub(crate) const XYZ_TO_RGB: [[f32; 3]; 3] = [
     [3.240_454_2, -1.537_138_5, -0.498_531_4],
     [-0.969_266, 1.876_010_8, 0.041_556],
     [0.055_643_4, -0.204_025_9, 1.057_225_2],
 ];
-const BRADFORD: [[f32; 3]; 3] = [
+pub(crate) const BRADFORD: [[f32; 3]; 3] = [
     [0.8951, 0.2664, -0.1614],
     [-0.7502, 1.7135, 0.0367],
     [0.0389, -0.0685, 1.0296],
 ];
-const BRADFORD_INV: [[f32; 3]; 3] = [
+pub(crate) const BRADFORD_INV: [[f32; 3]; 3] = [
     [0.986_992_9, -0.147_054_3, 0.159_962_7],
     [0.432_305_3, 0.518_360_3, 0.049_291_2],
     [-0.008_528_7, 0.040_042_8, 0.968_486_7],
 ];
-const D65_XYZ: [f32; 3] = [0.95047, 1.0, 1.08883];
+pub(crate) const D65_XYZ: [f32; 3] = [0.95047, 1.0, 1.08883];
 
-fn mul3(matrix: [[f32; 3]; 3], vector: [f32; 3]) -> [f32; 3] {
+pub(crate) fn mul3(matrix: [[f32; 3]; 3], vector: [f32; 3]) -> [f32; 3] {
     [
         matrix[0][0] * vector[0] + matrix[0][1] * vector[1] + matrix[0][2] * vector[2],
         matrix[1][0] * vector[0] + matrix[1][1] * vector[1] + matrix[1][2] * vector[2],
@@ -1420,7 +1476,7 @@ fn mul3(matrix: [[f32; 3]; 3], vector: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-fn adaptation_gains(source_xyz: [f32; 3], target_xyz: [f32; 3]) -> [f32; 3] {
+pub(crate) fn adaptation_gains(source_xyz: [f32; 3], target_xyz: [f32; 3]) -> [f32; 3] {
     let source = mul3(BRADFORD, source_xyz);
     let target = mul3(BRADFORD, target_xyz);
     [
@@ -1430,7 +1486,7 @@ fn adaptation_gains(source_xyz: [f32; 3], target_xyz: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-fn apply_bradford_gains(rgb: [f32; 3], gains: [f32; 3]) -> [f32; 3] {
+pub(crate) fn apply_bradford_gains(rgb: [f32; 3], gains: [f32; 3]) -> [f32; 3] {
     let xyz = mul3(RGB_TO_XYZ, rgb);
     let mut lms = mul3(BRADFORD, xyz);
     for c in 0..3 {
@@ -1439,7 +1495,7 @@ fn apply_bradford_gains(rgb: [f32; 3], gains: [f32; 3]) -> [f32; 3] {
     mul3(XYZ_TO_RGB, mul3(BRADFORD_INV, lms))
 }
 
-fn cct_white_xyz(kelvin: f64) -> [f32; 3] {
+pub(crate) fn cct_white_xyz(kelvin: f64) -> [f32; 3] {
     let t = kelvin.clamp(1667.0, 25_000.0);
     let x = if t <= 4000.0 {
         -0.266_123_9e9 / t.powi(3) - 0.234_358e6 / t.powi(2) + 0.877_695_6e3 / t + 0.179_91
@@ -1456,7 +1512,7 @@ fn cct_white_xyz(kelvin: f64) -> [f32; 3] {
     [(x / y) as f32, 1.0, ((1.0 - x - y) / y) as f32]
 }
 
-fn splitmix64(mut value: u64) -> u64 {
+pub(crate) fn splitmix64(mut value: u64) -> u64 {
     value = value.wrapping_add(0x9e3779b97f4a7c15);
     value = (value ^ (value >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
     value = (value ^ (value >> 27)).wrapping_mul(0x94d049bb133111eb);
