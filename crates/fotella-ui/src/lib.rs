@@ -13,12 +13,16 @@
 //!
 //! [`theme`] is Picasa's palette, sampled from the captures; [`metrics`] is
 //! every size, computed from the window; [`icons`] is the button icon set,
-//! drawn in code; [`prefs`] holds the two presentation toggles.
+//! drawn in code; [`prefs`] holds the two presentation toggles. [`surface`]
+//! reads what the live window's presentation surface declares to the
+//! compositor, which decides whether the display path is managed; [`display`]
+//! holds the managed display state and encodes the lightbox for the monitor.
 //!
 //! See the ratified design in the vault at
 //! `Areas/Work/Projects/Fotella/Design/2026-10-15-Ratified-Design-and-Build-Plan.md`.
 
 pub mod bench;
+pub mod display;
 pub mod edit;
 pub mod gallery;
 pub mod grid;
@@ -27,4 +31,5 @@ pub mod loader;
 pub mod metrics;
 pub mod photo_grid;
 pub mod prefs;
+pub mod surface;
 pub mod theme;

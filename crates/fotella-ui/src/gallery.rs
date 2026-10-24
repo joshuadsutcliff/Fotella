@@ -262,6 +262,10 @@ pub struct Config {
     /// Writes a scripted screenshot, RGBA at the given pixel size, as an
     /// image file. The app supplies it, keeping codecs out of this crate.
     pub snapshot: Option<Snapshot>,
+    /// The managed display path: the governor display frames lease from and
+    /// the platform profile adapter. `None` shows the version 1 sRGB bytes as
+    /// rendered and reports that no display adapter is configured.
+    pub display: Option<crate::display::DisplayConfig>,
 }
 
 /// The performance settings as loaded, for [`Config::performance`].
@@ -509,7 +513,9 @@ type Histogram = [[u32; HIST_BINS]; 3];
 /// What one preview render produced, on its worker thread.
 #[derive(Debug)]
 struct Render {
-    image: Decoded,
+    /// The stage image, encoded for the display when a display path is
+    /// configured, or why the hand-off refused it.
+    shown: Result<Thumb, String>,
     mean: f64,
     hash: u64,
     ms: f64,
@@ -711,6 +717,10 @@ enum Message {
     Perf(PerfSet),
     /// A scripted screenshot came back.
     Shot(PathBuf, Arc<window::Screenshot>),
+    /// The live window's surface declaration, or why it could not be read.
+    Surface(Result<crate::surface::SurfaceDeclaration, String>),
+    /// The window moved; its top left in logical points.
+    Moved(iced::Point),
 }
 
 struct Gallery {
@@ -798,6 +808,8 @@ struct Gallery {
     reveal: Option<usize>,
     /// The installed font families, loaded when the Text tool first opens.
     fonts: Option<Vec<String>>,
+    /// The managed display state, when the app configured one.
+    display: Option<crate::display::DisplayRuntime>,
 }
 
 impl Gallery {
@@ -839,6 +851,10 @@ impl Gallery {
                 folder_of[i] = f;
             }
         }
+        let display = config
+            .display
+            .clone()
+            .map(crate::display::DisplayRuntime::new);
         let mut g = Gallery {
             config,
             slots: vec![Slot::Empty; n],
@@ -889,6 +905,7 @@ impl Gallery {
             shot: None,
             reveal: None,
             fonts: None,
+            display,
         };
         g.refilter();
         let scale = window::latest()
@@ -912,7 +929,10 @@ impl Gallery {
             Some(_) if n > 0 => g.open(0),
             _ => Task::none(),
         };
-        (g, Task::batch([turns, scale, task]))
+        // Read what the live surface declares before deciding the display
+        // path is managed; until then the display is an sRGB fallback.
+        let surface = g.probe_surface();
+        (g, Task::batch([turns, scale, surface, task]))
     }
 
     fn layout(&self) -> Sections {
@@ -1116,6 +1136,29 @@ impl Gallery {
             self.perf_note,
             self.config.performance.path.as_ref().map_or("none".into(), |p| p.display().to_string()),
         );
+        for row in self.display_rows() {
+            println!("EDIT {step} display {row}");
+        }
+    }
+
+    /// Read the live window's surface declaration. iced configures the
+    /// swapchain on its first present, so a read at startup can see the
+    /// layer's defaults; it is read again after each lightbox render, and
+    /// the path changes only when the verdict does.
+    fn probe_surface(&self) -> Task<Message> {
+        if self.display.is_none() {
+            return Task::none();
+        }
+        window::latest()
+            .and_then(|id| window::run(id, |w| crate::surface::probe(w)))
+            .map(Message::Surface)
+    }
+
+    /// The display path's backend rows, for the panel and the `perf` verb.
+    pub(super) fn display_rows(&self) -> Vec<String> {
+        self.display
+            .as_ref()
+            .map_or_else(crate::display::unconfigured_rows, |d| d.rows())
     }
 
     /// The grid position showing entry `i`, if it is shown.
@@ -1689,24 +1732,52 @@ impl Gallery {
                             lb.proxies.insert(0, p);
                             lb.proxies.truncate(2);
                         }
-                        lb.image = Some(Ok(to_thumb(r.image)));
+                        // A frame the hand-off refuses is not shown: the
+                        // stage shows the refusal, the small preview and an
+                        // effect tile are left out, and each is reported.
+                        let mut refused = Vec::new();
+                        lb.image = Some(r.shown.map_err(|e| {
+                            refused.push(format!("stage: {e}"));
+                            format!("display frame refused: {e}")
+                        }));
+                        let handoff = self.display.as_ref().map(|d| d.handoff());
+                        let shown = |d: Decoded| match &handoff {
+                            Some(h) => h.thumb(d),
+                            None => Ok(to_thumb(d)),
+                        };
                         lb.mean = r.mean;
                         lb.hash = r.hash;
                         lb.render_ms = r.ms;
                         lb.histogram = Some(r.histogram);
-                        lb.small = Some(to_thumb(r.small));
+                        lb.small = match shown(r.small) {
+                            Ok(t) => Some(t),
+                            Err(e) => {
+                                refused.push(format!("small preview: {e}"));
+                                None
+                            }
+                        };
                         lb.effects = r
                             .effects
                             .into_iter()
-                            .map(|(e, d)| (e, to_thumb(d)))
+                            .filter_map(|(i, d)| match shown(d) {
+                                Ok(t) => Some((i, t)),
+                                Err(e) => {
+                                    refused.push(format!("effect tile {}: {e}", EFFECTS[i].0));
+                                    None
+                                }
+                            })
                             .collect();
+                        if let Some(d) = self.display.as_mut() {
+                            d.refused = refused;
+                        }
                     }
                     None => lb.image = Some(Err("preview render thread died".into())),
                 }
-                if lb.dirty {
-                    return self.render();
+                let surface = self.probe_surface();
+                if self.lightbox.as_ref().is_some_and(|lb| lb.dirty) {
+                    return Task::batch([surface, self.render()]);
                 }
-                self.script_idle()
+                Task::batch([surface, self.script_idle()])
             }
             Message::Undo => self.undo(),
             Message::Redo => self.redo(),
@@ -1904,6 +1975,49 @@ impl Gallery {
                 // the status line, so it is seen once the panel closes.
                 if note.contains("Could not save") || note.contains("not applied") {
                     self.status = note;
+                }
+                Task::none()
+            }
+            Message::Surface(surface) => {
+                let Some(d) = self.display.as_mut() else {
+                    return Task::none();
+                };
+                if d.surface() == Some(&surface) {
+                    return Task::none();
+                }
+                match &surface {
+                    Ok(s) => println!("EDIT surface {}", s.line()),
+                    Err(e) => println!("EDIT surface unreadable={e:?}"),
+                }
+                let changed = d.set_surface(surface);
+                for row in d.rows() {
+                    println!("EDIT display {row}");
+                }
+                if changed && self.lightbox.is_some() {
+                    return self.render();
+                }
+                Task::none()
+            }
+            Message::Moved(at) => {
+                let (x, y) = (
+                    f64::from(at.x + self.window.width / 2.0),
+                    f64::from(at.y + self.window.height / 2.0),
+                );
+                let Some(d) = self.display.as_mut() else {
+                    return Task::none();
+                };
+                if !d.window_moved(x, y) {
+                    return Task::none();
+                }
+                println!(
+                    "EDIT display moved centre={x:.0},{y:.0} resolutions={}",
+                    d.resolutions()
+                );
+                for row in d.rows() {
+                    println!("EDIT display {row}");
+                }
+                if self.lightbox.is_some() {
+                    return self.render();
                 }
                 Task::none()
             }
@@ -2116,6 +2230,7 @@ impl Gallery {
             .collect();
         let serial = lb.serial;
         let source_id = lb.source_id;
+        let handoff = self.display.as_ref().map(|d| d.handoff());
         let (tx, rx) = oneshot::channel();
         std::thread::spawn(move || {
             let (proxy, built) = match proxy {
@@ -2156,12 +2271,22 @@ impl Gallery {
                     ))
                 })
                 .collect();
+            let mean = mean_rgb(&image.rgba);
+            let hash = fnv1a(&image.rgba);
+            let histogram = histogram(&image.rgba);
+            // The stage image is encoded for the display here, off the UI
+            // thread. The mean, hash and histogram describe the rendered sRGB
+            // pixels, before the display transform.
+            let shown = match &handoff {
+                Some(h) => h.thumb(image),
+                None => Ok(to_thumb(image)),
+            };
             let _ = tx.send(Arc::new(Render {
-                mean: mean_rgb(&image.rgba),
-                hash: fnv1a(&image.rgba),
+                mean,
+                hash,
                 ms,
-                histogram: histogram(&image.rgba),
-                image,
+                histogram,
+                shown,
                 small,
                 effects,
                 proxy: built,
@@ -3824,6 +3949,11 @@ impl Gallery {
         let mut subs = vec![
             keyboard::listen().map(Message::Key),
             window::resize_events().map(|(_, size)| Message::Resized(size)),
+            // A move may cross to another monitor, whose profile differs.
+            event::listen_with(|e, _, _| match e {
+                Event::Window(window::Event::Moved(at)) => Some(Message::Moved(at)),
+                _ => None,
+            }),
         ];
         if self.pending > 0 || self.settle > 0 || self.shot.is_some() {
             subs.push(window::frames().map(|_| Message::Frame));
@@ -4639,7 +4769,7 @@ fn histogram(rgba: &[u8]) -> Box<Histogram> {
     h
 }
 
-fn to_thumb(d: Decoded) -> Thumb {
+pub(crate) fn to_thumb(d: Decoded) -> Thumb {
     Thumb {
         handle: Handle::from_rgba(d.width, d.height, Bytes::from(d.rgba)),
         width: d.width,
@@ -4725,8 +4855,142 @@ mod tests {
             },
             window: None,
             snapshot: None,
+            display: None,
         })
         .0
+    }
+
+    /// Two fake displays, sRGB left of x = 1000 and Display P3 right of it.
+    struct TwoDisplays;
+
+    impl fotella_image::display::DisplayProfileSource for TwoDisplays {
+        fn name(&self) -> &'static str {
+            "test"
+        }
+        fn display_at(
+            &self,
+            x: f64,
+            y: f64,
+        ) -> Result<fotella_image::display::DisplayId, fotella_image::display::DisplayProfileError>
+        {
+            use fotella_image::display::{DisplayId, DisplayProfileError};
+            match x {
+                x if (0.0..1000.0).contains(&x) => Ok(DisplayId(1)),
+                x if (1000.0..2000.0).contains(&x) => Ok(DisplayId(2)),
+                _ => Err(DisplayProfileError::NoDisplayAt { x, y }),
+            }
+        }
+        fn main_display(
+            &self,
+        ) -> Result<fotella_image::display::DisplayId, fotella_image::display::DisplayProfileError>
+        {
+            Ok(fotella_image::display::DisplayId(1))
+        }
+        fn profile_bytes(
+            &self,
+            display: fotella_image::display::DisplayId,
+        ) -> Result<Vec<u8>, fotella_image::display::DisplayProfileError> {
+            use fotella_image::{BuiltinProfile, Profile};
+            let which = if display.0 == 1 {
+                BuiltinProfile::Srgb
+            } else {
+                BuiltinProfile::DisplayP3
+            };
+            Ok(Profile::builtin(which).icc_bytes().to_vec())
+        }
+    }
+
+    /// The display path starts as an sRGB fallback, turns managed only when
+    /// the live surface declares no colour match and a compositor measurement
+    /// covers it, stays a fallback for a declared colour space, and reloads
+    /// the profile when a move crosses to another display. The measurement
+    /// here is injected by the test; the shipped table is empty, which the
+    /// first half checks stays a fallback naming the compositor step.
+    #[test]
+    fn the_display_path_follows_the_surface_and_the_monitor() {
+        let declared = |colorspace: Option<&str>| crate::surface::SurfaceDeclaration {
+            layer_class: "CAMetalLayer".into(),
+            pixel_format: 80,
+            colorspace: colorspace.map(Into::into),
+            extended_dynamic_range: false,
+            window_colorspace: None,
+            display: Some(1),
+        };
+        let mut shipped = crate::display::DisplayRuntime::new(crate::display::DisplayConfig {
+            governor: fotella_core::MemoryGovernor::new(16 << 20).unwrap(),
+            source: Arc::new(TwoDisplays),
+            compositor: crate::surface::COMPOSITOR_OBSERVATIONS.to_vec(),
+        });
+        let _ = shipped.set_surface(Ok(declared(None)));
+        let rows = shipped.rows();
+        println!("{rows:#?}");
+        assert!(
+            rows[0].starts_with(&format!(
+                "Display: sRGB fallback ({}: the compositor step is unmeasured: the layer declares no colour match",
+                crate::surface::PLATFORM
+            )),
+            "{rows:?}"
+        );
+        assert!(rows[3].starts_with("Grid thumbnails: sRGB bytes, the same as the sRGB fallback"), "{rows:?}");
+        assert!(rows[4].starts_with("Display memory: colour transform tables 65536 bytes estimated, not leased"));
+
+        let mut config = Gallery::new(Config {
+            title: String::new(),
+            entries: Vec::new(),
+            folders: Vec::new(),
+            loader: Arc::new(Budgeted(std::sync::Mutex::new(64))),
+            edits: Arc::new(NoEdits),
+            workers: 1,
+            smoke: false,
+            edit_script: Vec::new(),
+            prefs_path: None,
+            performance: Performance::default(),
+            window: Some((800.0, 600.0)),
+            snapshot: None,
+            display: Some(crate::display::DisplayConfig {
+                governor: fotella_core::MemoryGovernor::new(16 << 20).unwrap(),
+                source: Arc::new(TwoDisplays),
+                compositor: vec![crate::surface::CompositorObservation {
+                    platform: crate::surface::PLATFORM,
+                    pixel_format: 80,
+                    record: "test: injected, not a measurement",
+                }],
+            }),
+        });
+        let g = &mut config.0;
+        let rows = g.display_rows();
+        assert!(
+            rows[0].contains(": the window's surface declaration has not been read yet"),
+            "{rows:?}"
+        );
+        assert!(rows[0].starts_with("Display: sRGB fallback ("), "{rows:?}");
+
+        let _ = g.update(Message::Surface(Ok(declared(Some("kCGColorSpaceSRGB")))));
+        let rows = g.display_rows();
+        assert!(rows[0].contains(": the surface is colour-matched"), "{rows:?}");
+
+        let _ = g.update(Message::Surface(Ok(declared(None))));
+        let rows = g.display_rows();
+        assert_eq!(rows[0], "Display: managed (sRGB IEC61966-2.1, display 1)");
+        assert_eq!(rows[1], "Display transform: CPU, matrix-shaper");
+        assert!(rows[3].starts_with("Grid thumbnails: unmanaged"), "{rows:?}");
+
+        // The window's top left at x = 1200 puts its centre on display 2.
+        let _ = g.update(Message::Moved(iced::Point::new(1200.0, 100.0)));
+        let rows = g.display_rows();
+        assert_eq!(rows[0], "Display: managed (Display P3, display 2)", "{rows:?}");
+        let _ = g.update(Message::Moved(iced::Point::new(100.0, 100.0)));
+        assert_eq!(g.display_rows()[0], "Display: managed (sRGB IEC61966-2.1, display 1)");
+
+        // The window's own screen is display 2: its profile, without a move.
+        let _ = g.update(Message::Surface(Ok(crate::surface::SurfaceDeclaration {
+            display: Some(2),
+            ..declared(None)
+        })));
+        assert_eq!(g.display_rows()[0], "Display: managed (Display P3, display 2)");
+
+        let _ = g.update(Message::Surface(Err("no layer".into())));
+        assert!(g.display_rows()[0].contains("surface declaration unreadable: no layer"));
     }
 
     #[test]
@@ -4766,6 +5030,7 @@ mod tests {
             },
             window: None,
             snapshot: None,
+            display: None,
         });
         g.visible = Visible {
             width: 900.0,
@@ -4862,6 +5127,7 @@ mod tests {
             },
             window: None,
             snapshot: None,
+            display: None,
         });
         let named = |n| Key::Named(n);
         let _ = g.update(press(Key::Character(",".into()), true));
@@ -5046,6 +5312,7 @@ mod tests {
             performance: Performance::default(),
             window: None,
             snapshot: None,
+            display: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -5125,6 +5392,7 @@ mod tests {
             performance: Performance::default(),
             window: None,
             snapshot: None,
+            display: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -5332,6 +5600,7 @@ mod tests {
             performance: Performance::default(),
             window: None,
             snapshot: None,
+            display: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -5369,6 +5638,7 @@ mod tests {
             performance: Performance::default(),
             window: None,
             snapshot: None,
+            display: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -5674,6 +5944,7 @@ mod tests {
             performance: Performance::default(),
             window: None,
             snapshot: None,
+            display: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -5713,6 +5984,7 @@ mod tests {
             performance: Performance::default(),
             window: None,
             snapshot: None,
+            display: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -6241,6 +6513,7 @@ mod tests {
             performance: Performance::default(),
             window: None,
             snapshot: None,
+            display: None,
         });
         let mut lines = Vec::new();
         for size in [Size::new(1280.0, 800.0), Size::new(2560.0, 1440.0)] {
@@ -6281,6 +6554,7 @@ mod tests {
             performance: Performance::default(),
             window: None,
             snapshot: None,
+            display: None,
         })
         .0
     }
@@ -6422,6 +6696,7 @@ mod tests {
             performance: Performance::default(),
             window: None,
             snapshot: None,
+            display: None,
         });
         g.visible = Visible {
             width: 900.0,
@@ -6524,7 +6799,7 @@ mod tests {
         let _ = g.update(Message::Rendered(
             serial,
             Some(Arc::new(Render {
-                image: px(4),
+                shown: Ok(to_thumb(px(4))),
                 mean: 0.0,
                 hash: 0,
                 ms: 0.0,
@@ -6538,5 +6813,64 @@ mod tests {
         assert_eq!(width(g.strip_thumb(lb(&g), 1)), Some(2), "the slot");
         g.slots[1] = Slot::Empty;
         assert!(g.strip_thumb(lb(&g), 1).is_none());
+    }
+
+    /// A governor too small for any display frame refuses the stage, the
+    /// small preview and an effect tile through the real hand-off. None of
+    /// them is shown as the renderer's untransformed bytes: the stage holds
+    /// the refusal, the small preview and the tile are absent, the report
+    /// names all three, and no lease is left open.
+    #[test]
+    fn a_refused_display_frame_is_reported_and_not_shown() {
+        let mut g = two_ready(Arc::new(Memory(Default::default())), 1);
+        let governor = fotella_core::MemoryGovernor::new(1).unwrap();
+        g.display = Some(crate::display::DisplayRuntime::new(crate::display::DisplayConfig {
+            governor: governor.clone(),
+            source: Arc::new(TwoDisplays),
+            compositor: Vec::new(),
+        }));
+        let _ = g.open(0);
+        let serial = g.lightbox.as_ref().unwrap().serial;
+        let px = |w: u32| Decoded {
+            width: w,
+            height: 1,
+            rgba: vec![9; 4 * w as usize],
+        };
+        // The stage is encoded on the render thread; the same hand-off.
+        let stage = g.display.as_ref().unwrap().handoff().thumb(px(4));
+        assert!(stage.is_err(), "a one-byte budget refuses a 16-byte frame");
+        let tile = EFFECTS
+            .iter()
+            .position(|(name, _)| !name.is_empty())
+            .expect("an effect");
+        let _ = g.update(Message::Rendered(
+            serial,
+            Some(Arc::new(Render {
+                shown: stage,
+                mean: 0.0,
+                hash: 0,
+                ms: 0.0,
+                histogram: Box::new([[0; HIST_BINS]; 3]),
+                small: px(7),
+                effects: vec![(tile, px(5))],
+                proxy: None,
+            })),
+        ));
+        let lb = g.lightbox.as_ref().unwrap();
+        let shown = lb.image.as_ref().expect("a render result");
+        let Err(why) = shown else {
+            panic!("the stage shows a frame the hand-off refused");
+        };
+        assert!(why.starts_with("display frame refused: display frame: memory request"), "{why}");
+        assert!(lb.small.is_none(), "the small preview is not shown untransformed");
+        assert!(lb.effects.is_empty(), "the effect tile is not shown untransformed");
+        let rows = g.display_rows();
+        println!("{rows:#?}");
+        let transform = &rows[1];
+        assert!(transform.contains("last render refused 3 frames, not shown"), "{transform}");
+        for surface in ["stage: ", "small preview: ", &format!("effect tile {}: ", EFFECTS[tile].0)] {
+            assert!(transform.contains(surface), "{surface} missing from {transform}");
+        }
+        assert!(governor.snapshot().is_settled(), "a refusal leaves no lease open");
     }
 }

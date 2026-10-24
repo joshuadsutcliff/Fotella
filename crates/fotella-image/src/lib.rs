@@ -41,6 +41,7 @@
 
 pub mod colour;
 pub mod decode;
+pub mod display;
 pub mod error;
 pub mod ext;
 pub mod float;
@@ -51,7 +52,8 @@ pub mod tiled;
 
 pub use colour::{
     decode_working_bytes, decode_working_file, BuiltinProfile, ColourError, Profile, ProfileInfo,
-    ProfileSpace, SourceColour, Transform, WorkingDecode,
+    MatrixShaper, ProfileCharacter, ProfileSpace, RawCurve, SourceColour, TransferCurve, Transform,
+    WorkingDecode,
 };
 pub use decode::{decode_bytes, decode_file, decode_file_governed, DecodedImage};
 pub use error::{ImageError, Result};

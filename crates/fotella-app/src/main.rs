@@ -240,6 +240,15 @@ fn main() -> Result<()> {
         },
         window: args.window,
         snapshot: Some(save_png),
+        // The managed display path leases its frames from the same governor
+        // and finds the monitor profile through the platform adapter. It is
+        // managed only for a surface a recorded compositor measurement
+        // covers; the shipped table is empty, so this reports a fallback.
+        display: Some(fotella_ui::display::DisplayConfig {
+            governor: memory_governor.clone(),
+            source: Arc::from(fotella_image::display::platform_source()),
+            compositor: fotella_ui::surface::COMPOSITOR_OBSERVATIONS.to_vec(),
+        }),
     })?;
 
     println!("sidecar parses: {}", edits.parses());

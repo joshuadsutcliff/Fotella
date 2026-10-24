@@ -289,6 +289,236 @@ impl Profile {
     pub fn info(&self) -> &ProfileInfo {
         &self.info
     }
+
+    /// The profile's transfer curves and colorants, for a display report.
+    /// The colorants are the profile's own tags, which ICC adapts to the D50
+    /// connection space, so they compare against another profile's colorants
+    /// and not against published D65 chromaticities.
+    pub fn character(&self) -> ProfileCharacter {
+        let xy = |c: &moxcms::Xyzd| {
+            let sum = c.x + c.y + c.z;
+            if sum > 0.0 {
+                [c.x / sum, c.y / sum]
+            } else {
+                [0.0, 0.0]
+            }
+        };
+        let p = &self.inner;
+        let trcs = match self.info.space {
+            ProfileSpace::Rgb => [&p.red_trc, &p.green_trc, &p.blue_trc],
+            ProfileSpace::Grey => [&p.gray_trc, &p.gray_trc, &p.gray_trc],
+        };
+        let has_luts = p.lut_a_to_b_colorimetric.is_some()
+            || p.lut_a_to_b_perceptual.is_some()
+            || p.lut_b_to_a_colorimetric.is_some();
+        ProfileCharacter {
+            transfer: trcs.map(|t| t.as_ref().map(TransferCurve::of)),
+            red_xy: xy(&p.red_colorant),
+            green_xy: xy(&p.green_colorant),
+            blue_xy: xy(&p.blue_colorant),
+            has_luts,
+        }
+    }
+}
+
+/// The raw matrix-shaper tags of an RGB profile: what an independent
+/// reference implementation needs to evaluate the profile without the engine.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatrixShaper {
+    /// Red, green and blue colorant XYZ, D50-adapted, as columns in that
+    /// order: `colorants[c]` is colorant `c`.
+    pub colorants: [[f64; 3]; 3],
+    /// Red, green and blue transfer curves, encoded value to linear.
+    pub curves: [RawCurve; 3],
+}
+
+/// A transfer curve's raw tag data.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RawCurve {
+    /// ICC parametric curve parameters, `g` first.
+    Parametric(Vec<f32>),
+    /// Sampled curve: an empty table is identity, one entry a u8.8 gamma,
+    /// more entries an evenly spaced table normalised to 65535.
+    Sampled(Vec<u16>),
+}
+
+impl Profile {
+    /// The matrix-shaper tags, when this is an RGB profile with colorants
+    /// and three curves and no lookup tables the engine would prefer.
+    pub fn matrix_shaper(&self) -> Option<MatrixShaper> {
+        let p = &self.inner;
+        if self.info.space != ProfileSpace::Rgb || self.character().has_luts {
+            return None;
+        }
+        let raw = |t: &Option<ToneReprCurve>| match t.as_ref()? {
+            ToneReprCurve::Parametric(v) => Some(RawCurve::Parametric(v.clone())),
+            ToneReprCurve::Lut(v) => Some(RawCurve::Sampled(v.clone())),
+        };
+        let xyz = |c: &moxcms::Xyzd| [c.x, c.y, c.z];
+        Some(MatrixShaper {
+            colorants: [xyz(&p.red_colorant), xyz(&p.green_colorant), xyz(&p.blue_colorant)],
+            curves: [raw(&p.red_trc)?, raw(&p.green_trc)?, raw(&p.blue_trc)?],
+        })
+    }
+
+    /// Build a display-class matrix-shaper profile from its tags, for
+    /// fixtures that need a monitor profile other than sRGB. The bytes go
+    /// through [`Profile::parse`], so the result is validated like any
+    /// profile read from a file or the system.
+    pub fn from_matrix_shaper(description: &str, tags: &MatrixShaper) -> std::result::Result<Self, ColourError> {
+        let mut p = ColorProfile::new_srgb();
+        p.profile_class = ProfileClass::DisplayDevice;
+        let xyz = |c: [f64; 3]| moxcms::Xyzd { x: c[0], y: c[1], z: c[2] };
+        p.red_colorant = xyz(tags.colorants[0]);
+        p.green_colorant = xyz(tags.colorants[1]);
+        p.blue_colorant = xyz(tags.colorants[2]);
+        let curve = |c: &RawCurve| match c {
+            RawCurve::Parametric(v) => ToneReprCurve::Parametric(v.clone()),
+            RawCurve::Sampled(v) => ToneReprCurve::Lut(v.clone()),
+        };
+        p.red_trc = Some(curve(&tags.curves[0]));
+        p.green_trc = Some(curve(&tags.curves[1]));
+        p.blue_trc = Some(curve(&tags.curves[2]));
+        p.cicp = None;
+        p.description = Some(ProfileText::PlainString(description.into()));
+        let mut bytes = p.encode().map_err(|e| ColourError::Malformed {
+            reason: e.to_string(),
+        })?;
+        bytes[24..36].copy_from_slice(&BUILTIN_PROFILE_DATE);
+        Self::parse(&bytes)
+    }
+}
+
+/// One channel's transfer curve, as the profile states it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TransferCurve {
+    /// An ICC parametric curve: its function type's parameters, `g` first.
+    Parametric(Vec<f32>),
+    /// A sampled curve with this many entries. One entry is a pure gamma
+    /// encoded as u8.8, given in `gamma`.
+    Sampled {
+        /// Number of samples.
+        entries: usize,
+        /// The exponent, when the curve is a single-entry gamma.
+        gamma: Option<f32>,
+    },
+}
+
+impl TransferCurve {
+    fn of(curve: &ToneReprCurve) -> Self {
+        match curve {
+            ToneReprCurve::Parametric(params) => Self::Parametric(params.clone()),
+            ToneReprCurve::Lut(samples) => Self::Sampled {
+                entries: samples.len(),
+                gamma: (samples.len() == 1).then(|| f32::from(samples[0]) / 256.0),
+            },
+        }
+    }
+
+    /// Whether this is the sRGB piecewise curve: ICC parametric type 3 with
+    /// the IEC 61966-2.1 constants, to four decimal places.
+    pub fn is_srgb(&self) -> bool {
+        const SRGB: [f32; 5] = [2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045];
+        match self {
+            Self::Parametric(p) if p.len() == 5 => {
+                p.iter().zip(SRGB).all(|(a, b)| (a - b).abs() < 1e-4)
+            }
+            _ => false,
+        }
+    }
+}
+
+impl std::fmt::Display for TransferCurve {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            _ if self.is_srgb() => write!(f, "sRGB piecewise"),
+            Self::Parametric(p) if p.len() == 1 => write!(f, "gamma {:.4}", p[0]),
+            Self::Parametric(p) => write!(f, "parametric {p:?}"),
+            Self::Sampled {
+                gamma: Some(g), ..
+            } => write!(f, "gamma {g:.4}"),
+            Self::Sampled { entries, .. } => write!(f, "sampled, {entries} entries"),
+        }
+    }
+}
+
+/// What a profile says about its transfer and gamut.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProfileCharacter {
+    /// Red, green and blue transfer curves. A grey profile repeats its one
+    /// curve. `None` where the profile has no curve tag (a LUT profile).
+    pub transfer: [Option<TransferCurve>; 3],
+    /// Red colorant chromaticity, D50-adapted.
+    pub red_xy: [f64; 2],
+    /// Green colorant chromaticity, D50-adapted.
+    pub green_xy: [f64; 2],
+    /// Blue colorant chromaticity, D50-adapted.
+    pub blue_xy: [f64; 2],
+    /// Whether the profile carries A2B or B2A lookup tables. The engine then
+    /// prefers the tables over the matrix and curves.
+    pub has_luts: bool,
+}
+
+impl ProfileCharacter {
+    /// The largest chromaticity distance between this profile's colorants
+    /// and `other`'s.
+    pub fn colorant_distance(&self, other: &ProfileCharacter) -> f64 {
+        [
+            (self.red_xy, other.red_xy),
+            (self.green_xy, other.green_xy),
+            (self.blue_xy, other.blue_xy),
+        ]
+        .iter()
+        .map(|(a, b)| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt())
+        .fold(0.0, f64::max)
+    }
+
+    /// The built-in profile whose colorants lie within 0.005 in xy of these,
+    /// if one does. Gamut only: the transfer is reported separately.
+    pub fn nearest_gamut(&self) -> Option<BuiltinProfile> {
+        [BuiltinProfile::Srgb, BuiltinProfile::DisplayP3]
+            .into_iter()
+            .find(|b| self.colorant_distance(&Profile::builtin(*b).character()) < 0.005)
+    }
+}
+
+impl std::fmt::Display for ProfileCharacter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let curve = |c: &Option<TransferCurve>| {
+            c.as_ref()
+                .map_or_else(|| "none".to_owned(), ToString::to_string)
+        };
+        if self.transfer[0] == self.transfer[1] && self.transfer[1] == self.transfer[2] {
+            write!(f, "transfer {}", curve(&self.transfer[0]))?;
+        } else {
+            write!(
+                f,
+                "transfer R {} / G {} / B {}",
+                curve(&self.transfer[0]),
+                curve(&self.transfer[1]),
+                curve(&self.transfer[2])
+            )?;
+        }
+        let gamut = match self.nearest_gamut() {
+            Some(BuiltinProfile::Srgb) => "sRGB primaries",
+            Some(BuiltinProfile::DisplayP3) => "Display P3 primaries",
+            _ => "custom primaries",
+        };
+        write!(
+            f,
+            "; {gamut} (D50 xy R {:.4},{:.4} G {:.4},{:.4} B {:.4},{:.4})",
+            self.red_xy[0],
+            self.red_xy[1],
+            self.green_xy[0],
+            self.green_xy[1],
+            self.blue_xy[0],
+            self.blue_xy[1]
+        )?;
+        if self.has_luts {
+            write!(f, "; lookup tables present")?;
+        }
+        Ok(())
+    }
 }
 
 /// A conversion from one profile's encoding to another's, on `f32` samples
@@ -333,6 +563,28 @@ impl Transform {
     /// From linear Rec.709 into `profile`.
     pub fn from_working(profile: &Profile) -> std::result::Result<Self, ColourError> {
         Self::new(Profile::builtin(BuiltinProfile::LinearRec709), profile)
+    }
+
+    /// Convert interleaved RGB `f32` samples from an RGB source into `dst`,
+    /// without allocating. `dst` must be as long as `src`. Non-finite results
+    /// become 0, as in [`Self::convert_rgb`].
+    pub fn convert_flat(&self, src: &[f32], dst: &mut [f32]) -> std::result::Result<(), ColourError> {
+        if self.grey_source {
+            return Err(ColourError::Unsupported {
+                reason: "convert_flat takes an RGB source".into(),
+            });
+        }
+        self.executor
+            .transform(src, dst)
+            .map_err(|e| ColourError::Transform {
+                reason: e.to_string(),
+            })?;
+        for c in dst.iter_mut() {
+            if !c.is_finite() {
+                *c = 0.0;
+            }
+        }
+        Ok(())
     }
 
     /// Convert RGB samples. For a grey source profile every pixel must have

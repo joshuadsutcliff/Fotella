@@ -19,6 +19,19 @@ fotella-edit = { path = "../fotella-edit" }
 # the honest backend resolution (GPU has no implementation yet).
 fotella-core = { path = "../fotella-core" }
 
+# The display transform: linear Rec.709 to the monitor profile, the ColorSync
+# adapter and the sRGB fallback (src/surface.rs and the settings panel). Already
+# in the graph through fotella-edit.
+fotella-image = { path = "../fotella-image" }
+# The live window's AppKit handle for the surface declaration probe
+# (src/surface.rs). Already in Cargo.lock at 0.6.2 through winit and wgpu.
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Reads the CAMetalLayer's pixel format and colour space from the live window
+# (src/surface.rs). Already in Cargo.lock at 0.6.5 through winit.
+objc2 = "0.6"
+
 [dev-dependencies]
 # The recorded fallback, used only by examples/egui_grid.rs so it never
 # enters the library's dependency graph. Held to 0.37; resolves 0.37.0.

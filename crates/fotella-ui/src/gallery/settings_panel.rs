@@ -7,7 +7,9 @@
 //! the cache holds so that can be checked. The budget caps the thumbnail
 //! cache only, not the whole program, and the panel says that too. The GPU
 //! choice carries `GPU_UNAVAILABLE_REASON` in its own button and, once
-//! chosen, in a line under the row: nothing is accelerated yet.
+//! chosen, in a line under the row: nothing is accelerated yet. The Display
+//! section reports the display path: managed or the sRGB fallback with its
+//! reason, the transform that runs, and the surface the window declares.
 
 use iced::widget::{button, column, container, mouse_area, opaque, row, space, text};
 use iced::{Alignment, Color, Element, Length};
@@ -224,6 +226,22 @@ impl Gallery {
             .into(),
         );
 
+        // The display path names the transform that actually runs and, on a
+        // fallback, why: one row each, as the backend report requires.
+        let display_rows = self.display_rows();
+        let mut display = column![].spacing(m.pad * 0.25);
+        for row in display_rows {
+            let warn = row.contains("fallback")
+                || row.contains("refused")
+                || row.contains("unreadable")
+                || row.contains("unmanaged");
+            display = display.push(
+                text(row)
+                    .size(m.text.small)
+                    .color(if warn { theme::WARN } else { theme::HIST_TEXT }),
+            );
+        }
+
         let saved_to = |what: &str, p: Option<&std::path::PathBuf>| match p {
             Some(p) => format!("{what} are saved to {}.", p.display()),
             None => format!("{what} are kept for this session only."),
@@ -245,6 +263,8 @@ impl Gallery {
             backend,
             budget,
             workers,
+            heading("Display"),
+            display,
         ]
         .spacing(m.pad);
         // The last change's outcome. A backend change is already spelled out
