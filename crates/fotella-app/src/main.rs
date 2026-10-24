@@ -189,13 +189,26 @@ fn main() -> Result<()> {
     println!("decode workers: {workers} (from {from})");
     let backend = settings.backend_selection();
     println!(
-        "compute backend: requested {:?}, active {:?}{}",
+        "compute backend: requested {:?}, thumbnails on {:?}{}",
         backend.requested,
         backend.active,
         backend
             .fallback_reason
             .map_or(String::new(), |r| format!(" ({r})"))
     );
+    // The display lookup table's device. It is armed only for a managed
+    // display, which needs a recorded compositor observation; until then
+    // the device is open and the table refuses with the fallback's reason.
+    let display_gpu = match settings.backend {
+        fotella_core::ComputeBackend::Cpu => {
+            Err("the app started with the CPU backend, so it opened no GPU device".to_string())
+        }
+        _ => fotella_gpu::GpuContext::new().map(Arc::new),
+    };
+    match &display_gpu {
+        Ok(g) => println!("GPU device: {}", g.adapter()),
+        Err(e) => println!("GPU device: none ({e})"),
+    }
 
     // One settings file for both halves of the toolbar settings menu.
     let prefs_path = args.prefs.unwrap_or(settings_path_for_prefs);
@@ -248,6 +261,7 @@ fn main() -> Result<()> {
             governor: memory_governor.clone(),
             source: Arc::from(fotella_image::display::platform_source()),
             compositor: fotella_ui::surface::COMPOSITOR_OBSERVATIONS.to_vec(),
+            gpu: display_gpu,
         }),
     })?;
 

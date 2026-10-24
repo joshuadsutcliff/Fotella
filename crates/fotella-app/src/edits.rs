@@ -44,7 +44,8 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use fotella_catalog::{is_export_directory, PicasaIni};
-use fotella_core::MemoryGovernor;
+use fotella_core::backend::{BackendRecord, NodeStage};
+use fotella_core::{ComputeBackend, MemoryGovernor};
 use fotella_edit::{EditStack, StackRecord};
 use fotella_export::{
     ensure_export_directory, export_rgba_with_metadata, ExportError, ExportFormat, MetadataPolicy,
@@ -69,6 +70,10 @@ pub struct SidecarEdits {
     parses: AtomicU64,
     /// The application's one memory governor.
     governor: MemoryGovernor,
+    /// The backend the settings request.
+    backend: Mutex<ComputeBackend>,
+    /// The nodes of the last export, as its executor recorded them.
+    last: Mutex<Option<BackendRecord>>,
 }
 
 type Slot = Arc<Mutex<Option<Entry>>>;
@@ -88,6 +93,8 @@ impl SidecarEdits {
             slots: Mutex::default(),
             parses: AtomicU64::new(0),
             governor,
+            backend: Mutex::new(ComputeBackend::Cpu),
+            last: Mutex::default(),
         }
     }
 
@@ -117,6 +124,8 @@ impl SidecarEdits {
         metadata: MetadataChoice,
     ) -> Result<PathBuf, String> {
         use fotella_image::tiled::Srgb8TileSource;
+        let request = self.request();
+        let mut nodes = BackendRecord::default();
         let (decoded, decode_lease) =
             fotella_image::decode_file_governed(photo, &self.governor).map_err(|e| e.to_string())?;
         let source_id = fotella_edit::source_fingerprint(photo).unwrap_or(0);
@@ -124,8 +133,14 @@ impl SidecarEdits {
         // cannot be read (Windows today) the planner sees none, so a job that
         // must spill is refused with `TemporaryDiskUnmeasured` instead of
         // filling the disk; a job that fits without spilling runs.
+        nodes.push(fotella_edit::decode_node(false, request));
         let measured = fotella_core::free_disk_bytes(&std::env::temp_dir());
-        write_export(photo, |out, format, policy| {
+        let backends = fotella_edit::Backends {
+            request,
+            gpu: Err("export runs the canonical CPU kernels"),
+            cost: fotella_edit::backend::NO_COST_MODEL,
+        };
+        let written = write_export(photo, |out, format, policy| {
             let failed = |e: fotella_edit::EditError| match e {
                 fotella_edit::EditError::ExportDestinationExists { .. } => Attempt::Exists,
                 other => Attempt::Failed(other.to_string()),
@@ -156,17 +171,30 @@ impl SidecarEdits {
                     })
                     .map_err(failed)?
             };
-            fotella_edit::execute_plan(
+            let done = fotella_edit::execute_plan_with(
                 record,
                 &plan,
                 &mut source,
                 source_id,
                 &self.governor,
                 Some(target),
+                &backends,
             )
             .map_err(failed)?;
+            nodes.nodes.truncate(1);
+            nodes.nodes.extend(done.nodes.nodes);
             Ok(())
-        }, metadata)
+        }, metadata)?;
+        self.keep(nodes);
+        Ok(written)
+    }
+
+    fn request(&self) -> ComputeBackend {
+        *self.backend.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn keep(&self, nodes: BackendRecord) {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(nodes);
     }
 
     /// How many times a sidecar has been parsed from disk. A save's own write
@@ -267,11 +295,12 @@ impl EditStore for SidecarEdits {
         stack: &EditStack,
         metadata: MetadataChoice,
     ) -> Result<PathBuf, String> {
+        let request = self.request();
         let d = decode(photo, u32::MAX)?;
         let source_id = fotella_edit::source_fingerprint(photo).unwrap_or(0);
         let (width, height, rgba) =
             fotella_edit::apply(stack, d.width, d.height, &d.rgba, source_id);
-        write_export(
+        let written = write_export(
             photo,
             |out, format, policy| {
                 match export_rgba_with_metadata(width, height, &rgba, format, out, policy) {
@@ -281,7 +310,22 @@ impl EditStore for SidecarEdits {
                 }
             },
             metadata,
-        )
+        )?;
+        let mut nodes = BackendRecord::default();
+        nodes.push(fotella_edit::decode_node(false, request));
+        nodes
+            .nodes
+            .extend(fotella_edit::record_v1(stack, d.width, d.height, NodeStage::Export, request).nodes);
+        self.keep(nodes);
+        Ok(written)
+    }
+
+    fn set_backend(&self, request: ComputeBackend) {
+        *self.backend.lock().unwrap_or_else(|e| e.into_inner()) = request;
+    }
+
+    fn last_backend_record(&self) -> Option<BackendRecord> {
+        self.last.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Dispatch on the stored render version: version 1 through the byte
@@ -977,6 +1021,44 @@ mod tests {
             assert_eq!((s.active_bytes, s.active_leases), (0, 0), "{label}");
             assert_eq!(s.granted_bytes, s.returned_bytes, "{label}");
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The export's backend report comes from the executor that ran it: a
+    /// decode row, one row per operation and the encode, all canonical CPU,
+    /// and under a GPU request each says export ignores the preference.
+    #[test]
+    fn an_export_records_its_nodes_for_the_backend_report() {
+        use fotella_core::backend::Ran;
+        use fotella_edit::{write_record, FloatStack};
+        let dir = tempdir("v2-report");
+        let p = dir.join("v2.png");
+        image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([x as u8, y as u8, 90]))
+            .save(&p)
+            .unwrap();
+        let record =
+            StackRecord::V2(FloatStack::from_ops([Op::Exposure(0.4), Op::Sharpen(0.7)]).unwrap());
+        let mut ini = PicasaIni::default();
+        write_record(&mut ini, "v2.png", &record);
+        std::fs::write(dir.join(SIDECAR), ini.to_string_lossless()).unwrap();
+        let store = SidecarEdits::new();
+        assert!(store.last_backend_record().is_none(), "nothing exported yet");
+        store.set_backend(ComputeBackend::Gpu);
+        store.export_saved(&p, MetadataChoice::Strip).unwrap();
+        let nodes = store.last_backend_record().unwrap();
+        for row in nodes.rows() {
+            println!("{row}");
+        }
+        nodes.check().unwrap();
+        assert_eq!(
+            nodes.nodes.iter().map(|n| n.decl.name).collect::<Vec<_>>(),
+            ["Decode", "Exposure", "Sharpen", "Export"]
+        );
+        assert!(nodes.nodes.iter().skip(1).all(|n| n.ran == Ran::CpuCanonical));
+        assert_eq!(
+            nodes.rows().last().unwrap(),
+            "Export: CPU canonical (fallback: export ignores the backend preference in year one)"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }

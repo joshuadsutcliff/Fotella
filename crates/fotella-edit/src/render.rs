@@ -52,8 +52,11 @@
 //! geometry has cut away is reported by [`retouch_status`] and is not healed
 //! from whatever pixels happen to be nearest.
 
+use crate::backend::{cpu_node, decl, pixel_kernel, Backends, IDENTITY_RUNS_NOTHING, TILED_PATH_IS_CPU};
 use crate::error::{EditError, Result};
 use crate::op::{Band, CropRect, Op, OpKind, Patch, RetouchStack, Rotate};
+use fotella_core::backend::{BackendRecord, ExecutedNode, GpuMemory, NodeStage, Ran};
+use fotella_core::ComputeBackend;
 use crate::record::EditStack;
 use crate::version::{RenderVersion, StackRecord};
 use fotella_image::float::{composite, effects, geometry, tone};
@@ -1061,16 +1064,92 @@ fn contiguous_op_extra(op: &Op, w: u32, h: u32, frame: &FrameMap) -> u64 {
 /// [`render_float_ops`] with every allocation leased first: the new frame of
 /// a geometry operation, each kernel's scratch, each retouch patch's frozen
 /// box, and the text masks. The pixels are the same as the unleased loop.
+///
+/// Every operation is one node in `nodes`. In a preview, a run of consecutive
+/// operations that have GPU kernels goes to the accelerator as one upload,
+/// one dispatch per kernel and one readback, when the request and the cost
+/// model choose it; each of those nodes is recorded as GPU only after the
+/// accelerator returned its result. A node the CPU ran under a GPU or
+/// Automatic request carries the reason.
 fn render_contiguous_governed(
     ops: &[Op],
     image: fotella_image::tiled::LeasedImage,
     source_id: u64,
     governor: &fotella_core::MemoryGovernor,
+    backends: &Backends<'_>,
+    stage: NodeStage,
+    nodes: &mut BackendRecord,
 ) -> Result<fotella_image::tiled::LeasedImage> {
     let frame = FrameMap::from_ops(ops, image.image().width(), image.image().height());
     let (mut image, mut lease) = image.into_parts();
-    for op in ops {
+    // A reason for the CPU, and how many of the next nodes it covers.
+    let mut pending: Option<(String, usize)> = None;
+    let mut i = 0;
+    while i < ops.len() {
+        let op = &ops[i];
         let (w, h) = (image.width(), image.height());
+        if pending.is_none() && stage == NodeStage::Preview && backends.request != ComputeBackend::Cpu {
+            let run = ops[i..]
+                .iter()
+                .take_while(|op| !op.is_identity() && pixel_kernel(op).is_some())
+                .count();
+            if run > 0 {
+                let choice = match backends.gpu {
+                    Err(why) => Err(format!("no GPU accelerator: {why}")),
+                    Ok(gpu) => {
+                        let prediction = backends.cost.predict(u64::from(w) * u64::from(h), run);
+                        if backends.request == ComputeBackend::Auto && !prediction.gpu_wins() {
+                            Err(format!(
+                                "Automatic chose the CPU: {} (cost model measured on {})",
+                                prediction.words(),
+                                backends.cost.measured_on
+                            ))
+                        } else {
+                            let kernels: Vec<_> = ops[i..i + run].iter().filter_map(pixel_kernel).collect();
+                            gpu.run(&mut image, &kernels, governor)
+                                .map_err(|e| format!("the GPU run failed, so the CPU ran it: {e}"))
+                        }
+                    }
+                };
+                match choice {
+                    Ok(done) => {
+                        let first = ops[i..i + run]
+                            .first()
+                            .map(|op| decl(op, w, h, true).name)
+                            .unwrap_or_default();
+                        for (j, op) in ops[i..i + run].iter().enumerate() {
+                            let mut node =
+                                ExecutedNode::new(decl(op, w, h, true), stage, backends.request, Ran::Gpu);
+                            node.gpu = Some(if j == 0 {
+                                GpuMemory {
+                                    requested_bytes: done.requested_bytes,
+                                    padding_estimate_bytes: done.padding_estimate_bytes,
+                                }
+                            } else {
+                                node.detail = format!(" (in the {first} GPU run)");
+                                GpuMemory::default()
+                            });
+                            nodes.push(node);
+                        }
+                        i += run;
+                        continue;
+                    }
+                    Err(reason) => pending = Some((reason, run)),
+                }
+            }
+        }
+        let reason = match pending.take() {
+            Some((reason, left)) => {
+                if left > 1 {
+                    pending = Some((reason.clone(), left - 1));
+                }
+                Some(reason)
+            }
+            None if op.is_identity() && pixel_kernel(op).is_some() => Some(IDENTITY_RUNS_NOTHING.to_string()),
+            None => None,
+        };
+        let node = cpu_node(decl(op, w, h, true), stage, backends.request, reason);
+        i += 1;
         match op {
             Op::Text(text) => {
                 crate::text::render_text_float_governed(&mut image, text, governor)?;
@@ -1122,6 +1201,7 @@ fn render_contiguous_governed(
                 image = apply_float_op(op, image, &frame, source_id)?;
             }
         }
+        nodes.push(node);
     }
     Ok(fotella_image::tiled::LeasedImage::new(image, lease))
 }
@@ -1439,10 +1519,38 @@ fn apply_pixel_local_tiled(
 /// pass that needs a wider halo than the plan admitted.
 pub fn render_tiled(
     record: &StackRecord,
+    image: fotella_image::tiled::TiledImage,
+    source_id: u64,
+    governor: &fotella_core::MemoryGovernor,
+    tiles: TileGeometry,
+) -> Result<fotella_image::tiled::TiledImage> {
+    let mut nodes = BackendRecord::default();
+    render_tiled_recorded(
+        record,
+        image,
+        source_id,
+        governor,
+        tiles,
+        &Backends::cpu(),
+        NodeStage::Export,
+        &mut nodes,
+    )
+}
+
+/// [`render_tiled`], appending one node per operation to `nodes`. Every node
+/// runs the canonical CPU kernel; under a GPU or Automatic request a preview
+/// node says the tiled path is CPU and an export node says export ignores
+/// the preference.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_tiled_recorded(
+    record: &StackRecord,
     mut image: fotella_image::tiled::TiledImage,
     source_id: u64,
     governor: &fotella_core::MemoryGovernor,
     tiles: TileGeometry,
+    backends: &Backends<'_>,
+    stage: NodeStage,
+    nodes: &mut BackendRecord,
 ) -> Result<fotella_image::tiled::TiledImage> {
     use fotella_image::tiled::schedule;
     let ops = v2_ops(record)?;
@@ -1468,6 +1576,12 @@ pub fn render_tiled(
     let (width, height) = (image.width(), image.height());
     let frame = FrameMap::from_ops(&ops, width, height);
     for op in &ops {
+        let node = cpu_node(
+            decl(op, image.width(), image.height(), true),
+            stage,
+            backends.request,
+            Some(TILED_PATH_IS_CPU.to_string()),
+        );
         match op {
             Op::Rotate(turn) => {
                 let turn = match turn {
@@ -1635,6 +1749,7 @@ pub fn render_tiled(
                 crate::text::render_text_tiled(&mut image, text, governor)?;
             }
         }
+        nodes.push(node);
     }
     Ok(image)
 }
@@ -1646,9 +1761,12 @@ pub(crate) fn render_contiguous(
     image: fotella_image::tiled::LeasedImage,
     source_id: u64,
     governor: &fotella_core::MemoryGovernor,
+    backends: &Backends<'_>,
+    stage: NodeStage,
+    nodes: &mut BackendRecord,
 ) -> Result<fotella_image::tiled::LeasedImage> {
     let ops = v2_ops(record)?;
-    render_contiguous_governed(&ops, image, source_id, governor)
+    render_contiguous_governed(&ops, image, source_id, governor, backends, stage, nodes)
 }
 
 #[cfg(test)]

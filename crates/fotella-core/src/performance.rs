@@ -272,8 +272,10 @@ pub fn default_path() -> PathBuf {
     PathBuf::from("fotella-performance.json")
 }
 
-/// The exact explanation returned for an explicit GPU request today.
-pub const GPU_UNAVAILABLE_REASON: &str = "no GPU-accelerated operations are implemented yet";
+/// Why a GPU request leaves the thumbnail pipeline on the CPU. This selection
+/// governs thumbnail decode and scaling only; render nodes report their own
+/// backends through [`crate::backend::BackendRecord`].
+pub const GPU_UNAVAILABLE_REASON: &str = "thumbnail decode and scaling have no GPU implementation";
 
 /// Requested and active compute backends, plus a user-presentable fallback
 /// reason when the request cannot be honoured.
@@ -284,8 +286,9 @@ pub struct BackendSelection {
     pub fallback_reason: Option<&'static str>,
 }
 
-/// Select an implemented backend. JPEG/PNG decode and Lanczos3 thumbnail
-/// scaling are CPU-only today, so Auto selects CPU and Gpu reports a fallback.
+/// Select the thumbnail pipeline's backend. JPEG/PNG decode and Lanczos3
+/// thumbnail scaling are CPU-only, so Auto selects CPU and Gpu reports a
+/// fallback. Render nodes choose per node; see [`crate::backend`].
 pub fn resolve_backend(requested: ComputeBackend) -> BackendSelection {
     match requested {
         ComputeBackend::Gpu => BackendSelection {

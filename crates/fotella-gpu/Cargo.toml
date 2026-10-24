@@ -1,0 +1,23 @@
+[package]
+name = "fotella-gpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# The governor GPU buffers lease from, and the backend record types.
+fotella-core = { path = "../fotella-core" }
+# The pixel kernels' CPU reference, the accelerator trait this crate
+# implements, and the display transform whose stage the lookup table samples.
+fotella-image = { path = "../fotella-image" }
+# wgpu: compute shaders for the preview kernels and the display lookup table.
+# Exact pin to the version iced_wgpu 0.14 already resolves, with the same
+# default features, so this adds an edge, not a package.
+wgpu = "=27.0.1"
+# pollster: blocks on wgpu's adapter and device futures. Already in Cargo.lock
+# at 1.0.1, so this adds an edge, not a package.
+pollster = "=1.0.1"
+# bytemuck: casts the f32 pixel and parameter slices to bytes for upload and
+# back. Already in Cargo.lock at 1.25.2.
+bytemuck = "=1.25.2"

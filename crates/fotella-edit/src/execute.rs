@@ -25,6 +25,9 @@ use fotella_export::{ColourRecord, ExportFormat, MetadataPolicy};
 use fotella_image::tiled::{LeasedImage, TileSource, TiledImage};
 use fotella_image::SourceColour;
 
+use fotella_core::backend::{BackendRecord, NodeStage};
+
+use crate::backend::{cpu_node, export_encode_decl, Backends};
 use crate::error::{EditError, Result};
 use crate::StackRecord;
 use crate::render::{ExportShape, TileGeometry, SOURCE_READ_EDGE};
@@ -72,9 +75,12 @@ pub struct Execution {
     pub performed: Vec<PressureStep>,
     /// Bytes the relief hooks returned before the job's first lease.
     pub relieved_bytes: u64,
+    /// Every node the job ran, the backend that ran it and why it was not
+    /// the requested one.
+    pub nodes: BackendRecord,
 }
 
-/// Carry out `plan` for `record` over `source`.
+/// Carry out `plan` for `record` over `source`, every node on the CPU.
 ///
 /// `export` must be present exactly when the plan is a full export. The
 /// source must have the plan's dimensions.
@@ -85,6 +91,22 @@ pub fn execute_plan(
     source_id: u64,
     governor: &MemoryGovernor,
     export: Option<ExportTarget<'_>>,
+) -> Result<Execution> {
+    execute_plan_with(record, plan, source, source_id, governor, export, &Backends::cpu())
+}
+
+/// [`execute_plan`] with the job's backends. A full export runs the
+/// canonical CPU kernels whatever the request, and records that; an
+/// interactive contiguous or proxy job offers its GPU-capable nodes to
+/// `backends`; a tiled job runs on the CPU.
+pub fn execute_plan_with(
+    record: &StackRecord,
+    plan: &PressureDecision,
+    source: &mut dyn TileSource,
+    source_id: u64,
+    governor: &MemoryGovernor,
+    export: Option<ExportTarget<'_>>,
+    backends: &Backends<'_>,
 ) -> Result<Execution> {
     if source.dimensions() != (plan.width, plan.height) {
         return Err(EditError::PlanMismatch(format!(
@@ -122,10 +144,15 @@ pub fn execute_plan(
         }));
     }
 
+    let stage = if export.is_some() { NodeStage::Export } else { NodeStage::Preview };
+    let mut nodes = BackendRecord::default();
+    let encode_node = || cpu_node(export_encode_decl(), NodeStage::Encode, backends.request, None);
     let output = match plan.path {
         PixelPath::Contiguous => {
             let image = fotella_image::tiled::linear_from_source(source, SOURCE_READ_EDGE, governor)?;
-            let rendered = crate::render::render_contiguous(record, image, source_id, governor)?;
+            let rendered = crate::render::render_contiguous(
+                record, image, source_id, governor, backends, stage, &mut nodes,
+            )?;
             match export {
                 Some(target) => Output::Exported(fotella_export::export_linear(
                     rendered.image(),
@@ -134,7 +161,8 @@ pub fn execute_plan(
                     target.path,
                     target.metadata,
                     governor,
-                )?),
+                )
+                .inspect(|_| nodes.push(encode_node()))?),
                 None => Output::Image(rendered),
             }
         }
@@ -148,7 +176,7 @@ pub fn execute_plan(
             )?;
             performed.push(PressureStep::LowerInteractiveProxy { width, height });
             Output::Image(crate::render::render_contiguous(
-                record, proxy, source_id, governor,
+                record, proxy, source_id, governor, backends, stage, &mut nodes,
             )?)
         }
         PixelPath::Tiled { edge, halo } => {
@@ -162,7 +190,9 @@ pub fn execute_plan(
                 performed.push(step.clone());
             }
             let frame = TiledImage::from_source(source, edge, halo, spill.is_some(), governor)?;
-            let rendered = crate::render::render_tiled(record, frame, source_id, governor, tiles)?;
+            let rendered = crate::render::render_tiled_recorded(
+                record, frame, source_id, governor, tiles, backends, stage, &mut nodes,
+            )?;
             match export {
                 Some(target) => {
                     let colour = fotella_export::export_tiled(
@@ -174,6 +204,7 @@ pub fn execute_plan(
                         governor,
                     )?;
                     performed.push(PressureStep::StreamFullResolutionExport);
+                    nodes.push(encode_node());
                     Output::Exported(colour)
                 }
                 None => Output::Tiled(rendered),
@@ -184,5 +215,6 @@ pub fn execute_plan(
         output,
         performed,
         relieved_bytes,
+        nodes,
     })
 }

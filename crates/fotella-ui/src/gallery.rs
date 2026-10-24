@@ -524,6 +524,8 @@ struct Render {
     effects: Vec<(usize, Decoded)>,
     /// The proxy, if this render had to build a new one.
     proxy: Option<Arc<Decoded>>,
+    /// The nodes this render ran and the backend each ran on.
+    nodes: fotella_core::backend::BackendRecord,
 }
 
 /// What the status bar shows about the current photo, read off the UI thread.
@@ -810,6 +812,9 @@ struct Gallery {
     fonts: Option<Vec<String>>,
     /// The managed display state, when the app configured one.
     display: Option<crate::display::DisplayRuntime>,
+    /// The nodes the last lightbox render ran, as its render thread recorded
+    /// them: the backend report's preview rows.
+    render_nodes: fotella_core::backend::BackendRecord,
 }
 
 impl Gallery {
@@ -851,10 +856,12 @@ impl Gallery {
                 folder_of[i] = f;
             }
         }
-        let display = config
-            .display
-            .clone()
-            .map(crate::display::DisplayRuntime::new);
+        let display = config.display.clone().map(|c| {
+            let mut d = crate::display::DisplayRuntime::new(c);
+            d.set_request(perf.backend);
+            d
+        });
+        config.edits.set_backend(perf.backend);
         let mut g = Gallery {
             config,
             slots: vec![Slot::Empty; n],
@@ -906,6 +913,7 @@ impl Gallery {
             reveal: None,
             fonts: None,
             display,
+            render_nodes: Default::default(),
         };
         g.refilter();
         let scale = window::latest()
@@ -988,19 +996,22 @@ impl Gallery {
         let applied = match change {
             PerfSet::Backend(b) => {
                 next.backend = b;
-                let sel = next.backend_selection();
-                match sel.fallback_reason {
-                    Some(why) => format!(
-                        "{} requested, but {why}. Everything still runs on the {}.",
-                        backend_name(b),
-                        backend_name(sel.active)
-                    ),
-                    None => format!(
-                        "{}: every operation runs on the {}.",
-                        backend_name(b),
-                        backend_name(sel.active)
-                    ),
+                self.config.edits.set_backend(b);
+                if let Some(d) = self.display.as_mut() {
+                    d.set_request(b);
                 }
+                let sel = next.backend_selection();
+                let thumbs = match sel.fallback_reason {
+                    Some(why) => format!(
+                        " Thumbnails run on the {}: {why}.",
+                        backend_name(sel.active)
+                    ),
+                    None => format!(" Thumbnails run on the {}.", backend_name(sel.active)),
+                };
+                format!(
+                    "{} requested.{thumbs} The backend report lists what each render node ran on, and why.",
+                    backend_name(b)
+                )
             }
             PerfSet::Budget(mb) => {
                 next.memory_budget_mb = mb.unwrap_or(self.perf_default.memory_budget_mb).max(1);
@@ -1136,6 +1147,9 @@ impl Gallery {
             self.perf_note,
             self.config.performance.path.as_ref().map_or("none".into(), |p| p.display().to_string()),
         );
+        for row in self.backend_rows() {
+            println!("EDIT {step} node {row}");
+        }
         for row in self.display_rows() {
             println!("EDIT {step} display {row}");
         }
@@ -1159,6 +1173,39 @@ impl Gallery {
         self.display
             .as_ref()
             .map_or_else(crate::display::unconfigured_rows, |d| d.rows())
+    }
+
+    /// The backend report: one row per node of the last preview render and
+    /// of the last export, each as its executor recorded it, then the GPU
+    /// memory those nodes used and the thumbnail pipeline's backend.
+    pub(super) fn backend_rows(&self) -> Vec<String> {
+        let mut rows = Vec::new();
+        if self.render_nodes.nodes.is_empty() {
+            rows.push("Preview: no render yet in this session".to_string());
+        } else {
+            rows.extend(self.render_nodes.rows());
+        }
+        let export = self.config.edits.last_backend_record();
+        match &export {
+            Some(r) => rows.extend(r.rows()),
+            None => rows.push("Export: none yet in this session".to_string()),
+        }
+        let mut gpu = self.render_nodes.gpu_memory();
+        if let Some(e) = export.as_ref().map(|r| r.gpu_memory()) {
+            gpu.requested_bytes += e.requested_bytes;
+            gpu.padding_estimate_bytes += e.padding_estimate_bytes;
+        }
+        rows.push(format!(
+            "GPU memory: {} bytes of buffers requested and leased (measured), {} bytes of driver padding \
+             (estimated, not leased)",
+            gpu.requested_bytes, gpu.padding_estimate_bytes
+        ));
+        let sel = self.perf.backend_selection();
+        rows.push(match sel.fallback_reason {
+            Some(why) => format!("Thumbnails: CPU (fallback: {why})"),
+            None => "Thumbnails: CPU".to_string(),
+        });
+        rows
     }
 
     /// The grid position showing entry `i`, if it is shown.
@@ -1732,6 +1779,7 @@ impl Gallery {
                             lb.proxies.insert(0, p);
                             lb.proxies.truncate(2);
                         }
+                        self.render_nodes = r.nodes;
                         // A frame the hand-off refuses is not shown: the
                         // stage shows the refusal, the small preview and an
                         // effect tile are left out, and each is reported.
@@ -2231,6 +2279,7 @@ impl Gallery {
         let serial = lb.serial;
         let source_id = lb.source_id;
         let handoff = self.display.as_ref().map(|d| d.handoff());
+        let request = self.perf.backend;
         let (tx, rx) = oneshot::channel();
         std::thread::spawn(move || {
             let (proxy, built) = match proxy {
@@ -2243,6 +2292,20 @@ impl Gallery {
             let t = Instant::now();
             let (width, height, rgba) = render_banded(&preview, &proxy, source_id);
             let ms = t.elapsed().as_secs_f64() * 1e3;
+            // The lightbox renders version 1 stacks: the decode the loader
+            // ran and every byte-renderer node, on the CPU.
+            let mut nodes = fotella_core::backend::BackendRecord::default();
+            nodes.push(fotella_edit::decode_node(false, request));
+            nodes.nodes.extend(
+                fotella_edit::record_v1(
+                    &preview,
+                    proxy.width,
+                    proxy.height,
+                    fotella_core::backend::NodeStage::Preview,
+                    request,
+                )
+                .nodes,
+            );
             let image = Decoded {
                 width,
                 height,
@@ -2278,7 +2341,11 @@ impl Gallery {
             // thread. The mean, hash and histogram describe the rendered sRGB
             // pixels, before the display transform.
             let shown = match &handoff {
-                Some(h) => h.thumb(image),
+                Some(h) => {
+                    let (shown, node) = h.thumb_recorded(image);
+                    nodes.push(node);
+                    shown
+                }
                 None => Ok(to_thumb(image)),
             };
             let _ = tx.send(Arc::new(Render {
@@ -2290,6 +2357,7 @@ impl Gallery {
                 small,
                 effects,
                 proxy: built,
+                nodes,
             }));
         });
         Task::perform(rx, move |r| Message::Rendered(serial, r.ok()))
@@ -4781,6 +4849,10 @@ pub(crate) fn to_thumb(d: Decoded) -> Thumb {
 mod tests {
     use super::*;
 
+    /// No gallery test opens a GPU, so no test arms the display lookup
+    /// table, including the one that injects a compositor observation.
+    const NO_TEST_GPU: &str = "gallery tests open no GPU device";
+
     /// A loader with a cache that only records the budget it is given.
     struct Budgeted(std::sync::Mutex<u64>);
     impl Loader for Budgeted {
@@ -4920,6 +4992,7 @@ mod tests {
             governor: fotella_core::MemoryGovernor::new(16 << 20).unwrap(),
             source: Arc::new(TwoDisplays),
             compositor: crate::surface::COMPOSITOR_OBSERVATIONS.to_vec(),
+            gpu: Err(NO_TEST_GPU.into()),
         });
         let _ = shipped.set_surface(Ok(declared(None)));
         let rows = shipped.rows();
@@ -4955,6 +5028,7 @@ mod tests {
                     pixel_format: 80,
                     record: "test: injected, not a measurement",
                 }],
+                gpu: Err(NO_TEST_GPU.into()),
             }),
         });
         let g = &mut config.0;
@@ -6807,6 +6881,7 @@ mod tests {
                 small: px(7),
                 effects: Vec::new(),
                 proxy: None,
+                nodes: Default::default(),
             })),
         ));
         assert_eq!(width(g.strip_thumb(lb(&g), 0)), Some(7), "the preview");
@@ -6828,6 +6903,7 @@ mod tests {
             governor: governor.clone(),
             source: Arc::new(TwoDisplays),
             compositor: Vec::new(),
+            gpu: Err(NO_TEST_GPU.into()),
         }));
         let _ = g.open(0);
         let serial = g.lightbox.as_ref().unwrap().serial;
@@ -6854,6 +6930,7 @@ mod tests {
                 small: px(7),
                 effects: vec![(tile, px(5))],
                 proxy: None,
+                nodes: Default::default(),
             })),
         ));
         let lb = g.lightbox.as_ref().unwrap();

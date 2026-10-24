@@ -187,6 +187,31 @@ impl LinearImage {
         &self.pixels
     }
 
+    /// Replace every pixel's RGB with `src`'s, keeping this image's alpha
+    /// bit-identical. This is how an accelerator returns a kernel's result:
+    /// `src` is checked for length and finite RGB before any pixel changes,
+    /// so the invariants hold whatever the device computed.
+    pub fn overwrite_rgb(&mut self, src: &[[f32; 4]]) -> Result<(), LinearImageError> {
+        if src.len() != self.pixels.len() {
+            return Err(LinearImageError::DimensionMismatch {
+                width: self.width,
+                height: self.height,
+                expected: self.pixels.len() * 4,
+                actual: src.len() * 4,
+            });
+        }
+        if let Some(index) = src
+            .iter()
+            .position(|p| !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()))
+        {
+            return Err(LinearImageError::NonFiniteSample { index });
+        }
+        for (p, s) in self.pixels.iter_mut().zip(src) {
+            p[..3].copy_from_slice(&s[..3]);
+        }
+        Ok(())
+    }
+
     /// Mutable pixel access for in-crate float kernels. Not public, so the
     /// sealed public surface is unchanged.
     #[allow(dead_code)]

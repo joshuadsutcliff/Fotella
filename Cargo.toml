@@ -4,6 +4,7 @@ members = [
   "crates/fotella-core",
   "crates/fotella-catalog",
   "crates/fotella-image",
+  "crates/fotella-gpu",
   "crates/fotella-edit",
   "crates/fotella-thumb",
   "crates/fotella-faces",

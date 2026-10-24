@@ -51,6 +51,13 @@ pub trait EditStore: Send + Sync + 'static {
         self.load(photo)
             .and_then(|stack| self.export(photo, &stack, metadata))
     }
+    /// The backend the settings request, for the store's later jobs. A store
+    /// that records no backend report ignores it.
+    fn set_backend(&self, _request: fotella_core::ComputeBackend) {}
+    /// The nodes of the store's last export, as its executor recorded them.
+    fn last_backend_record(&self) -> Option<fotella_core::backend::BackendRecord> {
+        None
+    }
 }
 
 /// One photo's outcome in an album export.

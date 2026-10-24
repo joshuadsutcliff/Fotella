@@ -434,6 +434,30 @@ impl DisplayTransform {
         }
     }
 
+    /// The stage as tables for a lookup-table backend: the Rec.709-to-target
+    /// matrix the stage applies before its clip, and each channel's inverse
+    /// transfer sampled through the engine at each of `inputs`, target-linear
+    /// values in 0 to 1 that the caller spaces as its table needs. A lookup
+    /// table built from these samples the matrix-shaper stage (matrix, clip,
+    /// inverse curves), never the engine's direct path from the working
+    /// space, which clamps negative channels before its matrix.
+    pub fn stage_tables(&self, inputs: &[f32]) -> Result<StageTables, ColourError> {
+        let Stage::MatrixShaper { matrix, curves } = &self.stage;
+        if inputs.len() < 2 || inputs.iter().any(|x| !(0.0..=1.0).contains(x)) {
+            return Err(ColourError::Transform {
+                reason: "a stage table needs at least two inputs, each in 0 to 1".into(),
+            });
+        }
+        let src: Vec<f32> = inputs.iter().flat_map(|&x| [x, x, x]).collect();
+        let mut dst = vec![0.0f32; src.len()];
+        curves.convert_flat(&src, &mut dst)?;
+        let channel = |c: usize| dst.iter().skip(c).step_by(3).copied().collect::<Vec<f32>>();
+        Ok(StageTables {
+            matrix: *matrix,
+            curves: [channel(0), channel(1), channel(2)],
+        })
+    }
+
     /// The labelled estimate for the engine's transform state, which the
     /// governor does not lease. A matrix-shaper transform holds three curve
     /// tables and a matrix; 64 KiB covers the engine's sampled curves.
@@ -529,6 +553,15 @@ impl DisplayTransform {
         linear_lease.release();
         frame
     }
+}
+
+/// The display stage as tables: see [`DisplayTransform::stage_tables`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct StageTables {
+    /// Row-major linear Rec.709 to the target's linear RGB.
+    pub matrix: [[f32; 3]; 3],
+    /// Each channel's encoded value at the requested target-linear inputs.
+    pub curves: [Vec<f32>; 3],
 }
 
 /// Why encoding a display frame failed.

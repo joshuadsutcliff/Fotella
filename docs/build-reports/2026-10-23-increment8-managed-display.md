@@ -16,7 +16,7 @@ If Josh amends the plan, the Claude ballot adds a requirement: a structured `Com
 
 The scope question, whether live surface-declaration proof plus the fail-closed fallback can satisfy increment 8 with the compositor reading carried as a hardware gate, is a plan amendment for Josh to ratify. It is not a council reading. Both members voted (b) and name that amendment as what would move them to (a).
 
-Increment 9 does not start while the compositor step is unmeasured (see "For increments 9 and 10").
+Increment 9 gate, amended 2026-10-23 to record the increment sequencing ballot (`docs/reviews/2026-10-23-council-ballot-increment-sequencing.md`): both members voted (a), so increment 9 starts while the compositor step stays unmeasured. The ballot's conditions hold it: no production path, test fixture or report field arms a monitor-profile GPU display LUT or labels a display managed until a retained post-compositor observation on wide-gamut hardware covers the live declaration; the display node's report row carries this increment's fallback reason verbatim; increment 9's own tests include a fallback verdict whose report names the display node as an sRGB fallback; increment 8 stays open; increment 10 waits until increment 9 is verified and committed. This sentence replaces "Increment 9 does not start while the compositor step is unmeasured".
 
 ## Result
 
@@ -331,7 +331,7 @@ Increment 8 is OPEN, not met (see "Status"). Every display path now reports the 
 
 ## For increments 9 and 10
 
-- Increment 9 must not start while the compositor step is unmeasured, per the verification review. The matrix-shaper fix is part of increment 8 regardless.
+- Increment 9 gate, amended 2026-10-23: the verification review held increment 9 until the compositor step was measured; the increment sequencing ballot, unanimous for (a), lets it start under the conditions recorded under "Status". The matrix-shaper fix is part of increment 8 regardless.
 - Increment 9's GPU display LUT must sample the matrix-shaper stage (matrix, clip, inverse curves), not `Transform::from_working`, or it will inherit the negative-input clamp. It should pass `display_patch_set_matches_fixture_profiles`, `cpu_transform_patch_set_matches_monitor_profile` and the end-to-end test at the same tolerance before it may report `Display transform: GPU LUT`. The report row is already per path (`Display transform: CPU, matrix-shaper`), so the GPU row is one more variant.
 - iced's `web-colors` default means iced blends and filters in encoded space. A GPU preview that composites in linear light must not assume the swapchain encodes. Read the surface declaration rather than iced's source.
 - Increment 10's wide decoders will produce working pixels outside Rec.709 more often (P3 HEIC, wide TIFF). The display stage handles them now; the engine's `from_working` direction does not.

@@ -1724,6 +1724,7 @@ dependencies = [
  "fotella-core",
  "fotella-edit",
  "fotella-export",
+ "fotella-gpu",
  "fotella-image",
  "fotella-thumb",
  "fotella-ui",
@@ -1796,6 +1797,17 @@ name = "fotella-geo"
 version = "0.1.0"
 
 [[package]]
+name = "fotella-gpu"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "fotella-core",
+ "fotella-image",
+ "pollster",
+ "wgpu 27.0.1",
+]
+
+[[package]]
 name = "fotella-image"
 version = "0.1.0"
 dependencies = [
@@ -1834,6 +1846,8 @@ dependencies = [
  "egui",
  "fotella-core",
  "fotella-edit",
+ "fotella-export",
+ "fotella-gpu",
  "fotella-image",
  "iced",
  "objc2 0.6.5",

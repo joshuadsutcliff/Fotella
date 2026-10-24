@@ -38,6 +38,7 @@
 //! It depends on `fotella-catalog` for the sidecar durability path and on
 //! `cosmic-text` for font discovery and glyph rasterisation.
 
+pub mod backend;
 pub mod error;
 pub mod execute;
 pub mod op;
@@ -57,7 +58,8 @@ pub use op::{
     RETOUCH_RENDER_VERSION,
 };
 pub use record::{Applied, EditStack, ExportMetadata};
-pub use execute::{execute_plan, Execution, ExportTarget, Output};
+pub use backend::{decode_node, record_v1, Backends};
+pub use execute::{execute_plan, execute_plan_with, Execution, ExportTarget, Output};
 pub use render::{
     apply, apply_band, apply_retouch, plan_float_work, render, render_linear_diagnostic,
     render_tiled, retouch_status, source_fingerprint, tiled_cost, Coverage, ExportShape, FloatWork,

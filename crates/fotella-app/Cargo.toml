@@ -12,6 +12,9 @@ path = "src/main.rs"
 [dependencies]
 fotella-catalog = { path = "../fotella-catalog" }
 fotella-ui = { path = "../fotella-ui" }
+# The GPU device the display lookup table would run on, opened when the
+# settings ask for a GPU or Automatic backend.
+fotella-gpu = { path = "../fotella-gpu" }
 # The persisted performance settings: decode threads, the thumbnail cache's
 # memory budget and the compute backend request.
 fotella-core = { path = "../fotella-core" }

@@ -23,6 +23,9 @@ fotella-core = { path = "../fotella-core" }
 # adapter and the sRGB fallback (src/surface.rs and the settings panel). Already
 # in the graph through fotella-edit.
 fotella-image = { path = "../fotella-image" }
+# The display transform's GPU lookup table, armed only from a managed target
+# (src/display.rs). wgpu is already in the graph through iced.
+fotella-gpu = { path = "../fotella-gpu" }
 # The live window's AppKit handle for the surface declaration probe
 # (src/surface.rs). Already in Cargo.lock at 0.6.2 through winit and wgpu.
 raw-window-handle = "0.6"
@@ -37,3 +40,6 @@ objc2 = "0.6"
 # enters the library's dependency graph. Held to 0.37; resolves 0.37.0.
 eframe = "0.37"
 egui = "0.37"
+# The increment 9 acceptance test's export job names its format and
+# metadata policy. Already in the graph through fotella-edit.
+fotella-export = { path = "../fotella-export" }

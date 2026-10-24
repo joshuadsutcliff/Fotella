@@ -5,16 +5,18 @@
 //! The panel says what each setting really does. The decode threads and the
 //! memory budget apply at once, and the panel shows what is running and what
 //! the cache holds so that can be checked. The budget caps the thumbnail
-//! cache only, not the whole program, and the panel says that too. The GPU
-//! choice carries `GPU_UNAVAILABLE_REASON` in its own button and, once
-//! chosen, in a line under the row: nothing is accelerated yet. The Display
-//! section reports the display path: managed or the sRGB fallback with its
-//! reason, the transform that runs, and the surface the window declares.
+//! cache only, not the whole program, and the panel says that too. A GPU or
+//! Automatic choice says under the row where a GPU can run. The Backends
+//! section lists every node of the last preview and the last export, as the
+//! executors recorded them, with the reason for each that ran on the CPU
+//! when a GPU was requested. The Display section reports the display path:
+//! managed or the sRGB fallback with its reason, the transform that runs,
+//! and the surface the window declares.
 
 use iced::widget::{button, column, container, mouse_area, opaque, row, space, text};
 use iced::{Alignment, Color, Element, Length};
 
-use fotella_core::{resolve_backend, ComputeBackend, GPU_UNAVAILABLE_REASON};
+use fotella_core::{ComputeBackend, GPU_UNAVAILABLE_REASON};
 
 use super::{
     backend_name, budget_step, Gallery, Message, PanelRow, BUDGET_MAX, BUDGET_MIN, WORKERS_MAX,
@@ -126,21 +128,21 @@ impl Gallery {
             })
             .on_press(Message::Perf(PerfSet::Backend(b)))
         };
-        let gpu_face = format!("GPU: not available, {GPU_UNAVAILABLE_REASON}");
-        let backend_line =
-            match sel.fallback_reason {
-                Some(why) => text(format!(
-                    "You chose GPU. Nothing is accelerated: {why}. Everything runs on the {}.",
-                    backend_name(sel.active)
-                ))
-                .size(m.text.small)
-                .color(theme::WARN),
-                None => small(format!(
-                "Running on the {}. Every operation is CPU-only today; GPU would fall back ({}).",
-                backend_name(sel.active),
-                resolve_backend(ComputeBackend::Gpu).fallback_reason.unwrap_or("")
-            )),
-            };
+        let gpu_face = "GPU where a node has a kernel".to_string();
+        let backend_line = match (self.perf.backend, sel.fallback_reason) {
+            (ComputeBackend::Cpu, _) => small(
+                "Every render node runs on the CPU. The Backends section lists each node.".into(),
+            ),
+            (b, why) => text(format!(
+                "{} chosen. Version 2 preview nodes with a GPU kernel can run on the GPU; the Edit screen \
+                 previews version 1 stacks, which run only on the CPU, and export runs on the CPU in year \
+                 one. Thumbnails: {}. The Backends section lists what each node ran on.",
+                backend_name(b),
+                why.unwrap_or(GPU_UNAVAILABLE_REASON)
+            ))
+            .size(m.text.small)
+            .color(theme::WARN),
+        };
         let backend = framed(
             PanelRow::Backend,
             column![
@@ -242,6 +244,18 @@ impl Gallery {
             );
         }
 
+        // One row per node the last preview and export ran, from the
+        // executors' own records; a row that fell back carries its reason.
+        let mut backends = column![].spacing(m.pad * 0.25);
+        for row in self.backend_rows() {
+            let warn = row.contains("(fallback:");
+            backends = backends.push(
+                text(row)
+                    .size(m.text.small)
+                    .color(if warn { theme::WARN } else { theme::HIST_TEXT }),
+            );
+        }
+
         let saved_to = |what: &str, p: Option<&std::path::PathBuf>| match p {
             Some(p) => format!("{what} are saved to {}.", p.display()),
             None => format!("{what} are kept for this session only."),
@@ -263,13 +277,15 @@ impl Gallery {
             backend,
             budget,
             workers,
+            heading("Backends"),
+            backends,
             heading("Display"),
             display,
         ]
         .spacing(m.pad);
         // The last change's outcome. A backend change is already spelled out
         // under the backend row, so it is not said twice.
-        if !self.perf_note.is_empty() && !self.perf_note.contains("requested, but") {
+        if !self.perf_note.is_empty() && !self.perf_note.contains(" requested.") {
             let warn = self.perf_note.contains("unreadable")
                 || self.perf_note.contains("Could not")
                 || self.perf_note.contains("not applied");

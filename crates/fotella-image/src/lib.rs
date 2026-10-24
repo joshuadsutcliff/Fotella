@@ -39,6 +39,7 @@
 //! Decode is a pure function of bytes so it can run on a worker thread or inside
 //! the crash-isolated decoder process the design mandates.
 
+pub mod accel;
 pub mod colour;
 pub mod decode;
 pub mod display;
