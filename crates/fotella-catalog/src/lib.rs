@@ -20,7 +20,7 @@ pub mod ini;
 pub mod scan;
 
 pub use error::{CatalogError, Result};
-pub use index::CatalogIndex;
+pub use index::{CatalogIndex, MediaFacts};
 pub use ini::{PicasaIni, Section};
 pub use scan::{is_export_directory, ScanOptions, ScannedPhoto, Scanner};
 

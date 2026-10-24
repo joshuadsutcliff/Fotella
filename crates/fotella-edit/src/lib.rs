@@ -58,7 +58,7 @@ pub use op::{
     RETOUCH_RENDER_VERSION,
 };
 pub use record::{Applied, EditStack, ExportMetadata};
-pub use backend::{decode_node, record_v1, Backends};
+pub use backend::{decode_node, record_v1, source_decode_node, Backends};
 pub use execute::{execute_plan, execute_plan_with, Execution, ExportTarget, Output};
 pub use render::{
     apply, apply_band, apply_retouch, plan_float_work, render, render_linear_diagnostic,

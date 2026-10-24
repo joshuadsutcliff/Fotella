@@ -21,7 +21,7 @@ pub enum ImageError {
     /// The extension is not one this crate can decode today. Carries the
     /// extension so a caller can route it to a placeholder rather than treating
     /// it as corruption.
-    #[error("unsupported image extension {ext:?} for {path} (decodable: JPEG, PNG)")]
+    #[error("unsupported image extension {ext:?} for {path} (decodable: JPEG, PNG, TIFF)")]
     UnsupportedExtension {
         /// Path of the file.
         path: PathBuf,
@@ -51,6 +51,20 @@ pub enum ImageError {
         /// Why the profile or its transform was refused.
         #[source]
         source: crate::colour::ColourError,
+    },
+
+    /// The bytes are a format Fotella recognises but the decoder contract
+    /// does not decode: a family with no tested decoder (PSD), a format
+    /// outside the contract's enabled families, or a sample layout the
+    /// family's decoder refuses. Nothing is decoded under a guess.
+    #[error("{path}: {format} is recognised but not decoded: {reason}")]
+    UnsupportedFormat {
+        /// Path of the file.
+        path: PathBuf,
+        /// The format the bytes or extension name.
+        format: String,
+        /// Why it is not decoded.
+        reason: String,
     },
 
     /// The shared memory governor refused the decode before it allocated.

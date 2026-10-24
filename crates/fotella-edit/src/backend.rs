@@ -258,6 +258,17 @@ pub fn decode_node(raw: bool, request: ComputeBackend) -> ExecutedNode {
     cpu_node(decode_decl(raw), NodeStage::Decode, request, None)
 }
 
+/// A still decoder contract decode that ran on the CPU under `request`,
+/// named for its family (for example `TIFF decode`), with the same
+/// declaration as [`decode_decl`] otherwise.
+pub fn source_decode_node(name: &'static str, request: ComputeBackend) -> ExecutedNode {
+    let decl = NodeDecl {
+        name,
+        ..decode_decl(false)
+    };
+    cpu_node(decl, NodeStage::Decode, request, None)
+}
+
 /// The record of a version 1 render of `stack` on a `width` by `height`
 /// frame in `stage`: every node the byte renderer ran, on the CPU.
 pub fn record_v1(

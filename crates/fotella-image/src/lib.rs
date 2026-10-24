@@ -35,6 +35,11 @@
 //! 7. [`float`]: the render version 2 float kernels over [`LinearImage`], split
 //!    into tone, effects, geometry and composite modules.
 //!
+//! 8. [`source`]: the still decoder contract. [`DecodedSource`] is an encoded
+//!    raster at native depth or the RAW worker's frame, with metadata, an
+//!    optional embedded preview and diagnostics. JPEG, PNG and TIFF decode
+//!    through it.
+//!
 //! Core crates carry no UI dependency (design section 2); this crate holds none.
 //! Decode is a pure function of bytes so it can run on a worker thread or inside
 //! the crash-isolated decoder process the design mandates.
@@ -49,6 +54,7 @@ pub mod float;
 pub mod linear;
 pub mod ops;
 pub mod raw;
+pub mod source;
 pub mod tiled;
 
 pub use colour::{
@@ -75,6 +81,13 @@ pub use raw::{
     IsolatedRawDecoder, LeasedRawFrame, MatrixRule, RawDecodeError, RawDecoder, RawDevelopRecipe,
     RawFrame, RawPixels, RawTileSource, SampleLayout, WhiteBalanceSource, WorkerLimits,
     WorkerReport, RAW_RECIPE_VERSION,
+};
+pub use source::{
+    decode_capability_for_extension, decode_source_bytes, decode_source_file_governed,
+    media_kind_for_extension, probe_source_file, DecodeCapability, DecodedSource, DeclaredColour,
+    Diagnostic, DiagnosticKind, EmbeddedPreview, EncodedRaster, InputColour, MediaKind,
+    NativeSamples, RasterTileSource, SourceFacts, SourceFamily, SourceMetadata, SourcePixels,
+    CONTRACT_EXTENSIONS, VIDEO_EXTENSIONS,
 };
 pub use tiled::{
     box_blur_one_pass_tiled, box_blur_three_pass_tiled, composite_text_tiled, crop_tiled,

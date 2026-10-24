@@ -123,17 +123,42 @@ impl SidecarEdits {
         record: &StackRecord,
         metadata: MetadataChoice,
     ) -> Result<PathBuf, String> {
-        use fotella_image::tiled::Srgb8TileSource;
+        use fotella_image::tiled::{Srgb8TileSource, TileSource};
         let request = self.request();
         let mut nodes = BackendRecord::default();
-        let (decoded, decode_lease) =
-            fotella_image::decode_file_governed(photo, &self.governor).map_err(|e| e.to_string())?;
+        // TIFF, the first wide family, decodes through the still decoder
+        // contract at native depth, so a 16-bit file reaches the executor as
+        // 16-bit samples with its embedded profile. JPEG and PNG keep the
+        // RGBA8 path they had: moving them would change the pixels of
+        // existing version 2 stacks (16-bit PNGs and tagged files), which the
+        // bump rule reserves for a new render version.
+        let wide = matches!(
+            photo
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("tif" | "tiff")
+        );
+        let decoded = if wide {
+            let source = fotella_image::decode_source_file_governed(photo, &self.governor)
+                .map_err(|e| e.to_string())?;
+            nodes.push(fotella_edit::source_decode_node(
+                source.metadata.family.decode_node_name(),
+                request,
+            ));
+            ExportSource::Contract(Box::new(source))
+        } else {
+            let (decoded, lease) = fotella_image::decode_file_governed(photo, &self.governor)
+                .map_err(|e| e.to_string())?;
+            nodes.push(fotella_edit::decode_node(false, request));
+            ExportSource::Bytes(decoded, lease)
+        };
         let source_id = fotella_edit::source_fingerprint(photo).unwrap_or(0);
         // Spill files go to the process temporary directory. Where free space
         // cannot be read (Windows today) the planner sees none, so a job that
         // must spill is refused with `TemporaryDiskUnmeasured` instead of
         // filling the disk; a job that fits without spilling runs.
-        nodes.push(fotella_edit::decode_node(false, request));
         let measured = fotella_core::free_disk_bytes(&std::env::temp_dir());
         let backends = fotella_edit::Backends {
             request,
@@ -145,19 +170,39 @@ impl SidecarEdits {
                 fotella_edit::EditError::ExportDestinationExists { .. } => Attempt::Exists,
                 other => Attempt::Failed(other.to_string()),
             };
-            let mut source = Srgb8TileSource::new(decoded.width, decoded.height, &decoded.rgba)
-                .map_err(|e| Attempt::Failed(e.to_string()))?;
+            let assumed = fotella_image::SourceColour::AssumedSrgb;
+            let (mut source, source_colour, retained): (Box<dyn TileSource + '_>, _, _) =
+                match &decoded {
+                    ExportSource::Bytes(d, lease) => (
+                        Box::new(
+                            Srgb8TileSource::new(d.width, d.height, &d.rgba)
+                                .map_err(|e| Attempt::Failed(e.to_string()))?,
+                        ),
+                        &assumed,
+                        lease.bytes(),
+                    ),
+                    ExportSource::Contract(s) => (
+                        Box::new(
+                            s.raster()
+                                .ok_or_else(|| Attempt::Failed("not an encoded raster".into()))?
+                                .tile_source()
+                                .map_err(|e| Attempt::Failed(e.to_string()))?,
+                        ),
+                        s.metadata.colour.source_colour().unwrap_or(&assumed),
+                        s.leased_bytes(),
+                    ),
+                };
             let target = fotella_edit::ExportTarget {
                 format,
                 path: out,
-                source_colour: &fotella_image::SourceColour::AssumedSrgb,
+                source_colour,
                 metadata: policy,
             };
             let plan = {
                 let work = fotella_edit::FloatWork {
                     record,
-                    source: &source,
-                    retained_bytes: decode_lease.bytes(),
+                    source: source.as_ref(),
+                    retained_bytes: retained,
                     interactive: false,
                     export: Some(target.shape().map_err(failed)?),
                     available_temporary_bytes: measured.unwrap_or(0),
@@ -174,7 +219,7 @@ impl SidecarEdits {
             let done = fotella_edit::execute_plan_with(
                 record,
                 &plan,
-                &mut source,
+                source.as_mut(),
                 source_id,
                 &self.governor,
                 Some(target),
@@ -344,6 +389,16 @@ enum Attempt {
     Exists,
     /// The export failed with this message.
     Failed(String),
+}
+
+/// The decoded original a version 2 export renders from.
+enum ExportSource {
+    /// JPEG and PNG: RGBA8 under its decode lease, assumed sRGB.
+    Bytes(fotella_image::DecodedImage, fotella_core::MemoryLease),
+    /// A wide family through the still decoder contract, at native depth.
+    /// Boxed: the contract's metadata and diagnostics are a few hundred
+    /// bytes, and one value exists per export.
+    Contract(Box<fotella_image::DecodedSource>),
 }
 
 /// Choose the export directory and the first free `<stem>-fotella<n>.<ext>`
@@ -1059,6 +1114,74 @@ mod tests {
             nodes.rows().last().unwrap(),
             "Export: CPU canonical (fallback: export ignores the backend preference in year one)"
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A version 2 export of a 16-bit TIFF decodes through the still decoder
+    /// contract: its decode row names the family, and the exported pixels
+    /// are the float render of the 16-bit samples. A TIFF exports as JPEG
+    /// (`write_export`), so both references go through the same quality-90
+    /// JPEG encode before the comparison; the 8-bit reference must differ.
+    #[test]
+    fn a_tiff_export_decodes_through_the_contract_at_native_depth() {
+        use fotella_edit::{write_record, FloatStack};
+        let dir = tempdir("v2-tiff");
+        let p = dir.join("wide.tif");
+        // Samples whose 8-bit truncation and 16-bit value encode to
+        // different sRGB8 codes after an exposure lift.
+        let (w, h) = (64u32, 2u32);
+        let img = image::ImageBuffer::<image::Rgb<u16>, _>::from_fn(w, h, |x, y| {
+            let v = 0x1000 + (x as u16) * 0x0105 + (y as u16) * 0x0080;
+            image::Rgb([v, v.wrapping_add(0x00c0), v / 2])
+        });
+        img.save(&p).unwrap();
+        let record = StackRecord::V2(FloatStack::from_ops([Op::Exposure(0.5)]).unwrap());
+        let mut ini = PicasaIni::default();
+        write_record(&mut ini, "wide.tif", &record);
+        std::fs::write(dir.join(SIDECAR), ini.to_string_lossless()).unwrap();
+        let store = SidecarEdits::new();
+        let out = store.export_saved(&p, MetadataChoice::Strip).unwrap();
+        let nodes = store.last_backend_record().unwrap();
+        nodes.check().unwrap();
+        assert_eq!(
+            nodes.nodes.iter().map(|n| n.decl.name).collect::<Vec<_>>(),
+            ["TIFF decode", "Exposure", "Export"]
+        );
+        assert_eq!(
+            nodes.rows()[0],
+            "TIFF decode: CPU",
+            "under a CPU request the decode row carries no reason"
+        );
+
+        // The reference: the same exposure over the 16-bit samples, and over
+        // their 8-bit truncation.
+        let render = |rgba16: Vec<u16>| -> Vec<u8> {
+            let lin = fotella_image::LinearImage::from_srgb16(w, h, &rgba16).unwrap();
+            let rgba = fotella_edit::render_linear_diagnostic(&record, lin, 0)
+                .unwrap()
+                .to_srgb8();
+            let rgb: Vec<u8> = rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|p| [p[0], p[1], p[2]])
+                .collect();
+            let mut jpeg = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)
+                .encode(&rgb, w, h, image::ExtendedColorType::Rgb8)
+                .unwrap();
+            fotella_image::decode_bytes(&jpeg, "reference.jpg").unwrap().rgba
+        };
+        let rgba16: Vec<u16> = img
+            .pixels()
+            .flat_map(|p| [p[0], p[1], p[2], 65535])
+            .collect();
+        let narrowed: Vec<u16> = rgba16.iter().map(|v| (v >> 8) * 257).collect();
+        let want = render(rgba16);
+        let eight = render(narrowed);
+        assert_ne!(want, eight, "the fixture must separate 16-bit from 8-bit");
+        let got = fotella_image::decode_file(&out).unwrap();
+        assert_eq!(got.rgba, want, "the export is the render of the 16-bit samples");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

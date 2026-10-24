@@ -6,3 +6,15 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# The shared memory governor: every frame plane and external texture leases
+# from it before it exists, so timed media cannot starve still editing.
+fotella-core = { path = "../fotella-core" }
+# The still working format: frame capture converts one frame into a
+# LinearImage, the seam into still editing.
+fotella-image = { path = "../fotella-image" }
+thiserror.workspace = true
+
+[dev-dependencies]
+# The capture seam is tested by rendering a captured still through the
+# version 2 executor, as any decoded photo is.
+fotella-edit = { path = "../fotella-edit" }

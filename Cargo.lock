@@ -1857,6 +1857,12 @@ dependencies = [
 [[package]]
 name = "fotella-video"
 version = "0.1.0"
+dependencies = [
+ "fotella-core",
+ "fotella-edit",
+ "fotella-image",
+ "thiserror 1.0.69",
+]
 
 [[package]]
 name = "futures"

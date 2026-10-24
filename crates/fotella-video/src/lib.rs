@@ -1,4 +1,30 @@
-//! `fotella-video` is not implemented yet.
+//! `fotella-video`: the video frame contract and the frame-capture seam.
 //!
-//! See the ratified design in the vault at
-//! `Areas/Work/Projects/Fotella/Design/2026-10-15-Ratified-Design-and-Build-Plan.md`.
+//! From the float RAW pipeline plan, section 4: timed media stays out of
+//! [`fotella_image::LinearImage`]. A [`VideoFrame`] carries YUV planes or an
+//! external GPU texture plus its primaries, transfer, matrix coefficients,
+//! range, timestamp and duration. Frame capture ([`capture_still`]) is the
+//! seam into still editing: one chosen frame converts into the working format
+//! and leaves this crate as a [`CapturedStill`].
+//!
+//! Every plane and every external texture is leased from the shared
+//! [`fotella_core::MemoryGovernor`] before it exists, as
+//! [`fotella_core::MemoryKind::Queue`] for CPU planes and
+//! [`fotella_core::MemoryKind::Gpu`] for textures. A [`FrameQueue`] bounds
+//! itself by frames and bytes, and registers with the governor as a pressure
+//! relief, so a still job under pressure takes queued frames back.
+//!
+//! Not in this crate yet: a decoder, hardware decode, playback, audio, trim,
+//! transcoding and export. Those stay here when they arrive.
+
+mod capture;
+mod frame;
+mod queue;
+
+pub use capture::{capture_still, CapturedStill};
+pub use frame::{
+    ChromaSubsampling, ColourPrimaries, ColourRange, ExternalTexture, FramePayload,
+    MatrixCoefficients, MediaTime, PlaneData, TransferCharacteristic, VideoColour, VideoError,
+    VideoFrame, YuvFormat, YuvPlanes,
+};
+pub use queue::FrameQueue;

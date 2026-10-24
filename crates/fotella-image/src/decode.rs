@@ -1,4 +1,6 @@
-//! JPEG and PNG decode via the `image` crate.
+//! JPEG, PNG and TIFF decode to RGBA8 via the `image` crate, for thumbnails
+//! and the version 1 byte renderer. The float path reads native depth through
+//! [`crate::source`] instead.
 //!
 //! The ratified design (section 2) requires that "a malformed image cannot take
 //! down the application". The `image` crate decodes in safe Rust for these two

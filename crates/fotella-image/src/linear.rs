@@ -131,7 +131,7 @@ impl std::fmt::Debug for LinearImage {
 }
 
 /// Decode one sRGB-encoded value in `0.0..=1.0` to linear light (f64).
-fn srgb_decode(x: f64) -> f64 {
+pub(crate) fn srgb_decode(x: f64) -> f64 {
     if x <= 0.04045 {
         x / 12.92
     } else {
@@ -148,7 +148,7 @@ fn srgb_encode(v: f32) -> f32 {
     }
 }
 
-fn decode_table() -> &'static [f32; 256] {
+pub(crate) fn decode_table() -> &'static [f32; 256] {
     static TABLE: OnceLock<[f32; 256]> = OnceLock::new();
     TABLE.get_or_init(|| {
         let mut t = [0.0f32; 256];

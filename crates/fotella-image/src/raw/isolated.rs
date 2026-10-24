@@ -116,6 +116,13 @@ impl LeasedRawFrame {
         let Self { frame, _lease } = self;
         frame
     }
+
+    /// A frame and the lease that covers it, for in-crate tests that need a
+    /// leased frame without launching the worker.
+    #[cfg(test)]
+    pub(crate) fn from_parts_for_test(frame: RawFrame, lease: MemoryLease) -> Self {
+        Self { frame, _lease: lease }
+    }
 }
 
 /// Removes the temp frame file on every path out of a run.

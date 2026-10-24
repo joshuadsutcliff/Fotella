@@ -26,6 +26,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+#[cfg(test)]
 use image::{DynamicImage, ImageDecoder, ImageReader};
 use moxcms::{
     ColorProfile, DataColorSpace, Layout, ProfileClass, ProfileText, RenderingIntent,
@@ -587,6 +588,38 @@ impl Transform {
         Ok(())
     }
 
+    /// Whether the source profile is grey, so [`Self::convert_grey_flat`]
+    /// is the call to make.
+    pub(crate) fn grey_source(&self) -> bool {
+        self.grey_source
+    }
+
+    /// Convert grey `f32` samples from a grey source into interleaved RGB
+    /// `dst`, without allocating. `dst` must be three times as long as `src`.
+    /// Non-finite results become 0, as in [`Self::convert_rgb`].
+    pub(crate) fn convert_grey_flat(
+        &self,
+        src: &[f32],
+        dst: &mut [f32],
+    ) -> std::result::Result<(), ColourError> {
+        if !self.grey_source {
+            return Err(ColourError::Unsupported {
+                reason: "convert_grey_flat takes a grey source".into(),
+            });
+        }
+        self.executor
+            .transform(src, dst)
+            .map_err(|e| ColourError::Transform {
+                reason: e.to_string(),
+            })?;
+        for c in dst.iter_mut() {
+            if !c.is_finite() {
+                *c = 0.0;
+            }
+        }
+        Ok(())
+    }
+
     /// Convert RGB samples. For a grey source profile every pixel must have
     /// equal channels, which is how decode expands grey; the grey value is
     /// then converted.
@@ -643,7 +676,7 @@ pub fn decode_working_file(path: impl AsRef<std::path::Path>) -> Result<WorkingD
     decode_working_bytes(&bytes, path)
 }
 
-/// Decode JPEG or PNG bytes into the working space.
+/// Decode JPEG, PNG or TIFF bytes into the working space.
 ///
 /// Pixels are read at their native depth (8 or 16 bits). With an embedded
 /// profile they go through an ICC transform into linear Rec.709 and the result
@@ -652,7 +685,37 @@ pub fn decode_working_file(path: impl AsRef<std::path::Path>) -> Result<WorkingD
 /// [`LinearImage::from_srgb16`] do, and the result carries
 /// [`SourceColour::AssumedSrgb`]. A profile that fails [`Profile::parse`] is
 /// an [`ImageError::Colour`]; the pixels are not decoded under a guess.
+///
+/// Since increment 10 this runs through the still decoder contract
+/// ([`crate::source::decode_source_bytes`], then
+/// [`crate::source::EncodedRaster`]'s conversion). JPEG and PNG output is
+/// bit-identical to the earlier direct path, which
+/// `tests::contract_matches_the_earlier_working_decode` keeps as a reference.
+/// Formats outside the contract's families (BMP, WebP and the rest that
+/// feature unification can link) are now refused instead of decoded.
 pub fn decode_working_bytes(bytes: &[u8], path: impl Into<PathBuf>) -> Result<WorkingDecode> {
+    let source = crate::source::decode_source_bytes(bytes, path)?;
+    let orientation = source.metadata.orientation;
+    let colour = source
+        .metadata
+        .colour
+        .source_colour()
+        .cloned()
+        .expect("the contract's raster families describe raster colour");
+    let raster = source
+        .raster()
+        .expect("decode_source_bytes returns encoded rasters");
+    Ok(WorkingDecode {
+        image: raster.to_working_unleased()?,
+        orientation,
+        source: colour,
+    })
+}
+
+/// The direct working decode before increment 10, kept verbatim as the
+/// reference the contract is held to.
+#[cfg(test)]
+fn legacy_decode_working_bytes(bytes: &[u8], path: impl Into<PathBuf>) -> Result<WorkingDecode> {
     let path = path.into();
     let reader = ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -827,6 +890,81 @@ mod tests {
             decode_working_bytes(&png(&[1, 2, 3], 1, 1, Some(&garbage)), "bad.png").unwrap_err();
         assert!(matches!(err, ImageError::Colour { .. }), "{err}");
         assert!(err.to_string().contains("bad.png"), "{err}");
+    }
+
+    /// Increment 10 moved the working decode behind the decoder contract.
+    /// The contract must give the earlier direct path's pixels bit for bit,
+    /// with the same orientation and colour record, over every sample
+    /// layout JPEG and PNG produce: 8 and 16 bits, grey, grey and alpha, RGB,
+    /// RGBA, untagged and tagged.
+    #[test]
+    fn contract_matches_the_earlier_working_decode() {
+        use image::codecs::jpeg::JpegEncoder;
+        let p3 = Profile::builtin(BuiltinProfile::DisplayP3).icc_bytes().to_vec();
+        let (w, h) = (37u32, 5u32);
+        let n = (w * h) as usize;
+        let ramp8 = |ch: usize| -> Vec<u8> { (0..n * ch).map(|i| (i * 7 % 256) as u8).collect() };
+        let ramp16 = |ch: usize| -> Vec<u8> {
+            (0..n * ch)
+                .flat_map(|i| (((i * 2731) % 65536) as u16).to_be_bytes())
+                .collect()
+        };
+        let encode = |data: &[u8], ty: ExtendedColorType, icc: Option<&[u8]>| -> Vec<u8> {
+            let mut buf = Vec::new();
+            let mut enc = PngEncoder::new(&mut buf);
+            if let Some(icc) = icc {
+                enc.set_icc_profile(icc.to_vec()).unwrap();
+            }
+            // PngEncoder takes 16-bit samples in native byte order.
+            let native: Vec<u8> = if matches!(
+                ty,
+                ExtendedColorType::L16
+                    | ExtendedColorType::La16
+                    | ExtendedColorType::Rgb16
+                    | ExtendedColorType::Rgba16
+            ) {
+                data.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .flat_map(|b| u16::from_be_bytes(*b).to_ne_bytes())
+                    .collect()
+            } else {
+                data.to_vec()
+            };
+            enc.write_image(&native, w, h, ty).unwrap();
+            buf
+        };
+        let mut jpeg = Vec::new();
+        JpegEncoder::new(&mut jpeg)
+            .write_image(&ramp8(3), w, h, ExtendedColorType::Rgb8)
+            .unwrap();
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("rgb8", encode(&ramp8(3), ExtendedColorType::Rgb8, None)),
+            ("rgba8", encode(&ramp8(4), ExtendedColorType::Rgba8, None)),
+            ("l8", encode(&ramp8(1), ExtendedColorType::L8, None)),
+            ("la8", encode(&ramp8(2), ExtendedColorType::La8, None)),
+            ("rgb16", encode(&ramp16(3), ExtendedColorType::Rgb16, None)),
+            ("rgba16", encode(&ramp16(4), ExtendedColorType::Rgba16, None)),
+            ("l16", encode(&ramp16(1), ExtendedColorType::L16, None)),
+            ("rgb8 p3", encode(&ramp8(3), ExtendedColorType::Rgb8, Some(&p3))),
+            ("rgba16 p3", encode(&ramp16(4), ExtendedColorType::Rgba16, Some(&p3))),
+            ("jpeg", jpeg),
+        ];
+        for (name, bytes) in cases {
+            let old = legacy_decode_working_bytes(&bytes, name).unwrap();
+            let new = decode_working_bytes(&bytes, name).unwrap();
+            assert_eq!(new.source, old.source, "{name}: colour record");
+            assert_eq!(new.orientation, old.orientation, "{name}: orientation");
+            let bits = |img: &LinearImage| -> Vec<u32> {
+                img.pixels().iter().flatten().map(|c| c.to_bits()).collect()
+            };
+            assert_eq!(
+                (new.image.width(), new.image.height()),
+                (old.image.width(), old.image.height()),
+                "{name}: dimensions"
+            );
+            assert_eq!(bits(&new.image), bits(&old.image), "{name}: pixels differ");
+        }
     }
 
     /// FNV-1a 64 of the built-in sRGB profile bytes.

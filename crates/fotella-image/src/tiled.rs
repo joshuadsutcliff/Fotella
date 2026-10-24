@@ -92,6 +92,10 @@ pub enum TiledImageError {
     /// The memory governor refused a tile lease.
     #[error(transparent)]
     Memory(#[from] fotella_core::MemoryError),
+
+    /// A source's colour conversion refused a tile's samples.
+    #[error(transparent)]
+    Colour(#[from] crate::colour::ColourError),
 }
 
 /// Where a tiled frame's pixels live.

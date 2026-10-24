@@ -10,7 +10,7 @@
 //! rather than guessing from a flat list:
 //!
 //! * [`DECODABLE_EXTENSIONS`]: formats this crate can actually decode today
-//!   (JPEG and PNG this iteration).
+//!   (JPEG, PNG and, since increment 10, TIFF).
 //! * [`RASTER_EXTENSIONS`]: non-RAW raster formats Picasa's own supported-media
 //!   list recognises (RE dossier section 6). Decode for the ones beyond JPEG and
 //!   PNG lands in later iterations via `image`, `zune-jpeg`, `libheif-rs` and so
@@ -24,11 +24,17 @@
 
 /// Formats `fotella-image` can decode to pixels today.
 ///
-/// Keep this in lock-step with the match in [`crate::decode`]. The thumbnail
-/// pipeline uses this list to decide which files it can rasterise now; a file
-/// that is a recognised photo but not yet decodable gets a placeholder rather
-/// than an error.
-pub const DECODABLE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "jpe", "png"];
+/// Keep this in lock-step with the match in [`crate::decode`] and with
+/// [`crate::source::CONTRACT_EXTENSIONS`]. The thumbnail pipeline uses this
+/// list to decide which files it can rasterise now; a file that is a
+/// recognised photo but not yet decodable gets a placeholder rather than an
+/// error.
+///
+/// TIFF joined in increment 10. Through [`crate::decode`] it arrives as
+/// RGBA8 like JPEG and PNG, which is right for thumbnails and the version 1
+/// byte renderer; the float path reads it at native depth through
+/// [`crate::source`].
+pub const DECODABLE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "jpe", "png", "tif", "tiff"];
 
 /// Non-RAW raster formats on Picasa's supported-media list (RE dossier section
 /// 6): JPEG, BMP, GIF, PNG, TGA, TIFF, WEBP, PSD. Decode for the formats beyond
