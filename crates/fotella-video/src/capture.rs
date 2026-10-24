@@ -8,6 +8,12 @@
 //! Display P3 colour outside Rec.709 keeps its negative or above-one
 //! channels, as decode does for a wide-gamut still. Where the frame leaves a
 //! property unspecified, capture assumes BT.709 and says so in a diagnostic.
+//!
+//! A [`CapturedStill`] is a leased frame in memory that the version 2
+//! executor can render. It is not an asset: capture writes no file, adds no
+//! catalog entry, and records no source-video provenance or export colour
+//! record. Its timestamp, duration and colour fields live only as long as
+//! the value does.
 
 use fotella_core::{MemoryError, MemoryGovernor, MemoryKind, MemoryLease};
 use fotella_image::tiled::{FnTileSource, TileSource};

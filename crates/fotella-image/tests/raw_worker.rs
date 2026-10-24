@@ -171,7 +171,11 @@ fn real_dng_decodes_with_levels_wb_and_matrix() {
     let governor = MemoryGovernor::new(1 << 30).unwrap();
     let managed =
         IsolatedRawDecoder::with_governor(WORKER, WorkerLimits::default(), governor.clone());
-    let (f, report) = managed.decode_leased_with_report(&dng).unwrap();
+    let (source, report) = managed.decode_source(&dng).unwrap();
+    assert_eq!(source.metadata.family, fotella_image::SourceFamily::Raw);
+    assert!(!source.metadata.orientation_applied);
+    let f = source.raw_frame().expect("a RAW source holds the worker's frame");
+    assert_eq!((source.metadata.width, source.metadata.height), (f.width, f.height));
     eprintln!(
         "elapsed={:?} peak_rss={:?}",
         report.elapsed, report.peak_rss_bytes
@@ -199,7 +203,7 @@ fn real_dng_decodes_with_levels_wb_and_matrix() {
             .probe_reservation_bytes
             .max(report.decode_reservation_bytes)
     );
-    drop(f);
+    drop(source);
     let accounting = governor.snapshot();
     assert_eq!(accounting.active_bytes, 0);
     assert_eq!(accounting.granted_bytes, accounting.returned_bytes);
@@ -245,6 +249,37 @@ fn worker_death_is_reported_as_decode_error() {
             "{probe}: {r:?}"
         );
     }
+}
+
+/// The worker installs the panic hook, so a panic's message reaches its own
+/// log file even though the parent discards stderr on a crash exit. An
+/// `abort` is not a panic and leaves no record.
+#[test]
+fn worker_panic_message_reaches_the_panic_log() {
+    let log = std::env::temp_dir().join(format!(
+        "fotella-raw-worker-hook-test-{}.log",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&log);
+    let run = |probe: &str| {
+        std::process::Command::new(WORKER)
+            .args(["probe", probe])
+            .env("FOTELLA_RAW_WORKER_PROBES", "1")
+            .env(fotella_core::panic_log::PANIC_LOG_ENV, &log)
+            .output()
+            .unwrap()
+    };
+    let out = run("panic");
+    assert_eq!(out.status.code(), Some(101), "a panic still exits 101");
+    let text = std::fs::read_to_string(&log).expect("the hook wrote the log");
+    assert!(text.contains("=== fotella-raw-worker panic:"), "{text}");
+    assert!(text.contains("intentional containment probe"), "{text}");
+    assert!(text.contains("fotella-raw-worker.rs:"), "{text}");
+    std::fs::remove_file(&log).unwrap();
+
+    let out = run("abort");
+    assert!(out.status.code().is_none(), "abort ends on a signal");
+    assert!(!log.exists(), "an abort is not a panic, so nothing is logged");
 }
 
 #[test]

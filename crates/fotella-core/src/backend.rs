@@ -224,11 +224,29 @@ impl ExecutedNode {
     }
 }
 
+/// Where a record's nodes came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Provenance {
+    /// Appended by the executor as each node ran.
+    #[default]
+    Executed,
+    /// Rebuilt from a version 1 stack after the byte renderer ran. The byte
+    /// kernels emit no record, so these rows say what the stack holds, not
+    /// what an instrumented executor observed.
+    RebuiltFromV1Stack,
+}
+
+/// The line a record rebuilt from a version 1 stack leads its rows with.
+pub const REBUILT_FROM_V1_STACK: &str = "Rows below: render version 1, rebuilt from the stack after the byte \
+     renderer ran; the byte kernels emit no record and the version 2 executor did not run";
+
 /// The nodes of one job, in execution order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BackendRecord {
     /// One entry per executed node.
     pub nodes: Vec<ExecutedNode>,
+    /// Whether the executor appended the nodes or they were rebuilt.
+    pub provenance: Provenance,
 }
 
 impl BackendRecord {
@@ -237,9 +255,11 @@ impl BackendRecord {
         self.nodes.push(node);
     }
 
-    /// The report rows, one per node, in execution order.
+    /// The report rows, one per node, in execution order. A record rebuilt
+    /// from a version 1 stack leads with [`REBUILT_FROM_V1_STACK`].
     pub fn rows(&self) -> Vec<String> {
-        self.nodes.iter().map(ExecutedNode::row).collect()
+        let lead = (self.provenance == Provenance::RebuiltFromV1Stack).then(|| REBUILT_FROM_V1_STACK.to_string());
+        lead.into_iter().chain(self.nodes.iter().map(ExecutedNode::row)).collect()
     }
 
     /// The record's own consistency: a fallback row has a reason, a GPU row
@@ -378,9 +398,17 @@ mod tests {
         );
         let record = BackendRecord {
             nodes: vec![gpu, cpu],
+            ..Default::default()
         };
         record.check().unwrap();
         assert_eq!(record.gpu_memory().requested_bytes, 48);
+        assert_eq!(record.rows().len(), 2, "an executed record has no lead line");
+        let rebuilt = BackendRecord {
+            provenance: Provenance::RebuiltFromV1Stack,
+            ..record
+        };
+        assert_eq!(rebuilt.rows()[0], REBUILT_FROM_V1_STACK);
+        assert_eq!(rebuilt.rows().len(), 3);
     }
 
     #[test]
@@ -392,6 +420,7 @@ mod tests {
                 ComputeBackend::Auto,
                 Ran::Cpu,
             )],
+            ..Default::default()
         };
         assert!(record.check().unwrap_err().contains("without a reason"));
         let cpu_request = BackendRecord {
@@ -401,6 +430,7 @@ mod tests {
                 ComputeBackend::Cpu,
                 Ran::Cpu,
             )],
+            ..Default::default()
         };
         cpu_request.check().unwrap();
     }

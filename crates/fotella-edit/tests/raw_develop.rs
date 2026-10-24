@@ -312,9 +312,13 @@ fn raw_develop_real_dng_reopens_identically() {
         fotella_image::WorkerLimits::default(),
         governor,
     );
-    let (frame, _) = decoder.decode_leased_with_report(&dng).expect("decode");
+    let (source, _) = decoder.decode_source(&dng).expect("decode");
+    for d in &source.diagnostics {
+        eprintln!("contract diagnostic: {}", d.text);
+    }
+    let frame = source.raw_frame().expect("a RAW source holds the worker's frame");
     let started = Instant::now();
-    let (image, recipe) = match develop_as_shot(&frame, decoder.name()) {
+    let (image, recipe) = match develop_as_shot(frame, decoder.name()) {
         Ok(v) => v,
         Err(e @ DevelopError::Unsupported(_)) => {
             eprintln!("unsupported layout, not developed: {e}");
@@ -347,7 +351,7 @@ fn raw_develop_real_dng_reopens_identically() {
     );
     let (_, back) = sidecar_round_trip(&recipe);
     assert_eq!(back, recipe);
-    let again = develop(&frame, &back).unwrap();
+    let again = develop(frame, &back).unwrap();
     let (a, b) = (bits(&image), bits(&again));
     let differing = a.iter().zip(&b).filter(|(x, y)| x != y).count();
     eprintln!("differing pixels: {differing} of {}", a.len());

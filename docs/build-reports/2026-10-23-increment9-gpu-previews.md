@@ -17,8 +17,70 @@ What this does not deliver, stated plainly:
 - The app's Edit screen previews version 1 stacks, which run only on the CPU and always will. The GPU preview path is reachable through the version 2 executor (`execute_plan_with` on an interactive plan) and is exercised by the tests, but no screen in the app renders a version 2 preview yet. In the running app every preview row is CPU, with the reason `render version 1 is the frozen byte path and runs only on the CPU`.
 - On this machine a GPU run costs about 9 ms before any pixel moves, so `Automatic` predicts a CPU win at every size measured, up to 2048 x 2048 with eight kernels, and the measurements agree. `Automatic` therefore runs everything on the CPU here and says why on every row.
 - Sharpen, the blur family, the other pixel-local tone and colour operations, geometry, Retouch and Text have no GPU kernel. Each says so in its row.
-- The display lookup table has never armed in this increment. No production path, test or fixture builds a managed verdict.
+- The display lookup table has never armed in this increment. No production path, test or fixture builds a managed verdict. (As first written this sentence was false: increment 8's gallery test injected an observation and asserted `Display: managed`. See "Corrections, 2026-10-24".)
+- The Backends section's preview rows in the running app do not come from the instrumented executor. The app has no version 2 preview screen, so its preview record is rebuilt from the version 1 stack after the byte renderer ran (`record_v1`), and the panel now says so in the record's first row.
 - Windows and Linux were not compiled (only `aarch64-apple-darwin` is installed).
+
+## Corrections, 2026-10-24
+
+Codex's independent review (`docs/reviews/2026-10-24-increments-9-and-10-verification.md`) ruled this increment not met. These are the corrections, made in place in this report and in the code.
+
+### A managed label is unreachable from a fixture
+
+The breach: `gallery::tests::the_display_path_follows_the_surface_and_the_monitor` built a `CompositorObservation` with the record `test: injected, not a measurement`, passed it through `DisplayConfig.compositor`, and asserted `Display: managed` for sRGB and Display P3. Two more doors stood open: `SurfacePassThrough::Proven(String)` took any string (three fotella-image tests built it, one reaching `DisplayTarget::Managed`), and `DisplayTransform::managed(display, profile)` was public, so any fixture transform reported `Display: managed` if asked.
+
+What changed:
+
+| Before | Now |
+|---|---|
+| `CompositorObservation` in `fotella-ui::surface`, public fields | In `fotella_image::display`, inside a private module. Fields private (key, wide-gamut profile, retained capture path, capture SHA-256, date, record), no constructor, no `Default`. The only instances are entries in `COMPOSITOR_OBSERVATIONS` written in that module, which is empty |
+| `DisplayConfig.compositor: Vec<CompositorObservation>` | Removed. The verdict reads the retained table only |
+| `SurfacePassThrough::Proven(String)` | `Proven { observation: &'static CompositorObservation, declaration }`. The reference can only come from the table |
+| `DisplayTarget::Managed { display, profile }` | Also holds the `&'static CompositorObservation` |
+| `DisplayTransform::managed` public | Private (`presented`), called only by `resolve` for a `Proven` verdict |
+| Fixture and kernel transforms used `managed` | `DisplayTransform::for_profile`, target `DisplayTarget::Profile`. Its report reads `Display: no display verdict (a transform to <profile> for checks only)`. Both the UI's `arm` and `ArmedDisplayLut::arm` refuse it |
+
+Two `compile_fail` doctests on `CompositorObservation` run in the suite: field syntax and `Default::default()` both fail to compile outside the module. That is the proof that a fixture cannot satisfy the gate.
+
+The tests that proved the managed path now prove the gate without a managed label:
+
+- `only_a_retained_observation_can_prove_the_surface` (fotella-image): the table is empty, `covering(ObservationKey { platform: PLATFORM, pixel_format: 80 })` is `None`, and any future entry must name a capture under `docs/measurements/`, a 64-character digest and a profile other than sRGB.
+- `only_a_recorded_measurement_covers_a_declaration` (fotella-ui): the matching rule is checked on keys, which are not evidence. A key covers only its own platform and pixel format, and never a declared colour space.
+- `the_display_path_follows_the_surface_and_the_monitor` (gallery): no injection. Every row is a fallback. An unmatched surface names the unmeasured compositor step, a declared colour space names the match, the tracked display follows moves to display 2 and back and re-resolves on each crossing, and no row contains `managed (`. The test states the one change that would flip the verdict: a retained entry with key `(PLATFORM, 80)`.
+- `moving_to_another_monitor_reloads_its_profile` (fotella-image): the tracker follows displays under an unproven verdict, and the profile the managed path would load for the tracked display is checked through `profile_transform`, the step `resolve` uses.
+- `the_display_lut_refuses_a_profile_transform` (fotella-gpu): a fixture Display P3 transform is refused with `PROFILE_TRANSFORM_IS_NOT_A_DISPLAY`, nothing dispatched, governor settled.
+
+The fallback reason strings are byte-identical to before; the acceptance test and the display end-to-end test compare them verbatim. `cargo test -p fotella-app --test display_e2e -- --ignored --nocapture` ran on sigmamini's display on 2026-10-24 and passed (1 passed), with the same fallback rows as increment 8 and `patch 1: [0, 255, 0] 19917 px; the other target's [1, 255, 0] 0 px`.
+
+The cost of the gate: no test can build `Proven`, so `resolve`'s proven arm, `DisplayTransform::presented`, and the adapter-missing branch that omits a surface reason (`{platform}: {missing}`) have no test coverage. They run for the first time when a retained observation is entered. The profile step that arm calls (`profile_transform`) is tested directly.
+
+### Same-device determinism, now measured
+
+`gpu_runs_repeat_bit_for_bit_on_one_device` (`crates/fotella-gpu/tests/parity.rs`) runs each of the ten kernel cases and the ten-kernel chain three times from the same 613 x 409 source, and the lookup table three times on each of the four targets, and requires runs two and three to equal run one bit for bit. Output on this machine:
+
+```text
+adapter: Apple M4 (Metal)
+Exposure { stops: 1.5 }: 3 runs, 1002868 floats each, bit-identical
+...
+Levels { black: -0.1, white: 2.0 }: 3 runs, 1002868 floats each, bit-identical
+chain of 10: 3 runs, 1002868 floats each, bit-identical
+sRGB fallback target: 3 LUT runs, 17552 bytes each, identical
+fixture Display P3: 3 LUT runs, 17552 bytes each, identical
+fixture wide gamma 2.2: 3 LUT runs, 17552 bytes each, identical
+fixture sampled Rec. 709 curve: 3 LUT runs, 17552 bytes each, identical
+```
+
+All eleven pixel cases and all four LUT targets repeated exactly. This is one device and one driver in one process; it says nothing about another device, another driver version, or runs in separate processes.
+
+### Where the app's preview rows come from
+
+`BackendRecord` now carries a `provenance`: `Executed` (the default, appended by the executor as nodes run) or `RebuiltFromV1Stack`. `record_v1` sets the second, and the gallery's preview record and the app's version 1 export record keep it. `rows()` then leads with:
+
+```text
+Rows below: render version 1, rebuilt from the stack after the byte renderer ran; the byte kernels emit no record and the version 2 executor did not run
+```
+
+The acceptance test's version 2 records are `Executed`. The rows in the running app's Backends section today are all rebuilt from version 1 stacks.
 
 ## The node declaration and the executed record
 
@@ -39,7 +101,7 @@ Where each record is written:
 - `render_tiled_recorded` appends a CPU node per operation. Under a GPU or Automatic request the reason is `the tiled path runs the canonical CPU kernels; GPU preview kernels run on contiguous and proxy frames`.
 - `execute_plan_with` sets the stage. A full export records every node as `CPU canonical` and appends `Export`; under a GPU or Automatic request each carries `export ignores the backend preference in year one`. `execute_plan` is `execute_plan_with` with `Backends::cpu()`.
 - `Handoff::thumb_recorded` returns the display node for the frame it encoded, from the branch that encoded it.
-- The app's store (`SidecarEdits`) keeps the last export's record (decode plus the executor's nodes) behind `EditStore::last_backend_record`. The lightbox render thread records the decode, the version 1 nodes and the display node, and the gallery keeps the last one.
+- The app's store (`SidecarEdits`) keeps the last export's record (decode plus the executor's nodes) behind `EditStore::last_backend_record`. The lightbox render thread records the decode, the version 1 nodes and the display node, and the gallery keeps the last one. The version 1 nodes are rebuilt from the stack after the render, not emitted by the kernels, and the record is marked `RebuiltFromV1Stack` (see "Corrections, 2026-10-24").
 
 The panel's Backends section, in order: the last preview's rows, the last export's rows, a GPU memory row (requested and leased bytes, measured; driver padding, estimated), and a `Thumbnails:` row. The thumbnail pipeline's selection (`resolve_backend`) is unchanged and is now labelled as governing thumbnails only. `GPU_UNAVAILABLE_REASON` was "no GPU-accelerated operations are implemented yet", which this increment makes false. It now reads "thumbnail decode and scaling have no GPU implementation". The GPU button and the line under the backend row no longer say nothing is accelerated.
 
@@ -149,7 +211,7 @@ levels        Levels { black: -0.1, white: 2.0 }: worst 1 codes, 5.960e-8, 11001
 chain of 10: worst 0 codes, 10 dispatches logged
 ```
 
-Exposure and White balance are bit-identical: the gains are computed on the CPU and the shader multiplies. Contrast, Saturation and Levels differ in the last bits, which is consistent with fused multiply-add and the GPU's division (not separately measured). That is why their GPU determinism class is `WithinCodes { codes: 1 }` and their CPU class `BitExact`. A first version of the float check scaled by the result alone. It failed Contrast near its 0.18 pivot, where the result is a difference of large terms, and the scale was corrected.
+Exposure and White balance are bit-identical: the gains are computed on the CPU and the shader multiplies. Contrast, Saturation and Levels differ in the last bits, which is consistent with fused multiply-add and the GPU's division (not separately measured). That is why their GPU determinism class is `WithinCodes { codes: 1 }` and their CPU class `BitExact`. These figures are parity, GPU against CPU. As first written, this report also implied same-device bit determinism without a test comparing two GPU runs; that comparison now exists and passes (see "Corrections, 2026-10-24"). A first version of the float check scaled by the result alone. It failed Contrast near its 0.18 pivot, where the result is a difference of large terms, and the scale was corrected.
 
 The display lookup table against the CPU display transform, over every 8-bit grey, every 17th code on each axis and the validation patches (4,388 pixels):
 
@@ -169,9 +231,9 @@ The table samples the matrix-shaper stage through `DisplayTransform::stage_table
 - `SrgbFallback { reason }`: refused, returning `reason` unchanged. Nothing is sampled, leased or dispatched (`the_display_lut_refuses_an_srgb_fallback_with_its_reason`).
 - `Managed`: sample the stage, encode the validation patches on the CPU and on the GPU, and arm only if they agree within one code.
 
-`DisplayRuntime` re-arms whenever the transform changes: at start, on a new surface declaration and on a move to another display. The hand-off carries the armed table only when one is armed and the request is not CPU. Today every arm is refused, so the hand-off encodes on the CPU and its node reads `Display transform: CPU to sRGB (fallback: <the verdict's reason>)`, which is the same string increment 8's report prints. Recording a compositor observation makes the verdict managed. The same tables, kernel, arm and report row then apply, without a kernel or schema change.
+`DisplayRuntime` re-arms whenever the transform changes: at start, on a new surface declaration and on a move to another display. The hand-off carries the armed table only when one is armed and the request is not CPU. Today every arm is refused, so the hand-off encodes on the CPU and its node reads `Display transform: CPU to sRGB (fallback: <the verdict's reason>)`, which is the same string increment 8's report prints. A retained entry in `fotella_image::display::COMPOSITOR_OBSERVATIONS` covering the live declaration makes the verdict managed. The same tables, kernel, arm and report row then apply, without a kernel or schema change.
 
-The app opens a GPU device at start when the settings ask for GPU or Automatic, and prints `GPU device: ...`. This changes behaviour: `Automatic` is the default, so every default start now opens a device whose only consumer is a table that refuses. The end-to-end test passed with that device open. Under CPU it opens none and the reason says so. Every gallery test passes `gpu: Err("gallery tests open no GPU device")`, including increment 8's test that injects a compositor observation, so no test can arm a monitor-profile table.
+The app opens a GPU device at start when the settings ask for GPU or Automatic, and prints `GPU device: ...`. This changes behaviour: `Automatic` is the default, so every default start now opens a device whose only consumer is a table that refuses. The end-to-end test passed with that device open. Under CPU it opens none and the reason says so. Every gallery test passes `gpu: Err("gallery tests open no GPU device")`. As first written, this paragraph said increment 8's gallery test injected a compositor observation; that test asserted `Display: managed` from a fixture, which the sequencing ballot forbids. The injection is gone and cannot be written back: see "Corrections, 2026-10-24".
 
 ## Lease accounting
 
@@ -213,6 +275,15 @@ The version 1 dispatcher, kernels and writers are unchanged. The lightbox's vers
 
 ## Verification
 
+Re-run 2026-10-24, after the corrections, on HEAD `a1b8938` plus the uncommitted crash-triage work and this round's changes:
+
+- `cargo test --workspace --no-fail-fast`: exit 0, 608 passed, 0 failed, 4 ignored (the same four named below). Codex measured 601 on the same base; this round adds 7: the two `compile_fail` doctests, `gpu_runs_repeat_bit_for_bit_on_one_device`, `the_display_lut_refuses_a_profile_transform`, `only_a_retained_observation_can_prove_the_surface`, and the two increment 10 app export tests. `increment7_budget` passed its 8 in 355.96 s.
+- `cargo clippy --workspace --all-targets`: no warnings or errors apart from the future-incompatibility note on the third-party `block` crate. One `needless_borrow` in `raw_develop.rs`, introduced by this round, was fixed.
+- `git diff --quiet HEAD -- crates/fotella-edit/tests/goldens crates/fotella-edit/tests/render_version.rs`: exit 0.
+- The GPU tests ran on `Apple M4 (Metal)`.
+
+The original run, 2026-10-23:
+
 - `cargo test --workspace --no-fail-fast`: exit 0, 63 result lines, 571 passed, 0 failed, 4 ignored. The four ignored are the same four as at increment 8: `thumb_bench`, `display_patch_set_matches_monitor_transform`, `unported_v2_op_returns_not_in_render_version` and `measure_isolation_cost`. `increment7_budget` passed its 8 tests in 353.55 s. Increment 8 recorded 561 passed, and this increment adds 11 tests that ran in that run (backend schema 3, adapter probe 1, parity 4, cost model 1, acceptance 2), so 572 was expected. 571 was observed. The one-test difference was not traced. The GPU tests (`parity` 4, `cost_model` 1 in its debug form, the adapter probe) and both acceptance tests ran on the M4 inside that run.
 - `an_export_records_its_nodes_for_the_backend_report` was added after that run compiled. Run on its own, it passed (1 passed), printing `Decode: CPU (...)`, `Exposure export: CPU canonical (...)`, `Sharpen export: CPU canonical (...)` and `Export: CPU canonical (fallback: export ignores the backend preference in year one)`.
 - `cargo test -p fotella-app --test display_e2e -- --ignored --nocapture`: 1 passed on sigmamini's display, with the same fallback rows as increment 8 and `patch 1: [0, 255, 0] 19917 px; the other target's [1, 255, 0] 0 px`.
@@ -225,10 +296,12 @@ The version 1 dispatcher, kernels and writers are unchanged. The lightbox's vers
 
 | Item | State | The step that closes it |
 |---|---|---|
-| GPU preview in the app | Not reachable from any screen: the Edit screen previews version 1 | Render a version 2 record's preview in the lightbox through `execute_plan_with` on an interactive plan, with the app's GPU device |
+| GPU preview in the app | Not reachable from any screen: the Edit screen previews version 1, and its preview rows are rebuilt from the stack and say so | Render a version 2 record's preview in the lightbox through `execute_plan_with` on an interactive plan, with the app's GPU device |
+| GPU driver padding in the governor | Reported in the record and panel, not passed through `MemoryGovernor::report` | Pass it as a `GpuDriverPadding` estimate |
+| Determinism across devices, drivers or processes | Measured on one device and driver, in one process only | Repeat the comparison across processes and on other hardware |
 | GPU kernels for the remaining pixel-local ops, Sharpen and blur | None; each row says so | Port each with a parity test at the same tolerance |
 | `Automatic` ever choosing the GPU | Never, on this machine, at preview sizes | Cut the per-run fixed cost (persistent buffers, staging reuse), then remeasure |
-| Display LUT arm on a managed verdict | Not exercised by any test, by the ballot's condition | A retained post-compositor observation on wide-gamut hardware; then the end-to-end test under a managed verdict |
+| Display LUT arm on a managed verdict | Not exercised by any test, by the ballot's condition, and unreachable from a fixture by type | A retained post-compositor observation on wide-gamut hardware, entered in `COMPOSITOR_OBSERVATIONS` with its capture and digest; then the end-to-end test under a managed verdict |
 | wgpu object memory | Neither leased nor estimated | Add an estimate category per pipeline and command buffer, or measure through the driver |
 | Windows, Linux | Not compiled | Build and run the suite on each |
 | End-to-end test in headless runs | Still `#[ignore]`d as in increment 8 | Run with `--ignored` on a machine with a display |
@@ -237,7 +310,7 @@ The version 1 dispatcher, kernels and writers are unchanged. The lightbox's vers
 
 - Each new decoder should report its own decode node (for example `HEIF decode: CPU`) through `decode_decl`, with its own reason. The table and the rows already carry `Decode` and `RAW decode`.
 - Wide sources produce working values outside Rec.709 more often. The GPU tone kernels carry them unclamped as the CPU kernels do, and the LUT applies the stage's matrix before its clip, so the validation patch with Display P3 red passes.
-- Increment 10 waits until increment 9 is verified and committed, per the ballot.
+- Increment 10 waits until increment 9 is verified and committed, per the ballot. (It did not: increment 10 was committed as `a1b8938` before Codex's review of increment 9. Codex records this as a violated gate; this round does not repair it.)
 
 ## Reproduce
 

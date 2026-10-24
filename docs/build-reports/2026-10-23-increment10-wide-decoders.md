@@ -6,9 +6,43 @@ Claude Code built this increment alone, from HEAD 4cd079a, on sigmamini (macOS, 
 
 ## Result
 
-Every still decoder now returns one result, `fotella_image::DecodedSource`. JPEG, PNG and TIFF decode through it at native depth, and the RAW worker's frame enters it unchanged. TIFF is the one codec family this increment adds. It turns on through a feature flag on the existing `image` dependency, and `Cargo.lock` gains no package. A 16-bit TIFF reaches the version 2 executor as 16-bit samples with its embedded profile, and the app's version 2 export of a TIFF goes that way. `fotella-video` now holds the frame contract, a leased frame queue and frame capture into the working format. It has no decoder, playback or transcoding, as the brief asked. The catalog carries `media_kind`, `decode_capability`, `declared_colour` and `duration_ms` as rebuildable projections.
+Still decoders have one result type, `fotella_image::DecodedSource`. JPEG, PNG and TIFF decode through it at native depth with their declared colour. The RAW worker's frame enters it through `IsolatedRawDecoder::decode_source`. TIFF is the one codec family this increment adds. It turns on through a feature flag on the existing `image` dependency, and `Cargo.lock` gains no package. In the application, every version 2 export (JPEG, PNG and TIFF) now decodes through the contract, so a 16-bit file reaches the executor as 16-bit samples and a tagged file converts from its embedded profile. `fotella-video` holds the frame contract, a leased frame queue and frame capture into the working format. It has no decoder, playback or transcoding, as the brief asked. The catalog carries `media_kind`, `decode_capability`, `declared_colour` and `duration_ms` as rebuildable projections.
 
 The acceptance test passes. Three planted faults each made it fail: a narrowing of the 16-bit sample path, a dropped profile, and a profile kept in the descriptor but not applied to the pixels.
+
+What the guarantee covers end to end is narrower than "the product": see "What the depth and colour guarantee covers". Thumbnails, version 1 renders and every exported file are still 8-bit.
+
+## Corrections, 2026-10-24
+
+Codex's independent review (`docs/reviews/2026-10-24-increments-9-and-10-verification.md`) ruled this increment not met. As first written, this report claimed every still decoder returned the contract, that the RAW worker's frame entered it in production, and that the 16-bit and colour path held end to end. The corrections:
+
+1. **RAW.** `DecodedSource::from_raw` had no caller outside its unit tests. `IsolatedRawDecoder::decode_source(path)` now returns `(DecodedSource, WorkerReport)`, built on `decode_leased_with_report` and `from_raw`, and `DecodedSource::raw_frame()` hands the leased frame to `raw::plan` and `raw::develop`. The two real-file tests (`real_dng_decodes_with_levels_wb_and_matrix` in fotella-image and the develop test in `fotella-edit/tests/raw_develop.rs`) decode through it. Stated plainly: **the application has no RAW decode path at all.** No screen, thumbnail or export decodes a RAW file today, so there is no production RAW path to route; `decode_source` is the library's RAW entry. The real-file tests skip without `FOTELLA_RAW_DNG`, and the corpus at `/Users/josh/Fotella-Corpus/raw` was outside this session's readable directories again, so the RAW contract path has not run on a real file.
+2. **JPEG and PNG in the app.** `SidecarEdits::export_v2` sent only TIFF through `decode_source_file_governed`. It now sends every file through it; the RGBA8 `decode_file_governed` branch and `ExportSource` are gone from the version 2 export. The decode row names the family (`JPEG decode`, `PNG decode`, `TIFF decode`). See "The app path" for the bump-rule reasoning and the tests.
+3. **Depth and colour end to end.** Scoped, not extended. See "What the depth and colour guarantee covers".
+4. **`capture_still`.** It produces a leased `CapturedStill` the version 2 executor can render, and nothing more. See "The captured still: what exists".
+5. **Sequencing.** The increment sequencing ballot required this increment to wait until increment 9 was verified and committed. It was built and committed (`a1b8938`) before Codex's review of increment 9. That gate was violated; this round does not repair it.
+
+## What the depth and colour guarantee covers
+
+| Stage | Native depth (16-bit kept) | Declared colour honoured |
+|---|---|---|
+| Contract decode, JPEG, PNG, TIFF (`decode_source_file_governed`) | Yes | Yes: embedded ICC parsed (TIFF tag 34675 read by Fotella), else `AssumedSrgb` recorded as an assumption |
+| Contract to working frame (`to_working`, `tile_source`) | Yes, read from the native samples | Yes, through `Transform::to_working`, negatives kept for matrix-shaper profiles |
+| Version 2 executor, contiguous and tiled | Yes, `f32` working values | Yes |
+| App version 2 export decode, JPEG, PNG, TIFF | Yes | Yes |
+| App version 2 export file | **No**: 8-bit sRGB JPEG or PNG | The output is converted to Fotella's sRGB output profile and embeds it; the source profile is recorded in the export's `ColourRecord` (`SourceSpace::Measured`) but not embedded |
+| App version 1 render and export | No: RGBA8 through `decode_file` | No: profile ignored, frozen byte path |
+| Thumbnails and the lightbox preview | No: RGBA8 through `decode_file` | No: profile ignored |
+| RAW | Sensor depth in `LeasedRawFrame` behind `decode_source` | Camera matrices, through `raw::develop`; no app path decodes RAW |
+| Video capture | 10-bit distinctions kept into `f32` | From the frame's own primaries, transfer, matrix and range |
+
+The guarantee, stated precisely: from a JPEG, PNG or TIFF file to the version 2 executor's working frame, samples keep their native depth and the declared profile is applied. It does not reach the saved file, which is 8-bit, and it does not reach thumbnails, the lightbox preview or any version 1 path. Extending it to the file needs a 16-bit or float output container in `fotella-export` with its own render-contract and lease rows; this round does not add one.
+
+## The captured still: what exists
+
+`capture_still(frame, governor)` returns a `CapturedStill`: a `LinearImage` in linear Rec.709 under a `CpuPixels` lease of `w x h x 16` bytes, the source frame's timestamp, duration and `VideoColour`, and the capture's diagnostics. `CapturedStill::tile_source` feeds `plan_float_work` and `execute_plan`, and `a_captured_still_renders_through_the_version_2_executor` shows a frame rendering like a decoded photo.
+
+What does not exist: capture writes no file, adds no catalog asset, records no source-video provenance anywhere durable, and produces no export colour record of its own. The timestamp, duration and colour fields live only as long as the value. The module documentation in `crates/fotella-video/src/capture.rs` now says this. Calling it a still asset would overstate it.
 
 ## The shared contract
 
@@ -31,7 +65,7 @@ DecodedSource
 ```
 
 - `EncodedRaster` holds `NativeSamples::U8` or `NativeSamples::U16`, interleaved, in display order, plus the parsed profile and the decode lease. Conversion into the working space is a separate step. `to_working(governor)` builds a whole leased frame, and `tile_source()` feeds the tiled and contiguous executor paths. Both read the native samples, in runs of 256 pixels through two fixed scratch buffers (6,144 bytes).
-- `LinearRaw` wraps `LeasedRawFrame` as the worker returns it, lease included. It enters the working space through `raw::plan` and `raw::develop` as before. `DecodedSource::from_raw` records a missing orientation, a missing as-shot white balance and missing colour matrices as assumptions.
+- `LinearRaw` wraps `LeasedRawFrame` as the worker returns it, lease included. It enters the working space through `raw::plan` and `raw::develop` as before. `DecodedSource::from_raw` records a missing orientation, a missing as-shot white balance and missing colour matrices as assumptions. `IsolatedRawDecoder::decode_source` is the RAW entry that returns this (added 2026-10-24; as first written, nothing outside the unit tests called `from_raw`).
 - Diagnostics today: `no embedded ICC profile; the samples are taken as sRGB` for an untagged raster, `only the first TIFF image (IFD 0) is decoded` for every TIFF, and the three RAW assumptions above. No path in this build is a fallback, so no `Fallback` diagnostic is emitted yet.
 - `preview` is `None` for every family. No decoder in this build returns an embedded preview.
 - Families are checked by the detected format, not by what the linked `image` can decode. `rawler` enables `image`'s default formats for the worker build, so feature unification links BMP, GIF, WebP and the rest into workspace builds. The contract refuses each of them with `ImageError::UnsupportedFormat` ("the decoder contract enables JPEG, PNG and TIFF only"), rather than decoding a family nobody enabled.
@@ -113,9 +147,18 @@ After each revert, the file hashed to `a5cbb390b7d9edefa53ed4dce17d9a4eba90875f`
 
 ## The app path
 
-`SidecarEdits::export_v2` (`crates/fotella-app/src/edits.rs`) sends a `.tif` or `.tiff` original through `decode_source_file_governed` and the contract's tile source. It passes the decode's colour record to the export and records the decode row as `TIFF decode: CPU` through the new `fotella_edit::source_decode_node`. `a_tiff_export_decodes_through_the_contract_at_native_depth` exports a 16-bit TIFF with an Exposure stack. A TIFF exports as JPEG (quality 90), so the test sends both references through the same JPEG encode. The export equals the JPEG of the 16-bit render and differs from the JPEG of the 8-bit render. The decode row is `TIFF decode: CPU`.
+`SidecarEdits::export_v2` (`crates/fotella-app/src/edits.rs`) sends every original, JPEG, PNG or TIFF, through `decode_source_file_governed` and the contract's tile source. It passes the decode's colour record to the export and records the decode row through `fotella_edit::source_decode_node` under the family's name. (As first written, only TIFF went this way and JPEG and PNG kept the RGBA8 path with `AssumedSrgb`, which narrowed a 16-bit PNG and ignored embedded profiles. Changed 2026-10-24.)
 
-JPEG and PNG keep their RGBA8 path into `export_v2`, with `AssumedSrgb`. That path drops a 16-bit PNG to 8 bits and ignores embedded profiles, and it did so before this increment too. Moving them onto the contract would change the pixels of existing version 2 stacks on those files, which the bump rule reserves for a new render version. That choice is not mine to make here (see "What remains open").
+The bump rule. A change that alters canonical output for a saved stack needs a new render version when the same source bytes and a valid saved Fotella stack can reach it (`crates/fotella-edit/src/version.rs`). No version 2 record has shipped, version 2's grammar is still being defined, and there are no version 2 goldens; `version.rs` already relies on this for the RAW recipe keys ("there is no stored record to protect"). So no saved stack can reach the change, and it lands inside render version 2. The frozen version 1 path is untouched: version 1 exports still decode through `decode_file`, and `git diff --quiet HEAD -- crates/fotella-edit/tests/goldens crates/fotella-edit/tests/render_version.rs` exits 0. Earlier this report called the move a ruling it could not make. The precedent in `version.rs` settles it, and Josh directed the routing on 2026-10-24.
+
+Tests:
+
+- `a_tiff_export_decodes_through_the_contract_at_native_depth`: a 16-bit TIFF with an Exposure stack. A TIFF exports as JPEG (quality 90), so both references go through the same JPEG encode. The export equals the JPEG of the 16-bit render and differs from the JPEG of the 8-bit render. The decode row is `TIFF decode: CPU`.
+- `png_exports_keep_sixteen_bits_and_their_declared_profile`: a 16-bit PNG exports exactly as the render of its 16-bit samples, written by the same `export_linear`, and that reference differs from the render of the 8-bit truncation. A PNG tagged Display P3 exports exactly as the render of the contract's P3 working decode, and that differs from reading the same bytes as sRGB. The 16-bit reference's working frame is `LinearImage::from_srgb16`, which shares no code with the contract's conversion. The tagged reference is the contract's own decode, so that arm checks the routing, not the conversion; the conversion is covered by the acceptance test.
+- `untagged_eight_bit_exports_match_the_rgba8_path`: the regression guard. Untagged 8-bit RGB PNG, RGBA PNG, grey PNG, a PNG tagged EXIF orientation 6 (stored 24 x 16, displayed 16 x 24) and an RGB JPEG each export byte for byte as the old path's working frame (`LinearImage::from_srgb8` of `decode_file`'s RGBA8, what `Srgb8TileSource` reads) written by the same `export_linear`. Not covered: an orientation-tagged JPEG and a palette PNG.
+- `an_export_records_its_nodes_for_the_backend_report`: the PNG decode row is now `PNG decode`.
+
+A first draft of the two new tests used `LinearImage::to_srgb8` as the reference. It missed the real export by one code on a few pixels (one byte of 512 in the 16-bit case, 30 of 4,800 in the RGBA case), because the export's output conversion is not `to_srgb8`. The references were changed to write through `export_linear`; the routing was not changed.
 
 ## The video frame contract
 
@@ -168,6 +211,10 @@ The version 1 dispatcher, kernels and writers are unchanged. `git diff --quiet H
 
 ## Verification
 
+Re-run 2026-10-24, after the corrections (HEAD `a1b8938` plus the crash-triage work and this round's changes): `cargo test --workspace --no-fail-fast` exit 0, 608 passed, 0 failed, 4 ignored; `cargo clippy --workspace --all-targets` clean apart from the third-party `block` note; the goldens diff exits 0. The increment 9 report lists the 7 tests this round added.
+
+The original run, 2026-10-23:
+
 - `cargo test --workspace --no-fail-fast`: exit 0, 68 result lines, 599 passed, 0 failed, 4 ignored. The four ignored are the same four as at increments 8 and 9: `thumb_bench`, `display_patch_set_matches_monitor_transform`, `unported_v2_op_returns_not_in_render_version` and `measure_isolation_cost`. `increment7_budget` passed its 8 tests in 353.16 s. This increment adds 27 tests: `contract_matches_the_earlier_working_decode` 1, `source` unit tests 4, `tiff_family` 9, `tiff_probe` 1, `wide_decoder` 1, the app's TIFF export 1, `fotella-video` 7 and `media_facts` 3. Increment 9 recorded 571 and then added `an_export_records_its_nodes_for_the_backend_report` after its run, so HEAD carries 572, and 572 + 27 = 599 matches the count observed.
 - The end-to-end display test was not re-run with `--ignored`. This increment does not touch the display path.
 
@@ -178,12 +225,13 @@ The version 1 dispatcher, kernels and writers are unchanged. `git diff --quiet H
 
 | Item | State | The step that closes it |
 |---|---|---|
-| JPEG and PNG into the app's version 2 export | RGBA8 and `AssumedSrgb`, as before this increment: a 16-bit PNG narrows and an embedded profile is ignored | A ruling on the bump rule: move them onto the contract under a new render version, keeping version 2's behaviour for existing stacks |
-| Export depth | Every export, 16-bit TIFF included, encodes 8-bit sRGB JPEG or PNG. The contract keeps 16 bits from the file to the executor's working frame; the narrowing at export is the one this increment leaves in place | A 16-bit or float output container (16-bit PNG or TIFF) in `fotella-export`, with its own render-contract and lease rows |
+| JPEG and PNG into the app's version 2 export | Closed 2026-10-24: through the contract, at native depth with their declared profile, inside render version 2 (no shipped version 2 record) | Orientation-tagged JPEG and palette PNG fixtures for the regression guard |
+| Export depth | Every export, 16-bit included, encodes 8-bit sRGB JPEG or PNG. The contract keeps 16 bits from the file to the executor's working frame; the narrowing at export is the one this increment leaves in place | A 16-bit or float output container (16-bit PNG or TIFF) in `fotella-export`, with its own render-contract and lease rows |
+| RAW in the application | No app path decodes RAW. `IsolatedRawDecoder::decode_source` is the library entry that returns the contract | A RAW thumbnail, preview or export path that calls `decode_source` |
 | Thumbnails and version 1 renders of TIFF | RGBA8 through `decode_file`, profile ignored, as for JPEG and PNG | Route thumbnails through the contract's conversion when the display path manages thumbnails |
 | TIFF coverage | Uncompressed baseline strips only in fixtures; IFD 0 only; float samples, 16-bit grey with alpha, CMYK and Lab refused or untested | Fixtures for LZW, Deflate and PackBits, tiled TIFF, multi-page TIFF, and a ruling on float TIFF's transfer |
 | Lookup-table input profiles | Converted through the engine's tables, with no fixture checking negatives there | An extended-range fixture with an A2B0 input profile against an independent reference |
-| RAW behind the contract on a real file | `from_raw` tested on a synthetic leased frame only. The real-DNG arm needs `FOTELLA_RAW_DNG`, and `/Users/josh/Fotella-Corpus/raw` sits outside this session's readable directories | Run the corpus through `decode_leased_with_report` and `DecodedSource::from_raw` |
+| RAW behind the contract on a real file | `from_raw` tested on a synthetic leased frame only. The real-DNG arms now call `decode_source` but need `FOTELLA_RAW_DNG`, and `/Users/josh/Fotella-Corpus/raw` sits outside this session's readable directories (still true on 2026-10-24) | Run the corpus through `IsolatedRawDecoder::decode_source` |
 | Embedded previews | `None` for every family | Read TIFF SubIFD and JPEG and RAW thumbnails into `EmbeddedPreview` |
 | Next families | BMP, GIF still frame, TGA and WebP are linked by unification but refused by the contract; HEIC and AVIF (`libheif-rs`) and JPEG XL (`jxl-oxide`) would each be a new crate | One family per round, each with fixtures; the new crates need the council or Josh |
 | Video decode, playback, HDR | None. PQ and HLG are refused; texture capture needs a readback | A demuxer and decoder choice (new crates), a player through the shared display path, and an HDR working-space ruling |

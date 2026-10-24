@@ -123,37 +123,26 @@ impl SidecarEdits {
         record: &StackRecord,
         metadata: MetadataChoice,
     ) -> Result<PathBuf, String> {
-        use fotella_image::tiled::{Srgb8TileSource, TileSource};
+        use fotella_image::tiled::TileSource;
         let request = self.request();
         let mut nodes = BackendRecord::default();
-        // TIFF, the first wide family, decodes through the still decoder
-        // contract at native depth, so a 16-bit file reaches the executor as
-        // 16-bit samples with its embedded profile. JPEG and PNG keep the
-        // RGBA8 path they had: moving them would change the pixels of
-        // existing version 2 stacks (16-bit PNGs and tagged files), which the
-        // bump rule reserves for a new render version.
-        let wide = matches!(
-            photo
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(str::to_ascii_lowercase)
-                .as_deref(),
-            Some("tif" | "tiff")
-        );
-        let decoded = if wide {
-            let source = fotella_image::decode_source_file_governed(photo, &self.governor)
-                .map_err(|e| e.to_string())?;
-            nodes.push(fotella_edit::source_decode_node(
-                source.metadata.family.decode_node_name(),
-                request,
-            ));
-            ExportSource::Contract(Box::new(source))
-        } else {
-            let (decoded, lease) = fotella_image::decode_file_governed(photo, &self.governor)
-                .map_err(|e| e.to_string())?;
-            nodes.push(fotella_edit::decode_node(false, request));
-            ExportSource::Bytes(decoded, lease)
-        };
+        // Every version 2 export decodes through the still decoder contract:
+        // JPEG, PNG and TIFF at native depth with their declared colour, so a
+        // 16-bit PNG or TIFF reaches the executor as 16-bit samples and a
+        // tagged file converts from its embedded profile. An untagged 8-bit
+        // file gives the same working values as the RGBA8 path it replaced.
+        // Bump rule: no version 2 record has shipped and there are no
+        // version 2 goldens (`fotella_edit::version`), so no saved stack can
+        // reach the change and it lands inside render version 2.
+        let decoded = fotella_image::decode_source_file_governed(photo, &self.governor)
+            .map_err(|e| e.to_string())?;
+        nodes.push(fotella_edit::source_decode_node(
+            decoded.metadata.family.decode_node_name(),
+            request,
+        ));
+        let raster = decoded
+            .raster()
+            .ok_or_else(|| format!("{}: not an encoded raster", photo.display()))?;
         let source_id = fotella_edit::source_fingerprint(photo).unwrap_or(0);
         // Spill files go to the process temporary directory. Where free space
         // cannot be read (Windows today) the planner sees none, so a job that
@@ -171,27 +160,10 @@ impl SidecarEdits {
                 other => Attempt::Failed(other.to_string()),
             };
             let assumed = fotella_image::SourceColour::AssumedSrgb;
-            let (mut source, source_colour, retained): (Box<dyn TileSource + '_>, _, _) =
-                match &decoded {
-                    ExportSource::Bytes(d, lease) => (
-                        Box::new(
-                            Srgb8TileSource::new(d.width, d.height, &d.rgba)
-                                .map_err(|e| Attempt::Failed(e.to_string()))?,
-                        ),
-                        &assumed,
-                        lease.bytes(),
-                    ),
-                    ExportSource::Contract(s) => (
-                        Box::new(
-                            s.raster()
-                                .ok_or_else(|| Attempt::Failed("not an encoded raster".into()))?
-                                .tile_source()
-                                .map_err(|e| Attempt::Failed(e.to_string()))?,
-                        ),
-                        s.metadata.colour.source_colour().unwrap_or(&assumed),
-                        s.leased_bytes(),
-                    ),
-                };
+            let mut source: Box<dyn TileSource + '_> =
+                Box::new(raster.tile_source().map_err(|e| Attempt::Failed(e.to_string()))?);
+            let source_colour = decoded.metadata.colour.source_colour().unwrap_or(&assumed);
+            let retained = decoded.leased_bytes();
             let target = fotella_edit::ExportTarget {
                 format,
                 path: out,
@@ -356,11 +328,13 @@ impl EditStore for SidecarEdits {
             },
             metadata,
         )?;
-        let mut nodes = BackendRecord::default();
+        let v1 = fotella_edit::record_v1(stack, d.width, d.height, NodeStage::Export, request);
+        let mut nodes = BackendRecord {
+            provenance: v1.provenance,
+            ..Default::default()
+        };
         nodes.push(fotella_edit::decode_node(false, request));
-        nodes
-            .nodes
-            .extend(fotella_edit::record_v1(stack, d.width, d.height, NodeStage::Export, request).nodes);
+        nodes.nodes.extend(v1.nodes);
         self.keep(nodes);
         Ok(written)
     }
@@ -391,15 +365,6 @@ enum Attempt {
     Failed(String),
 }
 
-/// The decoded original a version 2 export renders from.
-enum ExportSource {
-    /// JPEG and PNG: RGBA8 under its decode lease, assumed sRGB.
-    Bytes(fotella_image::DecodedImage, fotella_core::MemoryLease),
-    /// A wide family through the still decoder contract, at native depth.
-    /// Boxed: the contract's metadata and diagnostics are a few hundred
-    /// bytes, and one value exists per export.
-    Contract(Box<fotella_image::DecodedSource>),
-}
 
 /// Choose the export directory and the first free `<stem>-fotella<n>.<ext>`
 /// name, and call `write` for each name until one is free. A failed export
@@ -1107,7 +1072,7 @@ mod tests {
         nodes.check().unwrap();
         assert_eq!(
             nodes.nodes.iter().map(|n| n.decl.name).collect::<Vec<_>>(),
-            ["Decode", "Exposure", "Sharpen", "Export"]
+            ["PNG decode", "Exposure", "Sharpen", "Export"]
         );
         assert!(nodes.nodes.iter().skip(1).all(|n| n.ran == Ran::CpuCanonical));
         assert_eq!(
@@ -1182,6 +1147,182 @@ mod tests {
         assert_ne!(want, eight, "the fixture must separate 16-bit from 8-bit");
         let got = fotella_image::decode_file(&out).unwrap();
         assert_eq!(got.rgba, want, "the export is the render of the 16-bit samples");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Export a version 2 Exposure stack of `name` (already written in
+    /// `dir`) and return the exported RGBA8 and the decode row's name. A PNG
+    /// exports as PNG, so the bytes compare exactly.
+    fn export_png_v2(dir: &Path, name: &str, record: &StackRecord) -> (Vec<u8>, &'static str) {
+        let mut ini = PicasaIni::default();
+        fotella_edit::write_record(&mut ini, name, record);
+        std::fs::write(dir.join(SIDECAR), ini.to_string_lossless()).unwrap();
+        let store = SidecarEdits::new();
+        let out = store.export_saved(&dir.join(name), MetadataChoice::Strip).unwrap();
+        let nodes = store.last_backend_record().unwrap();
+        nodes.check().unwrap();
+        (fotella_image::decode_file(&out).unwrap().rgba, nodes.nodes[0].decl.name)
+    }
+
+    /// The reference export: render `image` with `record` and write it with
+    /// `fotella_export::export_linear`, the writer the executor's contiguous
+    /// path calls, in `format`. `image` stands for the working frame a decode
+    /// path hands the executor, so two decode paths agree exactly when their
+    /// working frames do.
+    fn export_reference(
+        source: &Path,
+        record: &StackRecord,
+        image: fotella_image::LinearImage,
+        colour: &fotella_image::SourceColour,
+        format: ExportFormat,
+    ) -> Vec<u8> {
+        let rendered = fotella_edit::render_linear_diagnostic(record, image, 0).unwrap();
+        let dir = tempdir(&format!(
+            "reference-{}",
+            REFERENCES.fetch_add(1, Ordering::Relaxed)
+        ));
+        let out = dir.join(if format == ExportFormat::Png { "reference.png" } else { "reference.jpg" });
+        fotella_export::export_linear(
+            &rendered,
+            colour,
+            format,
+            &out,
+            MetadataPolicy::Strip(source),
+            &MemoryGovernor::new(1 << 30).unwrap(),
+        )
+        .unwrap();
+        let rgba = fotella_image::decode_file(&out).unwrap().rgba;
+        std::fs::remove_dir_all(&dir).ok();
+        rgba
+    }
+
+    static REFERENCES: AtomicU64 = AtomicU64::new(0);
+
+    /// JPEG and PNG version 2 exports go through the decoder contract, as
+    /// TIFF does. A 16-bit PNG renders from its 16-bit samples, not their
+    /// 8-bit truncation, and a PNG tagged Display P3 converts from that
+    /// profile rather than being read as sRGB. The 16-bit reference's working
+    /// frame is `LinearImage::from_srgb16` of the samples, which shares no
+    /// code with the contract's conversion. The tagged reference is the
+    /// contract's own working decode, so that arm checks the routing, and the
+    /// sRGB reading it must differ from shows the profile was applied.
+    #[test]
+    fn png_exports_keep_sixteen_bits_and_their_declared_profile() {
+        use fotella_edit::FloatStack;
+        use fotella_image::SourceColour;
+        use image::{ExtendedColorType, ImageEncoder};
+        let dir = tempdir("v2-png-contract");
+        let record = StackRecord::V2(FloatStack::from_ops([Op::Exposure(0.5)]).unwrap());
+        let png = ExportFormat::Png;
+
+        let (w, h) = (64u32, 2u32);
+        let img = image::ImageBuffer::<image::Rgb<u16>, _>::from_fn(w, h, |x, y| {
+            let v = 0x1000 + (x as u16) * 0x0105 + (y as u16) * 0x0080;
+            image::Rgb([v, v.wrapping_add(0x00c0), v / 2])
+        });
+        let deep = dir.join("deep.png");
+        img.save(&deep).unwrap();
+        let (got, decode) = export_png_v2(&dir, "deep.png", &record);
+        assert_eq!(decode, "PNG decode");
+        let rgba16: Vec<u16> = img.pixels().flat_map(|p| [p[0], p[1], p[2], 65535]).collect();
+        let narrowed: Vec<u16> = rgba16.iter().map(|v| (v >> 8) * 257).collect();
+        let srgb = SourceColour::AssumedSrgb;
+        let lin16 = |s: &[u16]| fotella_image::LinearImage::from_srgb16(w, h, s).unwrap();
+        let want = export_reference(&deep, &record, lin16(&rgba16), &srgb, png);
+        let eight = export_reference(&deep, &record, lin16(&narrowed), &srgb, png);
+        assert_ne!(want, eight, "the fixture must separate 16-bit from 8-bit");
+        assert_eq!(got, want, "the export is the render of the 16-bit samples");
+
+        let rgb: Vec<u8> = (0..w * h).flat_map(|i| [200, 100 + (i % 50) as u8, 50]).collect();
+        let p3 = fotella_image::Profile::builtin(fotella_image::BuiltinProfile::DisplayP3);
+        let mut encoded = Vec::new();
+        let mut enc = image::codecs::png::PngEncoder::new(&mut encoded);
+        enc.set_icc_profile(p3.icc_bytes().to_vec()).unwrap();
+        enc.write_image(&rgb, w, h, ExtendedColorType::Rgb8).unwrap();
+        let tagged = dir.join("tagged.png");
+        std::fs::write(&tagged, &encoded).unwrap();
+        let (got, decode) = export_png_v2(&dir, "tagged.png", &record);
+        assert_eq!(decode, "PNG decode");
+        let working = fotella_image::decode_working_file(&tagged).unwrap();
+        assert_eq!(
+            working.source,
+            SourceColour::Embedded(p3.info().clone()),
+            "the contract reads the declared profile"
+        );
+        let want = export_reference(&tagged, &record, working.image, &working.source, png);
+        let rgba: Vec<u8> = rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+        let lin8 = fotella_image::LinearImage::from_srgb8(w, h, &rgba).unwrap();
+        let as_srgb = export_reference(&tagged, &record, lin8, &srgb, png);
+        assert_ne!(want, as_srgb, "Display P3 and sRGB readings of these bytes differ");
+        assert_eq!(got, want, "the export converts from the declared profile");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The regression guard for moving JPEG and PNG onto the contract: an
+    /// untagged 8-bit file exports byte for byte as the RGBA8 path it
+    /// replaced, whose working frame was `LinearImage::from_srgb8` of
+    /// `decode_file`'s bytes (what `Srgb8TileSource` reads), written by the
+    /// same `export_linear`.
+    #[test]
+    fn untagged_eight_bit_exports_match_the_rgba8_path() {
+        use fotella_edit::FloatStack;
+        let dir = tempdir("v2-untagged");
+        let record = StackRecord::V2(FloatStack::from_ops([Op::Exposure(0.4), Op::Sharpen(0.7)]).unwrap());
+        image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([x as u8 * 3, y as u8 * 5, 90]))
+            .save(dir.join("flat.png"))
+            .unwrap();
+        image::RgbaImage::from_fn(40, 30, |x, y| image::Rgba([x as u8 * 6, 70, y as u8 * 8, 128 + x as u8]))
+            .save(dir.join("alpha.png"))
+            .unwrap();
+        image::GrayImage::from_fn(33, 17, |x, y| image::Luma([(x * 7 + y * 3) as u8]))
+            .save(dir.join("grey.png"))
+            .unwrap();
+        image::RgbImage::from_fn(48, 32, |x, y| image::Rgb([x as u8 * 5, 120, y as u8 * 7]))
+            .save(dir.join("photo.jpg"))
+            .unwrap();
+        // Orientation 6, the usual phone tag: stored 24 x 16, displayed
+        // 16 x 24. A little-endian EXIF block with the one orientation entry.
+        let mut exif = vec![0x49, 0x49, 42, 0];
+        exif.extend_from_slice(&8u32.to_le_bytes());
+        exif.extend_from_slice(&1u16.to_le_bytes());
+        exif.extend_from_slice(&0x0112u16.to_le_bytes());
+        exif.extend_from_slice(&3u16.to_le_bytes());
+        exif.extend_from_slice(&1u32.to_le_bytes());
+        exif.extend_from_slice(&6u16.to_le_bytes());
+        exif.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        let stored: Vec<u8> = (0..24u32 * 16).flat_map(|i| [(i % 24) as u8 * 9, (i / 24) as u8 * 13, 60]).collect();
+        let mut rotated = Vec::new();
+        {
+            use image::ImageEncoder;
+            let mut enc = image::codecs::png::PngEncoder::new(&mut rotated);
+            enc.set_exif_metadata(exif).unwrap();
+            enc.write_image(&stored, 24, 16, image::ExtendedColorType::Rgb8).unwrap();
+        }
+        std::fs::write(dir.join("rotated.png"), &rotated).unwrap();
+        assert_eq!(
+            fotella_image::decode_file(dir.join("rotated.png")).unwrap().orientation,
+            6,
+            "the fixture carries orientation 6"
+        );
+        for (name, decode) in [
+            ("flat.png", "PNG decode"),
+            ("alpha.png", "PNG decode"),
+            ("grey.png", "PNG decode"),
+            ("rotated.png", "PNG decode"),
+            ("photo.jpg", "JPEG decode"),
+        ] {
+            let file = dir.join(name);
+            let old = fotella_image::decode_file(&file).unwrap();
+            let lin = fotella_image::LinearImage::from_srgb8(old.width, old.height, &old.rgba).unwrap();
+            let format = if name.ends_with(".png") { ExportFormat::Png } else { ExportFormat::Jpeg };
+            let want = export_reference(&file, &record, lin, &fotella_image::SourceColour::AssumedSrgb, format);
+            let export = tempdir(&format!("v2-untagged-{name}"));
+            std::fs::copy(&file, export.join(name)).unwrap();
+            let (got, row) = export_png_v2(&export, name, &record);
+            assert_eq!(row, decode, "{name}");
+            assert_eq!(got, want, "{name}: the contract path exports the RGBA8 path's bytes");
+            std::fs::remove_dir_all(&export).ok();
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 }

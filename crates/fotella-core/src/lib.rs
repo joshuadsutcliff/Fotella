@@ -1,6 +1,7 @@
 //! Shared application policy that has no UI dependency.
 
 pub mod backend;
+pub mod panic_log;
 mod memory;
 mod performance;
 

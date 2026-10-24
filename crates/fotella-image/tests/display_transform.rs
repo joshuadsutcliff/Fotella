@@ -26,8 +26,9 @@
 
 use fotella_core::MemoryGovernor;
 use fotella_image::display::{
-    platform_source, resolve_display, source_for, DisplayId, DisplayProfileError, DisplayProfileSource,
-    DisplayTarget, DisplayTracker, DisplayTransform, SurfacePassThrough, LUT_PROFILE_REFUSED,
+    covering, platform_source, profile_transform, resolve_display, source_for, DisplayId, DisplayProfileError,
+    DisplayProfileSource, DisplayTarget, DisplayTracker, DisplayTransform, ObservationKey, SurfacePassThrough,
+    COMPOSITOR_OBSERVATIONS, LUT_PROFILE_REFUSED, PLATFORM,
 };
 use fotella_image::{BuiltinProfile, LinearImage, MatrixShaper, Profile, RawCurve};
 
@@ -324,14 +325,19 @@ fn sampled_curve_profile() -> Profile {
 
 #[test]
 fn display_patch_set_matches_fixture_profiles() {
-    let id = DisplayId(0);
     for (label, profile) in [
         ("fixture sRGB", Profile::builtin(BuiltinProfile::Srgb).clone()),
         ("fixture Display P3", Profile::builtin(BuiltinProfile::DisplayP3).clone()),
         ("fixture wide gamma 2.2", wide_gamma_profile()),
         ("fixture sampled Rec. 709 curve", sampled_curve_profile()),
     ] {
-        check(label, &DisplayTransform::managed(id, profile).unwrap());
+        let transform = DisplayTransform::for_profile(profile).unwrap();
+        assert!(
+            transform.report().display.starts_with("Display: no display verdict ("),
+            "a fixture profile is never reported as a managed display: {:?}",
+            transform.report()
+        );
+        check(label, &transform);
     }
 }
 
@@ -342,7 +348,7 @@ fn display_patch_set_matches_fixture_profiles() {
 fn a_wide_profile_is_not_encoded_as_srgb() {
     let governor = MemoryGovernor::new(1 << 20).unwrap();
     let image = LinearImage::from_linear_rgba(1, 1, vec![[0.2, 0.6, 0.1, 1.0]]).unwrap();
-    let managed = DisplayTransform::managed(DisplayId(0), wide_gamma_profile()).unwrap();
+    let managed = DisplayTransform::for_profile(wide_gamma_profile()).unwrap();
     let fallback = DisplayTransform::srgb_fallback("test");
     let a = managed.encode(&governor, &image).unwrap();
     let b = fallback.encode(&governor, &image).unwrap();
@@ -373,7 +379,7 @@ fn cpu_transform_patch_set_matches_monitor_profile() {
         bytes.len()
     );
     let profile = Profile::parse(&bytes).expect("the monitor profile parses");
-    let transform = DisplayTransform::managed(display, profile).unwrap_or_else(|e| {
+    let transform = DisplayTransform::for_profile(profile).unwrap_or_else(|e| {
         panic!("live profile arm: the monitor profile builds no display transform: {e}")
     });
     check("live monitor profile", &transform);
@@ -391,15 +397,6 @@ fn an_unsupported_platform_reports_the_srgb_fallback_and_why() {
     ] {
         let source = source_for(os);
         assert!(source.adapter_missing().is_some(), "{os} is a stub");
-        let surface = SurfacePassThrough::Proven("test".into());
-        let report = resolve_display(source.as_ref(), None, &surface).report();
-        println!("{os}: {}", report.display);
-        assert_eq!(
-            report.display,
-            format!("Display: sRGB fallback ({platform}: no display profile adapter ({api} is not implemented on {platform}))")
-        );
-        assert!(report.transform.starts_with("Display transform: CPU to sRGB (fallback: "), "{report:?}");
-
         let unread = SurfacePassThrough::Unproven(format!(
             "surface declaration unreadable: the surface declaration probe is not implemented on {platform}"
         ));
@@ -413,6 +410,7 @@ fn an_unsupported_platform_reports_the_srgb_fallback_and_why() {
                  on {platform})"
             )
         );
+        assert!(report.transform.starts_with("Display transform: CPU to sRGB (fallback: "), "{report:?}");
     }
 
     let unproven = SurfacePassThrough::Unproven("surface not read".into());
@@ -486,7 +484,7 @@ fn a_lookup_table_monitor_profile_falls_back_with_its_reason() {
     println!("fixture: {}", profile.character());
     assert!(profile.character().has_luts, "the fixture carries its lookup tables through encode");
     assert!(profile.matrix_shaper().is_none());
-    let err = DisplayTransform::managed(DisplayId(5), profile.clone()).unwrap_err();
+    let err = DisplayTransform::for_profile(profile.clone()).unwrap_err();
     assert!(err.to_string().contains(LUT_PROFILE_REFUSED), "{err}");
 
     struct LutDisplay(Vec<u8>);
@@ -505,15 +503,19 @@ fn a_lookup_table_monitor_profile_falls_back_with_its_reason() {
         }
     }
     let source = LutDisplay(profile.icc_bytes().to_vec());
-    let surface = SurfacePassThrough::Proven("test".into());
-    let transform = resolve_display(&source, None, &surface);
-    let report = transform.report();
-    println!("{}", report.display);
-    assert!(matches!(transform.target(), DisplayTarget::SrgbFallback { .. }), "{report:?}");
+    // The managed path reads the display's profile through
+    // `profile_transform`, and a failure there becomes the fallback reason.
+    // A proven verdict needs a retained observation, which no test can
+    // build, so the profile step is checked directly.
+    let err = profile_transform(&source, DisplayId(5)).unwrap_err().to_string();
+    println!("{err}");
     assert!(
-        report.display.contains("the colour profile of display 5 is unusable: unsupported ICC profile: the profile is not an RGB matrix-shaper"),
-        "{report:?}"
+        err.contains("the colour profile of display 5 is unusable: unsupported ICC profile: the profile is not an RGB matrix-shaper"),
+        "{err}"
     );
+    let surface = SurfacePassThrough::Unproven("not read".into());
+    let transform = resolve_display(&source, None, &surface);
+    assert!(matches!(transform.target(), DisplayTarget::SrgbFallback { .. }), "{:?}", transform.report());
 }
 
 /// Two fake displays with different profiles at either side of x = 1000.
@@ -542,15 +544,29 @@ impl DisplayProfileSource for TwoDisplays {
     }
 }
 
+/// The tracker follows the window across displays and re-resolves on each
+/// crossing. With no retained compositor observation the verdict stays
+/// unproven, so every resolution is an sRGB fallback carrying the surface
+/// reason; the profile the managed path would load for the tracked display
+/// is checked through `profile_transform`, the step `resolve` uses for it.
 #[test]
 fn moving_to_another_monitor_reloads_its_profile() {
     let source = TwoDisplays;
     let mut tracker = DisplayTracker::new(&source, SurfacePassThrough::Unproven("not read".into()));
     assert!(matches!(tracker.transform().target(), DisplayTarget::SrgbFallback { .. }));
-    assert!(tracker.set_surface(&source, SurfacePassThrough::Proven("read".into())));
-    let profile_of = |t: &DisplayTracker| match t.transform().target() {
-        DisplayTarget::Managed { display, profile } => (*display, profile.digest),
-        other => panic!("{other:?}"),
+    assert!(tracker.set_surface(
+        &source,
+        SurfacePassThrough::Unproven("read: no retained compositor observation".into())
+    ));
+    let profile_of = |t: &DisplayTracker| {
+        match t.transform().target() {
+            DisplayTarget::SrgbFallback { reason } => {
+                assert!(reason.ends_with(": read: no retained compositor observation"), "{reason}")
+            }
+            other => panic!("only a retained observation can make the target {other:?}"),
+        }
+        let display = t.display().expect("a tracked display");
+        (display, profile_transform(&source, display).unwrap().profile().info().digest)
     };
     assert_eq!(profile_of(&tracker).0, DisplayId(1));
     assert!(!tracker.window_moved(&source, 500.0, 300.0), "same display");
@@ -569,6 +585,27 @@ fn moving_to_another_monitor_reloads_its_profile() {
     assert!(!tracker.set_display(&source, DisplayId(1)), "already there");
     assert!(tracker.set_display(&source, DisplayId(2)));
     assert_eq!(profile_of(&tracker).0, DisplayId(2));
+}
+
+/// What would make a display managed, stated without building a managed
+/// target. The shipped table is empty, so no key is covered. A proven verdict
+/// holds a `&'static CompositorObservation`, which only that table can hold
+/// (the `compile_fail` examples on the type show a fixture cannot be built),
+/// so the one change that flips the verdict is a retained entry whose key
+/// matches the live declaration's.
+#[test]
+fn only_a_retained_observation_can_prove_the_surface() {
+    assert!(COMPOSITOR_OBSERVATIONS.is_empty());
+    let live = ObservationKey {
+        platform: PLATFORM,
+        pixel_format: 80,
+    };
+    assert!(covering(live).is_none(), "no retained measurement covers {live:?}");
+    for o in COMPOSITOR_OBSERVATIONS {
+        assert!(o.capture().starts_with("docs/measurements/"), "{o:?}");
+        assert_eq!(o.capture_sha256().len(), 64, "{o:?}");
+        assert_ne!(o.wide_gamut_profile(), "sRGB IEC61966-2.1", "{o:?}");
+    }
 }
 
 /// The frame and the row scratch are leased before allocation: the frame

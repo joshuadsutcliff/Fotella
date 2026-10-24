@@ -191,6 +191,11 @@ fn probe(args: &[String]) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // The parent discards the worker's stderr on most crash exits, so a
+    // panic's message goes to the worker's own log file too. A contained
+    // rawler panic is logged as well; `std::process::abort` is not a panic
+    // and leaves no record.
+    let _ = fotella_core::panic_log::install("fotella-raw-worker");
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("decode") if args.len() == 4 => {

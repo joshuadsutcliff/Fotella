@@ -2293,19 +2293,22 @@ impl Gallery {
             let (width, height, rgba) = render_banded(&preview, &proxy, source_id);
             let ms = t.elapsed().as_secs_f64() * 1e3;
             // The lightbox renders version 1 stacks: the decode the loader
-            // ran and every byte-renderer node, on the CPU.
-            let mut nodes = fotella_core::backend::BackendRecord::default();
-            nodes.push(fotella_edit::decode_node(false, request));
-            nodes.nodes.extend(
-                fotella_edit::record_v1(
-                    &preview,
-                    proxy.width,
-                    proxy.height,
-                    fotella_core::backend::NodeStage::Preview,
-                    request,
-                )
-                .nodes,
+            // ran and every byte-renderer node, on the CPU. The app has no
+            // version 2 preview, so these rows are rebuilt from the stack
+            // after the render, and the record says so.
+            let v1 = fotella_edit::record_v1(
+                &preview,
+                proxy.width,
+                proxy.height,
+                fotella_core::backend::NodeStage::Preview,
+                request,
             );
+            let mut nodes = fotella_core::backend::BackendRecord {
+                provenance: v1.provenance,
+                ..Default::default()
+            };
+            nodes.push(fotella_edit::decode_node(false, request));
+            nodes.nodes.extend(v1.nodes);
             let image = Decoded {
                 width,
                 height,
@@ -4972,12 +4975,13 @@ mod tests {
         }
     }
 
-    /// The display path starts as an sRGB fallback, turns managed only when
-    /// the live surface declares no colour match and a compositor measurement
-    /// covers it, stays a fallback for a declared colour space, and reloads
-    /// the profile when a move crosses to another display. The measurement
-    /// here is injected by the test; the shipped table is empty, which the
-    /// first half checks stays a fallback naming the compositor step.
+    /// The display path starts as an sRGB fallback, names the surface's
+    /// colour match when one is declared, names the unmeasured compositor
+    /// step for a surface that declares none, and follows the window to
+    /// another display. No observation is injected: the runtime reads only
+    /// the retained table, which is empty, so every row here is a fallback.
+    /// What would make it managed is stated as a key, which is not evidence:
+    /// a retained observation for this platform and pixel format.
     #[test]
     fn the_display_path_follows_the_surface_and_the_monitor() {
         let declared = |colorspace: Option<&str>| crate::surface::SurfaceDeclaration {
@@ -4988,24 +4992,34 @@ mod tests {
             window_colorspace: None,
             display: Some(1),
         };
+        let unmeasured = format!(
+            "Display: sRGB fallback ({}: the compositor step is unmeasured: the layer declares no colour match",
+            crate::surface::PLATFORM
+        );
         let mut shipped = crate::display::DisplayRuntime::new(crate::display::DisplayConfig {
             governor: fotella_core::MemoryGovernor::new(16 << 20).unwrap(),
             source: Arc::new(TwoDisplays),
-            compositor: crate::surface::COMPOSITOR_OBSERVATIONS.to_vec(),
             gpu: Err(NO_TEST_GPU.into()),
         });
         let _ = shipped.set_surface(Ok(declared(None)));
         let rows = shipped.rows();
         println!("{rows:#?}");
-        assert!(
-            rows[0].starts_with(&format!(
-                "Display: sRGB fallback ({}: the compositor step is unmeasured: the layer declares no colour match",
-                crate::surface::PLATFORM
-            )),
-            "{rows:?}"
-        );
+        assert!(rows[0].starts_with(&unmeasured), "{rows:?}");
         assert!(rows[3].starts_with("Grid thumbnails: sRGB bytes, the same as the sRGB fallback"), "{rows:?}");
         assert!(rows[4].starts_with("Display memory: colour transform tables 65536 bytes estimated, not leased"));
+        // The one change that would flip this surface: a retained
+        // observation with this key. The table holds none.
+        let key = declared(None).key();
+        assert_eq!(
+            key,
+            crate::surface::ObservationKey {
+                platform: crate::surface::PLATFORM,
+                pixel_format: 80
+            }
+        );
+        assert!(declared(None).covered_by(key));
+        assert!(!declared(Some("kCGColorSpaceSRGB")).covered_by(key));
+        assert!(fotella_image::display::covering(key).is_none());
 
         let mut config = Gallery::new(Config {
             title: String::new(),
@@ -5023,11 +5037,6 @@ mod tests {
             display: Some(crate::display::DisplayConfig {
                 governor: fotella_core::MemoryGovernor::new(16 << 20).unwrap(),
                 source: Arc::new(TwoDisplays),
-                compositor: vec![crate::surface::CompositorObservation {
-                    platform: crate::surface::PLATFORM,
-                    pixel_format: 80,
-                    record: "test: injected, not a measurement",
-                }],
                 gpu: Err(NO_TEST_GPU.into()),
             }),
         });
@@ -5043,25 +5052,35 @@ mod tests {
         let rows = g.display_rows();
         assert!(rows[0].contains(": the surface is colour-matched"), "{rows:?}");
 
+        let tracked = |g: &Gallery| g.display.as_ref().and_then(|d| d.display()).map(|d| d.0);
         let _ = g.update(Message::Surface(Ok(declared(None))));
         let rows = g.display_rows();
-        assert_eq!(rows[0], "Display: managed (sRGB IEC61966-2.1, display 1)");
-        assert_eq!(rows[1], "Display transform: CPU, matrix-shaper");
-        assert!(rows[3].starts_with("Grid thumbnails: unmanaged"), "{rows:?}");
+        assert!(rows[0].starts_with(&unmeasured), "{rows:?}");
+        assert!(rows[1].starts_with("Display transform: CPU to sRGB (fallback: "), "{rows:?}");
+        assert!(rows[3].starts_with("Grid thumbnails: sRGB bytes"), "{rows:?}");
+        assert_eq!(tracked(g), Some(1));
 
         // The window's top left at x = 1200 puts its centre on display 2.
+        let before = g.display.as_ref().unwrap().resolutions();
         let _ = g.update(Message::Moved(iced::Point::new(1200.0, 100.0)));
-        let rows = g.display_rows();
-        assert_eq!(rows[0], "Display: managed (Display P3, display 2)", "{rows:?}");
+        assert_eq!(tracked(g), Some(2));
+        assert_eq!(g.display.as_ref().unwrap().resolutions(), before + 1, "re-resolved on the crossing");
+        assert!(g.display_rows()[0].starts_with(&unmeasured), "{:?}", g.display_rows());
         let _ = g.update(Message::Moved(iced::Point::new(100.0, 100.0)));
-        assert_eq!(g.display_rows()[0], "Display: managed (sRGB IEC61966-2.1, display 1)");
+        assert_eq!(tracked(g), Some(1));
 
-        // The window's own screen is display 2: its profile, without a move.
+        // The window's own screen is display 2: tracked without a move.
         let _ = g.update(Message::Surface(Ok(crate::surface::SurfaceDeclaration {
             display: Some(2),
             ..declared(None)
         })));
-        assert_eq!(g.display_rows()[0], "Display: managed (Display P3, display 2)");
+        assert_eq!(tracked(g), Some(2));
+        assert!(g.display_rows()[0].starts_with(&unmeasured), "{:?}", g.display_rows());
+        assert!(
+            g.display_rows().iter().all(|r| !r.contains("managed (")),
+            "no row may call the display managed: {:?}",
+            g.display_rows()
+        );
 
         let _ = g.update(Message::Surface(Err("no layer".into())));
         assert!(g.display_rows()[0].contains("surface declaration unreadable: no layer"));
@@ -6902,7 +6921,6 @@ mod tests {
         g.display = Some(crate::display::DisplayRuntime::new(crate::display::DisplayConfig {
             governor: governor.clone(),
             source: Arc::new(TwoDisplays),
-            compositor: Vec::new(),
             gpu: Err(NO_TEST_GPU.into()),
         }));
         let _ = g.open(0);

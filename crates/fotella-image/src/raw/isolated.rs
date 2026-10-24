@@ -185,6 +185,19 @@ impl IsolatedRawDecoder {
             .map(|(frame, report)| (frame.into_unleased_diagnostic(), report))
     }
 
+    /// Decode `path` and return it behind the still decoder contract:
+    /// [`crate::DecodedSource::from_raw`] over the leased frame, with the
+    /// orientation, white balance and matrix assumptions as diagnostics. This
+    /// is the RAW entry point that returns the shared result; the frame and
+    /// its lease are kept as the worker returned them.
+    pub fn decode_source(
+        &self,
+        path: &Path,
+    ) -> Result<(crate::DecodedSource, WorkerReport), RawDecodeError> {
+        self.decode_leased_with_report(path)
+            .map(|(frame, report)| (crate::DecodedSource::from_raw(frame), report))
+    }
+
     /// Decode while keeping the returned pixel payload leased until drop. The
     /// decode holds the governor's job lock shared, so a job whose plan
     /// serializes decode and render does not overlap it.
@@ -615,6 +628,11 @@ impl IsolatedRawDecoder {
             .stderr(Stdio::piped());
         if probes {
             cmd.env("FOTELLA_RAW_WORKER_PROBES", "1");
+            // The intentional panic probe stays out of the user's panic log.
+            cmd.env(
+                fotella_core::panic_log::PANIC_LOG_ENV,
+                std::env::temp_dir().join("fotella-raw-worker-probe-panic.log"),
+            );
         }
         let started = Instant::now();
         let mut child = cmd.spawn().map_err(|source| RawDecodeError::Spawn {

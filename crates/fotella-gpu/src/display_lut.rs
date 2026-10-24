@@ -285,8 +285,12 @@ impl ArmedDisplayLut {
         gpu: &GpuContext,
         governor: &MemoryGovernor,
     ) -> Result<Self, String> {
-        if let DisplayTarget::SrgbFallback { reason } = transform.target() {
-            return Err(reason.clone());
+        match transform.target() {
+            DisplayTarget::SrgbFallback { reason } => return Err(reason.clone()),
+            DisplayTarget::Profile { .. } => {
+                return Err(fotella_image::display::PROFILE_TRANSFORM_IS_NOT_A_DISPLAY.into())
+            }
+            DisplayTarget::Managed { .. } => {}
         }
         let tables = LutTables::sample(transform)?;
         let patches = validation_patches();

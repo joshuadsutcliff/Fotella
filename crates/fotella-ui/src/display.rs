@@ -28,8 +28,9 @@
 //! `Display transform:` row of the display report. The GPU lookup table
 //! ([`fotella_gpu::display_lut::ArmedDisplayLut`]) is armed from the live
 //! transform each time it changes; it refuses a fallback target, so no
-//! monitor-profile table is armed until a recorded compositor observation
-//! makes the verdict managed.
+//! monitor-profile table is armed until a retained compositor observation
+//! makes the verdict managed. A transform built for a profile without a
+//! verdict ([`DisplayTarget::Profile`]) is refused as well.
 
 use std::sync::Arc;
 
@@ -42,25 +43,24 @@ use fotella_gpu::display_lut::ArmedDisplayLut;
 use fotella_gpu::GpuContext;
 use fotella_image::display::{
     DisplayProfileSource, DisplayTarget, DisplayTracker, DisplayTransform, SurfacePassThrough,
+    PROFILE_TRANSFORM_IS_NOT_A_DISPLAY,
 };
 use fotella_image::LinearImage;
 use iced::widget::image::Handle;
 
 use crate::loader::Decoded;
 use crate::photo_grid::Thumb;
-use crate::surface::{CompositorObservation, SurfaceDeclaration, PLATFORM};
+use crate::surface::{SurfaceDeclaration, PLATFORM};
 
 /// What the app supplies for the managed display path.
 #[derive(Clone)]
 pub struct DisplayConfig {
     /// The application's one memory governor; display frames lease from it.
     pub governor: MemoryGovernor,
-    /// The platform's profile adapter.
+    /// The platform's profile adapter. A declaration is checked against
+    /// [`crate::surface::COMPOSITOR_OBSERVATIONS`], the retained table, which
+    /// is empty; there is no field for injecting another.
     pub source: Arc<dyn DisplayProfileSource>,
-    /// The recorded compositor measurements a declaration must match before
-    /// the path is managed. The app passes
-    /// [`crate::surface::COMPOSITOR_OBSERVATIONS`], which is empty.
-    pub compositor: Vec<CompositorObservation>,
     /// The GPU device for the display lookup table, or why there is none.
     pub gpu: Result<Arc<GpuContext>, String>,
 }
@@ -69,7 +69,6 @@ impl std::fmt::Debug for DisplayConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DisplayConfig")
             .field("source", &self.source.name())
-            .field("compositor", &self.compositor)
             .field("gpu", &self.gpu.as_ref().map(|g| g.adapter().to_string()))
             .finish()
     }
@@ -99,8 +98,10 @@ fn arm(
     gpu: &Result<Arc<GpuContext>, String>,
     governor: &MemoryGovernor,
 ) -> Result<Arc<ArmedDisplayLut>, String> {
-    if let DisplayTarget::SrgbFallback { reason } = transform.target() {
-        return Err(reason.clone());
+    match transform.target() {
+        DisplayTarget::SrgbFallback { reason } => return Err(reason.clone()),
+        DisplayTarget::Profile { .. } => return Err(PROFILE_TRANSFORM_IS_NOT_A_DISPLAY.into()),
+        DisplayTarget::Managed { .. } => {}
     }
     let gpu = gpu.as_ref().map_err(|e| format!("no GPU for the display LUT: {e}"))?;
     ArmedDisplayLut::arm(transform, gpu, governor).map(Arc::new)
@@ -109,17 +110,17 @@ fn arm(
 /// The surface verdict before the live window has been read.
 pub const SURFACE_NOT_YET_READ: &str = "the window's surface declaration has not been read yet";
 
-/// The verdict a live declaration gives against the recorded compositor
+/// The verdict a live declaration gives against the retained compositor
 /// measurements. A declaration of no colour match is not enough by itself:
-/// without a measurement of the compositor for that surface the path stays a
-/// fallback, and the reason says which step is missing.
-pub fn verdict(
-    surface: &Result<SurfaceDeclaration, String>,
-    compositor: &[CompositorObservation],
-) -> SurfacePassThrough {
+/// without a retained measurement of the compositor for that surface the path
+/// stays a fallback, and the reason says which step is missing.
+pub fn verdict(surface: &Result<SurfaceDeclaration, String>) -> SurfacePassThrough {
     match surface {
-        Ok(d) if d.passes_bytes_through() => match d.observed_by(compositor) {
-            Some(o) => SurfacePassThrough::Proven(format!("{}; compositor measured: {}", d.line(), o.record)),
+        Ok(d) if d.passes_bytes_through() => match d.observed() {
+            Some(observation) => SurfacePassThrough::Proven {
+                observation,
+                declaration: d.line(),
+            },
             None => SurfacePassThrough::Unproven(format!(
                 "the compositor step is unmeasured: the layer declares no colour match ({}), but no \
                  on-screen measurement on {PLATFORM} shows the compositor leaves a {} layer unmatched",
@@ -182,6 +183,10 @@ impl Handoff {
             DisplayTarget::SrgbFallback { reason } => {
                 node.detail = " to sRGB".into();
                 node.reason = Some(reason.clone());
+            }
+            DisplayTarget::Profile { .. } => {
+                node.detail = ", to a profile with no display verdict".into();
+                node.reason = Some(PROFILE_TRANSFORM_IS_NOT_A_DISPLAY.into());
             }
             DisplayTarget::Managed { .. } => {
                 node.detail = ", matrix-shaper".into();
@@ -287,7 +292,7 @@ impl DisplayRuntime {
 
     /// The live window's declaration arrived. True when the transform changed.
     pub fn set_surface(&mut self, surface: Result<SurfaceDeclaration, String>) -> bool {
-        let v = verdict(&surface, &self.config.compositor);
+        let v = verdict(&surface);
         let on = surface.as_ref().ok().and_then(|d| d.display);
         self.surface = Some(surface);
         let mut changed = self.tracker.set_surface(self.config.source.as_ref(), v);
@@ -333,6 +338,12 @@ impl DisplayRuntime {
     /// How many times the profile was resolved.
     pub fn resolutions(&self) -> u32 {
         self.tracker.resolutions()
+    }
+
+    /// The display the window is tracked on, when known. It follows the
+    /// window under an sRGB fallback too.
+    pub fn display(&self) -> Option<fotella_image::display::DisplayId> {
+        self.tracker.display()
     }
 
     /// The live surface declaration, when read.

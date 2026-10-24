@@ -20,8 +20,8 @@
 //! - The tiled path runs the canonical CPU kernels.
 
 use fotella_core::backend::{
-    Backend, BackendRecord, CostModel, Determinism, ExecutedNode, NodeDecl, NodeStage, Precision, Ran,
-    Tiling,
+    Backend, BackendRecord, CostModel, Determinism, ExecutedNode, NodeDecl, NodeStage, Precision, Provenance,
+    Ran, Tiling,
 };
 use fotella_core::ComputeBackend;
 use fotella_image::accel::{PixelAccelerator, PixelKernel};
@@ -270,7 +270,9 @@ pub fn source_decode_node(name: &'static str, request: ComputeBackend) -> Execut
 }
 
 /// The record of a version 1 render of `stack` on a `width` by `height`
-/// frame in `stage`: every node the byte renderer ran, on the CPU.
+/// frame in `stage`: every node the byte renderer ran, on the CPU. The byte
+/// kernels emit no record, so this is rebuilt from the stack after the render
+/// and is marked [`Provenance::RebuiltFromV1Stack`].
 pub fn record_v1(
     stack: &EditStack,
     width: u32,
@@ -278,7 +280,10 @@ pub fn record_v1(
     stage: NodeStage,
     request: ComputeBackend,
 ) -> BackendRecord {
-    let mut record = BackendRecord::default();
+    let mut record = BackendRecord {
+        provenance: Provenance::RebuiltFromV1Stack,
+        ..Default::default()
+    };
     for op in stack.ops() {
         if matches!(op, Op::Rotate(Rotate::None)) {
             continue;

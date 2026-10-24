@@ -17,10 +17,14 @@
 //! Encoding pixels for the monitor profile before the hand-off would then be
 //! the managed path, but documentation is not an observation of the
 //! compositor. The display is managed only when the UI holds both the live
-//! declaration and a recorded on-screen measurement of the compositor for
+//! declaration and a retained on-screen measurement of the compositor for
 //! that surface, and passes the verdict in as [`SurfacePassThrough::Proven`].
-//! No measurement is recorded yet, so every platform reports an sRGB
-//! fallback naming the missing step.
+//! That variant holds a reference into [`COMPOSITOR_OBSERVATIONS`], whose
+//! entries cannot be built outside this module, so no test fixture can make
+//! a display managed. No measurement is retained yet, so every platform
+//! reports an sRGB fallback naming the missing step. Kernel checks and
+//! fixture profiles use [`DisplayTransform::for_profile`], whose target
+//! reports as a transform to a profile, never as a managed display.
 //!
 //! Only matrix-shaper monitor profiles can be managed. A lookup-table profile
 //! would go through the engine's direct path, which clamps negative working
@@ -213,30 +217,157 @@ impl DisplayProfileSource for Unsupported {
 /// compositor measurements, and passes the verdict here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SurfacePassThrough {
-    /// The live surface declares no colour match and a recorded on-screen
-    /// measurement shows the compositor leaves such a surface unmatched: both,
-    /// in words.
-    Proven(String),
+    /// The live surface declares no colour match and a retained on-screen
+    /// measurement shows the compositor leaves such a surface unmatched.
+    /// The observation is a reference into [`COMPOSITOR_OBSERVATIONS`], the
+    /// only place one can be built, so no test or fixture can produce this
+    /// variant while that table is empty.
+    Proven {
+        /// The retained measurement that covers the declaration.
+        observation: &'static CompositorObservation,
+        /// The live declaration, in words.
+        declaration: String,
+    },
     /// Not proven, or proven not to pass through: why.
     Unproven(String),
+}
+
+/// What a compositor observation is matched on: the platform and the
+/// surface's pixel format. A key is not evidence. Anyone can build one, and
+/// it only says which observation would cover a declaration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObservationKey {
+    /// The platform, as [`PLATFORM`] names it.
+    pub platform: &'static str,
+    /// The surface's `MTLPixelFormat` value on macOS.
+    pub pixel_format: u64,
+}
+
+pub use retained::{CompositorObservation, COMPOSITOR_OBSERVATIONS};
+
+/// The retained compositor measurements. The type's fields are private to
+/// this module and it has no constructor, so an observation exists only as an
+/// entry in [`COMPOSITOR_OBSERVATIONS`], written here beside the record of
+/// the measurement it stands for.
+mod retained {
+    use super::ObservationKey;
+
+    /// A retained post-compositor observation: a capture or instrument
+    /// reading, on a display whose profile is wider than sRGB, showing that
+    /// patches encoded for the monitor arrive at their predicted values and
+    /// are not matched a second time by the compositor.
+    ///
+    /// A test cannot build one. Field syntax does not compile outside this
+    /// module:
+    ///
+    /// ```compile_fail
+    /// use fotella_image::display::{CompositorObservation, ObservationKey};
+    /// let _fixture = CompositorObservation {
+    ///     key: ObservationKey { platform: "macOS", pixel_format: 80 },
+    ///     wide_gamut_profile: "Display P3",
+    ///     capture: "docs/measurements/fixture.png",
+    ///     capture_sha256: "0000",
+    ///     date: "2026-10-24",
+    ///     record: "test: injected, not a measurement",
+    /// };
+    /// ```
+    ///
+    /// and there is no default:
+    ///
+    /// ```compile_fail
+    /// let _fixture: fotella_image::display::CompositorObservation = Default::default();
+    /// ```
+    ///
+    /// so [`super::SurfacePassThrough::Proven`] and
+    /// [`super::DisplayTarget::Managed`], which both hold a `&'static`
+    /// reference to one, are unreachable from a fixture.
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct CompositorObservation {
+        key: ObservationKey,
+        wide_gamut_profile: &'static str,
+        capture: &'static str,
+        capture_sha256: &'static str,
+        date: &'static str,
+        record: &'static str,
+    }
+
+    impl CompositorObservation {
+        /// The platform and pixel format measured.
+        pub fn key(&self) -> ObservationKey {
+            self.key
+        }
+
+        /// The description of the wide-gamut display profile the
+        /// measurement was taken on.
+        pub fn wide_gamut_profile(&self) -> &'static str {
+            self.wide_gamut_profile
+        }
+
+        /// The retained capture, as a path in the repository.
+        pub fn capture(&self) -> &'static str {
+            self.capture
+        }
+
+        /// The capture's SHA-256, in hex.
+        pub fn capture_sha256(&self) -> &'static str {
+            self.capture_sha256
+        }
+
+        /// The measurement date, YYYY-MM-DD.
+        pub fn date(&self) -> &'static str {
+            self.date
+        }
+
+        /// Where the measurement and its result are written up.
+        pub fn record(&self) -> &'static str {
+            self.record
+        }
+    }
+
+    /// The compositor measurements this build ships with. Empty: the
+    /// wide-gamut capture that would close the compositor step has not been
+    /// made. Add an entry only with a retained capture of a passing
+    /// measurement on wide-gamut hardware.
+    pub const COMPOSITOR_OBSERVATIONS: &[CompositorObservation] = &[];
+}
+
+/// The retained observation that matches `key`, if the shipped table holds
+/// one. There is no other table to search.
+pub fn covering(key: ObservationKey) -> Option<&'static CompositorObservation> {
+    COMPOSITOR_OBSERVATIONS.iter().find(|o| o.key() == key)
 }
 
 /// Where the display transform encodes to, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DisplayTarget {
-    /// The monitor's own profile.
+    /// The monitor's own profile, reached only from a
+    /// [`SurfacePassThrough::Proven`] verdict.
     Managed {
         /// The display the window is on.
         display: DisplayId,
         /// The display's profile.
         profile: ProfileInfo,
+        /// The retained measurement that made the path managed.
+        observation: &'static CompositorObservation,
     },
     /// sRGB, because the managed path is not available.
     SrgbFallback {
         /// Why, in words for the report.
         reason: String,
     },
+    /// A transform to a named profile with no display verdict behind it:
+    /// kernel checks, fixture profiles, and predictions in tests. It is never
+    /// a display path and never arms a lookup table.
+    Profile {
+        /// The profile encoded for.
+        profile: ProfileInfo,
+    },
 }
+
+/// Why a transform built for a profile, without a display verdict, is not
+/// used for display.
+pub const PROFILE_TRANSFORM_IS_NOT_A_DISPLAY: &str =
+    "the transform was built for a profile without a display verdict; it is not a display path";
 
 /// What the display path reports in the settings panel's backend rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -381,17 +512,30 @@ const OVERFLOW: MemoryError = MemoryError::ArithmeticOverflow {
 };
 
 impl DisplayTransform {
-    /// Encode for `profile`, the profile of `display`.
-    pub fn managed(display: DisplayId, profile: Profile) -> Result<Self, ColourError> {
+    /// Encode for `profile` with no display verdict behind it. The target is
+    /// [`DisplayTarget::Profile`], which reports as a transform to that
+    /// profile and never as a managed display.
+    pub fn for_profile(profile: Profile) -> Result<Self, ColourError> {
         let stage = Stage::new(&profile)?;
         Ok(Self {
-            target: DisplayTarget::Managed {
-                display,
+            target: DisplayTarget::Profile {
                 profile: profile.info().clone(),
             },
             profile,
             stage,
         })
+    }
+
+    /// The managed transform for `display`, from a profile transform and the
+    /// retained observation that proved the surface. Only [`resolve`] calls
+    /// this, and only for a [`SurfacePassThrough::Proven`] verdict.
+    fn presented(mut self, display: DisplayId, observation: &'static CompositorObservation) -> Self {
+        self.target = DisplayTarget::Managed {
+            display,
+            profile: self.profile.info().clone(),
+            observation,
+        };
+        self
     }
 
     /// Encode for sRGB, recording why.
@@ -420,7 +564,17 @@ impl DisplayTransform {
     /// The backend report rows.
     pub fn report(&self) -> DisplayReport {
         match &self.target {
-            DisplayTarget::Managed { display, profile } => DisplayReport {
+            DisplayTarget::Profile { profile } => DisplayReport {
+                display: format!(
+                    "Display: no display verdict (a transform to {} for checks only)",
+                    profile.description.as_deref().unwrap_or("unnamed profile")
+                ),
+                transform: format!(
+                    "Display transform: CPU, {} (not a display path: {PROFILE_TRANSFORM_IS_NOT_A_DISPLAY})",
+                    self.stage.name()
+                ),
+            },
+            DisplayTarget::Managed { display, profile, .. } => DisplayReport {
                 display: format!(
                     "Display: managed ({}, {display})",
                     profile.description.as_deref().unwrap_or("unnamed profile")
@@ -644,28 +798,36 @@ fn resolve(
     surface: &SurfacePassThrough,
 ) -> DisplayTransform {
     let platform = source.platform();
-    let unproven = match surface {
-        SurfacePassThrough::Unproven(why) => Some(why.as_str()),
-        SurfacePassThrough::Proven(_) => None,
+    let observation = match surface {
+        SurfacePassThrough::Unproven(why) => Err(why.as_str()),
+        SurfacePassThrough::Proven { observation, .. } => Ok(*observation),
     };
     if let Some(missing) = source.adapter_missing() {
-        return DisplayTransform::srgb_fallback(match unproven {
-            Some(why) => format!("{platform}: {missing}; {why}"),
-            None => format!("{platform}: {missing}"),
+        return DisplayTransform::srgb_fallback(match observation {
+            Err(why) => format!("{platform}: {missing}; {why}"),
+            Ok(_) => format!("{platform}: {missing}"),
         });
     }
-    if let Some(why) = unproven {
-        return DisplayTransform::srgb_fallback(format!("{platform}: {why}"));
-    }
+    let observation = match observation {
+        Ok(o) => o,
+        Err(why) => return DisplayTransform::srgb_fallback(format!("{platform}: {why}")),
+    };
     display()
-        .and_then(|display| {
-            let bytes = source.profile_bytes(display)?;
-            let profile = Profile::parse(&bytes)
-                .map_err(|source| DisplayProfileError::Unusable { display, source })?;
-            DisplayTransform::managed(display, profile)
-                .map_err(|source| DisplayProfileError::Unusable { display, source })
-        })
+        .and_then(|display| profile_transform(source, display).map(|t| t.presented(display, observation)))
         .unwrap_or_else(|e| DisplayTransform::srgb_fallback(format!("{platform}: {e}")))
+}
+
+/// Read `display`'s profile and build a transform to it, with no display
+/// verdict ([`DisplayTarget::Profile`]). The managed path builds its
+/// transform through this, so a profile that cannot be managed fails here
+/// with the reason the fallback would carry.
+pub fn profile_transform(
+    source: &dyn DisplayProfileSource,
+    display: DisplayId,
+) -> Result<DisplayTransform, DisplayProfileError> {
+    let bytes = source.profile_bytes(display)?;
+    let profile = Profile::parse(&bytes).map_err(|source| DisplayProfileError::Unusable { display, source })?;
+    DisplayTransform::for_profile(profile).map_err(|source| DisplayProfileError::Unusable { display, source })
 }
 
 /// Tracks the display a window is on and re-resolves the profile when the

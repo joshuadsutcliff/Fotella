@@ -11,32 +11,14 @@
 //! A declaration says what the layer asks of the compositor. It does not show
 //! what the compositor does. The display path is called managed only when the
 //! declaration says the surface's bytes reach the display unmatched and a
-//! recorded on-screen measurement ([`CompositorObservation`]) shows the
+//! retained on-screen measurement ([`CompositorObservation`]) shows the
 //! compositor leaves that kind of surface unmatched on this platform. The
 //! shipped table, [`COMPOSITOR_OBSERVATIONS`], is empty: no such measurement
 //! has been made, so every platform reports an sRGB fallback naming the
-//! missing step. See `fotella_image::display`.
+//! missing step. Observations live in `fotella_image::display`, where they
+//! cannot be built outside the table, so no test can inject one.
 
-pub use fotella_image::display::PLATFORM;
-
-/// A recorded on-screen measurement of the compositor for one kind of
-/// surface: a capture or instrument reading on a display whose profile
-/// differs from sRGB, showing patches encoded for the monitor arrive at the
-/// predicted values and not matched a second time.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CompositorObservation {
-    /// The platform measured, as [`PLATFORM`] names it.
-    pub platform: &'static str,
-    /// The layer's `MTLPixelFormat` value measured.
-    pub pixel_format: u64,
-    /// Where the measurement is recorded, for the report.
-    pub record: &'static str,
-}
-
-/// The compositor measurements this build ships with. Empty: the wide-gamut
-/// capture that would close the compositor step has not been made. Add an
-/// entry only with the record of a passing measurement.
-pub const COMPOSITOR_OBSERVATIONS: &[CompositorObservation] = &[];
+pub use fotella_image::display::{CompositorObservation, ObservationKey, COMPOSITOR_OBSERVATIONS, PLATFORM};
 
 /// The surface declaration, as read from the live window.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,16 +70,26 @@ impl SurfaceDeclaration {
             && matches!(self.pixel_format, 70 | 71 | 80 | 81)
     }
 
-    /// The recorded measurement that covers this surface, when one does:
-    /// same platform, same pixel format, and a declaration that passes bytes
-    /// through.
-    pub fn observed_by<'a>(&self, observations: &'a [CompositorObservation]) -> Option<&'a CompositorObservation> {
-        if !self.passes_bytes_through() {
-            return None;
+    /// The key an observation must carry to cover this surface: this
+    /// platform and this pixel format.
+    pub fn key(&self) -> ObservationKey {
+        ObservationKey {
+            platform: PLATFORM,
+            pixel_format: self.pixel_format,
         }
-        observations
-            .iter()
-            .find(|o| o.platform == PLATFORM && o.pixel_format == self.pixel_format)
+    }
+
+    /// Whether an observation with `key` would cover this surface: same
+    /// platform, same pixel format, and a declaration that passes bytes
+    /// through. A key is not evidence; see [`Self::observed`].
+    pub fn covered_by(&self, key: ObservationKey) -> bool {
+        self.passes_bytes_through() && key == self.key()
+    }
+
+    /// The retained measurement that covers this surface, when the shipped
+    /// table holds one.
+    pub fn observed(&self) -> Option<&'static CompositorObservation> {
+        COMPOSITOR_OBSERVATIONS.iter().find(|o| self.covered_by(o.key()))
     }
 
     /// One line for the backend report and the edit-script output.
@@ -299,25 +291,26 @@ mod tests {
         assert_eq!(declared(None, 81, false).pixel_format_name(), "BGRA8Unorm_sRGB");
     }
 
-    /// The shipped table holds no measurement, so no declaration is covered;
-    /// a measurement covers only its own platform and pixel format, and never
-    /// a surface that declares a colour match.
+    /// The shipped table holds no measurement, so no declaration is covered.
+    /// The matching rule is checked on keys, which are not evidence: a key
+    /// covers only its own platform and pixel format, and never a surface that
+    /// declares a colour match. No observation is built here; none can be.
     #[test]
     fn only_a_recorded_measurement_covers_a_declaration() {
         assert!(COMPOSITOR_OBSERVATIONS.is_empty());
-        assert!(declared(None, 80, false).observed_by(COMPOSITOR_OBSERVATIONS).is_none());
-        let measured = [CompositorObservation {
+        assert!(declared(None, 80, false).observed().is_none());
+        let key = ObservationKey {
             platform: PLATFORM,
             pixel_format: 80,
-            record: "test record",
-        }];
-        assert!(declared(None, 80, false).observed_by(&measured).is_some());
-        assert!(declared(None, 81, false).observed_by(&measured).is_none(), "other format");
-        assert!(declared(Some("kCGColorSpaceSRGB"), 80, false).observed_by(&measured).is_none());
-        let elsewhere = [CompositorObservation {
+        };
+        assert_eq!(declared(None, 80, false).key(), key);
+        assert!(declared(None, 80, false).covered_by(key));
+        assert!(!declared(None, 81, false).covered_by(key), "other format");
+        assert!(!declared(Some("kCGColorSpaceSRGB"), 80, false).covered_by(key));
+        let elsewhere = ObservationKey {
             platform: "another platform",
-            ..measured[0].clone()
-        }];
-        assert!(declared(None, 80, false).observed_by(&elsewhere).is_none());
+            ..key
+        };
+        assert!(!declared(None, 80, false).covered_by(elsewhere));
     }
 }

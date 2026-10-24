@@ -152,14 +152,14 @@ fn display_patch_set_matches_monitor_transform() {
     let covered = COMPOSITOR_OBSERVATIONS.iter().any(|o| {
         let format = fotella_ui::surface::SurfaceDeclaration {
             layer_class: String::new(),
-            pixel_format: o.pixel_format,
+            pixel_format: o.key().pixel_format,
             colorspace: None,
             extended_dynamic_range: false,
             window_colorspace: None,
             display: None,
         }
         .pixel_format_name();
-        o.platform == PLATFORM && surface.contains(&format!(" {format},"))
+        o.key().platform == PLATFORM && surface.contains(&format!(" {format},"))
     });
     if managed {
         assert!(
@@ -189,7 +189,7 @@ fn display_patch_set_matches_monitor_transform() {
         .main_display()
         .and_then(|d| source.profile_bytes(d).map(|b| (d, b)))
         .ok()
-        .and_then(|(d, bytes)| DisplayTransform::managed(d, Profile::parse(&bytes).ok()?).ok());
+        .and_then(|(_, bytes)| DisplayTransform::for_profile(Profile::parse(&bytes).ok()?).ok());
     let (expected, other) = match (&monitor, managed) {
         (Some(m), true) => (predicted(m), Some(predicted(&srgb))),
         (None, true) => panic!("managed, but the test cannot read the monitor profile to predict it"),

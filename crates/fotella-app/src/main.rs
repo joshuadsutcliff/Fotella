@@ -151,6 +151,12 @@ fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), Str
 }
 
 fn main() -> Result<()> {
+    // First, so a panic anywhere after this, including one on the event
+    // path that aborts instead of unwinding, leaves its message on disk.
+    match fotella_core::panic_log::install("fotella") {
+        Some(p) => println!("panic log: {}", p.display()),
+        None => println!("panic log: none (no home directory); panics go to stderr only"),
+    }
     let args = parse_args()?;
     let root = args
         .folder
@@ -255,12 +261,11 @@ fn main() -> Result<()> {
         snapshot: Some(save_png),
         // The managed display path leases its frames from the same governor
         // and finds the monitor profile through the platform adapter. It is
-        // managed only for a surface a recorded compositor measurement
+        // managed only for a surface a retained compositor measurement
         // covers; the shipped table is empty, so this reports a fallback.
         display: Some(fotella_ui::display::DisplayConfig {
             governor: memory_governor.clone(),
             source: Arc::from(fotella_image::display::platform_source()),
-            compositor: fotella_ui::surface::COMPOSITOR_OBSERVATIONS.to_vec(),
             gpu: display_gpu,
         }),
     })?;

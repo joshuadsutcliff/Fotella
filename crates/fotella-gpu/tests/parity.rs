@@ -6,7 +6,10 @@
 //! channel; the float difference is printed beside it. The display lookup
 //! table is held to the same tolerance against the CPU display transform on
 //! increment 8's four fixture profiles. These are kernel tests: none of them
-//! arms the display table, and none builds a managed verdict.
+//! arms the display table, and none builds a managed verdict. The fixture
+//! targets are `DisplayTransform::for_profile`, which reports as a transform
+//! to a profile and which the table refuses to arm. Repeated runs on the one
+//! device are compared bit for bit.
 //!
 //! On macOS a missing adapter is a failure, not a skip. Elsewhere the test
 //! prints the adapter's absence, which is the reason the executor reports.
@@ -15,7 +18,7 @@ use fotella_core::{MemoryGovernor, MemoryKind};
 use fotella_gpu::display_lut::{validation_patches, worst_codes, ArmedDisplayLut, LutTables, LUT_TOLERANCE_CODES};
 use fotella_gpu::GpuContext;
 use fotella_image::accel::{PixelAccelerator, PixelKernel};
-use fotella_image::display::{DisplayId, DisplayTransform};
+use fotella_image::display::DisplayTransform;
 use fotella_image::{BuiltinProfile, LinearImage, MatrixShaper, Profile, RawCurve};
 
 fn gpu() -> Option<GpuContext> {
@@ -209,7 +212,6 @@ fn display_lut_tables_match_the_cpu_transform() {
     let Some(gpu) = gpu() else { return };
     let sweep = lut_sweep();
     let fallback = DisplayTransform::srgb_fallback("parity test: the sRGB fallback target");
-    let id = DisplayId(0);
     let fixtures = [
         ("fixture Display P3", Profile::builtin(BuiltinProfile::DisplayP3).clone()),
         ("fixture wide gamma 2.2", wide_gamma_profile()),
@@ -217,7 +219,7 @@ fn display_lut_tables_match_the_cpu_transform() {
     ];
     let mut transforms = vec![("sRGB fallback target", fallback)];
     for (label, profile) in fixtures {
-        transforms.push((label, DisplayTransform::managed(id, profile).unwrap()));
+        transforms.push((label, DisplayTransform::for_profile(profile).unwrap()));
     }
     for (label, transform) in &transforms {
         let governor = MemoryGovernor::new(u64::MAX / 2).unwrap();
@@ -251,4 +253,71 @@ fn the_display_lut_refuses_an_srgb_fallback_with_its_reason() {
     assert_eq!(refused, reason, "the refusal is the verdict's reason, verbatim");
     assert!(gpu.take_dispatches().is_empty(), "a refused arm dispatches nothing");
     assert!(governor.snapshot().is_settled());
+}
+
+/// A transform built for a fixture profile has no display verdict, so the
+/// table refuses it the same way: nothing sampled, leased or dispatched.
+#[test]
+fn the_display_lut_refuses_a_profile_transform() {
+    let Some(gpu) = gpu() else { return };
+    let fixture = DisplayTransform::for_profile(Profile::builtin(BuiltinProfile::DisplayP3).clone()).unwrap();
+    let governor = MemoryGovernor::new(u64::MAX / 2).unwrap();
+    let _ = gpu.take_dispatches();
+    let refused = ArmedDisplayLut::arm(&fixture, &gpu, &governor).unwrap_err();
+    assert_eq!(refused, fotella_image::display::PROFILE_TRANSFORM_IS_NOT_A_DISPLAY);
+    assert!(gpu.take_dispatches().is_empty());
+    assert!(governor.snapshot().is_settled());
+}
+
+/// Same device, same driver, same input: the same bits. Each pixel kernel,
+/// the ten-kernel chain and the lookup table on every fixture target run
+/// three times from the same source in one process, and every float of runs
+/// two and three must equal run one's bit for bit (LUT output byte for
+/// byte). This is the evidence for the `gpu_determinism` declaration's
+/// same-device reading; it says nothing about another device or driver.
+#[test]
+fn gpu_runs_repeat_bit_for_bit_on_one_device() {
+    let Some(gpu) = gpu() else { return };
+    println!("adapter: {}", gpu.adapter());
+    let source = fixture(613, 409);
+    let bits = |image: &LinearImage| -> Vec<u32> {
+        image.pixels().iter().flat_map(|p| p.map(f32::to_bits)).collect()
+    };
+    let run = |kernels: &[PixelKernel]| -> Vec<u32> {
+        let governor = MemoryGovernor::new(u64::MAX / 2).unwrap();
+        let mut out = source.clone();
+        gpu.run(&mut out, kernels, &governor).unwrap();
+        bits(&out)
+    };
+    let mut cases: Vec<(String, Vec<PixelKernel>)> = KERNELS.iter().map(|k| (format!("{k:?}"), vec![*k])).collect();
+    cases.push(("chain of 10".into(), KERNELS.to_vec()));
+    for (label, kernels) in &cases {
+        let first = run(kernels);
+        for repeat in 2..=3 {
+            let again = run(kernels);
+            let differ = first.iter().zip(&again).filter(|(a, b)| a != b).count();
+            assert_eq!(differ, 0, "{label}: run {repeat} differs from run 1 in {differ} of {} floats", first.len());
+        }
+        println!("{label}: 3 runs, {} floats each, bit-identical", first.len());
+    }
+
+    let sweep = lut_sweep();
+    for (label, transform) in [
+        ("sRGB fallback target", DisplayTransform::srgb_fallback("determinism test")),
+        (
+            "fixture Display P3",
+            DisplayTransform::for_profile(Profile::builtin(BuiltinProfile::DisplayP3).clone()).unwrap(),
+        ),
+        ("fixture wide gamma 2.2", DisplayTransform::for_profile(wide_gamma_profile()).unwrap()),
+        ("fixture sampled Rec. 709 curve", DisplayTransform::for_profile(sampled_curve_profile()).unwrap()),
+    ] {
+        let tables = LutTables::sample(&transform).unwrap();
+        let governor = MemoryGovernor::new(u64::MAX / 2).unwrap();
+        let first = gpu.evaluate_lut(&tables, &sweep, &governor).unwrap().rgba.clone();
+        for repeat in 2..=3 {
+            let again = gpu.evaluate_lut(&tables, &sweep, &governor).unwrap();
+            assert_eq!(first, again.rgba, "{label}: LUT run {repeat} differs from run 1");
+        }
+        println!("{label}: 3 LUT runs, {} bytes each, identical", first.len());
+    }
 }

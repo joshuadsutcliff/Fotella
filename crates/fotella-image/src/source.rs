@@ -253,6 +253,16 @@ impl DecodedSource {
         }
     }
 
+    /// The RAW worker's leased frame, when this is a RAW source. It enters
+    /// the working space through [`crate::raw::plan`] and
+    /// [`crate::raw::develop`].
+    pub fn raw_frame(&self) -> Option<&LeasedRawFrame> {
+        match &self.pixels {
+            SourcePixels::LinearRaw(f) => Some(f),
+            SourcePixels::EncodedRaster(_) => None,
+        }
+    }
+
     /// Bytes this source holds under the governor.
     pub fn leased_bytes(&self) -> u64 {
         match &self.pixels {

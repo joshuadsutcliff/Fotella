@@ -173,10 +173,12 @@ fn run(gpu: &Result<Arc<GpuContext>, String>, request: ComputeBackend, export: b
         let rgba = leased.image().to_srgb8();
         let (width, height) = (leased.image().width(), leased.image().height());
         drop(leased);
+        // The runtime checks the live declaration against the retained table
+        // only; it is empty, so the verdict is the production fallback.
+        assert!(COMPOSITOR_OBSERVATIONS.is_empty());
         let mut display = DisplayRuntime::new(DisplayConfig {
             governor: governor.clone(),
             source: Arc::from(fotella_image::display::platform_source()),
-            compositor: COMPOSITOR_OBSERVATIONS.to_vec(),
             gpu: gpu.clone(),
         });
         display.set_request(request);
@@ -191,7 +193,8 @@ fn run(gpu: &Result<Arc<GpuContext>, String>, request: ComputeBackend, export: b
         job.display_report_row = Some(display.rows()[1].clone());
         job.verdict_reason = match display.transform().target() {
             fotella_image::display::DisplayTarget::SrgbFallback { reason } => Some(reason.clone()),
-            fotella_image::display::DisplayTarget::Managed { .. } => None,
+            fotella_image::display::DisplayTarget::Managed { .. }
+            | fotella_image::display::DisplayTarget::Profile { .. } => None,
         };
         job.lut_refusal = display.lut().err().map(str::to_string);
         job.preview = Some(rgba);
