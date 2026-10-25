@@ -93,6 +93,8 @@ pub enum SourceSpace {
     Measured,
     /// The source embedded no profile, so sRGB was assumed.
     AssumedSrgb,
+    /// A camera RAW, taken from camera RGB by its develop recipe's matrix.
+    CameraMatrix,
 }
 
 /// The per-export colour diagnostic: what the UI reports for one export.
@@ -744,6 +746,7 @@ fn export_rows(
     let (input_profile, source_space) = match source {
         SourceColour::Embedded(info) => (Some(info.clone()), SourceSpace::Measured),
         SourceColour::AssumedSrgb => (None, SourceSpace::AssumedSrgb),
+        SourceColour::CameraMatrix => (None, SourceSpace::CameraMatrix),
     };
     Ok(ColourRecord {
         input_profile,

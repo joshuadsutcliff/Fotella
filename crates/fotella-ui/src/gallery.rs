@@ -354,6 +354,52 @@ pub fn run(config: Config) -> iced::Result {
     .run()
 }
 
+/// What the Edit screen's preview of one photo produced, without a window.
+#[derive(Debug, Clone)]
+pub struct HeadlessPreview {
+    /// The photo as the loader returned it at the lightbox edge, which the
+    /// render job rendered from.
+    pub base: Arc<Decoded>,
+    /// The record the Performance panel shows for the preview.
+    pub nodes: fotella_core::backend::BackendRecord,
+    /// The Performance panel's rows for that record.
+    pub rows: Vec<String>,
+    /// FNV-1a of the rendered stage pixels, before the display transform.
+    pub hash: u64,
+}
+
+/// Open photo `index` on the Edit screen without a window: build the gallery
+/// from `config`, open the lightbox as a double-click does, load the photo at
+/// the lightbox edge through the configured loader (the call `open` makes on
+/// its loader thread), and run the lightbox's own render job once. For tests
+/// that drive the real preview path from another crate. The filmstrip and
+/// camera-box reads `open` also starts are not issued.
+pub fn preview_headless(config: Config, index: usize) -> Result<HeadlessPreview, String> {
+    let (mut g, _) = Gallery::new(config);
+    if index >= g.config.entries.len() {
+        return Err(format!("no photo {index} in a gallery of {}", g.config.entries.len()));
+    }
+    let (_, path) = g.open_lightbox(index);
+    let base = Arc::new(g.config.loader.load(&path, FULL_EDGE)?);
+    g.lightbox.as_mut().ok_or("the lightbox did not open")?.base = Some(base.clone());
+    let (serial, job) = g.render_job().ok_or("the lightbox started no render")?;
+    let render = job();
+    if let Err(e) = &render.shown {
+        return Err(e.clone());
+    }
+    let _ = g.update(Message::Rendered(serial, Some(Arc::new(render))));
+    let hash = g.lightbox.as_ref().ok_or("the lightbox closed")?.hash;
+    let preview = HeadlessPreview {
+        base,
+        nodes: g.render_nodes.clone(),
+        rows: g.backend_rows(),
+        hash,
+    };
+    // Closing returns the stage frame's display lease.
+    let _ = g.close();
+    Ok(preview)
+}
+
 #[derive(Debug, Clone)]
 enum Slot {
     Empty,
@@ -2296,6 +2342,10 @@ impl Gallery {
         let v2 = lb.v2.clone();
         let handoff = self.display.as_ref().map(|d| d.handoff());
         let request = self.perf.backend;
+        // The decode the stage's pixels came from: a RAW photo's shared worker
+        // decode, named with its run, or the loader's plain decode.
+        let decode = base.source.clone();
+        let decode_row = move || crate::loader::decode_row(decode.as_deref(), request);
         // A version 2 preview leases from the application's governor, which
         // only the display path carries; without one it is refused, never
         // given a governor of its own. The application's GPU device is
@@ -2337,7 +2387,7 @@ impl Gallery {
                     match done {
                         Ok((width, height, rgba, mut nodes)) => {
                             let ms = t.elapsed().as_secs_f64() * 1e3;
-                            nodes.nodes.insert(0, fotella_edit::decode_node(false, request));
+                            nodes.nodes.insert(0, decode_row());
                             (width, height, rgba, nodes, ms)
                         }
                         Err(e) => {
@@ -2351,6 +2401,7 @@ impl Gallery {
                                     width: 0,
                                     height: 0,
                                     rgba: Vec::new(),
+                                    source: None,
                                 },
                                 effects: Vec::new(),
                                 proxy: built,
@@ -2377,7 +2428,7 @@ impl Gallery {
                         provenance: v1.provenance,
                         ..Default::default()
                     };
-                    nodes.push(fotella_edit::decode_node(false, request));
+                    nodes.push(decode_row());
                     nodes.nodes.extend(v1.nodes);
                     (width, height, rgba, nodes, ms)
                 }
@@ -2386,6 +2437,7 @@ impl Gallery {
                 width,
                 height,
                 rgba,
+                source: None,
             };
             let small = shrink(&image, PREVIEW_EDGE);
             let effects = tiles
@@ -2406,6 +2458,7 @@ impl Gallery {
                             width,
                             height,
                             rgba,
+                            source: None,
                         },
                     ))
                 })
@@ -3742,6 +3795,25 @@ impl Gallery {
     }
 
     fn open(&mut self, index: usize) -> Task<Message> {
+        let (serial, path) = self.open_lightbox(index);
+        let (tx, rx) = oneshot::channel();
+        let loader = self.config.loader.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(loader.load(&path, FULL_EDGE));
+        });
+        let full = Task::perform(rx, move |r| {
+            Message::Full(
+                serial,
+                Arc::new(r.unwrap_or_else(|_| Err("loader thread died".into()))),
+            )
+        });
+        self.request_strip(index);
+        Task::batch([full, self.read_facts(index)])
+    }
+
+    /// Everything `open` does before it starts loading the photo: the
+    /// lightbox for `index`, its serial, and the path to load.
+    fn open_lightbox(&mut self, index: usize) -> (u64, PathBuf) {
         self.commit();
         // Stepping on from an edited photo: its grid thumbnail is stale too.
         if let Some(prev) = self.lightbox.as_ref().filter(|lb| lb.edited) {
@@ -3860,19 +3932,7 @@ impl Gallery {
             small: None,
             effects: Vec::new(),
         });
-        let (tx, rx) = oneshot::channel();
-        let loader = self.config.loader.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(loader.load(&path, FULL_EDGE));
-        });
-        let full = Task::perform(rx, move |r| {
-            Message::Full(
-                serial,
-                Arc::new(r.unwrap_or_else(|_| Err("loader thread died".into()))),
-            )
-        });
-        self.request_strip(index);
-        Task::batch([full, self.read_facts(index)])
+        (serial, path)
     }
 
     fn close(&mut self) -> Task<Message> {
@@ -4900,6 +4960,7 @@ fn downscale(d: &Decoded, edge: u32) -> Decoded {
         width: w,
         height: h,
         rgba,
+        source: None,
     }
 }
 
@@ -4945,6 +5006,7 @@ fn shrink(d: &Decoded, edge: u32) -> Decoded {
         width: w,
         height: h,
         rgba,
+        source: None,
     }
 }
 
@@ -5433,6 +5495,7 @@ mod tests {
             width: 400,
             height: 200,
             rgba: [10u8, 128, 255, 255].repeat(400 * 200),
+            source: None,
         };
         let s = shrink(&d, 96);
         assert_eq!((s.width, s.height), (96, 48));
@@ -5443,6 +5506,7 @@ mod tests {
                 width: 3,
                 height: 2,
                 rgba: vec![0; 24],
+                source: None,
             },
             96,
         );
@@ -5648,6 +5712,7 @@ mod tests {
             width: w,
             height: h,
             rgba,
+            source: None,
         };
         let every = [
             Op::Rotate(Rotate::Cw90),
@@ -5716,6 +5781,7 @@ mod tests {
             width: w,
             height: h,
             rgba,
+            source: None,
         };
         let stack = EditStack::from_ops([
             Op::Rotate(Rotate::Cw90),
@@ -5763,6 +5829,7 @@ mod tests {
             width: w,
             height: h,
             rgba,
+            source: None,
         };
         // A feather as wide as the radius allows puts every 8-row boundary in it.
         let focal = Op::FocalBw(FocalBw::new(1.0, 0.25, 0.0, 0.5, 0.5).unwrap());
@@ -5932,6 +5999,7 @@ mod tests {
             width: 40,
             height: 20,
             rgba: vec![128; 40 * 20 * 4],
+            source: None,
         }));
         let _ = g.update(Message::RetouchTool(true));
         let _ = g.update(Message::Hover(0.25, 0.5));
@@ -6067,6 +6135,7 @@ mod tests {
             width: w,
             height: h,
             rgba,
+            source: None,
         };
         let text = TextBox::new("Hi", TextBox::DEFAULT_FAMILY)
             .unwrap()
@@ -6104,6 +6173,7 @@ mod tests {
             width: w,
             height: h,
             rgba,
+            source: None,
         };
         // A feather of 1.0 spreads the transition over the whole height, so
         // every 8-row boundary is inside it.
@@ -6269,6 +6339,7 @@ mod tests {
             width: 4,
             height: 2,
             rgba,
+            source: None,
         };
         let s = downscale(&d, 2);
         assert_eq!((s.width, s.height), (2, 1));
@@ -6292,6 +6363,7 @@ mod tests {
             width: 20,
             height: 10,
             rgba,
+            source: None,
         };
         let mut stack = EditStack::new();
         assert_eq!(sample_under(&stack, &base, 0.1, 0.5, 0), [200, 20, 20]);
@@ -6320,6 +6392,7 @@ mod tests {
             width: 4,
             height: 4,
             rgba: [200u8, 30, 30, 255].repeat(16),
+            source: None,
         };
         let mut stack = EditStack::new();
         stack
@@ -6871,6 +6944,7 @@ mod tests {
             width: 1,
             height: 1,
             rgba: vec![0; 4],
+            source: None,
         }));
         g.ready = 1;
         g.select(0);
@@ -6920,6 +6994,7 @@ mod tests {
                 width: w,
                 height: 1,
                 rgba: vec![0; 4 * w as usize],
+                source: None,
             }));
         }
         g.ready = 2;
@@ -7007,6 +7082,7 @@ mod tests {
             width: w,
             height: 1,
             rgba: vec![0; 4 * w as usize],
+            source: None,
         };
         let _ = g.update(Message::Rendered(
             serial,
@@ -7048,6 +7124,7 @@ mod tests {
             width: w,
             height: 1,
             rgba: vec![9; 4 * w as usize],
+            source: None,
         };
         // The stage is encoded on the render thread; the same hand-off.
         let stage = g.display.as_ref().unwrap().handoff().thumb(px(4));
@@ -7137,6 +7214,7 @@ mod tests {
             rgba: (0..w * h)
                 .flat_map(|i| [(i % w * 2) as u8, (i / w * 3) as u8, 90, 255])
                 .collect(),
+                source: None,
         };
         let lb = g.lightbox.as_mut().unwrap();
         assert!(lb.stack.is_err(), "editing stays off for a version 2 record");

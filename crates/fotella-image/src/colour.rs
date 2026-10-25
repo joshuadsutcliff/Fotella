@@ -102,6 +102,10 @@ pub enum SourceColour {
     /// The file embedded no profile. The pixels were taken as sRGB and
     /// decoded through the sRGB transfer: the source space is assumed.
     AssumedSrgb,
+    /// A camera RAW: camera RGB taken into linear Rec.709 by the develop
+    /// recipe's camera matrix, built from the file's colour matrices. No ICC
+    /// profile describes the source, and none is assumed.
+    CameraMatrix,
 }
 
 /// Profiles Fotella builds itself rather than reading from a file.

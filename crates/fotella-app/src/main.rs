@@ -29,6 +29,7 @@
 mod edits;
 #[cfg(test)]
 mod fixtures;
+mod raw;
 #[cfg(test)]
 mod thumb_bench;
 mod thumbs;
@@ -226,13 +227,26 @@ fn main() -> Result<()> {
     let memory_governor = settings
         .memory_governor()
         .map_err(|error| anyhow::anyhow!(error))?;
+    // RAW photos decode once each in the isolated worker, under the same
+    // governor, and that one decode feeds the thumbnail, preview and export.
+    let worker = raw::worker_path();
+    println!(
+        "RAW worker: {}{}",
+        worker.display(),
+        if worker.is_file() { "" } else { " (missing: RAW photos will not open)" }
+    );
+    let raw_sources = Arc::new(raw::RawSources::new(worker, memory_governor.clone()));
     let loader = Arc::new(
         ThumbLoader::open_with_governor(&thumbs_dir, THUMB_EDGE, memory_governor.clone())
-            .with_context(|| format!("cannot open thumbnail cache {}", thumbs_dir.display()))?,
+            .with_context(|| format!("cannot open thumbnail cache {}", thumbs_dir.display()))?
+            .with_raw(raw_sources.clone()),
     );
-    // Under pressure a plan's first step evicts the resident thumbnails.
+    // Under pressure a plan's first step evicts the resident thumbnails and
+    // the kept RAW decodes.
     let relief: Arc<dyn fotella_core::PressureRelief> = loader.clone();
     memory_governor.register_relief(&relief);
+    let raw_relief: Arc<dyn fotella_core::PressureRelief> = raw_sources.clone();
+    memory_governor.register_relief(&raw_relief);
     println!(
         "thumbnail cache {} opened in {:.1} ms, share {} MiB of the {} MiB pixel budget",
         thumbs_dir.display(),
@@ -241,7 +255,9 @@ fn main() -> Result<()> {
         settings.memory_budget_mb
     );
 
-    let edits = Arc::new(SidecarEdits::with_governor(memory_governor.clone()));
+    let edits = Arc::new(
+        SidecarEdits::with_governor(memory_governor.clone()).with_raw(raw_sources.clone()),
+    );
     gallery::run(gallery::Config {
         title: format!("fotella: {} ({} photos)", root.display(), entries.len()),
         entries,
@@ -385,7 +401,8 @@ fn album_check(root: &Path, index_path: &Path, passes: usize) -> Result<Vec<Albu
     let governor = fotella_core::PerformanceSettings::default()
         .memory_governor()
         .map_err(|error| anyhow::anyhow!(error))?;
-    let edits = SidecarEdits::with_governor(governor);
+    let raw_sources = Arc::new(raw::RawSources::new(raw::worker_path(), governor.clone()));
+    let edits = SidecarEdits::with_governor(governor).with_raw(raw_sources);
     for pass in 0..=passes {
         let photos: Vec<PathBuf> = scan_and_index(root, index_path)?
             .into_iter()

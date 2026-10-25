@@ -26,15 +26,21 @@
 //! the EXIF orientation applied, and this module shrinks them with `image`'s
 //! area filter and stores a fast-compressed PNG. That is not `fotella_thumb::thumbnail_from_rgba`'s Lanczos3 pass,
 //! which measured about 45 percent slower on the 1,127-photo corpus.
+//!
+//! A RAW photo is never decoded here. Its thumbnail and lightbox image come
+//! from the RAW route's shared worker decode (src/raw.rs), the one its export
+//! also uses, and carry that decode's note in [`Decoded::source`].
 
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use fotella_core::{MemoryGovernor, MIB};
 #[cfg(test)]
 use fotella_core::PerformanceSettings;
 use fotella_thumb::{ThumbCache, ThumbError, ThumbKey, Thumbnail};
 use fotella_ui::loader::{CacheStatus, Decoded, Loader, PhotoInfo};
+
+use crate::raw::{is_raw, RawSources};
 
 /// Inserts between index flushes, so a crash mid-way through a cold run loses
 /// at most this many thumbnails. Each flush rewrites 36 bytes per entry.
@@ -44,6 +50,9 @@ pub struct ThumbLoader {
     edge: u32,
     governor: MemoryGovernor,
     state: Mutex<State>,
+    /// The RAW route, which thumbnails and lightbox images of RAW files come
+    /// from. Without it a RAW is refused with that reason.
+    raw: Option<Arc<RawSources>>,
 }
 
 struct State {
@@ -119,7 +128,29 @@ impl ThumbLoader {
                 failed: 0,
                 carried: Carried::default(),
             }),
+            raw: None,
         })
+    }
+
+    /// Take RAW thumbnails and lightbox images from `raw`'s shared decodes.
+    pub fn with_raw(mut self, raw: Arc<RawSources>) -> ThumbLoader {
+        self.raw = Some(raw);
+        self
+    }
+
+    /// Pixels for `path` at most `max_edge` on a side: a RAW through the
+    /// shared worker decode, anything else through the governed decode.
+    fn decode(&self, path: &Path, max_edge: u32) -> Result<Decoded, String> {
+        if !is_raw(path) {
+            return decode_governed(path, max_edge, &self.governor);
+        }
+        match &self.raw {
+            Some(raw) => raw.screen(path, max_edge),
+            None => Err(format!(
+                "{}: a RAW photo needs the isolated RAW worker, which this loader was not given",
+                path.display()
+            )),
+        }
     }
 
     /// Flush the cache index and report what happened.
@@ -161,7 +192,7 @@ impl ThumbLoader {
             }
         }
 
-        let made = decode_governed(path, max_edge, &self.governor).and_then(|d| {
+        let made = self.decode(path, max_edge).and_then(|d| {
             let png = to_png(&d)?;
             Ok((
                 Thumbnail {
@@ -201,7 +232,7 @@ impl Loader for ThumbLoader {
         if max_edge == self.edge {
             self.cached(path, max_edge)
         } else {
-            decode_governed(path, max_edge, &self.governor)
+            self.decode(path, max_edge)
         }
     }
 
@@ -341,6 +372,7 @@ fn decode_governed(path: &Path, max_edge: u32, governor: &MemoryGovernor) -> Res
             width: d.width,
             height: d.height,
             rgba: d.rgba,
+            source: None,
         });
     }
     let small_bytes = u64::from(d.width.min(max_edge)) * u64::from(d.height.min(max_edge)) * 4;
@@ -361,6 +393,7 @@ pub fn decode(path: &Path, max_edge: u32) -> Result<Decoded, String> {
             width: d.width,
             height: d.height,
             rgba: d.rgba,
+            source: None,
         });
     }
     downscale(d.width, d.height, d.rgba, max_edge)
@@ -377,6 +410,7 @@ fn downscale(width: u32, height: u32, rgba: Vec<u8>, max_edge: u32) -> Result<De
         width: small.width(),
         height: small.height(),
         rgba: small.into_raw(),
+        source: None,
     })
 }
 
@@ -396,6 +430,7 @@ fn from_png(png: &[u8], path: &Path) -> Result<Decoded, String> {
         width: d.width,
         height: d.height,
         rgba: d.rgba,
+        source: None,
     })
 }
 

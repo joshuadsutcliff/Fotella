@@ -66,6 +66,23 @@ pub struct WorkerReport {
     pub decoder_identity: Option<DecoderIdentity>,
     /// Measurement status attached to the selected decode formula.
     pub reservation_evidence: Option<ReservationEvidence>,
+    /// The process-wide number of the managed decode that produced this
+    /// report, from [`last_decode_run`]'s counter; `None` for a probe. A
+    /// route that shows it names the one worker run its pixels came from.
+    pub decode_run: Option<u64>,
+}
+
+/// The last managed decode run [`IsolatedRawDecoder::decode_leased_with_report`]
+/// started in this process.
+static LAST_DECODE_RUN: AtomicU64 = AtomicU64::new(0);
+
+/// The number of the most recent managed RAW decode started in this process,
+/// or 0 before the first. Every call to
+/// [`IsolatedRawDecoder::decode_leased_with_report`] (and so every
+/// [`IsolatedRawDecoder::decode_source`]) takes the next integer before it
+/// reads the file, so a caller can bracket a job and count the worker runs.
+pub fn last_decode_run() -> u64 {
+    LAST_DECODE_RUN.load(Ordering::SeqCst)
 }
 
 /// A [`RawDecoder`] that runs the engine in a supervised child process.
@@ -205,6 +222,7 @@ impl IsolatedRawDecoder {
         &self,
         path: &Path,
     ) -> Result<(LeasedRawFrame, WorkerReport), RawDecodeError> {
+        let run = LAST_DECODE_RUN.fetch_add(1, Ordering::SeqCst) + 1;
         let _job = self.governor.shared_job();
         let bytes = std::fs::metadata(path)
             .map_err(|source| RawDecodeError::Io {
@@ -219,7 +237,10 @@ impl IsolatedRawDecoder {
                 limit: self.limits.max_file_bytes,
             });
         }
-        self.supervise_managed(path, bytes)
+        self.supervise_managed(path, bytes).map(|(frame, mut report)| {
+            report.decode_run = Some(run);
+            (frame, report)
+        })
     }
 
     fn supervise_managed(
@@ -589,6 +610,7 @@ impl IsolatedRawDecoder {
                 sampler_overrun_bytes: peak.unwrap_or(0).saturating_sub(authorized_bytes),
                 decoder_identity: Some(probe.decoder_identity),
                 reservation_evidence: Some(decode.evidence),
+                decode_run: None,
             },
         ))
     }
@@ -720,6 +742,7 @@ impl IsolatedRawDecoder {
                         sampler_overrun_bytes: peak.unwrap_or(0).saturating_sub(ceiling_bytes),
                         decoder_identity: None,
                         reservation_evidence: None,
+                        decode_run: None,
                     },
                 ))
             }

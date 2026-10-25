@@ -187,6 +187,7 @@ fn run(gpu: &Result<Arc<GpuContext>, String>, request: ComputeBackend, export: b
             width,
             height,
             rgba: rgba.clone(),
+            source: None,
         });
         shown.expect("the display frame is encoded");
         job.nodes.push(node);

@@ -24,6 +24,45 @@ pub struct Decoded {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// The decode these pixels came from, when the loader can name it. Only
+    /// the RAW route sets it today; every other decode leaves it `None`.
+    pub source: Option<Arc<SourceDecode>>,
+}
+
+/// One shared source decode, as the routes that use its pixels report it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceDecode {
+    /// The decoder's own run number for the decode, unique in the process.
+    pub run: u64,
+    /// Words for the decode row after the backend: the decoder identity,
+    /// what the decoder returned, how this route developed it, and the
+    /// decoder's diagnostics.
+    pub detail: String,
+}
+
+impl SourceDecode {
+    /// The decode row a route's record leads with: `RAW decode: CPU, worker
+    /// decode run <n>: <detail>`, under the job's backend `request`.
+    pub fn node(
+        &self,
+        request: fotella_core::ComputeBackend,
+    ) -> fotella_core::backend::ExecutedNode {
+        let mut node = fotella_edit::decode_node(true, request);
+        node.detail = format!(", worker decode run {}: {}", self.run, self.detail);
+        node
+    }
+}
+
+/// The decode row for pixels from `source`: the shared decode's own row when
+/// the loader named one, otherwise the plain `Decode` row.
+pub fn decode_row(
+    source: Option<&SourceDecode>,
+    request: fotella_core::ComputeBackend,
+) -> fotella_core::backend::ExecutedNode {
+    match source {
+        Some(s) => s.node(request),
+        None => fotella_edit::decode_node(false, request),
+    }
 }
 
 /// Turns a file into pixels no larger than `max_edge` on either side.
@@ -228,6 +267,7 @@ fn render_edits(edits: Option<&dyn EditStore>, path: &Path, d: Decoded) -> Decod
         width,
         height,
         rgba,
+        source: d.source,
     }
 }
 
@@ -296,6 +336,7 @@ mod tests {
                 width: max_edge,
                 height: 1,
                 rgba: vec![0; max_edge as usize * 4],
+                source: None,
             })
         }
     }
@@ -438,6 +479,7 @@ mod tests {
                 width: 4,
                 height: 4,
                 rgba,
+                source: None,
             })
         }
     }

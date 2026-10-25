@@ -24,7 +24,9 @@ pub use develop::{
     RawTileSource,
     MatrixRule, RawDevelopRecipe, WhiteBalanceSource, RAW_RECIPE_VERSION,
 };
-pub use isolated::{IsolatedRawDecoder, LeasedRawFrame, WorkerLimits, WorkerReport};
+pub use isolated::{
+    last_decode_run, IsolatedRawDecoder, LeasedRawFrame, WorkerLimits, WorkerReport,
+};
 pub use memory::{
     decode_reservation, decoder_hint, probe_reservation, DecodeReservation, DecoderIdentity,
     RawPhotometricLayout, RawProbeRecord, RawStorageKind, ReservationError, ReservationEvidence,

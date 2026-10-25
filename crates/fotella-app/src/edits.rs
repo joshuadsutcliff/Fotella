@@ -21,6 +21,11 @@
 //! photo. The exporter refuses to overwrite, so a race with another writer
 //! costs a number, never a photo.
 //!
+//! A RAW photo exports from the shared worker decode its thumbnail and
+//! preview used (src/raw.rs), developed through `RawTileSource` and rendered
+//! by the governed version 2 executor; an unedited RAW runs an empty version 2
+//! record, and a version 1 stack on a RAW is refused with its reason.
+//!
 //! A version 1 record exports through the frozen byte renderer, unchanged.
 //! A version 2 record exports through the memory governor the whole
 //! application shares: the original is decoded under a lease, the job is
@@ -53,6 +58,7 @@ use fotella_export::{
 };
 use fotella_ui::edit::{EditStore, MetadataChoice};
 
+use crate::raw::{is_raw, RawSources};
 use crate::thumbs::decode;
 
 const SIDECAR: &str = ".picasa.ini";
@@ -74,6 +80,8 @@ pub struct SidecarEdits {
     backend: Mutex<ComputeBackend>,
     /// The nodes of the last export, as its executor recorded them.
     last: Mutex<Option<BackendRecord>>,
+    /// The RAW route, whose shared decodes a RAW export develops from.
+    raw: Option<Arc<RawSources>>,
 }
 
 type Slot = Arc<Mutex<Option<Entry>>>;
@@ -95,7 +103,113 @@ impl SidecarEdits {
             governor,
             backend: Mutex::new(ComputeBackend::Cpu),
             last: Mutex::default(),
+            raw: None,
         }
+    }
+
+    /// Export RAW photos from `raw`'s shared decodes.
+    pub fn with_raw(mut self, raw: Arc<RawSources>) -> SidecarEdits {
+        self.raw = Some(raw);
+        self
+    }
+
+    /// Export a RAW photo through the governed version 2 executor, from the
+    /// shared worker decode its thumbnail and preview used. The develop
+    /// recipe is the record's stored one when it carries one, else the
+    /// shared decode's as-shot plan. The source colour is recorded as the
+    /// camera matrix: no profile is read from a RAW, and none is assumed.
+    fn export_raw(
+        &self,
+        photo: &Path,
+        record: &StackRecord,
+        metadata: MetadataChoice,
+    ) -> Result<PathBuf, String> {
+        use fotella_image::tiled::TileSource;
+        let raw = self.raw.as_ref().ok_or_else(|| {
+            format!(
+                "{}: a RAW export needs the isolated RAW worker, which this store was not given",
+                photo.display()
+            )
+        })?;
+        let request = self.request();
+        let shared = raw.shared(photo)?;
+        let frame = shared
+            .source
+            .raw_frame()
+            .ok_or_else(|| format!("{}: the worker returned no RAW frame", photo.display()))?;
+        let stored = match record {
+            StackRecord::V2(stack) => stack.raw_develop(),
+            StackRecord::V1(_) => None,
+        };
+        let recipe = match stored {
+            Some(r) => r,
+            None => shared
+                .recipe
+                .as_ref()
+                .map_err(|e| format!("{}: {e}", photo.display()))?,
+        };
+        let recipe_from = if stored.is_some() { "the record's stored recipe" } else { "the as-shot recipe" };
+        let note = shared.note(&format!(
+            "rendered at full resolution for export by the version 2 executor from {recipe_from}"
+        ));
+        let mut nodes = BackendRecord::default();
+        nodes.push(note.node(request));
+        let source_id = fotella_edit::source_fingerprint(photo).unwrap_or(0);
+        let measured = fotella_core::free_disk_bytes(&std::env::temp_dir());
+        let backends = fotella_edit::Backends {
+            request,
+            gpu: Err("export runs the canonical CPU kernels"),
+            cost: fotella_edit::backend::NO_COST_MODEL,
+        };
+        let written = write_export(photo, |out, format, policy| {
+            let failed = |e: fotella_edit::EditError| match e {
+                fotella_edit::EditError::ExportDestinationExists { .. } => Attempt::Exists,
+                other => Attempt::Failed(other.to_string()),
+            };
+            let mut source = fotella_image::RawTileSource::new(frame, recipe)
+                .map_err(|e| Attempt::Failed(e.to_string()))?;
+            let camera = fotella_image::SourceColour::CameraMatrix;
+            let target = fotella_edit::ExportTarget {
+                format,
+                path: out,
+                source_colour: &camera,
+                metadata: policy,
+            };
+            let plan = {
+                let work = fotella_edit::FloatWork {
+                    record,
+                    source: &source as &dyn TileSource,
+                    retained_bytes: shared.source.leased_bytes(),
+                    interactive: false,
+                    export: Some(target.shape().map_err(failed)?),
+                    available_temporary_bytes: measured.unwrap_or(0),
+                };
+                fotella_edit::plan_float_work(&work, &self.governor)
+                    .map_err(|e| match e {
+                        fotella_edit::EditError::Memory(m) => {
+                            fotella_edit::EditError::Memory(fotella_core::disk_refusal(measured, m))
+                        }
+                        other => other,
+                    })
+                    .map_err(failed)?
+            };
+            let done = fotella_edit::execute_plan_with(
+                record,
+                &plan,
+                &mut source,
+                source_id,
+                &self.governor,
+                Some(target),
+                &backends,
+            )
+            .map_err(failed)?;
+            nodes.nodes.truncate(1);
+            nodes.run = done.nodes.run;
+            nodes.nodes.extend(done.nodes.nodes);
+            Ok(())
+        }, metadata)?;
+        self.keep(nodes);
+        Ok(written)
     }
 
     /// A store under a 1 GiB test governor.
@@ -312,6 +426,9 @@ impl EditStore for SidecarEdits {
         stack: &EditStack,
         metadata: MetadataChoice,
     ) -> Result<PathBuf, String> {
+        if is_raw(photo) {
+            return self.export_raw(photo, &raw_record(photo, stack)?, metadata);
+        }
         let request = self.request();
         let d = decode(photo, u32::MAX)?;
         let source_id = fotella_edit::source_fingerprint(photo).unwrap_or(0);
@@ -354,10 +471,34 @@ impl EditStore for SidecarEdits {
     /// Dispatch on the stored render version: version 1 through the byte
     /// renderer exactly as before, version 2 through the governed plan.
     fn export_saved(&self, photo: &Path, metadata: MetadataChoice) -> Result<PathBuf, String> {
+        if is_raw(photo) {
+            let record = match self.record(photo)? {
+                StackRecord::V1(stack) => raw_record(photo, &stack)?,
+                record => record,
+            };
+            return self.export_raw(photo, &record, metadata);
+        }
         match self.record(photo)? {
             StackRecord::V1(stack) => self.export(photo, &stack, metadata),
             record @ StackRecord::V2(_) => self.export_v2(photo, &record, metadata),
         }
+    }
+}
+
+/// The record a RAW exports with when its sidecar holds a version 1 stack:
+/// an empty one becomes an empty version 2 record, so the export runs the
+/// governed executor over the shared decode. A non-empty one is refused: the
+/// version 1 byte renderer runs on an ungoverned 8-bit full-resolution decode,
+/// which a RAW does not have.
+fn raw_record(photo: &Path, stack: &EditStack) -> Result<StackRecord, String> {
+    if stack.is_empty() {
+        Ok(StackRecord::V2(fotella_edit::FloatStack::new()))
+    } else {
+        Err(format!(
+            "{}: version 1 edits on a RAW photo are not exported yet; only an unedited RAW or a \
+             version 2 record exports",
+            photo.display()
+        ))
     }
 }
 
