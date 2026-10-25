@@ -230,11 +230,17 @@ fn main() -> Result<()> {
     // RAW photos decode once each in the isolated worker, under the same
     // governor, and that one decode feeds the thumbnail, preview and export.
     let worker = raw::worker_path();
-    println!(
-        "RAW worker: {}{}",
-        worker.display(),
-        if worker.is_file() { "" } else { " (missing: RAW photos will not open)" }
-    );
+    if worker.is_file() {
+        println!("RAW worker: {}", worker.display());
+    } else {
+        // An app-only developer build (`cargo build -p fotella-app`) has no
+        // worker; scripts/build-app.sh builds and places it.
+        eprintln!(
+            "warning: RAW support unavailable: fotella-raw-worker not found at {}; build with \
+             scripts/build-app.sh",
+            worker.display()
+        );
+    }
     let raw_sources = Arc::new(raw::RawSources::new(worker, memory_governor.clone()));
     let loader = Arc::new(
         ThumbLoader::open_with_governor(&thumbs_dir, THUMB_EDGE, memory_governor.clone())

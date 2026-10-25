@@ -10,3 +10,10 @@ Design: see the vault, `Areas/Work/Projects/Fotella/Design/`.
 ## Status
 
 Scaffold only. No subsystem is implemented yet.
+
+## Building
+
+Build with `scripts/build-app.sh` (add `--release` for a release build). It builds the `fotella`
+executable and the separate `fotella-raw-worker`, which alone links the LGPL rawler engine, places them
+side by side, and fails unless both exist. A plain `cargo build -p fotella-app` is an app-only developer
+build without RAW support; it says so at startup.

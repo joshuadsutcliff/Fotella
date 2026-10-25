@@ -366,11 +366,18 @@ mod tests {
     /// run, the decoder identity and the diagnostics. A thumbnail from another
     /// decode, or an export that decodes again, moves the counter twice and
     /// carries a different run, so it fails here.
+    /// The corpus-wide family inventory: every one of the corpus's RAW files
+    /// (16 on the build machine) maps to the isolated worker, and the CR2, DNG
+    /// and RAF families are all present. Needs the corpus, so it is ignored by
+    /// default and shows in the ignored count; run it with
+    /// `FOTELLA_RAW_CORPUS=/Users/josh/Fotella-Corpus/raw cargo test -p fotella-app
+    /// -- --include-ignored corpus_raw_families_map_to_the_isolated_worker`.
     #[test]
-    fn a_real_imported_raw_is_decoded_once_for_thumbnail_preview_and_export() {
+    #[ignore = "needs FOTELLA_RAW_CORPUS; run with --include-ignored"]
+    fn corpus_raw_families_map_to_the_isolated_worker() {
         let corpus = std::env::var_os(CORPUS_VAR).map(PathBuf::from).unwrap_or_else(|| {
             panic!(
-                "{CORPUS_VAR} is not set. This acceptance test needs the RAW corpus: run it with \
+                "{CORPUS_VAR} is not set. This inventory test needs the RAW corpus: run it with \
                  {CORPUS_VAR}={CORPUS_PATH}"
             )
         });
@@ -379,8 +386,6 @@ mod tests {
             "{CORPUS_VAR}={} is not a directory; the RAW corpus is at {CORPUS_PATH}",
             corpus.display()
         );
-
-        // Every RAW family in the corpus maps to the isolated worker.
         let mut all = Vec::new();
         files_under(&corpus, &mut all);
         let raws: Vec<PathBuf> = all.into_iter().filter(|p| is_raw(p)).collect();
@@ -394,33 +399,53 @@ mod tests {
         for f in ["cr2", "dng", "raf"] {
             assert!(families.iter().any(|x| x == f), "the corpus has no {f}: {families:?}");
         }
-        let pick = raws
-            .iter()
-            .min_by_key(|p| (std::fs::metadata(p).unwrap().len(), (*p).clone()))
-            .expect("the corpus holds a RAW")
-            .clone();
-        println!("acceptance file: {}", pick.display());
+    }
 
-        // Import: the file in an album folder, scanned and indexed.
-        let album = tempdir("album");
+    /// The worker's decode run counter is process-wide, so the tests that
+    /// decode the fixture run one at a time.
+    fn serial() -> MutexGuard<'static, ()> {
+        static SERIAL: Mutex<()> = Mutex::new(());
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The committed CC0 RAW fixture (see tests/fixtures/raw/PROVENANCE.md).
+    fn fixture() -> PathBuf {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/raw/eos20d-raw.cr2");
+        assert!(p.is_file(), "the RAW fixture is missing: {}", p.display());
+        p
+    }
+
+    /// The fixture imported into a fresh album (scanned and indexed as the app
+    /// does), and the worker, as main finds it. Returns (album, work, photo, worker).
+    fn import_fixture(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let pick = fixture();
+        let album = tempdir(&format!("{name}-album"));
         let photo = album.join(pick.file_name().unwrap());
         std::fs::copy(&pick, &photo).unwrap();
-        let work = tempdir("work");
+        let work = tempdir(&format!("{name}-work"));
         let index = work.join("index.sqlite");
         let entries = crate::scan_and_index(&album, &index).unwrap();
         assert_eq!(entries.len(), 1, "the RAW is imported as a photo");
         let facts = CatalogIndex::open(&index).unwrap().media_facts(&photo).unwrap().unwrap();
         assert_eq!(facts.media_kind.as_deref(), Some("raw"));
         assert_eq!(facts.decode_capability.as_deref(), Some("raw-worker"));
-
-        // Wired as main does: one governor, one RAW route shared by both.
         let worker = worker_path();
         assert!(
             worker.is_file(),
-            "no fotella-raw-worker at {}; build it with \
+            "no fotella-raw-worker at {}; build it with scripts/build-app.sh or \
              `cargo build -p fotella-image --features rawler --bin fotella-raw-worker`",
             worker.display()
         );
+        (album, work, photo, worker)
+    }
+
+    #[test]
+    fn a_real_imported_raw_is_decoded_once_for_thumbnail_preview_and_export() {
+        let _serial = serial();
+        let (album, work, photo, worker) = import_fixture("once");
+        println!("acceptance file: {}", photo.display());
+
+        // Wired as main does: one governor, one RAW route shared by both.
         let governor = fotella_core::PerformanceSettings::default().memory_governor().unwrap();
         let raw = Arc::new(RawSources::new(worker, governor.clone()));
         let loader = Arc::new(
@@ -545,5 +570,30 @@ mod tests {
         assert_eq!((s.active_bytes, s.active_leases), (0, 0), "{s:?}");
         let _ = std::fs::remove_dir_all(&album);
         let _ = std::fs::remove_dir_all(&work);
+    }
+
+    /// A RAW export that keeps metadata is refused with the typed reason, before
+    /// any worker decode, and writes nothing. The refusal comes before the file
+    /// is read, so a stand-in `.cr2` exercises the same path the fixture would.
+    #[test]
+    fn a_raw_export_keeping_metadata_is_refused_with_its_reason() {
+        use crate::edits::RawExportRefusal;
+        let _serial = serial();
+        let album = tempdir("keep-album");
+        let photo = album.join("stand-in.cr2");
+        std::fs::write(&photo, b"not decoded: the refusal precedes any read").unwrap();
+        let governor = fotella_core::PerformanceSettings::default().memory_governor().unwrap();
+        let raw = Arc::new(RawSources::new(worker_path(), governor.clone()));
+        let edits = SidecarEdits::with_governor(governor).with_raw(raw);
+        let before = fotella_image::raw::last_decode_run();
+        let err = edits.export_saved(&photo, MetadataChoice::Keep).unwrap_err();
+        assert!(
+            err.contains(&RawExportRefusal::KeepMetadata.to_string()),
+            "the refusal names its reason: {err}"
+        );
+        assert!(err.contains("not exported, so no metadata is lost"), "{err}");
+        assert_eq!(fotella_image::raw::last_decode_run(), before, "a refused export decodes nothing");
+        assert!(!album.join(fotella_export::EXPORT_DIR_NAME).exists(), "a refused export writes nothing");
+        let _ = std::fs::remove_dir_all(&album);
     }
 }
