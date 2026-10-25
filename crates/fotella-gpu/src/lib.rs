@@ -3,8 +3,12 @@
 //! [`GpuContext`] opens one device and implements
 //! [`fotella_image::accel::PixelAccelerator`] for the pixel-local tone kernels.
 //! Every buffer it creates is leased from the caller's governor as
-//! [`MemoryKind::Gpu`] at its requested size before creation; the driver's
-//! padding is reported as an estimate and never enters admission.
+//! [`MemoryKind::Gpu`] before creation, at its requested size plus the
+//! padding and object memory the device's [`GpuOverheadModel`] charges, so
+//! padding enters admission. [`MEASURED_GPU_OVERHEAD`] was measured through
+//! the Metal HAL on one device (Apple M4, wgpu 27.0.1) and is an upper bound
+//! there only; every other device is charged [`ESTIMATED_GPU_OVERHEAD`],
+//! which is an estimate.
 //!
 //! The context keeps a dispatch log: one entry per kernel dispatch, written
 //! after the submission that carried it, by the device code and not by the
@@ -19,6 +23,7 @@ pub mod display_lut;
 
 use std::sync::Mutex;
 
+use fotella_core::backend::{GpuBuffer, GpuMemory, GpuOverheadModel, OverheadBasis};
 use fotella_core::{MemoryGovernor, MemoryKind};
 use fotella_image::accel::{AcceleratorRun, PixelAccelerator, PixelKernel};
 use fotella_image::LinearImage;
@@ -29,10 +34,44 @@ const WORKGROUP: u32 = 64;
 /// Bytes of one kernel's parameter block. Uniform offsets align to 256.
 const PARAM_BYTES: u64 = 256;
 
-/// The allocation granule the padding estimate rounds each buffer up to.
-/// An estimate: the driver's real granule and private allocations are not
-/// observable through wgpu.
-const PADDING_GRANULE: u64 = 64 * 1024;
+/// The overhead model measured on an Apple M4 through the Metal HAL by
+/// `tests/gpu_memory.rs`, reading the device's `currentAllocatedSize` around
+/// each allocation (and a texture's own `allocatedSize`). Buffers of 16 KiB
+/// or more were rounded up to 16 KiB with no further term; smaller buffers
+/// were suballocated from 128 KiB chunks; a buffer created mapped without
+/// host-write usage doubled at its peak; textures tiled to 64 texels with a
+/// metadata term up to 1/62 of the padded bytes. Each constant is rounded
+/// up from what was seen, so it is an upper bound on that device only.
+pub const MEASURED_GPU_OVERHEAD: GpuOverheadModel = GpuOverheadModel {
+    basis: OverheadBasis::Measured("Apple M4 (Metal), wgpu 27.0.1, 2026-10-25"),
+    granule_bytes: 16 * 1024,
+    small_chunk_bytes: 128 * 1024,
+    texture_tile_texels: 64,
+    texture_metadata_divisor: 32,
+    texture_object_bytes: 32 * 1024,
+};
+
+/// The overhead model for any device that is not the measured one. An
+/// estimate: each term is the measured device's at least doubled, and the
+/// granule is the 64 KiB figure this crate charged before any measurement.
+pub const ESTIMATED_GPU_OVERHEAD: GpuOverheadModel = GpuOverheadModel {
+    basis: OverheadBasis::Estimate("not measured on this device; the Apple M4 figures, each at least doubled"),
+    granule_bytes: 64 * 1024,
+    small_chunk_bytes: 256 * 1024,
+    texture_tile_texels: 128,
+    texture_metadata_divisor: 16,
+    texture_object_bytes: 64 * 1024,
+};
+
+/// The overhead model for an adapter: the measured one on the device it was
+/// measured on, the estimate everywhere else.
+pub fn overhead_model(info: &wgpu::AdapterInfo) -> GpuOverheadModel {
+    if info.backend == wgpu::Backend::Metal && info.name == "Apple M4" {
+        MEASURED_GPU_OVERHEAD
+    } else {
+        ESTIMATED_GPU_OVERHEAD
+    }
+}
 
 const PIXEL_SHADER: &str = r#"
 struct Params {
@@ -116,6 +155,7 @@ pub struct GpuContext {
     queue: wgpu::Queue,
     adapter: String,
     limits: wgpu::Limits,
+    overhead: GpuOverheadModel,
     pixel: wgpu::ComputePipeline,
     lut: wgpu::ComputePipeline,
     log: Mutex<Vec<Dispatch>>,
@@ -135,12 +175,14 @@ fn frame_bytes(width: u32, height: u32) -> Result<u64, String> {
         .ok_or_else(|| format!("a {width} x {height} frame overflows the byte count"))
 }
 
-/// The padding estimate for buffers of these sizes.
-fn padding(sizes: &[u64]) -> u64 {
-    sizes
-        .iter()
-        .map(|&s| s.div_ceil(PADDING_GRANULE) * PADDING_GRANULE - s)
-        .sum()
+/// A buffer that is not staged.
+pub(crate) const fn plain(bytes: u64) -> GpuBuffer {
+    GpuBuffer { bytes, staged: false }
+}
+
+/// A buffer created mapped without host-write usage, which wgpu stages.
+pub(crate) const fn staged(bytes: u64) -> GpuBuffer {
+    GpuBuffer { bytes, staged: true }
 }
 
 impl GpuContext {
@@ -182,6 +224,7 @@ impl GpuContext {
             device,
             queue,
             limits,
+            overhead: overhead_model(&info),
             pixel,
             lut,
             log: Mutex::new(Vec::new()),
@@ -191,6 +234,21 @@ impl GpuContext {
     /// The adapter's name and backend.
     pub fn adapter(&self) -> &str {
         &self.adapter
+    }
+
+    /// The overhead model this device's leases are charged by.
+    pub fn overhead(&self) -> &GpuOverheadModel {
+        &self.overhead
+    }
+
+    /// What a lease of `buffers` holds on this device, or why it overflows.
+    pub(crate) fn charge(&self, buffers: &[GpuBuffer]) -> Result<(GpuMemory, u64), String> {
+        let memory = self
+            .overhead
+            .charge(buffers)
+            .map_err(|e| format!("GPU buffer charge: {e}"))?;
+        let leased = memory.leased_bytes().map_err(|e| format!("GPU buffer charge: {e}"))?;
+        Ok((memory, leased))
     }
 
     /// Take the dispatch log, leaving it empty.
@@ -246,8 +304,8 @@ impl GpuContext {
             .map_err(|e| format!("mapping the GPU readback: {e}"))
     }
 
-    /// The buffer sizes [`PixelAccelerator::run`] creates.
-    fn pixel_sizes(&self, width: u32, height: u32, kernels: usize) -> Result<[u64; 4], String> {
+    /// The buffers [`PixelAccelerator::run`] creates.
+    fn pixel_buffers(&self, width: u32, height: u32, kernels: usize) -> Result<[GpuBuffer; 4], String> {
         let frame = frame_bytes(width, height)?;
         if frame > self.binding_limit() {
             return Err(format!(
@@ -255,8 +313,11 @@ impl GpuContext {
                 self.binding_limit()
             ));
         }
-        // Upload staging, storage, readback staging, parameters.
-        Ok([frame, frame, frame, PARAM_BYTES * kernels as u64])
+        // Upload staging (mapped for host writes, so wgpu does not stage it),
+        // storage, readback staging, and parameters (mapped at creation
+        // without host-write usage, so wgpu stages them).
+        let params = (PARAM_BYTES * kernels as u64).max(PARAM_BYTES);
+        Ok([plain(frame), plain(frame), plain(frame), staged(params)])
     }
 }
 
@@ -290,7 +351,7 @@ impl PixelAccelerator for GpuContext {
     }
 
     fn lease_bytes(&self, width: u32, height: u32, kernels: usize) -> Result<u64, String> {
-        Ok(self.pixel_sizes(width, height, kernels)?.iter().sum())
+        Ok(self.charge(&self.pixel_buffers(width, height, kernels)?)?.1)
     }
 
     fn run(
@@ -303,15 +364,15 @@ impl PixelAccelerator for GpuContext {
             k.validate().map_err(|e| format!("{} refused its parameters: {e}", k.name()))?;
         }
         let (width, height) = (image.width(), image.height());
-        let sizes = self.pixel_sizes(width, height, kernels.len())?;
-        let requested: u64 = sizes.iter().sum();
+        let buffers = self.pixel_buffers(width, height, kernels.len())?;
+        let (memory, leased) = self.charge(&buffers)?;
         let lease = governor
-            .try_acquire(MemoryKind::Gpu, requested)
+            .try_acquire(MemoryKind::Gpu, leased)
             .map_err(|e| format!("GPU buffers: {e}"))?;
         let count = u64::from(width) * u64::from(height);
         let (gx, gy, stride) = self.grid(count)?;
         let count32 = u32::try_from(count).map_err(|_| format!("{count} pixels exceed a 32-bit index"))?;
-        let frame = sizes[0];
+        let frame = buffers[0].bytes;
 
         let upload = self.buffer("fotella upload", frame, wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC, true);
         upload
@@ -328,7 +389,7 @@ impl PixelAccelerator for GpuContext {
         let readback = self.buffer("fotella readback", frame, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, false);
         let uniforms = self.buffer(
             "fotella kernel parameters",
-            sizes[3].max(PARAM_BYTES),
+            buffers[3].bytes,
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             true,
         );
@@ -395,8 +456,8 @@ impl PixelAccelerator for GpuContext {
         drop(lease);
         result?;
         Ok(AcceleratorRun {
-            requested_bytes: requested,
-            padding_estimate_bytes: padding(&sizes),
+            requested_bytes: memory.requested_bytes,
+            padding_estimate_bytes: memory.padding_estimate_bytes,
             dispatches: submitted.len() as u32,
         })
     }

@@ -149,6 +149,38 @@ fn a_short_budget_refuses_the_gpu_run_and_leaves_the_frame() {
 }
 
 /// Adobe RGB (1998) colorants with gamma 2.2, as increment 8's fixture.
+#[test]
+fn padding_alone_refuses_a_gpu_run_whose_requested_bytes_fit() {
+    let Some(gpu) = gpu() else { return };
+    let source = fixture(96, 96);
+    // Upload, storage and readback frames and one parameter block: the
+    // requested bytes exactly, so only the charged padding can refuse.
+    let requested = 3 * 96 * 96 * 16 + 256;
+    let charged = gpu.lease_bytes(96, 96, 1).unwrap();
+    assert!(charged > requested, "the lease charges padding over {requested} requested bytes");
+    let governor = MemoryGovernor::new(requested).unwrap();
+    assert_eq!(
+        governor.try_acquire(MemoryKind::Gpu, charged).unwrap_err(),
+        fotella_core::MemoryError::BudgetExceeded {
+            requested_bytes: charged,
+            active_bytes: 0,
+            budget_bytes: requested,
+        },
+        "the governor's typed refusal names the charged and budgeted bytes"
+    );
+    let mut image = source.clone();
+    let _ = gpu.take_dispatches();
+    let err = gpu
+        .run(&mut image, &[PixelKernel::Exposure { stops: 1.0 }], &governor)
+        .unwrap_err();
+    println!("refused: {err}");
+    assert!(err.starts_with("GPU buffers: "), "{err}");
+    assert!(err.contains(&format!("request of {charged} bytes")), "{err}");
+    assert_eq!(image, source, "a refused run leaves the frame");
+    assert!(gpu.take_dispatches().is_empty(), "nothing was dispatched");
+    assert!(governor.snapshot().is_settled());
+}
+
 fn wide_gamma_profile() -> Profile {
     Profile::from_matrix_shaper(
         "Fixture wide gamut gamma 2.2",

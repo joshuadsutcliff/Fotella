@@ -82,7 +82,9 @@ pub struct AcceleratorRun {
     /// Bytes of GPU buffers requested from the driver, leased from the
     /// governor as GPU memory before they were created. Exact.
     pub requested_bytes: u64,
-    /// The driver's padding and private allocations. Estimated, not leased.
+    /// The driver's padding and wgpu object memory over the requested
+    /// bytes, charged by the device's overhead model and leased with them:
+    /// an upper bound on the one measured device, an estimate elsewhere.
     pub padding_estimate_bytes: u64,
     /// Kernel dispatches submitted.
     pub dispatches: u32,
@@ -94,7 +96,8 @@ pub trait PixelAccelerator: Send + Sync {
     fn device(&self) -> String;
 
     /// The bytes [`Self::run`] would lease for `kernels` kernels over a
-    /// `width` by `height` frame, or why the device cannot take the frame.
+    /// `width` by `height` frame, padding included, or why the device cannot
+    /// take the frame.
     fn lease_bytes(&self, width: u32, height: u32, kernels: usize) -> Result<u64, String>;
 
     /// Run `kernels` in order over `image`, leasing from `governor` first.

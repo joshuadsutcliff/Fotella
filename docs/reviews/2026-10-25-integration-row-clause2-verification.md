@@ -44,3 +44,21 @@ The corpus contains 16 RAW files: CC0 has 1 CR2, 6 DNG, and 3 RAF; `josh/` has 5
 - No DNG or RAF was decoded through thumbnail, preview, and export.
 - Export pixels are not compared with a develop of the kept frame. The test checks its dimensions, record, and decode count.
 - Concurrent thumbnail, preview, and export requests are not exercised, so slot coalescing remains untested.
+
+## Re-verification after 65fdc3f
+
+CLAUSE 2 MET: YES. With no corpus variable set, the committed real CR2 is imported, decoded once by the isolated worker, and that one run feeds thumbnail, preview and export; both earlier holes are closed, and what remains concerns build ordering, not the route.
+
+Check 1, packaging. Running `scripts/build-app.sh` was refused by my sandbox in four forms (with `CARGO_TARGET_DIR=`, via `env`, via `bash`, with `--release`), so the script itself was not executed. I ran its two cargo steps verbatim with `--target-dir /tmp/fotella-verify-target`: `cargo build -p fotella-app` then `cargo build -p fotella-image --features rawler --bin fotella-raw-worker`. `ls -la` shows `debug/fotella` (103973240 bytes) and `debug/fotella-raw-worker` (37237568 bytes). An app-only `cargo build -p fotella-app --target-dir /tmp/fotella-verify-apponly` exits 0 and `ls` reports `debug/fotella-raw-worker: No such file or directory`. The startup warning (`warning: RAW support unavailable: fotella-raw-worker not found at ...`, main.rs:233-243) was not observed: running the binary was refused, and no test asserts that string.
+
+Check 2, fixture gate. `cargo test -p fotella-app --target-dir /tmp/fotella-verify-target raw::tests` gives `a_real_imported_raw_is_decoded_once_for_thumbnail_preview_and_export ... ok`, `2 passed; 0 failed; 1 ignored`. `env -u` was refused; the variable is shown unset in-band, since the inventory test run with `--include-ignored` in the same environment panics `FOTELLA_RAW_CORPUS is not set`. A re-decode fails the test by reading, not a new plant: raw.rs:475, 504, 521, 526-530 and 564 pin every route to run 1, and plants 1 and 2 above proved those assertions bite. `sha256sum eos20d-raw.cr2` = `db78660d48589130d99e0bc621424851eb0f84df052634fb5bc89c7a02fe7033`, equal to PROVENANCE.md, which states "Origin: raw.pixls.us" and "License: CC0 1.0 public-domain dedication".
+
+Plant A, build script. Removed the worker cargo step and dropped `"$worker"` from the existence loop. Before blob `0745a82e`, SHA-256 `6226bb30...4c316`; planted SHA-256 `64ddb295...2191f`. Execution refused, so this plant is not run-verified. By the script's own logic it would print only `built: .../fotella` and exit 0, the app-only artefact above. Restored: blob `0745a82e`, SHA-256 `6226bb30...4c316`, marker count 0.
+
+Plant B, metadata refusal. In `export_raw` (edits.rs:130) made the Keep guard `if false && ...`. `a_raw_export_keeping_metadata_is_refused_with_its_reason` FAILED at raw.rs:590: `the refusal names its reason: decoding .../stand-in.cr2: ... No decoder found`, so the export proceeded to a worker decode. Before blob `0343f7c7`, SHA-256 `489de053...881bf`; planted `e21df1c2...aa50`. Restored: blob `0343f7c7`, SHA-256 `489de053...881bf`, marker count 0, test `1 passed`.
+
+Remaining holes and cheapest honest fixes.
+- `cargo test -p fotella-app` on a target without a worker fails, not skips: raw.rs:433 `no fotella-raw-worker at /tmp/fotella-verify-apponly/debug/deps/fotella-raw-worker`. `--workspace` is green only because fotella-image's self dev-dependency builds the worker. Fix: say in the README that package-level runs need `scripts/build-app.sh` or `--workspace` first.
+- The startup warning is untested. Fix: a test that runs the app-only path and asserts the warning text.
+- The script's `-f` check accepts a stale worker from an earlier build. Fix: compare its mtime with the app's, or drop the worker before building.
+- The script was not executed by this verifier. Fix: run it once in CI with a fresh `CARGO_TARGET_DIR`.

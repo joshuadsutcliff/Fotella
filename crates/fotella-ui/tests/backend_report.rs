@@ -269,7 +269,7 @@ fn backend_report_matches_executed_nodes() {
     println!("  dispatched: {:?}", job.dispatches);
     let memory = job.nodes.gpu_memory();
     println!(
-        "  GPU memory: {} bytes requested and leased, {} bytes padding estimated",
+        "  GPU memory: {} bytes requested, {} bytes padding charged, leased together",
         memory.requested_bytes, memory.padding_estimate_bytes
     );
     verify(&job).unwrap();
@@ -290,7 +290,12 @@ fn backend_report_matches_executed_nodes() {
         // Fill light sits between Contrast and Saturation in the canonical
         // order and has no GPU kernel, so the tone nodes ran as two GPU runs.
         assert_eq!(job.dispatches.len(), 4, "four tone kernels dispatched");
-        assert_eq!(memory.requested_bytes, job.gpu_lease_bytes.unwrap(), "the two runs' exact leases");
+        assert_eq!(
+            memory.leased_bytes().unwrap(),
+            job.gpu_lease_bytes.unwrap(),
+            "the two runs' leases: requested bytes plus the padding charged"
+        );
+        assert!(memory.padding_estimate_bytes > 0, "padding enters the lease");
         assert!(job.nodes.rows().contains(&"Exposure preview: GPU (in the Levels GPU run)".to_string()));
         assert!(job.nodes.rows().contains(&"Saturation preview: GPU".to_string()));
     }

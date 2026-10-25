@@ -1248,8 +1248,9 @@ impl Gallery {
             gpu.padding_estimate_bytes += e.padding_estimate_bytes;
         }
         rows.push(format!(
-            "GPU memory: {} bytes of buffers requested and leased (measured), {} bytes of driver padding \
-             (estimated, not leased)",
+            "GPU memory: {} bytes of buffers requested (exact) and {} bytes of driver padding and object \
+             memory, leased together (padding measured as an upper bound on Apple M4, Metal, wgpu 27.0.1 \
+             only; an estimate on any other device)",
             gpu.requested_bytes, gpu.padding_estimate_bytes
         ));
         let sel = self.perf.backend_selection();

@@ -8,7 +8,7 @@
 //! report is whatever the executor recorded, never a table compiled into the
 //! UI.
 
-use crate::ComputeBackend;
+use crate::{ComputeBackend, MemoryError};
 
 /// A backend a node can be declared to support.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,16 +151,151 @@ impl NodeStage {
     }
 }
 
-/// GPU memory a node used. The requested bytes are exact and were leased
-/// from the governor as [`crate::MemoryKind::Gpu`] before the buffers were
-/// created; the driver's padding and private allocations are an estimate
-/// and never enter admission.
+/// GPU memory a node used. Both terms were leased together from the
+/// governor as [`crate::MemoryKind::Gpu`] before the buffers were created,
+/// so the governor admits requested bytes plus padding, never requested
+/// bytes alone. The requested bytes are exact. The padding is the
+/// [`GpuOverheadModel`]'s charge: an upper bound measured on one device
+/// (Apple M4, Metal, wgpu 27.0.1) and an estimate on any other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GpuMemory {
-    /// Requested buffer bytes, measured and leased.
+    /// Requested buffer bytes, exact and leased.
     pub requested_bytes: u64,
-    /// Driver padding, estimated and not leased.
+    /// Driver padding and wgpu object memory over the requested bytes,
+    /// charged by the overhead model and leased with them.
     pub padding_estimate_bytes: u64,
+}
+
+impl GpuMemory {
+    /// The bytes the lease holds: requested plus padding.
+    pub fn leased_bytes(&self) -> Result<u64, MemoryError> {
+        self.requested_bytes
+            .checked_add(self.padding_estimate_bytes)
+            .ok_or(MemoryError::ArithmeticOverflow {
+                context: "GPU requested bytes plus padding",
+            })
+    }
+}
+
+/// Where a [`GpuOverheadModel`]'s figures came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverheadBasis {
+    /// Measured on the named device, driver and wgpu version, and an upper
+    /// bound there only.
+    Measured(&'static str),
+    /// Not measured on this device: an estimate, and what it rests on.
+    Estimate(&'static str),
+}
+
+impl OverheadBasis {
+    /// In words, for the report.
+    pub fn words(&self) -> String {
+        match self {
+            OverheadBasis::Measured(on) => format!("measured on {on}"),
+            OverheadBasis::Estimate(why) => format!("an estimate: {why}"),
+        }
+    }
+}
+
+/// One GPU buffer a lease covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuBuffer {
+    /// Bytes requested from the driver.
+    pub bytes: u64,
+    /// Created mapped without host-write usage, so wgpu stages it through a
+    /// second buffer of the same size until it is unmapped and submitted.
+    pub staged: bool,
+}
+
+/// The padding and object memory the governor charges on top of the
+/// requested bytes of a GPU allocation. The charge is the allocation's peak,
+/// while a staged buffer's copy is alive, because admission gates the
+/// moment of allocation.
+///
+/// A buffer under one granule is charged a whole small-allocation chunk:
+/// the driver suballocates such buffers and a lone one can open a fresh
+/// chunk. A buffer of a granule or more is charged its size rounded up to
+/// the granule. A staged buffer is charged twice. A texture is charged its
+/// texel bytes with each edge rounded up to the tile, plus a metadata term
+/// of the padded bytes over the divisor, rounded up to the granule, plus one
+/// object term. Pipelines, bind groups and command buffers showed no device
+/// allocation on the measured device and are not charged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuOverheadModel {
+    /// Where the figures came from.
+    pub basis: OverheadBasis,
+    /// The step every allocation of a granule or more is rounded up to.
+    pub granule_bytes: u64,
+    /// The charge for a buffer under one granule.
+    pub small_chunk_bytes: u64,
+    /// The texel edge a texture's width and height are rounded up to.
+    pub texture_tile_texels: u64,
+    /// A texture's metadata term is its padded bytes over this.
+    pub texture_metadata_divisor: u64,
+    /// The per-texture object term.
+    pub texture_object_bytes: u64,
+}
+
+impl GpuOverheadModel {
+    fn round_up(&self, bytes: u64) -> Result<u64, MemoryError> {
+        bytes
+            .div_ceil(self.granule_bytes.max(1))
+            .checked_mul(self.granule_bytes.max(1))
+            .ok_or(MemoryError::ArithmeticOverflow {
+                context: "GPU allocation rounded to the granule",
+            })
+    }
+
+    /// The bytes one buffer is charged, its requested bytes included.
+    pub fn buffer_charge(&self, buffer: GpuBuffer) -> Result<u64, MemoryError> {
+        let one = if buffer.bytes < self.granule_bytes {
+            self.small_chunk_bytes.max(buffer.bytes)
+        } else {
+            self.round_up(buffer.bytes)?
+        };
+        let copies = if buffer.staged { 2 } else { 1 };
+        one.checked_mul(copies).ok_or(MemoryError::ArithmeticOverflow {
+            context: "GPU staged buffer charge",
+        })
+    }
+
+    /// What a lease of `buffers` holds: their requested bytes, and the
+    /// padding the model charges over them.
+    pub fn charge(&self, buffers: &[GpuBuffer]) -> Result<GpuMemory, MemoryError> {
+        let overflow = MemoryError::ArithmeticOverflow {
+            context: "GPU buffer charges",
+        };
+        let mut requested = 0u64;
+        let mut charged = 0u64;
+        for &b in buffers {
+            requested = requested.checked_add(b.bytes).ok_or(overflow.clone())?;
+            charged = charged.checked_add(self.buffer_charge(b)?).ok_or(overflow.clone())?;
+        }
+        Ok(GpuMemory {
+            requested_bytes: requested,
+            padding_estimate_bytes: charged.saturating_sub(requested),
+        })
+    }
+
+    /// The bytes one 2D texture of `width` by `height` texels at
+    /// `bytes_per_texel` is charged, its texel bytes included.
+    pub fn texture_charge(&self, width: u32, height: u32, bytes_per_texel: u64) -> Result<u64, MemoryError> {
+        let overflow = MemoryError::ArithmeticOverflow {
+            context: "GPU texture charge",
+        };
+        let tile = self.texture_tile_texels.max(1);
+        let edge = |e: u32| u64::from(e).div_ceil(tile).checked_mul(tile);
+        let padded = edge(width)
+            .and_then(|w| edge(height).and_then(|h| w.checked_mul(h)))
+            .and_then(|n| n.checked_mul(bytes_per_texel))
+            .ok_or(overflow.clone())?;
+        let with_metadata = padded
+            .checked_add(padded / self.texture_metadata_divisor.max(1))
+            .ok_or(overflow.clone())?;
+        self.round_up(with_metadata)?
+            .checked_add(self.texture_object_bytes)
+            .ok_or(overflow)
+    }
 }
 
 /// One node as it executed.
@@ -289,8 +424,8 @@ impl BackendRecord {
         Ok(())
     }
 
-    /// GPU bytes across the record: requested (exact, leased) and padding
-    /// (estimated).
+    /// GPU bytes across the record: requested (exact) and padding (the
+    /// overhead model's charge), both leased.
     pub fn gpu_memory(&self) -> GpuMemory {
         self.nodes
             .iter()
@@ -437,6 +572,58 @@ mod tests {
             ..Default::default()
         };
         cpu_request.check().unwrap();
+    }
+
+    const OVERHEAD: GpuOverheadModel = GpuOverheadModel {
+        basis: OverheadBasis::Estimate("test"),
+        granule_bytes: 16 * 1024,
+        small_chunk_bytes: 128 * 1024,
+        texture_tile_texels: 64,
+        texture_metadata_divisor: 32,
+        texture_object_bytes: 32 * 1024,
+    };
+
+    #[test]
+    fn the_overhead_model_rounds_chunks_and_stages() {
+        let b = |bytes, staged| OVERHEAD.buffer_charge(GpuBuffer { bytes, staged }).unwrap();
+        assert_eq!(b(256, false), 128 * 1024, "under a granule: one chunk");
+        assert_eq!(b(16 * 1024, false), 16 * 1024);
+        assert_eq!(b(16 * 1024 + 4, false), 32 * 1024);
+        assert_eq!(b(16 * 1024 + 4, true), 64 * 1024, "a staged buffer is charged twice");
+        let memory = OVERHEAD
+            .charge(&[GpuBuffer { bytes: 16 * 1024 + 4, staged: false }, GpuBuffer { bytes: 256, staged: true }])
+            .unwrap();
+        assert_eq!(memory.requested_bytes, 16 * 1024 + 260);
+        assert_eq!(memory.leased_bytes().unwrap(), 32 * 1024 + 256 * 1024);
+        // 96 x 96 RGBA8: 128 x 128 x 4 = 65536, + 2048, to 81920, + 32768.
+        assert_eq!(OVERHEAD.texture_charge(96, 96, 4).unwrap(), 114_688);
+        assert!(OVERHEAD.texture_charge(u32::MAX, u32::MAX, u64::MAX).is_err());
+    }
+
+    #[test]
+    fn padding_alone_is_refused_with_a_typed_error() {
+        // A budget that admits the requested bytes exactly, so only the
+        // padding the model charges can push the lease over it.
+        let buffers = [
+            GpuBuffer { bytes: 96 * 96 * 16, staged: false },
+            GpuBuffer { bytes: 96 * 96 * 16, staged: false },
+            GpuBuffer { bytes: 96 * 96 * 16, staged: false },
+            GpuBuffer { bytes: 256, staged: true },
+        ];
+        let memory = OVERHEAD.charge(&buffers).unwrap();
+        assert!(memory.padding_estimate_bytes > 0);
+        let governor = crate::MemoryGovernor::new(memory.requested_bytes).unwrap();
+        let charged = memory.leased_bytes().unwrap();
+        assert_eq!(
+            governor.try_acquire(crate::MemoryKind::Gpu, charged).unwrap_err(),
+            MemoryError::BudgetExceeded {
+                requested_bytes: charged,
+                active_bytes: 0,
+                budget_bytes: memory.requested_bytes,
+            }
+        );
+        // The requested bytes alone would have fitted.
+        drop(governor.try_acquire(crate::MemoryKind::Gpu, memory.requested_bytes).unwrap());
     }
 
     #[test]

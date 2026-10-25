@@ -22,7 +22,7 @@ use fotella_core::{MemoryGovernor, MemoryKind, MemoryLease};
 use fotella_image::display::{DisplayTarget, DisplayTransform};
 use fotella_image::LinearImage;
 
-use crate::{padding, GpuContext};
+use crate::{plain, staged, GpuContext};
 
 /// Samples per channel curve.
 pub const LUT_ENTRIES: usize = 4096;
@@ -115,7 +115,8 @@ pub struct LutFrame {
     pub rgba: Vec<u8>,
     /// GPU bytes requested for the run (exact, leased and returned).
     pub requested_gpu_bytes: u64,
-    /// The driver's padding for the run (estimated).
+    /// The padding and object memory the device's overhead model charged
+    /// for the run, leased with the requested bytes and returned.
     pub padding_estimate_bytes: u64,
     _lease: MemoryLease,
 }
@@ -147,14 +148,23 @@ impl GpuContext {
             ));
         }
         let curve_bytes = (tables.curves.len() * 4) as u64;
-        // Upload staging, source, encoded output, readback, curves, parameters.
-        let sizes = [src_bytes, src_bytes, dst_bytes, dst_bytes, curve_bytes, 256];
-        let requested: u64 = sizes.iter().sum();
+        // Upload staging, source, encoded output, readback, then the curves
+        // and parameters, which are mapped at creation without host-write
+        // usage, so wgpu stages them.
+        let buffers = [
+            plain(src_bytes),
+            plain(src_bytes),
+            plain(dst_bytes),
+            plain(dst_bytes),
+            staged(curve_bytes),
+            staged(256),
+        ];
+        let (memory, leased) = self.charge(&buffers)?;
         let frame_lease = governor
             .try_acquire(MemoryKind::CpuPixels, dst_bytes)
             .map_err(|e| format!("display frame: {e}"))?;
         let gpu_lease = governor
-            .try_acquire(MemoryKind::Gpu, requested)
+            .try_acquire(MemoryKind::Gpu, leased)
             .map_err(|e| format!("GPU buffers: {e}"))?;
         let (gx, gy, stride) = self.grid(count)?;
         let count32 = u32::try_from(count).map_err(|_| format!("{count} pixels exceed a 32-bit index"))?;
@@ -227,8 +237,8 @@ impl GpuContext {
             width,
             height,
             rgba,
-            requested_gpu_bytes: requested,
-            padding_estimate_bytes: padding(&sizes),
+            requested_gpu_bytes: memory.requested_bytes,
+            padding_estimate_bytes: memory.padding_estimate_bytes,
             _lease: frame_lease,
         })
     }
