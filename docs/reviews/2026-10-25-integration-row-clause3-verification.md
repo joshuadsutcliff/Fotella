@@ -72,3 +72,8 @@ The measured texture object term is zero. The tightest cases remain covered exac
 Remaining hole: `docs/build-reports/2026-10-25-integration-row-clause3-gpu-memory.md:34,36` still calls the old figures an upper bound and the removed 32 KiB texture term measured. Current code, comments, UI wording and the close-out report scope measured labels to Apple M4.
 Host gates: `gpu_memory` passed with the readings above; restored `overhead_scope` passed 2/2 and the targeted LUT parity test passed; `cargo test --workspace --no-fail-fast` passed 619, failed 0, ignored 5 across 624 tests.
 Both planted files restored to Git blobs `492c96df7802fbb2207b7ade0a21e86e7c56e841` and `c3de52e5da902a88a547907667ea81f56548f75f`.
+
+## Final verdict after 39ac329
+CLAUSE 3 MET: YES
+The superseded banner names the close-out report, the measured texture object term is zero with the estimate model retained elsewhere, and no object-memory upper-bound claim remains.
+Hermes verified the wording correction in `39ac329`.
