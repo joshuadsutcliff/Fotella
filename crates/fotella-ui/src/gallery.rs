@@ -415,6 +415,9 @@ struct Lightbox {
     /// The stored stack, or why it could not be read. Editing is off on an
     /// error, so a sidecar fotella cannot parse is never written over.
     stack: Result<EditStack, String>,
+    /// The stored record when it is render version 2. Its preview runs
+    /// through the instrumented executor, not the byte renderer.
+    v2: Option<fotella_edit::StackRecord>,
     /// The slider being dragged and not yet released, as the op it would
     /// set. The preview shows it; the stack has it once it is released.
     drag: Option<Op>,
@@ -1183,6 +1186,9 @@ impl Gallery {
         if self.render_nodes.nodes.is_empty() {
             rows.push("Preview: no render yet in this session".to_string());
         } else {
+            if let Some(run) = self.render_nodes.run {
+                rows.push(format!("Preview run {run}: rows below as the version 2 executor recorded them"));
+            }
             rows.extend(self.render_nodes.rows());
         }
         let export = self.config.edits.last_backend_record();
@@ -2233,16 +2239,25 @@ impl Gallery {
     /// during it marks the preview dirty and the next render starts when
     /// this one lands.
     fn render(&mut self) -> Task<Message> {
-        let Some(base) = self.lightbox.as_ref().and_then(|lb| lb.base.clone()) else {
+        let Some((serial, job)) = self.render_job() else {
             return Task::none();
         };
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(Arc::new(job()));
+        });
+        Task::perform(rx, move |r| Message::Rendered(serial, r.ok()))
+    }
+
+    /// The next preview render, as the lightbox serial it is for and the job
+    /// that produces it, or `None` when no render should start now.
+    fn render_job(&mut self) -> Option<(u64, Box<dyn FnOnce() -> Render + Send>)> {
+        let base = self.lightbox.as_ref().and_then(|lb| lb.base.clone())?;
         let mut edge = self.proxy_edge(&base);
-        let Some(lb) = self.lightbox.as_mut() else {
-            return Task::none();
-        };
+        let lb = self.lightbox.as_mut()?;
         if lb.rendering {
             lb.dirty = true;
-            return Task::none();
+            return None;
         }
         lb.rendering = true;
         lb.dirty = false;
@@ -2278,10 +2293,25 @@ impl Gallery {
             .collect();
         let serial = lb.serial;
         let source_id = lb.source_id;
+        let v2 = lb.v2.clone();
         let handoff = self.display.as_ref().map(|d| d.handoff());
         let request = self.perf.backend;
-        let (tx, rx) = oneshot::channel();
-        std::thread::spawn(move || {
+        // A version 2 preview leases from the application's governor, which
+        // only the display path carries; without one it is refused, never
+        // given a governor of its own. The application's GPU device is
+        // consulted for the reason only: GPU preview kernels stay off until
+        // their GPU memory is accounted for, so every node runs on the CPU.
+        let governor = self.display.as_ref().map(|d| d.governor().clone());
+        let no_gpu = match self.display.as_ref().map(|d| d.gpu()) {
+            Some(Ok(g)) => format!(
+                "the application's GPU device ({}) is open, but the version 2 preview runs no GPU kernels \
+                 until their GPU memory is accounted for",
+                g.adapter()
+            ),
+            Some(Err(e)) => format!("the application opened no GPU device: {e}"),
+            None => "no display path is configured, so no GPU device".to_string(),
+        };
+        Some((serial, Box::new(move || {
             let (proxy, built) = match proxy {
                 Some(p) => (p, None),
                 None => {
@@ -2290,25 +2320,68 @@ impl Gallery {
                 }
             };
             let t = Instant::now();
-            let (width, height, rgba) = render_banded(&preview, &proxy, source_id);
-            let ms = t.elapsed().as_secs_f64() * 1e3;
-            // The lightbox renders version 1 stacks: the decode the loader
-            // ran and every byte-renderer node, on the CPU. The app has no
-            // version 2 preview, so these rows are rebuilt from the stack
-            // after the render, and the record says so.
-            let v1 = fotella_edit::record_v1(
-                &preview,
-                proxy.width,
-                proxy.height,
-                fotella_core::backend::NodeStage::Preview,
-                request,
-            );
-            let mut nodes = fotella_core::backend::BackendRecord {
-                provenance: v1.provenance,
-                ..Default::default()
+            let (width, height, rgba, mut nodes, ms) = match &v2 {
+                // A version 2 record renders through the instrumented
+                // executor; its record, run identifier and all, is the one
+                // the report shows. The decode the loader ran leads it.
+                Some(record) => {
+                    let backends = fotella_edit::Backends {
+                        request,
+                        gpu: Err(&no_gpu),
+                        cost: fotella_edit::backend::NO_COST_MODEL,
+                    };
+                    let done = governor
+                        .as_ref()
+                        .ok_or_else(|| "no application memory governor is configured".to_string())
+                        .and_then(|g| render_v2_preview(record, &proxy, source_id, g, &backends));
+                    match done {
+                        Ok((width, height, rgba, mut nodes)) => {
+                            let ms = t.elapsed().as_secs_f64() * 1e3;
+                            nodes.nodes.insert(0, fotella_edit::decode_node(false, request));
+                            (width, height, rgba, nodes, ms)
+                        }
+                        Err(e) => {
+                            return Render {
+                                shown: Err(format!("version 2 preview not rendered: {e}")),
+                                mean: 0.0,
+                                hash: 0,
+                                ms: t.elapsed().as_secs_f64() * 1e3,
+                                histogram: Box::new([[0; HIST_BINS]; 3]),
+                                small: Decoded {
+                                    width: 0,
+                                    height: 0,
+                                    rgba: Vec::new(),
+                                },
+                                effects: Vec::new(),
+                                proxy: built,
+                                nodes: Default::default(),
+                            };
+                        }
+                    }
+                }
+                None => {
+                    let (width, height, rgba) = render_banded(&preview, &proxy, source_id);
+                    let ms = t.elapsed().as_secs_f64() * 1e3;
+                    // Version 1 stacks render through the byte renderer: the
+                    // decode the loader ran and every byte-renderer node, on
+                    // the CPU. These rows are rebuilt from the stack after the
+                    // render, and the record says so.
+                    let v1 = fotella_edit::record_v1(
+                        &preview,
+                        proxy.width,
+                        proxy.height,
+                        fotella_core::backend::NodeStage::Preview,
+                        request,
+                    );
+                    let mut nodes = fotella_core::backend::BackendRecord {
+                        provenance: v1.provenance,
+                        ..Default::default()
+                    };
+                    nodes.push(fotella_edit::decode_node(false, request));
+                    nodes.nodes.extend(v1.nodes);
+                    (width, height, rgba, nodes, ms)
+                }
             };
-            nodes.push(fotella_edit::decode_node(false, request));
-            nodes.nodes.extend(v1.nodes);
             let image = Decoded {
                 width,
                 height,
@@ -2351,7 +2424,7 @@ impl Gallery {
                 }
                 None => Ok(to_thumb(image)),
             };
-            let _ = tx.send(Arc::new(Render {
+            Render {
                 mean,
                 hash,
                 ms,
@@ -2361,9 +2434,8 @@ impl Gallery {
                 effects,
                 proxy: built,
                 nodes,
-            }));
-        });
-        Task::perform(rx, move |r| Message::Rendered(serial, r.ok()))
+            }
+        })))
     }
 
     /// Record the slider being dragged as one undoable edit and save it, if
@@ -3688,6 +3760,15 @@ impl Gallery {
         if let Ok(s) = &stack {
             self.learn_turns(index, s);
         }
+        // A version 1 stack loads as before. Only a record `load` refused is
+        // read again, and kept if it is version 2.
+        let v2 = match &stack {
+            Ok(_) => None,
+            Err(_) => match self.config.edits.load_record(&path) {
+                Ok(r @ fotella_edit::StackRecord::V2(_)) => Some(r),
+                _ => None,
+            },
+        };
         self.picked = Some(stack.clone());
         // Stepping to the next photo keeps the tab, as Picasa does, and the
         // effect showing and its tint and filter colours.
@@ -3740,6 +3821,7 @@ impl Gallery {
             base: None,
             proxies: Vec::new(),
             stack,
+            v2,
             drag: None,
             grain_seed,
             source_id: fotella_edit::source_fingerprint(&path).unwrap_or(0),
@@ -4640,6 +4722,43 @@ fn sample_under(stack: &EditStack, base: &Decoded, x: f32, y: f32, source_id: u6
 /// rows, so after the finish stage they run whole, in one whole-buffer stage of
 /// their own, before Film Grain. Text runs whole in a last stage of its own,
 /// after Film Grain, because a turned glyph crosses band seams.
+/// Render a version 2 record over the stage proxy through the instrumented
+/// executor, planned and leased under `governor`, the application's. Returns
+/// the sRGB frame and the record the executor appended, run identifier
+/// included. A plan that ends in tiles is refused with that reason rather
+/// than assembled outside the budget.
+fn render_v2_preview(
+    record: &fotella_edit::StackRecord,
+    proxy: &Decoded,
+    source_id: u64,
+    governor: &fotella_core::MemoryGovernor,
+    backends: &fotella_edit::Backends<'_>,
+) -> Result<(u32, u32, Vec<u8>, fotella_core::backend::BackendRecord), String> {
+    let mut source = fotella_image::tiled::Srgb8TileSource::new(proxy.width, proxy.height, &proxy.rgba)
+        .map_err(|e| e.to_string())?;
+    let work = fotella_edit::FloatWork {
+        record,
+        source: &source,
+        retained_bytes: 0,
+        interactive: true,
+        export: None,
+        available_temporary_bytes: 0,
+    };
+    let plan = fotella_edit::plan_float_work(&work, governor).map_err(|e| e.to_string())?;
+    let done = fotella_edit::execute_plan_with(record, &plan, &mut source, source_id, governor, None, backends)
+        .map_err(|e| e.to_string())?;
+    match done.output {
+        fotella_edit::Output::Image(leased) => {
+            let image = leased.image();
+            Ok((image.width(), image.height(), image.to_srgb8(), done.nodes))
+        }
+        fotella_edit::Output::Tiled(_) => {
+            Err("the plan rendered on tiles, which the stage preview does not assemble".to_string())
+        }
+        fotella_edit::Output::Exported(_) => Err("an interactive plan wrote an export".to_string()),
+    }
+}
+
 fn render_banded(stack: &EditStack, d: &Decoded, source_id: u64) -> (u32, u32, Vec<u8>) {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     render_bands(stack, d, source_id, threads)
@@ -6967,5 +7086,116 @@ mod tests {
             assert!(transform.contains(surface), "{surface} missing from {transform}");
         }
         assert!(governor.snapshot().is_settled(), "a refusal leaves no lease open");
+    }
+
+    /// A store whose saved record is version 2, as `SidecarEdits` reads it:
+    /// `load` refuses the record and `load_record` returns it.
+    struct StoredVersion2(fotella_edit::StackRecord);
+    impl EditStore for StoredVersion2 {
+        fn load(&self, _: &std::path::Path) -> Result<EditStack, String> {
+            Err("render version 2: no version 1 stack to edit".into())
+        }
+        fn load_record(&self, _: &std::path::Path) -> Result<fotella_edit::StackRecord, String> {
+            Ok(self.0.clone())
+        }
+        fn save(&self, _: &std::path::Path, _: &EditStack) -> Result<(), String> {
+            Err("no save in this test".into())
+        }
+        fn export(&self, _: &std::path::Path, _: &EditStack, _: MetadataChoice) -> Result<PathBuf, String> {
+            Err("no export in this test".into())
+        }
+    }
+
+    /// Integration row clause 1: the lightbox's version 2 preview runs through
+    /// the instrumented executor under the application's governor, and the
+    /// backend report the user sees names that run. The lightbox's real render
+    /// job runs over a real version 2 stack. Two pieces of evidence the report
+    /// path does not write are held against it: the executor's own run counter,
+    /// bracketed around the job, and the pixels of an independent execution of
+    /// the same record over the same proxy, which must equal the pixels the
+    /// stage shows. A report rebuilt from a version 1 stack has no run and is
+    /// marked rebuilt, so it fails here.
+    #[test]
+    fn v2_preview_report_shows_the_executor_run_id_of_the_displayed_pixels() {
+        use fotella_core::backend::{Provenance, Ran, REBUILT_FROM_V1_STACK};
+        let record = fotella_edit::StackRecord::V2(
+            fotella_edit::FloatStack::from_ops([Op::Exposure(0.6), Op::Contrast(1.3), Op::Sharpen(0.5)]).unwrap(),
+        );
+        let mut g = one_photo(Arc::new(StoredVersion2(record.clone())));
+        let governor = fotella_core::MemoryGovernor::new(64 << 20).unwrap();
+        g.display = Some(crate::display::DisplayRuntime::new(crate::display::DisplayConfig {
+            governor: governor.clone(),
+            source: Arc::new(TwoDisplays),
+            gpu: Err(NO_TEST_GPU.into()),
+        }));
+        g.perf.backend = ComputeBackend::Gpu;
+        let _ = g.open(0);
+        let (w, h) = (96u32, 64u32);
+        let base = Decoded {
+            width: w,
+            height: h,
+            rgba: (0..w * h)
+                .flat_map(|i| [(i % w * 2) as u8, (i / w * 3) as u8, 90, 255])
+                .collect(),
+        };
+        let lb = g.lightbox.as_mut().unwrap();
+        assert!(lb.stack.is_err(), "editing stays off for a version 2 record");
+        lb.base = Some(Arc::new(base));
+
+        let before = fotella_edit::last_run_id();
+        let (serial, job) = g.render_job().expect("a render starts");
+        let render = job();
+        let run = fotella_edit::last_run_id();
+        assert_eq!(run, before + 1, "the preview job ran the executor exactly once");
+        let proxy = render.proxy.clone().expect("the job built the stage proxy");
+        let _ = g.update(Message::Rendered(serial, Some(Arc::new(render))));
+
+        // The report the user sees: the settings panel's backend rows.
+        let rows = g.backend_rows();
+        println!("{rows:#?}");
+        assert_eq!(g.render_nodes.provenance, Provenance::Executed, "{rows:#?}");
+        assert_eq!(g.render_nodes.run, Some(run), "the record carries the executor's run: {rows:#?}");
+        assert_eq!(
+            rows[0],
+            format!("Preview run {run}: rows below as the version 2 executor recorded them"),
+            "the user sees the executor's run identifier"
+        );
+        assert!(!rows.iter().any(|r| r == REBUILT_FROM_V1_STACK), "{rows:#?}");
+        g.render_nodes.check().unwrap();
+        let names: Vec<_> = g.render_nodes.nodes.iter().map(|n| n.decl.name).collect();
+        assert_eq!(names, ["Decode", "Exposure", "Contrast", "Sharpen", "Display transform"], "{rows:#?}");
+        for n in &g.render_nodes.nodes[1..4] {
+            assert!(!n.ran.is_gpu() && n.ran != Ran::CpuCanonical, "{}", n.row());
+            assert!(n.row().contains("(fallback: "), "a GPU request on the CPU says why: {}", n.row());
+        }
+
+        // The displayed pixels are that run's: an independent execution of the
+        // same record over the same proxy gives the stage's hash.
+        let mut source = fotella_image::tiled::Srgb8TileSource::new(proxy.width, proxy.height, &proxy.rgba).unwrap();
+        let work = fotella_edit::FloatWork {
+            record: &record,
+            source: &source,
+            retained_bytes: 0,
+            interactive: true,
+            export: None,
+            available_temporary_bytes: 0,
+        };
+        let plan = fotella_edit::plan_float_work(&work, &governor).unwrap();
+        let source_id = g.lightbox.as_ref().unwrap().source_id;
+        let done =
+            fotella_edit::execute_plan(&record, &plan, &mut source, source_id, &governor, None).unwrap();
+        assert_ne!(done.nodes.run, Some(run), "every run has its own identifier");
+        let fotella_edit::Output::Image(leased) = done.output else {
+            panic!("an interactive proxy plan renders a contiguous frame");
+        };
+        let want = leased.image().to_srgb8();
+        drop(leased);
+        assert_ne!(want, proxy.rgba, "the stack changes the pixels");
+        assert_eq!(g.lightbox.as_ref().unwrap().hash, fnv1a(&want), "the stage shows the executor's pixels");
+        // The stage's display frame holds its lease while shown; closing the
+        // Edit screen returns it, and the executor's leases are already back.
+        let _ = g.close();
+        let s = governor.snapshot();
+        assert!(s.is_settled(), "the preview leaves no lease open: {s:?}");
     }
 }

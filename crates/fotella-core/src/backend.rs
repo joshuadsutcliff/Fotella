@@ -247,6 +247,10 @@ pub struct BackendRecord {
     pub nodes: Vec<ExecutedNode>,
     /// Whether the executor appended the nodes or they were rebuilt.
     pub provenance: Provenance,
+    /// The identifier the version 2 executor assigned to the run that
+    /// appended these nodes. `None` for a record nothing executed, such as
+    /// one rebuilt from a version 1 stack.
+    pub run: Option<u64>,
 }
 
 impl BackendRecord {

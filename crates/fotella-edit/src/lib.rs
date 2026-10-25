@@ -59,7 +59,7 @@ pub use op::{
 };
 pub use record::{Applied, EditStack, ExportMetadata};
 pub use backend::{decode_node, record_v1, source_decode_node, Backends};
-pub use execute::{execute_plan, execute_plan_with, Execution, ExportTarget, Output};
+pub use execute::{execute_plan, execute_plan_with, last_run_id, Execution, ExportTarget, Output};
 pub use render::{
     apply, apply_band, apply_retouch, plan_float_work, render, render_linear_diagnostic,
     render_tiled, retouch_status, source_fingerprint, tiled_cost, Coverage, ExportShape, FloatWork,

@@ -274,6 +274,17 @@ impl DisplayRuntime {
         }
     }
 
+    /// The application's memory governor, which display frames and the
+    /// lightbox's version 2 preview lease from.
+    pub fn governor(&self) -> &MemoryGovernor {
+        &self.config.governor
+    }
+
+    /// The application's GPU device, or why there is none.
+    pub fn gpu(&self) -> &Result<Arc<GpuContext>, String> {
+        &self.config.gpu
+    }
+
     /// The backend the settings request, for the next render's display node.
     pub fn set_request(&mut self, request: ComputeBackend) {
         self.request = request;

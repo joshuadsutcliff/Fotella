@@ -19,6 +19,7 @@
 //!    row through [`fotella_export::export_tiled`].
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use fotella_core::{MemoryError, MemoryGovernor, PixelPath, PressureDecision, PressureStep};
 use fotella_export::{ColourRecord, ExportFormat, MetadataPolicy};
@@ -78,6 +79,16 @@ pub struct Execution {
     /// Every node the job ran, the backend that ran it and why it was not
     /// the requested one.
     pub nodes: BackendRecord,
+}
+
+/// The last run identifier [`execute_plan_with`] assigned in this process.
+static LAST_RUN: AtomicU64 = AtomicU64::new(0);
+
+/// The identifier of the most recent run [`execute_plan_with`] started in
+/// this process, or 0 before the first. Each run takes the next integer, so
+/// a report can name the run that produced its rows.
+pub fn last_run_id() -> u64 {
+    LAST_RUN.load(Ordering::SeqCst)
 }
 
 /// Carry out `plan` for `record` over `source`, every node on the CPU.
@@ -145,7 +156,10 @@ pub fn execute_plan_with(
     }
 
     let stage = if export.is_some() { NodeStage::Export } else { NodeStage::Preview };
-    let mut nodes = BackendRecord::default();
+    let mut nodes = BackendRecord {
+        run: Some(LAST_RUN.fetch_add(1, Ordering::SeqCst) + 1),
+        ..Default::default()
+    };
     let encode_node = || cpu_node(export_encode_decl(), NodeStage::Encode, backends.request, None);
     let output = match plan.path {
         PixelPath::Contiguous => {

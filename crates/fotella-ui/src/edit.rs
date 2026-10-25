@@ -51,6 +51,12 @@ pub trait EditStore: Send + Sync + 'static {
         self.load(photo)
             .and_then(|stack| self.export(photo, &stack, metadata))
     }
+    /// The stored record for `photo`, of whichever render version it was
+    /// saved under. The lightbox previews a version 2 record through the
+    /// instrumented executor. The default is the version 1 stack `load` reads.
+    fn load_record(&self, photo: &Path) -> Result<fotella_edit::StackRecord, String> {
+        self.load(photo).map(fotella_edit::StackRecord::V1)
+    }
     /// The backend the settings request, for the store's later jobs. A store
     /// that records no backend report ignores it.
     fn set_backend(&self, _request: fotella_core::ComputeBackend) {}

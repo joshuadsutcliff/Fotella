@@ -339,6 +339,10 @@ impl EditStore for SidecarEdits {
         Ok(written)
     }
 
+    fn load_record(&self, photo: &Path) -> Result<StackRecord, String> {
+        self.record(photo)
+    }
+
     fn set_backend(&self, request: ComputeBackend) {
         *self.backend.lock().unwrap_or_else(|e| e.into_inner()) = request;
     }
@@ -1041,6 +1045,27 @@ mod tests {
             assert_eq!((s.active_bytes, s.active_leases), (0, 0), "{label}");
             assert_eq!(s.granted_bytes, s.returned_bytes, "{label}");
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The lightbox reads a saved version 2 record through `load_record`, so
+    /// its preview can run the executor; `load` still refuses it, so editing
+    /// stays off, and a version 1 stack loads through both as before.
+    #[test]
+    fn load_record_returns_a_saved_version_2_record_for_the_v2_preview() {
+        use fotella_edit::{write_record, FloatStack};
+        let dir = tempdir("v2-load-record");
+        let p = photo(&dir, "v2.png");
+        let record = StackRecord::V2(FloatStack::from_ops([Op::Exposure(0.4)]).unwrap());
+        let mut ini = PicasaIni::default();
+        write_record(&mut ini, "v2.png", &record);
+        std::fs::write(dir.join(SIDECAR), ini.to_string_lossless()).unwrap();
+        let store = SidecarEdits::new();
+        assert_eq!(store.load_record(&p).unwrap(), record);
+        assert!(store.load(&p).is_err());
+        let v1 = photo(&dir, "v1.png");
+        store.save(&v1, &exposure(0.5)).unwrap();
+        assert_eq!(store.load_record(&v1).unwrap(), StackRecord::V1(store.load(&v1).unwrap()));
         std::fs::remove_dir_all(&dir).ok();
     }
 
