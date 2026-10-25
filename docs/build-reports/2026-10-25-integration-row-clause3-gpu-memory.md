@@ -2,6 +2,8 @@
 
 Date 2026-10-25. Base HEAD 65fdc3f. Builder: Claude Code (an Opus worker). Device: Apple M4, Metal, wgpu 27.0.1 (wgpu-hal 27.0.4, metal-rs 0.32). No application GPU preview was enabled: `Auto` still chooses the CPU, and the gallery's "runs no GPU kernels until their GPU memory is accounted for" reason is unchanged, though it now describes a closed gap.
 
+> **Superseded by `docs/build-reports/2026-10-25-integration-row-clause3-closeout.md`:** Object memory is now measured and charged at 64 KiB per pipeline; the unmeasured 32 KiB texture object term was removed.
+
 ## What was measured
 
 `crates/fotella-gpu/tests/gpu_memory.rs` reads the Metal device's `currentAllocatedSize` through `Device::as_hal::<Metal>()` before and at the peak of each case (staged buffers still mapped), keeps the largest delta over 3 repetitions, and waits on the device between cases. Textures are also held by their own `allocatedSize`; wgpu-hal 27 exposes no raw handle for a buffer, so buffers have only the device-wide delta.
@@ -31,8 +33,8 @@ Date 2026-10-25. Base HEAD 65fdc3f. Builder: Claude Code (an Opus worker). Devic
 
 ## Scope and what remains open
 
-- One device, one driver, one wgpu version. The figures are an upper bound there only; no cross-vendor accuracy is claimed. Another Apple GPU is charged the estimate.
+- One device, one driver, one wgpu version. The current object charge is measured on Apple M4 only; no cross-vendor accuracy is claimed. Another Apple GPU is charged the estimate.
 - `currentAllocatedSize` counts the process's Metal resources only. Driver-private CPU memory, and pipeline memory outside that counter, are not seen.
-- Fotella leases no wgpu texture today. The texture term is measured and held but unused. `VideoFrame::wrap_texture` still leases a platform texture's requested bytes only: it is not a wgpu object, and this model was not measured on it.
+- Fotella leases no wgpu texture today. The texture object term is zero in the measured model; other devices use the estimate model. `VideoFrame::wrap_texture` still leases a platform texture's requested bytes only: it is not a wgpu object, and this model was not measured on it.
 - The test pins `lease_bytes` to its pixel-run plan; `evaluate_lut` has no public lease figure, so its plan in the test could drift from production unnoticed.
 - The 128 KiB small-buffer chunk is charged per buffer, which over-charges many small buffers made together.

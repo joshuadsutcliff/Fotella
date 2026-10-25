@@ -54,3 +54,21 @@ Cost-model arithmetic predicts CPU wins at square edges 16,96,256,512,768,2048,2
 Wording judgment: module docs, GpuMemory, AcceleratorRun and gallery correctly restrict measured provenance to one Apple M4 and label other devices estimates. Their blanket object-memory/upper-bound language exceeds the fixture counter's demonstrated scope; the 32 KiB object term is unisolated headroom. Verify: `sed -n '1,73p' crates/fotella-gpu/src/lib.rs; sed -n '154,168p' crates/fotella-core/src/backend.rs; sed -n '78,93p' crates/fotella-image/src/accel.rs; sed -n '1249,1258p' crates/fotella-ui/src/gallery.rs`.
 Pressure-Test lenses: correctness has the object-counter gap; maintainability has missing scope/LUT admission assertions; performance conservatively charges a full chunk per small buffer; missing-adapter failure is explicit. No new security issue was found in this bounded review. Broad driver/CPU-memory safety remains unverified.
 Final tree: tracked diff empty, the three original untracked bootstraps preserved, and this report is the sole added review. Ignored verification artifacts remain under `target/clause3-verification/`. No commit, push, branch or rebase. Verify: `git status --short; git diff --stat; git diff --quiet HEAD; wc -l docs/reviews/2026-10-25-integration-row-clause3-verification.md`.
+
+## Re-verification after 0f33f0e
+CLAUSE 3 MET: PARTIAL
+All four original findings are closed, but the earlier clause 3 build report still carries superseded upper-bound and measured-texture claims.
+
+Native Apple M4 readings: pixel pipeline `allocatedSize` 724 bytes with a 65,536-byte cold device delta; LUT pipeline 1,022 bytes with zero later delta. The 65,536-byte pipeline allowance covers both own sizes and the observed pool opening.
+Pinned wgpu-hal 27.0.4 stores a bind group layout as an `Arc` of entries and Fotella's non-array bind groups as CPU vectors of existing resource references. Only `layout.count.is_some()` creates a Metal argument buffer. Zero device-memory charge is justified for these layouts and groups; CPU allocation stays outside the stated model.
+Object-admission plant: report the object allowance while leasing the buffer-only charge. Git blob `b5bac7decb955de02bbd3f7d95e28553125bc281`, SHA-256 `8bec8f0bec651ebc228fc20d29b9147e3f7714105967aa70bfd0044e807f25b9`; `parity::the_display_lut_leases_its_charge_on_the_real_path` failed on peak 790,528 versus 856,064.
+LUT requested-only plant: Git blob `bd35ffaa9277a4a34c2b0063644dbfa6b9561d19`, SHA-256 `4910954cdc13bfb1997afa8d82dd8368494f59e0b296e0b29520d5f1a38c3369`; the same parity test failed on peak 454,912 versus 856,064.
+Finding 1, object memory: CLOSED. Native readings cover the production shaders, and the pinned backend supports zero Metal allocation for Fotella's layouts and bind groups.
+Finding 2, admission: CLOSED. `objects_charge` enters `padding_estimate_bytes`, `leased_bytes`, and `try_acquire`; the object-admission plant was detected.
+Finding 3, adapter scope: CLOSED. Removing the Apple M4 name gate makes `overhead_scope::only_the_measured_adapter_is_charged_and_labelled_measured` fail on Apple M4 Pro.
+Finding 4, LUT fixtures: CLOSED. `gpu_memory` drives `evaluate_lut`; the real-path parity test asserts its lease and detects requested-only leasing.
+The measured texture object term is zero. The tightest cases remain covered exactly: 96 x 96 RGBA8 is 81,920 measured and charged; 256 x 256 RGBA8 is 278,528 measured and charged.
+`metal = 0.32.0` is a macOS-only dev-dependency. `Cargo.lock` adds only the existing package's dependency edge, and the two public WGSL constants are the exact test inputs; no wider production surface changed.
+Remaining hole: `docs/build-reports/2026-10-25-integration-row-clause3-gpu-memory.md:34,36` still calls the old figures an upper bound and the removed 32 KiB texture term measured. Current code, comments, UI wording and the close-out report scope measured labels to Apple M4.
+Host gates: `gpu_memory` passed with the readings above; restored `overhead_scope` passed 2/2 and the targeted LUT parity test passed; `cargo test --workspace --no-fail-fast` passed 619, failed 0, ignored 5 across 624 tests.
+Both planted files restored to Git blobs `492c96df7802fbb2207b7ade0a21e86e7c56e841` and `c3de52e5da902a88a547907667ea81f56548f75f`.
