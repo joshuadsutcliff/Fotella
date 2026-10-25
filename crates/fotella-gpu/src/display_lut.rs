@@ -22,7 +22,7 @@ use fotella_core::{MemoryGovernor, MemoryKind, MemoryLease};
 use fotella_image::display::{DisplayTarget, DisplayTransform};
 use fotella_image::LinearImage;
 
-use crate::{plain, staged, GpuContext};
+use crate::{plain, staged, GpuContext, LUT_OBJECTS};
 
 /// Samples per channel curve.
 pub const LUT_ENTRIES: usize = 4096;
@@ -32,7 +32,9 @@ pub const LUT_ENTRIES: usize = 4096;
 /// tolerance.
 pub const LUT_TOLERANCE_CODES: u8 = 1;
 
-pub(crate) const SHADER: &str = r#"
+/// The lookup table's WGSL. Public so the memory test can build the same
+/// source natively on Metal and read the pipeline's own size.
+pub const SHADER: &str = r#"
 struct LutParams {
     count: u32,
     entries: u32,
@@ -115,8 +117,9 @@ pub struct LutFrame {
     pub rgba: Vec<u8>,
     /// GPU bytes requested for the run (exact, leased and returned).
     pub requested_gpu_bytes: u64,
-    /// The padding and object memory the device's overhead model charged
-    /// for the run, leased with the requested bytes and returned.
+    /// The padding and the pipeline and bind group allowance the device's
+    /// overhead model charged for the run, leased with the requested bytes
+    /// and returned.
     pub padding_estimate_bytes: u64,
     _lease: MemoryLease,
 }
@@ -159,7 +162,7 @@ impl GpuContext {
             staged(curve_bytes),
             staged(256),
         ];
-        let (memory, leased) = self.charge(&buffers)?;
+        let (memory, leased) = self.charge(&buffers, LUT_OBJECTS)?;
         let frame_lease = governor
             .try_acquire(MemoryKind::CpuPixels, dst_bytes)
             .map_err(|e| format!("display frame: {e}"))?;

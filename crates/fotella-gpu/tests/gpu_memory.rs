@@ -11,6 +11,16 @@
 //! its objects and waits on the device so wgpu's deferred release lands
 //! before the next base is read.
 //!
+//! Pipelines are held by their own `allocatedSize`, which the device-wide
+//! counter misses once the driver's pools are warm. wgpu 27 gives no Metal
+//! handle for a pipeline, so the test builds each production shader on the
+//! same Metal device the way wgpu-hal 27 does (naga's MSL with restricted
+//! bounds checks, a library, a compute pipeline state) and holds the larger
+//! of that pipeline's `allocatedSize` and the device delta around building
+//! it against the pipeline allowance. Bind groups and their layouts are
+//! held by the device delta around a wgpu pipeline and sixteen dispatched
+//! bind groups, against the charged allowance for those objects.
+//!
 //! The fixture frames come from the codebase: the gallery's preview, cell,
 //! proxy, drag and full edges (`fotella-ui` `PREVIEW_EDGE` 96, `CELL_MAX`
 //! 256, `PROXY_MIN_EDGE` 512, `DRAG_EDGE` 768, `FULL_EDGE` 2560), the cost
@@ -38,9 +48,15 @@ fn measured_gpu_allocation_stays_within_the_charged_estimate_on_metal() {
 
 #[cfg(target_os = "macos")]
 mod metal {
-    use fotella_core::backend::{GpuBuffer, GpuOverheadModel};
+    use fotella_core::backend::{GpuBuffer, GpuObjects, GpuOverheadModel};
+    use fotella_core::MemoryGovernor;
+    use fotella_gpu::display_lut::LutTables;
     use fotella_gpu::{overhead_model, GpuContext};
     use fotella_image::accel::PixelAccelerator;
+    use fotella_image::display::DisplayTransform;
+    use fotella_image::LinearImage;
+    use metal::objc::runtime::{Object, Sel, BOOL, YES};
+    use metal::objc::Message;
 
     /// Repetitions per case; the largest delta is kept.
     pub const REPS: usize = 3;
@@ -206,12 +222,147 @@ mod metal {
         }
     }
 
+    /// The object's `allocatedSize`, or `None` when it has none.
+    fn allocated_size(object: *const Object) -> Option<u64> {
+        // SAFETY: `object` is a live Objective-C object borrowed for the
+        // call, and `allocatedSize` is sent only when it responds to it.
+        unsafe {
+            let object = &*object;
+            let allocated = Sel::register("allocatedSize");
+            let responds: BOOL = object
+                .send_message(Sel::register("respondsToSelector:"), (allocated,))
+                .expect("respondsToSelector: is answered");
+            if responds != YES {
+                return None;
+            }
+            Some(object.send_message::<_, u64>(allocated, ()).expect("allocatedSize is answered"))
+        }
+    }
+
+    /// `wgsl` as wgpu-hal 27's Metal backend writes it for a compute
+    /// pipeline with a derived layout: each binding a buffer slot in
+    /// declaration order, the runtime-array sizes buffer in the next slot,
+    /// bounds checks restricted. Returns the MSL and its entry point.
+    fn msl(wgsl: &str) -> (String, String) {
+        use wgpu::naga;
+        use wgpu::naga::back::msl;
+        use wgpu::naga::proc::{BoundsCheckPolicies, BoundsCheckPolicy};
+        let module = naga::front::wgsl::parse_str(wgsl).expect("the production WGSL parses");
+        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .expect("the production WGSL validates");
+        let mut resources = msl::BindingMap::default();
+        let mut slot = 0u8;
+        for (_, var) in module.global_variables.iter() {
+            if let Some(binding) = var.binding {
+                let mutable = matches!(
+                    var.space,
+                    naga::AddressSpace::Storage { access } if access.contains(naga::StorageAccess::STORE)
+                );
+                resources.insert(
+                    binding,
+                    msl::BindTarget {
+                        buffer: Some(slot),
+                        mutable,
+                        ..Default::default()
+                    },
+                );
+                slot += 1;
+            }
+        }
+        let entry = module.entry_points[0].name.clone();
+        let restrict = BoundsCheckPolicy::Restrict;
+        let options = msl::Options {
+            lang_version: (2, 4),
+            per_entry_point_map: [(
+                entry.clone(),
+                msl::EntryPointResources {
+                    resources,
+                    push_constant_buffer: None,
+                    sizes_buffer: Some(slot),
+                },
+            )]
+            .into(),
+            inline_samplers: Vec::new(),
+            spirv_cross_compatibility: false,
+            fake_missing_bindings: false,
+            bounds_check_policies: BoundsCheckPolicies {
+                index: restrict,
+                buffer: restrict,
+                image_load: restrict,
+                binding_array: BoundsCheckPolicy::Unchecked,
+            },
+            zero_initialize_workgroup_memory: true,
+            force_loop_bounding: true,
+        };
+        let pipeline = msl::PipelineOptions {
+            entry_point: Some((naga::ShaderStage::Compute, entry)),
+            ..Default::default()
+        };
+        let (source, translated) = msl::write_string(&module, &info, &options, &pipeline).expect("naga writes MSL");
+        let name = translated.entry_point_names[0].clone().expect("the entry point translates");
+        (source, name)
+    }
+
+    /// One production shader's pipeline built straight on Metal.
+    struct NativePipeline {
+        shader: &'static str,
+        /// The largest device delta around a build.
+        delta: u64,
+        /// The largest pipeline `allocatedSize`.
+        own: u64,
+        /// The library's `allocatedSize`, if it has one.
+        library: Option<u64>,
+    }
+
+    /// Build each production shader's compute pipeline [`REPS`] times on
+    /// `raw` as wgpu-hal 27 builds it (naga's MSL, a library from source,
+    /// a compute pipeline state from its entry point), reading the device
+    /// delta around each build and the pipeline's own `allocatedSize`.
+    fn native_pipelines(raw: &metal::DeviceRef) -> Vec<NativePipeline> {
+        let shaders = [("pixel kernels", fotella_gpu::PIXEL_SHADER), ("display lut", fotella_gpu::display_lut::SHADER)];
+        shaders
+            .into_iter()
+            .map(|(shader, wgsl)| {
+                let (source, entry) = msl(wgsl);
+                let mut reading = NativePipeline {
+                    shader,
+                    delta: 0,
+                    own: 0,
+                    library: None,
+                };
+                for _ in 0..REPS {
+                    let base = raw.current_allocated_size();
+                    let library = raw
+                        .new_library_with_source(&source, &metal::CompileOptions::new())
+                        .unwrap_or_else(|e| panic!("Metal refused naga's MSL: {e}\n{source}"));
+                    let function = library.get_function(&entry, None).expect("the entry point");
+                    let pipeline = raw
+                        .new_compute_pipeline_state_with_function(&function)
+                        .expect("a compute pipeline");
+                    reading.delta = reading.delta.max(raw.current_allocated_size().saturating_sub(base));
+                    let state: &metal::ComputePipelineStateRef = &pipeline;
+                    let own = allocated_size(state as *const _ as *const Object);
+                    reading.own = reading.own.max(own.expect("a compute pipeline state is an MTLAllocation"));
+                    let lib: &metal::LibraryRef = &library;
+                    if let Some(size) = allocated_size(lib as *const _ as *const Object) {
+                        reading.library = Some(reading.library.unwrap_or(0).max(size));
+                    }
+                }
+                reading
+            })
+            .collect()
+    }
+
     pub fn hold() {
+        // Pipelines first, before wgpu opens the device, so the shader pools
+        // are cold and the device delta can include a pool opening.
+        let metal_device = metal::Device::system_default().expect("macOS has a Metal device");
+        let pipelines = native_pipelines(&metal_device);
         let d = open();
+        assert_eq!(metal_device.name(), d.info.name, "the pipelines were built on the device wgpu opened");
         let model: GpuOverheadModel = overhead_model(&d.info);
         println!("device: {} ({:?}); charged by: {}", d.info.name, d.info.backend, model.basis.words());
-        // Warm the device: the first allocations open its pools.
-        d.buffers(&pixel_run(96, 96, 1));
 
         let mut failures = Vec::new();
         let mut check = |case: String, requested: u64, measured: u64, own: Option<u64>, charged: u64| {
@@ -224,12 +375,29 @@ mod metal {
             }
         };
 
+        let one_pipeline = GpuObjects {
+            pipelines: 1,
+            ..GpuObjects::NONE
+        };
+        for p in &pipelines {
+            let library = p.library.map_or_else(|| "none".to_string(), |b| b.to_string());
+            check(
+                format!("native {} pipeline (its library's allocatedSize: {library})", p.shader),
+                0,
+                p.delta,
+                Some(p.own),
+                model.objects_charge(one_pipeline).unwrap(),
+            );
+        }
+        // Warm the device: the first allocations open its pools.
+        d.buffers(&pixel_run(96, 96, 1));
+
         let frames = [(16, 16), (96, 96), (256, 256), (512, 512), (768, 768), (2048, 2048), (2560, 1707), (4000, 3000)];
         for &(w, h) in &frames {
             for k in [1, 8] {
                 let specs = pixel_run(w, h, k);
                 let models: Vec<_> = specs.iter().map(|s| s.model()).collect();
-                let memory = model.charge(&models).unwrap();
+                let memory = model.charge(&models, GpuObjects::NONE).unwrap();
                 check(
                     format!("pixel run {w} x {h}, {k} kernels"),
                     memory.requested_bytes,
@@ -242,7 +410,7 @@ mod metal {
         for (w, h) in [(96, 96), (768, 768), (2560, 1707)] {
             let specs = lut_run(w, h);
             let models: Vec<_> = specs.iter().map(|s| s.model()).collect();
-            let memory = model.charge(&models).unwrap();
+            let memory = model.charge(&models, GpuObjects::NONE).unwrap();
             check(
                 format!("display lut run {w} x {h}"),
                 memory.requested_bytes,
@@ -290,9 +458,10 @@ mod metal {
             );
         }
 
-        // Pipelines, bind groups and command buffers are charged nothing, so
-        // they are held to zero: a pipeline, then 16 bind groups dispatched
-        // in one submission, sampled after each step.
+        // A wgpu pipeline, its layout, then 16 bind groups dispatched in one
+        // submission, sampled after each step, against the allowance those
+        // objects are charged. Command buffers are not charged, so the
+        // submission's share is held to that allowance too.
         let storage = d.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("fotella measurement"),
             size: 1 << 20,
@@ -351,7 +520,18 @@ mod metal {
             drop((groups, pipeline));
             d.settle();
         }
-        check("a pipeline and 16 bind groups, dispatched".to_string(), 0, objects, None, 0);
+        let sixteen = GpuObjects {
+            pipelines: 1,
+            bind_group_layouts: 1,
+            bind_groups: 16,
+        };
+        check(
+            "a pipeline, its layout and 16 bind groups, dispatched".to_string(),
+            0,
+            objects,
+            None,
+            model.objects_charge(sixteen).unwrap(),
+        );
         drop(storage);
 
         // The context charges exactly what this test held, so the model
@@ -361,12 +541,47 @@ mod metal {
         for &(w, h) in &frames {
             for k in [1, 8] {
                 let models: Vec<_> = pixel_run(w, h, k as u64).iter().map(|s| s.model()).collect();
+                let objects = GpuObjects {
+                    pipelines: 1,
+                    bind_group_layouts: 1,
+                    bind_groups: k as u64,
+                };
                 assert_eq!(
                     gpu.lease_bytes(w, h, k).unwrap(),
-                    model.charge(&models).unwrap().leased_bytes().unwrap(),
+                    model.charge(&models, objects).unwrap().leased_bytes().unwrap(),
                     "{w} x {h}, {k} kernels: the run leases the held charge"
                 );
             }
+        }
+        // The display lookup table, driven as production drives it: its
+        // lease is the held fixture's charge plus one pipeline, layout and
+        // bind group, so the fixture cannot drift from `evaluate_lut`.
+        let tables = LutTables::sample(&DisplayTransform::srgb_fallback("memory test")).unwrap();
+        for (w, h) in [(96, 96), (768, 768), (2560, 1707)] {
+            let image = LinearImage::from_linear_rgba(w, h, vec![[0.5, 0.25, 0.125, 1.0]; (w * h) as usize]).unwrap();
+            let governor = MemoryGovernor::new(u64::MAX / 2).unwrap();
+            let lut = gpu.evaluate_lut(&tables, &image, &governor).unwrap();
+            let models: Vec<_> = lut_run(w, h).iter().map(|s| s.model()).collect();
+            let held = model
+                .charge(
+                    &models,
+                    GpuObjects {
+                        pipelines: 1,
+                        bind_group_layouts: 1,
+                        bind_groups: 1,
+                    },
+                )
+                .unwrap();
+            assert_eq!(lut.requested_gpu_bytes, held.requested_bytes, "{w} x {h}: the LUT requests the held buffers");
+            assert_eq!(
+                lut.padding_estimate_bytes, held.padding_estimate_bytes,
+                "{w} x {h}: the LUT is charged the held padding and object allowance"
+            );
+            assert_eq!(
+                governor.snapshot().peak_bytes,
+                lut.rgba.len() as u64 + held.leased_bytes().unwrap(),
+                "{w} x {h}: the governor admitted the frame and the held charge"
+            );
         }
         assert!(failures.is_empty(), "the charged estimate did not hold:\n{}", failures.join("\n"));
     }

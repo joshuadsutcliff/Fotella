@@ -21,3 +21,10 @@ pollster = "=1.0.1"
 # bytemuck: casts the f32 pixel and parameter slices to bytes for upload and
 # back. Already in Cargo.lock at 1.25.2.
 bytemuck = "=1.25.2"
+
+# metal: the memory test builds the production shaders straight on the Metal
+# device wgpu opened and reads each pipeline's own allocatedSize, which wgpu
+# does not expose. Exact pin to the version wgpu-hal 27.0.4 already resolves,
+# with no features of its own, so this adds an edge, not a package.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+metal = { version = "=0.32.0", default-features = false }

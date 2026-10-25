@@ -1803,6 +1803,7 @@ dependencies = [
  "bytemuck",
  "fotella-core",
  "fotella-image",
+ "metal",
  "pollster",
  "wgpu 27.0.1",
 ]

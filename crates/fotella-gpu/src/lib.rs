@@ -2,13 +2,15 @@
 //!
 //! [`GpuContext`] opens one device and implements
 //! [`fotella_image::accel::PixelAccelerator`] for the pixel-local tone kernels.
-//! Every buffer it creates is leased from the caller's governor as
-//! [`MemoryKind::Gpu`] before creation, at its requested size plus the
-//! padding and object memory the device's [`GpuOverheadModel`] charges, so
-//! padding enters admission. [`MEASURED_GPU_OVERHEAD`] was measured through
-//! the Metal HAL on one device (Apple M4, wgpu 27.0.1) and is an upper bound
-//! there only; every other device is charged [`ESTIMATED_GPU_OVERHEAD`],
-//! which is an estimate.
+//! Every run leases from the caller's governor as [`MemoryKind::Gpu`] before
+//! it creates anything: its buffers' requested sizes, the padding the
+//! device's [`GpuOverheadModel`] charges over them, and an allowance for the
+//! pipeline, bind group layout and bind groups the run holds, so padding and
+//! object memory enter admission. [`MEASURED_GPU_OVERHEAD`] was measured on
+//! one device (Apple M4, Metal, wgpu 27.0.1) and covers every reading taken
+//! there on the fixture set, and nothing more is claimed; every other device
+//! is charged [`ESTIMATED_GPU_OVERHEAD`], which is an estimate. Device memory
+//! only: CPU memory the driver allocates for these objects is not modelled.
 //!
 //! The context keeps a dispatch log: one entry per kernel dispatch, written
 //! after the submission that carried it, by the device code and not by the
@@ -23,7 +25,7 @@ pub mod display_lut;
 
 use std::sync::Mutex;
 
-use fotella_core::backend::{GpuBuffer, GpuMemory, GpuOverheadModel, OverheadBasis};
+use fotella_core::backend::{GpuBuffer, GpuMemory, GpuObjects, GpuOverheadModel, OverheadBasis};
 use fotella_core::{MemoryGovernor, MemoryKind};
 use fotella_image::accel::{AcceleratorRun, PixelAccelerator, PixelKernel};
 use fotella_image::LinearImage;
@@ -36,24 +38,45 @@ const PARAM_BYTES: u64 = 256;
 
 /// The overhead model measured on an Apple M4 through the Metal HAL by
 /// `tests/gpu_memory.rs`, reading the device's `currentAllocatedSize` around
-/// each allocation (and a texture's own `allocatedSize`). Buffers of 16 KiB
-/// or more were rounded up to 16 KiB with no further term; smaller buffers
-/// were suballocated from 128 KiB chunks; a buffer created mapped without
-/// host-write usage doubled at its peak; textures tiled to 64 texels with a
-/// metadata term up to 1/62 of the padded bytes. Each constant is rounded
-/// up from what was seen, so it is an upper bound on that device only.
+/// each allocation and each object's own `allocatedSize` where Metal has
+/// one. Buffers of 16 KiB or more were rounded up to 16 KiB with no further
+/// term; smaller buffers were suballocated from 128 KiB chunks; a buffer
+/// created mapped without host-write usage doubled at its peak; textures
+/// tiled to 64 texels with a metadata term up to 1/62 of the padded bytes,
+/// and a texture's own `allocatedSize`, which counts everything Metal
+/// attributes to it, never exceeded that, so no separate texture object
+/// term is charged.
+///
+/// wgpu exposes no Metal handle for a pipeline, so the pipeline allowance
+/// comes from the same Metal device building the production shaders as
+/// wgpu-hal does (naga's MSL, a library, a compute pipeline state). Each
+/// pipeline's own `allocatedSize` was under 1 KiB, but the first one built
+/// moved the device counter by 64 KiB, a shader pool opening, so a pipeline
+/// is charged 64 KiB: a run is covered even when its pipeline opens the
+/// pool. The library a pipeline keeps has no `allocatedSize`, so whatever
+/// it holds is seen only through that device delta. A bind group layout is a
+/// CPU-side list in wgpu-hal 27's Metal backend, and a bind group without
+/// binding arrays creates no Metal object (only binding arrays get an
+/// argument buffer), so both are charged nothing on this device. Each
+/// constant covers what was seen on this device only.
 pub const MEASURED_GPU_OVERHEAD: GpuOverheadModel = GpuOverheadModel {
     basis: OverheadBasis::Measured("Apple M4 (Metal), wgpu 27.0.1, 2026-10-25"),
     granule_bytes: 16 * 1024,
     small_chunk_bytes: 128 * 1024,
     texture_tile_texels: 64,
     texture_metadata_divisor: 32,
-    texture_object_bytes: 32 * 1024,
+    texture_object_bytes: 0,
+    pipeline_object_bytes: 64 * 1024,
+    bind_group_layout_object_bytes: 0,
+    bind_group_object_bytes: 0,
 };
 
 /// The overhead model for any device that is not the measured one. An
-/// estimate: each term is the measured device's at least doubled, and the
-/// granule is the 64 KiB figure this crate charged before any measurement.
+/// estimate: each nonzero term is the measured device's at least doubled,
+/// and the granule is the 64 KiB figure this crate charged before any
+/// measurement. Where the measured device showed nothing (texture object,
+/// bind group layout and bind group), the zero rests on Metal-specific
+/// facts, so each is charged one estimate granule instead.
 pub const ESTIMATED_GPU_OVERHEAD: GpuOverheadModel = GpuOverheadModel {
     basis: OverheadBasis::Estimate("not measured on this device; the Apple M4 figures, each at least doubled"),
     granule_bytes: 64 * 1024,
@@ -61,6 +84,28 @@ pub const ESTIMATED_GPU_OVERHEAD: GpuOverheadModel = GpuOverheadModel {
     texture_tile_texels: 128,
     texture_metadata_divisor: 16,
     texture_object_bytes: 64 * 1024,
+    pipeline_object_bytes: 128 * 1024,
+    bind_group_layout_object_bytes: 64 * 1024,
+    bind_group_object_bytes: 64 * 1024,
+};
+
+/// The objects one pixel run holds: the pixel pipeline, its bind group
+/// layout and one bind group per kernel (identity kernels skip theirs, so
+/// this is an upper bound).
+fn pixel_objects(kernels: usize) -> GpuObjects {
+    GpuObjects {
+        pipelines: 1,
+        bind_group_layouts: 1,
+        bind_groups: kernels as u64,
+    }
+}
+
+/// The objects one display lookup table run holds: the table's pipeline,
+/// its bind group layout and one bind group.
+pub(crate) const LUT_OBJECTS: GpuObjects = GpuObjects {
+    pipelines: 1,
+    bind_group_layouts: 1,
+    bind_groups: 1,
 };
 
 /// The overhead model for an adapter: the measured one on the device it was
@@ -73,7 +118,9 @@ pub fn overhead_model(info: &wgpu::AdapterInfo) -> GpuOverheadModel {
     }
 }
 
-const PIXEL_SHADER: &str = r#"
+/// The pixel kernels' WGSL. Public so the memory test can build the same
+/// source natively on Metal and read the pipeline's own size.
+pub const PIXEL_SHADER: &str = r#"
 struct Params {
     kind: u32,
     count: u32,
@@ -241,11 +288,12 @@ impl GpuContext {
         &self.overhead
     }
 
-    /// What a lease of `buffers` holds on this device, or why it overflows.
-    pub(crate) fn charge(&self, buffers: &[GpuBuffer]) -> Result<(GpuMemory, u64), String> {
+    /// What a lease of `buffers` and `objects` holds on this device, or why
+    /// it overflows.
+    pub(crate) fn charge(&self, buffers: &[GpuBuffer], objects: GpuObjects) -> Result<(GpuMemory, u64), String> {
         let memory = self
             .overhead
-            .charge(buffers)
+            .charge(buffers, objects)
             .map_err(|e| format!("GPU buffer charge: {e}"))?;
         let leased = memory.leased_bytes().map_err(|e| format!("GPU buffer charge: {e}"))?;
         Ok((memory, leased))
@@ -351,7 +399,7 @@ impl PixelAccelerator for GpuContext {
     }
 
     fn lease_bytes(&self, width: u32, height: u32, kernels: usize) -> Result<u64, String> {
-        Ok(self.charge(&self.pixel_buffers(width, height, kernels)?)?.1)
+        Ok(self.charge(&self.pixel_buffers(width, height, kernels)?, pixel_objects(kernels))?.1)
     }
 
     fn run(
@@ -365,7 +413,7 @@ impl PixelAccelerator for GpuContext {
         }
         let (width, height) = (image.width(), image.height());
         let buffers = self.pixel_buffers(width, height, kernels.len())?;
-        let (memory, leased) = self.charge(&buffers)?;
+        let (memory, leased) = self.charge(&buffers, pixel_objects(kernels.len()))?;
         let lease = governor
             .try_acquire(MemoryKind::Gpu, leased)
             .map_err(|e| format!("GPU buffers: {e}"))?;

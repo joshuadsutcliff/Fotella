@@ -155,14 +155,17 @@ impl NodeStage {
 /// governor as [`crate::MemoryKind::Gpu`] before the buffers were created,
 /// so the governor admits requested bytes plus padding, never requested
 /// bytes alone. The requested bytes are exact. The padding is the
-/// [`GpuOverheadModel`]'s charge: an upper bound measured on one device
-/// (Apple M4, Metal, wgpu 27.0.1) and an estimate on any other.
+/// [`GpuOverheadModel`]'s charge: on one device (Apple M4, Metal, wgpu
+/// 27.0.1) it covers every reading taken on the fixture set, and on any
+/// other it is an estimate. It counts device memory only; CPU memory the
+/// driver allocates for the same objects is outside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GpuMemory {
     /// Requested buffer bytes, exact and leased.
     pub requested_bytes: u64,
-    /// Driver padding and wgpu object memory over the requested bytes,
-    /// charged by the overhead model and leased with them.
+    /// Driver padding over the requested bytes plus the pipeline and bind
+    /// group object allowance, charged by the overhead model and leased
+    /// with them.
     pub padding_estimate_bytes: u64,
 }
 
@@ -180,8 +183,8 @@ impl GpuMemory {
 /// Where a [`GpuOverheadModel`]'s figures came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverheadBasis {
-    /// Measured on the named device, driver and wgpu version, and an upper
-    /// bound there only.
+    /// Measured on the named device, driver and wgpu version, and covering
+    /// what was measured there only.
     Measured(&'static str),
     /// Not measured on this device: an estimate, and what it rests on.
     Estimate(&'static str),
@@ -207,6 +210,27 @@ pub struct GpuBuffer {
     pub staged: bool,
 }
 
+/// The wgpu objects a GPU run holds besides its buffers, each charged its
+/// model's per-object allowance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GpuObjects {
+    /// Compute pipelines the run dispatches on.
+    pub pipelines: u64,
+    /// Bind group layouts the run creates.
+    pub bind_group_layouts: u64,
+    /// Bind groups the run creates.
+    pub bind_groups: u64,
+}
+
+impl GpuObjects {
+    /// No objects: a charge for buffers alone.
+    pub const NONE: GpuObjects = GpuObjects {
+        pipelines: 0,
+        bind_group_layouts: 0,
+        bind_groups: 0,
+    };
+}
+
 /// The padding and object memory the governor charges on top of the
 /// requested bytes of a GPU allocation. The charge is the allocation's peak,
 /// while a staged buffer's copy is alive, because admission gates the
@@ -217,9 +241,11 @@ pub struct GpuBuffer {
 /// chunk. A buffer of a granule or more is charged its size rounded up to
 /// the granule. A staged buffer is charged twice. A texture is charged its
 /// texel bytes with each edge rounded up to the tile, plus a metadata term
-/// of the padded bytes over the divisor, rounded up to the granule, plus one
-/// object term. Pipelines, bind groups and command buffers showed no device
-/// allocation on the measured device and are not charged.
+/// of the padded bytes over the divisor, rounded up to the granule, plus the
+/// per-texture object term. Each compute pipeline, bind group layout and
+/// bind group a run holds is charged its per-object allowance
+/// ([`GpuObjects`]). Command buffers are not charged. Only device memory is
+/// modelled; CPU memory the driver allocates for these objects is not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpuOverheadModel {
     /// Where the figures came from.
@@ -234,6 +260,12 @@ pub struct GpuOverheadModel {
     pub texture_metadata_divisor: u64,
     /// The per-texture object term.
     pub texture_object_bytes: u64,
+    /// The allowance for one compute pipeline.
+    pub pipeline_object_bytes: u64,
+    /// The allowance for one bind group layout.
+    pub bind_group_layout_object_bytes: u64,
+    /// The allowance for one bind group.
+    pub bind_group_object_bytes: u64,
 }
 
 impl GpuOverheadModel {
@@ -259,14 +291,29 @@ impl GpuOverheadModel {
         })
     }
 
-    /// What a lease of `buffers` holds: their requested bytes, and the
-    /// padding the model charges over them.
-    pub fn charge(&self, buffers: &[GpuBuffer]) -> Result<GpuMemory, MemoryError> {
+    /// The bytes `objects` are charged: each object's allowance.
+    pub fn objects_charge(&self, objects: GpuObjects) -> Result<u64, MemoryError> {
+        [
+            (objects.pipelines, self.pipeline_object_bytes),
+            (objects.bind_group_layouts, self.bind_group_layout_object_bytes),
+            (objects.bind_groups, self.bind_group_object_bytes),
+        ]
+        .into_iter()
+        .try_fold(0u64, |sum, (count, each)| count.checked_mul(each).and_then(|t| sum.checked_add(t)))
+        .ok_or(MemoryError::ArithmeticOverflow {
+            context: "GPU object charges",
+        })
+    }
+
+    /// What a lease of `buffers` and `objects` holds: the buffers' requested
+    /// bytes, and the padding and object allowance the model charges over
+    /// them.
+    pub fn charge(&self, buffers: &[GpuBuffer], objects: GpuObjects) -> Result<GpuMemory, MemoryError> {
         let overflow = MemoryError::ArithmeticOverflow {
             context: "GPU buffer charges",
         };
         let mut requested = 0u64;
-        let mut charged = 0u64;
+        let mut charged = self.objects_charge(objects)?;
         for &b in buffers {
             requested = requested.checked_add(b.bytes).ok_or(overflow.clone())?;
             charged = charged.checked_add(self.buffer_charge(b)?).ok_or(overflow.clone())?;
@@ -581,6 +628,9 @@ mod tests {
         texture_tile_texels: 64,
         texture_metadata_divisor: 32,
         texture_object_bytes: 32 * 1024,
+        pipeline_object_bytes: 16 * 1024,
+        bind_group_layout_object_bytes: 0,
+        bind_group_object_bytes: 512,
     };
 
     #[test]
@@ -590,11 +640,26 @@ mod tests {
         assert_eq!(b(16 * 1024, false), 16 * 1024);
         assert_eq!(b(16 * 1024 + 4, false), 32 * 1024);
         assert_eq!(b(16 * 1024 + 4, true), 64 * 1024, "a staged buffer is charged twice");
-        let memory = OVERHEAD
-            .charge(&[GpuBuffer { bytes: 16 * 1024 + 4, staged: false }, GpuBuffer { bytes: 256, staged: true }])
-            .unwrap();
+        let buffers = [GpuBuffer { bytes: 16 * 1024 + 4, staged: false }, GpuBuffer { bytes: 256, staged: true }];
+        let memory = OVERHEAD.charge(&buffers, GpuObjects::NONE).unwrap();
         assert_eq!(memory.requested_bytes, 16 * 1024 + 260);
         assert_eq!(memory.leased_bytes().unwrap(), 32 * 1024 + 256 * 1024);
+        // One pipeline, one layout and three bind groups add their
+        // allowances to the padding, never to the requested bytes.
+        let objects = GpuObjects {
+            pipelines: 1,
+            bind_group_layouts: 1,
+            bind_groups: 3,
+        };
+        assert_eq!(OVERHEAD.objects_charge(objects).unwrap(), 16 * 1024 + 3 * 512);
+        let with = OVERHEAD.charge(&buffers, objects).unwrap();
+        assert_eq!(with.requested_bytes, memory.requested_bytes);
+        assert_eq!(with.padding_estimate_bytes, memory.padding_estimate_bytes + 16 * 1024 + 3 * 512);
+        let huge = GpuObjects {
+            bind_groups: u64::MAX,
+            ..objects
+        };
+        assert!(OVERHEAD.objects_charge(huge).is_err());
         // 96 x 96 RGBA8: 128 x 128 x 4 = 65536, + 2048, to 81920, + 32768.
         assert_eq!(OVERHEAD.texture_charge(96, 96, 4).unwrap(), 114_688);
         assert!(OVERHEAD.texture_charge(u32::MAX, u32::MAX, u64::MAX).is_err());
@@ -610,7 +675,7 @@ mod tests {
             GpuBuffer { bytes: 96 * 96 * 16, staged: false },
             GpuBuffer { bytes: 256, staged: true },
         ];
-        let memory = OVERHEAD.charge(&buffers).unwrap();
+        let memory = OVERHEAD.charge(&buffers, GpuObjects::NONE).unwrap();
         assert!(memory.padding_estimate_bytes > 0);
         let governor = crate::MemoryGovernor::new(memory.requested_bytes).unwrap();
         let charged = memory.leased_bytes().unwrap();

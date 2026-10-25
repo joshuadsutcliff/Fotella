@@ -181,6 +181,49 @@ fn padding_alone_refuses_a_gpu_run_whose_requested_bytes_fit() {
     assert!(governor.snapshot().is_settled());
 }
 
+/// The display lookup table's real path, as `ArmedDisplayLut::encode` calls
+/// it: the governor sees the encoded frame's CPU lease and one GPU lease of
+/// requested bytes plus the charged padding and object allowance, together
+/// at the peak, and a budget that fits the requested bytes but not the
+/// charge refuses the run before anything is dispatched.
+#[test]
+fn the_display_lut_leases_its_charge_on_the_real_path() {
+    let Some(gpu) = gpu() else { return };
+    let image = fixture(96, 96);
+    let tables = LutTables::sample(&DisplayTransform::srgb_fallback("lease test: the sRGB fallback target")).unwrap();
+    let governor = MemoryGovernor::new(u64::MAX / 2).unwrap();
+    let lut = gpu.evaluate_lut(&tables, &image, &governor).unwrap();
+    let frame = lut.rgba.len() as u64;
+    let requested = lut.requested_gpu_bytes;
+    let gpu_leased = requested + lut.padding_estimate_bytes;
+    println!(
+        "display lut 96 x 96: frame {frame}, GPU requested {}, padding and objects {}, peak {}",
+        lut.requested_gpu_bytes,
+        lut.padding_estimate_bytes,
+        governor.snapshot().peak_bytes
+    );
+    assert_eq!(frame, 96 * 96 * 4);
+    assert!(lut.padding_estimate_bytes > 0, "the run is charged padding over its requested bytes");
+    assert_eq!(
+        governor.snapshot().peak_bytes,
+        frame + gpu_leased,
+        "the frame's lease and the GPU lease of requested bytes plus the charge were held together"
+    );
+    assert_eq!(governor.active_bytes_for(MemoryKind::Gpu), 0, "the GPU lease was returned");
+    drop(lut);
+    assert!(governor.snapshot().is_settled());
+
+    // Room for the frame and the requested GPU bytes, not the charge.
+    let governor = MemoryGovernor::new(frame + requested).unwrap();
+    let _ = gpu.take_dispatches();
+    let err = gpu.evaluate_lut(&tables, &image, &governor).unwrap_err();
+    println!("refused: {err}");
+    assert!(err.starts_with("GPU buffers: "), "{err}");
+    assert!(err.contains(&format!("request of {gpu_leased} bytes")), "{err}");
+    assert!(gpu.take_dispatches().is_empty(), "nothing was dispatched");
+    assert!(governor.snapshot().is_settled());
+}
+
 fn wide_gamma_profile() -> Profile {
     Profile::from_matrix_shaper(
         "Fixture wide gamut gamma 2.2",
