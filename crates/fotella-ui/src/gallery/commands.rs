@@ -1,0 +1,272 @@
+//! The command table: the one list of every command that carries a keyboard
+//! shortcut. Each row has a stable id, its label, its shortcut keys and
+//! whether a key press runs it. The menus print their shortcut column from
+//! it, the key handler dispatches from it, and the Keyboard Shortcuts window
+//! (Help menu) lists its bound rows, so the three cannot drift apart.
+//!
+//! The honesty rule holds here as in the menus: a row whose command is not
+//! built is unbound; its shortcut still prints beside the menu item, which is
+//! drawn disabled with the reason on hover, and its key does nothing.
+//! What a bound row does at a given moment, enabled or not and why, is
+//! [`Gallery::command`].
+
+use iced::keyboard::{key::Named, Key, Modifiers};
+
+use super::shell::{check, NO_ALBUMS, NO_TAGS, NO_WEB};
+use super::{Gallery, Message};
+
+/// The modifier the table's shortcuts use, as it is printed. macOS reads
+/// Command where other systems read Control; the key handler matches either
+/// through [`Modifiers::command`]. This is the only place it is spelled.
+pub(super) const COMMAND_KEY: &str = if cfg!(target_os = "macos") { "Cmd+" } else { "Ctrl+" };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cmd {
+    NewAlbum,
+    AddFile,
+    ImportFrom,
+    OpenInEditor,
+    Rename,
+    Save,
+    LocateOnDisk,
+    DeleteFromDisk,
+    Print,
+    Email,
+    ClosePhoto,
+    Quit,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    InvertSelection,
+    MarkStrip,
+    EditView,
+    Tags,
+    Slideshow,
+    Timeline,
+    FocusSearch,
+    HelpContents,
+    Performance,
+}
+
+/// A key the table names: a character, or one of the named keys it uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum KeyName {
+    Char(&'static str),
+    Enter,
+    Delete,
+    F1,
+    F2,
+}
+
+/// A key with its modifiers. `command` is Cmd on macOS, Ctrl elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Shortcut {
+    pub key: KeyName,
+    pub command: bool,
+    pub shift: bool,
+}
+
+const fn plain(key: KeyName) -> Shortcut {
+    Shortcut { key, command: false, shift: false }
+}
+
+const fn cmd(c: &'static str) -> Shortcut {
+    Shortcut { key: KeyName::Char(c), command: true, shift: false }
+}
+
+const fn cmd_shift(c: &'static str) -> Shortcut {
+    Shortcut { key: KeyName::Char(c), command: true, shift: true }
+}
+
+impl Shortcut {
+    /// As printed: `Cmd+Shift+Z` on macOS, `Ctrl+Shift+Z` elsewhere.
+    pub(super) fn text(self) -> String {
+        let key = match self.key {
+            KeyName::Char(",") => ",".to_owned(),
+            KeyName::Char(c) => c.to_uppercase(),
+            KeyName::Enter => "Enter".to_owned(),
+            KeyName::Delete => "Delete".to_owned(),
+            KeyName::F1 => "F1".to_owned(),
+            KeyName::F2 => "F2".to_owned(),
+        };
+        format!(
+            "{}{}{key}",
+            if self.command { COMMAND_KEY } else { "" },
+            if self.shift { "Shift+" } else { "" }
+        )
+    }
+
+    /// Whether this press is this shortcut. Command and Shift must match
+    /// exactly, so Cmd+Z and Cmd+Shift+Z stay apart.
+    pub(super) fn matches(self, key: &Key, mods: Modifiers) -> bool {
+        if self.command != mods.command() || self.shift != mods.shift() {
+            return false;
+        }
+        match (self.key, key) {
+            (KeyName::Char(c), Key::Character(k)) => k.eq_ignore_ascii_case(c),
+            (KeyName::Enter, Key::Named(Named::Enter)) => true,
+            (KeyName::Delete, Key::Named(Named::Delete)) => true,
+            (KeyName::F1, Key::Named(Named::F1)) => true,
+            (KeyName::F2, Key::Named(Named::F2)) => true,
+            _ => false,
+        }
+    }
+}
+
+/// One row of the table.
+pub(super) struct Command {
+    pub id: Cmd,
+    /// The label as the menu prints it, and as the shortcuts window lists it.
+    pub label: &'static str,
+    /// The keys; the first is the one the menu prints.
+    pub keys: &'static [Shortcut],
+    /// A key press runs it. False for a command not built yet.
+    pub bound: bool,
+    /// The key is the screen's own navigation, read by the gallery's
+    /// `on_key` (Enter opens the selected photo); the table describes it
+    /// and does not dispatch it, so an open menu still gets its Enter.
+    pub screen: bool,
+    /// The heading it is listed under in the shortcuts window.
+    pub group: &'static str,
+}
+
+const fn row(id: Cmd, label: &'static str, keys: &'static [Shortcut], bound: bool, group: &'static str) -> Command {
+    Command { id, label, keys, bound, screen: false, group }
+}
+
+pub(super) const COMMANDS: [Command; 27] = [
+    row(Cmd::NewAlbum, "New Album...", &[cmd("n")], false, "File"),
+    row(Cmd::AddFile, "Add File to Picasa...", &[cmd("o")], false, "File"),
+    row(Cmd::ImportFrom, "Import From...", &[cmd("m")], false, "File"),
+    row(Cmd::OpenInEditor, "Open File(s) in an Editor", &[cmd_shift("o")], false, "File"),
+    row(Cmd::Rename, "Rename...", &[plain(KeyName::F2)], false, "File"),
+    row(Cmd::Save, "Save", &[cmd("s")], false, "File"),
+    row(
+        Cmd::LocateOnDisk,
+        "Locate on Disk",
+        &[Shortcut { key: KeyName::Enter, command: true, shift: false }],
+        false,
+        "File",
+    ),
+    row(Cmd::DeleteFromDisk, "Delete from Disk", &[plain(KeyName::Delete)], false, "File"),
+    row(Cmd::Print, "Print...", &[cmd("p")], false, "File"),
+    row(Cmd::Email, "E-Mail...", &[cmd("e")], false, "File"),
+    row(Cmd::ClosePhoto, "Close Photo", &[cmd("w")], true, "File"),
+    row(Cmd::Quit, "Exit", &[cmd("q")], true, "File"),
+    row(Cmd::Undo, "Undo", &[cmd("z")], true, "Edit"),
+    row(Cmd::Redo, "Redo", &[cmd_shift("z"), cmd("y")], true, "Edit"),
+    row(Cmd::Cut, "Cut", &[cmd("x")], false, "Edit"),
+    row(Cmd::Copy, "Copy", &[cmd("c")], false, "Edit"),
+    row(Cmd::Paste, "Paste", &[cmd("v")], false, "Edit"),
+    row(Cmd::SelectAll, "Select All", &[cmd("a")], false, "Edit"),
+    row(Cmd::InvertSelection, "Invert Selection", &[cmd("i")], false, "Edit"),
+    row(Cmd::MarkStrip, "Mark to Strip Metadata", &[plain(KeyName::Char("m"))], true, "Edit"),
+    Command {
+        id: Cmd::EditView,
+        label: "Edit View",
+        keys: &[plain(KeyName::Enter)],
+        bound: true,
+        screen: true,
+        group: "View",
+    },
+    row(Cmd::Tags, "Tags", &[cmd("t")], false, "View"),
+    row(Cmd::Slideshow, "Slideshow", &[cmd("4")], false, "View"),
+    row(Cmd::Timeline, "Timeline", &[cmd("5")], false, "View"),
+    row(Cmd::FocusSearch, "Search", &[cmd("f")], true, "View"),
+    row(Cmd::HelpContents, "Help Contents and Index", &[plain(KeyName::F1)], false, "Help"),
+    row(Cmd::Performance, "Performance...", &[cmd(",")], true, "Tools"),
+];
+
+/// The table row for `id`.
+pub(super) fn command_row(id: Cmd) -> &'static Command {
+    COMMANDS
+        .iter()
+        .find(|c| c.id == id)
+        .expect("every command id has a table row")
+}
+
+/// The row whose shortcut this press is, if any.
+pub(super) fn find(key: &Key, mods: Modifiers) -> Option<&'static Command> {
+    COMMANDS
+        .iter()
+        .find(|c| c.keys.iter().any(|s| s.matches(key, mods)))
+}
+
+/// What the shortcuts window lists: each bound row's group, label and keys,
+/// in table order.
+pub(super) fn listed() -> Vec<(&'static str, &'static str, String)> {
+    COMMANDS
+        .iter()
+        .filter(|c| c.bound)
+        .map(|c| {
+            let keys: Vec<String> = c.keys.iter().map(|s| s.text()).collect();
+            (c.group, c.label, keys.join(" or "))
+        })
+        .collect()
+}
+
+impl Gallery {
+    /// What `id` does now: the label to print, the message it runs (None
+    /// when it is disabled) and the reason shown when it is disabled. The
+    /// menus and the key handler both read this, so a key runs exactly what
+    /// its menu item runs.
+    pub(super) fn command(&self, id: Cmd) -> (String, Option<Message>, &'static str) {
+        let label = command_row(id).label.to_owned();
+        let in_edit = self.lightbox.is_some();
+        let current = self.current();
+        let no_pick = "Select a photo first";
+        let off = |why: &'static str| (label.clone(), None, why);
+        match id {
+            Cmd::NewAlbum => off(NO_ALBUMS),
+            Cmd::AddFile => off("fotella shows the folder it was opened on"),
+            Cmd::ImportFrom => off("No import engine yet"),
+            Cmd::OpenInEditor => off("No external editor hand-off yet"),
+            Cmd::Rename => off("Renaming photos is not built yet"),
+            Cmd::Save => off("Edits save themselves to .picasa.ini as you make them"),
+            Cmd::LocateOnDisk => off("Revealing files is not built yet"),
+            Cmd::DeleteFromDisk => off("Deleting photos is not built yet"),
+            Cmd::Print => off("No print engine yet"),
+            Cmd::Email => off(NO_WEB),
+            Cmd::Cut => off("Moving photos is not built yet"),
+            Cmd::Copy | Cmd::Paste => off("No clipboard support yet"),
+            Cmd::SelectAll | Cmd::InvertSelection => off("Selecting several photos is not built yet"),
+            Cmd::Tags => off(NO_TAGS),
+            Cmd::Slideshow => off("No slideshow yet"),
+            Cmd::Timeline => off("No timeline yet"),
+            Cmd::HelpContents => off("No help pages yet"),
+            Cmd::ClosePhoto => (
+                label,
+                in_edit.then_some(Message::Close),
+                "No photo is open; the library is fotella's only window, and Exit quits",
+            ),
+            Cmd::Quit => (label, Some(Message::Exit), ""),
+            Cmd::Undo | Cmd::Redo => {
+                let (undo, redo) = self.history_state();
+                let state = if id == Cmd::Undo { undo } else { redo };
+                (label, state.ok().map(|()| if id == Cmd::Undo { Message::Undo } else { Message::Redo }), state.err().unwrap_or_default())
+            }
+            Cmd::MarkStrip => match current {
+                Some(i) => (
+                    if self.strip[i] { "Unmark Strip Metadata".to_owned() } else { label },
+                    Some(Message::MarkStrip(i, !self.strip[i])),
+                    "",
+                ),
+                None => (label, None, no_pick),
+            },
+            Cmd::EditView => (
+                format!("{}{label}", check(in_edit)),
+                current.filter(|_| !in_edit).map(Message::Edit),
+                if in_edit { "The Edit screen is showing" } else { no_pick },
+            ),
+            Cmd::FocusSearch => (
+                label,
+                (!in_edit).then_some(Message::FocusSearch),
+                "The search field is in the library; go back to it first",
+            ),
+            Cmd::Performance => (label, Some(Message::Panel(self.panel.is_none())), ""),
+        }
+    }
+}

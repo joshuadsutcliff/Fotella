@@ -53,6 +53,7 @@ const USAGE: &str = "usage: fotella <folder> [--index <file.sqlite>] [--thumbs <
      folder=<n>|all,search=<text>,rotate=left|right,hold,clear,library,tab=basic|tuning|effects,edit,back,stay,\
      labels=on|off,captions=on|off,prefs,window=<W>x<H>|full,screenshot=<file.png>,\
      perf,perf=backend:auto|cpu|gpu,perf=budget:<MiB>|default,perf=workers:<n>|default,panel=open|close,\
+     menu,menu=file|edit|view|folder|picture|create|tools|help|settings|none,wait=<ms>,\
      filllight=<0..1>,highlights=<-1..1>,shadows=<-1..1>,colortemperature=<-1..1>,sharpen=<0..2>,sepia=<0..1>,\
      saturation=<0..2>,tint=<rrggbb>:<0..1>,filteredbw=<rrggbb>:<0..1>,focalbw=<0..1>:<size>:<sharpness>:<cx>:<cy>,softfocus=<0..1>:<size>:<sharpness>:<cx>:<cy>,glow=<0..1>:<radius>,graduatedtint=<rrggbb>:<0..1>:<shade>:<feather>:<split>,filmgrain=<0..1>[:<seed>],neutral=<x>:<y>,reset=<op>,drag=<op>:<value>,\
      effect=sharpen|sepia|bw|warmify|filmgrain|tint|saturation|softfocus|glow|filteredbw|focalbw|graduatedtint]";

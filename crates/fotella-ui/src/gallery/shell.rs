@@ -22,9 +22,10 @@ use iced::widget::{
 };
 use iced::{mouse, Alignment, Color, ContentFit, Element, Length};
 
+use super::commands::{command_row, listed, Cmd, Shortcut};
 use super::{
     date_label, file_name, photos, Gallery, MenuId, Message, Slot, CELL_DEFAULT, CELL_MAX,
-    CELL_MIN, GRID_ID,
+    CELL_MIN, GRID_ID, SEARCH_ID,
 };
 use crate::edit::RotateDir;
 use crate::icons::{icon, Glyph};
@@ -40,10 +41,18 @@ pub(super) const NO_WEB: &str = "fotella has no web services";
 const NO_STARS: &str = "Stars have no model yet";
 const NO_PEOPLE: &str = "No face recognition yet";
 const NO_PLACES: &str = "No places yet; geotags are not read";
-const NO_TAGS: &str = "Tags have no model yet";
+pub(super) const NO_TAGS: &str = "Tags have no model yet";
 const NO_INFO: &str = "The properties panel is not built yet";
 
-const MENUS: [(MenuId, &str); 8] = [
+/// One row of a menu: an item, enabled with what it does or disabled with
+/// the reason shown on hover, with the shortcut the command table gives it,
+/// or a separator.
+pub(super) enum MenuEntry {
+    Item(String, Option<Message>, &'static str, Option<Shortcut>),
+    Sep,
+}
+
+pub(super) const MENUS: [(MenuId, &str); 8] = [
     (MenuId::File, "File"),
     (MenuId::Edit, "Edit"),
     (MenuId::View, "View"),
@@ -125,7 +134,53 @@ impl Gallery {
                 .on_press(Message::About(false)),
             ));
         }
+        if self.shortcuts {
+            layers = layers.push(self.shortcuts_window());
+        }
         layers.into()
+    }
+
+    /// Help > Keyboard Shortcuts: the command table's bound rows, under
+    /// their menu's heading, label left and keys right. Closed by Escape,
+    /// its Close button or a click anywhere, as the About box is.
+    fn shortcuts_window(&self) -> Element<'_, Message> {
+        let m = self.m();
+        let mut list = column![text("Keyboard Shortcuts").size(m.text.title + 4.0)].spacing(m.pad);
+        let mut group = "";
+        for (g, label, keys) in listed() {
+            if g != group {
+                group = g;
+                list = list.push(space().height(m.pad));
+                list = list.push(text(g).size(m.text.body).color(theme::FAINT));
+            }
+            list = list.push(
+                row![
+                    text(label).size(m.text.body).width(Length::Fill),
+                    text(keys).size(m.text.body),
+                ]
+                .spacing(m.gutter * 2.0),
+            );
+        }
+        list = list.push(space().height(m.pad));
+        list = list.push(
+            button(text("Close").size(m.text.body))
+                .style(theme::raised)
+                .padding([m.pad * 0.5, m.pad * 2.0])
+                .on_press(Message::Shortcuts(false)),
+        );
+        opaque(
+            mouse_area(
+                container(
+                    container(list)
+                        .width(m.menu_list_w * 1.5)
+                        .padding(m.gutter * 2.0)
+                        .style(theme::popup),
+                )
+                .center(Length::Fill)
+                .style(|_| container::Style::default().background(theme::SCRIM)),
+            )
+            .on_press(Message::Shortcuts(false)),
+        )
     }
 
     /// A one-pixel line in Picasa's rule grey.
@@ -138,17 +193,22 @@ impl Gallery {
     fn menu_bar(&self) -> Element<'_, Message> {
         let m = self.m();
         let titles = MENUS.iter().map(|&(id, name)| {
-            button(text(name).size(m.text.body).width(Length::Fill).center())
-                .width(m.menu_w)
-                .height(Length::Fill)
-                .padding(0)
-                .style(if self.menu == Some(id) {
-                    theme::tool_on
-                } else {
-                    theme::tool
-                })
-                .on_press(Message::Menu(Some(id)))
-                .into()
+            // The click toggles the title's menu; the pointer entering it
+            // while another menu is open switches to it.
+            mouse_area(
+                button(text(name).size(m.text.body).width(Length::Fill).center())
+                    .width(m.menu_w)
+                    .height(Length::Fill)
+                    .padding(0)
+                    .style(if self.menu == Some(id) {
+                        theme::tool_on
+                    } else {
+                        theme::tool
+                    })
+                    .on_press(Message::Menu(Some(id))),
+            )
+            .on_enter(Message::MenuHover(id))
+            .into()
         });
         band(
             row(titles)
@@ -163,10 +223,10 @@ impl Gallery {
     /// Picture and Create were not captured; theirs follow Picasa 3.9's
     /// context menu and are marked so in the layout spec. fotella's own
     /// additions (album export, the metadata choice, undo and redo, full
-    /// screen) sit with the group they belong to.
-    fn menu_list(&self, menu: MenuId) -> Element<'_, Message> {
+    /// screen) sit with the group they belong to. The menu draws from this
+    /// table and the keyboard walks it, so both agree on what is enabled.
+    pub(super) fn menu_entries(&self, menu: MenuId) -> Vec<MenuEntry> {
         let n = self.config.entries.len();
-        let (undo, redo) = self.history_state();
         let current = self.current();
         let in_edit = self.lightbox.is_some();
         let no_pick = "Select a photo first";
@@ -184,23 +244,31 @@ impl Gallery {
             })
             .then_some(Message::Rotate(dir))
         };
-        let item = |label: &str, on: Option<Message>, why: &'static str| self.item(label, on, why);
-        let sep = || self.separator();
-        let items: Vec<Element<'_, Message>> = match menu {
+        let item = |label: &str, on: Option<Message>, why: &'static str| {
+            MenuEntry::Item(label.to_owned(), on, why, None)
+        };
+        // An item the command table owns: its label, state and shortcut
+        // come from the table, so the key runs what the item runs.
+        let cmd = |id: Cmd| {
+            let (label, on, why) = self.command(id);
+            MenuEntry::Item(label, on, why, command_row(id).keys.first().copied())
+        };
+        let sep = || MenuEntry::Sep;
+        match menu {
             MenuId::File => vec![
-                item("New Album...    Ctrl+N", None, NO_ALBUMS),
+                cmd(Cmd::NewAlbum),
                 sep(),
                 item("Add Folder to Picasa...", None, "fotella shows the folder it was opened on"),
-                item("Add File to Picasa...    Ctrl+O", None, "fotella shows the folder it was opened on"),
-                item("Import From...    Ctrl+M", None, "No import engine yet"),
+                cmd(Cmd::AddFile),
+                cmd(Cmd::ImportFrom),
                 item("Import from Picasa Web Albums...", None, NO_WEB),
                 sep(),
-                item("Open File(s) in an Editor    Ctrl+Shift+O", None, "No external editor hand-off yet"),
+                cmd(Cmd::OpenInEditor),
                 sep(),
                 item("Move to New Folder...", None, "Moving photos is not built yet"),
-                item("Rename...    F2", None, "Renaming photos is not built yet"),
+                cmd(Cmd::Rename),
                 sep(),
-                item("Save    Ctrl+S", None, "Edits save themselves to .picasa.ini as you make them"),
+                cmd(Cmd::Save),
                 item("Revert", None, "No revert yet; Undo walks back one edit at a time"),
                 sep(),
                 item("Save As...", None, "Use Export Picture to Folder"),
@@ -221,22 +289,22 @@ impl Gallery {
                     "",
                 ),
                 sep(),
-                item("Locate on Disk    Ctrl+Enter", None, "Revealing files is not built yet"),
-                item("Delete from Disk    Delete", None, "Deleting photos is not built yet"),
+                cmd(Cmd::LocateOnDisk),
+                cmd(Cmd::DeleteFromDisk),
                 sep(),
-                item("Print...    Ctrl+P", None, "No print engine yet"),
-                item("E-Mail...    Ctrl+E", None, NO_WEB),
+                cmd(Cmd::Print),
+                cmd(Cmd::Email),
                 item("Order Prints...", None, NO_WEB),
                 sep(),
-                item("Exit", Some(Message::Exit), ""),
+                cmd(Cmd::Quit),
             ],
             MenuId::Edit => vec![
-                item("Undo    Cmd+Z", undo.ok().map(|()| Message::Undo), undo.err().unwrap_or_default()),
-                item("Redo    Cmd+Shift+Z", redo.ok().map(|()| Message::Redo), redo.err().unwrap_or_default()),
+                cmd(Cmd::Undo),
+                cmd(Cmd::Redo),
                 sep(),
-                item("Cut    Ctrl+X", None, "Moving photos is not built yet"),
-                item("Copy    Ctrl+C", None, "No clipboard support yet"),
-                item("Paste    Ctrl+V", None, "No clipboard support yet"),
+                cmd(Cmd::Cut),
+                cmd(Cmd::Copy),
+                cmd(Cmd::Paste),
                 sep(),
                 item("Copy All Effects", None, "Copying edits between photos is not built yet"),
                 item("Paste All Effects", None, "Copying edits between photos is not built yet"),
@@ -244,23 +312,16 @@ impl Gallery {
                 item("Copy Text", None, "Captions are not stored yet"),
                 item("Paste Text", None, "Captions are not stored yet"),
                 sep(),
-                item("Select All    Ctrl+A", None, "Selecting several photos is not built yet"),
+                cmd(Cmd::SelectAll),
                 item("Select Starred", None, NO_STARS),
-                item("Invert Selection    Ctrl+I", None, "Selecting several photos is not built yet"),
+                cmd(Cmd::InvertSelection),
                 item(
                     "Clear Selection",
                     (!in_edit && self.selected.is_some()).then_some(Message::Deselect),
                     if in_edit { "Go back to the library first" } else { "Nothing is selected" },
                 ),
                 sep(),
-                match current {
-                    Some(i) => item(
-                        if self.strip[i] { "Unmark Strip Metadata    M" } else { "Mark to Strip Metadata    M" },
-                        Some(Message::MarkStrip(i, !self.strip[i])),
-                        "",
-                    ),
-                    None => item("Mark to Strip Metadata    M", None, no_pick),
-                },
+                cmd(Cmd::MarkStrip),
             ],
             MenuId::View => vec![
                 item(&format!("{}Library View", check(!in_edit)), in_edit.then_some(Message::Close), "The library is showing"),
@@ -270,20 +331,16 @@ impl Gallery {
                     Some(Message::Zoom(CELL_DEFAULT)),
                     "",
                 ),
-                item(
-                    &format!("{}Edit View    Enter", check(in_edit)),
-                    current.filter(|_| !in_edit).map(Message::Edit),
-                    if in_edit { "The Edit screen is showing" } else { no_pick },
-                ),
+                cmd(Cmd::EditView),
                 sep(),
                 item("Properties", None, NO_INFO),
-                item("Tags    Ctrl+T", None, NO_TAGS),
+                cmd(Cmd::Tags),
                 item("People", None, NO_PEOPLE),
                 item("Places", None, NO_PLACES),
                 item("Show Edit Controls", None, "The Edit screen always shows its controls"),
                 sep(),
-                item("Slideshow    Ctrl+4", None, "No slideshow yet"),
-                item("Timeline    Ctrl+5", None, "No timeline yet"),
+                cmd(Cmd::Slideshow),
+                cmd(Cmd::Timeline),
                 sep(),
                 item("Search Options", None, "Search matches file names and captions only"),
                 item("Small Pictures", None, "No small-picture filter yet"),
@@ -291,7 +348,7 @@ impl Gallery {
                 sep(),
                 item("Use Color Management", None, "No display colour management yet"),
                 item(
-                    if self.fullscreen { "Display Mode: Exit Full Screen" } else { "Display Mode: Full Screen" },
+                    &format!("{}Display Mode: Full Screen", check(self.fullscreen)),
                     Some(Message::FullScreen),
                     "",
                 ),
@@ -361,8 +418,8 @@ impl Gallery {
                 item("Options...", None, "No options dialog yet; the toolbar settings menu's Performance... panel holds the settings"),
             ],
             MenuId::Help => vec![
-                item("Help Contents and Index    F1", None, "No help pages yet"),
-                item("Keyboard Shortcuts", None, "No shortcut list yet"),
+                cmd(Cmd::HelpContents),
+                item("Keyboard Shortcuts", Some(Message::Shortcuts(true)), ""),
                 sep(),
                 item("Picasa Forums", None, NO_WEB),
                 item("Online ReadMe", None, NO_WEB),
@@ -386,9 +443,22 @@ impl Gallery {
                     "",
                 ),
                 sep(),
-                item("Performance...    Cmd+,", Some(Message::Panel(true)), ""),
+                cmd(Cmd::Performance),
             ],
-        };
+        }
+    }
+
+    fn menu_list(&self, menu: MenuId) -> Element<'_, Message> {
+        let items = self
+            .menu_entries(menu)
+            .into_iter()
+            .enumerate()
+            .map(|(i, entry)| match entry {
+                MenuEntry::Item(label, on, why, keys) => {
+                    self.item(&label, keys, on, why, self.menu_cursor == Some(i))
+                }
+                MenuEntry::Sep => self.separator(),
+            });
         let m = self.m();
         // The menu fits the window: a short window scrolls it.
         let max_h = (self.window.height - m.menu_h - m.gutter).max(m.row_h * 4.0);
@@ -451,6 +521,7 @@ impl Gallery {
                     Position::Bottom
                 ),
                 text_input("", &self.search)
+                    .id(SEARCH_ID)
                     .on_input(Message::Search)
                     .size(m.text.body)
                     .padding([m.pad * 0.5, m.pad]),
@@ -1118,17 +1189,37 @@ impl Gallery {
     }
 
     /// A menu item: picks `on` and closes the menu, or is disabled with `why`.
-    fn item<'a>(&self, label: &str, on: Option<Message>, why: &'a str) -> Element<'a, Message> {
+    /// `lit` is the keyboard highlight, drawn as the pointer's hover is.
+    fn item<'a>(
+        &self,
+        label: &str,
+        keys: Option<Shortcut>,
+        on: Option<Message>,
+        why: &'a str,
+        lit: bool,
+    ) -> Element<'a, Message> {
         let m = self.m();
         let enabled = on.is_some();
+        // The label on the left, the shortcut right-aligned in its own
+        // column, as Picasa's menus lay them out. Every item fills the
+        // menu's fixed width, so the column lines up down the menu.
         let b = button(
-            text(label.to_owned())
-                .size(m.text.body)
-                .wrapping(text::Wrapping::None),
+            row![
+                text(label.to_owned())
+                    .size(m.text.body)
+                    .wrapping(text::Wrapping::None),
+                space().width(Length::Fill),
+                text(keys.map(Shortcut::text).unwrap_or_default())
+                    .size(m.text.body)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(m.gutter),
         )
         .width(Length::Fill)
         .padding([(m.row_h - m.text.body * 1.3) / 2.0, m.gutter])
-        .style(theme::menu_item)
+        .style(move |t, status| {
+            theme::menu_item(t, if lit { button::Status::Hovered } else { status })
+        })
         .on_press_maybe(on.map(|msg| Message::Pick(Box::new(msg))));
         if enabled {
             b.into()
@@ -1167,7 +1258,7 @@ pub(super) fn band<'a>(
         .into()
 }
 
-fn check(on: bool) -> &'static str {
+pub(super) fn check(on: bool) -> &'static str {
     if on {
         "\u{2713}  "
     } else {

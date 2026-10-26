@@ -165,6 +165,15 @@ pub enum EditStep {
     Perf(Option<PerfSet>),
     /// Open or close the settings panel (`panel=open|close`).
     Panel(bool),
+    /// `menu` prints which menu is open and the menu bar's geometry;
+    /// `menu=<file|edit|view|folder|picture|create|tools|help|settings>`
+    /// presses that title as a click does, and `menu=none` closes the open
+    /// menu. Then prints.
+    Menu(Option<String>),
+    /// Keep the window open and idle for this many milliseconds
+    /// (`wait=<ms>`), then carry on with the script. Real input arriving in
+    /// the meantime is handled as usual.
+    Wait(u64),
     /// Move one of the Edit screen's sliders to this value and release it:
     /// `filllight=`, `highlights=`, `shadows=`, `colortemperature=`,
     /// `sharpen=`, `sepia=` or `saturation=`, within the op's bounds.
@@ -371,6 +380,21 @@ impl EditStep {
                 None if t == "stay" => Ok(EditStep::Stay),
                 None if t == "prefs" => Ok(EditStep::Prefs),
                 None if t == "perf" => Ok(EditStep::Perf(None)),
+                None if t == "menu" => Ok(EditStep::Menu(None)),
+                Some(("menu", v))
+                    if [
+                        "file", "edit", "view", "folder", "picture", "create", "tools", "help",
+                        "settings", "none",
+                    ]
+                    .contains(&v) =>
+                {
+                    Ok(EditStep::Menu(Some(v.to_owned())))
+                }
+                Some(("menu", v)) => Err(format!("bad menu {v}")),
+                Some(("wait", v)) => v
+                    .parse()
+                    .map(EditStep::Wait)
+                    .map_err(|_| format!("bad wait {v}; want milliseconds")),
                 Some(("perf", v)) => PerfSet::parse(v).map(|p| EditStep::Perf(Some(p))),
                 Some(("panel", "open")) => Ok(EditStep::Panel(true)),
                 Some(("panel", "close")) => Ok(EditStep::Panel(false)),

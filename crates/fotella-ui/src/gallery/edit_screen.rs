@@ -118,9 +118,17 @@ impl Gallery {
         c.extend(EditTab::ALL.map(|t| on(t.label())));
         c.extend(MORE_TABS.map(|(n, why, _)| off(n, why)));
         c.extend(BASIC.map(|(n, why)| {
+            // The tiles `basic_fixes` gives a press, live under the same
+            // condition it draws them with; keep the two lists in step.
             if matches!(
                 n,
-                "Redeye" | "Retouch" | "Text" | "Auto Contrast" | "Auto Color"
+                "Crop"
+                    | "Straighten"
+                    | "Redeye"
+                    | "Retouch"
+                    | "Text"
+                    | "Auto Contrast"
+                    | "Auto Color"
             ) {
                 maybe(n, editable && lb.base.is_some(), why)
             } else {

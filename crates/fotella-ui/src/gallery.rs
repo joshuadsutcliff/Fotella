@@ -75,11 +75,14 @@ use crate::metrics::{Metrics, DEFAULT_WINDOW};
 use crate::photo_grid::{CellSource, HeaderAction, Press, SectionHeader, Thumb, Tile, Visible};
 use crate::prefs::Presentation;
 
+mod commands;
 mod edit_screen;
 mod settings_panel;
 mod shell;
 
 const GRID_ID: &str = "gallery-grid";
+/// The library toolbar's search field, so a shortcut can focus it.
+const SEARCH_ID: &str = "gallery-search";
 const CELL_MIN: f32 = 64.0;
 const CELL_MAX: f32 = 256.0;
 const CELL_DEFAULT: f32 = 160.0;
@@ -432,6 +435,35 @@ enum MenuId {
     Settings,
 }
 
+impl MenuId {
+    const ALL: [MenuId; 9] = [
+        MenuId::File,
+        MenuId::Edit,
+        MenuId::View,
+        MenuId::Folder,
+        MenuId::Picture,
+        MenuId::Create,
+        MenuId::Tools,
+        MenuId::Help,
+        MenuId::Settings,
+    ];
+
+    /// The script's name for the menu.
+    fn key(self) -> &'static str {
+        match self {
+            MenuId::File => "file",
+            MenuId::Edit => "edit",
+            MenuId::View => "view",
+            MenuId::Folder => "folder",
+            MenuId::Picture => "picture",
+            MenuId::Create => "create",
+            MenuId::Tools => "tools",
+            MenuId::Help => "help",
+            MenuId::Settings => "settings",
+        }
+    }
+}
+
 /// What an export over several photos was for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Batch {
@@ -724,11 +756,20 @@ enum Message {
     AlbumDone(Batch, Vec<AlbumResult>),
     /// Open a menu, or close the open one.
     Menu(Option<MenuId>),
+    /// The pointer entered a menu-bar title: with another menu open, that
+    /// title's menu opens in its place, as Picasa 3.9's system menus do.
+    MenuHover(MenuId),
+    /// A scripted `wait=` has run its time.
+    ScriptWake,
     /// A menu item: close the menu, then act.
     Pick(Box<Message>),
     Exit,
     FullScreen,
     About(bool),
+    /// Open (true) or close (false) the Keyboard Shortcuts window.
+    Shortcuts(bool),
+    /// Put the keyboard focus in the library's search field.
+    FocusSearch,
     Search(String),
     /// Select a folder in the left panel, or every folder.
     PickFolder(Option<usize>),
@@ -824,7 +865,14 @@ struct Gallery {
     /// File facts for the current photo, by entry index.
     facts: Option<(usize, Arc<Facts>)>,
     menu: Option<MenuId>,
+    /// The open menu's keyboard highlight: an index into its entries, always
+    /// an enabled item when set.
+    menu_cursor: Option<usize>,
+    /// A scripted `wait=` is running: the script holds until it ends.
+    script_wait: bool,
     about: bool,
+    /// The Keyboard Shortcuts window is open.
+    shortcuts: bool,
     fullscreen: bool,
     /// The photo tray's held photos, entry indices in the order held.
     held: Vec<usize>,
@@ -943,7 +991,10 @@ impl Gallery {
             window: config_window,
             facts: None,
             menu: None,
+            menu_cursor: None,
+            script_wait: false,
             about: false,
+            shortcuts: false,
             fullscreen: false,
             held: Vec::new(),
             turns: vec![0; n],
@@ -1397,23 +1448,32 @@ impl Gallery {
                 self.render()
             }
             Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-                let ch = |s: &str| matches!(&key, Key::Character(c) if c.eq_ignore_ascii_case(s));
-                let edit_key = modifiers.command();
-                if edit_key && ch(",") {
-                    self.update(Message::Panel(self.panel.is_none()))
-                } else if let Some(row) = self.panel {
-                    self.panel_key(row, &key)
-                } else if edit_key && ch("z") && !modifiers.shift() {
-                    self.undo()
-                } else if edit_key && (ch("z") || ch("y")) {
-                    self.redo()
-                } else if ch("m") && !modifiers.command() && self.lightbox.is_none() {
-                    if let Some(i) = self.selected {
-                        self.strip[i] = !self.strip[i];
+                // Shortcuts dispatch from the command table and run what
+                // their menu item runs; a disabled one does nothing. The
+                // table's screen keys (Enter) and the navigation keys go to
+                // on_key, which consults an open menu first. A focused text
+                // field takes its keys before this listener sees them.
+                let hit = commands::find(&key, modifiers);
+                let run = |g: &mut Self, id| match g.command(id).1 {
+                    Some(msg) => g.update(Message::Pick(Box::new(msg))),
+                    None => Task::none(),
+                };
+                if let Some(row) = self.panel {
+                    match hit {
+                        Some(c) if c.id == commands::Cmd::Performance => run(self, c.id),
+                        _ => self.panel_key(row, &key),
+                    }
+                } else if self.shortcuts && self.menu.is_none() {
+                    // The shortcuts window is modal: Escape closes it.
+                    if key == Key::Named(Named::Escape) {
+                        self.shortcuts = false;
                     }
                     Task::none()
                 } else {
-                    self.on_key(&key)
+                    match hit {
+                        Some(c) if !c.screen => run(self, c.id),
+                        _ => self.on_key(&key),
+                    }
                 }
             }
             Message::Key(_) => Task::none(),
@@ -1910,10 +1970,27 @@ impl Gallery {
             }
             Message::Menu(m) => {
                 self.menu = if self.menu == m { None } else { m };
+                self.menu_cursor = None;
                 Task::none()
+            }
+            Message::MenuHover(id) => {
+                // Only a menu-bar menu already open moves with the pointer;
+                // the toolbar gear's menu, and the gear as a target, do not.
+                if let Some(open) = self.menu {
+                    if open != id && open != MenuId::Settings && id != MenuId::Settings {
+                        self.menu = Some(id);
+                        self.menu_cursor = None;
+                    }
+                }
+                Task::none()
+            }
+            Message::ScriptWake => {
+                self.script_wait = false;
+                self.script_idle()
             }
             Message::Pick(m) => {
                 self.menu = None;
+                self.menu_cursor = None;
                 self.update(*m)
             }
             Message::Exit => {
@@ -1933,6 +2010,11 @@ impl Gallery {
                 self.about = on;
                 Task::none()
             }
+            Message::Shortcuts(on) => {
+                self.shortcuts = on;
+                Task::none()
+            }
+            Message::FocusSearch => operation::focus(SEARCH_ID),
             Message::Search(q) => {
                 self.search = q;
                 self.filter_changed()
@@ -3276,6 +3358,7 @@ impl Gallery {
     fn script_idle(&mut self) -> Task<Message> {
         // Back to Library leaves no photo open, and the script carries on.
         let busy = self.album_running
+            || self.script_wait
             || self.await_resize
             || self.settle > 0
             || self.shot.is_some()
@@ -3591,6 +3674,34 @@ impl Gallery {
                 println!("EDIT panel open={}", self.panel.is_some());
                 self.script_idle()
             }
+            EditStep::Menu(press) => {
+                if let Some(name) = press {
+                    // A title press toggles, as a click does; `none` closes.
+                    let id = MenuId::ALL.into_iter().find(|id| id.key() == name);
+                    let _ = self.update(Message::Menu(id));
+                }
+                let m = &self.metrics;
+                println!(
+                    "EDIT menu open={} cursor={} window={}x{} gutter={} menu_w={} menu_h={}",
+                    self.menu.map_or("none", MenuId::key),
+                    self.menu_cursor.map_or("none".into(), |i| i.to_string()),
+                    self.window.width,
+                    self.window.height,
+                    m.gutter,
+                    m.menu_w,
+                    m.menu_h
+                );
+                self.script_idle()
+            }
+            EditStep::Wait(ms) => {
+                self.script_wait = true;
+                let (tx, rx) = oneshot::channel();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                    let _ = tx.send(());
+                });
+                Task::perform(rx, |_| Message::ScriptWake)
+            }
             EditStep::Prefs => {
                 let m = &self.metrics;
                 println!(
@@ -3719,6 +3830,17 @@ impl Gallery {
         let Key::Named(named) = key else {
             return Task::none();
         };
+        // An open menu is consulted first: it takes Escape, the arrows and
+        // Enter before the open photo or the grid does.
+        if self.menu.is_some() {
+            if let Some(t) = self.menu_key(*named) {
+                return t;
+            }
+        } else if *named == Named::F10 {
+            self.menu = Some(MenuId::File);
+            self.menu_cursor = self.menu_next(MenuId::File, None, true);
+            return Task::none();
+        }
         match (named, self.lightbox.is_some()) {
             (Named::Escape, true) if self.retouch_pending() => match self.lightbox.as_mut() {
                 Some(lb) => {
@@ -3729,9 +3851,15 @@ impl Gallery {
                 }
                 None => Task::none(),
             },
+            // Escape closes what is on top: the menu (above), then the
+            // About box, then the photo.
+            (Named::Escape, _) if self.about => {
+                self.about = false;
+                Task::none()
+            }
             (Named::Escape, true) => self.close(),
             (Named::Escape, false) => {
-                (self.menu, self.about) = (None, false);
+                self.menu = None;
                 Task::none()
             }
             (Named::ArrowLeft, _) => self.step(-1),
@@ -3741,6 +3869,74 @@ impl Gallery {
             (Named::Enter, false) => self.selected.map_or_else(Task::none, |i| self.open(i)),
             _ => Task::none(),
         }
+    }
+
+    /// A key while a menu is open: Escape or F10 closes it, Left and Right
+    /// move along the menu bar (wrapping), Up and Down move the highlight
+    /// through the enabled items (wrapping, skipping separators and
+    /// disabled items), and Enter picks the highlighted item. Other keys are
+    /// left to the screen.
+    fn menu_key(&mut self, named: Named) -> Option<Task<Message>> {
+        let open = self.menu?;
+        match named {
+            Named::Escape | Named::F10 => {
+                (self.menu, self.menu_cursor) = (None, None);
+            }
+            Named::ArrowLeft | Named::ArrowRight if open != MenuId::Settings => {
+                let n = shell::MENUS.len();
+                let at = shell::MENUS.iter().position(|(id, _)| *id == open)?;
+                let to = if named == Named::ArrowRight {
+                    (at + 1) % n
+                } else {
+                    (at + n - 1) % n
+                };
+                let id = shell::MENUS[to].0;
+                self.menu = Some(id);
+                self.menu_cursor = self.menu_next(id, None, true);
+            }
+            // The gear's menu is not on the menu bar: nothing to move to.
+            Named::ArrowLeft | Named::ArrowRight => {}
+            Named::ArrowDown | Named::ArrowUp => {
+                self.menu_cursor = self.menu_next(open, self.menu_cursor, named == Named::ArrowDown);
+            }
+            Named::Enter => {
+                let picked = self.menu_cursor.and_then(|i| {
+                    match self.menu_entries(open).into_iter().nth(i)? {
+                        shell::MenuEntry::Item(_, on, _, _) => on,
+                        shell::MenuEntry::Sep => None,
+                    }
+                });
+                if let Some(msg) = picked {
+                    return Some(self.update(Message::Pick(Box::new(msg))));
+                }
+            }
+            _ => return None,
+        }
+        Some(Task::none())
+    }
+
+    /// The next enabled item of `menu` after `from` (before it, going up),
+    /// wrapping; from nothing, the first (or last). None if none is enabled.
+    fn menu_next(&self, menu: MenuId, from: Option<usize>, down: bool) -> Option<usize> {
+        let enabled: Vec<usize> = self
+            .menu_entries(menu)
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| matches!(e, shell::MenuEntry::Item(_, Some(_), _, _)))
+            .map(|(i, _)| i)
+            .collect();
+        let pos = from.and_then(|f| enabled.iter().position(|&i| i == f));
+        let n = enabled.len();
+        if n == 0 {
+            return None;
+        }
+        let to = match (pos, down) {
+            (None, true) => 0,
+            (None, false) => n - 1,
+            (Some(p), true) => (p + 1) % n,
+            (Some(p), false) => (p + n - 1) % n,
+        };
+        Some(enabled[to])
     }
 
     /// Move the selection, or the lightbox, by `delta` through the shown
@@ -3937,6 +4133,8 @@ impl Gallery {
     }
 
     fn close(&mut self) -> Task<Message> {
+        // Leaving the photo leaves no menu open over the library.
+        (self.menu, self.menu_cursor) = (None, None);
         self.commit();
         let Some(lb) = self.lightbox.take() else {
             return Task::none();
@@ -7276,5 +7474,388 @@ mod tests {
         let _ = g.close();
         let s = governor.snapshot();
         assert!(s.is_settled(), "the preview leaves no lease open: {s:?}");
+    }
+
+    /// A gallery over `n` photos that load no pixels and keep no edits.
+    fn menu_gallery(n: usize) -> Gallery {
+        Gallery::new(Config {
+            title: String::new(),
+            entries: (0..n)
+                .map(|i| Entry {
+                    path: format!("{i}.png").into(),
+                    caption: format!("{i}.png"),
+                })
+                .collect(),
+            folders: Vec::new(),
+            loader: Arc::new(Budgeted(std::sync::Mutex::new(64))),
+            edits: Arc::new(NoEdits),
+            workers: 1,
+            smoke: false,
+            edit_script: Vec::new(),
+            prefs_path: None,
+            performance: Performance::default(),
+            window: None,
+            snapshot: None,
+            display: None,
+        })
+        .0
+    }
+
+    /// A1: with a menu-bar menu open, the pointer entering another title
+    /// opens that menu instead; the click still toggles its own title.
+    #[test]
+    fn hovering_a_different_title_switches_the_open_menu() {
+        let mut g = menu_gallery(0);
+        let _ = g.update(Message::Menu(Some(MenuId::File)));
+        let _ = g.update(Message::MenuHover(MenuId::Edit));
+        assert_eq!(g.menu, Some(MenuId::Edit), "a hover on another title switches to it");
+
+        // The click still toggles: the open title closes on its own click.
+        let _ = g.update(Message::Menu(Some(MenuId::File)));
+        let _ = g.update(Message::Menu(Some(MenuId::File)));
+        assert_eq!(g.menu, None);
+    }
+
+    /// A1: entering the open title keeps its menu open.
+    #[test]
+    fn hovering_the_open_title_keeps_it_open() {
+        let mut g = menu_gallery(0);
+        let _ = g.update(Message::Menu(Some(MenuId::Edit)));
+        let _ = g.update(Message::MenuHover(MenuId::Edit));
+        assert_eq!(g.menu, Some(MenuId::Edit), "a hover on the open title keeps it open");
+    }
+
+    /// A1: with no menu open, hovering a title opens nothing.
+    #[test]
+    fn hovering_with_no_menu_open_opens_nothing() {
+        let mut g = menu_gallery(0);
+        let _ = g.update(Message::MenuHover(MenuId::Edit));
+        assert_eq!(g.menu, None, "a hover with no menu open opens nothing");
+    }
+
+    /// A1: the toolbar gear is not a hover target, and its open menu
+    /// ignores the menu bar's hover.
+    #[test]
+    fn hovering_is_ignored_for_the_gear_menu() {
+        let mut g = menu_gallery(0);
+        let _ = g.update(Message::Menu(Some(MenuId::Edit)));
+        let _ = g.update(Message::MenuHover(MenuId::Settings));
+        assert_eq!(g.menu, Some(MenuId::Edit), "the gear is not a hover target");
+
+        let _ = g.update(Message::Menu(Some(MenuId::Settings)));
+        assert_eq!(g.menu, Some(MenuId::Settings));
+        let _ = g.update(Message::MenuHover(MenuId::File));
+        assert_eq!(g.menu, Some(MenuId::Settings), "the gear's menu ignores the menu bar's hover");
+    }
+
+    /// With a photo open and a menu open, Escape closes the menu and leaves
+    /// the photo; a second Escape closes the photo; closing the photo by any
+    /// path leaves no menu open.
+    #[test]
+    fn escape_closes_an_open_menu_before_the_photo() {
+        let mut g = menu_gallery(1);
+        let _ = g.open(0);
+        assert!(g.lightbox.is_some());
+        let _ = g.update(Message::Menu(Some(MenuId::File)));
+        let _ = g.update(press(Key::Named(Named::Escape), false));
+        assert_eq!(g.menu, None, "Escape closes the menu");
+        assert!(g.lightbox.is_some(), "and leaves the photo open");
+        let _ = g.update(press(Key::Named(Named::Escape), false));
+        assert!(g.lightbox.is_none(), "with no menu open, Escape closes the photo");
+
+        let _ = g.open(0);
+        let _ = g.update(Message::Menu(Some(MenuId::View)));
+        let _ = g.update(Message::Close);
+        assert!(g.lightbox.is_none());
+        assert_eq!(g.menu, None, "the close path clears the menu");
+    }
+
+    /// The labels of `menu`'s enabled items, in order.
+    fn enabled_items(g: &Gallery, menu: MenuId) -> Vec<(usize, String)> {
+        g.menu_entries(menu)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, e)| match e {
+                shell::MenuEntry::Item(label, Some(_), _, _) => Some((i, label)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A2: F10 opens File with its first enabled item highlighted; Up and
+    /// Down walk only the enabled items and wrap; Left and Right move along
+    /// the menu bar and wrap; Enter picks the highlighted item.
+    #[test]
+    fn the_keyboard_walks_the_menus_and_skips_disabled_items() {
+        let key = |n| press(Key::Named(n), false);
+        let mut g = menu_gallery(0);
+        let _ = g.update(key(Named::F10));
+        assert_eq!(g.menu, Some(MenuId::File));
+        // With no photos, File's enabled items are the metadata choice and Exit.
+        let live = enabled_items(&g, MenuId::File);
+        let labels: Vec<&str> = live
+            .iter()
+            .map(|(_, l)| l.trim_start_matches('\u{2713}').trim())
+            .collect();
+        assert_eq!(labels, ["Keep Metadata on Export", "Exit"]);
+        assert_eq!(g.menu_cursor, Some(live[0].0), "the first enabled item, past the disabled ones");
+        let _ = g.update(key(Named::ArrowDown));
+        assert_eq!(g.menu_cursor, Some(live[1].0));
+        let _ = g.update(key(Named::ArrowDown));
+        assert_eq!(g.menu_cursor, Some(live[0].0), "Down wraps to the top");
+        let _ = g.update(key(Named::ArrowUp));
+        assert_eq!(g.menu_cursor, Some(live[1].0), "Up wraps to the bottom");
+        let _ = g.update(key(Named::ArrowUp));
+
+        // Enter picks the highlighted item and closes the menu.
+        let before = g.keep_metadata;
+        let _ = g.update(key(Named::Enter));
+        assert_eq!(g.keep_metadata, !before, "Enter ran Keep Metadata on Export");
+        assert_eq!((g.menu, g.menu_cursor), (None, None));
+
+        // Left from File wraps to Help; Right comes back to File.
+        let _ = g.update(key(Named::F10));
+        let _ = g.update(key(Named::ArrowLeft));
+        assert_eq!(g.menu, Some(MenuId::Help));
+        let help = enabled_items(&g, MenuId::Help);
+        assert_eq!(g.menu_cursor, help.first().map(|(i, _)| *i));
+        let _ = g.update(key(Named::ArrowRight));
+        let _ = g.update(key(Named::ArrowRight));
+        assert_eq!(g.menu, Some(MenuId::Edit));
+        // A menu with nothing enabled highlights nothing, and Enter does nothing.
+        if enabled_items(&g, MenuId::Edit).is_empty() {
+            assert_eq!(g.menu_cursor, None);
+            let _ = g.update(key(Named::Enter));
+            assert_eq!(g.menu, Some(MenuId::Edit));
+        }
+        let _ = g.update(key(Named::Escape));
+        assert_eq!(g.menu, None);
+    }
+
+    /// The scripted control report and the Basic Fixes tiles agree: with a
+    /// decoded photo, Crop and Straighten are live in both.
+    #[test]
+    fn the_control_report_lists_crop_and_straighten_as_the_tiles_draw_them() {
+        let mut g = menu_gallery(1);
+        let _ = g.open(0);
+        g.lightbox.as_mut().unwrap().base = Some(Arc::new(Decoded {
+            width: 4,
+            height: 4,
+            rgba: vec![128; 4 * 4 * 4],
+            source: None,
+        }));
+        let lb = g.lightbox.as_ref().unwrap();
+        assert!(lb.stack.is_ok());
+        let controls = g.edit_controls(lb);
+        for name in ["Crop", "Straighten"] {
+            let c = controls.iter().find(|c| c.name == name).unwrap();
+            assert_eq!(c.why, None, "{name} is enabled, as its tile is");
+        }
+    }
+
+    /// A press of `key` with Command (Cmd on macOS, Ctrl elsewhere) and
+    /// optionally Shift.
+    fn chord(c: &str, shift: bool) -> Message {
+        let mut m = keyboard::Modifiers::COMMAND;
+        if shift {
+            m |= keyboard::Modifiers::SHIFT;
+        }
+        Message::Key(keyboard::Event::KeyPressed {
+            modified_key: Key::Character(c.into()),
+            key: Key::Character(c.into()),
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: m,
+            text: None,
+            repeat: false,
+        })
+    }
+
+    /// Every menu, in menu-bar order and then the gear's.
+    const ALL_MENUS: [MenuId; 9] = [
+        MenuId::File,
+        MenuId::Edit,
+        MenuId::View,
+        MenuId::Folder,
+        MenuId::Picture,
+        MenuId::Create,
+        MenuId::Tools,
+        MenuId::Help,
+        MenuId::Settings,
+    ];
+
+    /// No two rows of the command table share a shortcut, and every row
+    /// has one.
+    #[test]
+    fn no_two_commands_share_a_shortcut() {
+        let mut seen = Vec::new();
+        for c in &commands::COMMANDS {
+            assert!(!c.keys.is_empty(), "{} has no key", c.label);
+            for k in c.keys {
+                assert!(!seen.contains(k), "{} reuses {}", c.label, k.text());
+                seen.push(*k);
+            }
+        }
+    }
+
+    /// A3: no menu label carries shortcut text of its own; every shortcut a
+    /// menu prints comes from the command table's row for that item, in
+    /// both screens.
+    #[test]
+    fn every_printed_shortcut_comes_from_the_table() {
+        let mut g = menu_gallery(1);
+        for in_edit in [false, true] {
+            if in_edit {
+                let _ = g.open(0);
+            } else {
+                g.selected = Some(0);
+            }
+            for menu in ALL_MENUS {
+                for e in g.menu_entries(menu) {
+                    let shell::MenuEntry::Item(label, _, _, keys) = e else { continue };
+                    assert!(!label.trim_start().contains("    "),"{label:?} still carries inline shortcut text");
+                    if let Some(k) = keys {
+                        let row = commands::COMMANDS
+                            .iter()
+                            .find(|c| c.keys.first() == Some(&k))
+                            .unwrap_or_else(|| panic!("{label:?} prints {} from no row", k.text()));
+                        let bare = label.trim_start_matches('\u{2713}').trim();
+                        assert!(
+                            bare == row.label || row.id == commands::Cmd::MarkStrip,
+                            "{label:?} prints {}'s key",
+                            row.label
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// E2: the bound rows run their command from the keyboard: Cmd+Z undoes
+    /// and Cmd+Shift+Z redoes through the same history the menu reads, M
+    /// marks the current photo in both screens, and Cmd+W closes the photo.
+    #[test]
+    fn bound_shortcuts_run_their_commands() {
+        let mut g = menu_gallery(2);
+        g.selected = Some(1);
+        let _ = g.update(press(Key::Character("m".into()), false));
+        assert!(g.strip[1], "M marks the selected photo");
+        let _ = g.open(1);
+        let _ = g.update(press(Key::Character("m".into()), false));
+        assert!(!g.strip[1], "M works on the open photo too, as its menu item does");
+
+        // Undo and Redo dispatch exactly what their menu items would.
+        for (c, shift, id) in [("z", false, commands::Cmd::Undo), ("z", true, commands::Cmd::Redo), ("y", false, commands::Cmd::Redo)] {
+            let row = commands::find(&Key::Character(c.into()), if shift { keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT } else { keyboard::Modifiers::COMMAND });
+            assert_eq!(row.map(|r| r.id), Some(id));
+            let _ = g.update(chord(c, shift));
+        }
+
+        assert!(g.lightbox.is_some());
+        let _ = g.update(chord("w", false));
+        assert!(g.lightbox.is_none(), "Cmd+W closes the open photo");
+        let (_, on, why) = g.command(commands::Cmd::ClosePhoto);
+        assert!(on.is_none() && !why.is_empty(), "with no photo open, Close Photo is disabled with a reason");
+
+        assert!(matches!(g.command(commands::Cmd::Quit).1, Some(Message::Exit)), "Cmd+Q runs Exit");
+        assert!(matches!(g.command(commands::Cmd::FocusSearch).1, Some(Message::FocusSearch)));
+        assert_eq!(g.update(chord("f", false)).units(), 1, "Cmd+F returns the focus task");
+        let _ = g.open(0);
+        assert!(g.command(commands::Cmd::FocusSearch).1.is_none(), "the Edit screen has no search field");
+        assert_eq!(g.update(chord("f", false)).units(), 0);
+    }
+
+    /// E2 and the honesty rule: Select All is disabled with its reason,
+    /// unbound, and Cmd+A changes nothing.
+    #[test]
+    fn select_all_is_disabled_and_its_key_does_nothing() {
+        let mut g = menu_gallery(3);
+        g.selected = Some(1);
+        let (_, on, why) = g.command(commands::Cmd::SelectAll);
+        assert!(on.is_none());
+        assert_eq!(why, "Selecting several photos is not built yet");
+        assert!(!commands::command_row(commands::Cmd::SelectAll).bound);
+        let _ = g.update(chord("a", false));
+        assert_eq!(g.selected, Some(1));
+        assert_eq!((g.menu, g.lightbox.is_some()), (None, false));
+        // Every unbound row is disabled whatever the state.
+        for c in commands::COMMANDS.iter().filter(|c| !c.bound) {
+            assert!(g.command(c.id).1.is_none(), "{} is unbound but enabled", c.label);
+        }
+    }
+
+    /// A4: Full Screen carries the check mark the other toggles do, on a
+    /// fixed label.
+    #[test]
+    fn full_screen_shows_a_check_mark() {
+        let mut g = menu_gallery(0);
+        let label = |g: &Gallery| {
+            g.menu_entries(MenuId::View)
+                .into_iter()
+                .find_map(|e| match e {
+                    shell::MenuEntry::Item(l, Some(Message::FullScreen), _, _) => Some(l),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(label(&g), "     Display Mode: Full Screen");
+        let _ = g.update(Message::FullScreen);
+        assert_eq!(label(&g), "\u{2713}  Display Mode: Full Screen");
+    }
+
+    /// A10: Help > Keyboard Shortcuts is live and opens the window; the
+    /// window lists exactly the table's bound rows; Escape closes it, after
+    /// an open menu.
+    #[test]
+    fn the_shortcuts_window_lists_the_bound_rows_and_escape_closes_it() {
+        let mut g = menu_gallery(0);
+        let help = g.menu_entries(MenuId::Help);
+        let item = help
+            .into_iter()
+            .find_map(|e| match e {
+                shell::MenuEntry::Item(l, on, _, _) if l == "Keyboard Shortcuts" => Some(on),
+                _ => None,
+            })
+            .unwrap();
+        let _ = g.update(Message::Menu(Some(MenuId::Help)));
+        let _ = g.update(Message::Pick(Box::new(item.expect("the Help item is enabled"))));
+        assert!(g.shortcuts);
+        assert_eq!(g.menu, None);
+
+        let listed: Vec<&str> = commands::listed().into_iter().map(|(_, l, _)| l).collect();
+        let bound: Vec<&str> = commands::COMMANDS.iter().filter(|c| c.bound).map(|c| c.label).collect();
+        assert_eq!(listed, bound);
+        assert!(listed.contains(&"Undo") && !listed.contains(&"Select All"));
+
+        // The window is modal: other shortcuts wait, and Escape closes it.
+        let _ = g.update(press(Key::Named(Named::F10), false));
+        assert_eq!(g.menu, None);
+        let _ = g.update(press(Key::Named(Named::Escape), false));
+        assert!(!g.shortcuts);
+
+        // With a menu open over it (opened by a click), Escape closes the
+        // menu first, then the window.
+        let _ = g.update(Message::Shortcuts(true));
+        let _ = g.update(Message::Menu(Some(MenuId::File)));
+        let _ = g.update(press(Key::Named(Named::Escape), false));
+        assert_eq!((g.menu, g.shortcuts), (None, true));
+        let _ = g.update(press(Key::Named(Named::Escape), false));
+        assert!(!g.shortcuts);
+        let _ = g.update(Message::Shortcuts(true));
+        let _ = g.update(Message::Shortcuts(false));
+        assert!(!g.shortcuts, "the Close button and the click-away close it");
+    }
+
+    /// Escape takes the About box before the open photo.
+    #[test]
+    fn escape_closes_about_before_the_photo() {
+        let mut g = menu_gallery(1);
+        let _ = g.open(0);
+        let _ = g.update(Message::About(true));
+        let _ = g.update(press(Key::Named(Named::Escape), false));
+        assert!(!g.about);
+        assert!(g.lightbox.is_some());
     }
 }
