@@ -12,6 +12,77 @@ The running list. Newest instructions from Josh are at the top of each section, 
         edit-screen paddings and spacings.
   - [ ] Every element checked against the captures.
 - [ ] Icons to replace text buttons throughout, matching the captures.
+- [x] **A1: Menu titles switch on hover while a menu is open** (parity repair, 2026-10-26). Keep click behavior. Add `Message::MenuHover(MenuId)` that sets the target only when another menu is open, the hovered title differs, and it is not the toolbar settings gear. The full-window click-away layer currently sits above the titles; the iced 0.14 hover interaction remains unverified because the sandbox blocked the registry. Put click-away below the menu bar; clicking the open title must still close it. Resolved 2026-10-26: the running proof `scripts/menu-hover-proof.py` showed the titles' hover is not starved with the click-away layer above them, so the layer stays where it is.
+- [x] **Menu Escape defect** (2026-10-26). With a photo open, Escape closes the photo and leaves the menu open because the photo-open arm runs before menu state is consulted and the close path does not clear it; check the open menu before closing the photo rather than reordering the arms. Done 2026-10-26: `on_key` consults the open menu first, `close` clears it; test `escape_closes_an_open_menu_before_the_photo`.
+- [x] **Edit control report defect** (2026-10-26). The script's printed control report lists Crop and Straighten as unavailable while the interface shows them enabled; correct the script output. Done 2026-10-26 in `edit_screen.rs`; test `the_control_report_lists_crop_and_straighten_as_the_tiles_draw_them`.
+
+## Quality of life
+
+The modern items follow in council order. A1 precedes them under Interface, Picasa parity above.
+
+- [ ] `A2` Menu keyboard traversal.
+- [ ] `A3` Right-aligned shortcut column and real bindings. Shortcut text already appears inline in item labels.
+- [ ] `A4` Add the remaining toggle mark for Full Screen; other toggle marks are present.
+- [ ] `E2` Standard desktop shortcut set.
+- [ ] `A10` Keyboard shortcuts window.
+- [ ] `A9` Right-click context menus for thumbnails, folders, and rail rows.
+- [ ] `B1` Multi-select ranges and select all; single selection and hold tray already exist.
+- [ ] `B4` Add Home, End, Page Up, and Page Down to grid navigation; arrows, Space, and Enter already exist.
+- [ ] `C7` Reveal in the file manager and open in an external editor.
+- [ ] `C5` Delete to system Trash with a count and undo.
+- [ ] `B10` Add a next action to the existing empty-state messages.
+- [ ] `E3` Persist window geometry, folder, and view across restarts.
+- [ ] `F4` Add an interface route to the panic log and full last error. The log directory is created on first write.
+
+Accepted follow-on set, with status from the council ballot:
+
+- [ ] `A5` Submenus (absent).
+- [ ] `A6` Recent libraries and folders (absent).
+- [ ] `B2` Rubber-band selection (absent).
+- [ ] `B3` Drag and drop (absent).
+- [ ] `B5` Selected-photo visibility, sticky headers, and inertial scrolling (partial).
+- [ ] `B6` Wheel and pinch thumbnail sizing (partial; slider exists).
+- [ ] `B8` Edited badge and missing-sidecar warning (partial; grid renders edits through `render_edits`).
+- [ ] `B9` Inline rename and caption editing (absent).
+- [ ] `C1` Star model and keyboard ratings (absent).
+- [ ] `C2` Colour labels, flags, and pick/reject keys (absent; council authority).
+- [ ] `C3` Batch operations beyond export with preview and undo (partial).
+- [ ] `C4` Visible library undo history (partial; undo and redo run with a status message).
+- [ ] `C8` Copyable properties panel (absent).
+- [ ] `C9` Compare and before/after views (absent).
+- [ ] `C10` Sort and grouping controls (absent).
+- [ ] `D1` Edit undo history with jump (absent).
+- [ ] `D2` Crop guides, aspect presets, and rotate handle (partial; crop tool is live).
+- [ ] `D3` Straighten horizon grid (partial; slider and reset are live).
+- [ ] `D4` Before/after in edit view (absent).
+- [ ] `D5` Copy and paste adjustments (absent).
+- [ ] `D6` Histogram clipping warnings and channel toggles (partial; readout exists).
+- [ ] `D7` Reset All (partial; per-control reset exists).
+- [ ] `D8` Edit zoom and pan (absent; one-to-one button and slider are disabled).
+- [ ] `D9` Tuning keyboard shortcuts (absent).
+- [ ] `E1` Native application menu roles and Dock menu (unverified; council authority).
+- [ ] `E4` Distraction-free mode (partial; native full screen works).
+- [ ] `E5` Quick Look with Space (absent; council authority).
+- [ ] `E7` Touchpad gestures (absent).
+- [ ] `E8a` Reduced motion (absent).
+- [ ] `E8b` High contrast (absent).
+- [ ] `E8c` Text scaling (absent).
+- [ ] `E8d` Follow system appearance (approved 2026-10-26; build after the first increment).
+- [ ] `E9` Accessibility labels, roles, focus order, and visible focus rings (absent).
+- [ ] `F1` Non-blocking completion notices and activity list with one-click undo (absent).
+- [ ] `F2` Cancellable operations with counts, throughput, remaining time, and consistent cancellation (absent).
+- [ ] `F3` Keep the window responsive during the initial library scan (partial; post-launch work is threaded and reports progress).
+- [ ] `F6` Explain the synchronous pre-window scan (partial; post-launch work reports progress).
+- [ ] `F7` First-run folder, sidecar, and budget onboarding (absent).
+- [ ] `F8` Bundled searchable help and release notes (absent).
+- [ ] `F9` Searchable settings and restore-all (partial; settings already share one file and panel).
+- [ ] `F10` Filesystem watching (unverified).
+- [ ] `G3` Cache location, size, and clear action (absent).
+- [ ] `G4` Measure large-library startup before choosing lazy loading or progress work (unverified).
+
+Deferred by the council: `A8` command palette, `B7` hover preview, `C6` duplicate detection, `E6` multiple windows, and `E10` localization scaffolding. `E6` was unanimous; the other four received two votes to cut. Antigravity retained `B7` and cut only `E6` and `E10`.
+
+Already shipped and not re-queued: `A4` toggle marks except Full Screen, `A7` contextual disabled reasons, `D10` saved indicator, `G1` backend records, and `G2` live memory budget and cache leases. `F5` stays partial: failures are stated in words and offer no action.
 
 ## Performance
 
@@ -30,10 +101,10 @@ the figure originally claimed (622 ms against 275 to 294 ms), and that discrepan
 - [ ] Printing. Open council decision, not a reproduction of Picasa's 17 layouts (doctrine, 2026-10-20).
       Kiro and Argon cost and compare reproducing the old layout set against designing the equivalent
       feature as Picasa would build it today, advisors review, Josh rules.
-- [ ] Tuning beyond exposure: fill light, highlights, shadows, colour temperature, neutral colour picker.
+- [x] Tuning beyond exposure: fill light, highlights, shadows, colour temperature, and neutral colour picker are wired.
 - [ ] Basic Fixes tools:
-  - [ ] Crop: the engine op exists; the crop rectangle tool is not built.
-  - [ ] Straighten: the engine op exists; its slider panel is not built.
+  - [x] Crop: interactive tool with Apply, Reset, and Cancel. Guides, aspect presets, and rotate handle remain open.
+  - [x] Straighten: live slider and reset. Horizon grid remains open.
   - [x] Auto contrast: `levels(black,white)` in linear light, from 0.5% luma percentiles; a no-op on an image that already spans its range.
   - [x] Auto colour: grey-world in linear light, stored as an ordinary `neutralbalance`, gains clamped to [0.5, 2]; a no-op within 0.02 of neutral.
   - [x] Red eye, manual: dragged regions (up to 8) and strength stored as `redeye(...)`, feathered elliptical mask.
@@ -85,7 +156,7 @@ Import means bringing photos in from devices and folders, not from Picasa. Picas
 - [x] ICC colour profiles preserved under both export policies; IPTC carry.
 - [x] Strip marks persisted to the sidecar.
 - [x] Picasa library shell: menu bar, toolbar, left rail, grid headers, bottom bar.
-- [x] Edit screen with the three left-hand tabs.
+- [x] Edit screen with five left-hand tabs.
 - [x] The twelve effects. All twelve have real ops and none is missing: Sharpen, Sepia, B&W, Warmify, Film
       Grain, Tint, Saturation, Soft Focus, Glow, Filtered B&W, Focal B&W, Graduated Tint.
 - [x] Effect tiles preview the current photo for all twelve.
@@ -99,7 +170,7 @@ Import means bringing photos in from devices and folders, not from Picasa. Picas
 - [x] Folder rows carry their per-folder icon, per the capture.
 - [x] Grid should not show file-name captions by default, per the capture.
 - [x] Selecting a folder should scroll the grid to it, as Picasa does, rather than filter to it.
-- [x] Grid thumbnails do not show edits; only the preview and the export do.
+- [x] Grid thumbnails render edits through `render_edits`; the thumbnail is dropped when the photo is left, and `loader.rs` says rendered thumbnails are never cached.
 - [x] The label on a stripped export does not mention the colour profile was kept.
 - [x] Opening `fotella-exports` itself as a library root nests another export directory inside it.
 - [x] A metadata-read failure under Keep leaves an empty export directory behind.

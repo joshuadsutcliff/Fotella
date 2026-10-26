@@ -14,6 +14,8 @@ lives in the bottom status bar, not under the photo. Basic Fixes also contains R
 The point of matching Picasa is not nostalgia. Its layout is a solved information architecture, and matching it
 makes every test comparison meaningful.
 
+The accepted desktop quality-of-life set and modern additions are recorded in [the 2026-10-26 spec](2026-10-26-desktop-quality-of-life-spec.md). This document remains the Picasa 3.9 parity authority.
+
 ## Scale, alignment and sizing
 
 Josh, 2026-10-17: "Look at the scale, alignment, and overall sizing of the Picasa UI... Make sure they're
@@ -218,20 +220,22 @@ The same status bar as the Library, with the `Make a caption!` field in it.
 
 ## Honesty rule
 
-The layout is being built ahead of the engine, so most Basic Fixes, Tuning and Effects controls have nothing
-behind them. They render **disabled** with a reason on hover. A control that looks live and does nothing is worse
+Controls with an engine are enabled; controls whose engine is not yet built render **disabled** with a reason on
+hover. A control that looks live and does nothing is worse
 than a missing one: it teaches the user that the app is broken rather than unfinished, and it makes a test
 ambiguous.
 
 Wired today and therefore enabled: exposure, rotate, undo, redo, export with the metadata choice, strip marks,
-album export, zoom, selection, navigation, folder filtering. On the Edit screen, Fill Light, Highlights,
-Shadows, Color Temperature and the neutral colour picker drive real ops, as do seven of the twelve Effects
-tiles: Sharpen, Sepia, B&W, Warmify, Film Grain, Tint and Saturation. The five remaining effect tiles, Soft
-Focus, Glow, Filtered B&W, Focal B&W and Graduated Tint, render disabled. This list was stale and is
-corrected against the Edit screen's own control table, which is what the app reports.
+album export, zoom, selection, navigation, and folder filtering. On the Edit screen, Crop and Straighten are live
+interactive tools. Fill Light, Highlights, Shadows, Color Temperature, and the neutral colour picker drive real
+ops. All twelve Effects tiles have real ops: Sharpen, Sepia, B&W, Warmify, Film Grain, Tint, Saturation, Soft
+Focus, Glow, Filtered B&W, Focal B&W, and Graduated Tint. The earlier list incorrectly marked these edit controls
+as unbuilt. The script's printed control report lists Crop and Straighten as unavailable while the interface
+shows them enabled; correct the script output while preserving the rule that incomplete controls render disabled
+with a reason.
 
 ## Non-goals
 
 - No web services, no Google account, no Picnik.
 - No new image maths. Building a control is not building the engine.
-- No user-selectable themes yet. The Picasa palette is the only palette; a dark option can come later.
+- The light Picasa palette is the default and remains the parity reference. An option to follow system appearance is approved and scheduled after the first increment.

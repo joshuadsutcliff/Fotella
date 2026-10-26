@@ -1,0 +1,28 @@
+# QoL integration verification, 2026-10-26
+
+Scope: the four artifacts named in the verification brief. Read-only; nothing repaired. Spec = `docs/2026-10-26-desktop-quality-of-life-spec.md`.
+
+**J1 CORRECTED STATUSES: PASS.** 23 of the 24 rows carry a status matching the brief (spec:19-76); B7 carries none because it is cut and sits only in the deferred list (spec:129). No shipped row is re-queued as missing: A4, A7, D10, G1, G2 read PRESENT; D2, D3 read PARTIAL. Minor: spec:9 says "fifteen" corrected rows while the brief's table corrects 24; the count is inherited from the brief.
+
+**J2 CUTS: PASS.** E6, A8, C6, E10, B7 are absent from the accepted table and listed with reasons at spec:123-129; TODO names them only in its deferred sentence (TODO:83). None leaked back.
+
+**J3 PARITY ATTRIBUTION: A1 PASS, E8 PASS.** A1 is "a parity repair against the captures, not a modern departure" (spec:103, 111) and sits under `Interface, Picasa parity` (TODO:15), not under Quality of life. E8 is split into E8a-c accepted and E8d "Awaiting Josh" (spec:60-63, 109).
+
+**J4 HOVER MECHANISM: PASS, text correct.** Spec:103 specifies a new `Message::MenuHover(MenuId)`, an arm setting `self.menu = Some(id)` only when a menu is open, the title differs and it is not the gear, `mouse_area` `on_enter`, click binding kept, `Message::Menu(Some(id))` rejected for toggling. Tree agrees: toggle arm `self.menu = if self.menu == m { None } else { m }` (gallery.rs:1911-1912); gear is `Message::Menu(Some(MenuId::Settings))` (shell.rs:433-442), so the gear exclusion is necessary; click-away `mouse_area` is pushed above `shell` in the stack (shell.rs:76, 92-97), so the recorded starvation doubt is real. No correction needed. Not verified: `on_enter` in the iced_widget 0.14.2 source (registry read denied).
+
+**J5 STALE LINES: FAIL (one line).** The wired-today list is fixed (layout spec:228-232) and TODO shows Crop, Straighten, Tuning and all twelve effects as shipped (TODO:104, 106, 107, 160). But the honesty rule's lead sentence was left untouched: layout spec:223-224 still says "most Basic Fixes, Tuning and Effects controls have nothing behind them. They render **disabled**", which contradicts lines 228-232 four lines below.
+
+**J6 POINTED CLAIMS: PASS (12 checked, 0 fail, 1 unverified).** Resolve: `render_edits` (loader.rs:252), `basic_fixes` (edit_screen.rs:608-611), `edit_controls` (edit_screen.rs:95), `Message::Menu` (gallery.rs:726), `MenuId` (gallery.rs:421), `self.menu` (gallery.rs:826), panic log creates dir on write (fotella-core panic_log.rs:107-115), Help "Keyboard Shortcuts" disabled (shell.rs:365), 1:1 and edit zoom slider hardcoded off (shell.rs:893-911), synchronous scan before window (fotella-app main.rs:182 vs 267), Full Screen without `check` (shell.rs:281-285), no FileDropped/FileHovered handler (grep empty). Unverified: `mouse_area::on_enter` at 0.14.2. `MenuHover` correctly does not exist yet.
+
+**J7 VAULT COMPLIANCE: PASS, one flag.** Decision note has type, date 2026-10-26, status, project Fotella, tags `[work, planning, multi-agent]` (all in tag-vocabulary.md:38, 58, 82), wikilinks `[[2026-10-26-QoL-Integration-Brief]]`, `[[2026-10-26-QoL-Candidates]]`, `[[Fotella]]` (line 56), signature `[codex 2026-10-26]` (line 58). U+2014 count is 0 in all four files (`grep -c` for U+2014). No non-ISO dates seen. Flag: `type: decision` is not in the vault's closed type list (CLAUDE.md frontmatter standards; nearest `adr`). The writer's brief mandated `decision`, so this is a brief-versus-vault conflict for Josh, not a writer error.
+
+**J8 ADVERSARIAL PASS: one fell, one survived with wrong mechanism, one survived; plus one side fall.**
+- FELL: "Crop and straighten ... omitted from the `edit_controls` match arm, which gates them as though they were unbuilt. Repair the gate so the live controls remain available" (spec:115; also layout spec:233-235, TODO:17). The omission is real (edit_screen.rs:121-128 sends non-listed names to `off(n, why)`), but `edit_controls` has one caller, the script step `print_edit` (gallery.rs:3661). The UI tiles use their own `live` gate in `basic_fixes` and are enabled. The defect is a misreport in script output, not a gated control; "remain available" implies a user-facing loss that does not exist.
+- SURVIVED, mechanism wrong: Escape with a photo open closes the photo and leaves the menu open. True. But it is not arm order: `on_key` matches on `(named, self.lightbox.is_some())`; menu state is cleared only in the `(Escape, false)` arm and `close()` never touches `self.menu` (gallery.rs:3722-3736). Reordering arms alone will not fix it; the photo-open arm must check `self.menu` first.
+- SURVIVED: G1 "Backend choice" PRESENT. Settings panel has Automatic / CPU / GPU buttons sending `PerfSet::Backend` (settings_panel.rs:109-157), with honest "every operation runs on the CPU" text (gallery.rs:46).
+- Side fall: F5 "Plain-language errors with an action" PRESENT. Errors are status text only, e.g. "Could not save the edit: {e}" (gallery.rs:2517); no retry or action control found (`grep -n "Retry\|Try again"` empty). PARTIAL at best. F5 was not a council-corrected row; it rides the candidate table.
+- Minor: B8 "cache invalidation on save" is a thumbnail drop on leaving the photo (gallery.rs:3946-3948), not at save; loader.rs:248 says rendered thumbnails are never cached.
+
+Method: three read-only workers plus conductor spot checks of the J8 lines (gallery.rs:3722-3743 read, `edit_controls(` grep). Several worker searches ran by eye after Bash denials; dash count and the two J8 falls were re-run directly.
+
+[claude 2026-10-26]
