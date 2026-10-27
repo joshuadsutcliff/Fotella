@@ -141,17 +141,17 @@ pub(super) const COMMANDS: [Command; 27] = [
     row(Cmd::NewAlbum, "New Album...", &[cmd("n")], false, "File"),
     row(Cmd::AddFile, "Add File to Picasa...", &[cmd("o")], false, "File"),
     row(Cmd::ImportFrom, "Import From...", &[cmd("m")], false, "File"),
-    row(Cmd::OpenInEditor, "Open File(s) in an Editor", &[cmd_shift("o")], false, "File"),
+    row(Cmd::OpenInEditor, "Open File(s) in an Editor", &[cmd_shift("o")], true, "File"),
     row(Cmd::Rename, "Rename...", &[plain(KeyName::F2)], false, "File"),
     row(Cmd::Save, "Save", &[cmd("s")], false, "File"),
     row(
         Cmd::LocateOnDisk,
         "Locate on Disk",
         &[Shortcut { key: KeyName::Enter, command: true, shift: false }],
-        false,
+        true,
         "File",
     ),
-    row(Cmd::DeleteFromDisk, "Delete from Disk", &[plain(KeyName::Delete)], false, "File"),
+    row(Cmd::DeleteFromDisk, "Delete from Disk", &[plain(KeyName::Delete)], true, "File"),
     row(Cmd::Print, "Print...", &[cmd("p")], false, "File"),
     row(Cmd::Email, "E-Mail...", &[cmd("e")], false, "File"),
     row(Cmd::ClosePhoto, "Close Photo", &[cmd("w")], true, "File"),
@@ -239,16 +239,28 @@ pub(super) fn listed() -> Vec<(&'static str, &'static str, String)> {
         .collect()
 }
 
+/// A label with the photo count appended when it acts on several.
+fn counted(label: String, n: usize) -> String {
+    if n > 1 {
+        format!("{label} ({n} photos)")
+    } else {
+        label
+    }
+}
+
 impl Gallery {
     /// What `id` does on a folder's right-click menu: the table's label,
     /// shortcut and state, with a reason that names the folder operation
     /// where the photo command's reason would name photos. Commands with no
     /// folder meaning of their own keep [`Self::command`]'s answer.
-    pub(super) fn folder_command(&self, id: Cmd) -> (String, Option<Message>, &'static str) {
+    pub(super) fn folder_command(&self, id: Cmd, folder: usize) -> (String, Option<Message>, &'static str) {
         let label = command_row(id).label.to_owned();
         match id {
             Cmd::Rename => (label, None, "Renaming folders is not built yet"),
-            Cmd::LocateOnDisk => (label, None, "Revealing folders is not built yet"),
+            Cmd::LocateOnDisk => {
+                let path = self.folders.get(folder).map(|f| f.path.clone()).filter(|p| !p.as_os_str().is_empty());
+                (label, path.map(Message::RevealPath), "fotella was not given this folder's path")
+            }
             Cmd::DeleteFromDisk => (label, None, "Deleting folders is not built yet"),
             _ => self.command(id),
         }
@@ -268,11 +280,33 @@ impl Gallery {
             Cmd::NewAlbum => off(NO_ALBUMS),
             Cmd::AddFile => off("fotella shows the folder it was opened on"),
             Cmd::ImportFrom => off("No import engine yet"),
-            Cmd::OpenInEditor => off("No external editor hand-off yet"),
+            // Every target photo, the count printed when there are several:
+            // the selection in the library, the open photo in the Edit screen.
+            Cmd::OpenInEditor | Cmd::LocateOnDisk => {
+                let targets = self.targets();
+                let label = counted(label, targets.len());
+                match (targets.is_empty(), id) {
+                    (true, _) => (label, None, no_pick),
+                    (false, Cmd::OpenInEditor) => (label, Some(Message::OpenExternally(targets)), ""),
+                    (false, _) => (label, Some(Message::Reveal(targets)), ""),
+                }
+            }
+            // Asks first, stating the count; the dialog's button moves exactly
+            // the stated photos.
+            Cmd::DeleteFromDisk => {
+                let targets = self.selected_set();
+                let why = if in_edit {
+                    "Go back to the library first"
+                } else if !self.desk.can_trash() {
+                    "Moving to the Trash is supported on macOS only in this build"
+                } else {
+                    no_pick
+                };
+                let on = (!in_edit && self.desk.can_trash() && !targets.is_empty()).then(|| Message::TrashAsk(targets.clone()));
+                (counted(label, targets.len()), on, why)
+            }
             Cmd::Rename => off("Renaming photos is not built yet"),
             Cmd::Save => off("Edits save themselves to .picasa.ini as you make them"),
-            Cmd::LocateOnDisk => off("Revealing files is not built yet"),
-            Cmd::DeleteFromDisk => off("Deleting photos is not built yet"),
             Cmd::Print => off("No print engine yet"),
             Cmd::Email => off(NO_WEB),
             Cmd::Cut => off("Moving photos is not built yet"),

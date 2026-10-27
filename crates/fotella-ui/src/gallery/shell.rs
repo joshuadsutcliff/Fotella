@@ -142,7 +142,89 @@ impl Gallery {
         if self.shortcuts {
             layers = layers.push(self.shortcuts_window());
         }
+        if let Some(items) = &self.confirm_trash {
+            layers = layers.push(self.trash_dialog(items));
+        }
         layers.into()
+    }
+
+    /// Edit > Undo Delete: the label, with the count it puts back, and its
+    /// message, or why it is off.
+    pub(super) fn undo_delete(&self) -> (String, Option<Message>, &'static str) {
+        match self.trash_undo.last() {
+            Some(batch) if self.lightbox.is_none() => {
+                (format!("Undo Delete ({})", photos(batch.len())), Some(Message::UndoTrash), "")
+            }
+            Some(_) => ("Undo Delete".into(), None, "Go back to the library first"),
+            None => ("Undo Delete".into(), None, "Nothing has been moved to the Trash"),
+        }
+    }
+
+    /// The delete dialog's question: the count and the names it will move.
+    pub(super) fn trash_question(&self, items: &[usize]) -> String {
+        let names: Vec<String> = items.iter().take(5).map(|&i| file_name(&self.config.entries[i].path)).collect();
+        let more = items.len().saturating_sub(names.len());
+        format!(
+            "Move {} to the Trash? {}{}",
+            photos(items.len()),
+            names.join(", "),
+            if more > 0 { format!(" and {more} more") } else { String::new() }
+        )
+    }
+
+    /// The delete dialog: states the count before anything moves.
+    fn trash_dialog(&self, items: &[usize]) -> Element<'_, Message> {
+        let m = self.m();
+        opaque(
+            container(
+                container(
+                    column![
+                        text(self.trash_question(items)).size(m.text.body),
+                        text("Edit > Undo Delete puts them back.").size(m.text.small),
+                        row![
+                            button(text("Move to Trash").size(m.text.body))
+                                .style(theme::raised)
+                                .padding([m.pad * 0.5, m.pad * 2.0])
+                                .on_press(Message::TrashConfirm(items.to_vec())),
+                            button(text("Cancel").size(m.text.body))
+                                .style(theme::raised)
+                                .padding([m.pad * 0.5, m.pad * 2.0])
+                                .on_press(Message::TrashCancel),
+                        ]
+                        .spacing(m.pad),
+                    ]
+                    .spacing(m.pad * 2.0),
+                )
+                .width(m.menu_list_w * 1.5)
+                .padding(m.gutter * 2.0)
+                .style(theme::popup),
+            )
+            .center(Length::Fill)
+            .style(|_| container::Style::default().background(theme::SCRIM)),
+        )
+    }
+
+    /// B10: what the grid says when it shows nothing, and the action that
+    /// names and performs the next step: the message, the action's label,
+    /// its message, and why it is off. `None` while photos are showing.
+    pub(super) fn empty_state(&self) -> Option<(String, &'static str, Option<Message>, &'static str)> {
+        if !self.shown.is_empty() {
+            return None;
+        }
+        let root = self.config.root.clone().filter(|p| !p.as_os_str().is_empty());
+        Some(if self.config.entries.is_empty() {
+            (
+                "No photos in this folder. Add photos to it, then open fotella on it again.".into(),
+                "Show the Folder",
+                root.map(Message::RevealPath),
+                "fotella was not given the folder's path",
+            )
+        } else if !self.search.trim().is_empty() {
+            (format!("No photos match \"{}\"", self.search.trim()), "Clear the Search", Some(Message::ShowAll), "")
+        } else {
+            let (_, on, why) = self.undo_delete();
+            ("Every photo here is in the Trash".into(), "Undo Delete", on, why)
+        })
     }
 
     /// Help > Keyboard Shortcuts: the command table's bound rows, under
@@ -261,8 +343,12 @@ impl Gallery {
         let sep = || MenuEntry::Sep;
         match menu {
             MenuId::Context(target) => {
+                let f = match target {
+                    ContextTarget::FolderHeader(f) | ContextTarget::RailRow(f) => f,
+                    ContextTarget::Thumb(_) => 0,
+                };
                 let folder = |id: Cmd| {
-                    let (label, on, why) = self.folder_command(id);
+                    let (label, on, why) = self.folder_command(id, f);
                     MenuEntry::Item(label, on, why, command_row(id).keys.first().copied())
                 };
                 match target {
@@ -318,6 +404,10 @@ impl Gallery {
             MenuId::Edit => vec![
                 cmd(Cmd::Undo),
                 cmd(Cmd::Redo),
+                {
+                    let (label, on, why) = self.undo_delete();
+                    item(&label, on, why)
+                },
                 sep(),
                 cmd(Cmd::Cut),
                 cmd(Cmd::Copy),
@@ -763,14 +853,18 @@ impl Gallery {
                 .style(theme::fill(theme::TOOLBAR)),
             );
         }
-        let grid: Element<'_, Message> = if self.shown.is_empty() {
+        let grid: Element<'_, Message> = if let Some((say, action, on, why)) = self.empty_state() {
+            let label = if on.is_some() { action.to_owned() } else { format!("{action} ({why})") };
             container(
-                text(if self.config.entries.is_empty() {
-                    "No photos in this folder"
-                } else {
-                    "No photos match"
-                })
-                .size(m.text.body),
+                column![
+                    text(say).size(m.text.body),
+                    button(text(label).size(m.text.body))
+                        .style(theme::raised)
+                        .padding([m.pad * 0.25, m.pad])
+                        .on_press_maybe(on),
+                ]
+                .spacing(m.pad * 2.0)
+                .align_x(Alignment::Center),
             )
             .center(Length::Fill)
             .style(theme::fill(theme::CANVAS))

@@ -76,6 +76,7 @@ use crate::photo_grid::{CellSource, HeaderAction, Press, SectionHeader, Thumb, T
 use crate::prefs::Presentation;
 
 mod commands;
+mod desk;
 mod edit_screen;
 mod settings_panel;
 mod shell;
@@ -253,6 +254,9 @@ pub struct Config {
     /// lightbox on item 0, step once, then load every thumbnail, print
     /// `SMOKE` timing lines and exit.
     pub smoke: bool,
+    /// The folder the library was opened on, for the empty library's
+    /// "Show the Folder" action. `None` when there is no such folder.
+    pub root: Option<PathBuf>,
     /// Scripted edit run for verification: open the lightbox on item 0, run
     /// these steps in order, printing an `EDIT` line for each, and exit. An
     /// `open=<n>` step moves to item n instead.
@@ -816,6 +820,20 @@ enum Message {
     Edit(usize),
     /// Show this tab in the Edit screen's sidebar.
     Tab(EditTab),
+    /// Show these photos selected in the file manager.
+    Reveal(Vec<usize>),
+    /// Show a folder in the file manager.
+    RevealPath(PathBuf),
+    /// Open these photos in the system's default application for each.
+    OpenExternally(Vec<usize>),
+    /// Ask to move these photos to the Trash, stating their count.
+    TrashAsk(Vec<usize>),
+    /// Move exactly these photos, the ones the dialog stated, to the Trash.
+    TrashConfirm(Vec<usize>),
+    /// Close the delete dialog without deleting.
+    TrashCancel,
+    /// Put the last deleted photos back from the Trash.
+    UndoTrash,
     /// The current photo's file facts arrived.
     Facts(usize, Arc<Facts>),
     /// Clear the selection.
@@ -920,6 +938,14 @@ struct Gallery {
     fullscreen: bool,
     /// The photo tray's held photos, entry indices in the order held.
     held: Vec<usize>,
+    /// The file manager, default applications and system Trash.
+    desk: Arc<dyn desk::Desk>,
+    /// Per photo: moved to the system Trash this session, so not shown.
+    trashed: Vec<bool>,
+    /// The photos a Delete from Disk asks about, as stated in its dialog.
+    confirm_trash: Option<Vec<usize>>,
+    /// Each delete that moved photos, oldest first: entry and Trash path.
+    trash_undo: Vec<Vec<(usize, PathBuf)>>,
     /// Clockwise quarter turns stored for each photo, drawn on its thumbnail.
     turns: Vec<u8>,
     /// Photos whose rotation this session has read or changed, so the
@@ -1046,6 +1072,10 @@ impl Gallery {
             shortcuts: false,
             fullscreen: false,
             held: Vec::new(),
+            desk: Arc::new(desk::SystemDesk),
+            trashed: vec![false; n],
+            confirm_trash: None,
+            trash_undo: Vec::new(),
             turns: vec![0; n],
             turns_known: vec![false; n],
             picked: None,
@@ -1373,9 +1403,10 @@ impl Gallery {
         self.shown = (0..self.config.entries.len())
             .filter(|&i| {
                 let e = &self.config.entries[i];
-                q.is_empty()
+                !self.trashed[i]
+                    && (q.is_empty()
                     || e.caption.to_lowercase().contains(&q)
-                    || file_name(&e.path).to_lowercase().contains(&q)
+                    || file_name(&e.path).to_lowercase().contains(&q))
             })
             .collect();
         // A photo the search hides leaves the range or Select All set, so
@@ -1556,6 +1587,13 @@ impl Gallery {
                         Some(c) if c.id == commands::Cmd::Performance => run(self, c.id),
                         _ => self.panel_key(row, &key),
                     }
+                } else if self.confirm_trash.is_some() {
+                    // The delete dialog is modal: Escape cancels it, and no
+                    // other key acts behind it.
+                    if key == Key::Named(Named::Escape) {
+                        self.confirm_trash = None;
+                    }
+                    Task::none()
                 } else if self.shortcuts && self.menu.is_none() {
                     // The shortcuts window is modal: Escape closes it.
                     if key == Key::Named(Named::Escape) {
@@ -2165,6 +2203,47 @@ impl Gallery {
             }
             Message::Edit(i) if i < self.config.entries.len() => self.open(i),
             Message::Edit(_) => Task::none(),
+            Message::Reveal(items) => {
+                let paths = self.paths_of(&items);
+                let r = self.desk.reveal(&paths);
+                self.say(launch_note("Revealed", "reveal", &self.names(&items), r));
+                Task::none()
+            }
+            Message::RevealPath(p) => {
+                let name = p.display().to_string();
+                let r = self.desk.reveal(std::slice::from_ref(&p));
+                self.say(launch_note("Revealed", "reveal", &name, r));
+                Task::none()
+            }
+            Message::OpenExternally(items) => {
+                let paths = self.paths_of(&items);
+                let r = self.desk.open(&paths);
+                self.say(launch_note("Opened", "open", &self.names(&items), r));
+                Task::none()
+            }
+            Message::TrashAsk(items) => {
+                if self.lightbox.is_none() && !items.is_empty() {
+                    self.confirm_trash = Some(items);
+                }
+                Task::none()
+            }
+            Message::TrashCancel => {
+                self.confirm_trash = None;
+                Task::none()
+            }
+            Message::TrashConfirm(items) => {
+                // Only the set the dialog stated: a stray message for any
+                // other set deletes nothing.
+                if self.confirm_trash.take().as_ref() != Some(&items) {
+                    return Task::none();
+                }
+                self.trash(&items);
+                Task::none()
+            }
+            Message::UndoTrash => {
+                self.untrash();
+                Task::none()
+            }
             Message::Tab(tab) => {
                 if tab != EditTab::BasicFixes {
                     // The Text tool lives on Basic Fixes; leaving it stores the text.
@@ -2523,6 +2602,93 @@ impl Gallery {
     fn learn_turns(&mut self, i: usize, stack: &EditStack) {
         self.turns[i] = turns_of(stack);
         self.turns_known[i] = true;
+    }
+
+    /// The files of these entries.
+    fn paths_of(&self, items: &[usize]) -> Vec<PathBuf> {
+        items.iter().map(|&i| self.config.entries[i].path.clone()).collect()
+    }
+
+    /// These entries' file names, joined for a status line.
+    fn names(&self, items: &[usize]) -> String {
+        let names: Vec<String> = items.iter().map(|&i| file_name(&self.config.entries[i].path)).collect();
+        names.join(", ")
+    }
+
+    /// Print `s` in the status line of the screen showing.
+    fn say(&mut self, s: String) {
+        match self.lightbox.as_mut() {
+            Some(lb) => lb.status = s,
+            None => self.status = s,
+        }
+    }
+
+    /// Move `items` to the system Trash, one by one. Each one moved leaves
+    /// the grid and the tray; the status line names any that did not move,
+    /// and Edit > Undo Delete puts the moved ones back.
+    fn trash(&mut self, items: &[usize]) {
+        let (mut moved, mut failed) = (Vec::new(), Vec::new());
+        for &i in items {
+            let path = self.config.entries[i].path.clone();
+            match self.desk.trash(&path) {
+                Ok(at) => {
+                    self.trashed[i] = true;
+                    moved.push((i, at));
+                }
+                Err(e) => failed.push(format!("{} ({e})", file_name(&path))),
+            }
+        }
+        let gone: Vec<usize> = moved.iter().map(|(i, _)| *i).collect();
+        self.held.retain(|i| !gone.contains(i));
+        self.status = if failed.is_empty() {
+            format!("Moved {} to the Trash; Edit > Undo Delete puts them back", photos(gone.len()))
+        } else {
+            format!(
+                "Moved {} of {} to the Trash ({}); could not move {}",
+                gone.len(),
+                items.len(),
+                if gone.is_empty() { "none".to_owned() } else { self.names(&gone) },
+                failed.join(", ")
+            )
+        };
+        if !moved.is_empty() {
+            self.trash_undo.push(moved);
+        }
+        self.refilter();
+        self.request_visible();
+    }
+
+    /// Put the last delete's photos back at their own paths. One that
+    /// cannot go back stays in the Trash and in the undo, named.
+    fn untrash(&mut self) {
+        let Some(batch) = self.trash_undo.pop() else {
+            return;
+        };
+        let (mut back, mut left, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, at) in batch {
+            let to = self.config.entries[i].path.clone();
+            match self.desk.restore(&at, &to) {
+                Ok(()) => {
+                    self.trashed[i] = false;
+                    self.drop_thumb(i);
+                    back.push(i);
+                }
+                Err(e) => {
+                    failed.push(format!("{} ({e})", file_name(&to)));
+                    left.push((i, at));
+                }
+            }
+        }
+        self.status = if failed.is_empty() {
+            format!("Put {} back from the Trash", photos(back.len()))
+        } else {
+            format!("Put {} back; still in the Trash: {}", photos(back.len()), failed.join(", "))
+        };
+        if !left.is_empty() {
+            self.trash_undo.push(left);
+        }
+        self.refilter();
+        self.request_visible();
     }
 
     /// Hold every selected photo in the tray that is not held already.
@@ -3403,7 +3569,8 @@ impl Gallery {
     /// Export every photo in the folder on one worker thread, each with its
     /// own edits and metadata choice.
     fn export_album(&mut self) -> Task<Message> {
-        let all: Vec<usize> = (0..self.config.entries.len()).collect();
+        // A photo moved to the Trash is not part of the album.
+        let all: Vec<usize> = (0..self.config.entries.len()).filter(|&i| !self.trashed[i]).collect();
         self.export_batch(Batch::Album, &all)
     }
 
@@ -4729,6 +4896,14 @@ fn folders_covering(folders: &[Folder], n: usize) -> Vec<Folder> {
     }
 }
 
+/// A launch's status line: what it did, or that it failed and why.
+fn launch_note(done: &str, verb: &str, what: &str, r: Result<(), String>) -> String {
+    match r {
+        Ok(()) => format!("{done} {what}"),
+        Err(e) => format!("Could not {verb} {what}: {e}"),
+    }
+}
+
 fn photos(n: usize) -> String {
     if n == 1 {
         "1 photo".into()
@@ -5561,6 +5736,7 @@ mod tests {
             edits: Arc::new(NoEdits),
             workers: 1,
             smoke: false,
+            root: None,
             edit_script: Vec::new(),
             prefs_path: Some(prefs.to_path_buf()),
             performance: Performance {
@@ -5669,6 +5845,7 @@ mod tests {
             edits: Arc::new(NoEdits),
             workers: 1,
             smoke: false,
+            root: None,
             edit_script: Vec::new(),
             prefs_path: None,
             performance: Performance::default(),
@@ -5754,6 +5931,7 @@ mod tests {
             edits: Arc::new(NoEdits),
             workers: 1,
             smoke: false,
+            root: None,
             edit_script: Vec::new(),
             prefs_path: None,
             performance: Performance {
@@ -5851,6 +6029,7 @@ mod tests {
             edits: Arc::new(NoEdits),
             workers: 3,
             smoke: false,
+            root: None,
             edit_script: Vec::new(),
             prefs_path: Some(prefs_path.clone()),
             performance: Performance {
@@ -6042,6 +6221,7 @@ mod tests {
             edits: store.clone(),
             workers: 1,
             smoke: false,
+            root: None,
             edit_script: Vec::new(),
             prefs_path: None,
             performance: Performance::default(),
@@ -6122,6 +6302,7 @@ mod tests {
             edits: store.clone(),
             workers: 1,
             smoke: false,
+            root: None,
             edit_script: Vec::new(),
             prefs_path: None,
             performance: Performance::default(),
@@ -6333,6 +6514,7 @@ mod tests {
             edits: store.clone(),
             workers: 1,
             smoke: false,
+            root: None,
             edit_script: Vec::new(),
             prefs_path: None,
             performance: Performance::default(),
@@ -6371,6 +6553,7 @@ mod tests {
             edits: store.clone(),
             workers: 1,
             smoke: false,
+            root: None,
             edit_script: Vec::new(),
             prefs_path: None,
             performance: Performance::default(),
@@ -6680,6 +6863,7 @@ mod tests {
             edits: store.clone(),
             workers: 1,
             smoke: false,
+            root: None,
             edit_script: Vec::new(),
             prefs_path: None,
             performance: Performance::default(),
@@ -6720,6 +6904,7 @@ mod tests {
             edits: store.clone(),
             workers: 1,
             smoke: false,
+            root: None,
             edit_script: Vec::new(),
             prefs_path: None,
             performance: Performance::default(),
@@ -7252,6 +7437,7 @@ mod tests {
             edits: Arc::new(Memory(Default::default())),
             workers: 1,
             smoke: false,
+            root: None,
             edit_script: Vec::new(),
             prefs_path: None,
             performance: Performance::default(),
@@ -7293,6 +7479,7 @@ mod tests {
             edits: store,
             workers: 1,
             smoke: false,
+            root: None,
             edit_script: Vec::new(),
             prefs_path: None,
             performance: Performance::default(),
@@ -7436,6 +7623,7 @@ mod tests {
             edits: store,
             workers: 1,
             smoke: false,
+            root: None,
             edit_script: Vec::new(),
             prefs_path: None,
             performance: Performance::default(),
@@ -7751,6 +7939,7 @@ mod tests {
             edits: Arc::new(NoEdits),
             workers: 1,
             smoke: false,
+            root: None,
             edit_script: Vec::new(),
             prefs_path: None,
             performance: Performance::default(),
@@ -8301,7 +8490,7 @@ mod tests {
                 match (e, id) {
                     (shell::MenuEntry::Sep, None) => {}
                     (shell::MenuEntry::Item(label, on, why, keys), Some(id)) => {
-                        let (l, o, w) = if folder { g.folder_command(*id) } else { g.command(*id) };
+                        let (l, o, w) = if folder { g.folder_command(*id, 0) } else { g.command(*id) };
                         assert_eq!((label.as_str(), on.is_some(), why), (l.as_str(), o.is_some(), w));
                         assert_eq!(keys, commands::command_row(*id).keys.first().copied());
                         assert!(on.is_some() || !why.is_empty(), "{label} is disabled with no reason");
@@ -8317,8 +8506,7 @@ mod tests {
         assert_eq!((g.selected, g.context_at), (Some(2), at), "the clicked photo is selected");
         check(&g, commands::PHOTO_CONTEXT, false);
         let delete = g.command(commands::Cmd::DeleteFromDisk);
-        assert!(delete.1.is_none());
-        assert_eq!(delete.2, "Deleting photos is not built yet");
+        assert!(matches!(delete.1, Some(Message::TrashAsk(ref t)) if *t == vec![2]), "{delete:?}");
         // Left and Right do not walk a right-click menu onto the menu bar.
         let _ = g.update(press(Key::Named(Named::ArrowRight), false));
         assert_eq!(g.menu, Some(MenuId::Context(ContextTarget::Thumb(2))));
@@ -8375,7 +8563,7 @@ mod tests {
         };
         let folder = vec![
             ("Rename...".to_owned(), false, "Renaming folders is not built yet"),
-            ("Locate on Disk".to_owned(), false, "Revealing folders is not built yet"),
+            ("Locate on Disk".to_owned(), false, "fotella was not given this folder's path"),
             ("Delete from Disk".to_owned(), false, "Deleting folders is not built yet"),
         ];
         let _ = g.update(Message::Press(Press::HeaderContext(0, at)));
@@ -8389,6 +8577,214 @@ mod tests {
         for (_, _, why) in reasons(&g) {
             assert!(!why.contains("folder"), "{why:?} names folders on a photo menu");
         }
+    }
+
+    /// A gallery of `n` photos whose desk is a fake that records calls; its
+    /// trash is `bin` when given.
+    fn desk_gallery(n: usize, bin: Option<PathBuf>) -> (Gallery, Arc<desk::tests::FakeDesk>) {
+        let mut g = menu_gallery(n);
+        let fake = Arc::new(desk::tests::FakeDesk { bin, ..Default::default() });
+        g.desk = fake.clone();
+        (g, fake)
+    }
+
+    /// `n` real photo files in a fresh scratch directory under `target/`,
+    /// with a fake Trash beside them, as a gallery whose entries are those
+    /// files.
+    fn file_gallery(name: &str, n: usize) -> (Gallery, Arc<desk::tests::FakeDesk>, PathBuf) {
+        let dir = desk::tests::scratch(name);
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let (mut g, fake) = desk_gallery(n, Some(bin));
+        for (i, e) in g.config.entries.iter_mut().enumerate() {
+            e.path = dir.join(format!("{i}.png"));
+            std::fs::write(&e.path, format!("photo {i}")).unwrap();
+        }
+        (g, fake, dir)
+    }
+
+    fn calls(fake: &desk::tests::FakeDesk) -> Vec<String> {
+        std::mem::take(&mut *fake.calls.lock().unwrap())
+    }
+
+    /// Run what `id` runs now, as its menu item would.
+    fn run_cmd(g: &mut Gallery, id: commands::Cmd) {
+        let msg = g.command(id).1.unwrap_or_else(|| panic!("{id:?} is live"));
+        let _ = g.update(Message::Pick(Box::new(msg)));
+    }
+
+    /// C7: Locate on Disk and Open File(s) in an Editor act on the focused
+    /// photo; with several selected they act on every selected photo and
+    /// print the count in their label; with none they are disabled with the
+    /// reason; a launch that fails says so in the status line; in the Edit
+    /// screen they act on the open photo; a folder menu reveals the folder.
+    #[test]
+    fn reveal_and_open_act_on_the_stated_photos_and_say_when_they_fail() {
+        let (mut g, fake) = desk_gallery(5, None);
+        let (_, on, why) = g.command(commands::Cmd::LocateOnDisk);
+        assert!(on.is_none());
+        assert_eq!(why, "Select a photo first");
+        assert!(g.command(commands::Cmd::OpenInEditor).1.is_none());
+
+        let _ = g.update(Message::Press(Press::Select(2)));
+        assert_eq!(g.command(commands::Cmd::LocateOnDisk).0, "Locate on Disk");
+        run_cmd(&mut g, commands::Cmd::LocateOnDisk);
+        assert_eq!(calls(&fake), vec!["reveal 2.png"]);
+        assert_eq!(g.status, "Revealed 2.png");
+        // Cmd+Enter is the same command.
+        let _ = g.update(press(Key::Named(Named::Enter), true));
+        assert_eq!(calls(&fake), vec!["reveal 2.png"]);
+
+        let _ = g.update(modifiers(keyboard::Modifiers::SHIFT));
+        let _ = g.update(Message::Press(Press::Select(4)));
+        let _ = g.update(modifiers(keyboard::Modifiers::empty()));
+        assert_eq!(g.command(commands::Cmd::LocateOnDisk).0, "Locate on Disk (3 photos)");
+        assert_eq!(g.command(commands::Cmd::OpenInEditor).0, "Open File(s) in an Editor (3 photos)");
+        run_cmd(&mut g, commands::Cmd::OpenInEditor);
+        assert_eq!(calls(&fake), vec!["open 2.png 3.png 4.png"]);
+        assert_eq!(g.status, "Opened 2.png, 3.png, 4.png");
+
+        fake.fail.lock().unwrap().push("3.png".into());
+        run_cmd(&mut g, commands::Cmd::LocateOnDisk);
+        assert_eq!(g.status, "Could not reveal 2.png, 3.png, 4.png: refused 3.png");
+
+        let _ = g.open(1);
+        run_cmd(&mut g, commands::Cmd::OpenInEditor);
+        assert_eq!(calls(&fake).last().map(String::as_str), Some("open 1.png"));
+        assert_eq!(g.lightbox.as_ref().unwrap().status, "Opened 1.png");
+
+        let _ = g.close();
+        g.folders[0].path = "/photos/trip".into();
+        let (_, on, _) = g.folder_command(commands::Cmd::LocateOnDisk, 0);
+        let _ = g.update(Message::Pick(Box::new(on.expect("a folder with a path reveals"))));
+        assert_eq!(calls(&fake).last().map(String::as_str), Some("reveal /photos/trip"));
+    }
+
+    /// C5: Delete from Disk states its count before acting, in its label and
+    /// its dialog; the dialog moves exactly the stated photos to the Trash
+    /// through the desk, never an unlink; they leave the grid; Undo Delete
+    /// puts each back at its original path with its bytes.
+    #[test]
+    fn delete_states_its_count_trashes_exactly_that_set_and_undo_restores_it() {
+        let (mut g, fake, dir) = file_gallery("delete-count", 4);
+        let _ = g.update(Message::Press(Press::Select(1)));
+        let _ = g.update(modifiers(keyboard::Modifiers::SHIFT));
+        let _ = g.update(Message::Press(Press::Select(2)));
+        let _ = g.update(modifiers(keyboard::Modifiers::empty()));
+        let (label, on, _) = g.command(commands::Cmd::DeleteFromDisk);
+        assert_eq!(label, "Delete from Disk (2 photos)");
+        assert!(matches!(on, Some(Message::TrashAsk(ref t)) if *t == vec![1, 2]));
+        // The Delete key asks the same question; nothing moves yet.
+        let _ = g.update(press(Key::Named(Named::Delete), false));
+        assert_eq!(g.confirm_trash, Some(vec![1, 2]));
+        assert_eq!(g.trash_question(&[1, 2]), "Move 2 photos to the Trash? 1.png, 2.png");
+        assert!(calls(&fake).is_empty() && dir.join("1.png").exists());
+        let _ = g.view();
+        // A confirm for any set but the stated one moves nothing.
+        let _ = g.update(Message::TrashConfirm(vec![1, 2, 3]));
+        assert!(calls(&fake).is_empty() && g.confirm_trash.is_none());
+        // Escape cancels the dialog.
+        let _ = g.update(press(Key::Named(Named::Delete), false));
+        let _ = g.update(press(Key::Named(Named::Escape), false));
+        assert!(g.confirm_trash.is_none());
+
+        let _ = g.update(press(Key::Named(Named::Delete), false));
+        let _ = g.update(Message::TrashConfirm(vec![1, 2]));
+        let trashed: Vec<String> = vec![format!("trash {}", dir.join("1.png").display()), format!("trash {}", dir.join("2.png").display())];
+        assert_eq!(calls(&fake), trashed, "the desk's trash, once per stated photo");
+        assert!(!dir.join("1.png").exists() && dir.join("bin/1.png").exists());
+        assert_eq!(g.shown, vec![0, 3]);
+        assert_eq!((g.selected, g.selected_set()), (None, Vec::new()), "nothing hidden stays selected");
+        assert_eq!(g.status, "Moved 2 photos to the Trash; Edit > Undo Delete puts them back");
+
+        let (label, on, _) = g.undo_delete();
+        assert_eq!(label, "Undo Delete (2 photos)");
+        let _ = g.update(Message::Pick(Box::new(on.expect("Undo Delete is live"))));
+        assert_eq!(std::fs::read_to_string(dir.join("1.png")).unwrap(), "photo 1");
+        assert_eq!(std::fs::read_to_string(dir.join("2.png")).unwrap(), "photo 2");
+        assert!(!dir.join("bin/1.png").exists());
+        assert_eq!(g.shown, vec![0, 1, 2, 3]);
+        assert_eq!(g.status, "Put 2 photos back from the Trash");
+        let (_, on, why) = g.undo_delete();
+        assert!(on.is_none());
+        assert_eq!(why, "Nothing has been moved to the Trash");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// C5: when one photo of a delete cannot move, the status line names the
+    /// ones that moved and the one that did not; only the moved one leaves
+    /// the grid and only it is in the undo. Delete is off in the Edit screen
+    /// and where the system has no Trash, each with its reason.
+    #[test]
+    fn a_partial_delete_reports_which_photos_moved() {
+        let (mut g, fake, dir) = file_gallery("delete-partial", 3);
+        fake.fail.lock().unwrap().push(dir.join("2.png"));
+        let _ = g.update(Message::Press(Press::Select(1)));
+        let _ = g.update(modifiers(keyboard::Modifiers::SHIFT));
+        let _ = g.update(Message::Press(Press::Select(2)));
+        run_cmd(&mut g, commands::Cmd::DeleteFromDisk);
+        let _ = g.update(Message::TrashConfirm(vec![1, 2]));
+        assert_eq!(
+            g.status,
+            format!("Moved 1 of 2 to the Trash (1.png); could not move 2.png (refused {})", dir.join("2.png").display())
+        );
+        assert_eq!(g.shown, vec![0, 2]);
+        assert!(dir.join("2.png").exists() && !dir.join("1.png").exists());
+        assert_eq!(g.undo_delete().0, "Undo Delete (1 photo)");
+        let _ = g.update(Message::UndoTrash);
+        assert!(dir.join("1.png").exists());
+
+        let _ = g.open(0);
+        let (_, on, why) = g.command(commands::Cmd::DeleteFromDisk);
+        assert!(on.is_none());
+        assert_eq!(why, "Go back to the library first");
+        let (mut g, _) = desk_gallery(2, None);
+        g.desk = Arc::new(desk::tests::FakeDesk { no_trash: true, ..Default::default() });
+        g.selected = Some(0);
+        let (_, on, why) = g.command(commands::Cmd::DeleteFromDisk);
+        assert!(on.is_none());
+        assert_eq!(why, "Moving to the Trash is supported on macOS only in this build");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// B10: each empty state draws a message and an action that names the
+    /// next step, and the action performs it: the empty library shows its
+    /// folder, an empty search clears the search, and a library whose photos
+    /// are all in the Trash puts them back. With no folder path the empty
+    /// library's action is disabled with its reason.
+    #[test]
+    fn each_empty_state_has_an_action_that_performs_its_step() {
+        let (mut g, fake) = desk_gallery(0, None);
+        let (say, action, on, why) = g.empty_state().expect("empty");
+        assert!(say.starts_with("No photos in this folder"));
+        assert_eq!((action, on.is_none(), why), ("Show the Folder", true, "fotella was not given the folder's path"));
+        let _ = g.view();
+        g.config.root = Some("/photos".into());
+        let (_, _, on, _) = g.empty_state().unwrap();
+        let _ = g.update(on.expect("Show the Folder is live"));
+        assert_eq!(calls(&fake), vec!["reveal /photos"]);
+        assert_eq!(g.status, "Revealed /photos");
+
+        let (mut g, _) = desk_gallery(3, None);
+        assert!(g.empty_state().is_none(), "photos are showing");
+        let _ = g.update(Message::Search("zzz".into()));
+        let (say, action, on, _) = g.empty_state().unwrap();
+        assert_eq!((say.as_str(), action), ("No photos match \"zzz\"", "Clear the Search"));
+        let _ = g.view();
+        let _ = g.update(on.unwrap());
+        assert_eq!((g.search.as_str(), g.shown.len()), ("", 3));
+
+        let (mut g, _, dir) = file_gallery("empty-trash", 2);
+        let _ = g.update(Message::SelectAll);
+        run_cmd(&mut g, commands::Cmd::DeleteFromDisk);
+        let _ = g.update(Message::TrashConfirm(vec![0, 1]));
+        let (say, action, on, _) = g.empty_state().unwrap();
+        assert_eq!((say.as_str(), action), ("Every photo here is in the Trash", "Undo Delete"));
+        let _ = g.view();
+        let _ = g.update(on.unwrap());
+        assert_eq!(g.shown, vec![0, 1]);
+        assert!(dir.join("0.png").exists() && dir.join("1.png").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A4: Full Screen carries the check mark the other toggles do, on a

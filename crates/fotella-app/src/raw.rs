@@ -489,6 +489,7 @@ mod tests {
                 edits: edit_store.clone(),
                 workers: 1,
                 smoke: false,
+                root: None,
                 edit_script: Vec::new(),
                 prefs_path: None,
                 performance: gallery::Performance::default(),

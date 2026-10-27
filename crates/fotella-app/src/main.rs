@@ -273,6 +273,7 @@ fn main() -> Result<()> {
         edits: edits.clone(),
         workers,
         smoke: args.smoke,
+        root: Some(root.clone()),
         edit_script: args.edit_script,
         prefs_path: Some(prefs_path),
         performance: gallery::Performance {
