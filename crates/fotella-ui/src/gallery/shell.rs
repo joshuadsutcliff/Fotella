@@ -938,7 +938,7 @@ impl Gallery {
 
     /// The left edge the status bar's text lines up on: the first thumbnail
     /// column in the library, the photo stage in the Edit screen.
-    fn content_x(&self) -> f32 {
+    pub(super) fn content_x(&self) -> f32 {
         let m = self.m();
         match self.lightbox {
             Some(_) => m.side_w + m.hairline + m.gutter,

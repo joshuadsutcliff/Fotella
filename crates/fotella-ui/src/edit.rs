@@ -170,6 +170,13 @@ pub enum EditStep {
     /// presses that title as a click does, and `menu=none` closes the open
     /// menu. Then prints.
     Menu(Option<String>),
+    /// `pointer` prints the state real pointer and key input change, for
+    /// `scripts/pointer-proof.py`: the open menu, a right-click menu's
+    /// target and placement, the focus, the selection, the grid's scroll and
+    /// the focus cell's span, the search, the empty state's action, and
+    /// where the first thumbnails, the first folder header, the first rail
+    /// row and the empty state's button sit in the window.
+    Pointer,
     /// Keep the window open and idle for this many milliseconds
     /// (`wait=<ms>`), then carry on with the script. Real input arriving in
     /// the meantime is handled as usual.
@@ -381,6 +388,7 @@ impl EditStep {
                 None if t == "prefs" => Ok(EditStep::Prefs),
                 None if t == "perf" => Ok(EditStep::Perf(None)),
                 None if t == "menu" => Ok(EditStep::Menu(None)),
+                None if t == "pointer" => Ok(EditStep::Pointer),
                 Some(("menu", v))
                     if [
                         "file", "edit", "view", "folder", "picture", "create", "tools", "help",
@@ -576,6 +584,15 @@ impl EditStep {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pointer acceptance script's report step parses.
+    #[test]
+    fn the_pointer_report_step_parses() {
+        assert_eq!(
+            EditStep::parse_script("pointer,wait=10,pointer").unwrap(),
+            [EditStep::Pointer, EditStep::Wait(10), EditStep::Pointer]
+        );
+    }
 
     #[test]
     fn scripts_parse_and_reject_unknown_steps() {

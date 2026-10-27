@@ -1211,6 +1211,70 @@ impl Gallery {
         Task::batch(tasks)
     }
 
+    /// The `pointer` verb's line; see [`EditStep::Pointer`]. Window points
+    /// are logical, from the window's content top left. The grid's top is
+    /// the one the rail's menus are placed by: below the menu bar, the
+    /// toolbar and their hairlines.
+    fn print_pointer(&self) {
+        let m = &self.metrics;
+        let top = m.menu_h + m.toolbar_h + 2.0 * m.hairline;
+        let layout = self.layout();
+        let width = self.visible.width;
+        let left = self.content_x();
+        let half = self.cell / 2.0;
+        let at = |pos: usize| {
+            let (x, y) = layout.cell_origin(width, pos);
+            format!("{:.1}:{:.1}", left + x + half, top + y - self.visible.top + half)
+        };
+        let thumbs: Vec<String> = (0..self.shown.len().min(4)).map(at).collect();
+        let header = layout
+            .section_top(width, 0)
+            .map_or("none".into(), |y| format!("{:.1}:{:.1}", left + 2.5 * self.cell, top + y - self.visible.top + m.header_h / 2.0));
+        let focus_y = self.selected.and_then(|i| self.pos_of(i)).map_or("none".into(), |p| {
+            let (_, y) = layout.cell_origin(width, p);
+            format!("{:.1}:{:.1}", y, y + self.cell)
+        });
+        let (target, ctx) = match self.menu {
+            Some(MenuId::Context(t)) => (
+                match t {
+                    ContextTarget::Thumb(i) => format!("thumb:{}", self.pos_of(i).unwrap_or(i)),
+                    ContextTarget::FolderHeader(f) => format!("header:{f}"),
+                    ContextTarget::RailRow(f) => format!("rail:{f}"),
+                },
+                format!("{:.1}x{:.1}", self.context_at.x, self.context_at.y),
+            ),
+            _ => ("none".into(), "0x0".into()),
+        };
+        let selection: Vec<String> = self.selected_set().iter().map(usize::to_string).collect();
+        let empty = self.empty_state().map_or("none".into(), |(_, action, _, _)| action.replace(' ', "_"));
+        // The empty state's column is centred in the grid area: its text,
+        // the spacing, then the button.
+        let bottom = self.window.height - m.strip_h - m.tray_h;
+        let (ex, ey) = (
+            left + (self.window.width - left) / 2.0,
+            top + (bottom - top) / 2.0 + (m.text.body * 1.3 + m.pad * 2.0) / 2.0,
+        );
+        println!(
+            "EDIT pointer menu={} target={target} ctx={ctx} focus={} selection={} shown={} scroll_top={:.1} \
+             view_h={:.1} focus_y={focus_y} search={} empty={empty} window={}x{} cell={} header_h={} \
+             thumbs={} header0={header} rail0={:.1}:{:.1} empty_at={ex:.1}:{ey:.1}",
+            self.menu.map_or("none", MenuId::key),
+            self.selected.and_then(|i| self.pos_of(i)).map_or("none".into(), |p| p.to_string()),
+            if selection.is_empty() { "none".into() } else { selection.join(";") },
+            self.shown.len(),
+            self.visible.top,
+            self.visible.height,
+            self.search.trim().replace(' ', "_"),
+            self.window.width,
+            self.window.height,
+            self.cell,
+            m.header_h,
+            thumbs.join(";"),
+            self.rail_width() / 2.0,
+            top + m.row_h * 1.5 - self.rail_scroll,
+        );
+    }
+
     /// What the next launch restores, from the state now.
     fn session(&self) -> crate::prefs::Session {
         let open = self.lightbox.as_ref().and_then(|_| self.current());
@@ -4238,6 +4302,10 @@ impl Gallery {
                     m.menu_w,
                     m.menu_h
                 );
+                self.script_idle()
+            }
+            EditStep::Pointer => {
+                self.print_pointer();
                 self.script_idle()
             }
             EditStep::Wait(ms) => {
