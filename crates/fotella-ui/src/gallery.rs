@@ -351,10 +351,8 @@ pub type Snapshot = fn(&std::path::Path, u32, u32, &[u8]) -> Result<(), String>;
 /// Open the gallery window. Blocks until it is closed.
 pub fn run(config: Config) -> iced::Result {
     let title = config.title.clone();
-    let size = config
-        .window
-        .map_or(DEFAULT_WINDOW, |(w, h)| Size::new(w, h));
-    iced::application(
+    let (size, at) = opening_frame(&config, session_of(&config).as_ref());
+    let app = iced::application(
         move || Gallery::new(config.clone()),
         Gallery::update,
         Gallery::view,
@@ -363,7 +361,12 @@ pub fn run(config: Config) -> iced::Result {
     .theme(|_: &Gallery| crate::theme::picasa())
     .subscription(Gallery::subscription)
     .window_size(size)
-    .run()
+    // A close request goes through Exit, which saves the session first.
+    .exit_on_close_request(false);
+    match at {
+        Some(p) => app.position(window::Position::Specific(p)).run(),
+        None => app.run(),
+    }
 }
 
 /// What the Edit screen's preview of one photo produced, without a window.
@@ -862,6 +865,8 @@ enum Message {
     Surface(Result<crate::surface::SurfaceDeclaration, String>),
     /// The window moved; its top left in logical points.
     Moved(iced::Point),
+    /// Help > Show the Error Log.
+    ErrorLog,
 }
 
 struct Gallery {
@@ -982,6 +987,36 @@ struct Gallery {
     /// The nodes the last lightbox render ran, as its render thread recorded
     /// them: the backend report's preview rows.
     render_nodes: fotella_core::backend::BackendRecord,
+    /// The window's top left while windowed, once known: restored or moved.
+    at: Option<iced::Point>,
+    /// The window's last windowed size; a full-screen size is never kept.
+    windowed: Size,
+    /// The file the panic hook writes, from the hook's own path function.
+    panic_log: Option<PathBuf>,
+}
+
+/// The session a launch restores: none for a scripted or smoke run, which
+/// must not depend on, or overwrite, what the user last left.
+fn session_of(config: &Config) -> Option<crate::prefs::Session> {
+    if config.smoke || !config.edit_script.is_empty() {
+        return None;
+    }
+    config.prefs_path.as_deref().map(crate::prefs::load_session)
+}
+
+/// The size and top left the window opens at: `--window` first, then the
+/// restored frame made safe for the attached displays, then the default.
+fn opening_frame(config: &Config, session: Option<&crate::prefs::Session>) -> (Size, Option<iced::Point>) {
+    if let Some((w, h)) = config.window {
+        return (Size::new(w, h), None);
+    }
+    match session
+        .and_then(|s| s.window)
+        .and_then(|f| crate::prefs::place_window(f, &crate::surface::displays()))
+    {
+        Some(((w, h), at)) => (Size::new(w, h), at.map(|(x, y)| iced::Point::new(x, y))),
+        None => (DEFAULT_WINDOW, None),
+    }
 }
 
 impl Gallery {
@@ -1001,9 +1036,8 @@ impl Gallery {
         let script =
             (!config.edit_script.is_empty()).then(|| config.edit_script.iter().cloned().collect());
         let folders = folders_covering(&config.folders, n);
-        let config_window = config
-            .window
-            .map_or(DEFAULT_WINDOW, |(w, h)| Size::new(w, h));
+        let session = session_of(&config);
+        let (config_window, at) = opening_frame(&config, session.as_ref());
         let prefs = config
             .prefs_path
             .as_deref()
@@ -1093,8 +1127,15 @@ impl Gallery {
             fonts: None,
             display,
             render_nodes: Default::default(),
+            at,
+            windowed: config_window,
+            panic_log: fotella_core::panic_log::log_path(fotella_core::panic_log::APP),
         };
         g.refilter();
+        let restored = match session {
+            Some(s) => g.restore(&s),
+            None => Task::none(),
+        };
         let scale = window::latest()
             .and_then(window::scale_factor)
             .map(Message::ScaleFactor);
@@ -1119,7 +1160,127 @@ impl Gallery {
         // Read what the live surface declares before deciding the display
         // path is managed; until then the display is an sRGB fallback.
         let surface = g.probe_surface();
-        (g, Task::batch([turns, scale, surface, task]))
+        (g, Task::batch([turns, scale, surface, task, restored]))
+    }
+
+    /// Apply a saved session to a freshly built gallery: the thumbnail
+    /// size, the selected folder, full screen and the Edit screen's photo.
+    /// A folder or photo that has moved or been deleted is not restored;
+    /// the library opens whole, and the status line says why only when a
+    /// saved folder is gone.
+    fn restore(&mut self, s: &crate::prefs::Session) -> Task<Message> {
+        let mut tasks = Vec::new();
+        if let Some(c) = s.thumbnail_size.filter(|c| c.is_finite()) {
+            self.cell = c.clamp(CELL_MIN, CELL_MAX);
+        }
+        if let Some(saved) = &s.folder {
+            let found = self
+                .folders
+                .iter()
+                .position(|f| &f.path == saved && !f.path.as_os_str().is_empty() && f.path.is_dir())
+                .filter(|&f| self.library_count(self.folders[f].range.clone()) > 0);
+            match found {
+                Some(f) => {
+                    self.folder = Some(f);
+                    tasks.push(self.scroll_to_folder());
+                }
+                None => {
+                    self.status = format!(
+                        "The last folder, {}, is no longer in this library; showing every folder",
+                        saved.display()
+                    )
+                }
+            }
+        }
+        if s.fullscreen {
+            self.fullscreen = true;
+            tasks.push(window::latest().and_then(|id| window::set_mode(id, window::Mode::Fullscreen)));
+        }
+        if s.view == fotella_core::SessionView::Edit {
+            // Only a photo the grid shows, so no hidden photo is focused.
+            let shown = s.photo.as_ref().and_then(|p| {
+                self.shown
+                    .iter()
+                    .copied()
+                    .find(|&i| &self.config.entries[i].path == p && p.is_file())
+            });
+            if let Some(i) = shown {
+                tasks.push(self.open(i));
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    /// What the next launch restores, from the state now.
+    fn session(&self) -> crate::prefs::Session {
+        let open = self.lightbox.as_ref().and_then(|_| self.current());
+        crate::prefs::Session {
+            window: self.at.map(|p| fotella_core::WindowFrame {
+                x: p.x,
+                y: p.y,
+                width: self.windowed.width,
+                height: self.windowed.height,
+            }),
+            fullscreen: self.fullscreen,
+            folder: self
+                .folder
+                .map(|f| self.folders[f].path.clone())
+                .filter(|p| !p.as_os_str().is_empty()),
+            view: if open.is_some() {
+                fotella_core::SessionView::Edit
+            } else {
+                fotella_core::SessionView::Library
+            },
+            photo: open.map(|i| self.config.entries[i].path.clone()),
+            thumbnail_size: Some(self.cell),
+        }
+    }
+
+    /// Save [`Gallery::session`] beside the preferences, unless this is a
+    /// scripted run or the preferences are kept for the session only. A
+    /// failed save is printed, as the app is closing.
+    fn save_session(&self) {
+        if self.config.smoke || !self.config.edit_script.is_empty() {
+            return;
+        }
+        if let Some(path) = &self.config.prefs_path {
+            if let Err(e) = crate::prefs::save_session(path, &self.session()) {
+                eprintln!("session: could not save to {}: {e}", path.display());
+            }
+        }
+    }
+
+    /// Help > Show the Error Log: live only when the panic log holds a
+    /// record, and then it reveals the file and states the last record.
+    pub(super) fn error_log_entry(&self) -> (Option<Message>, &'static str) {
+        let Some(path) = &self.panic_log else {
+            return (None, "There is no log location: no home directory was found");
+        };
+        match fotella_core::panic_log::last_record(path) {
+            Ok(Some(_)) => (Some(Message::ErrorLog), ""),
+            Ok(None) => (None, "No error has been recorded; the log is written when one happens"),
+            Err(_) => (None, "The error log cannot be read"),
+        }
+    }
+
+    /// Reveal the panic log and state its last record in the status line.
+    fn show_error_log(&mut self) {
+        let Some(path) = self.panic_log.clone() else {
+            return;
+        };
+        self.status = match fotella_core::panic_log::last_record(&path) {
+            Ok(Some(r)) => {
+                let shown = self.desk.reveal(std::slice::from_ref(&path));
+                let said = r.text.lines().take(2).collect::<Vec<_>>().join(" ");
+                let of = if r.records == 1 { String::new() } else { format!(" (last of {})", r.records) };
+                match shown {
+                    Ok(()) => format!("Last recorded error{of}: {said}"),
+                    Err(e) => format!("Last recorded error{of}: {said}. Could not reveal {}: {e}", path.display()),
+                }
+            }
+            Ok(None) => "No error has been recorded".to_owned(),
+            Err(e) => format!("Could not read {}: {e}", path.display()),
+        };
     }
 
     fn layout(&self) -> Sections {
@@ -2144,7 +2305,12 @@ impl Gallery {
             }
             Message::Exit => {
                 self.commit();
+                self.save_session();
                 iced::exit()
+            }
+            Message::ErrorLog => {
+                self.show_error_log();
+                Task::none()
             }
             Message::FullScreen => {
                 self.fullscreen = !self.fullscreen;
@@ -2308,6 +2474,9 @@ impl Gallery {
             }
             Message::Resized(size) => {
                 self.window = size;
+                if !self.fullscreen {
+                    self.windowed = size;
+                }
                 self.metrics = Metrics::new(size, self.metrics.scale_factor);
                 if let Some(w) = self.panel_w {
                     self.panel_w = Some(w.clamp(self.metrics.rail_min, self.metrics.rail_max));
@@ -2389,6 +2558,9 @@ impl Gallery {
                 Task::none()
             }
             Message::Moved(at) => {
+                if !self.fullscreen {
+                    self.at = Some(at);
+                }
                 let (x, y) = (
                     f64::from(at.x + self.window.width / 2.0),
                     f64::from(at.y + self.window.height / 2.0),
@@ -4795,6 +4967,7 @@ impl Gallery {
     fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![
             keyboard::listen().map(Message::Key),
+            window::close_requests().map(|_| Message::Exit),
             window::resize_events().map(|(_, size)| Message::Resized(size)),
             // A move may cross to another monitor, whose profile differs.
             event::listen_with(|e, _, _| match e {
@@ -8818,6 +8991,136 @@ mod tests {
         let _ = g.update(on.unwrap());
         assert_eq!(g.shown, vec![0, 1]);
         assert!(dir.join("0.png").exists() && dir.join("1.png").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A library of two real folders of `n` photos each under a scratch
+    /// directory, with its preferences file there, as a fresh launch sees it.
+    fn session_config(name: &str, n: usize) -> (Config, PathBuf) {
+        let dir = desk::tests::scratch(name);
+        let mut c = menu_gallery(0).config;
+        for (f, folder) in ["a", "b"].iter().enumerate() {
+            let path = dir.join(folder);
+            std::fs::create_dir_all(&path).unwrap();
+            for i in 0..n {
+                let p = path.join(format!("{folder}{i}.png"));
+                std::fs::write(&p, "photo").unwrap();
+                c.entries.push(Entry { caption: file_name(&p), path: p });
+            }
+            c.folders.push(Folder { name: folder.to_string(), path, date: None, range: f * n..(f + 1) * n });
+        }
+        c.prefs_path = Some(dir.join("settings.json"));
+        (c, dir)
+    }
+
+    /// E3: the folder, the Edit screen's photo, the thumbnail size and full
+    /// screen are restored on the next launch through the settings file;
+    /// the restored focus is a shown photo and is the whole selection; a
+    /// full-screen resize is not kept as the windowed size; Exit saves.
+    #[test]
+    fn a_launch_restores_the_last_folder_view_and_full_screen() {
+        let (c, dir) = session_config("session-restore", 3);
+        let frame = fotella_core::WindowFrame { x: 0.0, y: 30.0, width: 900.0, height: 640.0 };
+        let saved = crate::prefs::Session {
+            window: Some(frame),
+            fullscreen: true,
+            folder: Some(dir.join("b")),
+            view: fotella_core::SessionView::Edit,
+            photo: Some(dir.join("b/b1.png")),
+            thumbnail_size: Some(96.0),
+        };
+        crate::prefs::save_session(c.prefs_path.as_ref().unwrap(), &saved).unwrap();
+        let (mut g, _) = Gallery::new(c.clone());
+        assert_eq!((g.folder, g.cell, g.fullscreen), (Some(1), 96.0, true));
+        assert_eq!(g.lightbox.as_ref().map(|_| g.current()), Some(Some(4)), "b1 is entry 4");
+        assert_eq!(g.selected_set(), vec![4]);
+        assert_eq!(g.windowed, Size::new(900.0, 640.0));
+        let _ = g.update(Message::Resized(Size::new(1920.0, 1080.0)));
+        assert_eq!(g.windowed, Size::new(900.0, 640.0), "the full-screen size is not the window's");
+        assert_eq!(g.session(), saved);
+
+        let _ = g.close();
+        let _ = g.update(Message::FullScreen);
+        let _ = g.update(Message::Moved(iced::Point::new(50.0, 70.0)));
+        let _ = g.update(Message::Resized(Size::new(1000.0, 700.0)));
+        let _ = g.update(Message::Exit);
+        let after = crate::prefs::load_session(c.prefs_path.as_ref().unwrap());
+        assert_eq!(
+            (after.window, after.fullscreen, after.view, after.photo, after.folder.clone()),
+            (
+                Some(fotella_core::WindowFrame { x: 50.0, y: 70.0, width: 1000.0, height: 700.0 }),
+                false,
+                fotella_core::SessionView::Library,
+                None,
+                Some(dir.join("b"))
+            )
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// E3: a saved folder or photo that has been moved or deleted is not
+    /// restored: the library opens whole on the library view, nothing is
+    /// selected, and the status line names the folder that is gone. A
+    /// corrupt preferences file opens on the defaults.
+    #[test]
+    fn a_moved_folder_or_photo_does_not_restore_as_a_broken_view() {
+        let (c, dir) = session_config("session-gone", 2);
+        let saved = crate::prefs::Session {
+            folder: Some(dir.join("b")),
+            view: fotella_core::SessionView::Edit,
+            photo: Some(dir.join("b/b0.png")),
+            ..Default::default()
+        };
+        crate::prefs::save_session(c.prefs_path.as_ref().unwrap(), &saved).unwrap();
+        std::fs::rename(dir.join("b"), dir.join("b-moved")).unwrap();
+        let (g, _) = Gallery::new(c.clone());
+        assert_eq!((g.folder, g.lightbox.is_some(), g.selected), (None, false, None));
+        assert_eq!(
+            g.status,
+            format!("The last folder, {}, is no longer in this library; showing every folder", dir.join("b").display())
+        );
+
+        std::fs::write(c.prefs_path.as_ref().unwrap(), "{\"session\": [1, 2").unwrap();
+        let (g, _) = Gallery::new(c.clone());
+        assert_eq!((g.folder, g.lightbox.is_some(), g.cell, g.fullscreen), (None, false, CELL_DEFAULT, false));
+        assert_eq!(g.status, "");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// F4: Help > Show the Error Log reads the file the panic hook writes,
+    /// from the hook's own path function; before any panic it is disabled
+    /// and says nothing has been recorded; with a record it reveals the
+    /// file through the desk and states the record's message.
+    #[test]
+    fn the_error_log_item_reveals_the_hook_s_file_and_states_its_last_error() {
+        let (mut g, fake) = desk_gallery(1, None);
+        assert_eq!(g.panic_log, fotella_core::panic_log::log_path(fotella_core::panic_log::APP));
+        let dir = desk::tests::scratch("error-log");
+        let log = dir.join("fotella-panic.log");
+        g.panic_log = Some(log.clone());
+        let help = |g: &Gallery| {
+            g.menu_entries(MenuId::Help)
+                .into_iter()
+                .find_map(|e| match e {
+                    shell::MenuEntry::Item(l, on, why, _) if l == "Show the Error Log" => Some((on, why)),
+                    _ => None,
+                })
+                .expect("Help lists the item")
+        };
+        let (on, why) = help(&g);
+        assert!(on.is_none());
+        assert_eq!(why, "No error has been recorded; the log is written when one happens");
+
+        std::fs::write(
+            &log,
+            "=== fotella panic: pid 1, unix time 5, thread 'main' ===\npanicked at src/a.rs:1:2:\nfirst\nbacktrace:\n  0: x\n\
+             === fotella panic: pid 1, unix time 6, thread 'main' ===\npanicked at src/b.rs:3:4:\nthe second error\nbacktrace:\n  0: y\n",
+        )
+        .unwrap();
+        let (on, _) = help(&g);
+        let _ = g.update(Message::Pick(Box::new(on.expect("live with a record"))));
+        assert_eq!(calls(&fake), vec![format!("reveal {}", log.display())]);
+        assert_eq!(g.status, "Last recorded error (last of 2): panicked at src/b.rs:3:4: the second error");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

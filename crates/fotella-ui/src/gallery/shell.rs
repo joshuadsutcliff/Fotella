@@ -527,6 +527,10 @@ impl Gallery {
             MenuId::Help => vec![
                 cmd(Cmd::HelpContents),
                 item("Keyboard Shortcuts", Some(Message::Shortcuts(true)), ""),
+                {
+                    let (on, why) = self.error_log_entry();
+                    item("Show the Error Log", on, why)
+                },
                 sep(),
                 item("Picasa Forums", None, NO_WEB),
                 item("Online ReadMe", None, NO_WEB),

@@ -21,6 +21,52 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Overrides the log file for one run: a file path, used as given.
 pub const PANIC_LOG_ENV: &str = "FOTELLA_PANIC_LOG";
 
+/// The desktop application's program name: the app installs the hook under
+/// it and the interface reads [`log_path`] of it, so both name one file.
+pub const APP: &str = "fotella";
+
+/// The last record in a panic log, as the hook wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastRecord {
+    /// The record's `=== ... ===` line, without the markers.
+    pub header: String,
+    /// `panicked at <location>:` and the message, without the backtrace.
+    pub text: String,
+    /// How many records the file holds.
+    pub records: usize,
+}
+
+/// The last record in the log at `path`; `Ok(None)` when there is no file
+/// or no record in it, which is the state before any panic.
+pub fn last_record(path: &Path) -> std::io::Result<Option<LastRecord>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let starts: Vec<usize> = text
+        .match_indices("=== ")
+        .map(|(i, _)| i)
+        .filter(|&i| i == 0 || text.as_bytes()[i - 1] == b'\n')
+        .collect();
+    let Some(&start) = starts.last() else {
+        return Ok(None);
+    };
+    let mut lines = text[start..].lines();
+    let header = lines
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches("=== ")
+        .trim_end_matches(" ===")
+        .to_owned();
+    let body: Vec<&str> = lines.take_while(|l| *l != "backtrace:").collect();
+    Ok(Some(LastRecord {
+        header,
+        text: body.join("\n").trim().to_owned(),
+        records: starts.len(),
+    }))
+}
+
 /// The directory panic logs go in by default: `~/Library/Logs/Fotella` on
 /// macOS, `%LOCALAPPDATA%\Fotella\Logs` on Windows, and
 /// `$XDG_STATE_HOME/fotella` (or `~/.local/state/fotella`) elsewhere.
@@ -112,4 +158,38 @@ fn append(path: &Path, text: &str) -> std::io::Result<()> {
     let mut f = OpenOptions::new().create(true).append(true).open(path)?;
     f.write_all(text.as_bytes())?;
     f.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// F4: the hook installed under [`APP`] writes to [`log_path`] of
+    /// [`APP`], the path the interface reads, and [`last_record`] returns
+    /// that record's message; before any panic it returns nothing.
+    #[test]
+    fn the_reader_finds_what_the_hook_wrote_at_the_shared_path() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-scratch");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("panic-log-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(last_record(&path).unwrap(), None, "no file is no record");
+
+        std::env::set_var(PANIC_LOG_ENV, &path);
+        let before = std::panic::take_hook();
+        let installed = install(APP);
+        let read_at = log_path(APP);
+        let caught = std::panic::catch_unwind(|| panic!("planted failure 42"));
+        std::panic::set_hook(before);
+        std::env::remove_var(PANIC_LOG_ENV);
+
+        assert!(caught.is_err());
+        assert_eq!(installed, read_at, "the hook's file is the file the interface reads");
+        let last = last_record(&path).unwrap().expect("the hook wrote a record");
+        assert!(last.header.starts_with("fotella panic: pid "), "{}", last.header);
+        assert!(last.text.starts_with("panicked at "), "{}", last.text);
+        assert!(last.text.ends_with("planted failure 42"), "{}", last.text);
+        assert_eq!(last.records, 1);
+        std::fs::remove_file(&path).unwrap();
+    }
 }

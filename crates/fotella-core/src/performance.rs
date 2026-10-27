@@ -106,12 +106,62 @@ pub struct PresentationSettings {
     pub filename_captions: bool,
 }
 
-/// The one settings file: performance and presentation together.
+/// The window's last windowed frame: top left and size in logical points.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WindowFrame {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Which screen the window showed when it closed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionView {
+    #[default]
+    Library,
+    /// The Edit screen, on [`SessionSettings::photo`].
+    Edit,
+}
+
+/// What the gallery restores on the next launch: the window, full screen,
+/// the folder selected in the left panel, and the view. Every field is
+/// optional; one the gallery cannot honour falls back to its default.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SessionSettings {
+    pub window: Option<WindowFrame>,
+    pub fullscreen: bool,
+    /// The selected folder's path.
+    pub folder: Option<PathBuf>,
+    pub view: SessionView,
+    /// The photo the Edit screen showed.
+    pub photo: Option<PathBuf>,
+    /// The library's thumbnail cell size, logical points.
+    pub thumbnail_size: Option<f32>,
+}
+
+/// The one settings file: performance, presentation and the last session.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub performance: PerformanceSettings,
     pub presentation: PresentationSettings,
+    /// A hand-edited or damaged session section reads as the defaults and
+    /// leaves the rest of the file in force.
+    #[serde(deserialize_with = "lenient")]
+    pub session: SessionSettings,
+}
+
+/// `T` from the value, or `T`'s default when the value does not fit.
+fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let v = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or_default())
 }
 
 impl Settings {

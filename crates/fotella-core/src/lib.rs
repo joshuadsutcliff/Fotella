@@ -12,5 +12,6 @@ pub use memory::{
 };
 pub use performance::{
     default_path, load, resolve_backend, try_load, BackendSelection, ComputeBackend,
-    PerformanceSettings, PresentationSettings, Settings, SettingsLoadError, GPU_UNAVAILABLE_REASON,
+    PerformanceSettings, PresentationSettings, SessionSettings, SessionView, Settings, SettingsLoadError,
+    WindowFrame, GPU_UNAVAILABLE_REASON,
 };

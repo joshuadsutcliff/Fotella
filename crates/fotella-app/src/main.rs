@@ -155,7 +155,7 @@ fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), Str
 fn main() -> Result<()> {
     // First, so a panic anywhere after this, including one on the event
     // path that aborts instead of unwinding, leaves its message on disk.
-    match fotella_core::panic_log::install("fotella") {
+    match fotella_core::panic_log::install(fotella_core::panic_log::APP) {
         Some(p) => println!("panic log: {}", p.display()),
         None => println!("panic log: none (no home directory); panics go to stderr only"),
     }

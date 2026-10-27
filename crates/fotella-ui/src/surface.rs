@@ -119,9 +119,68 @@ pub fn probe(window: &dyn iced::window::Window) -> Result<SurfaceDeclaration, St
     }
 }
 
+/// The attached displays' bounds, main display first, in the global
+/// top-left coordinates a window position uses. Empty where the platform
+/// is not read, and the caller then keeps only a saved window's size.
+pub fn displays() -> Vec<crate::prefs::Display> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::displays()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use super::SurfaceDeclaration;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGRect {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGMainDisplayID() -> u32;
+        fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+        fn CGDisplayBounds(display: u32) -> CGRect;
+    }
+
+    /// Every active display's bounds, in points, main display first.
+    pub(super) fn displays() -> Vec<crate::prefs::Display> {
+        let mut ids = [0u32; 16];
+        let mut count = 0u32;
+        // SAFETY: the list has room for `ids.len()` entries and CoreGraphics
+        // writes at most that many; the display calls take any display id.
+        let (main, bounds) = unsafe {
+            if CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) != 0 {
+                return Vec::new();
+            }
+            let main = CGMainDisplayID();
+            let ids = &ids[..(count as usize).min(16)];
+            (main, ids.iter().map(|&id| (id, CGDisplayBounds(id))).collect::<Vec<_>>())
+        };
+        let mut out: Vec<(bool, crate::prefs::Display)> = bounds
+            .into_iter()
+            .map(|(id, r)| {
+                (id != main, crate::prefs::Display {
+                    x: r.x as f32,
+                    y: r.y as f32,
+                    width: r.width as f32,
+                    height: r.height as f32,
+                })
+            })
+            .collect();
+        out.sort_by_key(|(other, _)| *other);
+        out.into_iter().map(|(_, d)| d).collect()
+    }
     use objc2::runtime::{AnyClass, AnyObject};
     use objc2::msg_send;
     use raw_window_handle::RawWindowHandle;

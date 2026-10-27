@@ -95,9 +95,164 @@ impl Presentation {
     }
 }
 
+/// A display's visible area, logical points, top left origin, in the
+/// coordinates the window position uses.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Display {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// The smallest window the gallery opens at, as `--window` enforces.
+pub const MIN_WINDOW: (f32, f32) = (320.0, 240.0);
+
+/// How much of a window must lie on a display, each way, for it to count as
+/// reachable there: enough to grab its title bar.
+const ON_SCREEN: f32 = 64.0;
+
+/// The last session: window, full screen, folder and view. Stored in the
+/// same settings file as [`Presentation`], under `session`.
+pub type Session = fotella_core::SessionSettings;
+
+/// The session stored at `path`, or the defaults. A missing, corrupt or
+/// hand-edited file never stops the app opening.
+pub fn load_session(path: &Path) -> Session {
+    fotella_core::Settings::load(path).session
+}
+
+/// Write `session` into the settings file at `path`, leaving the
+/// performance and presentation settings in it untouched.
+pub fn save_session(path: &Path, session: &Session) -> io::Result<()> {
+    let mut settings = fotella_core::Settings::load(path);
+    settings.session = session.clone();
+    settings.save(path)
+}
+
+/// A window's size, and its top left when one is known.
+pub type Placed = ((f32, f32), Option<(f32, f32)>);
+
+/// A saved frame made safe to open on `displays`: `None` when it is not a
+/// usable frame. A frame that still lies on one of the displays keeps its
+/// place and is shrunk to fit it; one that lies on none (its display was
+/// unplugged, or the file was hand edited) is centred on the first
+/// display, the main one. With no displays known only the size is kept,
+/// as `None` position.
+pub fn place_window(frame: fotella_core::WindowFrame, displays: &[Display]) -> Option<Placed> {
+    let fotella_core::WindowFrame { x, y, width, height } = frame;
+    if ![x, y, width, height].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let (w, h) = (width.max(MIN_WINDOW.0), height.max(MIN_WINDOW.1));
+    let overlap = |d: &Display| {
+        let ox = (x + w).min(d.x + d.width) - x.max(d.x);
+        let oy = (y + h).min(d.y + d.height) - y.max(d.y);
+        ox.min(oy)
+    };
+    let Some(first) = displays.first() else {
+        return Some(((w, h), None));
+    };
+    let on = displays.iter().find(|d| overlap(d) >= ON_SCREEN.min(w).min(h));
+    let d = on.unwrap_or(first);
+    let (w, h) = (w.min(d.width.max(MIN_WINDOW.0)), h.min(d.height.max(MIN_WINDOW.1)));
+    let (px, py) = match on {
+        Some(d) => (x.clamp(d.x, d.x + d.width - w), y.clamp(d.y, d.y + d.height - h)),
+        None => (d.x + (d.width - w) / 2.0, d.y + (d.height - h) / 2.0),
+    };
+    Some(((w, h), Some((px, py))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-scratch")
+            .join(format!("prefs-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// E3: window frame, full screen, folder and view survive a save and a
+    /// load through the settings file, beside the other settings.
+    #[test]
+    fn the_session_round_trips_through_the_settings_file() {
+        let dir = scratch("session");
+        let path = dir.join("settings.json");
+        let p = Presentation { labels: true, captions: true };
+        p.save(&path).unwrap();
+        let s = Session {
+            window: Some(fotella_core::WindowFrame { x: 40.0, y: 60.0, width: 900.0, height: 700.0 }),
+            fullscreen: true,
+            folder: Some(dir.join("trip")),
+            view: fotella_core::SessionView::Edit,
+            photo: Some(dir.join("trip/a.png")),
+            thumbnail_size: Some(96.0),
+        };
+        save_session(&path, &s).unwrap();
+        assert_eq!(load_session(&path), s);
+        assert_eq!(Presentation::load(&path), p, "the presentation half is kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// E3: a corrupt file, a damaged session section and nonsense values
+    /// read as defaults; a damaged session keeps the rest of the file.
+    #[test]
+    fn a_corrupt_or_hand_edited_session_reads_as_defaults() {
+        let dir = scratch("corrupt");
+        let path = dir.join("settings.json");
+        std::fs::write(&path, "{ not json").unwrap();
+        assert_eq!(load_session(&path), Session::default());
+        std::fs::write(
+            &path,
+            r#"{"presentation":{"button_labels":true},"session":{"window":"huge","view":"sideways"}}"#,
+        )
+        .unwrap();
+        assert_eq!(load_session(&path), Session::default());
+        assert!(Presentation::load(&path).labels, "the rest of the file still reads");
+        assert_eq!(load_session(&dir.join("absent.json")), Session::default());
+        let nan = fotella_core::WindowFrame { x: f32::NAN, y: 0.0, width: 800.0, height: 600.0 };
+        assert_eq!(place_window(nan, &[]), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// E3: a frame on an attached display keeps its place; one off every
+    /// display is centred on the main display; one larger than its display
+    /// is shrunk to it; a tiny one grows to the minimum.
+    #[test]
+    fn an_off_screen_frame_is_brought_onto_a_display() {
+        let main = Display { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 };
+        let side = Display { x: 1440.0, y: 0.0, width: 1920.0, height: 1080.0 };
+        let f = |x, y, width, height| fotella_core::WindowFrame { x, y, width, height };
+        assert_eq!(
+            place_window(f(1600.0, 100.0, 800.0, 600.0), &[main, side]),
+            Some(((800.0, 600.0), Some((1600.0, 100.0)))),
+            "on the second display, kept"
+        );
+        assert_eq!(
+            place_window(f(1600.0, 100.0, 800.0, 600.0), &[main]),
+            Some(((800.0, 600.0), Some((320.0, 150.0)))),
+            "its display is gone: centred on the main one"
+        );
+        assert_eq!(
+            place_window(f(-5000.0, -5000.0, 3000.0, 2000.0), &[main]),
+            Some(((1440.0, 900.0), Some((0.0, 0.0)))),
+            "off every display and too big: fitted to the main one"
+        );
+        assert_eq!(
+            place_window(f(1400.0, 850.0, 800.0, 600.0), &[main]),
+            Some(((800.0, 600.0), Some((320.0, 150.0)))),
+            "a corner sliver is not reachable"
+        );
+        assert_eq!(
+            place_window(f(10.0, 10.0, 5.0, 5.0), &[main]),
+            Some(((320.0, 240.0), Some((10.0, 10.0))))
+        );
+        assert_eq!(place_window(f(10.0, 10.0, 800.0, 600.0), &[]), Some(((800.0, 600.0), None)));
+    }
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("fotella-prefs-{tag}-{}", std::process::id()));
