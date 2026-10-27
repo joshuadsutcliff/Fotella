@@ -240,6 +240,20 @@ pub(super) fn listed() -> Vec<(&'static str, &'static str, String)> {
 }
 
 impl Gallery {
+    /// What `id` does on a folder's right-click menu: the table's label,
+    /// shortcut and state, with a reason that names the folder operation
+    /// where the photo command's reason would name photos. Commands with no
+    /// folder meaning of their own keep [`Self::command`]'s answer.
+    pub(super) fn folder_command(&self, id: Cmd) -> (String, Option<Message>, &'static str) {
+        let label = command_row(id).label.to_owned();
+        match id {
+            Cmd::Rename => (label, None, "Renaming folders is not built yet"),
+            Cmd::LocateOnDisk => (label, None, "Revealing folders is not built yet"),
+            Cmd::DeleteFromDisk => (label, None, "Deleting folders is not built yet"),
+            _ => self.command(id),
+        }
+    }
+
     /// What `id` does now: the label to print, the message it runs (None
     /// when it is disabled) and the reason shown when it is disabled. The
     /// menus and the key handler both read this, so a key runs exactly what

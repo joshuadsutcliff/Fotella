@@ -1382,6 +1382,22 @@ impl Gallery {
         // nothing unseen is held, marked or exported with it.
         let shown = &self.shown;
         self.selection.retain(|i| shown.binary_search(i).is_ok());
+        // The one selection rule: the selection is always shown. A focus the
+        // search hides moves to the first shown photo left in the selection,
+        // or, with none left, nothing is selected. Every path that reads the
+        // selection (tray, Hold, Mark Strip, Edit View, Enter, the status
+        // line) reads this state, so none can reach a hidden photo.
+        if self.lightbox.is_none() {
+            if let Some(f) = self.selected.filter(|&i| self.shown.binary_search(&i).is_err()) {
+                match self.selection.first().copied() {
+                    Some(next) => self.focus(next),
+                    None => (self.selected, self.picked) = (None, None),
+                }
+                if self.anchor == Some(f) {
+                    self.anchor = self.selected;
+                }
+            }
+        }
         self.sections.clear();
         for &i in &self.shown {
             let f = self.folder_of[i];
@@ -8146,6 +8162,75 @@ mod tests {
         assert_eq!(g.turns, vec![0; 4], "a stray Rotate message turns nothing");
     }
 
+    /// The live File > Export Picture to Folder message, if it is live.
+    fn export_entry(g: &Gallery) -> Option<Message> {
+        g.menu_entries(MenuId::File).into_iter().find_map(|e| match e {
+            shell::MenuEntry::Item(l, on, _, _) if l == "Export Picture to Folder..." => on,
+            _ => None,
+        })
+    }
+
+    /// B1 fix, the verifier's case: select 1 through 4 and search `1`. The
+    /// search hides the focused photo 4, so the focus moves to the shown
+    /// selection's first photo, and the tray, Hold, the Mark Strip, Edit
+    /// View and Enter all act on photo 1 alone, which is what is shown.
+    #[test]
+    fn a_search_that_hides_the_focus_moves_every_target_to_the_shown_selection() {
+        let mut g = menu_gallery(6);
+        let _ = g.update(Message::Press(Press::Select(1)));
+        let _ = g.update(modifiers(keyboard::Modifiers::SHIFT));
+        let _ = g.update(Message::Press(Press::Select(4)));
+        let _ = g.update(modifiers(keyboard::Modifiers::empty()));
+        let _ = g.update(Message::Search("1".into()));
+        assert_eq!(g.shown, vec![1]);
+        assert_eq!(g.selected_set(), vec![1], "the stated selection is the shown one");
+        assert_eq!(g.selected, Some(1));
+        assert_eq!(g.tray(), vec![1], "the tray export takes the shown photo");
+        let _ = g.update(Message::Pick(Box::new(export_entry(&g).expect("export is live"))));
+        assert_eq!(g.album_status, "Exporting 1 from the tray");
+        let _ = g.update(press(Key::Character("m".into()), false));
+        assert_eq!(g.strip, vec![false, true, false, false, false, false], "M marks 1 only");
+        let _ = g.update(Message::Hold);
+        assert_eq!(g.held, vec![1], "Hold holds 1 only");
+        assert!(matches!(g.command(commands::Cmd::EditView).1, Some(Message::Edit(1))));
+        let _ = g.update(press(Key::Named(Named::Enter), false));
+        assert_eq!(g.lightbox.as_ref().map(|lb| lb.index), Some(1), "Enter opens 1");
+    }
+
+    /// B1 fix: a search that hides the focus and every selected photo
+    /// leaves nothing selected, and every photo command is disabled with
+    /// its reason instead of acting on the hidden photo.
+    #[test]
+    fn a_search_that_hides_the_whole_selection_disables_every_photo_command() {
+        let mut g = menu_gallery(6);
+        let _ = g.update(Message::Press(Press::Select(2)));
+        let _ = g.update(modifiers(keyboard::Modifiers::SHIFT));
+        let _ = g.update(Message::Press(Press::Select(4)));
+        let _ = g.update(modifiers(keyboard::Modifiers::empty()));
+        let _ = g.update(Message::Search("1".into()));
+        assert_eq!((g.selected, g.selected_set()), (None, Vec::new()));
+        assert!(g.tray().is_empty() && export_entry(&g).is_none());
+        let (_, on, why) = g.command(commands::Cmd::MarkStrip);
+        assert!(on.is_none());
+        assert_eq!(why, "Select a photo first");
+        let (_, on, why) = g.command(commands::Cmd::EditView);
+        assert!(on.is_none());
+        assert_eq!(why, "Select a photo first");
+        let _ = g.update(press(Key::Character("m".into()), false));
+        let _ = g.update(Message::Hold);
+        let _ = g.update(press(Key::Named(Named::Enter), false));
+        assert_eq!(g.strip, vec![false; 6]);
+        assert!(g.held.is_empty() && g.lightbox.is_none());
+
+        // A plain single focus the search hides goes the same way.
+        let _ = g.update(Message::ShowAll);
+        let _ = g.update(Message::Press(Press::Select(3)));
+        let _ = g.update(Message::Search("1".into()));
+        assert_eq!(g.selected, None);
+        let _ = g.update(press(Key::Named(Named::Enter), false));
+        assert!(g.lightbox.is_none(), "Enter opens nothing hidden");
+    }
+
     /// A gallery of `n` photos whose grid is `width` wide and `rows` rows
     /// of thumbnails tall, scrolled to the top.
     fn laid_out(n: usize, width: f32, rows: f32) -> Gallery {
@@ -8208,7 +8293,7 @@ mod tests {
     fn right_click_menus_open_for_thumbnails_folder_headers_and_rail_rows() {
         let mut g = menu_gallery(3);
         let at = iced::Point::new(120.0, 240.0);
-        let check = |g: &Gallery, ids: &[Option<commands::Cmd>]| {
+        let check = |g: &Gallery, ids: &[Option<commands::Cmd>], folder: bool| {
             let menu = g.menu.expect("a menu is open");
             let entries = g.menu_entries(menu);
             assert_eq!(entries.len(), ids.len());
@@ -8216,7 +8301,7 @@ mod tests {
                 match (e, id) {
                     (shell::MenuEntry::Sep, None) => {}
                     (shell::MenuEntry::Item(label, on, why, keys), Some(id)) => {
-                        let (l, o, w) = g.command(*id);
+                        let (l, o, w) = if folder { g.folder_command(*id) } else { g.command(*id) };
                         assert_eq!((label.as_str(), on.is_some(), why), (l.as_str(), o.is_some(), w));
                         assert_eq!(keys, commands::command_row(*id).keys.first().copied());
                         assert!(on.is_some() || !why.is_empty(), "{label} is disabled with no reason");
@@ -8230,7 +8315,7 @@ mod tests {
         let _ = g.update(Message::Press(Press::Context(2, at)));
         assert_eq!(g.menu, Some(MenuId::Context(ContextTarget::Thumb(2))));
         assert_eq!((g.selected, g.context_at), (Some(2), at), "the clicked photo is selected");
-        check(&g, commands::PHOTO_CONTEXT);
+        check(&g, commands::PHOTO_CONTEXT, false);
         let delete = g.command(commands::Cmd::DeleteFromDisk);
         assert!(delete.1.is_none());
         assert_eq!(delete.2, "Deleting photos is not built yet");
@@ -8244,12 +8329,12 @@ mod tests {
 
         let _ = g.update(Message::Press(Press::HeaderContext(0, at)));
         assert_eq!(g.menu, Some(MenuId::Context(ContextTarget::FolderHeader(0))));
-        check(&g, commands::FOLDER_CONTEXT);
+        check(&g, commands::FOLDER_CONTEXT, true);
 
         let _ = g.update(Message::RailContext(0));
         assert_eq!(g.menu, Some(MenuId::Context(ContextTarget::RailRow(0))));
         assert_eq!(g.context_at.x, g.rail_width(), "beside the rail row");
-        check(&g, commands::FOLDER_CONTEXT);
+        check(&g, commands::FOLDER_CONTEXT, true);
 
         // A right press on a photo in a range keeps the range; a live entry
         // runs what its menu-bar item runs and closes the menu.
@@ -8268,6 +8353,42 @@ mod tests {
             .expect("Edit View is live");
         let _ = g.update(Message::Pick(Box::new(edit)));
         assert_eq!((g.menu, g.lightbox.as_ref().map(|lb| lb.index)), (None, Some(1)));
+    }
+
+    /// A9 fix: a folder's right-click menu gives folder reasons for Rename,
+    /// Locate on Disk and Delete from Disk, from its header band and its rail
+    /// row alike, while the thumbnail menu keeps the photo reasons; labels and
+    /// shortcuts are the table's in both.
+    #[test]
+    fn folder_menus_give_folder_reasons() {
+        let mut g = menu_gallery(3);
+        let at = iced::Point::new(120.0, 240.0);
+        let reasons = |g: &Gallery| -> Vec<(String, bool, &'static str)> {
+            g.menu_entries(g.menu.expect("a menu is open"))
+                .into_iter()
+                .filter_map(|e| match e {
+                    shell::MenuEntry::Item(l, on, why, _) => Some((l, on.is_some(), why)),
+                    shell::MenuEntry::Sep => None,
+                })
+                .filter(|(l, _, _)| ["Rename...", "Locate on Disk", "Delete from Disk"].contains(&l.as_str()))
+                .collect()
+        };
+        let folder = vec![
+            ("Rename...".to_owned(), false, "Renaming folders is not built yet"),
+            ("Locate on Disk".to_owned(), false, "Revealing folders is not built yet"),
+            ("Delete from Disk".to_owned(), false, "Deleting folders is not built yet"),
+        ];
+        let _ = g.update(Message::Press(Press::HeaderContext(0, at)));
+        assert_eq!(reasons(&g), folder, "header band");
+        let _ = g.update(Message::RailContext(0));
+        assert_eq!(reasons(&g), folder, "rail row");
+        for (_, _, why) in reasons(&g) {
+            assert!(!why.contains("photo"), "{why:?} names photos on a folder menu");
+        }
+        let _ = g.update(Message::Press(Press::Context(1, at)));
+        for (_, _, why) in reasons(&g) {
+            assert!(!why.contains("folder"), "{why:?} names folders on a photo menu");
+        }
     }
 
     /// A4: Full Screen carries the check mark the other toggles do, on a

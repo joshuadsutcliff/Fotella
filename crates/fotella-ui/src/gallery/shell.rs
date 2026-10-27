@@ -261,11 +261,16 @@ impl Gallery {
         let sep = || MenuEntry::Sep;
         match menu {
             MenuId::Context(target) => {
-                let ids = match target {
-                    ContextTarget::Thumb(_) => PHOTO_CONTEXT,
-                    ContextTarget::FolderHeader(_) | ContextTarget::RailRow(_) => FOLDER_CONTEXT,
+                let folder = |id: Cmd| {
+                    let (label, on, why) = self.folder_command(id);
+                    MenuEntry::Item(label, on, why, command_row(id).keys.first().copied())
                 };
-                ids.iter().map(|id| id.map_or(MenuEntry::Sep, cmd)).collect()
+                match target {
+                    ContextTarget::Thumb(_) => PHOTO_CONTEXT.iter().map(|id| id.map_or(MenuEntry::Sep, cmd)).collect(),
+                    ContextTarget::FolderHeader(_) | ContextTarget::RailRow(_) => {
+                        FOLDER_CONTEXT.iter().map(|id| id.map_or(MenuEntry::Sep, folder)).collect()
+                    }
+                }
             }
             MenuId::File => vec![
                 cmd(Cmd::NewAlbum),
