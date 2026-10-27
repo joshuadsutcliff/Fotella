@@ -33,6 +33,8 @@ screen needs a screenshot comparison that this script does not make.
 Needs a window server and permission for this terminal to post events
 (Accessibility). Build first: `cargo build -p fotella-app`. Run:
 `python3 scripts/pointer-proof.py` (or scripts/pointer-proof.sh).
+Every target point the app reports must lie inside the window, or the run
+stops with an error before pressing it.
 `--self-test` runs every verdict on recorded passing and failing reports
 without launching anything or posting any event.
 Exit 0 when every check passes, 1 on any FAIL, 2 if it could not run. Only
@@ -66,6 +68,14 @@ def parse(line):
 
 def num(kv, k):
     return float(kv[k])
+
+
+def inside(points, w, h):
+    """Every reported target point lies inside the window's logical area.
+    A point outside it would press whatever lies under the window and take
+    the keyboard focus away from the app, failing every later check for a
+    reason that is not theirs, so the run stops with an error instead."""
+    return all(0 <= x < w and 0 <= y < h for x, y in points)
 
 
 def visible(kv):
@@ -183,6 +193,16 @@ def self_test():
                 ok = False
             print(f"PROOF {'PASS' if got == want else 'FAIL'} self-test {name} "
                   f"{'pass' if want else 'fail'} case: verdict {got} ({detail})")
+    # The precondition on the target points: a 4-column grid's first row is
+    # inside a 1000x700 window; the one-column list b1efa1a reported, whose
+    # fourth point lies below the window, is refused.
+    for points, want in (([(289.4, 239.0), (457.4, 239.0), (625.4, 239.0), (793.4, 239.0)], True),
+                         ([(289.4, 239.0), (289.4, 407.0), (289.4, 575.0), (289.4, 743.0)], False)):
+        got = inside(points, 1000.0, 700.0)
+        if got != want:
+            ok = False
+        print(f"PROOF {'PASS' if got == want else 'FAIL'} self-test inside "
+              f"{'pass' if want else 'fail'} case: verdict {got}")
     return 0 if ok else 1
 
 
@@ -215,6 +235,18 @@ def run():
         cf.CFRelease(e)
         time.sleep(0.1)
 
+    def shift_click(x, y):
+        """A left click whose events carry the Shift flag, as a hardware
+        click does while Shift is held, so a toolkit that reads modifiers
+        off the mouse event sees Shift too."""
+        p = CGPoint(x, y)
+        for kind in (1, 2):  # kCGEventLeftMouseDown, kCGEventLeftMouseUp
+            e = cg.CGEventCreateMouseEvent(None, kind, p, 0)
+            cg.CGEventSetFlags(e, 0x20000)  # kCGEventFlagMaskShift
+            cg.CGEventPost(0, e)
+            cf.CFRelease(e)
+            time.sleep(0.05)
+
     def right_click(x, y):
         p = CGPoint(x, y)
         for kind in (3, 4):  # kCGEventRightMouseDown, kCGEventRightMouseUp
@@ -236,7 +268,9 @@ def run():
         os.makedirs(os.path.join(WORK, "photos", folder))
         for i in range(PHOTOS_PER_FOLDER):
             hover.write_png(os.path.join(WORK, "photos", folder, f"{folder}{i:02}.png"))
-    steps = ["open=0", "back", "pointer"] + [f"wait={WAIT_MS}", "pointer"] * len(ACTIONS)
+    # The wait before the first report lets the grid draw and report its
+    # width, so the target points come from the drawn grid.
+    steps = ["open=0", "back", f"wait={WAIT_MS}", "pointer"] + [f"wait={WAIT_MS}", "pointer"] * len(ACTIONS)
     steps += ["search=zzz", "pointer", f"wait={WAIT_MS}", "pointer"]
     start = hover.pointer()
     out = open(LOG, "w")
@@ -279,6 +313,9 @@ def run():
             return 2
         header, rail = pt(first["header0"]), pt(first["rail0"])
         print(f"PROOF window x={wx} y={wy} w={ww} h={wh}; thumbs {thumbs} header {header} rail {rail}")
+        if not inside(thumbs + [header, rail], ww, logical_h):
+            print("PROOF error: a reported target point lies outside the window")
+            return 2
         thumb = lambda i: thumbs[i]
         screen = lambda pt: (wx + pt[0], top + pt[1])
         presses = {}
@@ -302,7 +339,7 @@ def run():
                 hover.click(*screen(thumb(0)))
                 time.sleep(0.2)
                 shift(True)
-                hover.click(*screen(thumb(3)))
+                shift_click(*screen(thumb(3)))
                 shift(False)
             elif name == "end":
                 key(119)
@@ -326,6 +363,9 @@ def run():
             before = after
         n = len(ACTIONS) + 2
         empty = wait_report(n)
+        if not inside([pt(empty["empty_at"])], ww, logical_h):
+            print(f"PROOF error: the empty state's action {empty['empty_at']} lies outside the window")
+            return 2
         hover.click(*screen(pt(empty["empty_at"])))
         results.append(report("empty-action", v_empty_action(empty, wait_report(n + 1), None)))
     except RuntimeError as e:

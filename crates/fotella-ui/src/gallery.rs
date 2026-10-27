@@ -1216,10 +1216,44 @@ impl Gallery {
     /// the one the rail's menus are placed by: below the menu bar, the
     /// toolbar and their hairlines.
     fn print_pointer(&self) {
+        println!("{}", self.pointer_line());
+    }
+
+    /// The window point at the centre of the empty state's action button:
+    /// its column is centred in the grid area under the search banner, the
+    /// message, the spacing, then the button.
+    fn empty_action_at(&self) -> (f32, f32) {
+        let m = &self.metrics;
+        let line = m.text.body * 1.3;
+        // The "Showing ..." banner a search puts above the grid: a row of
+        // body text and a button padded `pad * 0.25`, padded `pad * 0.5`.
+        let banner = if self.search.trim().is_empty() { 0.0 } else { line + m.pad * 1.5 };
+        let top = m.menu_h + m.toolbar_h + 2.0 * m.hairline + banner;
+        // The grid area starts a gutter before the first thumbnail column.
+        let left = self.content_x() - m.gutter;
+        let bottom = self.window.height - m.strip_h - m.tray_h;
+        (
+            left + (self.window.width - left) / 2.0,
+            top + (bottom - top) / 2.0 + (line + m.pad * 2.0) / 2.0,
+        )
+    }
+
+    /// The grid's content width: as the grid last reported it, or before
+    /// its first report (the library just shown), as the body lays it out:
+    /// the window less the rail, the divider and a gutter each side.
+    fn grid_width(&self) -> f32 {
+        if self.visible.width > 0.0 {
+            self.visible.width
+        } else {
+            (self.window.width - self.content_x() - self.metrics.gutter).max(0.0)
+        }
+    }
+
+    fn pointer_line(&self) -> String {
         let m = &self.metrics;
         let top = m.menu_h + m.toolbar_h + 2.0 * m.hairline;
         let layout = self.layout();
-        let width = self.visible.width;
+        let width = self.grid_width();
         let left = self.content_x();
         let half = self.cell / 2.0;
         let at = |pos: usize| {
@@ -1247,14 +1281,8 @@ impl Gallery {
         };
         let selection: Vec<String> = self.selected_set().iter().map(usize::to_string).collect();
         let empty = self.empty_state().map_or("none".into(), |(_, action, _, _)| action.replace(' ', "_"));
-        // The empty state's column is centred in the grid area: its text,
-        // the spacing, then the button.
-        let bottom = self.window.height - m.strip_h - m.tray_h;
-        let (ex, ey) = (
-            left + (self.window.width - left) / 2.0,
-            top + (bottom - top) / 2.0 + (m.text.body * 1.3 + m.pad * 2.0) / 2.0,
-        );
-        println!(
+        let (ex, ey) = self.empty_action_at();
+        format!(
             "EDIT pointer menu={} target={target} ctx={ctx} focus={} selection={} shown={} scroll_top={:.1} \
              view_h={:.1} focus_y={focus_y} search={} empty={empty} window={}x{} cell={} header_h={} \
              thumbs={} header0={header} rail0={:.1}:{:.1} empty_at={ex:.1}:{ey:.1}",
@@ -1272,7 +1300,7 @@ impl Gallery {
             thumbs.join(";"),
             self.rail_width() / 2.0,
             top + m.row_h * 1.5 - self.rail_scroll,
-        );
+        )
     }
 
     /// What the next launch restores, from the state now.
@@ -8725,6 +8753,100 @@ mod tests {
         assert!(g.visible.top > 0.0, "End scrolled the grid down");
         let _ = g.update(press(Key::Named(Named::Home), false));
         assert_eq!(g.visible.top, 0.0, "Home scrolled it back to the top");
+    }
+
+    /// The `pointer` line's `key=value` fields.
+    fn pointer_fields(g: &Gallery) -> std::collections::HashMap<String, String> {
+        g.pointer_line()
+            .split_whitespace()
+            .skip(2)
+            .filter_map(|p| p.split_once('='))
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect()
+    }
+
+    /// The grid's content width as the library body lays it out: the
+    /// window less the rail, the divider (`pad * 0.6` and a hairline) and
+    /// the scrollable's gutter padding on both sides (shell.rs `body`,
+    /// `grid_area`).
+    fn drawn_grid_width(g: &Gallery) -> f32 {
+        let m = &g.metrics;
+        g.window.width - g.rail_width() - m.pad * 0.6 - m.hairline - 2.0 * m.gutter
+    }
+
+    /// Pointer-proof fix: the `pointer` report's thumbnail points are the
+    /// first four cells of the grid the window draws, even before the grid
+    /// has reported its width. The first report of a run comes straight
+    /// after Back, before any frame, and it placed every thumbnail in one
+    /// column, so the script's "second thumbnail" press landed on position
+    /// 4 and its fourth fell below the window.
+    #[test]
+    fn the_pointer_report_places_thumbnails_on_the_drawn_grid() {
+        let mut g = menu_gallery(60);
+        let _ = g.update(Message::Resized(Size::new(1000.0, 700.0)));
+        assert_eq!(g.visible.width, 0.0, "no width reported yet, as after Back");
+        let width = drawn_grid_width(&g);
+        let layout = g.layout();
+        assert_eq!(layout.columns(width), 4, "a 1000-point window draws 4 columns");
+        let m = &g.metrics;
+        let top = m.menu_h + m.toolbar_h + 2.0 * m.hairline;
+        let left = g.content_x();
+        let f = pointer_fields(&g);
+        let thumbs: Vec<(f32, f32)> = f["thumbs"]
+            .split(';')
+            .map(|s| {
+                let (x, y) = s.split_once(':').unwrap();
+                (x.parse().unwrap(), y.parse().unwrap())
+            })
+            .collect();
+        assert_eq!(thumbs.len(), 4);
+        for (k, &(x, y)) in thumbs.iter().enumerate() {
+            assert!(y < g.window.height, "thumb {k} at {y} is inside the window");
+            assert_eq!(layout.item_at(width, x - left, y - top), Some(k), "thumb {k} at ({x},{y})");
+        }
+        // The script's thumb-menu check: a right press at the second point
+        // targets the second thumbnail, and the report says so.
+        let (x, y) = thumbs[1];
+        let p = layout.item_at(width, x - left, y - top).unwrap();
+        let _ = g.update(Message::Press(Press::Context(p, iced::Point::new(x, y))));
+        assert_eq!(pointer_fields(&g)["target"], "thumb:1");
+    }
+
+    /// Pointer-proof fix: with a search that matches nothing, the reported
+    /// `empty_at` point lies on the empty state's action button. The grid
+    /// area puts the "Showing ..." banner above the empty state (shell.rs
+    /// `grid_area`), so the state is centred in the space under it. Heights
+    /// follow iced's default 1.3 line height: the banner is a row of body
+    /// text and a button padded `pad * 0.25` top and bottom, in a container
+    /// padded `pad * 0.5`; the state is the message, `pad * 2` spacing, then
+    /// the button.
+    #[test]
+    fn the_empty_action_point_lies_on_the_button_under_the_search_banner() {
+        let mut g = menu_gallery(6);
+        let _ = g.update(Message::Resized(Size::new(1000.0, 700.0)));
+        let _ = g.update(Message::Search("zzz".into()));
+        let f = pointer_fields(&g);
+        assert_eq!(f["empty"], "Clear_the_Search");
+        let (ex, ey) = {
+            let (x, y) = f["empty_at"].split_once(':').unwrap();
+            (x.parse::<f32>().unwrap(), y.parse::<f32>().unwrap())
+        };
+        let m = &g.metrics;
+        let line = m.text.body * 1.3;
+        let button_h = line + m.pad * 0.5;
+        let banner_h = button_h + m.pad;
+        let area_top = m.menu_h + m.toolbar_h + 2.0 * m.hairline + banner_h;
+        let area_bottom = g.window.height - m.strip_h - m.tray_h;
+        let state_h = line + m.pad * 2.0 + button_h;
+        let button_top = area_top + (area_bottom - area_top - state_h) / 2.0 + line + m.pad * 2.0;
+        assert!(
+            ey > button_top && ey < button_top + button_h,
+            "empty_at y {ey} misses the button {button_top}..{}",
+            button_top + button_h
+        );
+        let area_left = g.content_x() - m.gutter;
+        let centre = area_left + (g.window.width - area_left) / 2.0;
+        assert!((ex - centre).abs() < 0.5, "empty_at x {ex}, the area's centre {centre}");
     }
 
     /// A9: a right press opens a menu for a thumbnail, a folder's header
