@@ -1665,12 +1665,30 @@ impl Gallery {
     /// states it. The title and the unselected status line both read this.
     fn library_count_line(&self) -> String {
         let total = self.library_count(0..self.config.entries.len());
-        let n = self.shown.len();
-        if n == total {
-            photos(total)
-        } else {
+        self.count_of(self.shown.len(), total)
+    }
+
+    /// Whether a search is narrowing the grid.
+    fn searching(&self) -> bool {
+        !self.search.trim().is_empty()
+    }
+
+    /// A shown count against its total: `n of total photos` whenever a
+    /// search is active, full match included; plain `N photos` otherwise.
+    fn count_of(&self, n: usize, total: usize) -> String {
+        if self.searching() {
             format!("{n} of {}", photos(total))
+        } else {
+            photos(n)
         }
+    }
+
+    /// The search banner's text, or `None` with no search active.
+    fn search_banner(&self) -> Option<String> {
+        if !self.searching() {
+            return None;
+        }
+        Some(format!("Showing matching \"{}\": {}", self.search.trim(), self.library_count_line()))
     }
 
     /// The window title: the app's title and the library count, recounted
@@ -5157,11 +5175,7 @@ impl CellSource for Gallery {
         };
         let folder = &self.folders[f];
         let total = self.library_count(folder.range.clone());
-        let count = if n == total {
-            photos(total)
-        } else {
-            format!("{n} of {}", photos(total))
-        };
+        let count = self.count_of(n, total);
         let action = |label, glyph, why| HeaderAction { label, glyph, why };
         // Collage, Movie and Save have no icon in fotella's set, so they
         // stay as text rather than as a guessed picture. Share is text in
@@ -9159,8 +9173,17 @@ mod tests {
         assert!(g.facts_line().starts_with("1 of 4 photos,"), "{}", g.facts_line());
         assert!(g.header(0).detail.ends_with("    1 of 4 photos"), "{}", g.header(0).detail);
         assert_eq!(g.library_photos(), vec![0, 1, 2, 3], "what Export Album acts on");
+        assert_eq!(g.search_banner().as_deref(), Some("Showing matching \"3\": 1 of 4 photos"));
+        let _ = g.update(Message::Search("png".into()));
+        assert_eq!(g.shown, vec![0, 1, 2, 3], "a search matching everything");
+        assert_eq!(g.window_title(), "fotella: lib (4 of 4 photos)");
+        assert!(g.facts_line().starts_with("4 of 4 photos,"), "{}", g.facts_line());
+        assert!(g.header(0).detail.ends_with("    4 of 4 photos"), "{}", g.header(0).detail);
+        assert_eq!(g.search_banner().as_deref(), Some("Showing matching \"png\": 4 of 4 photos"));
         let _ = g.update(Message::ShowAll);
+        assert_eq!(g.search_banner(), None);
         assert!(g.facts_line().starts_with("4 photos,"), "{}", g.facts_line());
+        assert!(g.header(0).detail.ends_with("    4 photos"), "{}", g.header(0).detail);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

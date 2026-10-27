@@ -833,16 +833,11 @@ impl Gallery {
         let m = self.m();
         let mut area = column![];
         // Only a search narrows the grid; a selected folder is scrolled to.
-        if !self.search.trim().is_empty() {
-            let what = [format!("matching \"{}\"", self.search.trim())];
+        if let Some(banner) = self.search_banner() {
             area = area.push(
                 container(
                     row![
-                        text(format!(
-                            "Showing {}: {}",
-                            what.join(", "),
-                            photos(self.shown.len())
-                        ))
+                        text(banner)
                         .size(m.text.body),
                         button(text("Show all").size(m.text.body))
                             .padding([m.pad * 0.25, m.pad])

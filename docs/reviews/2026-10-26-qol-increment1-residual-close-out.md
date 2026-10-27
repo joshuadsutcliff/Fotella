@@ -26,3 +26,12 @@ Base `fb95f4a`. Both residuals from the final verification are closed in one com
 - The live window title in a running app, and a run on a host with no display attached.
 
 [claude-code 2026-10-27]
+
+## C5 rule made true under full match
+- Rule: with a search active, every count that is not a command's target set reads `n of total`, full match included (`4 of 4 photos`); with no search, plain `N photos`. This makes lines 6 and 9 above true; the `n == total` short-circuit is gone.
+- Surfaces: `Gallery::library_count_line` (title and unselected status) and the folder header (`Gallery::header`, total = that folder's untrashed count) both go through new `Gallery::count_of`; the search banner text moved from `shell.rs` into new `Gallery::search_banner` and reads `Showing matching "q": n of total photos`. Select All, selection, Export Album and batch export counts are untouched.
+- Test `gallery::tests::the_title_and_library_status_count_what_is_shown`, extended: banner under a narrowed search (`1 of 4 photos`); full match via search `png`: title `fotella: lib (4 of 4 photos)`, status starts `4 of 4 photos,`, header ends `4 of 4 photos`, banner `4 of 4 photos`; after Show All no banner, status and header `4 photos`. Existing assertions kept.
+- Break: `count_of` given `&& n != total`: red, `left: "fotella: lib (4 photos)"`, `right: "fotella: lib (4 of 4 photos)"`. Restored: `git hash-object` of `gallery.rs` `e34e4bc8cb68cf96ae536610c6bd2496e96bb18a` before and after (shasum was denied by the sandbox); green.
+- `cargo test --workspace --no-fail-fast`: 71 result groups, 661 passed, 0 failed, 5 ignored. `cargo clippy --workspace --all-targets`: only the `block v0.1.6` future-incompatibility notice.
+
+[claude-code 2026-10-27]
