@@ -350,14 +350,13 @@ pub type Snapshot = fn(&std::path::Path, u32, u32, &[u8]) -> Result<(), String>;
 
 /// Open the gallery window. Blocks until it is closed.
 pub fn run(config: Config) -> iced::Result {
-    let title = config.title.clone();
-    let (size, at) = opening_frame(&config, session_of(&config).as_ref());
+    let (size, at) = opening_frame(&config, session_of(&config).as_ref(), &crate::surface::displays());
     let app = iced::application(
         move || Gallery::new(config.clone()),
         Gallery::update,
         Gallery::view,
     )
-    .title(move |_: &Gallery| title.clone())
+    .title(Gallery::window_title)
     .theme(|_: &Gallery| crate::theme::picasa())
     .subscription(Gallery::subscription)
     .window_size(size)
@@ -1005,14 +1004,18 @@ fn session_of(config: &Config) -> Option<crate::prefs::Session> {
 }
 
 /// The size and top left the window opens at: `--window` first, then the
-/// restored frame made safe for the attached displays, then the default.
-fn opening_frame(config: &Config, session: Option<&crate::prefs::Session>) -> (Size, Option<iced::Point>) {
+/// restored frame made safe for `displays`, then the default.
+fn opening_frame(
+    config: &Config,
+    session: Option<&crate::prefs::Session>,
+    displays: &[crate::prefs::Display],
+) -> (Size, Option<iced::Point>) {
     if let Some((w, h)) = config.window {
         return (Size::new(w, h), None);
     }
     match session
         .and_then(|s| s.window)
-        .and_then(|f| crate::prefs::place_window(f, &crate::surface::displays()))
+        .and_then(|f| crate::prefs::place_window(f, displays))
     {
         Some(((w, h), at)) => (Size::new(w, h), at.map(|(x, y)| iced::Point::new(x, y))),
         None => (DEFAULT_WINDOW, None),
@@ -1021,6 +1024,12 @@ fn opening_frame(config: &Config, session: Option<&crate::prefs::Session>) -> (S
 
 impl Gallery {
     fn new(config: Config) -> (Gallery, Task<Message>) {
+        Gallery::new_on(config, &crate::surface::displays())
+    }
+
+    /// [`Gallery::new`] on the given displays, which place the restored
+    /// window; a test supplies them instead of asking the host.
+    fn new_on(config: Config, displays: &[crate::prefs::Display]) -> (Gallery, Task<Message>) {
         let (tx, rx) = mpsc::unbounded();
         let paths: Arc<[PathBuf]> = config.entries.iter().map(|e| e.path.clone()).collect();
         let pipeline = Pipeline::new(
@@ -1037,7 +1046,7 @@ impl Gallery {
             (!config.edit_script.is_empty()).then(|| config.edit_script.iter().cloned().collect());
         let folders = folders_covering(&config.folders, n);
         let session = session_of(&config);
-        let (config_window, at) = opening_frame(&config, session.as_ref());
+        let (config_window, at) = opening_frame(&config, session.as_ref(), displays);
         let prefs = config
             .prefs_path
             .as_deref()
@@ -1649,6 +1658,28 @@ impl Gallery {
     /// counts a photo the grid can no longer show.
     fn library_photos(&self) -> Vec<usize> {
         (0..self.config.entries.len()).filter(|&i| !self.trashed[i]).collect()
+    }
+
+    /// The library's count as the user reads it: the untrashed photos, or,
+    /// with a search narrowing the grid, `n of total` as a folder header
+    /// states it. The title and the unselected status line both read this.
+    fn library_count_line(&self) -> String {
+        let total = self.library_count(0..self.config.entries.len());
+        let n = self.shown.len();
+        if n == total {
+            photos(total)
+        } else {
+            format!("{n} of {}", photos(total))
+        }
+    }
+
+    /// The window title: the app's title and the library count, recounted
+    /// on every delete, undo and search rather than fixed at launch.
+    fn window_title(&self) -> String {
+        if self.config.title.is_empty() {
+            return String::new();
+        }
+        format!("{} ({})", self.config.title, self.library_count_line())
     }
 
     /// How many of the entries in `range` are library photos.
@@ -9108,6 +9139,31 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// C5: the window title and the unselected library status state the set
+    /// in front of the user, live: a delete or undo recounts the title, and a
+    /// search states `n of total` as the folder headers do. Export Album
+    /// still acts on the whole untrashed library and says so.
+    #[test]
+    fn the_title_and_library_status_count_what_is_shown() {
+        let (mut g, _fake, dir) = file_gallery("title-recount", 4);
+        g.config.title = "fotella: lib".into();
+        assert_eq!(g.window_title(), "fotella: lib (4 photos)");
+        let _ = g.update(Message::TrashAsk(vec![1, 2]));
+        let _ = g.update(Message::TrashConfirm(vec![1, 2]));
+        assert_eq!(g.window_title(), "fotella: lib (2 photos)", "no stale launch count");
+        let _ = g.update(Message::UndoTrash);
+        assert_eq!(g.window_title(), "fotella: lib (4 photos)");
+        let _ = g.update(Message::Search("3".into()));
+        assert_eq!(g.shown, vec![3]);
+        assert_eq!(g.window_title(), "fotella: lib (1 of 4 photos)");
+        assert!(g.facts_line().starts_with("1 of 4 photos,"), "{}", g.facts_line());
+        assert!(g.header(0).detail.ends_with("    1 of 4 photos"), "{}", g.header(0).detail);
+        assert_eq!(g.library_photos(), vec![0, 1, 2, 3], "what Export Album acts on");
+        let _ = g.update(Message::ShowAll);
+        assert!(g.facts_line().starts_with("4 photos,"), "{}", g.facts_line());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// C5: when one photo of a delete cannot move, the status line names the
     /// ones that moved and the one that did not; only the moved one leaves
     /// the grid and only it is in the undo. Delete is off in the Edit screen
@@ -9210,7 +9266,10 @@ mod tests {
     #[test]
     fn a_launch_restores_the_last_folder_view_and_full_screen() {
         let (c, dir) = session_config("session-restore", 3);
-        let frame = fotella_core::WindowFrame { x: 0.0, y: 30.0, width: 900.0, height: 640.0 };
+        // A display the test supplies, placed where no host display sits, so
+        // the outcome is the same with or without a display attached.
+        let display = crate::prefs::Display { x: 5000.0, y: 0.0, width: 2560.0, height: 1440.0 };
+        let frame = fotella_core::WindowFrame { x: 5000.0, y: 30.0, width: 900.0, height: 640.0 };
         let saved = crate::prefs::Session {
             window: Some(frame),
             fullscreen: true,
@@ -9220,7 +9279,8 @@ mod tests {
             thumbnail_size: Some(96.0),
         };
         crate::prefs::save_session(c.prefs_path.as_ref().unwrap(), &saved).unwrap();
-        let (mut g, _) = Gallery::new(c.clone());
+        let (mut g, _) = Gallery::new_on(c.clone(), &[display]);
+        assert_eq!(g.at, Some(iced::Point::new(5000.0, 30.0)), "the frame keeps its place on its display");
         assert_eq!((g.folder, g.cell, g.fullscreen), (Some(1), 96.0, true));
         assert_eq!(g.lightbox.as_ref().map(|_| g.current()), Some(Some(4)), "b1 is entry 4");
         assert_eq!(g.selected_set(), vec![4]);

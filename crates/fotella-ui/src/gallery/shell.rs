@@ -912,7 +912,7 @@ impl Gallery {
         let Some(i) = self.current() else {
             return format!(
                 "{}, {} thumbnails ready, {} failed",
-                photos(self.library_count(0..self.config.entries.len())),
+                self.library_count_line(),
                 self.ready,
                 self.failed
             );

@@ -266,7 +266,8 @@ fn main() -> Result<()> {
         SidecarEdits::with_governor(memory_governor.clone()).with_raw(raw_sources.clone()),
     );
     gallery::run(gallery::Config {
-        title: format!("fotella: {} ({} photos)", root.display(), entries.len()),
+        // The gallery appends the live library count to this.
+        title: format!("fotella: {}", root.display()),
         entries,
         folders,
         loader: loader.clone(),
