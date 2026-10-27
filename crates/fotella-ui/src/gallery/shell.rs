@@ -313,7 +313,7 @@ impl Gallery {
     /// screen) sit with the group they belong to. The menu draws from this
     /// table and the keyboard walks it, so both agree on what is enabled.
     pub(super) fn menu_entries(&self, menu: MenuId) -> Vec<MenuEntry> {
-        let n = self.config.entries.len();
+        let n = self.library_count(0..self.config.entries.len());
         let current = self.current();
         let in_edit = self.lightbox.is_some();
         let no_pick = "Select a photo first";
@@ -904,11 +904,11 @@ impl Gallery {
     /// The facts strip's text: `Folder > file`, date, pixel size, file size,
     /// and the photo's place among those shown. Facts not read yet are left
     /// out rather than guessed.
-    fn facts_line(&self) -> String {
+    pub(super) fn facts_line(&self) -> String {
         let Some(i) = self.current() else {
             return format!(
                 "{}, {} thumbnails ready, {} failed",
-                photos(self.config.entries.len()),
+                photos(self.library_count(0..self.config.entries.len())),
                 self.ready,
                 self.failed
             );

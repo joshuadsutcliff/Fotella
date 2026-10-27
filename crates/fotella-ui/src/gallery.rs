@@ -1391,6 +1391,18 @@ impl Gallery {
         rows
     }
 
+    /// The library's photos: every entry not moved to the Trash, ascending.
+    /// Every count of the library, and Export Album, reads this, so none
+    /// counts a photo the grid can no longer show.
+    fn library_photos(&self) -> Vec<usize> {
+        (0..self.config.entries.len()).filter(|&i| !self.trashed[i]).collect()
+    }
+
+    /// How many of the entries in `range` are library photos.
+    fn library_count(&self, range: Range<usize>) -> usize {
+        range.filter(|&i| !self.trashed[i]).count()
+    }
+
     /// The grid position showing entry `i`, if it is shown.
     fn pos_of(&self, i: usize) -> Option<usize> {
         self.shown.binary_search(&i).ok()
@@ -3570,7 +3582,7 @@ impl Gallery {
     /// own edits and metadata choice.
     fn export_album(&mut self) -> Task<Message> {
         // A photo moved to the Trash is not part of the album.
-        let all: Vec<usize> = (0..self.config.entries.len()).filter(|&i| !self.trashed[i]).collect();
+        let all = self.library_photos();
         self.export_batch(Batch::Album, &all)
     }
 
@@ -4844,7 +4856,7 @@ impl CellSource for Gallery {
             return SectionHeader::default();
         };
         let folder = &self.folders[f];
-        let total = folder.range.len();
+        let total = self.library_count(folder.range.clone());
         let count = if n == total {
             photos(total)
         } else {
@@ -8708,6 +8720,28 @@ mod tests {
         let (_, on, why) = g.undo_delete();
         assert!(on.is_none());
         assert_eq!(why, "Nothing has been moved to the Trash");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// C5: after a delete, every count the library states is the photos it
+    /// shows and its commands act on, never the trashed ones; undo puts the
+    /// count back.
+    #[test]
+    fn counts_after_a_delete_leave_out_the_trashed_photos() {
+        let (mut g, _fake, dir) = file_gallery("delete-recount", 4);
+        let _ = g.update(Message::Press(Press::Select(1)));
+        let _ = g.update(modifiers(keyboard::Modifiers::SHIFT));
+        let _ = g.update(Message::Press(Press::Select(2)));
+        let _ = g.update(modifiers(keyboard::Modifiers::empty()));
+        let _ = g.update(Message::TrashAsk(vec![1, 2]));
+        let _ = g.update(Message::TrashConfirm(vec![1, 2]));
+        assert_eq!(g.shown, vec![0, 3]);
+        assert!(g.facts_line().starts_with("2 photos,"), "{}", g.facts_line());
+        assert!(g.header(0).detail.ends_with("    2 photos"), "{}", g.header(0).detail);
+        assert_eq!(g.library_photos(), vec![0, 3], "what Export Album acts on");
+        let _ = g.update(Message::UndoTrash);
+        assert!(g.facts_line().starts_with("4 photos,"), "{}", g.facts_line());
+        assert!(g.header(0).detail.ends_with("    4 photos"), "{}", g.header(0).detail);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
