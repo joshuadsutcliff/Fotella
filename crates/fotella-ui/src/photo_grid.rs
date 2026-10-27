@@ -73,6 +73,11 @@ pub trait CellSource {
     fn header(&self, _section: usize) -> SectionHeader {
         SectionHeader::default()
     }
+    /// This cell is one of several selected: it carries the selection
+    /// outline as the focused cell does.
+    fn chosen(&self, _index: usize) -> bool {
+        false
+    }
 }
 
 /// One section header: a folder's title, date line, actions, description
@@ -263,10 +268,15 @@ pub struct Visible {
 }
 
 /// What a press on an item means.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Press {
     Select(usize),
     Open(usize),
+    /// A right press on an item, with the pointer in window coordinates.
+    Context(usize, Point),
+    /// A right press on a section's header band, with the pointer in window
+    /// coordinates.
+    HeaderContext(usize, Point),
 }
 
 pub struct PhotoGrid<'a, Message> {
@@ -758,7 +768,7 @@ where
                     square
                 }
             };
-            if self.selected == Some(i) {
+            if self.selected == Some(i) || self.source.chosen(i) {
                 // Picasa's outline: one white pixel, then two of blue.
                 let white = Border {
                     color: theme::SELECTION_INNER,
@@ -867,7 +877,7 @@ where
                 shell.request_redraw();
             }
         }
-        let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event else {
+        let Event::Mouse(mouse::Event::ButtonPressed(button)) = event else {
             return;
         };
         let Some(on_press) = &self.on_press else {
@@ -876,6 +886,24 @@ where
         let Some(p) = cursor.position_over(b).filter(|p| viewport.contains(*p)) else {
             return;
         };
+        if *button == mouse::Button::Right {
+            // The scrollable hands the cursor over in content coordinates;
+            // the menu is placed in the window's, so take the scroll back off.
+            let at = Point::new(p.x, p.y - (viewport.y - b.y));
+            let press = match self.spec.item_at(b.width, p.x - b.x, p.y - b.y) {
+                Some(i) => Press::Context(i, at),
+                None => match self.spec.header_at(b.width, p.y - b.y) {
+                    Some(section) => Press::HeaderContext(section, at),
+                    None => return,
+                },
+            };
+            shell.publish(on_press(press));
+            shell.capture_event();
+            return;
+        }
+        if *button != mouse::Button::Left {
+            return;
+        }
         let Some(i) = self.spec.item_at(b.width, p.x - b.x, p.y - b.y) else {
             return;
         };

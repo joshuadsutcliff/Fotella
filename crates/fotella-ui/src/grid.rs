@@ -275,6 +275,13 @@ impl Sections {
         }
     }
 
+    /// The section whose header band is under content height `y`, if any.
+    pub fn header_at(&self, width: f32, y: f32) -> Option<usize> {
+        self.placed(width)
+            .find(|p| y >= p.y && y < p.body)
+            .map(|p| p.section)
+    }
+
     /// Position under content point `(x, y)`, or `None` over a header or gap.
     pub fn item_at(&self, width: f32, x: f32, y: f32) -> Option<usize> {
         let p = self.placed(width).find(|p| y >= p.body && y < p.end)?;
@@ -410,6 +417,20 @@ mod tests {
         assert_eq!(s.item_at(w, 10.0, 5.0), None, "first header");
         assert_eq!(s.item_at(w, 10.0, 290.0), None, "second header");
         assert_eq!(s.item_at(w, 300.0, 200.0), None, "past the short last row");
+    }
+
+    /// A9: a right press on a folder's header band finds that folder's
+    /// section, and a press on a thumbnail row finds no header.
+    #[test]
+    fn header_at_finds_the_band_under_a_point_and_nothing_on_rows() {
+        let s = sections(&[7, 0, 3]);
+        let w = 540.0;
+        assert_eq!(s.header_at(w, 0.0), Some(0));
+        assert_eq!(s.header_at(w, 29.0), Some(0));
+        assert_eq!(s.header_at(w, 30.0), None, "the first thumbnail row");
+        assert_eq!(s.header_at(w, 200.0), None);
+        assert_eq!(s.header_at(w, 290.0), Some(2), "the empty section is skipped");
+        assert_eq!(s.header_at(w, 400.0), None);
     }
 
     #[test]

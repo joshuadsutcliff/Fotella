@@ -22,10 +22,10 @@ use iced::widget::{
 };
 use iced::{mouse, Alignment, Color, ContentFit, Element, Length};
 
-use super::commands::{command_row, listed, Cmd, Shortcut};
+use super::commands::{command_row, listed, Cmd, Shortcut, FOLDER_CONTEXT, PHOTO_CONTEXT};
 use super::{
-    date_label, file_name, photos, Gallery, MenuId, Message, Slot, CELL_DEFAULT, CELL_MAX,
-    CELL_MIN, GRID_ID, SEARCH_ID,
+    date_label, file_name, photos, ContextTarget, Gallery, MenuId, Message, Slot, CELL_DEFAULT,
+    CELL_MAX, CELL_MIN, GRID_ID, ROTATE_ONE, SEARCH_ID,
 };
 use crate::edit::RotateDir;
 use crate::icons::{icon, Glyph};
@@ -92,6 +92,10 @@ impl Gallery {
                     row![space().width(Length::Fill), list, space().width(m.gutter)]
                 ]
                 .into()
+            } else if let MenuId::Context(_) = menu {
+                // At the pointer, moved in from the window's edges so it fits.
+                let (x, y) = self.context_origin(menu);
+                column![space().height(y), row![space().width(x), list]].into()
             } else {
                 let at = MENUS.iter().position(|(id, _)| *id == menu).unwrap_or(0) as f32
                     * m.menu_w
@@ -101,7 +105,8 @@ impl Gallery {
             layers = layers
                 .push(
                     mouse_area(space().width(Length::Fill).height(Length::Fill))
-                        .on_press(Message::Menu(None)),
+                        .on_press(Message::Menu(None))
+                        .on_right_press(Message::Menu(None)),
                 )
                 .push(placed);
         }
@@ -240,21 +245,28 @@ impl Gallery {
             (if in_edit {
                 editable
             } else {
-                matches!(self.picked, Some(Ok(_)))
+                matches!(self.picked, Some(Ok(_))) && !self.several()
             })
             .then_some(Message::Rotate(dir))
+        };
+        let rotate_why = if !in_edit && self.several() {
+            ROTATE_ONE
+        } else {
+            "Select an editable photo first"
         };
         let item = |label: &str, on: Option<Message>, why: &'static str| {
             MenuEntry::Item(label.to_owned(), on, why, None)
         };
-        // An item the command table owns: its label, state and shortcut
-        // come from the table, so the key runs what the item runs.
-        let cmd = |id: Cmd| {
-            let (label, on, why) = self.command(id);
-            MenuEntry::Item(label, on, why, command_row(id).keys.first().copied())
-        };
+        let cmd = |id: Cmd| self.cmd_entry(id);
         let sep = || MenuEntry::Sep;
         match menu {
+            MenuId::Context(target) => {
+                let ids = match target {
+                    ContextTarget::Thumb(_) => PHOTO_CONTEXT,
+                    ContextTarget::FolderHeader(_) | ContextTarget::RailRow(_) => FOLDER_CONTEXT,
+                };
+                ids.iter().map(|id| id.map_or(MenuEntry::Sep, cmd)).collect()
+            }
             MenuId::File => vec![
                 cmd(Cmd::NewAlbum),
                 sep(),
@@ -382,10 +394,10 @@ impl Gallery {
                     if in_edit { "The photo is open" } else { no_pick },
                 ),
                 sep(),
-                item("Rotate Clockwise", rotate(RotateDir::Right), "Select an editable photo first"),
-                item("Rotate Counter-Clockwise", rotate(RotateDir::Left), "Select an editable photo first"),
+                item("Rotate Clockwise", rotate(RotateDir::Right), rotate_why),
+                item("Rotate Counter-Clockwise", rotate(RotateDir::Left), rotate_why),
                 sep(),
-                item("Batch Edit", None, "Selecting several photos is not built yet"),
+                item("Batch Edit", None, "No batch editor yet"),
                 item("Star", None, NO_STARS),
                 item("Picture Properties...", None, NO_INFO),
             ],
@@ -446,6 +458,34 @@ impl Gallery {
                 cmd(Cmd::Performance),
             ],
         }
+    }
+
+    /// An item the command table owns: its label, state and shortcut come
+    /// from the table, so the key runs what the item runs, on the menu bar
+    /// and in a right-click menu alike.
+    pub(super) fn cmd_entry(&self, id: Cmd) -> MenuEntry {
+        let (label, on, why) = self.command(id);
+        MenuEntry::Item(label, on, why, command_row(id).keys.first().copied())
+    }
+
+    /// Where a right-click menu's top left goes: at the pointer, moved left
+    /// and up as far as it must to stay inside the window.
+    pub(super) fn context_origin(&self, menu: MenuId) -> (f32, f32) {
+        let m = self.m();
+        let h: f32 = self
+            .menu_entries(menu)
+            .iter()
+            .map(|e| match e {
+                MenuEntry::Item(..) => m.row_h,
+                MenuEntry::Sep => m.pad + m.hairline,
+            })
+            .sum::<f32>()
+            + m.hairline * 4.0;
+        let at = self.context_at;
+        (
+            at.x.min(self.window.width - m.menu_list_w).max(0.0),
+            at.y.min(self.window.height - h).max(0.0),
+        )
     }
 
     fn menu_list(&self, menu: MenuId) -> Element<'_, Message> {
@@ -643,6 +683,9 @@ impl Gallery {
                 .padding([0.0, m.gutter])
                 .style(theme::rail_row(self.folder == Some(f)))
                 .on_press(Message::PickFolder(Some(f)));
+                // A right press opens the folder's menu; the left press is
+                // the button's.
+                let row_button = mouse_area(row_button).on_right_press(Message::RailContext(f));
                 col = col.push(if cut.is_some() {
                     self.hint(row_button, full, Position::Right)
                 } else {
@@ -671,7 +714,10 @@ impl Gallery {
                 ),
             );
         }
-        scrollable(col).height(Length::Fill).into()
+        scrollable(col)
+            .height(Length::Fill)
+            .on_scroll(|v| Message::RailScrolled(v.absolute_offset().y))
+            .into()
     }
 
     /// How the grid draws its folder headers, labels included. The
@@ -781,6 +827,9 @@ impl Gallery {
         if let Some(p) = self.pos_of(i) {
             parts.push(format!("({} of {})", p + 1, self.shown.len()));
         }
+        if self.lightbox.is_none() && self.several() {
+            parts.push(format!("{} selected", photos(self.selection.len())));
+        }
         parts.join("     ")
     }
 
@@ -858,7 +907,7 @@ impl Gallery {
         } else {
             format!("Selection, {} held", self.held.len())
         };
-        let can_hold = self.selected.is_some_and(|i| !self.held.contains(&i));
+        let can_hold = self.selected_set().iter().any(|i| !self.held.contains(i));
         let tray_box = container(
             row![
                 thumbs,
@@ -891,10 +940,13 @@ impl Gallery {
 
         let can_rotate = match &self.lightbox {
             Some(lb) => lb.stack.is_ok(),
-            None => self.selected.is_some() && matches!(self.picked, Some(Ok(_))),
+            None => {
+                self.selected.is_some() && matches!(self.picked, Some(Ok(_))) && !self.several()
+            }
         };
         let rotate_why = match (&self.lightbox, &self.picked) {
             (Some(_), _) => "Editing is off for this photo",
+            (None, _) if self.several() => ROTATE_ONE,
             (None, Some(Err(_))) if self.selected.is_some() => "Editing is off for this photo",
             _ => "Select a photo first",
         };

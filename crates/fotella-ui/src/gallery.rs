@@ -83,6 +83,11 @@ mod shell;
 const GRID_ID: &str = "gallery-grid";
 /// The library toolbar's search field, so a shortcut can focus it.
 const SEARCH_ID: &str = "gallery-search";
+/// Why the library's Undo and Redo are off with several photos selected:
+/// each photo keeps its own history.
+const ONE_AT_A_TIME: &str = "Undo and Redo act on one photo at a time; select just one";
+/// Why rotating is off with several photos selected.
+const ROTATE_ONE: &str = "Rotating several photos at once is not built yet; select just one";
 const CELL_MIN: f32 = 64.0;
 const CELL_MAX: f32 = 256.0;
 const CELL_DEFAULT: f32 = 160.0;
@@ -433,6 +438,19 @@ enum MenuId {
     /// The toolbar settings menu, dropped from the gear at the toolbar's
     /// right end rather than from the menu bar.
     Settings,
+    /// A right-click menu, placed at the pointer, for what was clicked.
+    Context(ContextTarget),
+}
+
+/// What a right-click menu is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContextTarget {
+    /// A thumbnail in the grid, by entry index.
+    Thumb(usize),
+    /// A folder's header band in the grid, by folder index.
+    FolderHeader(usize),
+    /// A folder's row in the left rail, by folder index.
+    RailRow(usize),
 }
 
 impl MenuId {
@@ -460,7 +478,14 @@ impl MenuId {
             MenuId::Tools => "tools",
             MenuId::Help => "help",
             MenuId::Settings => "settings",
+            MenuId::Context(_) => "context",
         }
+    }
+
+    /// A menu-bar title's menu: the pointer and Left and Right move between
+    /// these, never to or from the gear's menu or a right-click menu.
+    fn on_bar(self) -> bool {
+        !matches!(self, MenuId::Settings | MenuId::Context(_))
     }
 }
 
@@ -750,8 +775,8 @@ enum Message {
     Exported(u64, Result<PathBuf, String>, MetadataChoice),
     /// The "Keep metadata on export" item changed.
     KeepMetadata(bool),
-    /// Set or clear one photo's strip mark.
-    MarkStrip(usize, bool),
+    /// Set or clear the strip mark on these photos.
+    MarkStrip(Vec<usize>, bool),
     ExportAlbum,
     AlbumDone(Batch, Vec<AlbumResult>),
     /// Open a menu, or close the open one.
@@ -795,6 +820,12 @@ enum Message {
     Facts(usize, Arc<Facts>),
     /// Clear the selection.
     Deselect,
+    /// Select every photo the grid shows.
+    SelectAll,
+    /// A right press on a folder's row in the left rail.
+    RailContext(usize),
+    /// The left rail scrolled to this offset.
+    RailScrolled(f32),
     Resized(Size),
     /// The display's scale factor, read at startup and after each resize.
     ScaleFactor(f32),
@@ -827,8 +858,21 @@ struct Gallery {
     pending: usize,
     cell: f32,
     visible: Visible,
-    /// Entry index.
+    /// The focused photo, by entry index: the one the status bar describes,
+    /// the arrows move from and Enter opens.
     selected: Option<usize>,
+    /// A Shift-click range or Select All, entry indices ascending. It is the
+    /// selection only while it holds `selected`; see [`Gallery::selected_set`].
+    selection: Vec<usize>,
+    /// Where a Shift-click range starts: the last photo clicked without
+    /// Shift.
+    anchor: Option<usize>,
+    /// The keyboard modifiers held now, so a click can read Shift.
+    modifiers: keyboard::Modifiers,
+    /// Where an open right-click menu is placed, in window coordinates.
+    context_at: iced::Point,
+    /// The left rail's scroll offset, to place a rail row's menu by it.
+    rail_scroll: f32,
     lightbox: Option<Lightbox>,
     started: Instant,
     ready: usize,
@@ -968,6 +1012,11 @@ impl Gallery {
             cell: CELL_DEFAULT,
             visible: Visible::default(),
             selected: None,
+            selection: Vec::new(),
+            anchor: None,
+            modifiers: keyboard::Modifiers::empty(),
+            context_at: iced::Point::ORIGIN,
+            rail_scroll: 0.0,
             lightbox: None,
             started: Instant::now(),
             ready: 0,
@@ -1329,6 +1378,10 @@ impl Gallery {
                     || file_name(&e.path).to_lowercase().contains(&q)
             })
             .collect();
+        // A photo the search hides leaves the range or Select All set, so
+        // nothing unseen is held, marked or exported with it.
+        let shown = &self.shown;
+        self.selection.retain(|i| shown.binary_search(i).is_ok());
         self.sections.clear();
         for &i in &self.shown {
             let f = self.folder_of[i];
@@ -1398,11 +1451,35 @@ impl Gallery {
             }
             Message::Press(Press::Select(p)) => match self.shown.get(p) {
                 Some(&i) => {
-                    self.select(i);
+                    if self.modifiers.shift() {
+                        self.select_range(p);
+                    } else {
+                        self.select(i);
+                    }
                     self.read_facts(i)
                 }
                 None => Task::none(),
             },
+            Message::Press(Press::Context(p, at)) => match self.shown.get(p) {
+                Some(&i) => {
+                    // A right-click on a selected photo keeps the selection
+                    // and focuses it; on any other photo it selects that one.
+                    if self.selected_set().contains(&i) {
+                        self.focus(i);
+                    } else {
+                        self.select(i);
+                    }
+                    self.open_context(ContextTarget::Thumb(i), at);
+                    self.read_facts(i)
+                }
+                None => Task::none(),
+            },
+            Message::Press(Press::HeaderContext(section, at)) => {
+                if let Some(&(f, _)) = self.sections.get(section) {
+                    self.open_context(ContextTarget::FolderHeader(f), at);
+                }
+                Task::none()
+            }
             Message::Press(Press::Open(p)) => match self.shown.get(p) {
                 Some(&i) => self.open(i),
                 None => Task::none(),
@@ -1475,6 +1552,10 @@ impl Gallery {
                         _ => self.on_key(&key),
                     }
                 }
+            }
+            Message::Key(keyboard::Event::ModifiersChanged(m)) => {
+                self.modifiers = m;
+                Task::none()
             }
             Message::Key(_) => Task::none(),
             Message::Close => self.close(),
@@ -1947,8 +2028,10 @@ impl Gallery {
                 self.keep_metadata = keep;
                 Task::none()
             }
-            Message::MarkStrip(i, on) => {
-                self.strip[i] = on;
+            Message::MarkStrip(items, on) => {
+                for i in items {
+                    self.strip[i] = on;
+                }
                 Task::none()
             }
             Message::ExportAlbum => self.export_album(),
@@ -1977,7 +2060,7 @@ impl Gallery {
                 // Only a menu-bar menu already open moves with the pointer;
                 // the toolbar gear's menu, and the gear as a target, do not.
                 if let Some(open) = self.menu {
-                    if open != id && open != MenuId::Settings && id != MenuId::Settings {
+                    if open != id && open.on_bar() && id.on_bar() {
                         self.menu = Some(id);
                         self.menu_cursor = None;
                     }
@@ -2096,7 +2179,24 @@ impl Gallery {
             Message::Deselect => {
                 if self.lightbox.is_none() {
                     (self.selected, self.picked) = (None, None);
+                    self.selection.clear();
+                    self.anchor = None;
                 }
+                Task::none()
+            }
+            Message::SelectAll => self.select_all(),
+            Message::RailContext(f) => {
+                // iced gives no pointer position here: the menu opens beside
+                // the row, at the rail's right edge.
+                let m = &self.metrics;
+                let top = m.menu_h + m.toolbar_h + 2.0 * m.hairline;
+                let y = top + m.row_h * (f as f32 + 1.0) - self.rail_scroll;
+                let at = iced::Point::new(self.rail_width(), y.max(top));
+                self.open_context(ContextTarget::RailRow(f), at);
+                Task::none()
+            }
+            Message::RailScrolled(y) => {
+                self.rail_scroll = y;
                 Task::none()
             }
             Message::Resized(size) => {
@@ -2299,15 +2399,87 @@ impl Gallery {
         })
     }
 
-    /// Select entry `i` in the grid and read its stack for the library's
-    /// undo, redo and rotate.
+    /// Select entry `i` alone in the grid, and start any Shift-click range
+    /// from it.
     fn select(&mut self, i: usize) {
+        self.selection.clear();
+        self.anchor = Some(i);
+        self.focus(i);
+    }
+
+    /// Make entry `i` the focused photo, leaving the rest of the selection,
+    /// and read its stack for the library's undo, redo and rotate.
+    fn focus(&mut self, i: usize) {
         self.selected = Some(i);
         let stack = self.config.edits.load(&self.config.entries[i].path);
         if let Ok(s) = &stack {
             self.learn_turns(i, s);
         }
         self.picked = Some(stack);
+    }
+
+    /// Shift-click on grid position `to`: select every shown photo from the
+    /// anchor to it, inclusive, and focus it. With no anchor shown, it is a
+    /// plain click.
+    fn select_range(&mut self, to: usize) {
+        let entry = self.shown[to];
+        let Some(from) = self.anchor.or(self.selected).and_then(|a| self.pos_of(a)) else {
+            self.select(entry);
+            return;
+        };
+        let (lo, hi) = (from.min(to), from.max(to));
+        self.selection = self.shown[lo..=hi].to_vec();
+        self.focus(entry);
+    }
+
+    /// Edit > Select All: every photo the grid shows, which a search narrows.
+    /// The focused photo stays focused if it is shown, else the first is.
+    fn select_all(&mut self) -> Task<Message> {
+        let Some(&first) = self.shown.first() else {
+            return Task::none();
+        };
+        if self.lightbox.is_some() {
+            return Task::none();
+        }
+        let focus = self.selected.filter(|&i| self.pos_of(i).is_some()).unwrap_or(first);
+        self.selection = self.shown.clone();
+        self.anchor = self.anchor.or(Some(focus));
+        self.focus(focus);
+        self.read_facts(focus)
+    }
+
+    /// The selected photos, entry indices ascending: the range or Select All
+    /// set while it holds the focused photo, else the focused photo alone.
+    fn selected_set(&self) -> Vec<usize> {
+        match self.selected {
+            Some(i) if self.selection.binary_search(&i).is_ok() => self.selection.clone(),
+            Some(i) => vec![i],
+            None => Vec::new(),
+        }
+    }
+
+    /// More than one photo is selected.
+    fn several(&self) -> bool {
+        self.selection.len() > 1
+            && self
+                .selected
+                .is_some_and(|i| self.selection.binary_search(&i).is_ok())
+    }
+
+    /// What a photo command acts on: the open photo, else the selection.
+    fn targets(&self) -> Vec<usize> {
+        match &self.lightbox {
+            Some(lb) => vec![lb.index],
+            None => self.selected_set(),
+        }
+    }
+
+    /// Open the right-click menu for `target` at `at`, in window
+    /// coordinates, in place of any open menu.
+    fn open_context(&mut self, target: ContextTarget, at: iced::Point) {
+        self.menu = Some(MenuId::Context(target));
+        self.menu_cursor = None;
+        self.context_at = at;
     }
 
     /// Forget photo `i`'s thumbnail so it is rendered again with its current
@@ -2337,17 +2509,19 @@ impl Gallery {
         self.turns_known[i] = true;
     }
 
-    /// Hold the selected photo in the tray.
+    /// Hold every selected photo in the tray that is not held already.
     fn hold(&mut self) {
-        if let Some(i) = self.selected.filter(|i| !self.held.contains(i)) {
-            self.held.push(i);
+        for i in self.selected_set() {
+            if !self.held.contains(&i) {
+                self.held.push(i);
+            }
         }
     }
 
-    /// The tray: held photos, then the selection if it is not held.
+    /// The tray: held photos, then the selected photos not held.
     fn tray(&self) -> Vec<usize> {
         let mut t = self.held.clone();
-        t.extend(self.selected.filter(|i| !self.held.contains(i)));
+        t.extend(self.selected_set().into_iter().filter(|i| !self.held.contains(i)));
         t
     }
 
@@ -3085,7 +3259,7 @@ impl Gallery {
     /// Undo or redo on the photo selected in the library, through the same
     /// durable journal the lightbox uses.
     fn library_history(&mut self, redo: bool) -> Task<Message> {
-        let Some(i) = self.selected else {
+        let Some(i) = self.selected.filter(|_| !self.several()) else {
             return Task::none();
         };
         let Some(Ok(stack)) = self.picked.as_mut() else {
@@ -3117,6 +3291,9 @@ impl Gallery {
     /// Whether Undo and Redo have something to act on, and if not, why.
     fn history_state(&self) -> (Result<(), &'static str>, Result<(), &'static str>) {
         let none = "Select a photo first";
+        if self.lightbox.is_none() && self.several() {
+            return (Err(ONE_AT_A_TIME), Err(ONE_AT_A_TIME));
+        }
         let (undo, redo) = match (&self.lightbox, &self.picked) {
             (Some(lb), _) => match &lb.stack {
                 Ok(s) => (
@@ -3175,6 +3352,9 @@ impl Gallery {
             let t = turns_of(stack);
             (self.turns[i], self.turns_known[i]) = (t, true);
             return self.render();
+        }
+        if self.several() {
+            return Task::none();
         }
         let Some(i) = self.selected else {
             return Task::none();
@@ -3866,6 +4046,10 @@ impl Gallery {
             (Named::ArrowRight | Named::Space, _) => self.step(1),
             (Named::ArrowUp, false) => self.vertical(false),
             (Named::ArrowDown, false) => self.vertical(true),
+            (Named::Home, false) => self.jump(false),
+            (Named::End, false) => self.jump(true),
+            (Named::PageUp, false) => self.page(false),
+            (Named::PageDown, false) => self.page(true),
             (Named::Enter, false) => self.selected.map_or_else(Task::none, |i| self.open(i)),
             _ => Task::none(),
         }
@@ -3882,7 +4066,7 @@ impl Gallery {
             Named::Escape | Named::F10 => {
                 (self.menu, self.menu_cursor) = (None, None);
             }
-            Named::ArrowLeft | Named::ArrowRight if open != MenuId::Settings => {
+            Named::ArrowLeft | Named::ArrowRight if open.on_bar() => {
                 let n = shell::MENUS.len();
                 let at = shell::MENUS.iter().position(|(id, _)| *id == open)?;
                 let to = if named == Named::ArrowRight {
@@ -3894,7 +4078,8 @@ impl Gallery {
                 self.menu = Some(id);
                 self.menu_cursor = self.menu_next(id, None, true);
             }
-            // The gear's menu is not on the menu bar: nothing to move to.
+            // The gear's menu and a right-click menu are not on the menu
+            // bar: nothing to move to.
             Named::ArrowLeft | Named::ArrowRight => {}
             Named::ArrowDown | Named::ArrowUp => {
                 self.menu_cursor = self.menu_next(open, self.menu_cursor, named == Named::ArrowDown);
@@ -3964,6 +4149,37 @@ impl Gallery {
         self.move_to(to, self.selected)
     }
 
+    /// Home (`false`) selects the first shown photo, End (`true`) the last.
+    fn jump(&mut self, end: bool) -> Task<Message> {
+        let n = self.shown.len();
+        if n == 0 {
+            return Task::none();
+        }
+        self.move_to(if end { n - 1 } else { 0 }, self.selected)
+    }
+
+    /// The rows Page Up and Page Down move by: as many whole thumbnail rows
+    /// as the grid's viewport shows, and at least one.
+    fn page_rows(&self) -> usize {
+        let row = self.layout().spec.row_height();
+        ((self.visible.height / row).floor() as usize).max(1)
+    }
+
+    /// Page Up (`false`) or Page Down (`true`): move the selection by
+    /// [`Self::page_rows`] rows, row by row as the arrows do, so it keeps
+    /// its column, crosses folder headers, and stops at either end.
+    fn page(&mut self, down: bool) -> Task<Message> {
+        if self.shown.is_empty() {
+            return Task::none();
+        }
+        let from = self.selected.and_then(|i| self.pos_of(i));
+        let to = from.map_or(0, |p| {
+            let layout = self.layout();
+            (0..self.page_rows()).fold(p, |q, _| layout.vertical(self.visible.width, q, down))
+        });
+        self.move_to(to, self.selected)
+    }
+
     fn move_to(&mut self, to: usize, from_entry: Option<usize>) -> Task<Message> {
         let entry = self.shown[to];
         if self.lightbox.is_some() {
@@ -3984,11 +4200,35 @@ impl Gallery {
         if y == self.visible.top {
             facts
         } else {
+            // The scroll lands on the next frame; until the grid reports it,
+            // the gallery already knows where it will be, so the photo is
+            // visible to its own reckoning, and thumbnails are asked for there.
+            if self.visible.width > 0.0 {
+                self.visible.top = y;
+                self.request_visible();
+            }
             Task::batch([
                 facts,
                 operation::scroll_to(GRID_ID, AbsoluteOffset { x: 0.0, y }),
             ])
         }
+    }
+
+    /// The focused photo is wholly inside the grid's viewport: what the grid
+    /// draws at its last reported scroll, as [`Sections::visible_items`]
+    /// culls, and with the whole cell and caption on screen.
+    #[cfg(test)]
+    fn selected_visible(&self) -> bool {
+        let Some(p) = self.selected.and_then(|i| self.pos_of(i)) else {
+            return false;
+        };
+        let v = self.visible;
+        let layout = self.layout();
+        let (_, y) = layout.cell_origin(v.width, p);
+        let bottom = y + layout.spec.cell + layout.spec.caption;
+        layout.visible_items(v.width, v.top, v.height, 0).contains(&p)
+            && y >= v.top
+            && bottom <= v.top + v.height
     }
 
     fn open(&mut self, index: usize) -> Task<Message> {
@@ -4401,6 +4641,10 @@ impl CellSource for Gallery {
 
     fn marked(&self, pos: usize) -> bool {
         self.strip[self.shown[pos]] || !self.keep_metadata
+    }
+
+    fn chosen(&self, pos: usize) -> bool {
+        self.several() && self.selection.binary_search(&self.shown[pos]).is_ok()
     }
 
     /// The thumbnail is rendered with its edit stack, rotation included, so
@@ -7767,23 +8011,263 @@ mod tests {
         assert_eq!(g.update(chord("f", false)).units(), 0);
     }
 
-    /// E2 and the honesty rule: Select All is disabled with its reason,
-    /// unbound, and Cmd+A changes nothing.
+    /// B1 and E2: Select All is bound and live; Cmd+A selects every photo
+    /// the grid shows, which a search narrows, and the grid outlines each.
+    /// In the Edit screen it is disabled with its reason. Invert Selection
+    /// stays unbound and disabled with its own reason.
     #[test]
-    fn select_all_is_disabled_and_its_key_does_nothing() {
-        let mut g = menu_gallery(3);
+    fn select_all_selects_every_shown_photo() {
+        let mut g = menu_gallery(12);
         g.selected = Some(1);
+        assert!(commands::command_row(commands::Cmd::SelectAll).bound);
+        assert!(matches!(g.command(commands::Cmd::SelectAll).1, Some(Message::SelectAll)));
+        let _ = g.update(chord("a", false));
+        assert_eq!(g.selected_set(), (0..12).collect::<Vec<_>>());
+        assert_eq!(g.selected, Some(1), "the focused photo stays focused");
+        assert!((0..12).all(|p| g.chosen(p)), "every shown cell carries the outline");
+
+        // A search narrows what is shown, and Select All selects only that.
+        let _ = g.update(Message::Search("1".into()));
+        assert_eq!(g.selected_set(), vec![1, 10, 11], "hidden photos leave the set");
+        let _ = g.update(Message::Deselect);
+        let _ = g.update(Message::Pick(Box::new(Message::SelectAll)));
+        assert_eq!(g.selected_set(), vec![1, 10, 11]);
+        assert_eq!(g.selected, Some(1), "with no focus, the first shown is focused");
+
+        let _ = g.open(1);
         let (_, on, why) = g.command(commands::Cmd::SelectAll);
         assert!(on.is_none());
-        assert_eq!(why, "Selecting several photos is not built yet");
-        assert!(!commands::command_row(commands::Cmd::SelectAll).bound);
-        let _ = g.update(chord("a", false));
-        assert_eq!(g.selected, Some(1));
-        assert_eq!((g.menu, g.lightbox.is_some()), (None, false));
+        assert_eq!(why, "Go back to the library first");
+        let (_, on, why) = g.command(commands::Cmd::InvertSelection);
+        assert!(on.is_none() && !commands::command_row(commands::Cmd::InvertSelection).bound);
+        assert_eq!(why, "Inverting the selection is not built yet");
         // Every unbound row is disabled whatever the state.
         for c in commands::COMMANDS.iter().filter(|c| !c.bound) {
             assert!(g.command(c.id).1.is_none(), "{} is unbound but enabled", c.label);
         }
+    }
+
+    /// The modifiers changing, as the keyboard listener reports them.
+    fn modifiers(m: keyboard::Modifiers) -> Message {
+        Message::Key(keyboard::Event::ModifiersChanged(m))
+    }
+
+    /// B1: a Shift-click selects every shown photo from the last plain
+    /// click to the clicked one, either way, and focuses the clicked one; a
+    /// plain click goes back to one photo.
+    #[test]
+    fn shift_click_selects_a_range() {
+        let mut g = menu_gallery(6);
+        let _ = g.update(Message::Press(Press::Select(1)));
+        let _ = g.update(modifiers(keyboard::Modifiers::SHIFT));
+        let _ = g.update(Message::Press(Press::Select(4)));
+        assert_eq!(g.selected_set(), vec![1, 2, 3, 4]);
+        assert_eq!(g.selected, Some(4));
+        assert!(g.chosen(2) && !g.chosen(5));
+        // The range runs from the same anchor, back past it.
+        let _ = g.update(Message::Press(Press::Select(0)));
+        assert_eq!(g.selected_set(), vec![0, 1]);
+        let _ = g.update(modifiers(keyboard::Modifiers::empty()));
+        let _ = g.update(Message::Press(Press::Select(3)));
+        assert_eq!(g.selected_set(), vec![3]);
+        assert!(!g.chosen(3), "one photo carries the focus outline only");
+    }
+
+    /// B1: Edit > Clear Selection empties a range selection, and is then
+    /// disabled with its reason.
+    #[test]
+    fn clear_selection_empties_the_selection() {
+        let mut g = menu_gallery(5);
+        let _ = g.update(Message::Press(Press::Select(0)));
+        let _ = g.update(modifiers(keyboard::Modifiers::SHIFT));
+        let _ = g.update(Message::Press(Press::Select(3)));
+        assert_eq!(g.selected_set().len(), 4);
+        let clear = |g: &Gallery| {
+            g.menu_entries(MenuId::Edit)
+                .into_iter()
+                .find_map(|e| match e {
+                    shell::MenuEntry::Item(l, on, why, _) if l == "Clear Selection" => Some((on, why)),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let (on, _) = clear(&g);
+        let _ = g.update(Message::Pick(Box::new(on.expect("Clear Selection is live"))));
+        assert!(g.selected_set().is_empty() && g.selection.is_empty());
+        assert_eq!(g.selected, None);
+        assert!(g.tray().is_empty());
+        let (on, why) = clear(&g);
+        assert!(on.is_none());
+        assert_eq!(why, "Nothing is selected");
+    }
+
+    /// B1: a two-photo selection reaches the tray's export, which a single
+    /// selection fed one photo: both go out in one batch. Hold and the strip
+    /// mark take both too; Rotate and the library's Undo, which act on one
+    /// photo's history, are disabled with their reason.
+    #[test]
+    fn a_two_photo_selection_reaches_the_tray_export() {
+        let mut g = menu_gallery(4);
+        let _ = g.update(Message::Press(Press::Select(1)));
+        let _ = g.update(modifiers(keyboard::Modifiers::SHIFT));
+        let _ = g.update(Message::Press(Press::Select(2)));
+        assert_eq!(g.tray(), vec![1, 2]);
+        let export = g
+            .menu_entries(MenuId::File)
+            .into_iter()
+            .find_map(|e| match e {
+                shell::MenuEntry::Item(l, on, _, _) if l == "Export Picture to Folder..." => on,
+                _ => None,
+            })
+            .expect("Export Picture to Folder is live");
+        assert!(matches!(export, Message::ExportTray));
+        let _ = g.update(Message::Pick(Box::new(export)));
+        assert_eq!(g.album_status, "Exporting 2 from the tray");
+
+        let _ = g.update(press(Key::Character("m".into()), false));
+        assert_eq!(g.strip, vec![false, true, true, false], "M marks both");
+        let _ = g.update(Message::Hold);
+        assert_eq!(g.held, vec![1, 2], "Hold holds both");
+
+        let (_, on, why) = g.command(commands::Cmd::Undo);
+        assert!(on.is_none());
+        assert_eq!(why, ONE_AT_A_TIME);
+        let rotate = g
+            .menu_entries(MenuId::Picture)
+            .into_iter()
+            .find_map(|e| match e {
+                shell::MenuEntry::Item(l, on, why, _) if l == "Rotate Clockwise" => Some((on, why)),
+                _ => None,
+            })
+            .unwrap();
+        assert!(rotate.0.is_none());
+        assert_eq!(rotate.1, ROTATE_ONE);
+        let _ = g.update(Message::Rotate(RotateDir::Right));
+        assert_eq!(g.turns, vec![0; 4], "a stray Rotate message turns nothing");
+    }
+
+    /// A gallery of `n` photos whose grid is `width` wide and `rows` rows
+    /// of thumbnails tall, scrolled to the top.
+    fn laid_out(n: usize, width: f32, rows: f32) -> Gallery {
+        let mut g = menu_gallery(n);
+        let height = g.layout().spec.row_height() * rows;
+        let _ = g.update(Message::Visible(Visible { width, top: 0.0, height }));
+        g
+    }
+
+    /// B4: Home selects the first shown photo and End the last; Page Down
+    /// and Page Up move by the rows the viewport shows, keeping the column,
+    /// and stop at either end.
+    #[test]
+    fn home_end_and_page_keys_move_by_their_stated_amount() {
+        // 5 columns of 160 + 8, and two and a half rows on screen: a page is 2 rows.
+        let mut g = laid_out(40, 5.0 * 168.0 - 8.0, 2.5);
+        assert_eq!(g.layout().columns(g.visible.width), 5);
+        assert_eq!(g.page_rows(), 2);
+        let key = |g: &mut Gallery, k: Named| {
+            let _ = g.update(press(Key::Named(k), false));
+            g.selected
+        };
+        assert_eq!(key(&mut g, Named::End), Some(39));
+        assert_eq!(key(&mut g, Named::Home), Some(0));
+        assert_eq!(key(&mut g, Named::PageDown), Some(10), "two rows of five");
+        assert_eq!(key(&mut g, Named::ArrowRight), Some(11));
+        assert_eq!(key(&mut g, Named::PageDown), Some(21), "the column is kept");
+        assert_eq!(key(&mut g, Named::PageUp), Some(11));
+        assert_eq!(key(&mut g, Named::PageUp), Some(1));
+        assert_eq!(key(&mut g, Named::PageUp), Some(1), "the top row stays put");
+        let _ = key(&mut g, Named::End);
+        assert_eq!(key(&mut g, Named::PageDown), Some(39), "the last row stays put");
+        // In the Edit screen the four keys leave the photo alone.
+        let _ = g.open(5);
+        for k in [Named::Home, Named::End, Named::PageUp, Named::PageDown] {
+            assert_eq!(key(&mut g, k), Some(5), "{k:?}");
+        }
+    }
+
+    /// B4: after each of the four keys the selected photo is wholly inside
+    /// the grid's viewport, as the grid culls and draws it.
+    #[test]
+    fn the_selected_photo_is_visible_after_each_page_key() {
+        let mut g = laid_out(40, 5.0 * 168.0 - 8.0, 2.5);
+        for k in [Named::End, Named::PageUp, Named::PageUp, Named::Home, Named::PageDown, Named::PageDown] {
+            let _ = g.update(press(Key::Named(k), false));
+            assert!(g.selected_visible(), "{k:?}: {:?} at top {}", g.selected, g.visible.top);
+        }
+        let _ = g.update(press(Key::Named(Named::End), false));
+        assert!(g.visible.top > 0.0, "End scrolled the grid down");
+        let _ = g.update(press(Key::Named(Named::Home), false));
+        assert_eq!(g.visible.top, 0.0, "Home scrolled it back to the top");
+    }
+
+    /// A9: a right press opens a menu for a thumbnail, a folder's header
+    /// band and a folder's rail row; every entry is the command table's row
+    /// with its label, shortcut and state; an entry with no complete path is
+    /// disabled with a reason; a live entry runs and closes the menu.
+    #[test]
+    fn right_click_menus_open_for_thumbnails_folder_headers_and_rail_rows() {
+        let mut g = menu_gallery(3);
+        let at = iced::Point::new(120.0, 240.0);
+        let check = |g: &Gallery, ids: &[Option<commands::Cmd>]| {
+            let menu = g.menu.expect("a menu is open");
+            let entries = g.menu_entries(menu);
+            assert_eq!(entries.len(), ids.len());
+            for (e, id) in entries.into_iter().zip(ids) {
+                match (e, id) {
+                    (shell::MenuEntry::Sep, None) => {}
+                    (shell::MenuEntry::Item(label, on, why, keys), Some(id)) => {
+                        let (l, o, w) = g.command(*id);
+                        assert_eq!((label.as_str(), on.is_some(), why), (l.as_str(), o.is_some(), w));
+                        assert_eq!(keys, commands::command_row(*id).keys.first().copied());
+                        assert!(on.is_some() || !why.is_empty(), "{label} is disabled with no reason");
+                    }
+                    _ => panic!("entry and table disagree"),
+                }
+            }
+            let _ = g.view();
+        };
+
+        let _ = g.update(Message::Press(Press::Context(2, at)));
+        assert_eq!(g.menu, Some(MenuId::Context(ContextTarget::Thumb(2))));
+        assert_eq!((g.selected, g.context_at), (Some(2), at), "the clicked photo is selected");
+        check(&g, commands::PHOTO_CONTEXT);
+        let delete = g.command(commands::Cmd::DeleteFromDisk);
+        assert!(delete.1.is_none());
+        assert_eq!(delete.2, "Deleting photos is not built yet");
+        // Left and Right do not walk a right-click menu onto the menu bar.
+        let _ = g.update(press(Key::Named(Named::ArrowRight), false));
+        assert_eq!(g.menu, Some(MenuId::Context(ContextTarget::Thumb(2))));
+        let _ = g.update(Message::MenuHover(MenuId::File));
+        assert_eq!(g.menu, Some(MenuId::Context(ContextTarget::Thumb(2))));
+        let _ = g.update(press(Key::Named(Named::Escape), false));
+        assert_eq!(g.menu, None);
+
+        let _ = g.update(Message::Press(Press::HeaderContext(0, at)));
+        assert_eq!(g.menu, Some(MenuId::Context(ContextTarget::FolderHeader(0))));
+        check(&g, commands::FOLDER_CONTEXT);
+
+        let _ = g.update(Message::RailContext(0));
+        assert_eq!(g.menu, Some(MenuId::Context(ContextTarget::RailRow(0))));
+        assert_eq!(g.context_at.x, g.rail_width(), "beside the rail row");
+        check(&g, commands::FOLDER_CONTEXT);
+
+        // A right press on a photo in a range keeps the range; a live entry
+        // runs what its menu-bar item runs and closes the menu.
+        let _ = g.update(Message::Press(Press::Select(0)));
+        let _ = g.update(modifiers(keyboard::Modifiers::SHIFT));
+        let _ = g.update(Message::Press(Press::Select(2)));
+        let _ = g.update(Message::Press(Press::Context(1, at)));
+        assert_eq!((g.selected_set(), g.selected), (vec![0, 1, 2], Some(1)));
+        let edit = g
+            .menu_entries(g.menu.unwrap())
+            .into_iter()
+            .find_map(|e| match e {
+                shell::MenuEntry::Item(l, on, _, _) if l.trim() == "Edit View" => on,
+                _ => None,
+            })
+            .expect("Edit View is live");
+        let _ = g.update(Message::Pick(Box::new(edit)));
+        assert_eq!((g.menu, g.lightbox.as_ref().map(|lb| lb.index)), (None, Some(1)));
     }
 
     /// A4: Full Screen carries the check mark the other toggles do, on a
@@ -7827,7 +8311,8 @@ mod tests {
         let listed: Vec<&str> = commands::listed().into_iter().map(|(_, l, _)| l).collect();
         let bound: Vec<&str> = commands::COMMANDS.iter().filter(|c| c.bound).map(|c| c.label).collect();
         assert_eq!(listed, bound);
-        assert!(listed.contains(&"Undo") && !listed.contains(&"Select All"));
+        assert!(listed.contains(&"Undo") && listed.contains(&"Select All"));
+        assert!(!listed.contains(&"Invert Selection"));
 
         // The window is modal: other shortcuts wait, and Escape closes it.
         let _ = g.update(press(Key::Named(Named::F10), false));

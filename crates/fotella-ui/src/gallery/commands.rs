@@ -161,7 +161,7 @@ pub(super) const COMMANDS: [Command; 27] = [
     row(Cmd::Cut, "Cut", &[cmd("x")], false, "Edit"),
     row(Cmd::Copy, "Copy", &[cmd("c")], false, "Edit"),
     row(Cmd::Paste, "Paste", &[cmd("v")], false, "Edit"),
-    row(Cmd::SelectAll, "Select All", &[cmd("a")], false, "Edit"),
+    row(Cmd::SelectAll, "Select All", &[cmd("a")], true, "Edit"),
     row(Cmd::InvertSelection, "Invert Selection", &[cmd("i")], false, "Edit"),
     row(Cmd::MarkStrip, "Mark to Strip Metadata", &[plain(KeyName::Char("m"))], true, "Edit"),
     Command {
@@ -178,6 +178,37 @@ pub(super) const COMMANDS: [Command; 27] = [
     row(Cmd::FocusSearch, "Search", &[cmd("f")], true, "View"),
     row(Cmd::HelpContents, "Help Contents and Index", &[plain(KeyName::F1)], false, "Help"),
     row(Cmd::Performance, "Performance...", &[cmd(",")], true, "Tools"),
+];
+
+/// A thumbnail's right-click menu: the table's photo commands, `None` for a
+/// separator. Each entry is the table's row, so its label, shortcut and
+/// state are the menu bar's.
+pub(super) const PHOTO_CONTEXT: &[Option<Cmd>] = &[
+    Some(Cmd::EditView),
+    Some(Cmd::OpenInEditor),
+    None,
+    Some(Cmd::MarkStrip),
+    None,
+    Some(Cmd::Cut),
+    Some(Cmd::Copy),
+    None,
+    Some(Cmd::Rename),
+    Some(Cmd::LocateOnDisk),
+    Some(Cmd::DeleteFromDisk),
+    None,
+    Some(Cmd::Print),
+    Some(Cmd::Email),
+    None,
+    Some(Cmd::SelectAll),
+];
+
+/// A folder's right-click menu, from its header band or its rail row.
+pub(super) const FOLDER_CONTEXT: &[Option<Cmd>] = &[
+    Some(Cmd::Slideshow),
+    None,
+    Some(Cmd::Rename),
+    Some(Cmd::LocateOnDisk),
+    Some(Cmd::DeleteFromDisk),
 ];
 
 /// The table row for `id`.
@@ -232,7 +263,12 @@ impl Gallery {
             Cmd::Email => off(NO_WEB),
             Cmd::Cut => off("Moving photos is not built yet"),
             Cmd::Copy | Cmd::Paste => off("No clipboard support yet"),
-            Cmd::SelectAll | Cmd::InvertSelection => off("Selecting several photos is not built yet"),
+            Cmd::InvertSelection => off("Inverting the selection is not built yet"),
+            Cmd::SelectAll => (
+                label,
+                (!in_edit && !self.shown.is_empty()).then_some(Message::SelectAll),
+                if in_edit { "Go back to the library first" } else { "No photos are showing" },
+            ),
             Cmd::Tags => off(NO_TAGS),
             Cmd::Slideshow => off("No slideshow yet"),
             Cmd::Timeline => off("No timeline yet"),
@@ -248,14 +284,20 @@ impl Gallery {
                 let state = if id == Cmd::Undo { undo } else { redo };
                 (label, state.ok().map(|()| if id == Cmd::Undo { Message::Undo } else { Message::Redo }), state.err().unwrap_or_default())
             }
-            Cmd::MarkStrip => match current {
-                Some(i) => (
-                    if self.strip[i] { "Unmark Strip Metadata".to_owned() } else { label },
-                    Some(Message::MarkStrip(i, !self.strip[i])),
+            // Every selected photo is marked, or unmarked when all of them
+            // already are; the open photo alone in the Edit screen.
+            Cmd::MarkStrip => {
+                let targets = self.targets();
+                if targets.is_empty() {
+                    return (label, None, no_pick);
+                }
+                let all = targets.iter().all(|&i| self.strip[i]);
+                (
+                    if all { "Unmark Strip Metadata".to_owned() } else { label },
+                    Some(Message::MarkStrip(targets, !all)),
                     "",
-                ),
-                None => (label, None, no_pick),
-            },
+                )
+            }
             Cmd::EditView => (
                 format!("{}{label}", check(in_edit)),
                 current.filter(|_| !in_edit).map(Message::Edit),
