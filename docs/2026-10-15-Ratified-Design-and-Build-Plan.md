@@ -344,7 +344,8 @@ Sections 0 to 15 are not edited. Where this section conflicts with them, this se
 This is the single place these milestones are defined. Every other document, including `docs/TODO.md`,
 points here and does not restate them.
 
-- **Picasa parity** keeps section 13's definition, unchanged, with faces included. It is not redefined.
+- **Picasa parity** is section 13's strict-parity list (walking skeleton, catalogue correctness, editing and
+  RAW, faces), less Picasa migration per 16.2.
 - **Core photo 1.0** is the first release. It contains:
   - device and folder import as the 2026-10-20 doctrine and the import scope define it, including the
     durable copy, verify, journal and recover core
@@ -357,17 +358,29 @@ points here and does not restate them.
   - Windows, macOS and Linux, per the cross-platform requirement Josh set on 2026-10-17
   It excludes automated face detection, embedding, clustering and the naming workflow, the video player,
   AI inference, and cloud and network.
-- **1.1** completes Picasa parity: faces (section 7) and the video player.
+- **1.1** completes Picasa parity with faces (section 7), and adds the video player.
 - **1.2** adds the modern layer: AI (section 9) and cloud and network (section 8).
 
-### 16.2 Face-name migration. Amends sections 10 and 13a.
+### 16.2 Face-name migration. Amends sections 1, 10, 13 (step 2) and 13a.
 
 The 2026-10-20 doctrine says it wins over older notes. It states "No two-way compatibility work, ever" and
 "Import means importing photos from devices and folders. It never means importing Picasa." Section 10's
 AGREED read of `.pmp`, `.picasa.ini` and `contacts.xml` to migrate face names is therefore out of active
-scope. Two things are not migration promises: reading a stray `.picasa.ini` beside imported photos for stars
-and captions, which stays an optional one-way courtesy, and preserving uninterpreted `faces=` entries
-through the sidecar round trip.
+scope. The same doctrine supersedes the migration wording in two earlier places: section 1's requirement that
+the product "migrate a legacy Picasa library", and the "migration" item in section 13 step 2. Neither puts
+migration in scope for any milestone 16.1 defines.
+
+Reading a stray `.picasa.ini` beside imported photos for stars and captions remains an optional one-way
+courtesy. Fotella does not modify that file and makes no promise to interpret or round-trip legacy `faces=`
+entries.
+
+The catalogue does write that file today. `save` in `crates/fotella-app/src/edits.rs` stores the edit stack in
+the folder's `.picasa.ini` through the lossless writer in `crates/fotella-catalog/src/ini.rs`, which keeps
+every key it does not model, and `crates/fotella-catalog/tests/catalog.rs` asserts at line 146 that a `faces=`
+entry survives an edit verbatim. That conflicts with the doctrine's "never a format Fotella writes". The write
+path owes Picasa nothing and is not a compatibility promise. Whether the code should stop writing the file, or
+the doctrine should be narrowed to "not as a primary store", is an open item for Josh. This section does not
+decide it.
 
 ### 16.3 Release gates. Amends section 13a.
 
@@ -396,8 +409,10 @@ active build days.
 ### 16.5 Sequence for core photo 1.0. Amends section 13's order for this milestone.
 
 1. Reconcile `docs/TODO.md` and this plan. Every open to-do item carries its milestone.
-2. CI on every push: `cargo test`, `cargo clippy`, and `cargo deny` with GPL and AGPL denied, so the licence
-   rule fails the build instead of relying on review. Add an installable application-plus-worker baseline.
+2. CI on every push: `cargo test`, `cargo clippy`, and `cargo deny` with GPL and AGPL denied and LGPL-2.1
+   explicitly allowed for `rawler` inside the `fotella-raw-worker` binary, the obligation 16.3 accepts, so the
+   licence rule fails the build instead of relying on review. Add an installable application-plus-worker
+   baseline.
 3. The durable import core, ordered by data-loss risk.
 4. Device adapters, the colour-managed RAW remainder, the editing remainder and E8a to E8d, with platform
    acceptance running alongside.
