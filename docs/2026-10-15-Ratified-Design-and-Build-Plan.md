@@ -329,3 +329,93 @@ so saved `saturation=0` edits keep re-rendering the way they were saved.
 Steps 1 to 3 absorb 15.1 and 15.2 as user-facing work over machinery that largely exists. 15.3 is a bug fix
 inside step 3. No step is added and the 11 to 15 engineer-month total in section 13 stands unchanged;
 inference, since neither block was costed independently by the council.
+
+## 16. PROPOSED, 2026-10-27: release milestones, scope of 1.0 and the forecast unit
+
+**Status: proposed, not ratified.** This section binds nothing until it passes the vote section 14 defines:
+AGREE or DISAGREE on this section as a whole, unanimity required, silence not agreement. Three frontier
+advisors (Fable, Astra and Argon) ruled on the open threads on 2026-10-27. Their agreement is the input to
+the vote, not a substitute for it. The rulings, their disagreements and the evidence are recorded in the
+vault at `Areas/Work/Projects/Fotella/Decisions/2026-10-27-Advisor-Rulings-1.0-Scope-and-Estimate.md`.
+Sections 0 to 15 are not edited. Where this section conflicts with them, this section states the change.
+
+### 16.1 Release milestones. Amends section 13.
+
+This is the single place these milestones are defined. Every other document, including `docs/TODO.md`,
+points here and does not restate them.
+
+- **Picasa parity** keeps section 13's definition, unchanged, with faces included. It is not redefined.
+- **Core photo 1.0** is the first release. It contains:
+  - device and folder import as the 2026-10-20 doctrine and the import scope define it, including the
+    durable copy, verify, journal and recover core
+  - the catalogue and the non-destructive op list
+  - editing and export, including printing
+  - colour-managed RAW through the isolated worker
+  - interface parity (15.1) and performance settings (15.2)
+  - accessibility items E8a to E8d
+  - CI, packaging and signing
+  - Windows, macOS and Linux, per the cross-platform requirement Josh set on 2026-10-17
+  It excludes automated face detection, embedding, clustering and the naming workflow, the video player,
+  AI inference, and cloud and network.
+- **1.1** completes Picasa parity: faces (section 7) and the video player.
+- **1.2** adds the modern layer: AI (section 9) and cloud and network (section 8).
+
+### 16.2 Face-name migration. Amends sections 10 and 13a.
+
+The 2026-10-20 doctrine says it wins over older notes. It states "No two-way compatibility work, ever" and
+"Import means importing photos from devices and folders. It never means importing Picasa." Section 10's
+AGREED read of `.pmp`, `.picasa.ini` and `contacts.xml` to migrate face names is therefore out of active
+scope. Two things are not migration promises: reading a stray `.picasa.ini` beside imported photos for stars
+and captions, which stays an optional one-way courtesy, and preserving uninterpreted `faces=` entries
+through the sidecar round trip.
+
+### 16.3 Release gates. Amends section 13a.
+
+| Gate | Disposition |
+|---|---|
+| 1 YuNet and AuraFace-v1 licences | Narrowed. The upstream licence files read MIT (YuNet model directory, copyright 2020 Shiqi Yu) and Apache-2.0 (AuraFace-v1), so no noncommercial term blocks the gate. It stays open only for the licence of the exact weights file at a pinned revision, recorded at adoption. Attaches to 1.1. |
+| 2 `.pmp` count encoding vs a real file | Closed. `proves_count_on_disk_is_raw_unshifted_count_across_real_pmp_files` in `crates/fotella-legacy/src/lib.rs` asserts against `catdata_catpri.pmp`. The test stays as a regression guard. |
+| 3 Face-name mapping proven | Removed from active scope by 16.2. It returns as an entry condition, ahead of any migration code, if the doctrine is amended. |
+| 4 Wine oracle off the shipping path | Kept as an artifact-content invariant, checked against the packaged artifacts in CI. |
+
+The `rawler` LGPL-2.1 obligation already attaches to the `fotella-raw-worker` binary, as recorded in
+`crates/fotella-image/Cargo.toml`. Core photo 1.0's artifacts ship its notices and source offer.
+
+### 16.4 The forecast unit. Amends section 13's totals and supersedes 15.4's "stands unchanged".
+
+Engineer-months are retired as a delivery forecast. No engineer writes this code, and the project has no
+measured relation between that unit and elapsed time. Section 13's 7 to 9 and 11 to 15 figures remain as
+historical estimates for the scopes they priced. Forecasts are stated in calendar time, with agent working
+time and human waiting time (signatures, credentials, approvals, platform hardware) counted separately. They
+are re-derived from independently accepted outcomes.
+
+The forecast for core photo 1.0 on Windows, macOS and Linux is **8 to 12 calendar weeks of agent build from
+the approval of this section, low confidence**, plus human waiting time. The first reforecast follows seven
+active build days.
+
+### 16.5 Sequence for core photo 1.0. Amends section 13's order for this milestone.
+
+1. Reconcile `docs/TODO.md` and this plan. Every open to-do item carries its milestone.
+2. CI on every push: `cargo test`, `cargo clippy`, and `cargo deny` with GPL and AGPL denied, so the licence
+   rule fails the build instead of relying on review. Add an installable application-plus-worker baseline.
+3. The durable import core, ordered by data-loss risk.
+4. Device adapters, the colour-managed RAW remainder, the editing remainder and E8a to E8d, with platform
+   acceptance running alongside.
+5. Packaging and signing, gate 4 and the `rawler` release materials.
+
+Dependency decisions carried into this sequence:
+- The colour engine stays `moxcms`, with Little CMS reserved for a demonstrated tolerance failure, as
+  recorded in `crates/fotella-image/Cargo.toml`.
+- Inference for 1.1 uses `ort` first. `tract` takes over if `ort` fails a packaging and signing spike on
+  any required platform or `cargo deny` flags it.
+- FFmpeg for 1.1 is a bundled, version-pinned, LGPL-only build, dynamically linked by the isolated video
+  worker.
+
+### 16.6 Correction to 15.1
+
+15.1's sentence "The current dark theme is the largest single visual difference from the reference" (line
+282) is stale. `crates/fotella-ui/src/theme.rs` samples the captures' pale grey palette (canvas `0xe2e2e2`,
+toolbar and rail `0xe8e8e8`, blue selection), and the palette item in `docs/TODO.md` is closed. The 15.1
+text is left as ratified, and this note records the correction.
+
+[claude-code 2026-10-27]
