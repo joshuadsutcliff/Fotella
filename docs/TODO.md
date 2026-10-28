@@ -2,7 +2,7 @@
 
 The running list. Newest instructions from Josh are at the top of each section, marked with the date they came in.
 
-Milestones (2026-10-27): every open item carries `[1.0]` or `[1.x]` after its checkbox. `[1.0]` is core photo 1.0 as defined in section 16 of `docs/2026-10-15-Ratified-Design-and-Build-Plan.md` (proposed, pending the section 14 vote): device and folder import, catalogue, editing, export, colour-managed RAW, interface parity, accessibility, and CI, packaging and signing, on Windows, macOS and Linux. `[1.x]` is everything else, including faces, video, AI, cloud, and optional polish. Section 16 holds the definition; this list only applies it.
+Milestones (2026-10-27): every open item carries `[1.0]` or `[1.x]` after its checkbox. `[1.0]` is core photo 1.0 as defined in section 16 of `docs/2026-10-15-Ratified-Design-and-Build-Plan.md` (ratified 2026-10-27 by the section 14 vote): device and folder import, catalogue, editing, export, colour-managed RAW, interface parity, accessibility, and CI, packaging and signing, on Windows, macOS and Linux. `[1.x]` is everything else, including faces, video, AI, cloud, and optional polish. Section 16 holds the definition; this list only applies it.
 
 ## Interface, Picasa parity
 

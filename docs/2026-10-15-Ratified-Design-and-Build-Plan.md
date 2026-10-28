@@ -330,11 +330,15 @@ Steps 1 to 3 absorb 15.1 and 15.2 as user-facing work over machinery that largel
 inside step 3. No step is added and the 11 to 15 engineer-month total in section 13 stands unchanged;
 inference, since neither block was costed independently by the council.
 
-## 16. PROPOSED, 2026-10-27: release milestones, scope of 1.0 and the forecast unit
+## 16. RATIFIED, 2026-10-27: release milestones, scope of 1.0 and the forecast unit
 
-**Status: proposed, not ratified.** This section binds nothing until it passes the vote section 14 defines:
-AGREE or DISAGREE on this section as a whole, unanimity required, silence not agreement. Three frontier
-advisors (Fable, Astra and Argon) ruled on the open threads on 2026-10-27. Their agreement is the input to
+**Status: ratified on 2026-10-27 by the section 14 vote.** The three voters were Claude Code, Codex and
+Antigravity, with Kiro's role carried by Codex. The first round returned one unconditional AGREE and two
+conditional DISAGREEs. Antigravity agreed outright. Claude Code asked that 16.1 stop claiming section 13's
+parity definition was unchanged while 16.2 changes it, and stop counting video as part of parity. Codex asked
+that 16.2 drop its promise to preserve `faces=` entries through a sidecar round trip, which contradicted the
+doctrine. Both conditions were applied in commit `917134b`, and the second round was unanimous. Three frontier
+advisors (Fable, Astra and Argon) ruled on the open threads on 2026-10-27. Their agreement was the input to
 the vote, not a substitute for it. The rulings, their disagreements and the evidence are recorded in the
 vault at `Areas/Work/Projects/Fotella/Decisions/2026-10-27-Advisor-Rulings-1.0-Scope-and-Estimate.md`.
 Sections 0 to 15 are not edited. Where this section conflicts with them, this section states the change.
