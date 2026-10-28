@@ -438,3 +438,79 @@ toolbar and rail `0xe8e8e8`, blue selection), and the palette item in `docs/TODO
 text is left as ratified, and this note records the correction.
 
 [claude-code 2026-10-27]
+
+### 16.7 AMENDED 2026-10-28: platform order, the edit store's file and the signing tier. Amends 16.1, 16.2, 16.4 and 16.5.
+
+**Status: decided on 2026-10-28 by three frontier advisors (Fable, Astra and Argon) under Josh's delegation.**
+Josh said the advisors decide the items this section left open, so these decisions bind the plan. They were
+not put to the section 14 vote. The rulings, the disagreements and the evidence are recorded in the vault at
+`Areas/Work/Projects/Fotella/Decisions/2026-10-28-Second-Advisor-Round-Four-Decisions.md`. The text of 16.1
+to 16.6 is not edited; this subsection states each change. The round's fourth decision, where the advisors'
+raw rulings are kept, does not bear on this plan.
+
+**Platform order. Amends 16.1's platform bullet and the basis of 16.4's forecast.** Decided two to one: Fable
+and Argon for, Astra against.
+- Core photo 1.0 ships its desktop application on macOS.
+- The cross-platform requirement Josh set on 2026-10-17 is unchanged. From the first CI commit, 1.0's CI
+  builds and runs the test suite on Windows, macOS and Linux. No 1.0 code adds a platform-conditional path
+  without a seam the other two targets compile against.
+- A new milestone, **1.0.1**, is Windows and Linux desktop parity and packaging, each platform after its own
+  live pass. Its first item is the macOS-only display probing in `crates/fotella-image/src/display.rs`. 1.0.1
+  ships before 1.1.
+- 16.4's 8 to 12 calendar weeks was priced on all three platforms. The Windows and Linux share of its 2 to 3
+  week platform acceptance and packaging allowance moves to 1.0.1; macOS packaging stays in 1.0. No new figure
+  is adopted here. The seven-day reforecast re-derives 1.0 for macOS and states 1.0.1 separately. Argon's 5 to
+  7 weeks is recorded as the only figure priced for this scope, and is not adopted.
+- Reopens it: the three-target CI green at the seven-day reforecast with window-initialisation smoke tests
+  passing on Windows and Linux (Argon), after which Josh may fold both back into 1.0. A library that lives
+  mainly on Windows or Linux changes which platform ships first, not the principle (Fable).
+
+**The edit store's file. Decides the open item in 16.2's last paragraph.** Unanimous: the code violates the
+doctrine, and the doctrine stands as written, not narrowed to "not as a primary store". Before 1.0 the edit
+store moves from `.picasa.ini` to a Fotella-owned, versioned sidecar file in each folder.
+- The lossless writer in `crates/fotella-catalog/src/ini.rs` is kept and pointed at the new file. Whoever builds
+  the change picks its name and records it there. The 2026-10-21 separate edit record design suggests a
+  `.fotella.ini`-shaped file and leaves the name to be ratified.
+- The store writes only Fotella's own sections today (`[fotella.edit:<file>]` and `[fotella.undo:...]`), so
+  migration copies those sections, and the legacy section names `crates/fotella-edit/src/sidecar.rs` still
+  reads, and nothing else. It never deletes, rewrites or truncates `.picasa.ini`. The new file is written
+  atomically and reopened and verified before a migration counts as done. Retries are idempotent. A
+  conflicting destination or an unrecognised record is a visible error, never an empty stack or a silent
+  overwrite. Stack payloads and render versions are kept as written. An interrupted migration is tested.
+- Fotella no longer claims to preserve `faces=` or any other Picasa key across its writes, because it no
+  longer writes that file. The application's test becomes "a save leaves `.picasa.ini` byte-identical"
+  (Fable), in place of `an_edit_and_its_undo_survive_a_fresh_store_and_keep_picasa_keys` in
+  `crates/fotella-app/src/edits.rs`. The `faces=` assertion at `crates/fotella-catalog/tests/catalog.rs:146`
+  stays only as a test of the writer's unknown-key preservation, without the Picasa framing.
+- The interface text that tells the user edits live in `.picasa.ini` (`crates/fotella-ui/src/gallery.rs`,
+  `gallery/shell.rs` and `gallery/commands.rs`) changes with it.
+- The optional one-way courtesy read of stars and captions stays 1.x. When it lands it states its merge
+  precedence, so a first edit never drops an imported star or caption (Argon).
+- Reopens it: evidence that the migration cannot preserve existing records reliably delays the cutover until
+  it can. It does not reopen the doctrine (Astra).
+
+**Signing tier. Amends 16.1's "CI, packaging and signing" and 16.5 step 5.** Unanimous. 1.0 is a personal-use
+tier: ad-hoc signing (`codesign -s -`), no paid certificates and no notarisation.
+- 1.0 ships a CI-built, versioned, installable artifact, an `.app` in a disk image, containing the application
+  and the RAW worker. It is packaged in the shape later signing consumes, with clean-machine install and launch
+  evidence, gate 4's artifact check, and the `rawler` notices and source offer.
+- Windows and Linux artifacts, each with a SHA-256 manifest, arrive with 1.0.1.
+- Before any binary goes to another person, a distribution gate applies: Developer ID signing, the hardened
+  runtime and notarisation on macOS; Authenticode, for example Azure Trusted Signing, on Windows; signed
+  checksums or authenticated release artifacts on Linux.
+- Known risk: ad-hoc signing does not exercise hardened-runtime library validation, so a fault loading or
+  talking to the RAW worker can stay hidden until the gate is turned on (Argon). The mitigation is an early
+  test that launches the worker from the installed artifact (Astra).
+- Reopens it: a concrete external audience, or a public release inside the 1.0 window, brings the
+  distribution gate into 1.0.
+
+**16.5 as amended, for core photo 1.0.**
+1. Unchanged.
+2. CI as stated, on Windows, macOS and Linux, with a macOS installable application-plus-worker baseline.
+3. New: the edit store moves to the Fotella-owned sidecar, with the migration above. It comes this early
+   because the migration's cost rises with every saved edit.
+4. The durable import core, ordered by data-loss risk (16.5 step 3).
+5. 16.5 step 4, with platform acceptance on macOS only. Windows and Linux acceptance moves to 1.0.1.
+6. Packaging and ad-hoc signing at the personal-use tier, gate 4, and the `rawler` release materials.
+
+[claude-code 2026-10-28]

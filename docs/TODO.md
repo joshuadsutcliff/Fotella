@@ -4,6 +4,21 @@ The running list. Newest instructions from Josh are at the top of each section, 
 
 Milestones (2026-10-27): every open item carries `[1.0]` or `[1.x]` after its checkbox. `[1.0]` is core photo 1.0 as defined in section 16 of `docs/2026-10-15-Ratified-Design-and-Build-Plan.md` (ratified 2026-10-27 by the section 14 vote): device and folder import, catalogue, editing, export, colour-managed RAW, interface parity, accessibility, and CI, packaging and signing, on Windows, macOS and Linux. `[1.x]` is everything else, including faces, video, AI, cloud, and optional polish. Section 16 holds the definition; this list only applies it.
 
+Milestones amended (2026-10-28, plan 16.7): `[1.0]` ships its desktop application on macOS, with CI on all three platforms. A third tag, `[1.0.1]`, is Windows and Linux desktop parity and packaging, which ships before 1.1. Signing for 1.0 is ad-hoc, at a personal-use tier.
+
+## Release and platform (2026-10-28, plan 16.7)
+
+- [ ] [1.0] CI on every push builds and runs the tests on Windows, macOS and Linux, with `cargo deny` as 16.5 states. No platform-conditional path without a seam the other two targets compile against.
+- [ ] [1.0] Move the edit store from `.picasa.ini` to a Fotella-owned, versioned sidecar per folder (doctrine, 2026-10-20; plan 16.7). Keep the lossless writer and point it at the new file; pick and record the file name.
+  - [ ] [1.0] Migration copies only Fotella's own sections (`fotella.edit:`, `fotella.undo:`, and the legacy names `sidecar.rs` reads). Atomic write, reopen and verify, idempotent retry, visible error on a conflict or an unrecognised record. Never delete, rewrite or truncate `.picasa.ini`. Test an interrupted migration.
+  - [ ] [1.0] Replace `an_edit_and_its_undo_survive_a_fresh_store_and_keep_picasa_keys` in `edits.rs` with a test that a save leaves `.picasa.ini` byte-identical. Keep the `faces=` assertion in `crates/fotella-catalog/tests/catalog.rs` only as a writer test of unknown keys.
+  - [ ] [1.0] Change the interface text that says edits live in `.picasa.ini` (`gallery.rs`, `gallery/shell.rs`, `gallery/commands.rs`).
+- [ ] [1.0] A versioned, installable macOS artifact (an `.app` in a disk image) with the application and the RAW worker, ad-hoc signed (`codesign -s -`), with clean-machine install and launch evidence, a test that launches the worker from the installed artifact, gate 4's artifact check, and the `rawler` notices and source offer.
+- [ ] [1.0.1] The display probing in `crates/fotella-image/src/display.rs` has macOS-only paths. Give Windows and Linux their own. First item of 1.0.1.
+- [ ] [1.0.1] Windows desktop parity: a live pass and an installable artifact with a SHA-256 manifest.
+- [ ] [1.0.1] Linux desktop parity: a live pass and an installable artifact with a SHA-256 manifest.
+- [ ] [1.x] Distribution gate, before any binary goes to another person: Developer ID, hardened runtime and notarisation on macOS; Authenticode on Windows; signed checksums on Linux.
+
 ## Interface, Picasa parity
 
 - [ ] [1.0] **Scale, alignment and sizing across the whole program** (Josh, 2026-10-17). Every element measured
