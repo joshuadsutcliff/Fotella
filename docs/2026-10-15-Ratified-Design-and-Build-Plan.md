@@ -514,3 +514,78 @@ tier: ad-hoc signing (`codesign -s -`), no paid certificates and no notarisation
 6. Packaging and ad-hoc signing at the personal-use tier, gate 4, and the `rawler` release materials.
 
 [claude-code 2026-10-28]
+
+## 17. 2026-10-30 pre-mortem and release gates
+
+The Fotella 1.0 pre-mortem ran on 2026-10-30 in two rounds with three independent frontier advisors:
+Fable, Astra and Argon. All three returned NOT NEAR.
+
+- Fable: 12 to 16 calendar weeks of agent build for a macOS 1.0 Josh can run, plus the distribution gate.
+  Four of the six unstarted items sit on the critical path, and three are first contact with operating-system
+  APIs or physical hardware where the project has no estimation history. Fable treats 8 to 12 weeks as a
+  floor for a narrower scope.
+- Argon: 12 to 16 calendar weeks for a locally usable macOS 1.0, plus the distribution gate. Its basis is
+  unstarted import, the unresolved edit-store cutover, broken end-to-end RAW edit and export paths, absent
+  release engineering, and almost no manual release-build exercise.
+- Astra: 8 to 12 calendar weeks remains a low-confidence planning envelope until the seven-active-day
+  reforecast replaces it. Several weeks of substantial build work remain. Unbuilt import and missing
+  acceptance support that finding, while the pre-mortem supplies no measured basis for shortening the
+  envelope or promoting 12 to 16 weeks from a forecast split to the expected duration.
+
+The merged planning range is 12 to 16 calendar weeks of agent build for macOS 1.0, with the external
+distribution gate additional. Astra disputes promoting that range over the ratified 8 to 12 week
+low-confidence envelope before the seven-active-day measurement.
+
+### 17.1 Ranked release gates
+
+Open means the cause must be resolved or accepted before the release tier it affects. Closed means a
+fact-sheet correction in the pre-mortem retired the cause. Open after correction means the correction
+narrowed the cause without removing the remaining gate.
+
+| Rank | Release gate | Likelihood x impact | State and recorded dispute |
+|---|---|---|---|
+| 1 | Build and accept device and folder import, including first contact with hardware and operating-system device APIs. | H x H | Open. No advisor disputes the gate. |
+| 2 | Complete the cutover from .picasa.ini to the Fotella-owned store without forking or losing edits. | H x H | Open. Astra disputes the claim that a planned second store proves two writers are currently active. |
+| 3 | Exercise helper launch and dynamic-library loading under a hardened-runtime ad-hoc build before the external-distribution gate. | H x H | Open for external distribution. All three disputed the original scope. Fable and Astra remove IPC from the claim; Argon adds that codesign hardened runtime can be exercised before a paid certificate exists. |
+| 4 | Establish three-target CI and cross-platform seams for the 18 macOS-gated files before macOS 1.0 and 1.0.1 platform work diverge. | H x H | Open. Argon disputes treating 16 Rust files and 2 Cargo manifests as 18 missing source counterparts, while accepting the absent implementations and CI as high risk. |
+| 5 | Reconcile the plan, README, vault hub, handoffs and runbook against one named current record. | H x H | Open after correction. The README scaffold claim is closed; the other stale records remain. Fable lowers impact to H x M, and Astra says this plan already names the authoritative record. |
+| 6 | Explain the 2026-10-23 SIGABRT or obtain release-build evidence that bounds it. | M x H | Open. Its native origin remains a hypothesis. |
+| 7 | Complete hands-on acceptance of user workflows on a release build. | H x M | Open. No advisor disputes the gate. |
+| 8 | Fix bundle and path identity before release and preserve deliberate Grainfold compatibility readers only. | M x H | Open after correction. Fotella writers already emit Fotella keys, which closes the live dual-prefix corruption framing. Argon disputes the original row and keeps only the bounded identity choice. |
+| 9 | Ship rawler LGPL-2.1 materials and resolve the product-name trademark question before external distribution. | M x M | Open. Astra disputes combining the verified release-material obligation with an unverified trademark claim; track them as separate checks. |
+| 10 | Prove the colour-management claim with compositor observations and export-pixel comparisons. | H x H | Open. No advisor disputes the gate. |
+| 11 | Make RAW v2 edit, reopen and export work through the ordinary user path, including the default metadata choice. | H x H | Open. Promoted into the top ten by all three in round two. |
+| 12 | Preserve a new edit when save fails and navigation follows. | M x H | Open. Promoted into the top ten by all three in round two. |
+| 13 | Make Undo Delete use an atomic no-overwrite restore. | M x H | Open. Fable and Argon dispute critical severity and assess the race as lower likelihood; Astra keeps the gate as written. |
+| 14 | Remove path bytes and file length from saved grain identity so relocation does not change the render. | H x M | Open. No advisor disputes the gate. |
+| 15 | Meet startup and export performance contracts on a representative large library and full-resolution v1 export. | M x H | Open. Promoted into the top ten by all three in round two. |
+| 16 | Price and accept E8a to E8d on the wgpu surface. | H x M | Open. Astra disputes treating those four items as proof that an accessibility bridge is required. |
+| 17 | Assign the seven-active-day reforecast, define an active build day and keep the measurement ledger. | M x M | Open. Astra disputes the prediction that the reforecast will fail to occur, while agreeing that it needs an owner. |
+| 18 | Remove single-machine and unpushed-work exposure. | L x H | Closed by correction. Pushed source and the synced vault retire the stated cause; all three agreed only low residual exposure from the then-untracked vault notes remained. |
+| 19 | Keep ratification authority and later amendments explicit, and verify the reported inline-commit incidents before relying on them. | M x L | Open. Astra disputes the governance-leak reading because section 16.7 cites Josh's delegation; Fable and Argon retain the concern. |
+
+Round two added two unranked gates. Produce one current-tree test tally and triage the prior restricted-run
+failures, whose 643 passed, 17 failed and 5 ignored total does not match the current 661 test declarations.
+Price native text input, IME, standard menu and shortcut behaviour for the wgpu surface.
+
+### 17.2 Fact-sheet corrections that amend planning assumptions
+
+- Cargo.toml lists 19 workspace members.
+- The sidecar and export writers already emit Fotella keys. Grainfold readers remain as deliberate
+  compatibility paths.
+- The 18 macOS-gated files are real: 16 Rust files and 2 Cargo manifests. The manifests show target-gated
+  dependencies and are not missing source modules, so both facts must stay visible.
+- The 8 to 12 week forecast in section 16.4 priced Windows, macOS and Linux. Section 16.7 now promises a
+  macOS desktop release for 1.0 and moves Windows and Linux desktop parity and packaging to 1.0.1. The wider
+  historical 11 to 15 engineer-month estimate also priced faces, video, AI, cloud and network beyond core
+  photo 1.0. No shorter forecast follows from those scope corrections until the seven-active-day reforecast.
+- Current exports convert into and embed the output sRGB profile. They do not preserve the source ICC profile
+  on the output.
+- The archived 28 RAW worker aborts are probe reports, identified by the worker probe symbol, and do not count
+  as 28 product crashes.
+- Test declarations and the earlier restricted-environment result are separate counts until one fresh run on
+  the same tree produces one tally and the earlier failures are triaged.
+- The README scaffold claim was retired during the pre-mortem. Its statement about never moving originals
+  also needed the Delete-to-Trash exception, which belongs in the repository README correction.
+- FOTELLA_TEST_LIBRARY names the folder the application opens. The application may write sidecars beside
+  those photos and may move photos to the Trash.
