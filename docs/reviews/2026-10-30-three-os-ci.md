@@ -105,3 +105,58 @@ The source scan found these ignore declarations. The brief calls out the corpus 
 ## Gate condition
 
 The workflow must be pushed to GitHub and all three matrix jobs must complete successfully for the three-OS gate to have run. [codex 2026-10-30]
+
+## Toolchain correction [codex 2026-10-31]
+
+Run 41208904897 failed on Linux, macOS, and Windows at `Build all workspace targets`; tests did not run. The macOS compiler diagnostic identified the dependency floor:
+
+```text
+error: rustc 1.89.0 is not supported by the following packages:
+  ecolor@0.37.0 requires rustc 1.95
+  eframe@0.37.0 requires rustc 1.95
+  egui@0.37.0 requires rustc 1.95
+  egui-wgpu@0.37.0 requires rustc 1.95
+  egui-winit@0.37.0 requires rustc 1.95
+  egui_system_font_provider@0.37.0 requires rustc 1.95
+  emath@0.37.0 requires rustc 1.95
+  epaint@0.37.0 requires rustc 1.95
+  epaint_default_fonts@0.37.0 requires rustc 1.95
+```
+
+CI now pins Rust 1.95 and the workspace `rust-version` is 1.95. This matches the reported egui 0.37 floor. The explicit version avoids having the CI compiler move when `rust-toolchain.toml` follows stable, and requires deliberate maintenance as dependencies change. `rust-toolchain.toml` remains on stable for local development. The cache key still uses `steps.toolchain.outputs.cachekey`, which the setup action derives from the installed compiler. See `.github/workflows/ci.yml:37-53` and `Cargo.toml:29-31`. Cargo documents `rust-version` as the package's supported toolchain version: [Cargo Book, Rust version](https://doc.rust-lang.org/cargo/reference/rust-version.html). The action documents its compiler-derived `cachekey`: [setup-rust-toolchain v2 action metadata](https://github.com/actions-rust-lang/setup-rust-toolchain/blob/v2/action.yml).
+
+The quota snapshot captured at 2026-10-31 13:19:33 UTC reported 39% for the five-hour window and 45% for the seven-day window.
+
+Rust 1.95 installation first hit a sandbox denial while creating a temp file:
+
+```text
+error: could not create temp file /Users/josh/.rustup/tmp/d7chathz6moyja7w_file: Operation not permitted (os error 1)
+```
+
+The standard escalation path installed `1.95-aarch64-apple-darwin`, reporting `rustc 1.95.0 (59807616e 2026-04-14)`. An initial build invocation also hit a sandbox denial: `error: could not remove 'setup' file: '/Users/josh/.cargo/bin/rustup-init': Operation not permitted (os error 1)`. The escalated command completed:
+
+```text
+$ rustup toolchain install 1.95
+1.95-aarch64-apple-darwin installed - rustc 1.95.0 (59807616e 2026-04-14)
+$ cargo +1.95 build --workspace --all-targets
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 5m 53s
+$ exit status: 0
+```
+
+The first sandboxed test invocation reached `fotella-gpu --test cost_model` and exited 101 with `no GPU adapter: No suitable graphics adapter found; noop support not compiled in, vulkan support not compiled in, metal found no adapters, dx12 support not compiled in, gl support not compiled in, webgpu support not compiled in: a failure on macOS, not a skip`. That result did not establish the host result. I reran the exact command pair with standard escalation, build first and test second. The repeated build passed from cache in 0.78s. The workspace test command completed with exit status 0:
+
+```text
+$ cargo +1.95 build --workspace --all-targets
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.78s
+$ exit status: 0
+$ cargo +1.95 test --workspace
+test measure_cost_model ... ok
+test measured_gpu_allocation_stays_within_the_charged_estimate_on_metal ... ok
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 370.44s
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 292.06s
+$ exit status: 0
+```
+
+The two suite summaries shown are increment 7 budget and phase 0 integrity. The full workspace test run passed; default ignored-test behavior remained in effect, including the ignored corpus and benchmark tests.
+
+The escalated macOS build and test commands pass under Rust 1.95, including the Metal tests. The compiler-floor issue is resolved locally. The next hosted run should pass the former compiler-floor failure; Linux and Windows results and the new hosted matrix run remain unverified. [codex 2026-10-31]

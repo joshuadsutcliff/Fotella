@@ -36,9 +36,9 @@ jobs:
         id: toolchain
         uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
-          # rust-toolchain.toml currently floats on stable; Cargo.toml sets MSRV 1.89.
-          # Keep CI aligned with that declared MSRV until the toolchain file is pinned.
-          toolchain: 1.89
+          # egui 0.37 requires Rust 1.95. Keep CI explicit so the compiler floor is reproducible.
+          # Update this pin and Cargo.toml together when the dependency floor changes.
+          toolchain: 1.95
           cache: false
           build-warnings: ""
 

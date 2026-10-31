@@ -26,8 +26,8 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-# 1.89 because rawler 0.8.0 (the RAW worker engine) declares rust-version 1.89.
-rust-version = "1.89"
+# egui 0.37 sets the workspace's current compiler floor.
+rust-version = "1.95"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
