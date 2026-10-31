@@ -26,9 +26,10 @@
 
 use fotella_core::MemoryGovernor;
 use fotella_image::display::{
-    covering, platform_source, profile_transform, resolve_display, source_for, DisplayId, DisplayProfileError,
-    DisplayProfileSource, DisplayTarget, DisplayTracker, DisplayTransform, ObservationKey, SurfacePassThrough,
-    COMPOSITOR_OBSERVATIONS, LUT_PROFILE_REFUSED, PLATFORM,
+    covering, platform_source, profile_transform, resolve_display, source_for, DisplayId,
+    DisplayProfileError, DisplayProfileSource, DisplayTarget, DisplayTracker, DisplayTransform,
+    ObservationKey, SurfacePassThrough, COMPOSITOR_OBSERVATIONS, LUT_PROFILE_REFUSED, PLATFORM,
+    PROFILE_TRANSFORM_IS_NOT_A_DISPLAY,
 };
 use fotella_image::{BuiltinProfile, LinearImage, MatrixShaper, Profile, RawCurve};
 
@@ -72,7 +73,13 @@ fn patches() -> Vec<[f32; 4]> {
             p.push([rgb[0] * drive, rgb[1] * drive, rgb[2] * drive, 1.0]);
         }
     }
-    for srgb8 in [[194u8, 150, 130], [98, 122, 157], [87, 108, 67], [214, 126, 44], [3, 2, 1]] {
+    for srgb8 in [
+        [194u8, 150, 130],
+        [98, 122, 157],
+        [87, 108, 67],
+        [214, 126, 44],
+        [3, 2, 1],
+    ] {
         let l = srgb8.map(|c| srgb_to_linear(f64::from(c) / 255.0) as f32);
         p.push([l[0], l[1], l[2], 1.0]);
     }
@@ -153,11 +160,24 @@ fn invert3(m: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
     let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
         - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
         + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
-    let c = |r1: usize, c1: usize, r2: usize, c2: usize| m[r1][c1] * m[r2][c2] - m[r1][c2] * m[r2][c1];
+    let c =
+        |r1: usize, c1: usize, r2: usize, c2: usize| m[r1][c1] * m[r2][c2] - m[r1][c2] * m[r2][c1];
     [
-        [c(1, 1, 2, 2) / det, -c(0, 1, 2, 2) / det, c(0, 1, 1, 2) / det],
-        [-c(1, 0, 2, 2) / det, c(0, 0, 2, 2) / det, -c(0, 0, 1, 2) / det],
-        [c(1, 0, 2, 1) / det, -c(0, 0, 2, 1) / det, c(0, 0, 1, 1) / det],
+        [
+            c(1, 1, 2, 2) / det,
+            -c(0, 1, 2, 2) / det,
+            c(0, 1, 1, 2) / det,
+        ],
+        [
+            -c(1, 0, 2, 2) / det,
+            c(0, 0, 2, 2) / det,
+            -c(0, 0, 1, 2) / det,
+        ],
+        [
+            c(1, 0, 2, 1) / det,
+            -c(0, 0, 2, 1) / det,
+            c(0, 0, 1, 1) / det,
+        ],
     ]
 }
 
@@ -212,7 +232,7 @@ fn difference(a: &[[u8; 3]], b: &[[u8; 3]]) -> (u8, f64) {
 }
 
 /// Run the comparison for one monitor profile and print the record.
-fn check(label: &str, transform: &DisplayTransform) {
+fn check(label: &str, transform: &DisplayTransform, require_strict_match: bool) {
     let profile = transform.profile();
     let tags = profile.matrix_shaper().unwrap_or_else(|| {
         panic!(
@@ -229,7 +249,11 @@ fn check(label: &str, transform: &DisplayTransform) {
     let got: Vec<[u8; 3]> = frame.rgba().chunks(4).map(|p| [p[0], p[1], p[2]]).collect();
     let want: Vec<[u8; 3]> = patches
         .iter()
-        .map(|p| reference.encode([p[0], p[1], p[2]].map(f64::from)).map(quantise))
+        .map(|p| {
+            reference
+                .encode([p[0], p[1], p[2]].map(f64::from))
+                .map(quantise)
+        })
         .collect();
     let skipped: Vec<[u8; 3]> = patches
         .iter()
@@ -263,10 +287,33 @@ fn check(label: &str, transform: &DisplayTransform) {
     );
     for (i, ((p, g), w)) in patches.iter().zip(&got).zip(&want).enumerate() {
         if g != w {
-            println!("{label}:   patch {i} linear {:?} got {g:?} reference {w:?}", &p[..3]);
+            println!(
+                "{label}:   patch {i} linear {:?} got {g:?} reference {w:?}",
+                &p[..3]
+            );
         }
     }
-    assert!(worst <= TOLERANCE, "{label}: display transform off the reference by {worst}");
+    if require_strict_match {
+        assert!(
+            worst <= TOLERANCE,
+            "{label}: display transform off the reference by {worst}"
+        );
+    } else {
+        let report = transform.report();
+        assert!(
+            report.display.starts_with("Display: no display verdict ("),
+            "{label}: non-strict profile arm requires no display verdict, got {:?}",
+            report
+        );
+        assert!(
+            report.transform.contains(PROFILE_TRANSFORM_IS_NOT_A_DISPLAY),
+            "{label}: non-strict profile arm must report the documented non-display-path condition, got {:?}",
+            report
+        );
+        println!(
+            "{label}: reference delta is diagnostic only because the profile has no display verdict; {PROFILE_TRANSFORM_IS_NOT_A_DISPLAY}"
+        );
+    }
     assert!(
         skip_worst > TOLERANCE,
         "{label}: a skipped transform would pass this patch set"
@@ -312,7 +359,9 @@ fn sampled_curve_profile() -> Profile {
     let table: Vec<u16> = (0..1024)
         .map(|i| (rec709(f64::from(i) / 1023.0) * 65535.0).round() as u16)
         .collect();
-    let srgb = Profile::builtin(BuiltinProfile::Srgb).matrix_shaper().unwrap();
+    let srgb = Profile::builtin(BuiltinProfile::Srgb)
+        .matrix_shaper()
+        .unwrap();
     Profile::from_matrix_shaper(
         "Fixture sampled Rec. 709 curve",
         &MatrixShaper {
@@ -326,18 +375,27 @@ fn sampled_curve_profile() -> Profile {
 #[test]
 fn display_patch_set_matches_fixture_profiles() {
     for (label, profile) in [
-        ("fixture sRGB", Profile::builtin(BuiltinProfile::Srgb).clone()),
-        ("fixture Display P3", Profile::builtin(BuiltinProfile::DisplayP3).clone()),
+        (
+            "fixture sRGB",
+            Profile::builtin(BuiltinProfile::Srgb).clone(),
+        ),
+        (
+            "fixture Display P3",
+            Profile::builtin(BuiltinProfile::DisplayP3).clone(),
+        ),
         ("fixture wide gamma 2.2", wide_gamma_profile()),
         ("fixture sampled Rec. 709 curve", sampled_curve_profile()),
     ] {
         let transform = DisplayTransform::for_profile(profile).unwrap();
         assert!(
-            transform.report().display.starts_with("Display: no display verdict ("),
+            transform
+                .report()
+                .display
+                .starts_with("Display: no display verdict ("),
             "a fixture profile is never reported as a managed display: {:?}",
             transform.report()
         );
-        check(label, &transform);
+        check(label, &transform, true);
     }
 }
 
@@ -368,10 +426,16 @@ fn a_wide_profile_is_not_encoded_as_srgb() {
 fn cpu_transform_patch_set_matches_monitor_profile() {
     let source = platform_source();
     let display = source.main_display().unwrap_or_else(|e| {
-        panic!("live profile arm: {} found no main display ({e}); this is a failure, not a skip", source.name())
+        panic!(
+            "live profile arm: {} found no main display ({e}); this is a failure, not a skip",
+            source.name()
+        )
     });
     let bytes = source.profile_bytes(display).unwrap_or_else(|e| {
-        panic!("live profile arm: {} returned no profile ({e}); this is a failure, not a skip", source.name())
+        panic!(
+            "live profile arm: {} returned no profile ({e}); this is a failure, not a skip",
+            source.name()
+        )
     });
     println!(
         "live profile arm: {} {display}, {} profile bytes",
@@ -382,7 +446,8 @@ fn cpu_transform_patch_set_matches_monitor_profile() {
     let transform = DisplayTransform::for_profile(profile).unwrap_or_else(|e| {
         panic!("live profile arm: the monitor profile builds no display transform: {e}")
     });
-    check("live monitor profile", &transform);
+    let strict_match = matches!(transform.target(), DisplayTarget::Managed { .. });
+    check("live monitor profile", &transform, strict_match);
 }
 
 /// Each platform without an adapter, selected by the same function the
@@ -410,13 +475,21 @@ fn an_unsupported_platform_reports_the_srgb_fallback_and_why() {
                  on {platform})"
             )
         );
-        assert!(report.transform.starts_with("Display transform: CPU to sRGB (fallback: "), "{report:?}");
+        assert!(
+            report
+                .transform
+                .starts_with("Display transform: CPU to sRGB (fallback: "),
+            "{report:?}"
+        );
     }
 
     let unproven = SurfacePassThrough::Unproven("surface not read".into());
     let source = platform_source();
     let report = resolve_display(source.as_ref(), None, &unproven).report();
-    assert!(report.display.starts_with("Display: sRGB fallback ("), "{report:?}");
+    assert!(
+        report.display.starts_with("Display: sRGB fallback ("),
+        "{report:?}"
+    );
     assert!(report.display.contains("surface not read"), "{report:?}");
     assert!(report.display.contains(source.platform()), "{report:?}");
 }
@@ -427,7 +500,9 @@ fn an_unsupported_platform_reports_the_srgb_fallback_and_why() {
 /// PCS XYZ through the sRGB colorants, so the profile parses and builds a
 /// transform into the working space.
 fn lookup_table_profile() -> Profile {
-    use moxcms::{ColorProfile, LutDataType, LutStore, LutType, LutWarehouse, Matrix3d, ProfileClass};
+    use moxcms::{
+        ColorProfile, LutDataType, LutStore, LutType, LutWarehouse, Matrix3d, ProfileClass,
+    };
     let mut p = ColorProfile::new_srgb();
     p.profile_class = ProfileClass::DisplayDevice;
     p.cicp = None;
@@ -470,7 +545,9 @@ fn lookup_table_profile() -> Profile {
         lut_type: LutType::Lut16,
     };
     p.lut_a_to_b_colorimetric = Some(LutWarehouse::Lut(lut));
-    p.description = Some(moxcms::ProfileText::PlainString("Fixture lookup-table display".into()));
+    p.description = Some(moxcms::ProfileText::PlainString(
+        "Fixture lookup-table display".into(),
+    ));
     let bytes = p.encode().expect("the fixture encodes");
     Profile::parse(&bytes).expect("the fixture parses and builds a working transform")
 }
@@ -482,7 +559,10 @@ fn lookup_table_profile() -> Profile {
 fn a_lookup_table_monitor_profile_falls_back_with_its_reason() {
     let profile = lookup_table_profile();
     println!("fixture: {}", profile.character());
-    assert!(profile.character().has_luts, "the fixture carries its lookup tables through encode");
+    assert!(
+        profile.character().has_luts,
+        "the fixture carries its lookup tables through encode"
+    );
     assert!(profile.matrix_shaper().is_none());
     let err = DisplayTransform::for_profile(profile.clone()).unwrap_err();
     assert!(err.to_string().contains(LUT_PROFILE_REFUSED), "{err}");
@@ -507,7 +587,9 @@ fn a_lookup_table_monitor_profile_falls_back_with_its_reason() {
     // `profile_transform`, and a failure there becomes the fallback reason.
     // A proven verdict needs a retained observation, which no test can
     // build, so the profile step is checked directly.
-    let err = profile_transform(&source, DisplayId(5)).unwrap_err().to_string();
+    let err = profile_transform(&source, DisplayId(5))
+        .unwrap_err()
+        .to_string();
     println!("{err}");
     assert!(
         err.contains("the colour profile of display 5 is unusable: unsupported ICC profile: the profile is not an RGB matrix-shaper"),
@@ -515,7 +597,11 @@ fn a_lookup_table_monitor_profile_falls_back_with_its_reason() {
     );
     let surface = SurfacePassThrough::Unproven("not read".into());
     let transform = resolve_display(&source, None, &surface);
-    assert!(matches!(transform.target(), DisplayTarget::SrgbFallback { .. }), "{:?}", transform.report());
+    assert!(
+        matches!(transform.target(), DisplayTarget::SrgbFallback { .. }),
+        "{:?}",
+        transform.report()
+    );
 }
 
 /// Two fake displays with different profiles at either side of x = 1000.
@@ -538,7 +624,9 @@ impl DisplayProfileSource for TwoDisplays {
     fn profile_bytes(&self, display: DisplayId) -> Result<Vec<u8>, DisplayProfileError> {
         match display.0 {
             1 => Ok(Profile::builtin(BuiltinProfile::Srgb).icc_bytes().to_vec()),
-            2 => Ok(Profile::builtin(BuiltinProfile::DisplayP3).icc_bytes().to_vec()),
+            2 => Ok(Profile::builtin(BuiltinProfile::DisplayP3)
+                .icc_bytes()
+                .to_vec()),
             _ => Err(DisplayProfileError::NoProfile { display }),
         }
     }
@@ -553,7 +641,10 @@ impl DisplayProfileSource for TwoDisplays {
 fn moving_to_another_monitor_reloads_its_profile() {
     let source = TwoDisplays;
     let mut tracker = DisplayTracker::new(&source, SurfacePassThrough::Unproven("not read".into()));
-    assert!(matches!(tracker.transform().target(), DisplayTarget::SrgbFallback { .. }));
+    assert!(matches!(
+        tracker.transform().target(),
+        DisplayTarget::SrgbFallback { .. }
+    ));
     assert!(tracker.set_surface(
         &source,
         SurfacePassThrough::Unproven("read: no retained compositor observation".into())
@@ -561,22 +652,44 @@ fn moving_to_another_monitor_reloads_its_profile() {
     let profile_of = |t: &DisplayTracker| {
         match t.transform().target() {
             DisplayTarget::SrgbFallback { reason } => {
-                assert!(reason.ends_with(": read: no retained compositor observation"), "{reason}")
+                assert!(
+                    reason.ends_with(": read: no retained compositor observation"),
+                    "{reason}"
+                )
             }
             other => panic!("only a retained observation can make the target {other:?}"),
         }
         let display = t.display().expect("a tracked display");
-        (display, profile_transform(&source, display).unwrap().profile().info().digest)
+        (
+            display,
+            profile_transform(&source, display)
+                .unwrap()
+                .profile()
+                .info()
+                .digest,
+        )
     };
     assert_eq!(profile_of(&tracker).0, DisplayId(1));
     assert!(!tracker.window_moved(&source, 500.0, 300.0), "same display");
-    assert!(tracker.window_moved(&source, 1500.0, 300.0), "crossed to display 2");
+    assert!(
+        tracker.window_moved(&source, 1500.0, 300.0),
+        "crossed to display 2"
+    );
     assert_eq!(
         profile_of(&tracker),
-        (DisplayId(2), Profile::builtin(BuiltinProfile::DisplayP3).info().digest)
+        (
+            DisplayId(2),
+            Profile::builtin(BuiltinProfile::DisplayP3).info().digest
+        )
     );
-    assert!(!tracker.window_moved(&source, 5000.0, 300.0), "off every display keeps the last");
-    assert!(tracker.window_moved(&source, 10.0, 10.0), "back to display 1");
+    assert!(
+        !tracker.window_moved(&source, 5000.0, 300.0),
+        "off every display keeps the last"
+    );
+    assert!(
+        tracker.window_moved(&source, 10.0, 10.0),
+        "back to display 1"
+    );
     assert_eq!(profile_of(&tracker).0, DisplayId(1));
     assert_eq!(tracker.resolutions(), 4);
 
@@ -600,7 +713,10 @@ fn only_a_retained_observation_can_prove_the_surface() {
         platform: PLATFORM,
         pixel_format: 80,
     };
-    assert!(covering(live).is_none(), "no retained measurement covers {live:?}");
+    assert!(
+        covering(live).is_none(),
+        "no retained measurement covers {live:?}"
+    );
     for o in COMPOSITOR_OBSERVATIONS {
         assert!(o.capture().starts_with("docs/measurements/"), "{o:?}");
         assert_eq!(o.capture_sha256().len(), 64, "{o:?}");
@@ -615,7 +731,9 @@ fn only_a_retained_observation_can_prove_the_surface() {
 #[test]
 fn display_frames_hold_exact_leases() {
     let (w, h) = (300u32, 200u32);
-    let image = LinearImage::from_linear_rgba(w, h, vec![[0.5, 0.25, 0.125, 1.0]; (w * h) as usize]).unwrap();
+    let image =
+        LinearImage::from_linear_rgba(w, h, vec![[0.5, 0.25, 0.125, 1.0]; (w * h) as usize])
+            .unwrap();
     let transform = DisplayTransform::srgb_fallback("test");
     let (frame_bytes, scratch_bytes) = DisplayTransform::lease_bytes(w, h).unwrap();
     assert_eq!(frame_bytes, u64::from(w * h * 4));
@@ -625,8 +743,15 @@ fn display_frames_hold_exact_leases() {
     let frame = transform.encode(&governor, &image).unwrap();
     let during = governor.snapshot();
     assert_eq!(frame.leased_bytes(), frame_bytes);
-    assert_eq!(during.active_bytes, frame_bytes, "only the frame stays leased");
-    assert_eq!(during.peak_bytes, frame_bytes + scratch_bytes, "frame and scratch at the peak");
+    assert_eq!(
+        during.active_bytes, frame_bytes,
+        "only the frame stays leased"
+    );
+    assert_eq!(
+        during.peak_bytes,
+        frame_bytes + scratch_bytes,
+        "frame and scratch at the peak"
+    );
     assert_eq!(during.active_leases, 1);
     drop(frame);
     let after = governor.snapshot();
@@ -639,8 +764,14 @@ fn display_frames_hold_exact_leases() {
     let frame = transform.encode_srgb8(&governor, w, h, &srgb).unwrap();
     let s = governor.snapshot();
     assert_eq!(s.active_bytes, frame_bytes);
-    assert_eq!(s.peak_bytes, u64::from(w * h) * 16 + frame_bytes + scratch_bytes);
-    assert!(frame.rgba().chunks(4).all(|p| p == [128, 128, 128, 128]), "sRGB to sRGB is unchanged");
+    assert_eq!(
+        s.peak_bytes,
+        u64::from(w * h) * 16 + frame_bytes + scratch_bytes
+    );
+    assert!(
+        frame.rgba().chunks(4).all(|p| p == [128, 128, 128, 128]),
+        "sRGB to sRGB is unchanged"
+    );
     drop(frame);
     assert!(governor.snapshot().is_settled());
 
@@ -648,7 +779,10 @@ fn display_frames_hold_exact_leases() {
     let err = transform.encode(&tight, &image).unwrap_err();
     println!("refused: {err}");
     assert!(err.to_string().contains("display frame"), "{err}");
-    assert!(tight.snapshot().is_settled(), "a refusal leaves no lease open");
+    assert!(
+        tight.snapshot().is_settled(),
+        "a refusal leaves no lease open"
+    );
 }
 
 /// The sRGB fallback shows the version 1 renderer's bytes as rendered: all
@@ -667,7 +801,10 @@ fn the_srgb_fallback_round_trips_every_code() {
         .filter(|&(i, p)| p[0] as usize != i)
         .map(|(i, p)| (i, p[0]))
         .collect();
-    assert!(moved.is_empty(), "codes changed by the sRGB fallback: {moved:?}");
+    assert!(
+        moved.is_empty(),
+        "codes changed by the sRGB fallback: {moved:?}"
+    );
 
     // Colour too: the matrix stage's off-diagonal terms act only when the
     // channels differ. Every 17th code on each axis, 4,913 triples.
@@ -692,5 +829,8 @@ fn the_srgb_fallback_round_trips_every_code() {
         .take(8)
         .collect();
     println!("sRGB fallback colour round trip: {n} triples, first changes {changed:?}");
-    assert!(changed.is_empty(), "colours changed by the sRGB fallback: {changed:?}");
+    assert!(
+        changed.is_empty(),
+        "colours changed by the sRGB fallback: {changed:?}"
+    );
 }

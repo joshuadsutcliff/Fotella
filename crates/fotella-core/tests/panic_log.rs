@@ -11,6 +11,8 @@ const MESSAGE: &str = "a panic the abort must not lose";
 
 /// What winit's block trampoline does to a Rust panic: `extern "C"` cannot
 /// unwind, so the runtime aborts after the hook has run.
+const PANIC_LINE: u32 = line!() + 3;
+
 extern "C" fn panic_where_unwinding_is_impossible() {
     panic!("{MESSAGE}");
 }
@@ -48,13 +50,17 @@ fn the_message_survives_a_panic_that_cannot_unwind() {
     assert_eq!(text.matches("=== panic-log-test panic:").count(), 2, "{text}");
     let first = text.split("=== panic-log-test panic:").nth(1).unwrap();
     assert!(first.contains(MESSAGE), "{first}");
-    // The hook prints the compiler's own spelling of this file's path, with
-    // the host's separators, so build the expectation the same way.
-    let raising_file = format!("{}:", file!());
-    assert!(first.contains(&raising_file), "the raising frame's location: {first}");
+    // Use the compiler's path spelling and the source line of panic! itself.
+    let raising_location = format!("{}:{}:", file!(), PANIC_LINE);
+    assert!(first.contains(&raising_location), "the raising frame's location: {first}");
+    assert!(first.contains("backtrace:"), "the panic record has a backtrace: {first}");
+    // Hosted Windows includes standard-library backtrace frames but does not
+    // resolve this user frame. Keep the stronger symbol check where this
+    // host's output provides it.
+    #[cfg(not(windows))]
     assert!(
         first.contains("panic_where_unwinding_is_impossible"),
-        "the backtrace names the frame: {first}"
+        "the backtrace names the frame when symbols are available: {first}"
     );
     assert!(text.contains("cannot unwind"), "{text}");
     // The same record goes to stderr, with the log's path.
