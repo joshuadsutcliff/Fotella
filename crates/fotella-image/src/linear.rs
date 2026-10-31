@@ -333,7 +333,7 @@ impl LinearImage {
         })
     }
 
-    /// Encode to sRGB RGBA8 for the byte sinks (UI, export, thumbnail).
+    /// Encode to sRGB RGBA8 for the byte sinks (app preview and thumbnail).
     ///
     /// This is the one place values are clipped: linear RGB is clamped to
     /// `0.0..=1.0`, sent through the sRGB OETF and rounded. Alpha is
