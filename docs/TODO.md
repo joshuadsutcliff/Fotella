@@ -155,6 +155,19 @@ Import means bringing photos in from devices and folders, not from Picasa. Picas
       format Fotella writes.
 - [ ] [1.x] Confirm the licence of the exact YuNet and AuraFace-v1 weights files at a pinned revision, at adoption. Narrowed 2026-10-27: the upstream licence files read MIT (YuNet model directory, copyright 2020 Shiqi Yu) and Apache-2.0 (AuraFace-v1), so no noncommercial term blocks it. Attaches to the 1.1 faces release. (Carried over; not import-specific.)
 
+## Phase 0 carry-forward (2026-10-30)
+
+- [ ] [1.x] Version 3 records are read-only in the gallery. The planned preview and export path and the
+      gallery's version 1 tools predate the straighten-before-final-crop semantics, so editing a V3 record as V2
+      would reinterpret its crop frame. Revisit when a user path needs editing a migrated record; that needs
+      `Lightbox::float()` and `Candidate` to carry a `FinalCropStack`.
+- [ ] [1.0] Dead-code warning: `with_fault` in `crates/fotella-app/src/edits.rs` is never used outside tests.
+- [ ] [1.0] Dead-code warning: `no_fault` in `crates/fotella-app/src/sidecar.rs` is never used outside tests.
+- [x] Encoder contracts: preview and thumbnails encode with `LinearImage::to_srgb8` (direct sRGB transfer),
+      while V2 and V3 export encode through the ICC transform in `fotella-export`. The two can differ by one
+      level at a rounding boundary, so tests compare preview with preview and export with export, never across.
+      The `crates/fotella-image/src/linear.rs:336` doc comment that named export as a `to_srgb8` sink is corrected.
+
 ## Known defects
 
 - [ ] [1.x] Untested: whether Picasa itself tolerates a Unix-ended sidecar. All three voters agreed this can wait.
