@@ -57,4 +57,4 @@ jobs:
         run: cargo build --workspace --all-targets
 
       - name: Run workspace tests
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
