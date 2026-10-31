@@ -278,7 +278,19 @@ fn worker_panic_message_reaches_the_panic_log() {
     std::fs::remove_file(&log).unwrap();
 
     let out = run("abort");
-    assert!(out.status.code().is_none(), "abort ends on a signal");
+    // Unix ends an abort on SIGABRT. Windows hosts observed 0xC0000409,
+    // but Rust does not promise a specific Windows exit code.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(out.status.signal(), Some(6), "abort ends on SIGABRT: {:?}", out.status);
+    }
+    #[cfg(windows)]
+    assert!(
+        !out.status.success(),
+        "abort exits abnormally: {:?}",
+        out.status
+    );
     assert!(!log.exists(), "an abort is not a panic, so nothing is logged");
 }
 

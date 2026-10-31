@@ -48,7 +48,10 @@ fn the_message_survives_a_panic_that_cannot_unwind() {
     assert_eq!(text.matches("=== panic-log-test panic:").count(), 2, "{text}");
     let first = text.split("=== panic-log-test panic:").nth(1).unwrap();
     assert!(first.contains(MESSAGE), "{first}");
-    assert!(first.contains("tests/panic_log.rs:"), "the raising frame's location: {first}");
+    // The hook prints the compiler's own spelling of this file's path, with
+    // the host's separators, so build the expectation the same way.
+    let raising_file = format!("{}:", file!());
+    assert!(first.contains(&raising_file), "the raising frame's location: {first}");
     assert!(
         first.contains("panic_where_unwinding_is_impossible"),
         "the backtrace names the frame: {first}"

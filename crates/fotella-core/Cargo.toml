@@ -23,3 +23,9 @@ system-memory = "=0.2.1"
 # pressure planner checks spill against. Already in the graph through
 # system-memory, so this adds an edge, not a crate.
 libc = "=0.2.190"
+
+[target.'cfg(windows)'.dependencies]
+# windows-sys: GetDiskFreeSpaceExW for the same spill check on Windows.
+# Already in the graph through system-memory at this version, so this adds an
+# edge, not a crate.
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }

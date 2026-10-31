@@ -638,10 +638,10 @@ pub struct WorkRequest<'a> {
 }
 
 /// Free bytes available to this user on the filesystem holding `dir`, for
-/// the planner's spill check, read with `statvfs`. `None` when the query
-/// fails or on a target without one, which today includes Windows; pass
-/// planning errors through [`disk_refusal`] so that case is its own typed
-/// refusal.
+/// the planner's spill check, read with `statvfs` on Unix and
+/// `GetDiskFreeSpaceExW` on Windows. `None` when the query fails or on a
+/// target with neither; pass planning errors through [`disk_refusal`] so that
+/// case is its own typed refusal.
 pub fn free_disk_bytes(dir: &std::path::Path) -> Option<u64> {
     #[cfg(unix)]
     {
@@ -657,7 +657,25 @@ pub fn free_disk_bytes(dir: &std::path::Path) -> Option<u64> {
         #[allow(clippy::unnecessary_cast)]
         (stat.f_bavail as u64).checked_mul(stat.f_frsize as u64)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let path: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut available: u64 = 0;
+        // SAFETY: `path` is a NUL-terminated wide string that outlives the
+        // call, `available` is a writable u64, and the two totals the call
+        // may skip are passed as null.
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+                path.as_ptr(),
+                &mut available,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then_some(available)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = dir;
         None
@@ -835,7 +853,7 @@ mod tests {
         assert_eq!(disk_refusal(None, over.clone()), over);
         // The query answers wherever it is implemented, for a directory that
         // exists.
-        if cfg!(unix) {
+        if cfg!(any(unix, windows)) {
             assert!(free_disk_bytes(&std::env::temp_dir()).is_some());
         }
     }

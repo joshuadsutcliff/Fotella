@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
     sync::{
@@ -258,15 +258,76 @@ fn write_and_replace(
             path: temporary.to_path_buf(),
             source,
         })?;
-    fs::rename(temporary, destination).map_err(|source| AgentError::ProposalIo {
+    #[cfg(not(windows))]
+    let rename_result = fs::rename(temporary, destination);
+    #[cfg(windows)]
+    let rename_result = replace_write_through(temporary, destination, parent);
+    rename_result.map_err(|source| AgentError::ProposalIo {
         path: destination.to_path_buf(),
         source,
     })?;
-    File::open(parent)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|source| AgentError::ProposalIo {
-            path: parent.to_path_buf(),
-            source,
-        })?;
+    sync_folder(parent).map_err(|source| AgentError::ProposalIo {
+        path: parent.to_path_buf(),
+        source,
+    })?;
     Ok(())
+}
+
+#[cfg(windows)]
+fn replace_write_through(source: &Path, destination: &Path, parent: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    fn wide_path(path: &Path) -> std::io::Result<Vec<u16>> {
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if wide.contains(&0) {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidInput,
+                "path contains NUL",
+            ));
+        }
+        wide.push(0);
+        Ok(wide)
+    }
+    fn name(path: &Path) -> std::io::Result<&std::ffi::OsStr> {
+        path.file_name()
+            .ok_or_else(|| std::io::Error::new(ErrorKind::InvalidInput, "path has no file name"))
+    }
+    let source_name = name(source)?;
+    let destination_name = name(destination)?;
+    // The parent exists and both files are children of it. On Windows,
+    // canonicalize supplies extended-length syntax for the move paths.
+    let parent = fs::canonicalize(parent)?;
+    let source = wide_path(&parent.join(source_name))?;
+    let destination = wide_path(&parent.join(destination_name))?;
+    // Microsoft documents write-through as returning after the move reaches disk.
+    // This does not establish survival across every storage or power failure.
+    // SAFETY: Both paths are valid, NUL-terminated UTF-16 buffers for this call.
+    let result = unsafe {
+        MoveFileExW(
+            source.as_ptr(),
+            destination.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if result == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Sync the directory on Unix. Windows requests write-through in the move.
+fn sync_folder(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        fs::File::open(dir)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
 }

@@ -312,7 +312,12 @@ pub(super) mod tests {
     fn a_failed_launch_reports_its_error() {
         let r = run("/nonexistent/fotella-no-such-program", &[]);
         assert!(r.as_ref().is_err_and(|e| e.contains("did not start")), "{r:?}");
-        let r = run("/usr/bin/false", &[]);
+        // A program that starts and exits non-zero with nothing on stderr.
+        let r = if cfg!(windows) {
+            run("cmd", &["/c".as_ref(), "exit 1".as_ref()])
+        } else {
+            run("/usr/bin/false", &[])
+        };
         assert!(r.as_ref().is_err_and(|e| e.contains("exited with")), "{r:?}");
     }
 

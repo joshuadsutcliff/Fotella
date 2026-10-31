@@ -9820,7 +9820,14 @@ mod tests {
         assert_eq!((g.selected, g.context_at), (Some(2), at), "the clicked photo is selected");
         check(&g, commands::PHOTO_CONTEXT, false);
         let delete = g.command(commands::Cmd::DeleteFromDisk);
-        assert!(matches!(delete.1, Some(Message::TrashAsk(ref t)) if *t == vec![2]), "{delete:?}");
+        if cfg!(target_os = "macos") {
+            assert!(matches!(delete.1, Some(Message::TrashAsk(ref t)) if *t == vec![2]), "{delete:?}");
+        } else {
+            // Moving to the Trash is macOS-only in this build: the entry is
+            // present but disabled, with its reason.
+            assert!(delete.1.is_none(), "{delete:?}");
+            assert_eq!(delete.2, "Moving to the Trash is supported on macOS only in this build");
+        }
         // Left and Right do not walk a right-click menu onto the menu bar.
         let _ = g.update(press(Key::Named(Named::ArrowRight), false));
         assert_eq!(g.menu, Some(MenuId::Context(ContextTarget::Thumb(2))));
