@@ -11,9 +11,10 @@
 //! - the governed child plans the job, executes the accepted plan, and checks
 //!   that the measured lease peak equals the plan's peak, stays at or below
 //!   the budget, and that every lease came back: active bytes zero, granted
-//!   bytes equal to returned bytes, no lease open, no spill file left. It runs
-//!   under `/usr/bin/time`, so its whole-process peak resident set is
-//!   measured, and the parent requires that to be at or below the budget too;
+//!   bytes equal to returned bytes, no lease open, no spill file left. It reports
+//!   its own peak resident memory after the governed job and its assertions, before test
+//!   teardown. The parent requires the measured peak to be at or below the
+//!   budget too;
 //! - the oracle child renders and exports the same job on the contiguous
 //!   path with an unbounded governor. It is the reference, not the system
 //!   under test, and its multi-gigabyte working set never shares a process
@@ -26,10 +27,9 @@
 //! exports are opened with `create_new`, so a file placed there by hand makes
 //! the export fail instead of satisfying the comparison.
 //!
-//! The RSS measurement is mandatory: without `/usr/bin/time`, or without a
-//! peak figure in its output, the case fails. A parent test also fails when
-//! the role variable is already set in its environment, because the child
-//! roles would otherwise turn every case into an early return.
+//! The RSS measurement is mandatory: without a peak figure the case fails. A parent test
+//! also fails when the role variable is already set in its environment,
+//! because the child roles would otherwise turn every case into an early return.
 //!
 //! The metadata-bomb case carries metadata from a PNG whose compressed XMP
 //! inflates past the whole budget. It needs no oracle: the export must be
@@ -45,6 +45,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[path = "../../fotella-image/src/peak_rss.rs"]
+mod peak_rss;
 
 use fotella_core::{MemoryError, MemoryGovernor, MemoryKind, PixelPath, PressureStep};
 use fotella_edit::{
@@ -85,6 +88,7 @@ fn synthetic_pixel(x: u32, y: u32, w: u32, h: u32) -> [f32; 4] {
 }
 
 /// Free bytes on the filesystem holding `dir`, read from `df -k`.
+#[cfg(not(windows))]
 fn available_bytes(dir: &Path) -> u64 {
     let out = Command::new("df").arg("-k").arg(dir).output().unwrap();
     assert!(out.status.success(), "df failed");
@@ -99,9 +103,55 @@ fn available_bytes(dir: &Path) -> u64 {
     kib * 1024
 }
 
+#[cfg(windows)]
+fn available_bytes(dir: &Path) -> u64 {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(
+            dir: *const u16,
+            available: *mut u64,
+            total: *mut u64,
+            free: *mut u64,
+        ) -> i32;
+    }
+    // A trailing separator is required when the temporary directory is on a UNC share.
+    let path: Vec<u16> = dir
+        .join("")
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let mut available = 0;
+    // SAFETY: path is NUL terminated and available points to writable storage.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_ne!(
+        ok,
+        0,
+        "GetDiskFreeSpaceExW failed: {}",
+        std::io::Error::last_os_error()
+    );
+    available
+}
+
+/// Emit the kernel's high-water mark after the governed work has completed.
+fn report_child_peak_rss() {
+    println!(
+        "FOTELLA_PEAK_RSS_BYTES={}",
+        peak_rss::peak_rss_bytes().expect("mandatory child peak RSS")
+    );
+}
+
 /// The case's own working directory, created exclusively by the parent and
 /// removed when the parent is done. Children receive it through [`DIR`] and
-/// its `tmp` subdirectory as `TMPDIR`.
+/// its `tmp` subdirectory through the platform's temp environment variables.
 struct WorkDir {
     root: PathBuf,
 }
@@ -153,7 +203,10 @@ fn raw_worker() -> Option<PathBuf> {
     }
     // target/<profile>/deps/<test> -> target/<profile>/fotella-raw-worker
     let exe = std::env::current_exe().ok()?;
-    let candidate = exe.parent()?.parent()?.join("fotella-raw-worker");
+    let candidate = exe.parent()?.parent()?.join(format!(
+        "fotella-raw-worker{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     candidate.exists().then_some(candidate)
 }
 
@@ -170,64 +223,40 @@ fn assert_parent() {
     }
 }
 
-/// Run this binary's test `name` as a child with `role`. With `measure` the
-/// child runs under `/usr/bin/time` and its peak resident set in bytes is
-/// returned. The measurement is mandatory: a missing tool or an unreadable
-/// figure fails the test instead of skipping the RSS assertion.
+/// Run the child, requiring its own peak measurement when requested.
 fn run_child(name: &str, role: &str, work: &WorkDir, measure: bool) -> Option<u64> {
-    let exe = std::env::current_exe().unwrap();
-    let time = Path::new("/usr/bin/time");
-    assert!(
-        !measure || time.exists(),
-        "{role}: /usr/bin/time is missing, so the child's peak RSS cannot be measured; \
-         the RSS assertion is mandatory and the test fails rather than skip it"
-    );
-    let use_time = measure;
-    let mut command = if use_time {
-        let mut c = Command::new(time);
-        c.arg(if cfg!(target_os = "macos") { "-l" } else { "-v" });
-        c.arg(&exe);
-        c
-    } else {
-        Command::new(&exe)
-    };
+    let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
         .env(ROLE, role)
         .env(DIR, &work.root)
-        .env("TMPDIR", work.root.join("tmp"));
+        .env("TMPDIR", work.root.join("tmp"))
+        .env("TMP", work.root.join("tmp"))
+        .env("TEMP", work.root.join("tmp"));
     if let Some(worker) = raw_worker() {
         command.env("FOTELLA_RAW_WORKER", worker);
     }
     let out = command.output().unwrap();
-    print!("{}", String::from_utf8_lossy(&out.stdout));
+    let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if !use_time {
-        assert!(out.status.success(), "{role} child failed:\n{stderr}");
+    print!("{stdout}");
+    assert!(out.status.success(), "{role} child failed:\n{stderr}");
+    if !measure {
         return None;
     }
-    // macOS `time -l` prints bytes; GNU `time -v` prints kilobytes.
-    let rss = stderr.lines().find_map(|line| {
-        let line = line.trim();
-        if let Some(n) = line.strip_suffix("maximum resident set size") {
-            n.trim().parse::<u64>().ok()
-        } else {
-            line.strip_prefix("Maximum resident set size (kbytes):")
-                .and_then(|n| n.trim().parse::<u64>().ok())
-                .map(|kib| kib * 1024)
-        }
-    });
-    // The figure is reported before the exit status is checked, so a failed
-    // child still shows how much memory it reached.
-    if let Some(rss) = rss {
-        println!("{role}: child peak RSS {rss} bytes");
-    }
-    assert!(out.status.success(), "{role} child failed:\n{stderr}");
-    assert!(
-        rss.is_some(),
-        "{role}: no peak RSS in the time output:\n{stderr}"
-    );
-    rss
+    let rss = stdout
+        .lines()
+        .find_map(|line| {
+            line.split_once("FOTELLA_PEAK_RSS_BYTES=")?
+                .1
+                .trim()
+                .parse::<u64>()
+                .ok()
+        })
+        .filter(|&rss| rss > 0)
+        .expect("governed child must report its peak resident memory");
+    println!("{role}: child peak RSS {rss} bytes");
+    Some(rss)
 }
 
 /// Compare two files byte for byte in chunks, so the comparison itself holds
@@ -261,8 +290,7 @@ fn assert_same_bytes(label: &str, a: &Path, b: &Path) -> u64 {
     la
 }
 
-/// Run the governed child under `/usr/bin/time` and require its whole-process
-/// peak resident set to be at or below the budget.
+/// Require the governed child's measured peak to be at or below the budget.
 fn run_governed(label: &str, governed: &str, work: &WorkDir) {
     let rss = run_child(governed, &format!("{label}-governed"), work, true)
         .expect("run_child measures or fails");
@@ -400,7 +428,10 @@ fn governed_job(
         started.elapsed()
     );
     assert!(matches!(done.output, Output::Exported(_)));
-    assert_eq!(done.performed, plan.steps, "{label}: every planned step ran");
+    assert_eq!(
+        done.performed, plan.steps,
+        "{label}: every planned step ran"
+    );
     let snap = governor.snapshot();
     println!("{label}: governor after the executed plan {snap:?}");
     assert!(snap.peak_bytes <= BUDGET, "{label}: peak over budget");
@@ -478,6 +509,7 @@ fn synthetic_governed_child() {
     let mut source = FnTileSource::new(w, h, move |x, y| synthetic_pixel(x, y, w, h));
     governed_job("synthetic", &root, &governor, &mut source, 0);
     assert_fully_settled("synthetic", &governor);
+    report_child_peak_rss();
 }
 
 /// Child process: the contiguous synthetic oracle.
@@ -557,6 +589,7 @@ fn raf_governed_child() {
     governed_job("raf", &root, &governor, &mut source, frame.leased_bytes());
     drop(frame);
     assert_fully_settled("raf", &governor);
+    report_child_peak_rss();
 }
 
 /// Child process: the contiguous RAF oracle, decoded again outside the
@@ -597,7 +630,8 @@ fn spaces_zlib(mib: u64) -> Vec<u8> {
     let flushed = |z: &mut Compress| {
         let before = z.total_in();
         let mut out = Vec::with_capacity(1 << 16);
-        z.compress_vec(&block, &mut out, FlushCompress::Sync).unwrap();
+        z.compress_vec(&block, &mut out, FlushCompress::Sync)
+            .unwrap();
         assert_eq!(z.total_in() - before, 1 << 20, "the block went in whole");
         out
     };
@@ -632,7 +666,10 @@ fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
 fn png_with_compressed_xmp(path: &Path, zlib: &[u8]) {
     let mut pixel = Vec::new();
     image::RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 255]))
-        .write_to(&mut std::io::Cursor::new(&mut pixel), image::ImageFormat::Png)
+        .write_to(
+            &mut std::io::Cursor::new(&mut pixel),
+            image::ImageFormat::Png,
+        )
         .unwrap();
     let iend = pixel.len() - 12;
     assert_eq!(&pixel[iend + 4..iend + 8], b"IEND");
@@ -753,4 +790,5 @@ fn carried_metadata_bomb_governed_child() {
     );
     assert_fully_settled(label, &governor);
     assert!(spill_entries(&root).is_empty());
+    report_child_peak_rss();
 }

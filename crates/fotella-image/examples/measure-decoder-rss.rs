@@ -162,11 +162,12 @@ fn single_probe(args: &[OsString]) -> Result<(), String> {
         .map_err(|e| format!("stating {}: {e}", source.display()))?
         .len();
     let macos_memory_pressure_level = macos_memory_pressure_level();
-    let output = kernel_time_command(&worker)
+    let output = Command::new(&worker)
         .arg("probe")
         .arg("decode-dummy")
         .arg(&source)
         .env("FOTELLA_RAW_WORKER_PROBES", "1")
+        .env("FOTELLA_RAW_WORKER_REPORT_RSS", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -264,11 +265,12 @@ fn single_run(args: &[OsString]) -> Result<(), String> {
     let macos_memory_pressure_level = macos_memory_pressure_level();
 
     let started = Instant::now();
-    let output = kernel_time_command(&worker)
+    let output = Command::new(&worker)
         .arg("decode")
         .arg(&source)
         .arg(&out.0)
         .arg(max_samples.to_string())
+        .env("FOTELLA_RAW_WORKER_REPORT_RSS", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -381,70 +383,54 @@ struct KernelMetrics {
     peak_memory_footprint_bytes: Option<u64>,
 }
 
-#[cfg(target_os = "macos")]
-fn kernel_time_command(worker: &Path) -> Command {
-    let mut command = Command::new("/usr/bin/time");
-    command.arg("-l").arg(worker);
-    command
-}
-
-#[cfg(target_os = "linux")]
-fn kernel_time_command(worker: &Path) -> Command {
-    let mut command = Command::new("/usr/bin/time");
-    command.arg("-v").arg(worker);
-    command
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn kernel_time_command(worker: &Path) -> Command {
-    Command::new(worker)
-}
-
-#[cfg(target_os = "macos")]
 fn parse_kernel_metrics(stderr: &str) -> Result<KernelMetrics, String> {
-    let mut metrics = KernelMetrics::default();
-    for line in stderr.lines() {
-        let line = line.trim();
-        if let Some(value) = line.strip_suffix("maximum resident set size") {
-            metrics.maximum_resident_set_size_bytes = value.trim().parse().ok();
-        } else if let Some(value) = line.strip_suffix("peak memory footprint") {
-            metrics.peak_memory_footprint_bytes = value.trim().parse().ok();
-        }
-    }
-    if metrics.maximum_resident_set_size_bytes.is_none()
-        || metrics.peak_memory_footprint_bytes.is_none()
-    {
-        return Err(format!(
-            "cannot parse macOS kernel memory accounting from /usr/bin/time -l output:\n{stderr}"
-        ));
-    }
-    Ok(metrics)
-}
-
-#[cfg(target_os = "linux")]
-fn parse_kernel_metrics(stderr: &str) -> Result<KernelMetrics, String> {
-    let kib = stderr.lines().find_map(|line| {
+    let maximum_resident_set_size_bytes = stderr.lines().find_map(|line| {
         line.trim()
-            .strip_prefix("Maximum resident set size (kbytes):")?
+            .strip_prefix("FOTELLA_PEAK_RSS_BYTES=")?
             .trim()
             .parse::<u64>()
             .ok()
+            .filter(|&rss| rss > 0)
     });
-    let maximum_resident_set_size_bytes = kib.and_then(|value| value.checked_mul(1024));
     if maximum_resident_set_size_bytes.is_none() {
+        return Err(format!("worker did not report a valid peak RSS:\n{stderr}"));
+    }
+    let peak_memory_footprint_bytes = stderr.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("FOTELLA_PEAK_FOOTPRINT_BYTES=")?
+            .parse::<u64>()
+            .ok()
+            .filter(|&value| value > 0)
+    });
+    if cfg!(target_os = "macos") && peak_memory_footprint_bytes.is_none() {
         return Err(format!(
-            "cannot parse Linux kernel memory accounting from /usr/bin/time -v output:\n{stderr}"
+            "worker did not report a valid peak physical footprint:\n{stderr}"
         ));
     }
     Ok(KernelMetrics {
         maximum_resident_set_size_bytes,
-        peak_memory_footprint_bytes: None,
+        peak_memory_footprint_bytes,
     })
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn parse_kernel_metrics(_stderr: &str) -> Result<KernelMetrics, String> {
-    Ok(KernelMetrics::default())
+#[cfg(test)]
+mod measurement_tests {
+    use super::*;
+
+    #[test]
+    fn worker_peak_is_required_and_positive() {
+        assert_eq!(
+            parse_kernel_metrics(
+                "log\nFOTELLA_PEAK_RSS_BYTES=123\nFOTELLA_PEAK_FOOTPRINT_BYTES=456\n"
+            )
+            .unwrap()
+            .maximum_resident_set_size_bytes,
+            Some(123)
+        );
+        for invalid in ["", "FOTELLA_PEAK_RSS_BYTES=0", "FOTELLA_PEAK_RSS_BYTES=no"] {
+            assert!(parse_kernel_metrics(invalid).is_err());
+        }
+    }
 }
 
 struct Provenance {
@@ -460,10 +446,30 @@ fn provenance(worker: &Path) -> Result<Provenance, String> {
     let worker_path = worker
         .canonicalize()
         .map_err(|e| format!("resolving worker path {}: {e}", worker.display()))?;
-    let hash = Command::new("/usr/bin/shasum")
-        .arg("-a")
-        .arg("256")
+    #[cfg(target_os = "macos")]
+    let mut hash_command = {
+        let mut command = Command::new("/usr/bin/shasum");
+        command.args(["-a", "256"]);
+        command
+    };
+    #[cfg(target_os = "linux")]
+    let mut hash_command = Command::new("sha256sum");
+    #[cfg(windows)]
+    let mut hash_command = {
+        let mut command = Command::new("certutil.exe");
+        command.arg("-hashfile");
+        command
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    let mut hash_command: Command =
+        return Err("worker hashing is unsupported on this platform".into());
+    let hash = hash_command
         .arg(&worker_path)
+        .args(if cfg!(windows) {
+            &["SHA256"][..]
+        } else {
+            &[][..]
+        })
         .output()
         .map_err(|e| format!("hashing worker {}: {e}", worker_path.display()))?;
     if !hash.status.success() {
@@ -473,12 +479,23 @@ fn provenance(worker: &Path) -> Result<Provenance, String> {
             String::from_utf8_lossy(&hash.stderr).trim()
         ));
     }
-    let worker_sha256 = String::from_utf8(hash.stdout)
-        .map_err(|_| "shasum emitted non-UTF-8 output".to_string())?
-        .split_whitespace()
-        .next()
-        .ok_or_else(|| "shasum emitted no digest".to_string())?
-        .to_string();
+    // certutil's surrounding text may use the Windows console code page;
+    // the SHA-256 digest itself is ASCII.
+    let hash_output = String::from_utf8_lossy(&hash.stdout);
+    let worker_sha256 = if cfg!(windows) {
+        hash_output.lines().find_map(|line| {
+            let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+            (compact.len() == 64 && compact.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then_some(compact.to_ascii_lowercase())
+        })
+    } else {
+        hash_output
+            .split_whitespace()
+            .next()
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(str::to_string)
+    }
+    .ok_or_else(|| "hash tool emitted no SHA-256 digest".to_string())?;
     let worker_mtime_unix_seconds = std::fs::metadata(&worker_path)
         .and_then(|metadata| metadata.modified())
         .map_err(|e| format!("reading worker mtime {}: {e}", worker_path.display()))?

@@ -22,6 +22,39 @@ use fotella_image::raw::{RawDecoder, RawlerDecoder};
 use rawler::rawimage::{RawImageData, RawPhotometricInterpretation};
 use rawler::rawsource::RawSource;
 
+#[path = "../peak_rss.rs"]
+mod peak_rss;
+
+#[cfg(target_os = "macos")]
+fn peak_footprint_bytes() -> Result<u64, String> {
+    // Darwin's rusage_info_v4 contains a UUID followed by 35 u64 fields;
+    // field 28 is ri_lifetime_max_phys_footprint (sys/resource.h).
+    #[repr(C)]
+    struct Info {
+        uuid: [u8; 16],
+        fields: [u64; 35],
+    }
+    #[link(name = "proc")]
+    extern "C" {
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut Info) -> i32;
+    }
+    let mut info = Info {
+        uuid: [0; 16],
+        fields: [0; 35],
+    };
+    // SAFETY: the buffer matches Darwin's rusage_info_v4 and remains writable.
+    if unsafe { proc_pid_rusage(std::process::id() as i32, 4, &mut info) } != 0 {
+        return Err(format!(
+            "proc_pid_rusage: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    if info.fields[28] == 0 {
+        return Err("empty peak physical footprint".into());
+    }
+    Ok(info.fields[28])
+}
+
 fn fail(message: impl std::fmt::Display) -> ExitCode {
     eprintln!("{message}");
     ExitCode::from(2)
@@ -167,6 +200,7 @@ fn probe(args: &[String]) -> ExitCode {
         .as_slice()
     {
         ["panic"] => panic!("intentional containment probe"),
+        ["rss"] => ExitCode::SUCCESS,
         ["hang"] => loop {
             std::thread::sleep(Duration::from_millis(100));
         },
@@ -197,7 +231,7 @@ fn main() -> ExitCode {
     // and leaves no record.
     let _ = fotella_core::panic_log::install("fotella-raw-worker");
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
+    let status = match args.first().map(String::as_str) {
         Some("decode") if args.len() == 4 => {
             // max_samples is validated for shape; the parent enforces it when
             // reading the frame back.
@@ -214,5 +248,18 @@ fn main() -> ExitCode {
         }
         Some("probe") => probe(&args[1..]),
         _ => fail("usage: fotella-raw-worker decode|decode-managed <src> <out> <max_samples>"),
+    };
+    // The example opts in. Ordinary worker protocols and stderr remain unchanged.
+    if std::env::var("FOTELLA_RAW_WORKER_REPORT_RSS").as_deref() == Ok("1") {
+        match peak_rss::peak_rss_bytes() {
+            Ok(rss) => eprintln!("FOTELLA_PEAK_RSS_BYTES={rss}"),
+            Err(error) => return fail(format!("cannot measure worker peak RSS: {error}")),
+        }
+        #[cfg(target_os = "macos")]
+        match peak_footprint_bytes() {
+            Ok(footprint) => eprintln!("FOTELLA_PEAK_FOOTPRINT_BYTES={footprint}"),
+            Err(error) => return fail(format!("cannot measure worker peak footprint: {error}")),
+        }
     }
+    status
 }
