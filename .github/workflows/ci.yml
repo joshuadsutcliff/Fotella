@@ -1,0 +1,60 @@
+name: CI
+
+"on":
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS build and tests
+            os: macos-latest
+          - name: Linux build and tests
+            os: ubuntu-latest
+          - name: Windows build and tests
+            os: windows-latest
+
+    # Section 16.7 makes macOS the 1.0 desktop target. The code is developed
+    # against macOS; this matrix also compiles and tests its seams on Linux and Windows.
+    # The RAW corpus test needs FOTELLA_RAW_CORPUS, and the thumbnail benchmark is
+    # opt-in. Keep all ignored tests ignored; do not set --include-ignored here.
+    # No CI environment variable is needed for the remaining headless test suite.
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Install pinned Rust toolchain
+        id: toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          # rust-toolchain.toml currently floats on stable; Cargo.toml sets MSRV 1.89.
+          # Keep CI aligned with that declared MSRV until the toolchain file is pinned.
+          toolchain: 1.89
+          cache: false
+          build-warnings: ""
+
+      - name: Cache Cargo registry and build output
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-rust-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-${{ steps.toolchain.outputs.cachekey }}-
+
+      - name: Build all workspace targets
+        run: cargo build --workspace --all-targets
+
+      - name: Run workspace tests
+        run: cargo test --workspace
