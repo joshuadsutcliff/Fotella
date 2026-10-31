@@ -405,6 +405,12 @@ fn row_0_3_window_close_and_menu_exit_wait_for_retry_or_discard() {
 
 // ---------------------------------------------------------------- row 0.4
 
+// DNG and RAF need a RAW corpus named by FOTELLA_RAW_CORPUS. Those rows are
+// ignored by default so this target is green on CI and the Windows VM, where no
+// corpus exists. Run them with:
+// FOTELLA_RAW_CORPUS=<dir> cargo test -p fotella-app --test phase0_integrity_e2e -- --include-ignored
+// The CR2 rows use a committed fixture and always run.
+
 /// The worker's decode counter is process-wide: RAW tests run one at a time.
 fn raw_serial() -> MutexGuard<'static, ()> {
     static SERIAL: Mutex<()> = Mutex::new(());
@@ -434,16 +440,18 @@ fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// The RAW input for `family`: the committed CR2 fixture, or the smallest
-/// file of that extension in the corpus. Panics if it is missing.
+/// file of that extension in the directory named by FOTELLA_RAW_CORPUS.
+/// Panics if the variable is unset or the file is missing; there is no
+/// machine-specific fallback.
 fn raw_input(family: &str) -> PathBuf {
     if family == "cr2" {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/raw/eos20d-raw.cr2");
         assert!(p.is_file(), "the CR2 fixture is missing: {}", p.display());
         return p;
     }
-    let corpus = std::env::var_os("FOTELLA_RAW_CORPUS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/Users/josh/Fotella-Corpus/raw"));
+    let corpus = std::env::var_os("FOTELLA_RAW_CORPUS").map(PathBuf::from).unwrap_or_else(|| {
+        panic!("FOTELLA_RAW_CORPUS is not set; it must point to a corpus directory holding .dng and .raf files")
+    });
     assert!(
         corpus.is_dir(),
         "the RAW corpus {} is not a directory; set FOTELLA_RAW_CORPUS to the corpus holding .dng and .raf files",
@@ -546,11 +554,13 @@ fn row_0_4_cr2_edit_restart_reopen_v2_editable_and_export() {
 }
 
 #[test]
+#[ignore = "needs FOTELLA_RAW_CORPUS; run with --include-ignored"]
 fn row_0_4_dng_edit_restart_reopen_v2_editable_and_export() {
     restart_and_export("dng");
 }
 
 #[test]
+#[ignore = "needs FOTELLA_RAW_CORPUS; run with --include-ignored"]
 fn row_0_4_raf_edit_restart_reopen_v2_editable_and_export() {
     restart_and_export("raf");
 }
@@ -585,34 +595,48 @@ fn preview_pixels(preview: &gallery::HeadlessPreview) -> (u32, u32, Vec<u8>) {
     (p.rendered.width, p.rendered.height, p.rendered.rgba.clone())
 }
 
-/// Row 0.4, pixel clause. Acceptance: for CR2, DNG, and RAF, edit and
-/// restart, reopen the V2 record as editable, then pass preview-to-export
+/// Row 0.4, pixel clause, one family. Acceptance: for CR2, DNG, and RAF, edit
+/// and restart, reopen the V2 record as editable, then pass preview-to-export
 /// pixel checks. Edited preview vs edited export must have MAE <= 4.0; the
 /// positive control, edited preview vs an unedited export of the same photo,
 /// must have MAE >= 12.0.
-#[test]
-fn row_0_4_preview_to_export_pixel_check_cr2_dng_raf() {
+fn pixel_check(family: &str) {
     let _serial = raw_serial();
-    for family in ["cr2", "dng", "raf"] {
-        let (album, work, photo) = edit_and_restart(family, "pixels");
-        let a = app(&photo, &work);
-        let preview = gallery::preview_headless(a.config.clone(), 0)
-            .unwrap_or_else(|e| panic!("{family}: the V2 preview did not render: {e}"));
-        let edited = fotella_image::decode_file(a.edits.export_saved(&photo, MetadataChoice::Strip).unwrap()).unwrap();
-        // The control: the same RAW, unedited, in a fresh album.
-        let (c_album, c_work, c_photo) = album_with(family, "control");
-        let c = app(&c_photo, &c_work);
-        let unedited = fotella_image::decode_file(c.edits.export_saved(&c_photo, MetadataChoice::Strip).unwrap()).unwrap();
-        let (pw, ph, prgba) = preview_pixels(&preview);
-        let check = mae((pw, ph, &prgba), &edited);
-        let control = mae((pw, ph, &prgba), &unedited);
-        println!("{family}: MAE edited preview vs edited export {check:.3}; control vs unedited export {control:.3}");
-        assert!(control >= 12.0, "{family}: the control does not separate: {control:.3}");
-        assert!(check <= 4.0, "{family}: preview and export differ: {check:.3}");
-        for d in [&album, &work, &c_album, &c_work] {
-            let _ = std::fs::remove_dir_all(d);
-        }
+    let (album, work, photo) = edit_and_restart(family, "pixels");
+    let a = app(&photo, &work);
+    let preview = gallery::preview_headless(a.config.clone(), 0)
+        .unwrap_or_else(|e| panic!("{family}: the V2 preview did not render: {e}"));
+    let edited = fotella_image::decode_file(a.edits.export_saved(&photo, MetadataChoice::Strip).unwrap()).unwrap();
+    // The control: the same RAW, unedited, in a fresh album.
+    let (c_album, c_work, c_photo) = album_with(family, "control");
+    let c = app(&c_photo, &c_work);
+    let unedited = fotella_image::decode_file(c.edits.export_saved(&c_photo, MetadataChoice::Strip).unwrap()).unwrap();
+    let (pw, ph, prgba) = preview_pixels(&preview);
+    let check = mae((pw, ph, &prgba), &edited);
+    let control = mae((pw, ph, &prgba), &unedited);
+    println!("{family}: MAE edited preview vs edited export {check:.3}; control vs unedited export {control:.3}");
+    assert!(control >= 12.0, "{family}: the control does not separate: {control:.3}");
+    assert!(check <= 4.0, "{family}: preview and export differ: {check:.3}");
+    for d in [&album, &work, &c_album, &c_work] {
+        let _ = std::fs::remove_dir_all(d);
     }
+}
+
+#[test]
+fn row_0_4_preview_to_export_pixel_check_cr2() {
+    pixel_check("cr2");
+}
+
+#[test]
+#[ignore = "needs FOTELLA_RAW_CORPUS; run with --include-ignored"]
+fn row_0_4_preview_to_export_pixel_check_dng() {
+    pixel_check("dng");
+}
+
+#[test]
+#[ignore = "needs FOTELLA_RAW_CORPUS; run with --include-ignored"]
+fn row_0_4_preview_to_export_pixel_check_raf() {
+    pixel_check("raf");
 }
 
 // Render rows from docs/reviews/2026-10-30-phase0-render-cases.md (codex 2026-10-30).
