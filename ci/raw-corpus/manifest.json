@@ -1,0 +1,172 @@
+{
+  "corpus_tag": "raw-corpus-2026-10-31",
+  "asset_name": "fotella-raw-corpus-2026-10-31.tar",
+  "asset_bytes": 685486080,
+  "asset_sha256": "5a0f24263127c26b7cd3de77dac5eb0d6a63bcda22a94827eb4aa2e40c761acf",
+  "created": "2026-10-31",
+  "file_count": 18,
+  "files": [
+    {
+      "path": "cc0/SHA256SUMS.txt",
+      "set": "cc0",
+      "bytes": 978,
+      "sha256": "ca36502acb1d5607a0111cca75a5591e64f12354c6ee0c924ccded4089c4dc29",
+      "licence": "CC0 1.0 Universal",
+      "source": "raw.pixls.us",
+      "source_url": "https://raw.pixls.us/"
+    },
+    {
+      "path": "cc0/_DSF3980.RAF",
+      "set": "cc0",
+      "bytes": 105414880,
+      "sha256": "0e7dad9819a748bb3d3be26bbf5770d4968e2d80b9cb41d97036bf7c27f7bfe7",
+      "licence": "CC0 1.0 Universal",
+      "source": "raw.pixls.us",
+      "source_url": "https://raw.pixls.us/"
+    },
+    {
+      "path": "cc0/adobe-5d3-cfa-16bit.dng",
+      "set": "cc0",
+      "bytes": 48382640,
+      "sha256": "95dc76a2f255e623acaa5149b320389f7da7c995da890c3e0d511c0ff681b2e1",
+      "licence": "CC0 1.0 Universal",
+      "source": "raw.pixls.us",
+      "source_url": "https://raw.pixls.us/"
+    },
+    {
+      "path": "cc0/adobe-5d3-rgb-uncompressed.dng",
+      "set": "cc0",
+      "bytes": 63674890,
+      "sha256": "357e664b2a59da2bfa1e6d729be7314e5efdb4ea8610b9c4fa37546437540686",
+      "licence": "CC0 1.0 Universal",
+      "source": "raw.pixls.us",
+      "source_url": "https://raw.pixls.us/"
+    },
+    {
+      "path": "cc0/eos20d-raw.cr2",
+      "set": "cc0",
+      "bytes": 7489116,
+      "sha256": "db78660d48589130d99e0bc621424851eb0f84df052634fb5bc89c7a02fe7033",
+      "licence": "CC0 1.0 Universal",
+      "source": "raw.pixls.us",
+      "source_url": "https://raw.pixls.us/"
+    },
+    {
+      "path": "cc0/gfx50s-14bit-compressed.RAF",
+      "set": "cc0",
+      "bytes": 50106976,
+      "sha256": "a7124d13910e0241a6b035154bc1fcdb7be4439371d043b1e1950a0251feb51e",
+      "licence": "CC0 1.0 Universal",
+      "source": "raw.pixls.us",
+      "source_url": "https://raw.pixls.us/"
+    },
+    {
+      "path": "cc0/iphone12pro-8bit.dng",
+      "set": "cc0",
+      "bytes": 29195592,
+      "sha256": "e91e77a4533ed7cce551d83330676ea5c47dd5e55fb38adda7819366afdbdfc2",
+      "licence": "CC0 1.0 Universal",
+      "source": "raw.pixls.us",
+      "source_url": "https://raw.pixls.us/"
+    },
+    {
+      "path": "cc0/iphone6s-16bit.dng",
+      "set": "cc0",
+      "bytes": 10227467,
+      "sha256": "845fee4f09c832af3728778737f5ae9b99124debb821b6e2066b94aed1daa91c",
+      "licence": "CC0 1.0 Universal",
+      "source": "raw.pixls.us",
+      "source_url": "https://raw.pixls.us/"
+    },
+    {
+      "path": "cc0/leica-q2-14bit.dng",
+      "set": "cc0",
+      "bytes": 87194624,
+      "sha256": "a71f98405e9e9c1e4ac0f2d2e6c52d65daae3234fc0a9f6eed2a84ee4ce794ad",
+      "licence": "CC0 1.0 Universal",
+      "source": "raw.pixls.us",
+      "source_url": "https://raw.pixls.us/"
+    },
+    {
+      "path": "cc0/pentax-k20d-raw.dng",
+      "set": "cc0",
+      "bytes": 24223433,
+      "sha256": "264465ef1d97f1599899778589f07f8aa485b88c0dfc9b1d4c006bf79d44b420",
+      "licence": "CC0 1.0 Universal",
+      "source": "raw.pixls.us",
+      "source_url": "https://raw.pixls.us/"
+    },
+    {
+      "path": "cc0/xt3-14bit-compressed.RAF",
+      "set": "cc0",
+      "bytes": 27313968,
+      "sha256": "95b33021160b239ceb1a09d46a1b29cb60cb7dd47581feb126b337c219091754",
+      "licence": "CC0 1.0 Universal",
+      "source": "raw.pixls.us",
+      "source_url": "https://raw.pixls.us/"
+    },
+    {
+      "path": "josh/GY7A7559-Pano.dng",
+      "set": "josh",
+      "bytes": 103828566,
+      "sha256": "72fc67f85d4c8fa64fc3b0eaff3b555785a970c7a9caae2a9160418937f3aa6b",
+      "licence": "All rights reserved by Josh Sutcliff; licensed to this repository for test use",
+      "source": "Josh Sutcliff",
+      "source_url": null
+    },
+    {
+      "path": "josh/GY7A7676.CR2",
+      "set": "josh",
+      "bytes": 26921835,
+      "sha256": "3a10e712c8d3e5d9b95cbf5fd759ab989207dced440b09abc2c2b0629aab4e3a",
+      "licence": "All rights reserved by Josh Sutcliff; licensed to this repository for test use",
+      "source": "Josh Sutcliff",
+      "source_url": null
+    },
+    {
+      "path": "josh/GY7A7683.CR2",
+      "set": "josh",
+      "bytes": 21083382,
+      "sha256": "8a736678c81b70aa25348dc091269155939f7de51f294d1dc47b982a8854d073",
+      "licence": "All rights reserved by Josh Sutcliff; licensed to this repository for test use",
+      "source": "Josh Sutcliff",
+      "source_url": null
+    },
+    {
+      "path": "josh/GY7A7692.CR2",
+      "set": "josh",
+      "bytes": 22931010,
+      "sha256": "15ff8223a99910dba27e7367fe078c24cb38064549c1f84e3ee44d676d007602",
+      "licence": "All rights reserved by Josh Sutcliff; licensed to this repository for test use",
+      "source": "Josh Sutcliff",
+      "source_url": null
+    },
+    {
+      "path": "josh/GY7A7702.CR2",
+      "set": "josh",
+      "bytes": 29119830,
+      "sha256": "6cef5b424f6fb63df9530775de9ef2c7463cb6a02bb2071edf0ab5335a0ebae2",
+      "licence": "All rights reserved by Josh Sutcliff; licensed to this repository for test use",
+      "source": "Josh Sutcliff",
+      "source_url": null
+    },
+    {
+      "path": "josh/GY7A7718.CR2",
+      "set": "josh",
+      "bytes": 28360369,
+      "sha256": "f9500abb5c2be53882fe7658813d3b3f0e8be527db032901693383d29a18c403",
+      "licence": "All rights reserved by Josh Sutcliff; licensed to this repository for test use",
+      "source": "Josh Sutcliff",
+      "source_url": null
+    },
+    {
+      "path": "josh/SHA256SUMS.txt",
+      "set": "josh",
+      "bytes": 695,
+      "sha256": "3166a866a5fb5696961acfb8ac91b5934f81ee1455ffda7d051c8e2733787e3d",
+      "licence": "All rights reserved by Josh Sutcliff; licensed to this repository for test use",
+      "source": "Josh Sutcliff",
+      "source_url": null
+    }
+  ]
+}
