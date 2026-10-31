@@ -3,6 +3,8 @@ name: CI
 "on":
   push:
   pull_request:
+  # On-demand so the current tree can be run against the published corpus without an empty commit.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -58,3 +60,141 @@ jobs:
 
       - name: Run workspace tests
         run: cargo test --workspace --no-fail-fast
+
+  raw-corpus:
+    name: ${{ matrix.name }}
+    needs: build-and-test
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS RAW corpus
+            os: macos-latest
+          - name: Linux RAW corpus
+            os: ubuntu-latest
+          - name: Windows RAW corpus
+            os: windows-latest
+
+    # Corpus-backed rows stay separate so the default suite remains green without a fixture.
+    # The separate job also makes every hosted corpus dependency and row result visible per OS.
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Install pinned Rust toolchain
+        id: toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          # egui 0.37 requires Rust 1.95. Keep CI explicit so the compiler floor is reproducible.
+          # Update this pin and Cargo.toml together when the dependency floor changes.
+          toolchain: 1.95
+          cache: false
+          build-warnings: ""
+
+      - name: Cache Cargo registry and build output
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-rust-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-${{ steps.toolchain.outputs.cachekey }}-
+
+      - name: Download hosted RAW corpus
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RAW_TAG: raw-corpus-2026-10-31
+          RAW_ASSET: fotella-raw-corpus-2026-10-31.tar
+          RAW_MANIFEST: ci/raw-corpus/manifest.json
+        run: |
+          mkdir -p raw-corpus-download
+          if ! gh release download "$RAW_TAG" --repo joshuadsutcliff/Fotella --pattern "$RAW_ASSET" --dir raw-corpus-download; then
+            echo "::error::Missing release asset $RAW_TAG/$RAW_ASSET required by $RAW_MANIFEST"
+            exit 1
+          fi
+          if [[ ! -f "raw-corpus-download/$RAW_ASSET" ]]; then
+            echo "::error::Missing release asset $RAW_TAG/$RAW_ASSET required by $RAW_MANIFEST"
+            exit 1
+          fi
+
+      - name: Verify and extract hosted RAW corpus
+        shell: bash
+        env:
+          RAW_TAG: raw-corpus-2026-10-31
+          RAW_ASSET: fotella-raw-corpus-2026-10-31.tar
+          RAW_MANIFEST: ci/raw-corpus/manifest.json
+        run: |
+          PY=""
+          for candidate in python3 python; do
+            if "$candidate" -c 'import sys' >/dev/null 2>&1; then PY="$candidate"; break; fi
+          done
+          if [ -z "$PY" ]; then echo "::error::no usable Python interpreter on this runner"; exit 1; fi
+          "$PY" --version
+          "$PY" - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import sys
+          import tarfile
+
+          tag = os.environ["RAW_TAG"]
+          asset = os.environ["RAW_ASSET"]
+          manifest_path = Path(os.environ["RAW_MANIFEST"])
+          archive_path = Path("raw-corpus-download") / asset
+          try:
+              manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+              digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+              if digest != manifest["asset_sha256"]:
+                  raise ValueError(
+                      f"digest differs for {tag}/{asset}; expected manifest {manifest_path}"
+                  )
+              with tarfile.open(archive_path, "r:") as archive:
+                  for member in archive.getmembers():
+                      destination = (Path("raw-corpus") / member.name).resolve()
+                      destination.relative_to(Path("raw-corpus").resolve())
+                  archive.extractall("raw-corpus")
+          except Exception as error:
+              print(
+                  f"::error::Cannot restore {tag}/{asset} using {manifest_path}: {error}",
+                  file=sys.stderr,
+              )
+              raise SystemExit(1)
+          PY
+          "$PY" scripts/raw-corpus.py verify --corpus raw-corpus --manifest "$RAW_MANIFEST" || {
+            echo "::error::A listed file is missing or invalid for $RAW_TAG/$RAW_ASSET in $RAW_MANIFEST"
+            exit 1
+          }
+
+      - name: Build isolated RAW worker
+        run: cargo build -p fotella-image --features rawler --bin fotella-raw-worker
+
+      - name: Run DNG edit, restart, reopen row
+        env:
+          FOTELLA_RAW_CORPUS: ${{ github.workspace }}/raw-corpus
+        run: cargo test -p fotella-app --test phase0_integrity_e2e --no-fail-fast -- --exact --include-ignored row_0_4_dng_edit_restart_reopen_v2_editable_and_export
+
+      - name: Run RAF edit, restart, reopen row
+        env:
+          FOTELLA_RAW_CORPUS: ${{ github.workspace }}/raw-corpus
+        run: cargo test -p fotella-app --test phase0_integrity_e2e --no-fail-fast -- --exact --include-ignored row_0_4_raf_edit_restart_reopen_v2_editable_and_export
+
+      - name: Run DNG preview-to-export row
+        env:
+          FOTELLA_RAW_CORPUS: ${{ github.workspace }}/raw-corpus
+        run: cargo test -p fotella-app --test phase0_integrity_e2e --no-fail-fast -- --exact --include-ignored row_0_4_preview_to_export_pixel_check_dng
+
+      - name: Run RAF preview-to-export row
+        env:
+          FOTELLA_RAW_CORPUS: ${{ github.workspace }}/raw-corpus
+        run: cargo test -p fotella-app --test phase0_integrity_e2e --no-fail-fast -- --exact --include-ignored row_0_4_preview_to_export_pixel_check_raf
+
+      - name: Run corpus family inventory row
+        env:
+          FOTELLA_RAW_CORPUS: ${{ github.workspace }}/raw-corpus
+        run: cargo test -p fotella-app --lib --no-fail-fast -- --exact --include-ignored corpus_raw_families_map_to_the_isolated_worker
