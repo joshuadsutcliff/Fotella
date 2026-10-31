@@ -8,8 +8,12 @@
 use std::collections::HashMap;
 
 fn main() {
-    let path = std::env::args().nth(1).expect("usage: patch_readback <png> [min]");
-    let min: usize = std::env::args().nth(2).map_or(4000, |m| m.parse().expect("min"));
+    let path = std::env::args()
+        .nth(1)
+        .expect("usage: patch_readback <png> [min]");
+    let min: usize = std::env::args()
+        .nth(2)
+        .map_or(4000, |m| m.parse().expect("min"));
     let img = image::open(&path).expect("open").to_rgba8();
     let mut counts: HashMap<[u8; 4], usize> = HashMap::new();
     for p in img.pixels() {

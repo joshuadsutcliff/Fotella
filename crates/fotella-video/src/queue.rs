@@ -87,7 +87,11 @@ impl FrameQueue {
 
     /// Frames queued.
     pub fn len(&self) -> usize {
-        self.inner.frames.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.inner
+            .frames
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 
     /// Whether the queue is empty.

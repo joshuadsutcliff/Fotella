@@ -11,8 +11,8 @@ use fotella_edit::{read_record, write_record, FloatStack, Op, StackRecord};
 use fotella_image::linear::LinearImage;
 use fotella_image::raw::{develop, develop_as_shot, plan};
 use fotella_image::{
-    CfaPattern, ColorMatrix, DevelopError, MatrixRule, RawDevelopRecipe, RawFrame,
-    RawPixels, SampleLayout, WhiteBalanceSource,
+    CfaPattern, ColorMatrix, DevelopError, MatrixRule, RawDevelopRecipe, RawFrame, RawPixels,
+    SampleLayout, WhiteBalanceSource,
 };
 
 const FILE: &str = "IMG_0001.DNG";
@@ -316,7 +316,9 @@ fn raw_develop_real_dng_reopens_identically() {
     for d in &source.diagnostics {
         eprintln!("contract diagnostic: {}", d.text);
     }
-    let frame = source.raw_frame().expect("a RAW source holds the worker's frame");
+    let frame = source
+        .raw_frame()
+        .expect("a RAW source holds the worker's frame");
     let started = Instant::now();
     let (image, recipe) = match develop_as_shot(frame, decoder.name()) {
         Ok(v) => v,

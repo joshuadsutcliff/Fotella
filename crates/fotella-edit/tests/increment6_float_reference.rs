@@ -256,8 +256,11 @@ fn straighten_size_hand_computed() {
     assert_eq!(geometry::straighten_size(4, 3, 0.0), (4, 3));
 
     for (w, h, deg, want) in [(4u32, 3u32, 30.0f32, (5u32, 5u32)), (4, 4, 45.0, (6, 6))] {
-        let out = geometry::straighten(&img(w, h, vec![[0.3, 0.2, 0.1, 1.0]; (w * h) as usize]), deg)
-            .unwrap();
+        let out = geometry::straighten(
+            &img(w, h, vec![[0.3, 0.2, 0.1, 1.0]; (w * h) as usize]),
+            deg,
+        )
+        .unwrap();
         assert_eq!((out.width(), out.height()), want);
     }
 }
@@ -315,7 +318,11 @@ fn straighten_centre_sample_and_corners_hand_computed_exact() {
     // Canvas corners map outside 0..=3 on at least one axis (hand-computed:
     // e.g. (0,0) -> sx = -2cos - 2sin + 1.5 = -0.53), so they are exactly clear.
     for (x, y) in [(0usize, 0usize), (4, 0), (0, 4), (4, 4)] {
-        assert_eq!(out.pixels()[y * 5 + x].map(f32::to_bits), [0u32; 4], "({x},{y})");
+        assert_eq!(
+            out.pixels()[y * 5 + x].map(f32::to_bits),
+            [0u32; 4],
+            "({x},{y})"
+        );
     }
 }
 
@@ -413,7 +420,9 @@ fn film_grain_v1_and_v2_draw_the_same_noise_field() {
 
     // v2 vs the restated stream: sign and order, plus a tolerant amplitude
     // check against the documented formula.
-    let g = LinearImage::from_srgb8(1, 1, &[GREY, GREY, GREY, 255]).unwrap().pixels()[0][0];
+    let g = LinearImage::from_srgb8(1, 1, &[GREY, GREY, GREY, 255])
+        .unwrap()
+        .pixels()[0][0];
     let y = 0.2126f32 * g + 0.7152 * g + 0.0722 * g;
     let k = GRAIN_AMOUNT * 0.12 * (0.35 + 0.65 * (4.0 * y * (1.0 - y)).clamp(0.0, 1.0));
     for i in 0..n {
@@ -545,18 +554,30 @@ fn in_place_kernels() -> Vec<(&'static str, Kernel)> {
         ),
         ("saturation", k(|i| tone::saturation(i, 1.5))),
         ("sharpen", k(|i| effects::sharpen(i, 0.8))),
-        ("filtered_bw", k(|i| effects::filtered_bw(i, [220, 156, 86], 0.7))),
-        ("focal_bw", k(|i| effects::focal_bw(i, 0.8, 0.1, 0.5, [0.5, 0.5]))),
+        (
+            "filtered_bw",
+            k(|i| effects::filtered_bw(i, [220, 156, 86], 0.7)),
+        ),
+        (
+            "focal_bw",
+            k(|i| effects::focal_bw(i, 0.8, 0.1, 0.5, [0.5, 0.5])),
+        ),
         (
             "graduated_tint",
             k(|i| effects::graduated_tint(i, [82, 138, 212], 0.6, 0.4, 0.5, 0.6)),
         ),
         ("sepia", k(|i| effects::sepia(i, 0.5))),
         ("tint", k(|i| effects::tint(i, [196, 92, 144], 0.4))),
-        ("soft_focus", k(|i| effects::soft_focus(i, 0.8, 0.1, 0.5, [0.5, 0.5]))),
+        (
+            "soft_focus",
+            k(|i| effects::soft_focus(i, 0.8, 0.1, 0.5, [0.5, 0.5])),
+        ),
         ("glow", k(|i| effects::glow(i, 0.6, 0.5))),
         ("film_grain", k(|i| effects::film_grain(i, 0.5, 7, 9))),
-        ("red_eye", k(|i| effects::red_eye(i, 0.9, &[[0.0, 0.0, 1.0, 1.0]]))),
+        (
+            "red_eye",
+            k(|i| effects::red_eye(i, 0.9, &[[0.0, 0.0, 1.0, 1.0]])),
+        ),
         (
             "retouch_patch",
             k(|i| composite::retouch_patch(i, [1.5, 1.5], [2.5, 1.5], 1.5, 0.5, 1.0)),
@@ -574,9 +595,16 @@ fn every_non_text_kernel_keeps_alpha_bit_identical() {
         kernel(&mut image).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(alpha_bits(&image), alpha_before, "{name}: alpha changed");
         // Non-vacuous: the params really edited the image.
-        assert_ne!(rgb_bits(&image), rgb_before, "{name}: no RGB change, test vacuous");
+        assert_ne!(
+            rgb_bits(&image),
+            rgb_before,
+            "{name}: no RGB change, test vacuous"
+        );
         assert!(
-            image.pixels().iter().all(|p| p.iter().all(|c| c.is_finite())),
+            image
+                .pixels()
+                .iter()
+                .all(|p| p.iter().all(|c| c.is_finite())),
             "{name}: non-finite output"
         );
     }
@@ -674,7 +702,11 @@ fn assert_rejected(
             }
             other => panic!("{kernel}.{param}={bad}: expected NonFiniteParameter, got {other:?}"),
         }
-        assert_eq!(bits(&image), before, "{kernel}.{param}={bad}: image touched");
+        assert_eq!(
+            bits(&image),
+            before,
+            "{kernel}.{param}={bad}: image touched"
+        );
     }
 }
 
@@ -685,85 +717,204 @@ fn every_kernel_rejects_every_non_finite_parameter_untouched() {
     // so a kernel that worked before validating would visibly edit the image.
     // An array literal (not vec!) so the `&closure` temporaries are extended.
     let cases: [(&str, &str, K<'_>); 47] = [
-        ("levels", "black", &|i: &mut LinearImage, v: f32| tone::levels(i, v, 0.9)),
-        ("levels", "white", &|i: &mut LinearImage, v: f32| tone::levels(i, 0.05, v)),
-        ("exposure", "stops", &|i: &mut LinearImage, v: f32| tone::exposure(i, v)),
-        ("contrast", "mult", &|i: &mut LinearImage, v: f32| tone::contrast(i, v)),
-        ("fill_light", "amount", &|i: &mut LinearImage, v: f32| tone::fill_light(i, v)),
-        ("highlights", "amount", &|i: &mut LinearImage, v: f32| tone::highlights(i, v)),
-        ("shadows", "amount", &|i: &mut LinearImage, v: f32| tone::shadows(i, v)),
-        ("white_balance", "shift", &|i: &mut LinearImage, v: f32| tone::white_balance(i, v)),
-        ("color_temperature", "amount", &|i: &mut LinearImage, v: f32| tone::color_temperature(i, v)),
+        ("levels", "black", &|i: &mut LinearImage, v: f32| {
+            tone::levels(i, v, 0.9)
+        }),
+        ("levels", "white", &|i: &mut LinearImage, v: f32| {
+            tone::levels(i, 0.05, v)
+        }),
+        ("exposure", "stops", &|i: &mut LinearImage, v: f32| {
+            tone::exposure(i, v)
+        }),
+        ("contrast", "mult", &|i: &mut LinearImage, v: f32| {
+            tone::contrast(i, v)
+        }),
+        ("fill_light", "amount", &|i: &mut LinearImage, v: f32| {
+            tone::fill_light(i, v)
+        }),
+        ("highlights", "amount", &|i: &mut LinearImage, v: f32| {
+            tone::highlights(i, v)
+        }),
+        ("shadows", "amount", &|i: &mut LinearImage, v: f32| {
+            tone::shadows(i, v)
+        }),
+        ("white_balance", "shift", &|i: &mut LinearImage, v: f32| {
+            tone::white_balance(i, v)
+        }),
+        (
+            "color_temperature",
+            "amount",
+            &|i: &mut LinearImage, v: f32| tone::color_temperature(i, v),
+        ),
         ("neutral_balance", "l", &|i: &mut LinearImage, v: f32| {
-            tone::neutral_balance(i, NeutralBalance { l: v, m: 0.9, s: 1.2 })
+            tone::neutral_balance(
+                i,
+                NeutralBalance {
+                    l: v,
+                    m: 0.9,
+                    s: 1.2,
+                },
+            )
         }),
         ("neutral_balance", "m", &|i: &mut LinearImage, v: f32| {
-            tone::neutral_balance(i, NeutralBalance { l: 1.1, m: v, s: 1.2 })
+            tone::neutral_balance(
+                i,
+                NeutralBalance {
+                    l: 1.1,
+                    m: v,
+                    s: 1.2,
+                },
+            )
         }),
         ("neutral_balance", "s", &|i: &mut LinearImage, v: f32| {
-            tone::neutral_balance(i, NeutralBalance { l: 1.1, m: 0.9, s: v })
+            tone::neutral_balance(
+                i,
+                NeutralBalance {
+                    l: 1.1,
+                    m: 0.9,
+                    s: v,
+                },
+            )
         }),
-        ("saturation", "mult", &|i: &mut LinearImage, v: f32| tone::saturation(i, v)),
-        ("sharpen", "amount", &|i: &mut LinearImage, v: f32| effects::sharpen(i, v)),
-        ("filtered_bw", "amount", &|i: &mut LinearImage, v: f32| effects::filtered_bw(i, [220, 156, 86], v)),
-        ("focal_bw", "amount", &|i: &mut LinearImage, v: f32| effects::focal_bw(i, v, 0.1, 0.5, [0.5, 0.5])),
-        ("focal_bw", "size", &|i: &mut LinearImage, v: f32| effects::focal_bw(i, 0.8, v, 0.5, [0.5, 0.5])),
-        ("focal_bw", "sharpness", &|i: &mut LinearImage, v: f32| effects::focal_bw(i, 0.8, 0.1, v, [0.5, 0.5])),
-        ("focal_bw", "centre_x", &|i: &mut LinearImage, v: f32| effects::focal_bw(i, 0.8, 0.1, 0.5, [v, 0.5])),
-        ("focal_bw", "centre_y", &|i: &mut LinearImage, v: f32| effects::focal_bw(i, 0.8, 0.1, 0.5, [0.5, v])),
-        ("graduated_tint", "amount", &|i: &mut LinearImage, v: f32| {
-            effects::graduated_tint(i, [82, 138, 212], v, 0.4, 0.5, 0.6)
+        ("saturation", "mult", &|i: &mut LinearImage, v: f32| {
+            tone::saturation(i, v)
         }),
+        ("sharpen", "amount", &|i: &mut LinearImage, v: f32| {
+            effects::sharpen(i, v)
+        }),
+        ("filtered_bw", "amount", &|i: &mut LinearImage, v: f32| {
+            effects::filtered_bw(i, [220, 156, 86], v)
+        }),
+        ("focal_bw", "amount", &|i: &mut LinearImage, v: f32| {
+            effects::focal_bw(i, v, 0.1, 0.5, [0.5, 0.5])
+        }),
+        ("focal_bw", "size", &|i: &mut LinearImage, v: f32| {
+            effects::focal_bw(i, 0.8, v, 0.5, [0.5, 0.5])
+        }),
+        ("focal_bw", "sharpness", &|i: &mut LinearImage, v: f32| {
+            effects::focal_bw(i, 0.8, 0.1, v, [0.5, 0.5])
+        }),
+        ("focal_bw", "centre_x", &|i: &mut LinearImage, v: f32| {
+            effects::focal_bw(i, 0.8, 0.1, 0.5, [v, 0.5])
+        }),
+        ("focal_bw", "centre_y", &|i: &mut LinearImage, v: f32| {
+            effects::focal_bw(i, 0.8, 0.1, 0.5, [0.5, v])
+        }),
+        (
+            "graduated_tint",
+            "amount",
+            &|i: &mut LinearImage, v: f32| {
+                effects::graduated_tint(i, [82, 138, 212], v, 0.4, 0.5, 0.6)
+            },
+        ),
         ("graduated_tint", "shade", &|i: &mut LinearImage, v: f32| {
             effects::graduated_tint(i, [82, 138, 212], 0.6, v, 0.5, 0.6)
         }),
-        ("graduated_tint", "feather", &|i: &mut LinearImage, v: f32| {
-            effects::graduated_tint(i, [82, 138, 212], 0.6, 0.4, v, 0.6)
-        }),
+        (
+            "graduated_tint",
+            "feather",
+            &|i: &mut LinearImage, v: f32| {
+                effects::graduated_tint(i, [82, 138, 212], 0.6, 0.4, v, 0.6)
+            },
+        ),
         ("graduated_tint", "split", &|i: &mut LinearImage, v: f32| {
             effects::graduated_tint(i, [82, 138, 212], 0.6, 0.4, 0.5, v)
         }),
-        ("sepia", "amount", &|i: &mut LinearImage, v: f32| effects::sepia(i, v)),
-        ("tint", "amount", &|i: &mut LinearImage, v: f32| effects::tint(i, [196, 92, 144], v)),
-        ("soft_focus", "amount", &|i: &mut LinearImage, v: f32| effects::soft_focus(i, v, 0.1, 0.5, [0.5, 0.5])),
-        ("soft_focus", "size", &|i: &mut LinearImage, v: f32| effects::soft_focus(i, 0.8, v, 0.5, [0.5, 0.5])),
-        ("soft_focus", "sharpness", &|i: &mut LinearImage, v: f32| effects::soft_focus(i, 0.8, 0.1, v, [0.5, 0.5])),
-        ("soft_focus", "centre_x", &|i: &mut LinearImage, v: f32| effects::soft_focus(i, 0.8, 0.1, 0.5, [v, 0.5])),
-        ("soft_focus", "centre_y", &|i: &mut LinearImage, v: f32| effects::soft_focus(i, 0.8, 0.1, 0.5, [0.5, v])),
-        ("glow", "intensity", &|i: &mut LinearImage, v: f32| effects::glow(i, v, 0.5)),
-        ("glow", "radius", &|i: &mut LinearImage, v: f32| effects::glow(i, 0.6, v)),
-        ("film_grain", "amount", &|i: &mut LinearImage, v: f32| effects::film_grain(i, v, 7, 9)),
-        ("red_eye", "strength", &|i: &mut LinearImage, v: f32| effects::red_eye(i, v, &[[0.0, 0.0, 1.0, 1.0]])),
-        ("red_eye", "regions", &|i: &mut LinearImage, v: f32| effects::red_eye(i, 0.9, &[[v, 0.0, 1.0, 1.0]])),
-        ("red_eye", "regions", &|i: &mut LinearImage, v: f32| effects::red_eye(i, 0.9, &[[0.0, v, 1.0, 1.0]])),
-        ("red_eye", "regions", &|i: &mut LinearImage, v: f32| effects::red_eye(i, 0.9, &[[0.0, 0.0, v, 1.0]])),
-        ("red_eye", "regions", &|i: &mut LinearImage, v: f32| effects::red_eye(i, 0.9, &[[0.0, 0.0, 1.0, v]])),
+        ("sepia", "amount", &|i: &mut LinearImage, v: f32| {
+            effects::sepia(i, v)
+        }),
+        ("tint", "amount", &|i: &mut LinearImage, v: f32| {
+            effects::tint(i, [196, 92, 144], v)
+        }),
+        ("soft_focus", "amount", &|i: &mut LinearImage, v: f32| {
+            effects::soft_focus(i, v, 0.1, 0.5, [0.5, 0.5])
+        }),
+        ("soft_focus", "size", &|i: &mut LinearImage, v: f32| {
+            effects::soft_focus(i, 0.8, v, 0.5, [0.5, 0.5])
+        }),
+        ("soft_focus", "sharpness", &|i: &mut LinearImage, v: f32| {
+            effects::soft_focus(i, 0.8, 0.1, v, [0.5, 0.5])
+        }),
+        ("soft_focus", "centre_x", &|i: &mut LinearImage, v: f32| {
+            effects::soft_focus(i, 0.8, 0.1, 0.5, [v, 0.5])
+        }),
+        ("soft_focus", "centre_y", &|i: &mut LinearImage, v: f32| {
+            effects::soft_focus(i, 0.8, 0.1, 0.5, [0.5, v])
+        }),
+        ("glow", "intensity", &|i: &mut LinearImage, v: f32| {
+            effects::glow(i, v, 0.5)
+        }),
+        ("glow", "radius", &|i: &mut LinearImage, v: f32| {
+            effects::glow(i, 0.6, v)
+        }),
+        ("film_grain", "amount", &|i: &mut LinearImage, v: f32| {
+            effects::film_grain(i, v, 7, 9)
+        }),
+        ("red_eye", "strength", &|i: &mut LinearImage, v: f32| {
+            effects::red_eye(i, v, &[[0.0, 0.0, 1.0, 1.0]])
+        }),
+        ("red_eye", "regions", &|i: &mut LinearImage, v: f32| {
+            effects::red_eye(i, 0.9, &[[v, 0.0, 1.0, 1.0]])
+        }),
+        ("red_eye", "regions", &|i: &mut LinearImage, v: f32| {
+            effects::red_eye(i, 0.9, &[[0.0, v, 1.0, 1.0]])
+        }),
+        ("red_eye", "regions", &|i: &mut LinearImage, v: f32| {
+            effects::red_eye(i, 0.9, &[[0.0, 0.0, v, 1.0]])
+        }),
+        ("red_eye", "regions", &|i: &mut LinearImage, v: f32| {
+            effects::red_eye(i, 0.9, &[[0.0, 0.0, 1.0, v]])
+        }),
         // A bad SECOND region: the first region is valid, so validation must
         // cover all regions before any pixel is touched.
         ("red_eye", "regions", &|i: &mut LinearImage, v: f32| {
             effects::red_eye(i, 0.9, &[[0.0, 0.0, 1.0, 1.0], [0.1, 0.1, v, 0.2]])
         }),
-        ("retouch_patch", "target_x", &|i: &mut LinearImage, v: f32| {
-            composite::retouch_patch(i, [v as f64, 1.5], [2.5, 1.5], 1.5, 0.5, 1.0)
-        }),
-        ("retouch_patch", "target_y", &|i: &mut LinearImage, v: f32| {
-            composite::retouch_patch(i, [1.5, v as f64], [2.5, 1.5], 1.5, 0.5, 1.0)
-        }),
-        ("retouch_patch", "source_x", &|i: &mut LinearImage, v: f32| {
-            composite::retouch_patch(i, [1.5, 1.5], [v as f64, 1.5], 1.5, 0.5, 1.0)
-        }),
-        ("retouch_patch", "source_y", &|i: &mut LinearImage, v: f32| {
-            composite::retouch_patch(i, [1.5, 1.5], [2.5, v as f64], 1.5, 0.5, 1.0)
-        }),
+        (
+            "retouch_patch",
+            "target_x",
+            &|i: &mut LinearImage, v: f32| {
+                composite::retouch_patch(i, [v as f64, 1.5], [2.5, 1.5], 1.5, 0.5, 1.0)
+            },
+        ),
+        (
+            "retouch_patch",
+            "target_y",
+            &|i: &mut LinearImage, v: f32| {
+                composite::retouch_patch(i, [1.5, v as f64], [2.5, 1.5], 1.5, 0.5, 1.0)
+            },
+        ),
+        (
+            "retouch_patch",
+            "source_x",
+            &|i: &mut LinearImage, v: f32| {
+                composite::retouch_patch(i, [1.5, 1.5], [v as f64, 1.5], 1.5, 0.5, 1.0)
+            },
+        ),
+        (
+            "retouch_patch",
+            "source_y",
+            &|i: &mut LinearImage, v: f32| {
+                composite::retouch_patch(i, [1.5, 1.5], [2.5, v as f64], 1.5, 0.5, 1.0)
+            },
+        ),
         ("retouch_patch", "radius", &|i: &mut LinearImage, v: f32| {
             composite::retouch_patch(i, [1.5, 1.5], [2.5, 1.5], v as f64, 0.5, 1.0)
         }),
-        ("retouch_patch", "feather", &|i: &mut LinearImage, v: f32| {
-            composite::retouch_patch(i, [1.5, 1.5], [2.5, 1.5], 1.5, v, 1.0)
-        }),
-        ("retouch_patch", "opacity", &|i: &mut LinearImage, v: f32| {
-            composite::retouch_patch(i, [1.5, 1.5], [2.5, 1.5], 1.5, 0.5, v)
-        }),
+        (
+            "retouch_patch",
+            "feather",
+            &|i: &mut LinearImage, v: f32| {
+                composite::retouch_patch(i, [1.5, 1.5], [2.5, 1.5], 1.5, v, 1.0)
+            },
+        ),
+        (
+            "retouch_patch",
+            "opacity",
+            &|i: &mut LinearImage, v: f32| {
+                composite::retouch_patch(i, [1.5, 1.5], [2.5, 1.5], 1.5, 0.5, v)
+            },
+        ),
     ];
     for (kernel, param, f) in cases {
         assert_rejected(kernel, param, f);
@@ -885,8 +1036,14 @@ fn every_op() -> Vec<Op> {
         Op::Straighten(4.25),
         Op::RedEye(RedEye::new(0.85, &[[0.64, 0.23, 0.14, 0.22]]).unwrap()),
         Op::Retouch(
-            RetouchStack::from_patches(vec![Patch::new([0.67, 0.65], [0.28, 0.65], 0.075, 0.55, 0.9)
-                .unwrap()])
+            RetouchStack::from_patches(vec![Patch::new(
+                [0.67, 0.65],
+                [0.28, 0.65],
+                0.075,
+                0.55,
+                0.9,
+            )
+            .unwrap()])
             .unwrap(),
         ),
         Op::Levels(Levels::new(0.07, 0.91).unwrap()),
@@ -924,7 +1081,13 @@ fn every_op_variant_renders_in_v2_without_not_in_render_version() {
     assert_eq!(ops.iter().map(Op::kind).collect::<Vec<_>>(), OpKind::ALL);
     let (w, h) = (32u32, 24u32);
     let rgba: Vec<u8> = (0..w * h * 4)
-        .map(|i| if i % 4 == 3 { 255 } else { (i * 37 % 251) as u8 })
+        .map(|i| {
+            if i % 4 == 3 {
+                255
+            } else {
+                (i * 37 % 251) as u8
+            }
+        })
         .collect();
     for op in &ops {
         let record = StackRecord::V2(FloatStack::from_ops([op.clone()]).unwrap());
@@ -944,5 +1107,8 @@ fn every_op_variant_renders_in_v2_without_not_in_render_version() {
         );
     }
     let full = StackRecord::V2(FloatStack::from_ops(ops).unwrap());
-    assert!(matches!(render(&full, w, h, &rgba, 5), Ok(Rendered::Float(_))));
+    assert!(matches!(
+        render(&full, w, h, &rgba, 5),
+        Ok(Rendered::Float(_))
+    ));
 }

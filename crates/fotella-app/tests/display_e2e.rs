@@ -61,13 +61,16 @@ const PATCH_PIXELS: usize = 15_000;
 fn write_patches(path: &Path) {
     const EDGE: u32 = 160;
     let width = EDGE * PATCHES.len() as u32;
-    let img = image::RgbImage::from_fn(width, EDGE, |x, _| image::Rgb(PATCHES[(x / EDGE) as usize]));
+    let img =
+        image::RgbImage::from_fn(width, EDGE, |x, _| image::Rgb(PATCHES[(x / EDGE) as usize]));
     img.save(path).expect("write patches");
 }
 
 /// Every RGB colour in `png` with its pixel count.
 fn colour_counts(png: &Path) -> HashMap<[u8; 3], usize> {
-    let shot = image::open(png).unwrap_or_else(|e| panic!("read {}: {e}", png.display())).to_rgba8();
+    let shot = image::open(png)
+        .unwrap_or_else(|e| panic!("read {}: {e}", png.display()))
+        .to_rgba8();
     let mut counts = HashMap::new();
     for p in shot.pixels() {
         *counts.entry([p[0], p[1], p[2]]).or_insert(0) += 1;
@@ -77,7 +80,10 @@ fn colour_counts(png: &Path) -> HashMap<[u8; 3], usize> {
 
 /// The patches encoded by `transform`, from sRGB, as the hand-off does.
 fn predicted(transform: &DisplayTransform) -> Vec<[u8; 3]> {
-    let srgb: Vec<u8> = PATCHES.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+    let srgb: Vec<u8> = PATCHES
+        .iter()
+        .flat_map(|p| [p[0], p[1], p[2], 255])
+        .collect();
     let governor = MemoryGovernor::new(1 << 20).unwrap();
     let frame = transform
         .encode_srgb8(&governor, PATCHES.len() as u32, 1, &srgb)
@@ -108,7 +114,10 @@ fn display_patch_set_matches_monitor_transform() {
         .arg(&photos)
         .args(["--index", &dir.join("idx.sqlite").display().to_string()])
         .args(["--thumbs", &dir.join("thumbs").display().to_string()])
-        .args(["--settings", &dir.join("settings.json").display().to_string()])
+        .args([
+            "--settings",
+            &dir.join("settings.json").display().to_string(),
+        ])
         .args(["--prefs", &dir.join("prefs.json").display().to_string()])
         .args(["--window", "1400x900"])
         .args(["--edit-script", &script])
@@ -130,21 +139,36 @@ fn display_patch_set_matches_monitor_transform() {
         .find_map(|l| l.strip_prefix("EDIT surface "))
         .unwrap_or_else(|| panic!("the app never read its surface declaration:\n{stdout}"));
     println!("surface: {surface}");
-    assert!(surface.starts_with("Surface: "), "the surface was not readable: {surface}");
+    assert!(
+        surface.starts_with("Surface: "),
+        "the surface was not readable: {surface}"
+    );
 
     // 2. The final report rows.
     let rows: Vec<&str> = stdout
         .lines()
         .filter_map(|l| l.split_once(" display ").map(|(_, r)| r))
-        .filter(|r| r.starts_with("Display: ") || r.starts_with("Display transform: ") || r.starts_with("Grid "))
+        .filter(|r| {
+            r.starts_with("Display: ")
+                || r.starts_with("Display transform: ")
+                || r.starts_with("Grid ")
+        })
         .collect();
     let display = *rows
         .iter()
         .rev()
         .find(|r| r.starts_with("Display: "))
         .unwrap_or_else(|| panic!("no display row:\n{stdout}"));
-    let transform_row = *rows.iter().rev().find(|r| r.starts_with("Display transform: ")).unwrap();
-    let grid = *rows.iter().rev().find(|r| r.starts_with("Grid thumbnails: ")).unwrap();
+    let transform_row = *rows
+        .iter()
+        .rev()
+        .find(|r| r.starts_with("Display transform: "))
+        .unwrap();
+    let grid = *rows
+        .iter()
+        .rev()
+        .find(|r| r.starts_with("Grid thumbnails: "))
+        .unwrap();
     println!("{display}\n{transform_row}\n{grid}");
     let managed = display.starts_with("Display: managed (");
     // A recorded measurement for this platform and the pixel format the live
@@ -179,7 +203,10 @@ fn display_patch_set_matches_monitor_transform() {
             );
         }
     }
-    assert!(!transform_row.contains("refused"), "a frame was refused: {transform_row}");
+    assert!(
+        !transform_row.contains("refused"),
+        "a frame was refused: {transform_row}"
+    );
 
     // 3. What the surface received, against the reported target's prediction
     //    and against the other target's.
@@ -192,7 +219,9 @@ fn display_patch_set_matches_monitor_transform() {
         .and_then(|(_, bytes)| DisplayTransform::for_profile(Profile::parse(&bytes).ok()?).ok());
     let (expected, other) = match (&monitor, managed) {
         (Some(m), true) => (predicted(m), Some(predicted(&srgb))),
-        (None, true) => panic!("managed, but the test cannot read the monitor profile to predict it"),
+        (None, true) => {
+            panic!("managed, but the test cannot read the monitor profile to predict it")
+        }
         (m, false) => (predicted(&srgb), m.as_ref().map(predicted)),
     };
     for (i, shot) in [(1, &first), (2, &last)] {

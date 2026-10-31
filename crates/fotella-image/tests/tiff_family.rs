@@ -8,12 +8,12 @@
 mod tiff;
 
 use fotella_core::{MemoryGovernor, MemoryKind};
+use fotella_image::tiled::TileSource;
 use fotella_image::{
     decode_source_bytes, decode_source_file_governed, probe_source_file, BuiltinProfile,
     DeclaredColour, DiagnosticKind, ImageError, InputColour, NativeSamples, Profile, SourceColour,
     SourceFamily,
 };
-use fotella_image::tiled::TileSource;
 use tiff::{Samples, Tiff};
 
 fn temp(name: &str, bytes: &[u8]) -> std::path::PathBuf {
@@ -170,7 +170,10 @@ fn orientation_is_applied_in_display_order() {
     assert_eq!((source.metadata.width, source.metadata.height), (w, h));
     assert_eq!(source.metadata.orientation, 6);
     assert!(source.metadata.orientation_applied);
-    assert_eq!(source.raster().unwrap().samples(), &NativeSamples::U16(expected));
+    assert_eq!(
+        source.raster().unwrap().samples(),
+        &NativeSamples::U16(expected)
+    );
 }
 
 #[test]
@@ -192,7 +195,10 @@ fn sixteen_bit_alpha_and_grey_keep_their_depth() {
     }
     .encode();
     let source = decode_source_bytes(&grey, "grey.tif").unwrap();
-    assert_eq!((source.metadata.channels, source.metadata.bits_per_sample), (1, 16));
+    assert_eq!(
+        (source.metadata.channels, source.metadata.bits_per_sample),
+        (1, 16)
+    );
     let (img, _lease) = source.raster().unwrap().to_working(&governor).unwrap();
     let [a, b] = [img.pixels()[0], img.pixels()[1]];
     assert!(a[0] == a[1] && a[1] == a[2]);
@@ -214,13 +220,18 @@ fn sixteen_bit_alpha_and_grey_keep_their_depth() {
 #[test]
 fn psd_and_disabled_families_are_refused_by_name() {
     let mut psd = b"8BPS".to_vec();
-    psd.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 1, 0, 8, 0, 3]);
+    psd.extend_from_slice(&[
+        0, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 1, 0, 8, 0, 3,
+    ]);
     let err = decode_source_bytes(&psd, "layers.psd").unwrap_err();
     assert!(
         matches!(&err, ImageError::UnsupportedFormat { format, .. } if format == "PSD"),
         "{err}"
     );
-    assert!(err.to_string().contains("until a tested decoder is chosen"), "{err}");
+    assert!(
+        err.to_string().contains("until a tested decoder is chosen"),
+        "{err}"
+    );
     let path = temp("layers.psd", &psd);
     let governor = MemoryGovernor::new(1 << 20).unwrap();
     assert!(matches!(
@@ -320,5 +331,8 @@ fn the_header_probe_reports_depth_and_declared_colour() {
     println!("probe: {}", facts.colour.label());
 
     let untagged = temp("untagged.tif", &Tiff::rgb16(1, 1, vec![1, 2, 3]).encode());
-    assert_eq!(probe_source_file(&untagged).unwrap().colour, DeclaredColour::None);
+    assert_eq!(
+        probe_source_file(&untagged).unwrap().colour,
+        DeclaredColour::None
+    );
 }

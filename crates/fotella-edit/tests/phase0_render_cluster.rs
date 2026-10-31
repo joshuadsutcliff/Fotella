@@ -11,7 +11,8 @@ use fotella_image::linear::LinearImage;
 fn fixture() -> (u32, u32, Vec<u8>) {
     let (width, height) = (8, 6);
     let mut rgba: Vec<u8> = (0..width * height * 4).map(|v| (v % 251) as u8).collect();
-    for pixel in rgba.chunks_exact_mut(4) {
+    // [claude-code 2026-10-31] as_chunks_mut::<4> (clippy::chunks_exact_to_as_chunks)
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel[3] = 255;
     }
     (width, height, rgba)

@@ -78,10 +78,8 @@ impl Tiff {
         }
 
         let photometric: u32 = if self.channels >= 3 { 2 } else { 1 };
-        let mut entries: Vec<(u16, u16, u32, u32)> = vec![
-            (256, LONG, 1, self.width),
-            (257, LONG, 1, self.height),
-        ];
+        let mut entries: Vec<(u16, u16, u32, u32)> =
+            vec![(256, LONG, 1, self.width), (257, LONG, 1, self.height)];
         if self.channels == 1 {
             entries.push((258, SHORT, 1, u32::from(bits)));
         } else if self.channels == 2 {

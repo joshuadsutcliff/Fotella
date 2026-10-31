@@ -401,11 +401,11 @@ impl EncodedRaster {
             path: self.path.clone(),
             source,
         };
-        let frame_bytes = pixels
-            .checked_mul(WORKING_PIXEL_BYTES)
-            .ok_or(refuse(MemoryError::ArithmeticOverflow {
+        let frame_bytes = pixels.checked_mul(WORKING_PIXEL_BYTES).ok_or(refuse(
+            MemoryError::ArithmeticOverflow {
                 context: "working frame lease",
-            }))?;
+            },
+        ))?;
         let frame = governor
             .try_acquire(MemoryKind::CpuPixels, frame_bytes)
             .map_err(refuse)?;
@@ -413,7 +413,10 @@ impl EncodedRaster {
             .try_acquire(MemoryKind::CpuScratch, CONVERSION_SCRATCH_BYTES)
             .map_err(refuse)?;
         let image = self.to_working_unleased()?;
-        debug_assert_eq!(image.pixels().len() as u64 * WORKING_PIXEL_BYTES, frame_bytes);
+        debug_assert_eq!(
+            image.pixels().len() as u64 * WORKING_PIXEL_BYTES,
+            frame_bytes
+        );
         Ok((image, frame))
     }
 
@@ -509,7 +512,11 @@ fn convert_run(
                 let n = chunk.len();
                 for k in 0..n {
                     let base = (first + k) * ch;
-                    let px = [norm(base + rgb[0]), norm(base + rgb[1]), norm(base + rgb[2])];
+                    let px = [
+                        norm(base + rgb[0]),
+                        norm(base + rgb[1]),
+                        norm(base + rgb[2]),
+                    ];
                     if grey {
                         if px[0] != px[1] || px[1] != px[2] {
                             return Err(ColourError::GreyProfileOnColourPixels);
@@ -619,7 +626,10 @@ const MAX_ICC_BYTES: u64 = 64 << 20;
 /// is present but unreadable is an error, so a declared profile is never
 /// silently dropped.
 fn tiff_icc(src: &mut impl ReadAt) -> std::result::Result<Option<Vec<u8>>, String> {
-    let head = src.bytes_at(0, 16).or_else(|| src.bytes_at(0, 8)).ok_or("TIFF header truncated")?;
+    let head = src
+        .bytes_at(0, 16)
+        .or_else(|| src.bytes_at(0, 8))
+        .ok_or("TIFF header truncated")?;
     let le = match &head[0..2] {
         b"II" => true,
         b"MM" => false,
@@ -627,16 +637,28 @@ fn tiff_icc(src: &mut impl ReadAt) -> std::result::Result<Option<Vec<u8>>, Strin
     };
     let u16_of = |b: &[u8]| {
         let a = [b[0], b[1]];
-        if le { u16::from_le_bytes(a) } else { u16::from_be_bytes(a) }
+        if le {
+            u16::from_le_bytes(a)
+        } else {
+            u16::from_be_bytes(a)
+        }
     };
     let u32_of = |b: &[u8]| {
         let a = [b[0], b[1], b[2], b[3]];
-        if le { u32::from_le_bytes(a) } else { u32::from_be_bytes(a) }
+        if le {
+            u32::from_le_bytes(a)
+        } else {
+            u32::from_be_bytes(a)
+        }
     };
     let u64_of = |b: &[u8]| {
         let mut a = [0u8; 8];
         a.copy_from_slice(&b[..8]);
-        if le { u64::from_le_bytes(a) } else { u64::from_be_bytes(a) }
+        if le {
+            u64::from_le_bytes(a)
+        } else {
+            u64::from_be_bytes(a)
+        }
     };
     let big = match u16_of(&head[2..4]) {
         42 => false,
@@ -648,8 +670,14 @@ fn tiff_icc(src: &mut impl ReadAt) -> std::result::Result<Option<Vec<u8>>, Strin
     } else {
         (u64::from(u32_of(&head[4..8])), 2, 12)
     };
-    let count_bytes = src.bytes_at(ifd, count_len).ok_or("IFD 0 lies outside the file")?;
-    let entries = if big { u64_of(&count_bytes) } else { u64::from(u16_of(&count_bytes)) };
+    let count_bytes = src
+        .bytes_at(ifd, count_len)
+        .ok_or("IFD 0 lies outside the file")?;
+    let entries = if big {
+        u64_of(&count_bytes)
+    } else {
+        u64::from(u16_of(&count_bytes))
+    };
     let table_len = entries
         .checked_mul(entry_len as u64)
         .filter(|n| *n <= 1 << 24)
@@ -664,7 +692,9 @@ fn tiff_icc(src: &mut impl ReadAt) -> std::result::Result<Option<Vec<u8>>, Strin
         let kind = u16_of(&e[2..4]);
         // BYTE (1) or UNDEFINED (7): one byte per count.
         if kind != 1 && kind != 7 {
-            return Err(format!("ICC tag 34675 has field type {kind}, not BYTE or UNDEFINED"));
+            return Err(format!(
+                "ICC tag 34675 has field type {kind}, not BYTE or UNDEFINED"
+            ));
         }
         let (len, inline, value) = if big {
             (u64_of(&e[4..12]), 8u64, &e[12..20])
@@ -677,7 +707,11 @@ fn tiff_icc(src: &mut impl ReadAt) -> std::result::Result<Option<Vec<u8>>, Strin
         if len <= inline {
             return Ok(Some(value[..len as usize].to_vec()));
         }
-        let offset = if big { u64_of(value) } else { u64::from(u32_of(value)) };
+        let offset = if big {
+            u64_of(value)
+        } else {
+            u64::from(u32_of(value))
+        };
         return src
             .bytes_at(offset, len as usize)
             .map(Some)
@@ -816,7 +850,8 @@ fn decode_inner(bytes: &[u8], path: PathBuf, lease: Option<MemoryLease>) -> Resu
     let orientation = decoder
         .orientation()
         .map_err(|e| ImageError::decode(&path, e))?;
-    let mut dynimg = DynamicImage::from_decoder(decoder).map_err(|e| ImageError::decode(&path, e))?;
+    let mut dynimg =
+        DynamicImage::from_decoder(decoder).map_err(|e| ImageError::decode(&path, e))?;
     dynimg.apply_orientation(orientation);
     let (width, height) = (dynimg.width(), dynimg.height());
     let (samples, channels, bits) = match dynimg {
@@ -1197,8 +1232,16 @@ mod tests {
             ("png", MediaKind::Still, DecodeCapability::Contract),
             ("TIFF", MediaKind::Still, DecodeCapability::Contract),
             ("tif", MediaKind::Still, DecodeCapability::Contract),
-            ("psd", MediaKind::Still, DecodeCapability::RecognisedUnsupported),
-            ("webp", MediaKind::Still, DecodeCapability::RecognisedUnsupported),
+            (
+                "psd",
+                MediaKind::Still,
+                DecodeCapability::RecognisedUnsupported,
+            ),
+            (
+                "webp",
+                MediaKind::Still,
+                DecodeCapability::RecognisedUnsupported,
+            ),
             ("dng", MediaKind::Raw, DecodeCapability::RawWorker),
             ("CR3", MediaKind::Raw, DecodeCapability::RawWorker),
             ("mov", MediaKind::Video, DecodeCapability::VideoUndecoded),

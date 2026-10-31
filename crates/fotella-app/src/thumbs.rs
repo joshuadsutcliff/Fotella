@@ -34,9 +34,9 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use fotella_core::{MemoryGovernor, MIB};
 #[cfg(test)]
 use fotella_core::PerformanceSettings;
+use fotella_core::{MemoryGovernor, MIB};
 use fotella_thumb::{ThumbCache, ThumbError, ThumbKey, Thumbnail};
 use fotella_ui::loader::{CacheStatus, Decoded, Loader, PhotoInfo};
 
@@ -95,6 +95,17 @@ impl fotella_core::PressureRelief for ThumbLoader {
 }
 
 impl ThumbLoader {
+    /// The thumbnail-cache capability for the directory this loader's open
+    /// cache actually uses (`ThumbCache::capability`), not a path rebuilt by
+    /// the caller. [claude-code 2026-10-31]
+    pub fn cache_capability(
+        &self,
+    ) -> fotella_core::platform_capability::CapabilityReport<
+        fotella_core::platform_capability::CacheDir,
+    > {
+        self.lock().cache.capability()
+    }
+
     /// Open the cache in `dir` for thumbnails of `edge` pixels, held to the
     /// settings' memory budget. A cache whose files are corrupt is deleted and
     /// started again: it is rebuildable. Only the test bench reaches the cache
@@ -357,7 +368,11 @@ pub fn photo_info(path: &Path) -> PhotoInfo {
 /// A refusal waits once for the jobs in flight to finish, by taking the job
 /// lock exclusively and letting it go, and retries. A second refusal is the
 /// error: the photo is too large for the budget on its own.
-fn decode_governed(path: &Path, max_edge: u32, governor: &MemoryGovernor) -> Result<Decoded, String> {
+fn decode_governed(
+    path: &Path,
+    max_edge: u32,
+    governor: &MemoryGovernor,
+) -> Result<Decoded, String> {
     let attempt = || fotella_image::decode_file_governed(path, governor);
     let (d, mut lease) = match attempt() {
         Err(fotella_image::ImageError::Memory { .. }) => {
@@ -631,7 +646,10 @@ mod tests {
         let l = ThumbLoader::open_with_governor(&dir.join("tight"), 256, tight.clone()).unwrap();
         let refused = l.load(&photo, 256).unwrap_err();
         assert!(refused.contains("budget"), "{refused}");
-        assert!(l.load(&photo, 2560).is_err(), "the lightbox edge is governed too");
+        assert!(
+            l.load(&photo, 2560).is_err(),
+            "the lightbox edge is governed too"
+        );
         assert_eq!(summary(&l).failed, 1);
         let s = tight.snapshot();
         assert_eq!((s.active_bytes, s.active_leases), (0, 0), "{s:?}");
@@ -641,7 +659,10 @@ mod tests {
         let full = l.load(&photo, 2560).unwrap();
         assert_eq!((full.width, full.height), (2560, 1280));
         let s = roomy.snapshot();
-        assert!(s.peak_bytes >= 3000 * 1500 * 4, "the decode was leased: {s:?}");
+        assert!(
+            s.peak_bytes >= 3000 * 1500 * 4,
+            "the decode was leased: {s:?}"
+        );
         assert_eq!((s.active_bytes, s.active_leases), (0, 0), "{s:?}");
         assert_eq!(s.granted_bytes, s.returned_bytes);
         std::fs::remove_dir_all(&dir).unwrap();

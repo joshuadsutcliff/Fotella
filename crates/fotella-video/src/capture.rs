@@ -103,11 +103,24 @@ fn inverse(m: &M3) -> M3 {
     let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
         - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
         + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
-    let c = |r0: usize, r1: usize, c0: usize, c1: usize| m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0];
+    let c =
+        |r0: usize, r1: usize, c0: usize, c1: usize| m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0];
     [
-        [c(1, 2, 1, 2) / det, -c(0, 2, 1, 2) / det, c(0, 1, 1, 2) / det],
-        [-c(1, 2, 0, 2) / det, c(0, 2, 0, 2) / det, -c(0, 1, 0, 2) / det],
-        [c(1, 2, 0, 1) / det, -c(0, 2, 0, 1) / det, c(0, 1, 0, 1) / det],
+        [
+            c(1, 2, 1, 2) / det,
+            -c(0, 2, 1, 2) / det,
+            c(0, 1, 1, 2) / det,
+        ],
+        [
+            -c(1, 2, 0, 2) / det,
+            c(0, 2, 0, 2) / det,
+            -c(0, 1, 0, 2) / det,
+        ],
+        [
+            c(1, 2, 0, 1) / det,
+            -c(0, 2, 0, 1) / det,
+            c(0, 1, 0, 1) / det,
+        ],
     ]
 }
 
@@ -124,7 +137,10 @@ fn rgb_to_xyz(p: ColourPrimaries) -> M3 {
 
 /// The matrix from linear `p` RGB to linear Rec.709.
 fn to_rec709(p: ColourPrimaries) -> M3 {
-    mul(&inverse(&rgb_to_xyz(ColourPrimaries::Bt709)), &rgb_to_xyz(p))
+    mul(
+        &inverse(&rgb_to_xyz(ColourPrimaries::Bt709)),
+        &rgb_to_xyz(p),
+    )
 }
 
 /// Kr and Kb.
@@ -169,7 +185,10 @@ fn to_linear(t: TransferCharacteristic, v: f64) -> f64 {
 /// payload, an
 /// HDR transfer (PQ or HLG), or a refused lease returns the typed error and
 /// allocates nothing.
-pub fn capture_still(frame: &VideoFrame, governor: &MemoryGovernor) -> Result<CapturedStill, VideoError> {
+pub fn capture_still(
+    frame: &VideoFrame,
+    governor: &MemoryGovernor,
+) -> Result<CapturedStill, VideoError> {
     let planes = match frame.payload() {
         FramePayload::Yuv(p) => p,
         FramePayload::Texture(_) => {
@@ -188,7 +207,10 @@ pub fn capture_still(frame: &VideoFrame, governor: &MemoryGovernor) -> Result<Ca
             )))
         }
         TransferCharacteristic::Unspecified => {
-            assume(&mut diagnostics, "the stream does not specify its transfer; BT.709 is assumed");
+            assume(
+                &mut diagnostics,
+                "the stream does not specify its transfer; BT.709 is assumed",
+            );
             TransferCharacteristic::Bt709
         }
         other => other,
@@ -200,10 +222,16 @@ pub fn capture_still(frame: &VideoFrame, governor: &MemoryGovernor) -> Result<Ca
         );
     }
     if colour.matrix == MatrixCoefficients::Unspecified {
-        assume(&mut diagnostics, "the stream does not specify its matrix coefficients; BT.709 is assumed");
+        assume(
+            &mut diagnostics,
+            "the stream does not specify its matrix coefficients; BT.709 is assumed",
+        );
     }
     if colour.primaries == ColourPrimaries::Unspecified {
-        assume(&mut diagnostics, "the stream does not specify its primaries; BT.709 is assumed");
+        assume(
+            &mut diagnostics,
+            "the stream does not specify its primaries; BT.709 is assumed",
+        );
     }
     if planes.format.subsampling != ChromaSubsampling::Yuv444 {
         assume(
@@ -267,7 +295,8 @@ pub fn capture_still(frame: &VideoFrame, governor: &MemoryGovernor) -> Result<Ca
                 ],
             };
             let lin = encoded.map(|v| to_linear(transfer, v));
-            let out: [f64; 3] = std::array::from_fn(|i| (0..3).map(|k| primaries[i][k] * lin[k]).sum());
+            let out: [f64; 3] =
+                std::array::from_fn(|i| (0..3).map(|k| primaries[i][k] * lin[k]).sum());
             pixels.push([out[0] as f32, out[1] as f32, out[2] as f32, 1.0]);
         }
     }

@@ -870,7 +870,10 @@ mod tests {
         drop(lease);
         let s = governor.snapshot();
         assert_eq!((s.grant_events, s.return_events), (1, 2));
-        assert_eq!((s.leases_opened, s.leases_closed, s.active_leases), (1, 1, 0));
+        assert_eq!(
+            (s.leases_opened, s.leases_closed, s.active_leases),
+            (1, 1, 0)
+        );
         assert!(s.is_settled());
 
         let mut lease = governor.try_acquire(MemoryKind::Decode, 200).unwrap();
@@ -881,7 +884,10 @@ mod tests {
         lease.release();
         let s = governor.snapshot();
         assert_eq!((s.grant_events, s.return_events), (3, 3));
-        assert_eq!((s.leases_opened, s.leases_closed, s.active_leases), (2, 2, 0));
+        assert_eq!(
+            (s.leases_opened, s.leases_closed, s.active_leases),
+            (2, 2, 0)
+        );
         assert_eq!(s.active_bytes, 0);
         assert_eq!(s.granted_bytes, s.returned_bytes);
         assert!(s.is_settled());
@@ -971,7 +977,13 @@ mod tests {
             tile_edges: &edges,
         };
         let proxy = plan_image_work(256 << 20, interactive, &cost).unwrap();
-        assert_eq!(proxy.path, PixelPath::Proxy { width: 2500, height: 2500 });
+        assert_eq!(
+            proxy.path,
+            PixelPath::Proxy {
+                width: 2500,
+                height: 2500
+            }
+        );
         assert_eq!(
             proxy.steps[..2],
             [
@@ -989,7 +1001,13 @@ mod tests {
             ..interactive
         };
         let tiled = plan_image_work(3_000_000, export, &cost).unwrap();
-        assert_eq!(tiled.path, PixelPath::Tiled { edge: 2048, halo: 8 });
+        assert_eq!(
+            tiled.path,
+            PixelPath::Tiled {
+                edge: 2048,
+                halo: 8
+            }
+        );
         assert_eq!(tiled.peak_bytes, 2_048_000);
         assert_eq!(
             tiled.steps.last(),
@@ -1002,7 +1020,13 @@ mod tests {
             ..export
         };
         let smaller = plan_image_work(3_000_000, retained, &cost).unwrap();
-        assert_eq!(smaller.path, PixelPath::Tiled { edge: 1024, halo: 8 });
+        assert_eq!(
+            smaller.path,
+            PixelPath::Tiled {
+                edge: 1024,
+                halo: 8
+            }
+        );
 
         // A smaller edge spills less, so short disk moves to a smaller edge
         // first; when no edge that fits memory fits the disk, the typed disk
@@ -1012,7 +1036,13 @@ mod tests {
             ..export
         };
         let moved = plan_image_work(3_000_000, short_disk, &cost).unwrap();
-        assert_eq!(moved.path, PixelPath::Tiled { edge: 1024, halo: 8 });
+        assert_eq!(
+            moved.path,
+            PixelPath::Tiled {
+                edge: 1024,
+                halo: 8
+            }
+        );
         let no_disk = WorkRequest {
             available_temporary_bytes: 1_500,
             ..export

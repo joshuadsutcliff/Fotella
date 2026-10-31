@@ -34,7 +34,12 @@ use fotella_ui::edit::{EditStore, MetadataChoice};
 use fotella_ui::gallery::{self, Entry, Harness};
 use iced::keyboard::key::Named;
 
-const STAGES: [Stage; 4] = [Stage::Staged, Stage::Published, Stage::Verified, Stage::Complete];
+const STAGES: [Stage; 4] = [
+    Stage::Staged,
+    Stage::Published,
+    Stage::Verified,
+    Stage::Complete,
+];
 
 fn governor() -> MemoryGovernor {
     fotella_core::PerformanceSettings::default()
@@ -52,7 +57,13 @@ fn tempdir(name: &str) -> PathBuf {
 fn tmp_files(dir: &Path) -> usize {
     std::fs::read_dir(dir)
         .unwrap()
-        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".tmp"))
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp")
+        })
         .count()
 }
 
@@ -74,7 +85,8 @@ fn write_png(dir: &Path, name: &str) -> PathBuf {
 /// Picasa writes. Section names are `fotella_edit`'s (`fotella.edit:` and
 /// `fotella.undo:`); the record text is the shape fotella-app's sidecar tests
 /// use.
-const PICASA_WITH_RECORDS: &str = "[Picasa]\r\nname=Trip\r\n[a.png]\r\nstar=yes\r\ncaption=hello\r\n\
+const PICASA_WITH_RECORDS: &str =
+    "[Picasa]\r\nname=Trip\r\n[a.png]\r\nstar=yes\r\ncaption=hello\r\n\
 [fotella.edit:a.png]\r\nexposure=0.5\r\n\
 [fotella.undo:a.png]\r\n0=exposure:0.5:~\r\n\
 [b.png]\r\nstar=yes\r\n\
@@ -85,14 +97,19 @@ const PICASA_WITH_RECORDS: &str = "[Picasa]\r\nname=Trip\r\n[a.png]\r\nstar=yes\
 /// The folder for row 0.1: three photos (one never edited) and the sidecar.
 fn cutover_folder_fixture(name: &str) -> (PathBuf, Vec<PathBuf>) {
     let dir = tempdir(name);
-    let photos = ["a.png", "b.png", "c.png"].map(|n| write_png(&dir, n)).to_vec();
+    let photos = ["a.png", "b.png", "c.png"]
+        .map(|n| write_png(&dir, n))
+        .to_vec();
     std::fs::write(dir.join(PICASA_SIDECAR), PICASA_WITH_RECORDS).unwrap();
     (dir, photos)
 }
 
 fn records_of(photos: &[PathBuf]) -> Vec<StackRecord> {
     let store = SidecarEdits::with_governor(governor());
-    photos.iter().map(|p| store.load_record(p).unwrap()).collect()
+    photos
+        .iter()
+        .map(|p| store.load_record(p).unwrap())
+        .collect()
 }
 
 /// Row 0.1. Acceptance: interrupt cutover, resume it, reopen the result,
@@ -119,8 +136,12 @@ fn row_0_1_interrupted_cutover_resumes_and_records_persist_picasa_untouched() {
             let picasa = std::fs::read(dir.join(PICASA_SIDECAR)).unwrap();
             let original = records_of(&photos);
             assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), picasa);
-            assert!(matches!(&original[0], StackRecord::V1(s) if s.get(OpKind::Exposure) == Some(Op::Exposure(0.5))));
-            assert!(matches!(&original[1], StackRecord::V2(f) if f.get(OpKind::Exposure) == Some(Op::Exposure(1.5))));
+            assert!(
+                matches!(&original[0], StackRecord::V1(s) if s.get(OpKind::Exposure) == Some(Op::Exposure(0.5)))
+            );
+            assert!(
+                matches!(&original[1], StackRecord::V2(f) if f.get(OpKind::Exposure) == Some(Op::Exposure(1.5)))
+            );
 
             // Interrupt: a real save whose cutover fails at `stage`.
             {
@@ -135,11 +156,25 @@ fn row_0_1_interrupted_cutover_resumes_and_records_persist_picasa_untouched() {
                 let mut stack = EditStack::new();
                 stack.set(Op::Exposure(0.25)).unwrap();
                 let err = store.save(&photos[2], &stack).unwrap_err();
-                assert!(err.contains(&format!("stopped at {stage:?}: injected")), "{stage:?}: {err}");
-                assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), picasa, "{stage:?} after fault");
+                assert!(
+                    err.contains(&format!("stopped at {stage:?}: injected")),
+                    "{stage:?}: {err}"
+                );
+                assert_eq!(
+                    std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
+                    picasa,
+                    "{stage:?} after fault"
+                );
                 if stage == Stage::Staged {
-                    assert!(!dir.join(FOTELLA_SIDECAR).exists(), "nothing is published at Staged");
-                    assert_eq!(tmp_files(&dir), 1, "the interrupted publish leaves its temp file");
+                    assert!(
+                        !dir.join(FOTELLA_SIDECAR).exists(),
+                        "nothing is published at Staged"
+                    );
+                    assert_eq!(
+                        tmp_files(&dir),
+                        1,
+                        "the interrupted publish leaves its temp file"
+                    );
                 }
             }
 
@@ -151,19 +186,45 @@ fn row_0_1_interrupted_cutover_resumes_and_records_persist_picasa_untouched() {
             } else {
                 cutover_folder(&dir, &no_fault).unwrap();
             }
-            assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), picasa, "{stage:?} after resume");
-            assert_eq!(tmp_files(&dir), 0, "{stage:?}: no temp file survives the resume");
+            assert_eq!(
+                std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
+                picasa,
+                "{stage:?} after resume"
+            );
+            assert_eq!(
+                tmp_files(&dir),
+                0,
+                "{stage:?}: no temp file survives the resume"
+            );
             if !resume_by_save {
-                assert_eq!(std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap(), want, "{stage:?}");
+                assert_eq!(
+                    std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap(),
+                    want,
+                    "{stage:?}"
+                );
             }
             let fotella = std::fs::read_to_string(dir.join(FOTELLA_SIDECAR)).unwrap();
-            assert!(fotella.contains("[Fotella]\r\ncutover=complete"), "{fotella}");
-            assert!(!fotella.contains("star=") && !fotella.contains("caption") && !fotella.contains(".album"));
+            assert!(
+                fotella.contains("[Fotella]\r\ncutover=complete"),
+                "{fotella}"
+            );
+            assert!(
+                !fotella.contains("star=")
+                    && !fotella.contains("caption")
+                    && !fotella.contains(".album")
+            );
 
             // Reopen with a fresh store: every record is the original.
             let reopened = records_of(&photos);
-            assert_eq!(reopened, original, "{stage:?} resume_by_save={resume_by_save}");
-            assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), picasa, "{stage:?} after reopen");
+            assert_eq!(
+                reopened, original,
+                "{stage:?} resume_by_save={resume_by_save}"
+            );
+            assert_eq!(
+                std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
+                picasa,
+                "{stage:?} after reopen"
+            );
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
@@ -195,8 +256,15 @@ fn row_0_1_a_conflicting_folder_refuses_and_writes_nothing() {
         }])
     );
     assert!(!dir.join(FOTELLA_SIDECAR).exists());
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), files, "nothing else written");
-    assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), picasa.as_bytes());
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        files,
+        "nothing else written"
+    );
+    assert_eq!(
+        std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
+        picasa.as_bytes()
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -237,7 +305,12 @@ impl EditStore for Failing {
         self.check()?;
         self.inner.save(photo, stack)
     }
-    fn export(&self, photo: &Path, stack: &EditStack, metadata: MetadataChoice) -> Result<PathBuf, String> {
+    fn export(
+        &self,
+        photo: &Path,
+        stack: &EditStack,
+        metadata: MetadataChoice,
+    ) -> Result<PathBuf, String> {
         self.inner.export(photo, stack, metadata)
     }
     fn export_saved(&self, photo: &Path, metadata: MetadataChoice) -> Result<PathBuf, String> {
@@ -264,13 +337,22 @@ const PICASA_NATIVE: &str = "[Picasa]\r\nname=Saves\r\n[b.png]\r\nstar=yes\r\nca
 /// Three real PNGs and a Picasa sidecar, and a gallery config over them
 /// wired as main.rs wires it (one governor, the thumbnail loader, the
 /// display path).
-fn three_photo_folder(name: &str, store: Arc<dyn EditStore>) -> (PathBuf, Vec<PathBuf>, gallery::Config) {
+fn three_photo_folder(
+    name: &str,
+    store: Arc<dyn EditStore>,
+) -> (PathBuf, Vec<PathBuf>, gallery::Config) {
     let dir = tempdir(name);
-    let photos: Vec<PathBuf> = ["a.png", "b.png", "c.png"].iter().map(|n| write_png(&dir, n)).collect();
+    let photos: Vec<PathBuf> = ["a.png", "b.png", "c.png"]
+        .iter()
+        .map(|n| write_png(&dir, n))
+        .collect();
     std::fs::write(dir.join(PICASA_SIDECAR), PICASA_NATIVE).unwrap();
     let work = tempdir(&format!("{name}-work"));
     let g = governor();
-    let loader = Arc::new(ThumbLoader::open_with_governor(&work.join("thumbs"), gallery::THUMB_EDGE, g.clone()).unwrap());
+    let loader = Arc::new(
+        ThumbLoader::open_with_governor(&work.join("thumbs"), gallery::THUMB_EDGE, g.clone())
+            .unwrap(),
+    );
     let config = config_for(&photos, loader, store, g);
     (dir, photos, config)
 }
@@ -311,7 +393,10 @@ fn config_for(
 
 /// The exposure a fresh store reads from disk for `photo`.
 fn exposure_on_disk(photo: &Path) -> Option<Op> {
-    match SidecarEdits::with_governor(governor()).load_record(photo).unwrap() {
+    match SidecarEdits::with_governor(governor())
+        .load_record(photo)
+        .unwrap()
+    {
         StackRecord::V1(s) => s.get(OpKind::Exposure),
         StackRecord::V2(f) => f.get(OpKind::Exposure),
         StackRecord::V3(f) => f.get(OpKind::Exposure),
@@ -338,13 +423,21 @@ fn row_0_2_a_failed_save_blocks_arrows_and_escape_until_retry_or_discard() {
         assert_eq!(h.lightbox_index(), Some(1), "{named:?} must not navigate");
         assert!(h.is_dirty(), "{named:?} keeps the dirty state");
     }
-    assert_eq!(exposure_on_disk(&photos[1]), None, "the refused edit is not on disk");
+    assert_eq!(
+        exposure_on_disk(&photos[1]),
+        None,
+        "the refused edit is not on disk"
+    );
     assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), picasa);
     store.fail(false);
     h.retry();
     assert!(!h.is_dirty(), "{}", h.status());
     assert_eq!(h.saved_exposure_live(), Some(0.5));
-    assert_eq!(exposure_on_disk(&photos[1]), Some(Op::Exposure(0.5)), "a fresh store sees the retried save");
+    assert_eq!(
+        exposure_on_disk(&photos[1]),
+        Some(Op::Exposure(0.5)),
+        "a fresh store sees the retried save"
+    );
     assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), picasa);
 
     // Round 2: fail, then Discard.
@@ -358,12 +451,24 @@ fn row_0_2_a_failed_save_blocks_arrows_and_escape_until_retry_or_discard() {
     }
     h.discard();
     assert!(!h.is_dirty());
-    assert_eq!(h.saved_exposure_live(), Some(0.5), "discard reverts to the last saved value");
+    assert_eq!(
+        h.saved_exposure_live(),
+        Some(0.5),
+        "discard reverts to the last saved value"
+    );
     assert_eq!(h.exposure_shown(), Some(0.5));
-    assert_eq!(exposure_on_disk(&photos[1]), Some(Op::Exposure(0.5)), "the discarded edit never reached disk");
+    assert_eq!(
+        exposure_on_disk(&photos[1]),
+        Some(Op::Exposure(0.5)),
+        "the discarded edit never reached disk"
+    );
     store.fail(false);
     h.key(Named::ArrowRight);
-    assert_eq!(h.lightbox_index(), Some(2), "ArrowRight navigates once resolved");
+    assert_eq!(
+        h.lightbox_index(),
+        Some(2),
+        "ArrowRight navigates once resolved"
+    );
     assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), picasa);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -375,7 +480,8 @@ fn row_0_2_a_failed_save_blocks_arrows_and_escape_until_retry_or_discard() {
 fn row_0_3_window_close_and_menu_exit_wait_for_retry_or_discard() {
     for (via_menu, retry) in [(true, true), (false, false), (true, false), (false, true)] {
         let store = Failing::new();
-        let (dir, photos, config) = three_photo_folder(&format!("exit-{via_menu}-{retry}"), store.clone());
+        let (dir, photos, config) =
+            three_photo_folder(&format!("exit-{via_menu}-{retry}"), store.clone());
         let picasa = std::fs::read(dir.join(PICASA_SIDECAR)).unwrap();
         let mut h = Harness::new(config);
         h.open(1);
@@ -387,17 +493,27 @@ fn row_0_3_window_close_and_menu_exit_wait_for_retry_or_discard() {
         } else {
             h.window_close();
         }
-        assert!(!h.exit_issued(), "menu={via_menu}: the exit waits for the choice");
+        assert!(
+            !h.exit_issued(),
+            "menu={via_menu}: the exit waits for the choice"
+        );
         assert!(h.is_dirty(), "menu={via_menu}");
         if retry {
             store.fail(false);
             h.retry();
-            assert_eq!(exposure_on_disk(&photos[1]), Some(Op::Exposure(0.5)), "saved before exit");
+            assert_eq!(
+                exposure_on_disk(&photos[1]),
+                Some(Op::Exposure(0.5)),
+                "saved before exit"
+            );
         } else {
             h.discard();
             assert_eq!(exposure_on_disk(&photos[1]), None, "discarded, not saved");
         }
-        assert!(h.exit_issued(), "menu={via_menu} retry={retry}: the choice completes the exit");
+        assert!(
+            h.exit_issued(),
+            "menu={via_menu} retry={retry}: the choice completes the exit"
+        );
         assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), picasa);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -429,7 +545,8 @@ fn worker() -> PathBuf {
 }
 
 fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
-    for e in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("cannot list {}: {e}", dir.display())) {
+    for e in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("cannot list {}: {e}", dir.display()))
+    {
         let p = e.unwrap().path();
         if p.is_dir() {
             files_under(&p, out);
@@ -461,7 +578,10 @@ fn raw_input(family: &str) -> PathBuf {
     files_under(&corpus, &mut all);
     let pick = all
         .into_iter()
-        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(family)))
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(family))
+        })
         .min_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(u64::MAX))
         .unwrap_or_else(|| panic!("the RAW corpus {} has no .{family} file", corpus.display()));
     println!(
@@ -510,19 +630,37 @@ fn edit_and_restart(family: &str, tag: &str) -> (PathBuf, PathBuf, PathBuf) {
         let a = app(&photo, &work);
         let mut h = Harness::new(a.config.clone());
         h.open(0);
-        assert!(h.record_is_v2_editable(), "{family}: the RAW opens as an editable V2 record: {}", h.status());
+        assert!(
+            h.record_is_v2_editable(),
+            "{family}: the RAW opens as an editable V2 record: {}",
+            h.status()
+        );
         h.set_exposure(1.0);
-        assert!(!h.is_dirty(), "{family}: the save succeeded: {}", h.status());
+        assert!(
+            !h.is_dirty(),
+            "{family}: the save succeeded: {}",
+            h.status()
+        );
         assert_eq!(h.saved_exposure_live(), Some(1.0));
     }
     // RESTART: harness, store, RAW route and loader are all dropped above.
     let a = app(&photo, &work);
     let mut h = Harness::new(a.config.clone());
     h.open(0);
-    assert!(h.record_is_v2_editable(), "{family}: reopened V2 record is editable: {}", h.status());
-    assert_eq!(h.saved_exposure_live(), Some(1.0), "{family}: the exposure came back from disk");
+    assert!(
+        h.record_is_v2_editable(),
+        "{family}: reopened V2 record is editable: {}",
+        h.status()
+    );
+    assert_eq!(
+        h.saved_exposure_live(),
+        Some(1.0),
+        "{family}: the exposure came back from disk"
+    );
     match a.edits.load_record(&photo).unwrap() {
-        StackRecord::V2(f) => assert_eq!(f.get(OpKind::Exposure), Some(Op::Exposure(1.0)), "{family}"),
+        StackRecord::V2(f) => {
+            assert_eq!(f.get(OpKind::Exposure), Some(Op::Exposure(1.0)), "{family}")
+        }
         other => panic!("{family}: the saved record is not version 2: {other:?}"),
     }
     (album, work, photo)
@@ -542,7 +680,12 @@ fn restart_and_export(family: &str) {
     assert!(preview.base.width > 0 && preview.base.height > 0);
     let out = a.edits.export_saved(&photo, MetadataChoice::Strip).unwrap();
     let written = fotella_image::decode_file(&out).unwrap();
-    println!("{family}: export {} is {} x {}", out.display(), written.width, written.height);
+    println!(
+        "{family}: export {} is {} x {}",
+        out.display(),
+        written.width,
+        written.height
+    );
     assert!(written.width > 0 && written.height > 0);
     let _ = std::fs::remove_dir_all(&album);
     let _ = std::fs::remove_dir_all(&work);
@@ -580,7 +723,14 @@ fn mae(preview: (u32, u32, &[u8]), export: &fotella_image::DecodedImage) -> f64 
     let img = image::RgbaImage::from_raw(export.width, export.height, export.rgba.clone()).unwrap();
     let small = image::imageops::resize(&img, pw, ph, image::imageops::FilterType::Triangle);
     let mut sum = 0u64;
-    for (a, b) in small.as_raw().chunks_exact(4).zip(prgba.chunks_exact(4)) {
+    // [claude-code 2026-10-31] as_chunks::<4> (clippy::chunks_exact_to_as_chunks)
+    for (a, b) in small
+        .as_raw()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(prgba.as_chunks::<4>().0.iter())
+    {
         for c in 0..3 {
             sum += u64::from(a[c].abs_diff(b[c]));
         }
@@ -606,17 +756,30 @@ fn pixel_check(family: &str) {
     let a = app(&photo, &work);
     let preview = gallery::preview_headless(a.config.clone(), 0)
         .unwrap_or_else(|e| panic!("{family}: the V2 preview did not render: {e}"));
-    let edited = fotella_image::decode_file(a.edits.export_saved(&photo, MetadataChoice::Strip).unwrap()).unwrap();
+    let edited =
+        fotella_image::decode_file(a.edits.export_saved(&photo, MetadataChoice::Strip).unwrap())
+            .unwrap();
     // The control: the same RAW, unedited, in a fresh album.
     let (c_album, c_work, c_photo) = album_with(family, "control");
     let c = app(&c_photo, &c_work);
-    let unedited = fotella_image::decode_file(c.edits.export_saved(&c_photo, MetadataChoice::Strip).unwrap()).unwrap();
+    let unedited = fotella_image::decode_file(
+        c.edits
+            .export_saved(&c_photo, MetadataChoice::Strip)
+            .unwrap(),
+    )
+    .unwrap();
     let (pw, ph, prgba) = preview_pixels(&preview);
     let check = mae((pw, ph, &prgba), &edited);
     let control = mae((pw, ph, &prgba), &unedited);
     println!("{family}: MAE edited preview vs edited export {check:.3}; control vs unedited export {control:.3}");
-    assert!(control >= 12.0, "{family}: the control does not separate: {control:.3}");
-    assert!(check <= 4.0, "{family}: preview and export differ: {check:.3}");
+    assert!(
+        control >= 12.0,
+        "{family}: the control does not separate: {control:.3}"
+    );
+    assert!(
+        check <= 4.0,
+        "{family}: preview and export differ: {check:.3}"
+    );
     for d in [&album, &work, &c_album, &c_work] {
         let _ = std::fs::remove_dir_all(d);
     }
@@ -677,7 +840,11 @@ fn v1_export_low_memory_refuses_without_partial() {
         err.contains("exceeds the") && err.contains("byte budget"),
         "the refusal is the typed memory budget error: {err}"
     );
-    assert_eq!(listing(&dir), before, "a refused export creates no path: {err}");
+    assert_eq!(
+        listing(&dir),
+        before,
+        "a refused export creates no path: {err}"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -698,11 +865,20 @@ fn v1_export_lease_preserves_bytes() {
     let d = fotella_image::decode_file(&photo).unwrap();
     let source_id = fotella_edit::source_fingerprint(&photo).unwrap_or(0);
     let (w, h, rgba) = fotella_edit::apply(&stack, d.width, d.height, &d.rgba, source_id);
-    let (w2, h2, rgba2) = fotella_edit::render::apply(&stack, d.width, d.height, &d.rgba, source_id);
-    assert_eq!((w, h, &rgba), (w2, h2, &rgba2), "the two frozen entry points agree");
+    let (w2, h2, rgba2) =
+        fotella_edit::render::apply(&stack, d.width, d.height, &d.rgba, source_id);
+    assert_eq!(
+        (w, h, &rgba),
+        (w2, h2, &rgba2),
+        "the two frozen entry points agree"
+    );
     assert_eq!((got.width, got.height), (w, h));
     assert_eq!(got.rgba, rgba, "the export is the frozen V1 render");
-    assert_eq!(governor.snapshot().active_bytes, 0, "both leases are released");
+    assert_eq!(
+        governor.snapshot().active_bytes,
+        0,
+        "both leases are released"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -711,7 +887,12 @@ fn v1_export_lease_preserves_bytes() {
 fn crop_straighten_v2() -> StackRecord {
     StackRecord::V2(
         fotella_edit::FloatStack::from_ops([
-            Op::Crop(fotella_edit::CropRect { x: 0.1, y: 0.1, w: 0.6, h: 0.6 }),
+            Op::Crop(fotella_edit::CropRect {
+                x: 0.1,
+                y: 0.1,
+                w: 0.6,
+                h: 0.6,
+            }),
             Op::Straighten(5.0),
         ])
         .unwrap(),
@@ -730,7 +911,10 @@ fn crop_straighten_migration_is_idempotent() {
 
     let store = SidecarEdits::with_governor(governor());
     let migrated = fotella_edit::migrate_final_crop(&crop_straighten_v2(), 48, 32).unwrap();
-    assert!(matches!(migrated, StackRecord::V3(_)), "first migration yields V3");
+    assert!(
+        matches!(migrated, StackRecord::V3(_)),
+        "first migration yields V3"
+    );
     let crop_of_v2 = match crop_straighten_v2() {
         StackRecord::V2(s) => match s.get(fotella_edit::OpKind::Crop) {
             Some(Op::Crop(r)) => r,
@@ -752,13 +936,24 @@ fn crop_straighten_migration_is_idempotent() {
 
     let fresh = SidecarEdits::with_governor(governor());
     let reopened = fresh.load_record(&photo).unwrap();
-    assert!(matches!(reopened, StackRecord::V3(_)), "the reopened record is V3");
+    assert!(
+        matches!(reopened, StackRecord::V3(_)),
+        "the reopened record is V3"
+    );
     let again = fotella_edit::migrate_final_crop(&reopened, 48, 32).unwrap();
-    assert_eq!(crop_of_v3(&again), mapped, "a second migration leaves the mapped crop unchanged");
+    assert_eq!(
+        crop_of_v3(&again),
+        mapped,
+        "a second migration leaves the mapped crop unchanged"
+    );
     fresh.save_record(&photo, &again).unwrap();
     let second = std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap();
     assert_eq!(first, second, "a second migration and save is byte-stable");
-    assert_eq!(std::fs::read(&picasa).unwrap(), picasa_before, ".picasa.ini is untouched");
+    assert_eq!(
+        std::fs::read(&picasa).unwrap(),
+        picasa_before,
+        ".picasa.ini is untouched"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -780,8 +975,11 @@ fn saved_grain_survives_folder_move() {
     std::fs::create_dir_all(&before_dir).unwrap();
     let photo = write_png(&before_dir, "a.png");
     let record = StackRecord::V2(fotella_edit::FloatStack::from_ops([grain(0x5eed)]).unwrap());
-    SidecarEdits::with_governor(governor()).save_record(&photo, &record).unwrap();
-    let id_before = fotella_edit::source_identity(&record, &photo).expect("the photo has an identity");
+    SidecarEdits::with_governor(governor())
+        .save_record(&photo, &record)
+        .unwrap();
+    let id_before =
+        fotella_edit::source_identity(&record, &photo).expect("the photo has an identity");
     let first = SidecarEdits::with_governor(governor())
         .export_saved(&photo, MetadataChoice::Strip)
         .unwrap();
@@ -794,9 +992,16 @@ fn saved_grain_survives_folder_move() {
     let moved = after_dir.join("a.png");
     let fresh = SidecarEdits::with_governor(governor());
     let reopened = fresh.load_record(&moved).unwrap();
-    assert!(matches!(reopened, StackRecord::V2(_)), "the moved record reopens as V2");
-    let id_after = fotella_edit::source_identity(&reopened, &moved).expect("the moved photo has an identity");
-    assert_eq!(id_after, id_before, "the record-selected identity survives the move");
+    assert!(
+        matches!(reopened, StackRecord::V2(_)),
+        "the moved record reopens as V2"
+    );
+    let id_after =
+        fotella_edit::source_identity(&reopened, &moved).expect("the moved photo has an identity");
+    assert_eq!(
+        id_after, id_before,
+        "the record-selected identity survives the move"
+    );
     assert_ne!(
         fotella_edit::source_fingerprint(&moved),
         fotella_edit::source_fingerprint(&photo),
@@ -813,7 +1018,10 @@ fn saved_grain_survives_folder_move() {
     let second = fresh.export_saved(&moved, MetadataChoice::Strip).unwrap();
     let second = fotella_image::decode_file(&second).unwrap();
     assert_eq!((second.width, second.height), (first.width, first.height));
-    assert!(second.rgba == first.rgba, "the grain bytes survive the folder move");
+    assert!(
+        second.rgba == first.rgba,
+        "the grain bytes survive the folder move"
+    );
     let plain = fotella_image::decode_file(&moved).unwrap();
     assert!(plain.rgba != second.rgba, "the grain changes the render");
     std::fs::remove_dir_all(&root).ok();
@@ -827,7 +1035,9 @@ fn legacy_v1_grain_bytes_stay_frozen() {
     let photo = write_png(&dir, "a.png");
     let mut stack = EditStack::new();
     stack.set(grain(0x5eed)).unwrap();
-    SidecarEdits::with_governor(governor()).save(&photo, &stack).unwrap();
+    SidecarEdits::with_governor(governor())
+        .save(&photo, &stack)
+        .unwrap();
     let sidecar_before = std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap();
 
     let fresh = SidecarEdits::with_governor(governor());
@@ -836,14 +1046,21 @@ fn legacy_v1_grain_bytes_stay_frozen() {
         panic!("the legacy record reopens as V1, got {record:?}");
     };
     let id = fotella_edit::source_identity(&record, &photo);
-    assert_eq!(id, fotella_edit::source_fingerprint(&photo), "V1 selects the path-derived identity");
+    assert_eq!(
+        id,
+        fotella_edit::source_fingerprint(&photo),
+        "V1 selects the path-derived identity"
+    );
     let out = fresh.export_saved(&photo, MetadataChoice::Strip).unwrap();
     let got = fotella_image::decode_file(&out).unwrap();
 
     let d = fotella_image::decode_file(&photo).unwrap();
     let (w, h, frozen) = fotella_edit::apply(reopened, d.width, d.height, &d.rgba, id.unwrap_or(0));
     assert_eq!((got.width, got.height), (w, h));
-    assert!(got.rgba == frozen, "the export is the frozen V1 byte vector");
+    assert!(
+        got.rgba == frozen,
+        "the export is the frozen V1 byte vector"
+    );
     assert!(frozen != d.rgba, "the grain changes the render");
     assert_eq!(
         std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap(),
@@ -869,7 +1086,8 @@ fn crop_straighten_reopens_with_final_crop() {
     let preview_of = |record: &StackRecord| -> (u32, u32, Vec<u8>) {
         let g = MemoryGovernor::new(1 << 30).unwrap();
         let d = fotella_image::decode_file(&photo).unwrap();
-        let mut source = fotella_image::tiled::Srgb8TileSource::new(d.width, d.height, &d.rgba).unwrap();
+        let mut source =
+            fotella_image::tiled::Srgb8TileSource::new(d.width, d.height, &d.rgba).unwrap();
         let work = fotella_edit::FloatWork {
             record,
             source: &source,
@@ -880,7 +1098,8 @@ fn crop_straighten_reopens_with_final_crop() {
         };
         let plan = fotella_edit::plan_float_work(&work, &g).unwrap();
         let source_id = fotella_edit::source_identity(record, &photo).unwrap_or(0);
-        let done = fotella_edit::execute_plan(record, &plan, &mut source, source_id, &g, None).unwrap();
+        let done =
+            fotella_edit::execute_plan(record, &plan, &mut source, source_id, &g, None).unwrap();
         let fotella_edit::Output::Image(leased) = done.output else {
             panic!("an interactive plan renders a contiguous frame");
         };
@@ -898,26 +1117,49 @@ fn crop_straighten_reopens_with_final_crop() {
 
     let fresh = SidecarEdits::with_governor(governor());
     let record = fresh.load_record(&photo).unwrap();
-    assert!(matches!(record, StackRecord::V3(_)), "the reopened record is V3");
+    assert!(
+        matches!(record, StackRecord::V3(_)),
+        "the reopened record is V3"
+    );
     assert_eq!(record, migrated, "the reopened record is the saved one");
 
     let (pw, ph, preview) = preview_of(&record);
     // The export name is the first free `-fotella` slot, so the second
     // export lands beside the first rather than over it.
     let out = fresh.export_saved(&photo, MetadataChoice::Strip).unwrap();
-    assert_ne!(out, out_before, "the two exports are written to distinct paths");
+    assert_ne!(
+        out, out_before,
+        "the two exports are written to distinct paths"
+    );
     let exported = fotella_image::decode_file(&out).unwrap();
 
-    assert_eq!((pw, ph), (pre_pw, pre_ph), "the preview frame is stable across the reopen");
-    assert!(preview == pre_preview, "the preview bytes are stable across the reopen");
+    assert_eq!(
+        (pw, ph),
+        (pre_pw, pre_ph),
+        "the preview frame is stable across the reopen"
+    );
+    assert!(
+        preview == pre_preview,
+        "the preview bytes are stable across the reopen"
+    );
     assert_eq!(
         (exported.width, exported.height),
         (exported_before.width, exported_before.height),
         "the export frame is stable across the reopen"
     );
-    assert!(exported.rgba == exported_before.rgba, "the export bytes are stable across the reopen");
-    assert_eq!((exported.width, exported.height), (pw, ph), "preview and export share the final frame");
-    assert!(pw < 48 && ph < 32, "the final crop shrinks the frame: {pw}x{ph}");
+    assert!(
+        exported.rgba == exported_before.rgba,
+        "the export bytes are stable across the reopen"
+    );
+    assert_eq!(
+        (exported.width, exported.height),
+        (pw, ph),
+        "preview and export share the final frame"
+    );
+    assert!(
+        pw < 48 && ph < 32,
+        "the final crop shrinks the frame: {pw}x{ph}"
+    );
     for (x, y) in [(0, 0), (pw - 1, 0), (0, ph - 1), (pw - 1, ph - 1)] {
         let a = exported.rgba[((y * pw + x) * 4 + 3) as usize];
         assert_eq!(a, 255, "final-crop corner ({x}, {y}) is opaque");
@@ -937,7 +1179,10 @@ fn trash_gallery(name: &str) -> (PathBuf, PathBuf, PathBuf, Harness) {
     std::fs::create_dir_all(&bin).unwrap();
     let work = tempdir(&format!("{name}-work"));
     let g = governor();
-    let loader = Arc::new(ThumbLoader::open_with_governor(&work.join("thumbs"), gallery::THUMB_EDGE, g.clone()).unwrap());
+    let loader = Arc::new(
+        ThumbLoader::open_with_governor(&work.join("thumbs"), gallery::THUMB_EDGE, g.clone())
+            .unwrap(),
+    );
     let store: Arc<dyn EditStore> = Arc::new(SidecarEdits::with_governor(g.clone()));
     let mut h = Harness::new(config_for(std::slice::from_ref(&photo), loader, store, g));
     h.trash_into(bin.clone());
@@ -951,15 +1196,28 @@ fn restore_conflict_keeps_both_files_and_undo() {
     let (dir, photo, trashed, mut h) = trash_gallery("restore-conflict");
     let source_bytes = std::fs::read(&photo).unwrap();
     h.trash(0);
-    assert!(!photo.exists() && trashed.exists(), "the photo moved to the bin");
+    assert!(
+        !photo.exists() && trashed.exists(),
+        "the photo moved to the bin"
+    );
     assert_eq!(h.undo_len(), 1);
     std::fs::write(&photo, b"a different file now lives here").unwrap();
     let dest_bytes = std::fs::read(&photo).unwrap();
 
-    let err = h.undo_restore().expect_err("restore over an existing file must fail");
+    let err = h
+        .undo_restore()
+        .expect_err("restore over an existing file must fail");
     println!("restore conflict: {err}");
-    assert_eq!(std::fs::read(&trashed).unwrap(), source_bytes, "the trashed file keeps its bytes");
-    assert_eq!(std::fs::read(&photo).unwrap(), dest_bytes, "the destination keeps its bytes");
+    assert_eq!(
+        std::fs::read(&trashed).unwrap(),
+        source_bytes,
+        "the trashed file keeps its bytes"
+    );
+    assert_eq!(
+        std::fs::read(&photo).unwrap(),
+        dest_bytes,
+        "the destination keeps its bytes"
+    );
     assert_eq!(h.undo_len(), 1, "the undo entry is kept");
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -971,11 +1229,19 @@ fn restore_success_consumes_undo() {
     let (dir, photo, trashed, mut h) = trash_gallery("restore-ok");
     let source_bytes = std::fs::read(&photo).unwrap();
     h.trash(0);
-    assert!(!photo.exists() && trashed.exists(), "the photo moved to the bin");
+    assert!(
+        !photo.exists() && trashed.exists(),
+        "the photo moved to the bin"
+    );
     assert_eq!(h.undo_len(), 1);
 
-    h.undo_restore().expect("restore to an absent destination succeeds");
-    assert_eq!(std::fs::read(&photo).unwrap(), source_bytes, "the destination has the source bytes");
+    h.undo_restore()
+        .expect("restore to an absent destination succeeds");
+    assert_eq!(
+        std::fs::read(&photo).unwrap(),
+        source_bytes,
+        "the destination has the source bytes"
+    );
     assert!(!trashed.exists(), "the trashed source is gone");
     assert_eq!(h.undo_len(), 0, "the undo entry is consumed");
     std::fs::remove_dir_all(&dir).ok();

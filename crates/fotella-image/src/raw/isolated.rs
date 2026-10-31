@@ -19,8 +19,8 @@ use super::wire::read_frame;
 use fotella_core::{MemoryGovernor, MemoryKind, MemoryLease};
 
 use super::{
-    decode_reservation, decoder_hint, probe_reservation, DecoderIdentity, RawDecodeError,
-    RawFrame, RawProbeRecord, ReservationEvidence, SAMPLER_OVERSHOOT_BYTES,
+    decode_reservation, decoder_hint, probe_reservation, DecoderIdentity, RawDecodeError, RawFrame,
+    RawProbeRecord, ReservationEvidence, SAMPLER_OVERSHOOT_BYTES,
 };
 
 /// Resource limits for one worker run.
@@ -138,7 +138,10 @@ impl LeasedRawFrame {
     /// leased frame without launching the worker.
     #[cfg(test)]
     pub(crate) fn from_parts_for_test(frame: RawFrame, lease: MemoryLease) -> Self {
-        Self { frame, _lease: lease }
+        Self {
+            frame,
+            _lease: lease,
+        }
     }
 }
 
@@ -185,6 +188,34 @@ impl IsolatedRawDecoder {
     /// and diagnostics.
     pub fn memory_governor(&self) -> MemoryGovernor {
         self.governor.clone()
+    }
+
+    /// The largest resident-set ceiling this supervisor enforces on a managed
+    /// decode: the decode lease (at most the governor's whole budget, since
+    /// admission refuses more) plus [`SAMPLER_OVERSHOOT_BYTES`], the same sum
+    /// `supervise_managed` computes as `hard_ceiling` for a real lease.
+    /// [claude-code 2026-10-31]
+    pub fn max_hard_ceiling_bytes(&self) -> u64 {
+        self.governor
+            .budget_bytes()
+            .saturating_add(SAMPLER_OVERSHOOT_BYTES)
+    }
+
+    /// The worker-RSS capability as this supervisor sees it: the ceiling is
+    /// [`Self::max_hard_ceiling_bytes`], and the measurement comes from the
+    /// supervisor's own `resident_bytes` reader through [`worker_rss_report`],
+    /// not a second reader. No worker runs until a decode is asked for, so
+    /// the reader is exercised on this (the supervising) process: an
+    /// Available report proves the reader the ceiling depends on works here,
+    /// and its `measured_bytes` is this process's resident set, not a
+    /// worker's. Where there is no reader the report is `Unsupported` and the
+    /// ceiling is not enforced. [claude-code 2026-10-31]
+    pub fn rss_capability(
+        &self,
+    ) -> fotella_core::platform_capability::CapabilityReport<
+        fotella_core::platform_capability::RssCeiling,
+    > {
+        worker_rss_report(std::process::id(), self.max_hard_ceiling_bytes())
     }
 
     /// The engine name recorded in develop recipes.
@@ -237,10 +268,11 @@ impl IsolatedRawDecoder {
                 limit: self.limits.max_file_bytes,
             });
         }
-        self.supervise_managed(path, bytes).map(|(frame, mut report)| {
-            report.decode_run = Some(run);
-            (frame, report)
-        })
+        self.supervise_managed(path, bytes)
+            .map(|(frame, mut report)| {
+                report.decode_run = Some(run);
+                (frame, report)
+            })
     }
 
     fn supervise_managed(
@@ -848,7 +880,69 @@ fn resident_bytes(pid: u32) -> Option<u64> {
     resident.checked_mul(page)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+/// Windows: the working set is the resident set. `PROCESS_QUERY_LIMITED_INFORMATION`
+/// is enough for `K32GetProcessMemoryInfo` on a child this process spawned, and
+/// asks for far less than `PROCESS_QUERY_INFORMATION`, so it still works on a
+/// worker that dropped privileges. Any failure (no such pid, access denied)
+/// is `None`, which the callers already treat as "no sample this tick".
+/// [claude-code 2026-10-31]
+#[cfg(windows)]
+fn resident_bytes(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    // SAFETY: OpenProcess takes plain integers; a null handle is the failure
+    // value and is checked before use.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    // SAFETY: PROCESS_MEMORY_COUNTERS is plain integers, so all-zero is valid.
+    let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+    counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    // SAFETY: `handle` is a live process handle and `counters` is a live,
+    // correctly sized struct whose `cb` states its size.
+    let ok = unsafe { K32GetProcessMemoryInfo(handle, &mut counters, counters.cb) };
+    // SAFETY: `handle` came from OpenProcess above and is closed exactly once.
+    unsafe { CloseHandle(handle) };
+    (ok != 0).then_some(counters.WorkingSetSize as u64)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn resident_bytes(_pid: u32) -> Option<u64> {
     None
+}
+
+/// Which reader `resident_bytes` is on this OS, for the capability report.
+const RSS_SOURCE: &str = if cfg!(target_os = "macos") {
+    "proc_pidinfo"
+} else if cfg!(target_os = "linux") {
+    "proc_statm"
+} else if cfg!(windows) {
+    "K32GetProcessMemoryInfo"
+} else {
+    "none"
+};
+
+/// The worker-RSS capability for `pid` as a typed report. `ceiling_bytes` is
+/// what the caller enforces for that worker: the decode lease's bytes plus
+/// [`SAMPLER_OVERSHOOT_BYTES`], exactly the `hard_ceiling` the supervisor
+/// computes. This reuses the supervisor's own reader rather than a second
+/// one, so the report says what enforcement sees. On an OS with no reader the
+/// report is Unsupported (the ceiling is then not enforced), never a silent
+/// zero; a reader that fails on a supported OS is Failed.
+/// [claude-code 2026-10-31]
+pub fn worker_rss_report(
+    pid: u32,
+    ceiling_bytes: u64,
+) -> fotella_core::platform_capability::CapabilityReport<
+    fotella_core::platform_capability::RssCeiling,
+> {
+    let read = move || resident_bytes(pid);
+    let has_reader = cfg!(any(target_os = "macos", target_os = "linux", windows));
+    let reader: Option<&dyn Fn() -> Option<u64>> = if has_reader { Some(&read) } else { None };
+    fotella_core::platform_capability::rss_report(ceiling_bytes, RSS_SOURCE, reader)
 }

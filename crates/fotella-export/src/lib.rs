@@ -624,7 +624,11 @@ pub fn metadata_lease_bytes(
         .and_then(|mut f| f.read_exact(&mut signature))
         .is_ok()
         && signature == PNG_SIGNATURE;
-    let inflate = if is_png { MAX_INFLATED_XMP_BYTES + 1 } else { 0 };
+    let inflate = if is_png {
+        MAX_INFLATED_XMP_BYTES + 1
+    } else {
+        0
+    };
     file.checked_mul(6)
         .and_then(|b| b.checked_add(2 * inflate))
         .and_then(|b| b.checked_add(JPEG_XMP_SEGMENT_MAX + profile + METADATA_PARSER_STATE_BYTES))
@@ -812,11 +816,7 @@ struct RowConverter<'a> {
 }
 
 impl<'a> RowConverter<'a> {
-    fn new(
-        width: u32,
-        transform: &'a Transform,
-        read_row: &'a mut RowReader<'a>,
-    ) -> Self {
+    fn new(width: u32, transform: &'a Transform, read_row: &'a mut RowReader<'a>) -> Self {
         let w = width as usize;
         Self {
             transform,
@@ -1104,7 +1104,11 @@ fn write_jpeg_stream(
     }
     append_jpeg_iptc_segments(&mut insert, &metadata.iptc)?;
     append_jpeg_icc_segments(&mut insert, output_profile().icc_bytes())?;
-    debug_assert_eq!(insert.len(), insert.capacity(), "the leased insert size is exact");
+    debug_assert_eq!(
+        insert.len(),
+        insert.capacity(),
+        "the leased insert size is exact"
+    );
     let mut writer = AfterSoi {
         out: std::io::BufWriter::new(file),
         insert,
@@ -1425,7 +1429,8 @@ fn read_png_icc(png: &[u8]) -> Result<Option<IccProfile>, &'static str> {
 /// first so the result is allocated once at its exact size: the parse holds
 /// the payload copies and their vector headers and nothing else.
 fn read_jpeg_iptc(jpeg: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
-    let is_iptc = |marker: u8, payload: &[u8]| marker == 0xed && payload.starts_with(JPEG_IPTC_HEADER);
+    let is_iptc =
+        |marker: u8, payload: &[u8]| marker == 0xed && payload.starts_with(JPEG_IPTC_HEADER);
     let mut count = 0;
     for_each_jpeg_segment(jpeg, |marker, payload| {
         count += usize::from(is_iptc(marker, payload));
@@ -2678,7 +2683,7 @@ mod tests {
             ExportFormat::Png,
             &output,
             MetadataPolicy::Strip(&source),
-                &governor(),
+            &governor(),
         )
         .unwrap();
         assert_eq!(
@@ -2753,7 +2758,7 @@ mod tests {
             ExportFormat::Png,
             &linear_out,
             MetadataPolicy::CarryFrom(&source),
-                &governor(),
+            &governor(),
         )
         .unwrap();
         assert_eq!(record.input_profile, None);
@@ -2862,7 +2867,7 @@ mod tests {
                     format,
                     path,
                     MetadataPolicy::Strip(&source),
-                &governor(),
+                    &governor(),
                 )
                 .unwrap();
             }
@@ -2990,18 +2995,25 @@ mod tests {
             let descriptive = read_descriptive(source, &bytes, policy).unwrap();
             let buffered = dir.join(&format!("buffered.{ext}"));
             write_encoded(w, h, &rgba, format, &buffered, &descriptive).unwrap();
-            let (got, want) = (std::fs::read(&streamed).unwrap(), std::fs::read(&buffered).unwrap());
+            let (got, want) = (
+                std::fs::read(&streamed).unwrap(),
+                std::fs::read(&buffered).unwrap(),
+            );
             assert_exif_date(&streamed);
             assert_eq!(read_xmp(&streamed).as_deref(), Some(XMP_PACKET));
             assert_eq!(read_icc(&streamed), Some(srgb_profile()));
             match format {
                 ExportFormat::Jpeg => {
                     assert_eq!(read_iptc(&streamed), vec![IPTC_PAYLOAD.to_vec()]);
-                    assert!(got == want, "streamed JPEG differs from the buffered writer");
+                    assert!(
+                        got == want,
+                        "streamed JPEG differs from the buffered writer"
+                    );
                 }
                 ExportFormat::Png => {
                     assert_eq!(chunks(&got), chunks(&want));
-                    let decode = |p: &Path| ImageReader::open(p).unwrap().decode().unwrap().to_rgba8();
+                    let decode =
+                        |p: &Path| ImageReader::open(p).unwrap().decode().unwrap().to_rgba8();
                     assert_eq!(decode(&streamed).into_raw(), rgba);
                     assert_eq!(decode(&buffered).into_raw(), rgba);
                 }

@@ -21,8 +21,7 @@ pub mod wire;
 
 pub use develop::{
     develop, develop_as_shot, develop_as_shot_tiled, develop_tiled, plan, Demosaic, DevelopError,
-    RawTileSource,
-    MatrixRule, RawDevelopRecipe, WhiteBalanceSource, RAW_RECIPE_VERSION,
+    MatrixRule, RawDevelopRecipe, RawTileSource, WhiteBalanceSource, RAW_RECIPE_VERSION,
 };
 pub use isolated::{
     last_decode_run, IsolatedRawDecoder, LeasedRawFrame, WorkerLimits, WorkerReport,

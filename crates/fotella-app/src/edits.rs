@@ -139,6 +139,10 @@ impl SidecarEdits {
     /// Call `hook` at each stage of every folder cutover this store runs. An
     /// `Err` stops the cutover there as a crash would, and the save that ran
     /// it fails with that reason. For fault-injection tests.
+    // [claude-code 2026-10-31] Only tests call this (the unit tests here and
+    // tests/phase0_integrity_e2e.rs through lib.rs), so the binary target
+    // sees it unused; cfg(test) would hide it from the integration test.
+    #[allow(dead_code)]
     pub fn with_fault(mut self, hook: Arc<FaultHook>) -> SidecarEdits {
         self.fault = Some(hook);
         self
@@ -157,7 +161,11 @@ impl SidecarEdits {
     ) -> Result<PathBuf, String> {
         use fotella_image::tiled::TileSource;
         if metadata == MetadataChoice::Keep {
-            return Err(format!("{}: {}", photo.display(), RawExportRefusal::KeepMetadata));
+            return Err(format!(
+                "{}: {}",
+                photo.display(),
+                RawExportRefusal::KeepMetadata
+            ));
         }
         let raw = self.raw.as_ref().ok_or_else(|| {
             format!(
@@ -183,7 +191,11 @@ impl SidecarEdits {
                 .as_ref()
                 .map_err(|e| format!("{}: {e}", photo.display()))?,
         };
-        let recipe_from = if stored.is_some() { "the record's stored recipe" } else { "the as-shot recipe" };
+        let recipe_from = if stored.is_some() {
+            "the record's stored recipe"
+        } else {
+            "the as-shot recipe"
+        };
         let note = shared.note(&format!(
             "rendered at full resolution for export by the version 2 executor from {recipe_from}"
         ));
@@ -196,53 +208,57 @@ impl SidecarEdits {
             gpu: Err("export runs the canonical CPU kernels"),
             cost: fotella_edit::backend::NO_COST_MODEL,
         };
-        let written = write_export(photo, |out, format, policy| {
-            let failed = |e: fotella_edit::EditError| match e {
-                fotella_edit::EditError::ExportDestinationExists { .. } => Attempt::Exists,
-                other => Attempt::Failed(other.to_string()),
-            };
-            let mut source = fotella_image::RawTileSource::new(frame, recipe)
-                .map_err(|e| Attempt::Failed(e.to_string()))?;
-            let camera = fotella_image::SourceColour::CameraMatrix;
-            let target = fotella_edit::ExportTarget {
-                format,
-                path: out,
-                source_colour: &camera,
-                metadata: policy,
-            };
-            let plan = {
-                let work = fotella_edit::FloatWork {
-                    record,
-                    source: &source as &dyn TileSource,
-                    retained_bytes: shared.source.leased_bytes(),
-                    interactive: false,
-                    export: Some(target.shape().map_err(failed)?),
-                    available_temporary_bytes: measured.unwrap_or(0),
+        let written = write_export(
+            photo,
+            |out, format, policy| {
+                let failed = |e: fotella_edit::EditError| match e {
+                    fotella_edit::EditError::ExportDestinationExists { .. } => Attempt::Exists,
+                    other => Attempt::Failed(other.to_string()),
                 };
-                fotella_edit::plan_float_work(&work, &self.governor)
-                    .map_err(|e| match e {
-                        fotella_edit::EditError::Memory(m) => {
-                            fotella_edit::EditError::Memory(fotella_core::disk_refusal(measured, m))
-                        }
-                        other => other,
-                    })
-                    .map_err(failed)?
-            };
-            let done = fotella_edit::execute_plan_with(
-                record,
-                &plan,
-                &mut source,
-                source_id,
-                &self.governor,
-                Some(target),
-                &backends,
-            )
-            .map_err(failed)?;
-            nodes.nodes.truncate(1);
-            nodes.run = done.nodes.run;
-            nodes.nodes.extend(done.nodes.nodes);
-            Ok(())
-        }, metadata)?;
+                let mut source = fotella_image::RawTileSource::new(frame, recipe)
+                    .map_err(|e| Attempt::Failed(e.to_string()))?;
+                let camera = fotella_image::SourceColour::CameraMatrix;
+                let target = fotella_edit::ExportTarget {
+                    format,
+                    path: out,
+                    source_colour: &camera,
+                    metadata: policy,
+                };
+                let plan = {
+                    let work = fotella_edit::FloatWork {
+                        record,
+                        source: &source as &dyn TileSource,
+                        retained_bytes: shared.source.leased_bytes(),
+                        interactive: false,
+                        export: Some(target.shape().map_err(failed)?),
+                        available_temporary_bytes: measured.unwrap_or(0),
+                    };
+                    fotella_edit::plan_float_work(&work, &self.governor)
+                        .map_err(|e| match e {
+                            fotella_edit::EditError::Memory(m) => fotella_edit::EditError::Memory(
+                                fotella_core::disk_refusal(measured, m),
+                            ),
+                            other => other,
+                        })
+                        .map_err(failed)?
+                };
+                let done = fotella_edit::execute_plan_with(
+                    record,
+                    &plan,
+                    &mut source,
+                    source_id,
+                    &self.governor,
+                    Some(target),
+                    &backends,
+                )
+                .map_err(failed)?;
+                nodes.nodes.truncate(1);
+                nodes.run = done.nodes.run;
+                nodes.nodes.extend(done.nodes.nodes);
+                Ok(())
+            },
+            metadata,
+        )?;
         self.keep(nodes);
         Ok(written)
     }
@@ -303,54 +319,61 @@ impl SidecarEdits {
             gpu: Err("export runs the canonical CPU kernels"),
             cost: fotella_edit::backend::NO_COST_MODEL,
         };
-        let written = write_export(photo, |out, format, policy| {
-            let failed = |e: fotella_edit::EditError| match e {
-                fotella_edit::EditError::ExportDestinationExists { .. } => Attempt::Exists,
-                other => Attempt::Failed(other.to_string()),
-            };
-            let assumed = fotella_image::SourceColour::AssumedSrgb;
-            let mut source: Box<dyn TileSource + '_> =
-                Box::new(raster.tile_source().map_err(|e| Attempt::Failed(e.to_string()))?);
-            let source_colour = decoded.metadata.colour.source_colour().unwrap_or(&assumed);
-            let retained = decoded.leased_bytes();
-            let target = fotella_edit::ExportTarget {
-                format,
-                path: out,
-                source_colour,
-                metadata: policy,
-            };
-            let plan = {
-                let work = fotella_edit::FloatWork {
-                    record,
-                    source: source.as_ref(),
-                    retained_bytes: retained,
-                    interactive: false,
-                    export: Some(target.shape().map_err(failed)?),
-                    available_temporary_bytes: measured.unwrap_or(0),
+        let written = write_export(
+            photo,
+            |out, format, policy| {
+                let failed = |e: fotella_edit::EditError| match e {
+                    fotella_edit::EditError::ExportDestinationExists { .. } => Attempt::Exists,
+                    other => Attempt::Failed(other.to_string()),
                 };
-                fotella_edit::plan_float_work(&work, &self.governor)
-                    .map_err(|e| match e {
-                        fotella_edit::EditError::Memory(m) => {
-                            fotella_edit::EditError::Memory(fotella_core::disk_refusal(measured, m))
-                        }
-                        other => other,
-                    })
-                    .map_err(failed)?
-            };
-            let done = fotella_edit::execute_plan_with(
-                record,
-                &plan,
-                source.as_mut(),
-                source_id,
-                &self.governor,
-                Some(target),
-                &backends,
-            )
-            .map_err(failed)?;
-            nodes.nodes.truncate(1);
-            nodes.nodes.extend(done.nodes.nodes);
-            Ok(())
-        }, metadata)?;
+                let assumed = fotella_image::SourceColour::AssumedSrgb;
+                let mut source: Box<dyn TileSource + '_> = Box::new(
+                    raster
+                        .tile_source()
+                        .map_err(|e| Attempt::Failed(e.to_string()))?,
+                );
+                let source_colour = decoded.metadata.colour.source_colour().unwrap_or(&assumed);
+                let retained = decoded.leased_bytes();
+                let target = fotella_edit::ExportTarget {
+                    format,
+                    path: out,
+                    source_colour,
+                    metadata: policy,
+                };
+                let plan = {
+                    let work = fotella_edit::FloatWork {
+                        record,
+                        source: source.as_ref(),
+                        retained_bytes: retained,
+                        interactive: false,
+                        export: Some(target.shape().map_err(failed)?),
+                        available_temporary_bytes: measured.unwrap_or(0),
+                    };
+                    fotella_edit::plan_float_work(&work, &self.governor)
+                        .map_err(|e| match e {
+                            fotella_edit::EditError::Memory(m) => fotella_edit::EditError::Memory(
+                                fotella_core::disk_refusal(measured, m),
+                            ),
+                            other => other,
+                        })
+                        .map_err(failed)?
+                };
+                let done = fotella_edit::execute_plan_with(
+                    record,
+                    &plan,
+                    source.as_mut(),
+                    source_id,
+                    &self.governor,
+                    Some(target),
+                    &backends,
+                )
+                .map_err(failed)?;
+                nodes.nodes.truncate(1);
+                nodes.nodes.extend(done.nodes.nodes);
+                Ok(())
+            },
+            metadata,
+        )?;
         self.keep(nodes);
         Ok(written)
     }
@@ -440,7 +463,11 @@ impl SidecarEdits {
     /// change is applied to `.fotella.ini` as it is on disk now, so an outside
     /// change since the cached read is kept rather than replaced, then
     /// published durably and kept as the entry. A failure clears the entry.
-    fn persist(&self, photo: &Path, write: impl FnOnce(&mut PicasaIni, &str)) -> Result<(), String> {
+    fn persist(
+        &self,
+        photo: &Path,
+        write: impl FnOnce(&mut PicasaIni, &str),
+    ) -> Result<(), String> {
         let (dir, name) = locate(photo)?;
         let slot = self.slot(&dir);
         let mut entry = slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -459,7 +486,10 @@ impl SidecarEdits {
         let (ini, from) = self.current(&dir, &mut entry)?;
         if from != target {
             *entry = None;
-            return Err(format!("{}: the cutover did not complete", target.display()));
+            return Err(format!(
+                "{}: the cutover did not complete",
+                target.display()
+            ));
         }
         let mut ini = (*ini).clone();
         write(&mut ini, name);
@@ -490,12 +520,16 @@ impl EditStore for SidecarEdits {
     /// Read-modify-write of `.fotella.ini` under the folder's slot lock,
     /// cutting the folder over first if it has not been. See `persist`.
     fn save(&self, photo: &Path, stack: &EditStack) -> Result<(), String> {
-        self.persist(photo, |ini, name| fotella_edit::write_stack(ini, name, stack))
+        self.persist(photo, |ini, name| {
+            fotella_edit::write_stack(ini, name, stack)
+        })
     }
 
     /// As `save`, for a record of either render version.
     fn save_record(&self, photo: &Path, record: &StackRecord) -> Result<(), String> {
-        self.persist(photo, |ini, name| fotella_edit::write_record(ini, name, record))
+        self.persist(photo, |ini, name| {
+            fotella_edit::write_record(ini, name, record)
+        })
     }
 
     fn export(
@@ -524,19 +558,17 @@ impl EditStore for SidecarEdits {
         .map_err(|e| e.to_string())?;
         let written = write_export(
             photo,
-            |out, format, policy| {
-                match export_rgba_with_metadata(
-                    render.width,
-                    render.height,
-                    &render.rgba,
-                    format,
-                    out,
-                    policy,
-                ) {
-                    Ok(()) => Ok(()),
-                    Err(ExportError::DestinationExists { .. }) => Err(Attempt::Exists),
-                    Err(e) => Err(Attempt::Failed(explain(&e, metadata))),
-                }
+            |out, format, policy| match export_rgba_with_metadata(
+                render.width,
+                render.height,
+                &render.rgba,
+                format,
+                out,
+                policy,
+            ) {
+                Ok(()) => Ok(()),
+                Err(ExportError::DestinationExists { .. }) => Err(Attempt::Exists),
+                Err(e) => Err(Attempt::Failed(explain(&e, metadata))),
             },
             metadata,
         )?;
@@ -587,7 +619,9 @@ impl EditStore for SidecarEdits {
         }
         match self.record(photo)? {
             StackRecord::V1(stack) => self.export(photo, &stack, metadata),
-            record @ (StackRecord::V2(_) | StackRecord::V3(_)) => self.export_v2(photo, &record, metadata),
+            record @ (StackRecord::V2(_) | StackRecord::V3(_)) => {
+                self.export_v2(photo, &record, metadata)
+            }
         }
     }
 }
@@ -640,7 +674,6 @@ enum Attempt {
     /// The export failed with this message.
     Failed(String),
 }
-
 
 /// Choose the export directory and the first free `<stem>-fotella<n>.<ext>`
 /// name, and call `write` for each name until one is free. A failed export
@@ -759,6 +792,154 @@ mod tests {
         p
     }
 
+    /// Marks a re-executed test binary as the child of the edit-path panic
+    /// harness; its value is the mode. A child never spawns, so the harness
+    /// cannot recurse. [claude-code 2026-10-31]
+    const PANIC_CHILD: &str = "FOTELLA_EDIT_PANIC_TEST_CHILD";
+    /// The message the positive control's child panics with.
+    const PLANTED: &str = "planted edit-path panic for the positive control";
+
+    /// The child's work: install the core panic hook (which must pick up
+    /// `FOTELLA_PANIC_LOG`), render a real edit for the preview, export it
+    /// through the governed v1 export path, and check the export carries the
+    /// edit. In `panic` mode it then panics on purpose, after the hook is
+    /// installed. [claude-code 2026-10-31]
+    fn panic_child(mode: &str) {
+        let log = PathBuf::from(std::env::var_os(fotella_core::panic_log::PANIC_LOG_ENV).unwrap());
+        assert_eq!(
+            fotella_core::panic_log::install("edit-path-test"),
+            Some(log.clone())
+        );
+        let dir = log.parent().unwrap();
+        let p = photo(dir, "input.png");
+        let mut stack = EditStack::new();
+        stack.set(Op::Exposure(1.0)).unwrap();
+        let decoded = fotella_image::decode_file(&p).unwrap();
+        let rendered = fotella_edit::apply(&stack, decoded.width, decoded.height, &decoded.rgba, 0);
+        assert!(
+            rendered.2[0] > decoded.rgba[0],
+            "the preview render brightened the photo"
+        );
+        let output = SidecarEdits::new()
+            .export(&p, &stack, MetadataChoice::Strip)
+            .unwrap();
+        let exported = fotella_image::decode_file(&output).unwrap();
+        assert_eq!(
+            (exported.width, exported.height),
+            (decoded.width, decoded.height)
+        );
+        assert!(
+            exported.rgba[0] > decoded.rgba[0],
+            "the export carries the edit: {output:?}"
+        );
+        println!("EDIT-PATH child exported {}", output.display());
+        if mode == "panic" {
+            panic!("{PLANTED}");
+        }
+    }
+
+    /// Re-run this test binary on `test` alone with the child marker set to
+    /// `mode` and the panic log pointed into a fresh directory; return the
+    /// child's status, its captured stdout and stderr, and the log path. The
+    /// child's output is captured so the positive control's deliberate
+    /// failure never prints a libtest `FAILED` into the parent's run.
+    /// [claude-code 2026-10-31]
+    fn run_panic_child(test: &str, mode: &str) -> (std::process::ExitStatus, String, PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("fotella-panic-edit-{mode}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("panic.log");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture", "--test-threads=1"])
+            .env(PANIC_CHILD, mode)
+            .env(fotella_core::panic_log::PANIC_LOG_ENV, &log)
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status, text, log)
+    }
+
+    /// The acceptance run: a child renders and exports a real edit with the
+    /// core panic hook writing to `FOTELLA_PANIC_LOG`, and the log holds no
+    /// record afterwards. Paired with [`edit_path_panic_log_positive_control`],
+    /// which proves the same harness's log is written when the child panics,
+    /// so an empty log here is not vacuous. [claude-code 2026-10-31]
+    #[test]
+    fn edit_path_panic_log() {
+        if let Some(mode) = std::env::var_os(PANIC_CHILD) {
+            return panic_child(&mode.to_string_lossy());
+        }
+        let (status, child, log) = run_panic_child("edits::tests::edit_path_panic_log", "clean");
+        let records = fotella_core::panic_log::records(&log).unwrap();
+        assert!(
+            status.success(),
+            "child failed: {status}\n{child}\npanic log records: {records:#?}"
+        );
+        assert!(
+            child.contains("EDIT-PATH child exported "),
+            "the child did not run the edit:\n{child}"
+        );
+        assert!(
+            child.contains("1 passed") && child.contains("filtered out"),
+            "{child}"
+        );
+        assert!(
+            fotella_core::panic_log::is_empty_log(&log).unwrap(),
+            "{records:#?}"
+        );
+        print!("{child}");
+        println!(
+            "EDIT-PATH panic log {} holds {} records",
+            log.display(),
+            records.len()
+        );
+        let _ = std::fs::remove_dir_all(log.parent().unwrap());
+    }
+
+    /// Positive control for [`edit_path_panic_log`]: the same child, run the
+    /// same way, panics on purpose after the edit; the parent sees it fail and
+    /// finds the planted message in the panic log the hook wrote.
+    /// [claude-code 2026-10-31]
+    #[test]
+    fn edit_path_panic_log_positive_control() {
+        if let Some(mode) = std::env::var_os(PANIC_CHILD) {
+            return panic_child(&mode.to_string_lossy());
+        }
+        let (status, child, log) = run_panic_child(
+            "edits::tests::edit_path_panic_log_positive_control",
+            "panic",
+        );
+        assert!(!status.success(), "the child was meant to panic:\n{child}");
+        assert!(
+            child.contains("EDIT-PATH child exported "),
+            "the child did not reach the edit:\n{child}"
+        );
+        assert!(
+            !fotella_core::panic_log::is_empty_log(&log).unwrap(),
+            "the hook wrote nothing to {}",
+            log.display()
+        );
+        let records = fotella_core::panic_log::records(&log).unwrap();
+        assert!(
+            records
+                .iter()
+                .any(|r| r.header.starts_with("edit-path-test panic: pid ")
+                    && r.text.ends_with(PLANTED)),
+            "{records:#?}"
+        );
+        println!(
+            "EDIT-PATH positive control: {} record(s), last: {}",
+            records.len(),
+            records.last().unwrap().text
+        );
+        let _ = std::fs::remove_dir_all(log.parent().unwrap());
+    }
+
     #[test]
     fn an_edit_and_its_undo_survive_a_fresh_store_and_keep_picasa_keys() {
         let dir = tempdir("persist");
@@ -774,10 +955,16 @@ mod tests {
 
         // Nothing carried over but the file: a new store, a new read. The
         // record is in Fotella's sidecar and Picasa's is byte-identical.
-        assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), picasa.as_bytes());
+        assert_eq!(
+            std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
+            picasa.as_bytes()
+        );
         let text = std::fs::read_to_string(dir.join(FOTELLA_SIDECAR)).unwrap();
         assert!(text.contains("[fotella.edit:a.png]"), "{text}");
-        assert!(!text.contains("star=") && !text.contains("Trip"), "no Picasa keys copied:\n{text}");
+        assert!(
+            !text.contains("star=") && !text.contains("Trip"),
+            "no Picasa keys copied:\n{text}"
+        );
         let mut again = SidecarEdits::new().load(&p).unwrap();
         assert_eq!(
             again.get(fotella_edit::OpKind::Exposure),
@@ -789,7 +976,10 @@ mod tests {
         SidecarEdits::new().save(&p, &again).unwrap();
         let undone = SidecarEdits::new().load(&p).unwrap();
         assert!(undone.is_empty() && undone.journal_is_empty());
-        assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), picasa.as_bytes());
+        assert_eq!(
+            std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
+            picasa.as_bytes()
+        );
         assert!(!dir.read_dir().unwrap().any(|e| e
             .unwrap()
             .file_name()
@@ -943,7 +1133,10 @@ mod tests {
         let (dir, paths) = folder_of("same-stat", 2);
         let store = SidecarEdits::new();
         store.save(&paths[0], &exposure(1.25)).unwrap();
-        assert_eq!(exposure_of(&store.load(&paths[0]).unwrap()), Some(Op::Exposure(1.25)));
+        assert_eq!(
+            exposure_of(&store.load(&paths[0]).unwrap()),
+            Some(Op::Exposure(1.25))
+        );
         let file = dir.join(FOTELLA_SIDECAR);
         let before = std::fs::read_to_string(&file).unwrap();
         let mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
@@ -951,10 +1144,21 @@ mod tests {
         assert_eq!(after.len(), before.len());
         assert_ne!(after, before);
         std::fs::write(&file, &after).unwrap();
-        std::fs::File::options().write(true).open(&file).unwrap().set_modified(mtime).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
         let stat = std::fs::metadata(&file).unwrap();
-        assert_eq!((stat.modified().unwrap(), stat.len()), (mtime, before.len() as u64));
-        assert_eq!(exposure_of(&store.load(&paths[0]).unwrap()), Some(Op::Exposure(1.75)));
+        assert_eq!(
+            (stat.modified().unwrap(), stat.len()),
+            (mtime, before.len() as u64)
+        );
+        assert_eq!(
+            exposure_of(&store.load(&paths[0]).unwrap()),
+            Some(Op::Exposure(1.75))
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -968,8 +1172,14 @@ mod tests {
         outside.save(&paths[1], &exposure(-1.5)).unwrap();
         store.save(&paths[0], &exposure(0.25)).unwrap();
         let fresh = SidecarEdits::new();
-        assert_eq!(exposure_of(&fresh.load(&paths[0]).unwrap()), Some(Op::Exposure(0.25)));
-        assert_eq!(exposure_of(&fresh.load(&paths[1]).unwrap()), Some(Op::Exposure(-1.5)));
+        assert_eq!(
+            exposure_of(&fresh.load(&paths[0]).unwrap()),
+            Some(Op::Exposure(0.25))
+        );
+        assert_eq!(
+            exposure_of(&fresh.load(&paths[1]).unwrap()),
+            Some(Op::Exposure(-1.5))
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -982,7 +1192,10 @@ mod tests {
         std::fs::write(dir.join(PICASA_SIDECAR), picasa).unwrap();
         let err = SidecarEdits::new().save(&p, &exposure(0.5)).unwrap_err();
         assert!(err.contains("conflict") && err.contains("a.png"), "{err}");
-        assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), picasa.as_bytes());
+        assert_eq!(
+            std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
+            picasa.as_bytes()
+        );
         assert!(!dir.join(FOTELLA_SIDECAR).exists());
         // An unmarked `.fotella.ini` that disagrees refuses too.
         let fotella = "[fotella.edit:a.png]\r\nexposure=3\r\n";
@@ -992,8 +1205,14 @@ mod tests {
         let record = StackRecord::V1(exposure(0.5));
         let err = SidecarEdits::new().save_record(&p, &record).unwrap_err();
         assert!(err.contains("a.png") && err.contains("differs"), "{err}");
-        assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), picasa.as_bytes());
-        assert_eq!(std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap(), fotella.as_bytes());
+        assert_eq!(
+            std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
+            picasa.as_bytes()
+        );
+        assert_eq!(
+            std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap(),
+            fotella.as_bytes()
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1002,22 +1221,47 @@ mod tests {
     /// converges: every photo's record reopens from `.fotella.ini`.
     #[test]
     fn a_save_stopped_at_every_cutover_stage_converges_with_a_fresh_store() {
-        for stage in [Stage::Staged, Stage::Published, Stage::Verified, Stage::Complete] {
+        for stage in [
+            Stage::Staged,
+            Stage::Published,
+            Stage::Verified,
+            Stage::Complete,
+        ] {
             let (dir, paths) = folder_of(&format!("fault-{stage:?}"), 3);
             let before = std::fs::read(dir.join(PICASA_SIDECAR)).unwrap();
-            let hook: Arc<FaultHook> =
-                Arc::new(move |s| if s == stage { Err("injected crash".into()) } else { Ok(()) });
+            let hook: Arc<FaultHook> = Arc::new(move |s| {
+                if s == stage {
+                    Err("injected crash".into())
+                } else {
+                    Ok(())
+                }
+            });
             let faulty = SidecarEdits::new().with_fault(hook);
             let err = faulty.save(&paths[0], &exposure(1.0)).unwrap_err();
             assert!(err.contains("injected crash"), "{stage:?}: {err}");
-            assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), before, "{stage:?}");
+            assert_eq!(
+                std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
+                before,
+                "{stage:?}"
+            );
             let store = SidecarEdits::new();
             store.save(&paths[0], &exposure(1.0)).unwrap();
-            assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), before, "{stage:?}");
+            assert_eq!(
+                std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
+                before,
+                "{stage:?}"
+            );
             let fresh = SidecarEdits::new();
-            assert_eq!(exposure_of(&fresh.load(&paths[0]).unwrap()), Some(Op::Exposure(1.0)));
+            assert_eq!(
+                exposure_of(&fresh.load(&paths[0]).unwrap()),
+                Some(Op::Exposure(1.0))
+            );
             for p in &paths[1..] {
-                assert_eq!(exposure_of(&fresh.load(p).unwrap()), Some(Op::Exposure(0.5)), "{stage:?}");
+                assert_eq!(
+                    exposure_of(&fresh.load(p).unwrap()),
+                    Some(Op::Exposure(0.5)),
+                    "{stage:?}"
+                );
             }
             assert!(sidecar::is_complete(&PicasaIni::parse(
                 &std::fs::read_to_string(dir.join(FOTELLA_SIDECAR)).unwrap()
@@ -1037,15 +1281,25 @@ mod tests {
     #[test]
     fn a_raw_version_2_record_survives_a_fresh_store_and_exports_stripped() {
         let dir = tempdir("raw-v2").canonicalize().unwrap();
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/raw/eos20d-raw.cr2");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/raw/eos20d-raw.cr2");
         let p = dir.join("eos20d-raw.cr2");
         std::fs::copy(&fixture, &p).unwrap();
         let worker = crate::raw::worker_path();
-        assert!(worker.is_file(), "no fotella-raw-worker at {}", worker.display());
-        let governor = fotella_core::PerformanceSettings::default().memory_governor().unwrap();
+        assert!(
+            worker.is_file(),
+            "no fotella-raw-worker at {}",
+            worker.display()
+        );
+        let governor = fotella_core::PerformanceSettings::default()
+            .memory_governor()
+            .unwrap();
         let raw = Arc::new(RawSources::new(worker, governor.clone()));
         let store = SidecarEdits::with_governor(governor.clone()).with_raw(raw.clone());
-        assert_eq!(store.load_record(&p).unwrap(), StackRecord::V2(FloatStack::new()));
+        assert_eq!(
+            store.load_record(&p).unwrap(),
+            StackRecord::V2(FloatStack::new())
+        );
 
         let recipe = raw.shared(&p).unwrap().recipe.clone().unwrap();
         let mut stack = FloatStack::new();
@@ -1060,7 +1314,10 @@ mod tests {
         assert!(matches!(&back, StackRecord::V2(s) if s.raw_develop().is_some()));
         let out = fresh.export_saved(&p, MetadataChoice::Strip).unwrap();
         assert!(out.is_file(), "{}", out.display());
-        assert!(!dir.join(PICASA_SIDECAR).exists(), "no Picasa sidecar is created");
+        assert!(
+            !dir.join(PICASA_SIDECAR).exists(),
+            "no Picasa sidecar is created"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1464,7 +1721,10 @@ mod tests {
         assert!(store.load(&p).is_err());
         let v1 = photo(&dir, "v1.png");
         store.save(&v1, &exposure(0.5)).unwrap();
-        assert_eq!(store.load_record(&v1).unwrap(), StackRecord::V1(store.load(&v1).unwrap()));
+        assert_eq!(
+            store.load_record(&v1).unwrap(),
+            StackRecord::V1(store.load(&v1).unwrap())
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1486,7 +1746,10 @@ mod tests {
         write_record(&mut ini, "v2.png", &record);
         std::fs::write(dir.join(PICASA_SIDECAR), ini.to_string_lossless()).unwrap();
         let store = SidecarEdits::new();
-        assert!(store.last_backend_record().is_none(), "nothing exported yet");
+        assert!(
+            store.last_backend_record().is_none(),
+            "nothing exported yet"
+        );
         store.set_backend(ComputeBackend::Gpu);
         store.export_saved(&p, MetadataChoice::Strip).unwrap();
         let nodes = store.last_backend_record().unwrap();
@@ -1498,7 +1761,11 @@ mod tests {
             nodes.nodes.iter().map(|n| n.decl.name).collect::<Vec<_>>(),
             ["PNG decode", "Exposure", "Sharpen", "Export"]
         );
-        assert!(nodes.nodes.iter().skip(1).all(|n| n.ran == Ran::CpuCanonical));
+        assert!(nodes
+            .nodes
+            .iter()
+            .skip(1)
+            .all(|n| n.ran == Ran::CpuCanonical));
         assert_eq!(
             nodes.rows().last().unwrap(),
             "Export: CPU canonical (fallback: export ignores the backend preference in year one)"
@@ -1559,7 +1826,9 @@ mod tests {
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)
                 .encode(&rgb, w, h, image::ExtendedColorType::Rgb8)
                 .unwrap();
-            fotella_image::decode_bytes(&jpeg, "reference.jpg").unwrap().rgba
+            fotella_image::decode_bytes(&jpeg, "reference.jpg")
+                .unwrap()
+                .rgba
         };
         let rgba16: Vec<u16> = img
             .pixels()
@@ -1570,7 +1839,10 @@ mod tests {
         let eight = render(narrowed);
         assert_ne!(want, eight, "the fixture must separate 16-bit from 8-bit");
         let got = fotella_image::decode_file(&out).unwrap();
-        assert_eq!(got.rgba, want, "the export is the render of the 16-bit samples");
+        assert_eq!(
+            got.rgba, want,
+            "the export is the render of the 16-bit samples"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1582,10 +1854,15 @@ mod tests {
         fotella_edit::write_record(&mut ini, name, record);
         std::fs::write(dir.join(PICASA_SIDECAR), ini.to_string_lossless()).unwrap();
         let store = SidecarEdits::new();
-        let out = store.export_saved(&dir.join(name), MetadataChoice::Strip).unwrap();
+        let out = store
+            .export_saved(&dir.join(name), MetadataChoice::Strip)
+            .unwrap();
         let nodes = store.last_backend_record().unwrap();
         nodes.check().unwrap();
-        (fotella_image::decode_file(&out).unwrap().rgba, nodes.nodes[0].decl.name)
+        (
+            fotella_image::decode_file(&out).unwrap().rgba,
+            nodes.nodes[0].decl.name,
+        )
     }
 
     /// The reference export: render `image` with `record` and write it with
@@ -1605,7 +1882,11 @@ mod tests {
             "reference-{}",
             REFERENCES.fetch_add(1, Ordering::Relaxed)
         ));
-        let out = dir.join(if format == ExportFormat::Png { "reference.png" } else { "reference.jpg" });
+        let out = dir.join(if format == ExportFormat::Png {
+            "reference.png"
+        } else {
+            "reference.jpg"
+        });
         fotella_export::export_linear(
             &rendered,
             colour,
@@ -1648,7 +1929,10 @@ mod tests {
         img.save(&deep).unwrap();
         let (got, decode) = export_png_v2(&dir, "deep.png", &record);
         assert_eq!(decode, "PNG decode");
-        let rgba16: Vec<u16> = img.pixels().flat_map(|p| [p[0], p[1], p[2], 65535]).collect();
+        let rgba16: Vec<u16> = img
+            .pixels()
+            .flat_map(|p| [p[0], p[1], p[2], 65535])
+            .collect();
         let narrowed: Vec<u16> = rgba16.iter().map(|v| (v >> 8) * 257).collect();
         let srgb = SourceColour::AssumedSrgb;
         let lin16 = |s: &[u16]| fotella_image::LinearImage::from_srgb16(w, h, s).unwrap();
@@ -1657,12 +1941,15 @@ mod tests {
         assert_ne!(want, eight, "the fixture must separate 16-bit from 8-bit");
         assert_eq!(got, want, "the export is the render of the 16-bit samples");
 
-        let rgb: Vec<u8> = (0..w * h).flat_map(|i| [200, 100 + (i % 50) as u8, 50]).collect();
+        let rgb: Vec<u8> = (0..w * h)
+            .flat_map(|i| [200, 100 + (i % 50) as u8, 50])
+            .collect();
         let p3 = fotella_image::Profile::builtin(fotella_image::BuiltinProfile::DisplayP3);
         let mut encoded = Vec::new();
         let mut enc = image::codecs::png::PngEncoder::new(&mut encoded);
         enc.set_icc_profile(p3.icc_bytes().to_vec()).unwrap();
-        enc.write_image(&rgb, w, h, ExtendedColorType::Rgb8).unwrap();
+        enc.write_image(&rgb, w, h, ExtendedColorType::Rgb8)
+            .unwrap();
         let tagged = dir.join("tagged.png");
         std::fs::write(&tagged, &encoded).unwrap();
         let (got, decode) = export_png_v2(&dir, "tagged.png", &record);
@@ -1674,10 +1961,18 @@ mod tests {
             "the contract reads the declared profile"
         );
         let want = export_reference(&tagged, &record, working.image, &working.source, png);
-        let rgba: Vec<u8> = rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+        let rgba: Vec<u8> = rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect();
         let lin8 = fotella_image::LinearImage::from_srgb8(w, h, &rgba).unwrap();
         let as_srgb = export_reference(&tagged, &record, lin8, &srgb, png);
-        assert_ne!(want, as_srgb, "Display P3 and sRGB readings of these bytes differ");
+        assert_ne!(
+            want, as_srgb,
+            "Display P3 and sRGB readings of these bytes differ"
+        );
         assert_eq!(got, want, "the export converts from the declared profile");
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1691,13 +1986,16 @@ mod tests {
     fn untagged_eight_bit_exports_match_the_rgba8_path() {
         use fotella_edit::FloatStack;
         let dir = tempdir("v2-untagged");
-        let record = StackRecord::V2(FloatStack::from_ops([Op::Exposure(0.4), Op::Sharpen(0.7)]).unwrap());
+        let record =
+            StackRecord::V2(FloatStack::from_ops([Op::Exposure(0.4), Op::Sharpen(0.7)]).unwrap());
         image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([x as u8 * 3, y as u8 * 5, 90]))
             .save(dir.join("flat.png"))
             .unwrap();
-        image::RgbaImage::from_fn(40, 30, |x, y| image::Rgba([x as u8 * 6, 70, y as u8 * 8, 128 + x as u8]))
-            .save(dir.join("alpha.png"))
-            .unwrap();
+        image::RgbaImage::from_fn(40, 30, |x, y| {
+            image::Rgba([x as u8 * 6, 70, y as u8 * 8, 128 + x as u8])
+        })
+        .save(dir.join("alpha.png"))
+        .unwrap();
         image::GrayImage::from_fn(33, 17, |x, y| image::Luma([(x * 7 + y * 3) as u8]))
             .save(dir.join("grey.png"))
             .unwrap();
@@ -1714,17 +2012,22 @@ mod tests {
         exif.extend_from_slice(&1u32.to_le_bytes());
         exif.extend_from_slice(&6u16.to_le_bytes());
         exif.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
-        let stored: Vec<u8> = (0..24u32 * 16).flat_map(|i| [(i % 24) as u8 * 9, (i / 24) as u8 * 13, 60]).collect();
+        let stored: Vec<u8> = (0..24u32 * 16)
+            .flat_map(|i| [(i % 24) as u8 * 9, (i / 24) as u8 * 13, 60])
+            .collect();
         let mut rotated = Vec::new();
         {
             use image::ImageEncoder;
             let mut enc = image::codecs::png::PngEncoder::new(&mut rotated);
             enc.set_exif_metadata(exif).unwrap();
-            enc.write_image(&stored, 24, 16, image::ExtendedColorType::Rgb8).unwrap();
+            enc.write_image(&stored, 24, 16, image::ExtendedColorType::Rgb8)
+                .unwrap();
         }
         std::fs::write(dir.join("rotated.png"), &rotated).unwrap();
         assert_eq!(
-            fotella_image::decode_file(dir.join("rotated.png")).unwrap().orientation,
+            fotella_image::decode_file(dir.join("rotated.png"))
+                .unwrap()
+                .orientation,
             6,
             "the fixture carries orientation 6"
         );
@@ -1737,14 +2040,28 @@ mod tests {
         ] {
             let file = dir.join(name);
             let old = fotella_image::decode_file(&file).unwrap();
-            let lin = fotella_image::LinearImage::from_srgb8(old.width, old.height, &old.rgba).unwrap();
-            let format = if name.ends_with(".png") { ExportFormat::Png } else { ExportFormat::Jpeg };
-            let want = export_reference(&file, &record, lin, &fotella_image::SourceColour::AssumedSrgb, format);
+            let lin =
+                fotella_image::LinearImage::from_srgb8(old.width, old.height, &old.rgba).unwrap();
+            let format = if name.ends_with(".png") {
+                ExportFormat::Png
+            } else {
+                ExportFormat::Jpeg
+            };
+            let want = export_reference(
+                &file,
+                &record,
+                lin,
+                &fotella_image::SourceColour::AssumedSrgb,
+                format,
+            );
             let export = tempdir(&format!("v2-untagged-{name}"));
             std::fs::copy(&file, export.join(name)).unwrap();
             let (got, row) = export_png_v2(&export, name, &record);
             assert_eq!(row, decode, "{name}");
-            assert_eq!(got, want, "{name}: the contract path exports the RGBA8 path's bytes");
+            assert_eq!(
+                got, want,
+                "{name}: the contract path exports the RGBA8 path's bytes"
+            );
             std::fs::remove_dir_all(&export).ok();
         }
         std::fs::remove_dir_all(&dir).ok();

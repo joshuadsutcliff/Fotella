@@ -58,8 +58,8 @@ pub mod source;
 pub mod tiled;
 
 pub use colour::{
-    decode_working_bytes, decode_working_file, BuiltinProfile, ColourError, Profile, ProfileInfo,
-    MatrixShaper, ProfileCharacter, ProfileSpace, RawCurve, SourceColour, TransferCurve, Transform,
+    decode_working_bytes, decode_working_file, BuiltinProfile, ColourError, MatrixShaper, Profile,
+    ProfileCharacter, ProfileInfo, ProfileSpace, RawCurve, SourceColour, TransferCurve, Transform,
     WorkingDecode,
 };
 pub use decode::{decode_bytes, decode_file, decode_file_governed, DecodedImage};
@@ -84,7 +84,7 @@ pub use raw::{
 };
 pub use source::{
     decode_capability_for_extension, decode_source_bytes, decode_source_file_governed,
-    media_kind_for_extension, probe_source_file, DecodeCapability, DecodedSource, DeclaredColour,
+    media_kind_for_extension, probe_source_file, DeclaredColour, DecodeCapability, DecodedSource,
     Diagnostic, DiagnosticKind, EmbeddedPreview, EncodedRaster, InputColour, MediaKind,
     NativeSamples, RasterTileSource, SourceFacts, SourceFamily, SourceMetadata, SourcePixels,
     CONTRACT_EXTENSIONS, VIDEO_EXTENSIONS,

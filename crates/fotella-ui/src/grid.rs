@@ -429,7 +429,11 @@ mod tests {
         assert_eq!(s.header_at(w, 29.0), Some(0));
         assert_eq!(s.header_at(w, 30.0), None, "the first thumbnail row");
         assert_eq!(s.header_at(w, 200.0), None);
-        assert_eq!(s.header_at(w, 290.0), Some(2), "the empty section is skipped");
+        assert_eq!(
+            s.header_at(w, 290.0),
+            Some(2),
+            "the empty section is skipped"
+        );
         assert_eq!(s.header_at(w, 400.0), None);
     }
 

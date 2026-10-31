@@ -287,7 +287,9 @@ impl VideoFrame {
     /// Bytes the planes of `format` at `width` by `height` occupy.
     pub fn plane_bytes(format: YuvFormat, width: u32, height: u32) -> Result<u64, VideoError> {
         if width == 0 || height == 0 {
-            return Err(layout_error(format!("{width} x {height} has a zero dimension")));
+            return Err(layout_error(format!(
+                "{width} x {height} has a zero dimension"
+            )));
         }
         if !(8..=16).contains(&format.bits) {
             return Err(layout_error(format!("{} bits per sample", format.bits)));

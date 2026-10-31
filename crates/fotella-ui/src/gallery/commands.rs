@@ -18,7 +18,11 @@ use super::{Gallery, Message};
 /// The modifier the table's shortcuts use, as it is printed. macOS reads
 /// Command where other systems read Control; the key handler matches either
 /// through [`Modifiers::command`]. This is the only place it is spelled.
-pub(super) const COMMAND_KEY: &str = if cfg!(target_os = "macos") { "Cmd+" } else { "Ctrl+" };
+pub(super) const COMMAND_KEY: &str = if cfg!(target_os = "macos") {
+    "Cmd+"
+} else {
+    "Ctrl+"
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Cmd {
@@ -70,15 +74,27 @@ pub(super) struct Shortcut {
 }
 
 const fn plain(key: KeyName) -> Shortcut {
-    Shortcut { key, command: false, shift: false }
+    Shortcut {
+        key,
+        command: false,
+        shift: false,
+    }
 }
 
 const fn cmd(c: &'static str) -> Shortcut {
-    Shortcut { key: KeyName::Char(c), command: true, shift: false }
+    Shortcut {
+        key: KeyName::Char(c),
+        command: true,
+        shift: false,
+    }
 }
 
 const fn cmd_shift(c: &'static str) -> Shortcut {
-    Shortcut { key: KeyName::Char(c), command: true, shift: true }
+    Shortcut {
+        key: KeyName::Char(c),
+        command: true,
+        shift: true,
+    }
 }
 
 impl Shortcut {
@@ -133,25 +149,72 @@ pub(super) struct Command {
     pub group: &'static str,
 }
 
-const fn row(id: Cmd, label: &'static str, keys: &'static [Shortcut], bound: bool, group: &'static str) -> Command {
-    Command { id, label, keys, bound, screen: false, group }
+const fn row(
+    id: Cmd,
+    label: &'static str,
+    keys: &'static [Shortcut],
+    bound: bool,
+    group: &'static str,
+) -> Command {
+    Command {
+        id,
+        label,
+        keys,
+        bound,
+        screen: false,
+        group,
+    }
 }
 
 pub(super) const COMMANDS: [Command; 27] = [
     row(Cmd::NewAlbum, "New Album...", &[cmd("n")], false, "File"),
-    row(Cmd::AddFile, "Add File to Picasa...", &[cmd("o")], false, "File"),
-    row(Cmd::ImportFrom, "Import From...", &[cmd("m")], false, "File"),
-    row(Cmd::OpenInEditor, "Open File(s) in an Editor", &[cmd_shift("o")], true, "File"),
-    row(Cmd::Rename, "Rename...", &[plain(KeyName::F2)], false, "File"),
+    row(
+        Cmd::AddFile,
+        "Add File to Picasa...",
+        &[cmd("o")],
+        false,
+        "File",
+    ),
+    row(
+        Cmd::ImportFrom,
+        "Import From...",
+        &[cmd("m")],
+        false,
+        "File",
+    ),
+    row(
+        Cmd::OpenInEditor,
+        "Open File(s) in an Editor",
+        &[cmd_shift("o")],
+        true,
+        "File",
+    ),
+    row(
+        Cmd::Rename,
+        "Rename...",
+        &[plain(KeyName::F2)],
+        false,
+        "File",
+    ),
     row(Cmd::Save, "Save", &[cmd("s")], false, "File"),
     row(
         Cmd::LocateOnDisk,
         "Locate on Disk",
-        &[Shortcut { key: KeyName::Enter, command: true, shift: false }],
+        &[Shortcut {
+            key: KeyName::Enter,
+            command: true,
+            shift: false,
+        }],
         true,
         "File",
     ),
-    row(Cmd::DeleteFromDisk, "Delete from Disk", &[plain(KeyName::Delete)], true, "File"),
+    row(
+        Cmd::DeleteFromDisk,
+        "Delete from Disk",
+        &[plain(KeyName::Delete)],
+        true,
+        "File",
+    ),
     row(Cmd::Print, "Print...", &[cmd("p")], false, "File"),
     row(Cmd::Email, "E-Mail...", &[cmd("e")], false, "File"),
     row(Cmd::ClosePhoto, "Close Photo", &[cmd("w")], true, "File"),
@@ -162,8 +225,20 @@ pub(super) const COMMANDS: [Command; 27] = [
     row(Cmd::Copy, "Copy", &[cmd("c")], false, "Edit"),
     row(Cmd::Paste, "Paste", &[cmd("v")], false, "Edit"),
     row(Cmd::SelectAll, "Select All", &[cmd("a")], true, "Edit"),
-    row(Cmd::InvertSelection, "Invert Selection", &[cmd("i")], false, "Edit"),
-    row(Cmd::MarkStrip, "Mark to Strip Metadata", &[plain(KeyName::Char("m"))], true, "Edit"),
+    row(
+        Cmd::InvertSelection,
+        "Invert Selection",
+        &[cmd("i")],
+        false,
+        "Edit",
+    ),
+    row(
+        Cmd::MarkStrip,
+        "Mark to Strip Metadata",
+        &[plain(KeyName::Char("m"))],
+        true,
+        "Edit",
+    ),
     Command {
         id: Cmd::EditView,
         label: "Edit View",
@@ -176,8 +251,20 @@ pub(super) const COMMANDS: [Command; 27] = [
     row(Cmd::Slideshow, "Slideshow", &[cmd("4")], false, "View"),
     row(Cmd::Timeline, "Timeline", &[cmd("5")], false, "View"),
     row(Cmd::FocusSearch, "Search", &[cmd("f")], true, "View"),
-    row(Cmd::HelpContents, "Help Contents and Index", &[plain(KeyName::F1)], false, "Help"),
-    row(Cmd::Performance, "Performance...", &[cmd(",")], true, "Tools"),
+    row(
+        Cmd::HelpContents,
+        "Help Contents and Index",
+        &[plain(KeyName::F1)],
+        false,
+        "Help",
+    ),
+    row(
+        Cmd::Performance,
+        "Performance...",
+        &[cmd(",")],
+        true,
+        "Tools",
+    ),
 ];
 
 /// A thumbnail's right-click menu: the table's photo commands, `None` for a
@@ -253,13 +340,25 @@ impl Gallery {
     /// shortcut and state, with a reason that names the folder operation
     /// where the photo command's reason would name photos. Commands with no
     /// folder meaning of their own keep [`Self::command`]'s answer.
-    pub(super) fn folder_command(&self, id: Cmd, folder: usize) -> (String, Option<Message>, &'static str) {
+    pub(super) fn folder_command(
+        &self,
+        id: Cmd,
+        folder: usize,
+    ) -> (String, Option<Message>, &'static str) {
         let label = command_row(id).label.to_owned();
         match id {
             Cmd::Rename => (label, None, "Renaming folders is not built yet"),
             Cmd::LocateOnDisk => {
-                let path = self.folders.get(folder).map(|f| f.path.clone()).filter(|p| !p.as_os_str().is_empty());
-                (label, path.map(Message::RevealPath), "fotella was not given this folder's path")
+                let path = self
+                    .folders
+                    .get(folder)
+                    .map(|f| f.path.clone())
+                    .filter(|p| !p.as_os_str().is_empty());
+                (
+                    label,
+                    path.map(Message::RevealPath),
+                    "fotella was not given this folder's path",
+                )
             }
             Cmd::DeleteFromDisk => (label, None, "Deleting folders is not built yet"),
             _ => self.command(id),
@@ -287,7 +386,9 @@ impl Gallery {
                 let label = counted(label, targets.len());
                 match (targets.is_empty(), id) {
                     (true, _) => (label, None, no_pick),
-                    (false, Cmd::OpenInEditor) => (label, Some(Message::OpenExternally(targets)), ""),
+                    (false, Cmd::OpenInEditor) => {
+                        (label, Some(Message::OpenExternally(targets)), "")
+                    }
                     (false, _) => (label, Some(Message::Reveal(targets)), ""),
                 }
             }
@@ -302,7 +403,8 @@ impl Gallery {
                 } else {
                     no_pick
                 };
-                let on = (!in_edit && self.desk.can_trash() && !targets.is_empty()).then(|| Message::TrashAsk(targets.clone()));
+                let on = (!in_edit && self.desk.can_trash() && !targets.is_empty())
+                    .then(|| Message::TrashAsk(targets.clone()));
                 (counted(label, targets.len()), on, why)
             }
             Cmd::Rename => off("Renaming photos is not built yet"),
@@ -315,7 +417,11 @@ impl Gallery {
             Cmd::SelectAll => (
                 label,
                 (!in_edit && !self.shown.is_empty()).then_some(Message::SelectAll),
-                if in_edit { "Go back to the library first" } else { "No photos are showing" },
+                if in_edit {
+                    "Go back to the library first"
+                } else {
+                    "No photos are showing"
+                },
             ),
             Cmd::Tags => off(NO_TAGS),
             Cmd::Slideshow => off("No slideshow yet"),
@@ -330,7 +436,17 @@ impl Gallery {
             Cmd::Undo | Cmd::Redo => {
                 let (undo, redo) = self.history_state();
                 let state = if id == Cmd::Undo { undo } else { redo };
-                (label, state.ok().map(|()| if id == Cmd::Undo { Message::Undo } else { Message::Redo }), state.err().unwrap_or_default())
+                (
+                    label,
+                    state.ok().map(|()| {
+                        if id == Cmd::Undo {
+                            Message::Undo
+                        } else {
+                            Message::Redo
+                        }
+                    }),
+                    state.err().unwrap_or_default(),
+                )
             }
             // Every selected photo is marked, or unmarked when all of them
             // already are; the open photo alone in the Edit screen.
@@ -341,7 +457,11 @@ impl Gallery {
                 }
                 let all = targets.iter().all(|&i| self.strip[i]);
                 (
-                    if all { "Unmark Strip Metadata".to_owned() } else { label },
+                    if all {
+                        "Unmark Strip Metadata".to_owned()
+                    } else {
+                        label
+                    },
                     Some(Message::MarkStrip(targets, !all)),
                     "",
                 )
@@ -349,7 +469,11 @@ impl Gallery {
             Cmd::EditView => (
                 format!("{}{label}", check(in_edit)),
                 current.filter(|_| !in_edit).map(Message::Edit),
-                if in_edit { "The Edit screen is showing" } else { no_pick },
+                if in_edit {
+                    "The Edit screen is showing"
+                } else {
+                    no_pick
+                },
             ),
             Cmd::FocusSearch => (
                 label,

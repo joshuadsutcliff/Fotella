@@ -170,24 +170,55 @@ impl GpuContext {
             .try_acquire(MemoryKind::Gpu, leased)
             .map_err(|e| format!("GPU buffers: {e}"))?;
         let (gx, gy, stride) = self.grid(count)?;
-        let count32 = u32::try_from(count).map_err(|_| format!("{count} pixels exceed a 32-bit index"))?;
+        let count32 =
+            u32::try_from(count).map_err(|_| format!("{count} pixels exceed a 32-bit index"))?;
 
-        let upload = self.buffer("fotella lut upload", src_bytes, wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC, true);
+        let upload = self.buffer(
+            "fotella lut upload",
+            src_bytes,
+            wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+            true,
+        );
         upload
             .slice(..)
             .get_mapped_range_mut()
             .copy_from_slice(bytemuck::cast_slice(image.pixels()));
         upload.unmap();
-        let src = self.buffer("fotella lut source", src_bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, false);
-        let dst = self.buffer("fotella lut output", dst_bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, false);
-        let readback = self.buffer("fotella lut readback", dst_bytes, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, false);
-        let curves = self.buffer("fotella lut curves", curve_bytes, wgpu::BufferUsages::STORAGE, true);
+        let src = self.buffer(
+            "fotella lut source",
+            src_bytes,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            false,
+        );
+        let dst = self.buffer(
+            "fotella lut output",
+            dst_bytes,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            false,
+        );
+        let readback = self.buffer(
+            "fotella lut readback",
+            dst_bytes,
+            wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            false,
+        );
+        let curves = self.buffer(
+            "fotella lut curves",
+            curve_bytes,
+            wgpu::BufferUsages::STORAGE,
+            true,
+        );
         curves
             .slice(..)
             .get_mapped_range_mut()
             .copy_from_slice(bytemuck::cast_slice(&tables.curves));
         curves.unmap();
-        let uniform = self.buffer("fotella lut parameters", 256, wgpu::BufferUsages::UNIFORM, true);
+        let uniform = self.buffer(
+            "fotella lut parameters",
+            256,
+            wgpu::BufferUsages::UNIFORM,
+            true,
+        );
         {
             let m = tables.matrix;
             let mut block = [0u32; 16];
@@ -197,7 +228,8 @@ impl GpuContext {
                     block[4 + r * 4 + c] = v.to_bits();
                 }
             }
-            uniform.slice(..).get_mapped_range_mut()[..64].copy_from_slice(bytemuck::cast_slice(&block));
+            uniform.slice(..).get_mapped_range_mut()[..64]
+                .copy_from_slice(bytemuck::cast_slice(&block));
         }
         uniform.unmap();
 
@@ -211,11 +243,18 @@ impl GpuContext {
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("fotella display lut"),
             layout: &layout,
-            entries: &[entry(0, &src), entry(1, &dst), entry(2, &curves), entry(3, &uniform)],
+            entries: &[
+                entry(0, &src),
+                entry(1, &dst),
+                entry(2, &curves),
+                entry(3, &uniform),
+            ],
         });
         let mut encoder = self
             .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fotella lut run") });
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("fotella lut run"),
+            });
         encoder.copy_buffer_to_buffer(&upload, 0, &src, 0, src_bytes);
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -258,7 +297,14 @@ pub fn validation_patches() -> LinearImage {
         })
         .collect();
     for drive in [1.0, 0.214] {
-        for rgb in [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [1., 1., 0.], [0., 1., 1.], [1., 0., 1.]] {
+        for rgb in [
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0., 0., 1.],
+            [1., 1., 0.],
+            [0., 1., 1.],
+            [1., 0., 1.],
+        ] {
             px.push([rgb[0] * drive, rgb[1] * drive, rgb[2] * drive, 1.0]);
         }
     }
@@ -277,7 +323,11 @@ pub fn validation_patches() -> LinearImage {
 
 /// Largest per-channel difference between two RGBA8 buffers.
 pub fn worst_codes(a: &[u8], b: &[u8]) -> u8 {
-    a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0)
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| x.abs_diff(*y))
+        .max()
+        .unwrap_or(0)
 }
 
 /// A lookup table armed for display: built from a managed target and
@@ -327,7 +377,12 @@ impl ArmedDisplayLut {
     }
 
     /// Encode `image` for the display.
-    pub fn encode(&self, gpu: &GpuContext, image: &LinearImage, governor: &MemoryGovernor) -> Result<LutFrame, String> {
+    pub fn encode(
+        &self,
+        gpu: &GpuContext,
+        image: &LinearImage,
+        governor: &MemoryGovernor,
+    ) -> Result<LutFrame, String> {
         gpu.evaluate_lut(&self.tables, image, governor)
     }
 }

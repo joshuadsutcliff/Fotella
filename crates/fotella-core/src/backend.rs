@@ -286,20 +286,26 @@ impl GpuOverheadModel {
             self.round_up(buffer.bytes)?
         };
         let copies = if buffer.staged { 2 } else { 1 };
-        one.checked_mul(copies).ok_or(MemoryError::ArithmeticOverflow {
-            context: "GPU staged buffer charge",
-        })
+        one.checked_mul(copies)
+            .ok_or(MemoryError::ArithmeticOverflow {
+                context: "GPU staged buffer charge",
+            })
     }
 
     /// The bytes `objects` are charged: each object's allowance.
     pub fn objects_charge(&self, objects: GpuObjects) -> Result<u64, MemoryError> {
         [
             (objects.pipelines, self.pipeline_object_bytes),
-            (objects.bind_group_layouts, self.bind_group_layout_object_bytes),
+            (
+                objects.bind_group_layouts,
+                self.bind_group_layout_object_bytes,
+            ),
             (objects.bind_groups, self.bind_group_object_bytes),
         ]
         .into_iter()
-        .try_fold(0u64, |sum, (count, each)| count.checked_mul(each).and_then(|t| sum.checked_add(t)))
+        .try_fold(0u64, |sum, (count, each)| {
+            count.checked_mul(each).and_then(|t| sum.checked_add(t))
+        })
         .ok_or(MemoryError::ArithmeticOverflow {
             context: "GPU object charges",
         })
@@ -308,7 +314,11 @@ impl GpuOverheadModel {
     /// What a lease of `buffers` and `objects` holds: the buffers' requested
     /// bytes, and the padding and object allowance the model charges over
     /// them.
-    pub fn charge(&self, buffers: &[GpuBuffer], objects: GpuObjects) -> Result<GpuMemory, MemoryError> {
+    pub fn charge(
+        &self,
+        buffers: &[GpuBuffer],
+        objects: GpuObjects,
+    ) -> Result<GpuMemory, MemoryError> {
         let overflow = MemoryError::ArithmeticOverflow {
             context: "GPU buffer charges",
         };
@@ -316,7 +326,9 @@ impl GpuOverheadModel {
         let mut charged = self.objects_charge(objects)?;
         for &b in buffers {
             requested = requested.checked_add(b.bytes).ok_or(overflow.clone())?;
-            charged = charged.checked_add(self.buffer_charge(b)?).ok_or(overflow.clone())?;
+            charged = charged
+                .checked_add(self.buffer_charge(b)?)
+                .ok_or(overflow.clone())?;
         }
         Ok(GpuMemory {
             requested_bytes: requested,
@@ -326,7 +338,12 @@ impl GpuOverheadModel {
 
     /// The bytes one 2D texture of `width` by `height` texels at
     /// `bytes_per_texel` is charged, its texel bytes included.
-    pub fn texture_charge(&self, width: u32, height: u32, bytes_per_texel: u64) -> Result<u64, MemoryError> {
+    pub fn texture_charge(
+        &self,
+        width: u32,
+        height: u32,
+        bytes_per_texel: u64,
+    ) -> Result<u64, MemoryError> {
         let overflow = MemoryError::ArithmeticOverflow {
             context: "GPU texture charge",
         };
@@ -419,7 +436,8 @@ pub enum Provenance {
 }
 
 /// The line a record rebuilt from a version 1 stack leads its rows with.
-pub const REBUILT_FROM_V1_STACK: &str = "Rows below: render version 1, rebuilt from the stack after the byte \
+pub const REBUILT_FROM_V1_STACK: &str =
+    "Rows below: render version 1, rebuilt from the stack after the byte \
      renderer ran; the byte kernels emit no record and the version 2 executor did not run";
 
 /// The nodes of one job, in execution order.
@@ -444,8 +462,11 @@ impl BackendRecord {
     /// The report rows, one per node, in execution order. A record rebuilt
     /// from a version 1 stack leads with [`REBUILT_FROM_V1_STACK`].
     pub fn rows(&self) -> Vec<String> {
-        let lead = (self.provenance == Provenance::RebuiltFromV1Stack).then(|| REBUILT_FROM_V1_STACK.to_string());
-        lead.into_iter().chain(self.nodes.iter().map(ExecutedNode::row)).collect()
+        let lead = (self.provenance == Provenance::RebuiltFromV1Stack)
+            .then(|| REBUILT_FROM_V1_STACK.to_string());
+        lead.into_iter()
+            .chain(self.nodes.iter().map(ExecutedNode::row))
+            .collect()
     }
 
     /// The record's own consistency: a fallback row has a reason, a GPU row
@@ -461,7 +482,10 @@ impl BackendRecord {
                     return Err(format!("`{}` ran on a GPU it does not declare", n.row()));
                 }
                 if n.gpu.is_none() {
-                    return Err(format!("`{}` ran on a GPU with no GPU memory recorded", n.row()));
+                    return Err(format!(
+                        "`{}` ran on a GPU with no GPU memory recorded",
+                        n.row()
+                    ));
                 }
                 if n.requested == ComputeBackend::Cpu {
                     return Err(format!("`{}` ran on a GPU under a CPU request", n.row()));
@@ -576,8 +600,13 @@ mod tests {
             ..ExecutedNode::new(GPU_NODE, NodeStage::Preview, ComputeBackend::Gpu, Ran::Gpu)
         };
         assert_eq!(gpu.row(), "Exposure preview: GPU");
-        let cpu = ExecutedNode::new(GPU_NODE, NodeStage::Export, ComputeBackend::Gpu, Ran::CpuCanonical)
-            .because("export ignores the backend preference in year one");
+        let cpu = ExecutedNode::new(
+            GPU_NODE,
+            NodeStage::Export,
+            ComputeBackend::Gpu,
+            Ran::CpuCanonical,
+        )
+        .because("export ignores the backend preference in year one");
         assert_eq!(
             cpu.row(),
             "Exposure export: CPU canonical (fallback: export ignores the backend preference in year one)"
@@ -588,7 +617,11 @@ mod tests {
         };
         record.check().unwrap();
         assert_eq!(record.gpu_memory().requested_bytes, 48);
-        assert_eq!(record.rows().len(), 2, "an executed record has no lead line");
+        assert_eq!(
+            record.rows().len(),
+            2,
+            "an executed record has no lead line"
+        );
         let rebuilt = BackendRecord {
             provenance: Provenance::RebuiltFromV1Stack,
             ..record
@@ -639,8 +672,21 @@ mod tests {
         assert_eq!(b(256, false), 128 * 1024, "under a granule: one chunk");
         assert_eq!(b(16 * 1024, false), 16 * 1024);
         assert_eq!(b(16 * 1024 + 4, false), 32 * 1024);
-        assert_eq!(b(16 * 1024 + 4, true), 64 * 1024, "a staged buffer is charged twice");
-        let buffers = [GpuBuffer { bytes: 16 * 1024 + 4, staged: false }, GpuBuffer { bytes: 256, staged: true }];
+        assert_eq!(
+            b(16 * 1024 + 4, true),
+            64 * 1024,
+            "a staged buffer is charged twice"
+        );
+        let buffers = [
+            GpuBuffer {
+                bytes: 16 * 1024 + 4,
+                staged: false,
+            },
+            GpuBuffer {
+                bytes: 256,
+                staged: true,
+            },
+        ];
         let memory = OVERHEAD.charge(&buffers, GpuObjects::NONE).unwrap();
         assert_eq!(memory.requested_bytes, 16 * 1024 + 260);
         assert_eq!(memory.leased_bytes().unwrap(), 32 * 1024 + 256 * 1024);
@@ -651,10 +697,16 @@ mod tests {
             bind_group_layouts: 1,
             bind_groups: 3,
         };
-        assert_eq!(OVERHEAD.objects_charge(objects).unwrap(), 16 * 1024 + 3 * 512);
+        assert_eq!(
+            OVERHEAD.objects_charge(objects).unwrap(),
+            16 * 1024 + 3 * 512
+        );
         let with = OVERHEAD.charge(&buffers, objects).unwrap();
         assert_eq!(with.requested_bytes, memory.requested_bytes);
-        assert_eq!(with.padding_estimate_bytes, memory.padding_estimate_bytes + 16 * 1024 + 3 * 512);
+        assert_eq!(
+            with.padding_estimate_bytes,
+            memory.padding_estimate_bytes + 16 * 1024 + 3 * 512
+        );
         let huge = GpuObjects {
             bind_groups: u64::MAX,
             ..objects
@@ -662,7 +714,9 @@ mod tests {
         assert!(OVERHEAD.objects_charge(huge).is_err());
         // 96 x 96 RGBA8: 128 x 128 x 4 = 65536, + 2048, to 81920, + 32768.
         assert_eq!(OVERHEAD.texture_charge(96, 96, 4).unwrap(), 114_688);
-        assert!(OVERHEAD.texture_charge(u32::MAX, u32::MAX, u64::MAX).is_err());
+        assert!(OVERHEAD
+            .texture_charge(u32::MAX, u32::MAX, u64::MAX)
+            .is_err());
     }
 
     #[test]
@@ -670,17 +724,31 @@ mod tests {
         // A budget that admits the requested bytes exactly, so only the
         // padding the model charges can push the lease over it.
         let buffers = [
-            GpuBuffer { bytes: 96 * 96 * 16, staged: false },
-            GpuBuffer { bytes: 96 * 96 * 16, staged: false },
-            GpuBuffer { bytes: 96 * 96 * 16, staged: false },
-            GpuBuffer { bytes: 256, staged: true },
+            GpuBuffer {
+                bytes: 96 * 96 * 16,
+                staged: false,
+            },
+            GpuBuffer {
+                bytes: 96 * 96 * 16,
+                staged: false,
+            },
+            GpuBuffer {
+                bytes: 96 * 96 * 16,
+                staged: false,
+            },
+            GpuBuffer {
+                bytes: 256,
+                staged: true,
+            },
         ];
         let memory = OVERHEAD.charge(&buffers, GpuObjects::NONE).unwrap();
         assert!(memory.padding_estimate_bytes > 0);
         let governor = crate::MemoryGovernor::new(memory.requested_bytes).unwrap();
         let charged = memory.leased_bytes().unwrap();
         assert_eq!(
-            governor.try_acquire(crate::MemoryKind::Gpu, charged).unwrap_err(),
+            governor
+                .try_acquire(crate::MemoryKind::Gpu, charged)
+                .unwrap_err(),
             MemoryError::BudgetExceeded {
                 requested_bytes: charged,
                 active_bytes: 0,
@@ -688,7 +756,11 @@ mod tests {
             }
         );
         // The requested bytes alone would have fitted.
-        drop(governor.try_acquire(crate::MemoryKind::Gpu, memory.requested_bytes).unwrap());
+        drop(
+            governor
+                .try_acquire(crate::MemoryKind::Gpu, memory.requested_bytes)
+                .unwrap(),
+        );
     }
 
     #[test]

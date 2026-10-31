@@ -84,7 +84,10 @@ fn main() {
     for (p, out) in patches.iter().zip(frame.rgba().chunks(4)) {
         println!("linear {:?} -> display {:?}", &p[..3], &out[..3]);
     }
-    let srgb: Vec<u8> = PATCHES.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+    let srgb: Vec<u8> = PATCHES
+        .iter()
+        .flat_map(|p| [p[0], p[1], p[2], 255])
+        .collect();
     let shown = transform
         .encode_srgb8(&governor, PATCHES.len() as u32, 1, &srgb)
         .expect("encode sRGB patches");
@@ -94,7 +97,8 @@ fn main() {
     if let Some(out) = std::env::args().nth(2) {
         const EDGE: u32 = 160;
         let width = EDGE * PATCHES.len() as u32;
-        let img = image::RgbImage::from_fn(width, EDGE, |x, _| image::Rgb(PATCHES[(x / EDGE) as usize]));
+        let img =
+            image::RgbImage::from_fn(width, EDGE, |x, _| image::Rgb(PATCHES[(x / EDGE) as usize]));
         img.save(&out).expect("write patches");
         println!("wrote {width}x{EDGE} patches to {out}");
     }

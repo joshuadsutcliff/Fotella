@@ -10,6 +10,19 @@
 //! are appended and the file is synced before the hook returns, so the
 //! original message survives the abort. The hook changes nothing else: a
 //! panic still unwinds or aborts exactly as it would without it.
+//!
+//! Where the log lives: [`PANIC_LOG_ENV`] when set, otherwise
+//! `<program>-panic.log` in [`default_dir`], which is
+//! `~/Library/Logs/Fotella` on macOS, `%LOCALAPPDATA%\Fotella\Logs` on
+//! Windows, and `$XDG_STATE_HOME/fotella` (falling back to
+//! `~/.local/state/fotella`) on Linux and other Unix.
+//!
+//! The log is bounded: before a record is appended, a file already at or
+//! over [`MAX_LOG_BYTES`] is renamed to [`rotated_path`] (`<name>.1`),
+//! replacing any earlier `.1`, so the logs never hold more than one
+//! generation plus the current file. A failed rotation does not stop the
+//! record being appended. [`records`] and [`is_empty_log`] read the current
+//! file only. [claude-code 2026-10-31]
 
 use std::backtrace::Backtrace;
 use std::fs::OpenOptions;
@@ -65,6 +78,63 @@ pub fn last_record(path: &Path) -> std::io::Result<Option<LastRecord>> {
         text: body.join("\n").trim().to_owned(),
         records: starts.len(),
     }))
+}
+
+/// The size at or over which the log is rotated before the next record:
+/// 1 MiB, room for dozens of records with full backtraces.
+pub const MAX_LOG_BYTES: u64 = 1024 * 1024;
+
+/// The single previous generation of the log at `path`: `path` with `.1`
+/// appended to its file name.
+pub fn rotated_path(path: &Path) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    name.push(".1");
+    path.with_file_name(name)
+}
+
+/// Every record in the log at `path`, oldest first; empty when there is no
+/// file or no record in it. Each entry's `records` is the file's total.
+pub fn records(path: &Path) -> std::io::Result<Vec<LastRecord>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let starts: Vec<usize> = text
+        .match_indices("=== ")
+        .map(|(i, _)| i)
+        .filter(|&i| i == 0 || text.as_bytes()[i - 1] == b'\n')
+        .collect();
+    let total = starts.len();
+    Ok(starts
+        .iter()
+        .enumerate()
+        .map(|(n, &start)| {
+            let end = starts.get(n + 1).copied().unwrap_or(text.len());
+            let mut lines = text[start..end].lines();
+            let header = lines
+                .next()
+                .unwrap_or_default()
+                .trim_start_matches("=== ")
+                .trim_end_matches(" ===")
+                .to_owned();
+            let body: Vec<&str> = lines.take_while(|l| *l != "backtrace:").collect();
+            LastRecord {
+                header,
+                text: body.join("\n").trim().to_owned(),
+                records: total,
+            }
+        })
+        .collect())
+}
+
+/// Whether the log at `path` holds no record: true when the file is absent
+/// or has none, the state of a run that never panicked.
+pub fn is_empty_log(path: &Path) -> std::io::Result<bool> {
+    records(path).map(|r| r.is_empty())
 }
 
 /// The directory panic logs go in by default: `~/Library/Logs/Fotella` on
@@ -150,10 +220,15 @@ fn record(program: &str, info: &PanicHookInfo<'_>) -> String {
     )
 }
 
-/// Append `text` in one write and sync it, creating the directory if needed.
+/// Append `text` in one write and sync it, creating the directory if needed,
+/// after rotating a file at or over [`MAX_LOG_BYTES`]. A failed rotation is
+/// ignored so the record is still written.
 fn append(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
+    }
+    if std::fs::metadata(path).is_ok_and(|m| m.len() >= MAX_LOG_BYTES) {
+        let _ = std::fs::rename(path, rotated_path(path));
     }
     let mut f = OpenOptions::new().create(true).append(true).open(path)?;
     f.write_all(text.as_bytes())?;
@@ -184,9 +259,18 @@ mod tests {
         std::env::remove_var(PANIC_LOG_ENV);
 
         assert!(caught.is_err());
-        assert_eq!(installed, read_at, "the hook's file is the file the interface reads");
-        let last = last_record(&path).unwrap().expect("the hook wrote a record");
-        assert!(last.header.starts_with("fotella panic: pid "), "{}", last.header);
+        assert_eq!(
+            installed, read_at,
+            "the hook's file is the file the interface reads"
+        );
+        let last = last_record(&path)
+            .unwrap()
+            .expect("the hook wrote a record");
+        assert!(
+            last.header.starts_with("fotella panic: pid "),
+            "{}",
+            last.header
+        );
         assert!(last.text.starts_with("panicked at "), "{}", last.text);
         assert!(last.text.ends_with("planted failure 42"), "{}", last.text);
         assert_eq!(last.records, 1);

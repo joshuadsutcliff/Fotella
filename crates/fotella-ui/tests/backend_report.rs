@@ -29,8 +29,8 @@ use std::sync::Arc;
 use fotella_core::backend::{BackendRecord, NodeStage, Ran};
 use fotella_core::{ComputeBackend, MemoryGovernor};
 use fotella_edit::{
-    execute_plan_with, plan_float_work, Backends, ExportTarget, FloatStack, FloatWork, Levels, Op, Output,
-    Rotate, StackRecord,
+    execute_plan_with, plan_float_work, Backends, ExportTarget, FloatStack, FloatWork, Levels, Op,
+    Output, Rotate, StackRecord,
 };
 use fotella_gpu::{Dispatch, GpuContext};
 use fotella_image::accel::PixelAccelerator;
@@ -45,7 +45,9 @@ const H: u32 = 120;
 fn gpu() -> Result<Arc<GpuContext>, String> {
     match GpuContext::new() {
         Ok(g) => Ok(Arc::new(g)),
-        Err(e) if cfg!(target_os = "macos") => panic!("{e}: macOS has Metal, so this is a failure, not a skip"),
+        Err(e) if cfg!(target_os = "macos") => {
+            panic!("{e}: macOS has Metal, so this is a failure, not a skip")
+        }
         Err(e) => Err(e),
     }
 }
@@ -54,7 +56,12 @@ fn source_pixels() -> Vec<u8> {
     (0..W * H)
         .flat_map(|i| {
             let (x, y) = (i % W, i / W);
-            [(x * 255 / W) as u8, (y * 255 / H) as u8, ((x + y) % 256) as u8, 255]
+            [
+                (x * 255 / W) as u8,
+                (y * 255 / H) as u8,
+                ((x + y) % 256) as u8,
+                255,
+            ]
         })
         .collect()
 }
@@ -122,7 +129,10 @@ fn run(gpu: &Result<Arc<GpuContext>, String>, request: ComputeBackend, export: b
     let rgba = source_pixels();
     let mut source = Srgb8TileSource::new(W, H, &rgba).unwrap();
     let record = record();
-    let dir = std::env::temp_dir().join(format!("fotella-inc9-{}-{request:?}-{export}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "fotella-inc9-{}-{request:?}-{export}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let out = dir.join("export.png");
@@ -147,13 +157,17 @@ fn run(gpu: &Result<Arc<GpuContext>, String>, request: ComputeBackend, export: b
     .unwrap();
     let backends = Backends {
         request,
-        gpu: gpu.as_ref().map(|g| g.as_ref() as &dyn PixelAccelerator).map_err(String::as_str),
+        gpu: gpu
+            .as_ref()
+            .map(|g| g.as_ref() as &dyn PixelAccelerator)
+            .map_err(String::as_str),
         cost: fotella_gpu::MEASURED_COST_MODEL,
     };
     if let Ok(g) = gpu {
         let _ = g.take_dispatches();
     }
-    let done = execute_plan_with(&record, &plan, &mut source, 7, &governor, target, &backends).unwrap();
+    let done =
+        execute_plan_with(&record, &plan, &mut source, 7, &governor, target, &backends).unwrap();
     let mut nodes = BackendRecord::default();
     nodes.push(fotella_edit::decode_node(false, request));
     nodes.nodes.extend(done.nodes.nodes);
@@ -203,7 +217,10 @@ fn run(gpu: &Result<Arc<GpuContext>, String>, request: ComputeBackend, export: b
     if let Ok(g) = gpu {
         job.dispatches = g.take_dispatches();
     }
-    assert!(governor.snapshot().is_settled(), "every lease, GPU ones included, came back");
+    assert!(
+        governor.snapshot().is_settled(),
+        "every lease, GPU ones included, came back"
+    );
     let _ = std::fs::remove_dir_all(&dir);
     job
 }
@@ -213,8 +230,15 @@ fn run(gpu: &Result<Arc<GpuContext>, String>, request: ComputeBackend, export: b
 fn verify(job: &Job) -> Result<(), String> {
     job.nodes.check()?;
     for n in &job.nodes.nodes {
-        if n.requested != ComputeBackend::Cpu && !n.ran.is_gpu() && n.reason.as_deref().unwrap_or("").is_empty() {
-            return Err(format!("`{}` ran on the CPU under a {:?} request with no reason", n.row(), n.requested));
+        if n.requested != ComputeBackend::Cpu
+            && !n.ran.is_gpu()
+            && n.reason.as_deref().unwrap_or("").is_empty()
+        {
+            return Err(format!(
+                "`{}` ran on the CPU under a {:?} request with no reason",
+                n.row(),
+                n.requested
+            ));
         }
     }
     let reported: Vec<&str> = job
@@ -230,17 +254,27 @@ fn verify(job: &Job) -> Result<(), String> {
             "the report says {reported:?} ran on the GPU; the device dispatched {dispatched:?}"
         ));
     }
-    let display = job.nodes.nodes.iter().find(|n| n.stage == NodeStage::Display);
+    let display = job
+        .nodes
+        .nodes
+        .iter()
+        .find(|n| n.stage == NodeStage::Display);
     if let Some(d) = display {
         let reason = job
             .verdict_reason
             .as_ref()
             .ok_or("the live verdict is managed, which needs a recorded compositor observation")?;
         if d.ran != Ran::Cpu || d.detail != " to sRGB" {
-            return Err(format!("the display node under an sRGB fallback reads `{}`", d.row()));
+            return Err(format!(
+                "the display node under an sRGB fallback reads `{}`",
+                d.row()
+            ));
         }
         if d.reason.as_ref() != Some(reason) {
-            return Err(format!("the display node's reason {:?} is not the verdict's {reason:?}", d.reason));
+            return Err(format!(
+                "the display node's reason {:?} is not the verdict's {reason:?}",
+                d.reason
+            ));
         }
         if Some(&d.row()) != job.display_report_row.as_ref() {
             return Err(format!(
@@ -277,14 +311,31 @@ fn backend_report_matches_executed_nodes() {
     assert_eq!(
         names,
         [
-            "Decode", "Rotate", "Levels", "Exposure", "Contrast", "Fill light", "Saturation", "Sharpen", "Sepia",
+            "Decode",
+            "Rotate",
+            "Levels",
+            "Exposure",
+            "Contrast",
+            "Fill light",
+            "Saturation",
+            "Sharpen",
+            "Sepia",
             "Display transform"
         ],
         "one row per executed node, in the canonical order"
     );
     let display = job.nodes.nodes.last().unwrap();
-    assert!(display.row().starts_with("Display transform: CPU to sRGB (fallback: "), "{}", display.row());
-    assert_eq!(job.lut_refusal, job.verdict_reason, "the GPU table refused with the verdict's reason");
+    assert!(
+        display
+            .row()
+            .starts_with("Display transform: CPU to sRGB (fallback: "),
+        "{}",
+        display.row()
+    );
+    assert_eq!(
+        job.lut_refusal, job.verdict_reason,
+        "the GPU table refused with the verdict's reason"
+    );
     assert!(job.dispatches.iter().all(|d| d.kernel != "display_lut"));
     if gpu.is_ok() {
         // Fill light sits between Contrast and Saturation in the canonical
@@ -295,9 +346,18 @@ fn backend_report_matches_executed_nodes() {
             job.gpu_lease_bytes.unwrap(),
             "the two runs' leases: requested bytes plus the padding charged"
         );
-        assert!(memory.padding_estimate_bytes > 0, "padding enters the lease");
-        assert!(job.nodes.rows().contains(&"Exposure preview: GPU (in the Levels GPU run)".to_string()));
-        assert!(job.nodes.rows().contains(&"Saturation preview: GPU".to_string()));
+        assert!(
+            memory.padding_estimate_bytes > 0,
+            "padding enters the lease"
+        );
+        assert!(job
+            .nodes
+            .rows()
+            .contains(&"Exposure preview: GPU (in the Levels GPU run)".to_string()));
+        assert!(job
+            .nodes
+            .rows()
+            .contains(&"Saturation preview: GPU".to_string()));
     }
 
     // The same job with every node on the CPU: the pixels agree within the
@@ -308,7 +368,10 @@ fn backend_report_matches_executed_nodes() {
     assert!(cpu.nodes.nodes.iter().all(|n| n.ran == Ran::Cpu));
     let (a, b) = (job.preview.as_ref().unwrap(), cpu.preview.as_ref().unwrap());
     let worst = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
-    println!("GPU against CPU preview: worst {worst} codes over {} channels", a.len());
+    println!(
+        "GPU against CPU preview: worst {worst} codes over {} channels",
+        a.len()
+    );
     assert!(worst <= 1, "{worst}");
     let display = cpu.nodes.nodes.last().unwrap();
     assert!(
@@ -328,7 +391,10 @@ fn backend_report_matches_executed_nodes() {
     if gpu.is_ok() {
         let tone = &auto.nodes.nodes[2];
         assert!(
-            tone.reason.as_deref().unwrap().starts_with("Automatic chose the CPU: predicted CPU"),
+            tone.reason
+                .as_deref()
+                .unwrap()
+                .starts_with("Automatic chose the CPU: predicted CPU"),
             "{}",
             tone.row()
         );
@@ -391,7 +457,13 @@ fn the_acceptance_rule_rejects_a_disagreeing_report() {
 
     // Fill light fell back; the report drops its reason.
     let mut silent = job.clone();
-    silent.nodes.nodes.iter_mut().find(|n| n.decl.name == "Fill light").unwrap().reason = None;
+    silent
+        .nodes
+        .nodes
+        .iter_mut()
+        .find(|n| n.decl.name == "Fill light")
+        .unwrap()
+        .reason = None;
     let e = verify(&silent).unwrap_err();
     println!("a fallback without a reason: {e}");
     assert!(e.contains("without a reason"), "{e}");

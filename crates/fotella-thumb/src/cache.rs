@@ -672,6 +672,17 @@ impl ThumbCache {
         &self.dir
     }
 
+    /// The thumbnail-cache capability: core's `probe_cache_dir` (create,
+    /// write and remove one probe file) on the directory this open cache
+    /// keeps its pack and index in. [claude-code 2026-10-31]
+    pub fn capability(
+        &self,
+    ) -> fotella_core::platform_capability::CapabilityReport<
+        fotella_core::platform_capability::CacheDir,
+    > {
+        fotella_core::platform_capability::probe_cache_dir(self.dir())
+    }
+
     /// Apply a new cache share, evicting both resident and packed entries.
     pub fn set_budget_bytes(&mut self, budget_bytes: u64) {
         self.max_bytes = Some(budget_bytes);
@@ -728,6 +739,16 @@ mod tests {
     fn insert_then_get_round_trips_bytes() {
         let dir = tmp_cache_dir();
         let mut cache = ThumbCache::open_unbounded_diagnostic(&dir).unwrap();
+        let capability = cache.capability();
+        assert!(capability.is_available(), "{capability:?}");
+        assert_eq!(cache.dir(), dir);
+        // [claude-code 2026-10-31] the probe ran on the cache's own directory.
+        match &capability.status {
+            fotella_core::platform_capability::CapabilityStatus::Available(c) => {
+                assert_eq!(c.path, dir.display().to_string())
+            }
+            other => panic!("{other:?}"),
+        }
         let key = ThumbKey { hi: 1, lo: 2 };
         let thumb = fake_thumb(0xab, 64);
         cache.insert(key, &thumb).unwrap();

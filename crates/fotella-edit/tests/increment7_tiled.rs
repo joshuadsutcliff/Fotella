@@ -155,7 +155,10 @@ fn assert_close(label: &str, got: &LinearImage, want: &LinearImage) {
 fn assert_settled(label: &str, governor: &MemoryGovernor) {
     let s = governor.snapshot();
     assert_eq!(s.active_bytes, 0, "{label}: bytes outstanding");
-    assert_eq!(s.granted_bytes, s.returned_bytes, "{label}: granted != returned");
+    assert_eq!(
+        s.granted_bytes, s.returned_bytes,
+        "{label}: granted != returned"
+    );
     assert_eq!(s.active_leases, 0, "{label}: leases outstanding");
 }
 
@@ -293,15 +296,29 @@ fn sharpen_at_512_mib_selects_a_smaller_edge_at_planning_time() {
     let mib_512 = MemoryGovernor::new(512 << 20).unwrap();
     let plan = plan_float_work(&work, &mib_512).unwrap();
     println!("512 MiB case: plan {plan:?}");
-    assert_eq!(plan.path, PixelPath::Tiled { edge: 2048, halo: 1 });
+    assert_eq!(
+        plan.path,
+        PixelPath::Tiled {
+            edge: 2048,
+            halo: 1
+        }
+    );
     assert_eq!(plan.peak_bytes, 369_328_192);
     assert!(plan.peak_bytes <= 512 << 20);
-    assert!(plan.steps.contains(&PressureStep::StreamFullResolutionExport));
+    assert!(plan
+        .steps
+        .contains(&PressureStep::StreamFullResolutionExport));
 
     let gib = MemoryGovernor::new(1 << 30).unwrap();
     let plan = plan_float_work(&work, &gib).unwrap();
     println!("1 GiB case: plan {plan:?}");
-    assert_eq!(plan.path, PixelPath::Tiled { edge: 2560, halo: 1 });
+    assert_eq!(
+        plan.path,
+        PixelPath::Tiled {
+            edge: 2560,
+            halo: 1
+        }
+    );
     assert_eq!(plan.peak_bytes, 577_003_584);
 
     let tiny = MemoryGovernor::new(1 << 20).unwrap();
@@ -427,10 +444,21 @@ fn executor_contiguous_path_matches_the_oracle_and_its_schedule() {
     };
     let plan = plan_float_work(&work, &governor).unwrap();
     assert_eq!(plan.path, PixelPath::Contiguous);
-    let done = execute_plan(&record, &plan, &mut source, SOURCE_ID, &governor, Some(target)).unwrap();
+    let done = execute_plan(
+        &record,
+        &plan,
+        &mut source,
+        SOURCE_ID,
+        &governor,
+        Some(target),
+    )
+    .unwrap();
     assert!(matches!(done.output, Output::Exported(_)));
     assert!(done.performed.is_empty());
-    assert!(!excluded.load(Ordering::SeqCst), "an unpressured job must not serialize");
+    assert!(
+        !excluded.load(Ordering::SeqCst),
+        "an unpressured job must not serialize"
+    );
     assert_eq!(governor.snapshot().peak_bytes, plan.peak_bytes);
     assert_settled("contiguous", &governor);
 
@@ -517,7 +545,15 @@ fn executor_tiled_path_evicts_serializes_and_uses_the_plan_geometry() {
     governor.register_relief(&cache);
     let excluded = AtomicBool::new(false);
     let mut source = watched(&image, &governor, &excluded);
-    let done = execute_plan(&record, &plan, &mut source, SOURCE_ID, &governor, Some(target)).unwrap();
+    let done = execute_plan(
+        &record,
+        &plan,
+        &mut source,
+        SOURCE_ID,
+        &governor,
+        Some(target),
+    )
+    .unwrap();
     assert_eq!(done.relieved_bytes, budget / 8);
     assert_eq!(
         done.performed,
@@ -529,7 +565,10 @@ fn executor_tiled_path_evicts_serializes_and_uses_the_plan_geometry() {
             PressureStep::StreamFullResolutionExport,
         ]
     );
-    assert!(excluded.load(Ordering::SeqCst), "the serialized job must lock others out");
+    assert!(
+        excluded.load(Ordering::SeqCst),
+        "the serialized job must lock others out"
+    );
     assert_eq!(governor.snapshot().peak_bytes, plan.peak_bytes);
     assert_settled("tiled", &governor);
     drop(cache);
@@ -539,11 +578,28 @@ fn executor_tiled_path_evicts_serializes_and_uses_the_plan_geometry() {
     let _held = governor.try_acquire_thumbnail(budget / 8).unwrap();
     let mut source = source_of(&image);
     let out2 = scratch.0.join("refused.png");
-    let target = ExportTarget { path: &out2, ..target };
-    let err = execute_plan(&record, &plan, &mut source, SOURCE_ID, &governor, Some(target))
-        .unwrap_err();
-    assert!(matches!(err, EditError::Memory(MemoryError::BudgetExceeded { .. })), "{err:?}");
-    assert_eq!(governor.snapshot().peak_bytes, budget / 8, "nothing was allocated");
+    let target = ExportTarget {
+        path: &out2,
+        ..target
+    };
+    let err = execute_plan(
+        &record,
+        &plan,
+        &mut source,
+        SOURCE_ID,
+        &governor,
+        Some(target),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, EditError::Memory(MemoryError::BudgetExceeded { .. })),
+        "{err:?}"
+    );
+    assert_eq!(
+        governor.snapshot().peak_bytes,
+        budget / 8,
+        "nothing was allocated"
+    );
     assert!(!out2.exists());
 }
 
@@ -579,7 +635,12 @@ fn executor_proxy_path_renders_at_the_plan_size() {
     // The stack turns the frame a quarter and crops it.
     let want = render_linear_diagnostic(
         &record,
-        LinearImage::from_linear_rgba(width, height, vec![[0.5, 0.5, 0.5, 1.0]; (width * height) as usize]).unwrap(),
+        LinearImage::from_linear_rgba(
+            width,
+            height,
+            vec![[0.5, 0.5, 0.5, 1.0]; (width * height) as usize],
+        )
+        .unwrap(),
         SOURCE_ID,
     )
     .unwrap();
@@ -587,7 +648,9 @@ fn executor_proxy_path_renders_at_the_plan_size() {
         (proxy.image().width(), proxy.image().height()),
         (want.width(), want.height())
     );
-    assert!(done.performed.contains(&PressureStep::LowerInteractiveProxy { width, height }));
+    assert!(done
+        .performed
+        .contains(&PressureStep::LowerInteractiveProxy { width, height }));
     assert!(governor.snapshot().peak_bytes <= plan.peak_bytes);
     drop(proxy);
     assert_settled("proxy", &governor);

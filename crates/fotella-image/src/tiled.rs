@@ -234,12 +234,14 @@ impl<'a> Srgb8TileSource<'a> {
                 context: "sRGB8 source length",
             })?;
         if expected != rgba.len() || width == 0 || height == 0 {
-            return Err(TiledImageError::Linear(LinearImageError::DimensionMismatch {
-                width,
-                height,
-                expected,
-                actual: rgba.len(),
-            }));
+            return Err(TiledImageError::Linear(
+                LinearImageError::DimensionMismatch {
+                    width,
+                    height,
+                    expected,
+                    actual: rgba.len(),
+                },
+            ));
         }
         Ok(Self {
             width,
@@ -525,11 +527,12 @@ fn checked_geometry(
     let tiles_y = height.div_ceil(edge);
     // One tile stores its full interior edge even on the frame border, so every
     // tile is the same size and tile addressing is a plain multiply.
-    let tile_elems = (edge as usize)
-        .checked_mul(edge as usize)
-        .ok_or(TiledImageError::Overflow {
-            context: "tile element count",
-        })?;
+    let tile_elems =
+        (edge as usize)
+            .checked_mul(edge as usize)
+            .ok_or(TiledImageError::Overflow {
+                context: "tile element count",
+            })?;
     Ok((tiles_x, tiles_y, tile_elems))
 }
 
@@ -1285,7 +1288,11 @@ fn write_tile_at(spill: &TileSpill, tile_index: usize, tile: &[[f32; 4]]) -> std
     file.write_all(bytes)
 }
 
-fn read_elems_at(spill: &TileSpill, elem_index: usize, out: &mut [[f32; 4]]) -> std::io::Result<()> {
+fn read_elems_at(
+    spill: &TileSpill,
+    elem_index: usize,
+    out: &mut [[f32; 4]],
+) -> std::io::Result<()> {
     let mut file = &spill.file;
     file.seek(SeekFrom::Start((elem_index as u64) * PIXEL_BYTES))?;
     file.read_exact(tile_as_bytes_mut(out))
@@ -1303,9 +1310,7 @@ fn tile_as_bytes(tile: &[[f32; 4]]) -> &[u8] {
     // SAFETY: `[f32; 4]` is `Copy`, has no padding, and every bit pattern is a
     // valid `f32`, so viewing the tile as bytes is sound. The length is the
     // element count times 16.
-    unsafe {
-        std::slice::from_raw_parts(tile.as_ptr() as *const u8, std::mem::size_of_val(tile))
-    }
+    unsafe { std::slice::from_raw_parts(tile.as_ptr() as *const u8, std::mem::size_of_val(tile)) }
 }
 
 fn tile_as_bytes_mut(tile: &mut [[f32; 4]]) -> &mut [u8] {
@@ -1313,10 +1318,7 @@ fn tile_as_bytes_mut(tile: &mut [[f32; 4]]) -> &mut [u8] {
     // `f32` lanes read back from a file this process wrote, so no invalid float
     // is synthesised that was not already written as one.
     unsafe {
-        std::slice::from_raw_parts_mut(
-            tile.as_mut_ptr() as *mut u8,
-            std::mem::size_of_val(tile),
-        )
+        std::slice::from_raw_parts_mut(tile.as_mut_ptr() as *mut u8, std::mem::size_of_val(tile))
     }
 }
 
@@ -1437,7 +1439,10 @@ pub fn sharpen_to_tiled(
 /// This is the increment-7 proof that a neighbourhood kernel can loop per tile
 /// without assuming contiguity. `amount == 0` returns the frame unchanged.
 /// Diagnostic only: the contiguous output is allocated outside the governor.
-pub fn sharpen_tiled_diagnostic(frame: &TiledImage, amount: f32) -> Result<LinearImage, TiledImageError> {
+pub fn sharpen_tiled_diagnostic(
+    frame: &TiledImage,
+    amount: f32,
+) -> Result<LinearImage, TiledImageError> {
     if !amount.is_finite() {
         return Err(TiledImageError::Linear(
             LinearImageError::NonFiniteParameter {
@@ -1777,10 +1782,7 @@ pub fn straighten_tiled(
                             let rx = x as f64 + 0.5 - dst_cx;
                             let sx = rx * cos + ry * sin + src_cx - 0.5;
                             let sy = -rx * sin + ry * cos + src_cy - 0.5;
-                            if sx < 0.0
-                                || sy < 0.0
-                                || sx > (wu - 1) as f64
-                                || sy > (hu - 1) as f64
+                            if sx < 0.0 || sy < 0.0 || sx > (wu - 1) as f64 || sy > (hu - 1) as f64
                             {
                                 continue;
                             }
@@ -2364,7 +2366,8 @@ pub fn red_eye_tiled(
                 }
                 let target = ((rgb[1] as f64 + rgb[2] as f64) * 0.5) as f32;
                 let (a64, b64) = (rgb[0] as f64, target as f64);
-                p[0] = crate::float::finite_or_saturate((a64 + (b64 - a64) * t as f64) as f32, rgb[0]);
+                p[0] =
+                    crate::float::finite_or_saturate((a64 + (b64 - a64) * t as f64) as f32, rgb[0]);
             }
         }
         Ok(())
@@ -2433,15 +2436,9 @@ pub fn retouch_patch_tiled(
     };
     let (sx0, _) = reach(source[0], w);
     let (sy0, _) = reach(source[1], h);
-    let (frozen_w, frozen_h) = retouch_frozen_size(
-        frame.width,
-        frame.height,
-        target,
-        source,
-        radius,
-        opacity,
-    )
-    .expect("a patch with a target span has a frozen box");
+    let (frozen_w, frozen_h) =
+        retouch_frozen_size(frame.width, frame.height, target, source, radius, opacity)
+            .expect("a patch with a target span has a frozen box");
     let sx1 = sx0 + frozen_w as i64 - 1;
     let sy1 = sy0 + frozen_h as i64 - 1;
 

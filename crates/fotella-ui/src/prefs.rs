@@ -140,7 +140,12 @@ pub type Placed = ((f32, f32), Option<(f32, f32)>);
 /// display, the main one. With no displays known only the size is kept,
 /// as `None` position.
 pub fn place_window(frame: fotella_core::WindowFrame, displays: &[Display]) -> Option<Placed> {
-    let fotella_core::WindowFrame { x, y, width, height } = frame;
+    let fotella_core::WindowFrame {
+        x,
+        y,
+        width,
+        height,
+    } = frame;
     if ![x, y, width, height].iter().all(|v| v.is_finite()) {
         return None;
     }
@@ -153,11 +158,19 @@ pub fn place_window(frame: fotella_core::WindowFrame, displays: &[Display]) -> O
     let Some(first) = displays.first() else {
         return Some(((w, h), None));
     };
-    let on = displays.iter().find(|d| overlap(d) >= ON_SCREEN.min(w).min(h));
+    let on = displays
+        .iter()
+        .find(|d| overlap(d) >= ON_SCREEN.min(w).min(h));
     let d = on.unwrap_or(first);
-    let (w, h) = (w.min(d.width.max(MIN_WINDOW.0)), h.min(d.height.max(MIN_WINDOW.1)));
+    let (w, h) = (
+        w.min(d.width.max(MIN_WINDOW.0)),
+        h.min(d.height.max(MIN_WINDOW.1)),
+    );
     let (px, py) = match on {
-        Some(d) => (x.clamp(d.x, d.x + d.width - w), y.clamp(d.y, d.y + d.height - h)),
+        Some(d) => (
+            x.clamp(d.x, d.x + d.width - w),
+            y.clamp(d.y, d.y + d.height - h),
+        ),
         None => (d.x + (d.width - w) / 2.0, d.y + (d.height - h) / 2.0),
     };
     Some(((w, h), Some((px, py))))
@@ -182,10 +195,18 @@ mod tests {
     fn the_session_round_trips_through_the_settings_file() {
         let dir = scratch("session");
         let path = dir.join("settings.json");
-        let p = Presentation { labels: true, captions: true };
+        let p = Presentation {
+            labels: true,
+            captions: true,
+        };
         p.save(&path).unwrap();
         let s = Session {
-            window: Some(fotella_core::WindowFrame { x: 40.0, y: 60.0, width: 900.0, height: 700.0 }),
+            window: Some(fotella_core::WindowFrame {
+                x: 40.0,
+                y: 60.0,
+                width: 900.0,
+                height: 700.0,
+            }),
             fullscreen: true,
             folder: Some(dir.join("trip")),
             view: fotella_core::SessionView::Edit,
@@ -194,7 +215,11 @@ mod tests {
         };
         save_session(&path, &s).unwrap();
         assert_eq!(load_session(&path), s);
-        assert_eq!(Presentation::load(&path), p, "the presentation half is kept");
+        assert_eq!(
+            Presentation::load(&path),
+            p,
+            "the presentation half is kept"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -212,9 +237,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(load_session(&path), Session::default());
-        assert!(Presentation::load(&path).labels, "the rest of the file still reads");
+        assert!(
+            Presentation::load(&path).labels,
+            "the rest of the file still reads"
+        );
         assert_eq!(load_session(&dir.join("absent.json")), Session::default());
-        let nan = fotella_core::WindowFrame { x: f32::NAN, y: 0.0, width: 800.0, height: 600.0 };
+        let nan = fotella_core::WindowFrame {
+            x: f32::NAN,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0,
+        };
         assert_eq!(place_window(nan, &[]), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -224,9 +257,24 @@ mod tests {
     /// is shrunk to it; a tiny one grows to the minimum.
     #[test]
     fn an_off_screen_frame_is_brought_onto_a_display() {
-        let main = Display { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 };
-        let side = Display { x: 1440.0, y: 0.0, width: 1920.0, height: 1080.0 };
-        let f = |x, y, width, height| fotella_core::WindowFrame { x, y, width, height };
+        let main = Display {
+            x: 0.0,
+            y: 0.0,
+            width: 1440.0,
+            height: 900.0,
+        };
+        let side = Display {
+            x: 1440.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1080.0,
+        };
+        let f = |x, y, width, height| fotella_core::WindowFrame {
+            x,
+            y,
+            width,
+            height,
+        };
         assert_eq!(
             place_window(f(1600.0, 100.0, 800.0, 600.0), &[main, side]),
             Some(((800.0, 600.0), Some((1600.0, 100.0)))),
@@ -251,7 +299,10 @@ mod tests {
             place_window(f(10.0, 10.0, 5.0, 5.0), &[main]),
             Some(((320.0, 240.0), Some((10.0, 10.0))))
         );
-        assert_eq!(place_window(f(10.0, 10.0, 800.0, 600.0), &[]), Some(((800.0, 600.0), None)));
+        assert_eq!(
+            place_window(f(10.0, 10.0, 800.0, 600.0), &[]),
+            Some(((800.0, 600.0), None))
+        );
     }
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {

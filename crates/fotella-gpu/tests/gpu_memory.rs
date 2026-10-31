@@ -49,15 +49,15 @@ fn measured_gpu_allocation_stays_within_the_charged_estimate_on_metal() {
 
 #[cfg(target_os = "macos")]
 mod metal {
-    use fotella_core::MemoryGovernor;
     use fotella_core::backend::{GpuBuffer, GpuObjects, GpuOverheadModel};
+    use fotella_core::MemoryGovernor;
     use fotella_gpu::display_lut::LutTables;
-    use fotella_gpu::{GpuContext, overhead_model};
-    use fotella_image::LinearImage;
+    use fotella_gpu::{overhead_model, GpuContext};
     use fotella_image::accel::PixelAccelerator;
     use fotella_image::display::DisplayTransform;
+    use fotella_image::LinearImage;
+    use metal::objc::runtime::{Object, Sel, BOOL, YES};
     use metal::objc::Message;
-    use metal::objc::runtime::{BOOL, Object, Sel, YES};
 
     /// Repetitions per case; the largest delta is kept.
     pub const REPS: usize = 3;

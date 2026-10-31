@@ -18,7 +18,9 @@
 //! missing step. Observations live in `fotella_image::display`, where they
 //! cannot be built outside the table, so no test can inject one.
 
-pub use fotella_image::display::{CompositorObservation, ObservationKey, COMPOSITOR_OBSERVATIONS, PLATFORM};
+pub use fotella_image::display::{
+    CompositorObservation, ObservationKey, COMPOSITOR_OBSERVATIONS, PLATFORM,
+};
 
 /// The surface declaration, as read from the live window.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,7 +91,9 @@ impl SurfaceDeclaration {
     /// The retained measurement that covers this surface, when the shipped
     /// table holds one.
     pub fn observed(&self) -> Option<&'static CompositorObservation> {
-        COMPOSITOR_OBSERVATIONS.iter().find(|o| self.covered_by(o.key()))
+        COMPOSITOR_OBSERVATIONS
+            .iter()
+            .find(|o| self.covered_by(o.key()))
     }
 
     /// One line for the backend report and the edit-script output.
@@ -98,8 +102,14 @@ impl SurfaceDeclaration {
             "Surface: {} {}, layer colorspace {}, EDR {}, window colorspace {}, display {}",
             self.layer_class,
             self.pixel_format_name(),
-            self.colorspace.as_deref().unwrap_or("nil (not colour-matched)"),
-            if self.extended_dynamic_range { "on" } else { "off" },
+            self.colorspace
+                .as_deref()
+                .unwrap_or("nil (not colour-matched)"),
+            if self.extended_dynamic_range {
+                "on"
+            } else {
+                "off"
+            },
             self.window_colorspace.as_deref().unwrap_or("unknown"),
             self.display.map_or("unknown".into(), |d| d.to_string()),
         )
@@ -115,7 +125,9 @@ pub fn probe(window: &dyn iced::window::Window) -> Result<SurfaceDeclaration, St
     #[cfg(not(target_os = "macos"))]
     {
         let _ = window;
-        Err(format!("the surface declaration probe is not implemented on {PLATFORM}"))
+        Err(format!(
+            "the surface declaration probe is not implemented on {PLATFORM}"
+        ))
     }
 }
 
@@ -130,6 +142,47 @@ pub fn displays() -> Vec<crate::prefs::Display> {
     #[cfg(not(target_os = "macos"))]
     {
         Vec::new()
+    }
+}
+
+/// The display-bounds capability for a platform display identifier (on macOS
+/// a `CGDirectDisplayID`, the id the ColorSync profile source and the window's
+/// `NSScreenNumber` use). The windowing layer owns geometry, so the live read
+/// is here and reaches the report through
+/// `fotella_image::display::display_bounds_report`.
+///
+/// macOS: `CGDisplayBounds` for the origin and size in points, and the
+/// display mode's pixel width over its point width for the backing scale.
+/// Elsewhere this UI reads no monitor geometry yet (iced 0.14 exposes no
+/// monitor list), so the report is a typed `Unsupported` naming the platform
+/// API that is not wired, never a zero-sized or default display.
+/// [claude-code 2026-10-31]
+pub fn display_bounds(
+    display: fotella_image::display::DisplayId,
+) -> fotella_core::platform_capability::CapabilityReport<
+    fotella_core::platform_capability::DisplayBounds,
+> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::display_bounds(display)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let api = if cfg!(windows) {
+            "EnumDisplayMonitors / GetMonitorInfoW"
+        } else if cfg!(target_os = "linux") {
+            "XRandR / wl_output"
+        } else {
+            "a monitor-geometry API"
+        };
+        fotella_core::platform_capability::CapabilityReport::unavailable(
+            fotella_core::Capability::DisplayBounds,
+            fotella_core::platform_capability::UnavailableReason::Unsupported,
+            format!(
+                "{PLATFORM}: display {} bounds need {api}, which fotella-ui does not call yet",
+                display.0
+            ),
+        )
     }
 }
 
@@ -151,6 +204,80 @@ mod macos {
         fn CGMainDisplayID() -> u32;
         fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
         fn CGDisplayBounds(display: u32) -> CGRect;
+        fn CGDisplayCopyDisplayMode(display: u32) -> *const std::ffi::c_void;
+        fn CGDisplayModeGetWidth(mode: *const std::ffi::c_void) -> usize;
+        fn CGDisplayModeGetPixelWidth(mode: *const std::ffi::c_void) -> usize;
+        fn CGDisplayModeRelease(mode: *const std::ffi::c_void);
+    }
+
+    /// Live bounds for an active display. `CGDisplayPixelsWide` is not used
+    /// for the scale: under a HiDPI mode it returns the mode's point width, so
+    /// a Retina panel would read 1x. The mode's pixel width over its point
+    /// width is the backing scale. A display that is not active, or a mode
+    /// that cannot be read, is a typed `Failed` naming the call.
+    /// [claude-code 2026-10-31]
+    pub(super) fn display_bounds(
+        display: fotella_image::display::DisplayId,
+    ) -> fotella_core::platform_capability::CapabilityReport<
+        fotella_core::platform_capability::DisplayBounds,
+    > {
+        use fotella_core::platform_capability::{CapabilityReport, UnavailableReason};
+        let failed = |detail: String| {
+            CapabilityReport::unavailable(
+                fotella_core::Capability::DisplayBounds,
+                UnavailableReason::Failed,
+                detail,
+            )
+        };
+        let mut ids = [0u32; 16];
+        let mut count = 0;
+        // SAFETY: the array and count are valid output buffers for CoreGraphics.
+        let error =
+            unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) };
+        if error != 0 {
+            return failed(format!("CGGetActiveDisplayList returned CGError {error}"));
+        }
+        let active = &ids[..(count as usize).min(ids.len())];
+        if !active.contains(&display.0) {
+            return failed(format!(
+                "display {} is not among the {} active displays {active:?}",
+                display.0,
+                active.len()
+            ));
+        }
+        // SAFETY: the identifier is an active display; CopyDisplayMode returns
+        // an owned mode or null, released below exactly once.
+        let (r, points, pixels) = unsafe {
+            let r = CGDisplayBounds(display.0);
+            let mode = CGDisplayCopyDisplayMode(display.0);
+            if mode.is_null() {
+                return failed(format!(
+                    "CGDisplayCopyDisplayMode returned null for display {}",
+                    display.0
+                ));
+            }
+            let sizes = (
+                CGDisplayModeGetWidth(mode),
+                CGDisplayModeGetPixelWidth(mode),
+            );
+            CGDisplayModeRelease(mode);
+            (r, sizes.0, sizes.1)
+        };
+        if points == 0 {
+            return failed(format!(
+                "display {} mode reports a zero point width",
+                display.0
+            ));
+        }
+        let scale = (pixels as f64 / points as f64 * 1000.0).round() as u32;
+        fotella_image::display::display_bounds_report(
+            display,
+            r.x as i32,
+            r.y as i32,
+            r.width as u32,
+            r.height as u32,
+            scale,
+        )
     }
 
     /// Every active display's bounds, in points, main display first.
@@ -165,24 +292,32 @@ mod macos {
             }
             let main = CGMainDisplayID();
             let ids = &ids[..(count as usize).min(16)];
-            (main, ids.iter().map(|&id| (id, CGDisplayBounds(id))).collect::<Vec<_>>())
+            (
+                main,
+                ids.iter()
+                    .map(|&id| (id, CGDisplayBounds(id)))
+                    .collect::<Vec<_>>(),
+            )
         };
         let mut out: Vec<(bool, crate::prefs::Display)> = bounds
             .into_iter()
             .map(|(id, r)| {
-                (id != main, crate::prefs::Display {
-                    x: r.x as f32,
-                    y: r.y as f32,
-                    width: r.width as f32,
-                    height: r.height as f32,
-                })
+                (
+                    id != main,
+                    crate::prefs::Display {
+                        x: r.x as f32,
+                        y: r.y as f32,
+                        width: r.width as f32,
+                        height: r.height as f32,
+                    },
+                )
             })
             .collect();
         out.sort_by_key(|(other, _)| *other);
         out.into_iter().map(|(_, d)| d).collect()
     }
-    use objc2::runtime::{AnyClass, AnyObject};
     use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
     use raw_window_handle::RawWindowHandle;
     use std::ffi::{c_void, CStr};
 
@@ -239,7 +374,11 @@ mod macos {
 
     /// The first `CAMetalLayer` at or below `layer`, two levels deep: wgpu
     /// either sets the view's layer or adds a sublayer to it.
-    fn metal_layer<'a>(layer: &'a AnyObject, metal: &AnyClass, depth: u32) -> Option<&'a AnyObject> {
+    fn metal_layer<'a>(
+        layer: &'a AnyObject,
+        metal: &AnyClass,
+        depth: u32,
+    ) -> Option<&'a AnyObject> {
         // SAFETY: `isKindOfClass:` and `sublayers` are CALayer methods, and
         // `layer` is a live CALayer from the view's layer tree.
         unsafe {
@@ -275,7 +414,12 @@ mod macos {
         // NSDictionary, NSNumber or CAMetalLayer accessor, and every pointer
         // is checked for null before use.
         unsafe {
-            let view = appkit.ns_view.as_ptr().cast::<AnyObject>().as_ref().ok_or("null NSView")?;
+            let view = appkit
+                .ns_view
+                .as_ptr()
+                .cast::<AnyObject>()
+                .as_ref()
+                .ok_or("null NSView")?;
             let root: *mut AnyObject = msg_send![view, layer];
             let root = root.as_ref().ok_or("the NSView has no layer")?;
             let layer = metal_layer(root, metal, 2)
@@ -298,7 +442,8 @@ mod macos {
                 let screen: *mut AnyObject = msg_send![ns_window, screen];
                 if let Some(screen) = screen.as_ref() {
                     let desc: *mut AnyObject = msg_send![screen, deviceDescription];
-                    let string_class = AnyClass::get(c"NSString").ok_or("NSString class not found")?;
+                    let string_class =
+                        AnyClass::get(c"NSString").ok_or("NSString class not found")?;
                     let key: *mut AnyObject =
                         msg_send![string_class, stringWithUTF8String: c"NSScreenNumber".as_ptr()];
                     if let (Some(desc), false) = (desc.as_ref(), key.is_null()) {
@@ -344,10 +489,22 @@ mod tests {
             !declared(Some("kCGColorSpaceSRGB"), 81, false).passes_bytes_through(),
             "a declared space is colour-matched by the compositor"
         );
-        assert!(!declared(None, 115, true).passes_bytes_through(), "EDR float");
-        assert!(declared(None, 80, false).passes_bytes_through(), "iced's web-colors swapchain");
-        assert!(!declared(None, 94, false).passes_bytes_through(), "10-bit, unproven");
-        assert_eq!(declared(None, 81, false).pixel_format_name(), "BGRA8Unorm_sRGB");
+        assert!(
+            !declared(None, 115, true).passes_bytes_through(),
+            "EDR float"
+        );
+        assert!(
+            declared(None, 80, false).passes_bytes_through(),
+            "iced's web-colors swapchain"
+        );
+        assert!(
+            !declared(None, 94, false).passes_bytes_through(),
+            "10-bit, unproven"
+        );
+        assert_eq!(
+            declared(None, 81, false).pixel_format_name(),
+            "BGRA8Unorm_sRGB"
+        );
     }
 
     /// The shipped table holds no measurement, so no declaration is covered.

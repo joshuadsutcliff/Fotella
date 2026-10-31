@@ -95,7 +95,14 @@ fn measure_cost_model() {
         assert!(x.is_finite() && x > 0.0, "{x}");
     }
     let model = fotella_gpu::MEASURED_COST_MODEL;
-    for (edge, k) in [(256u32, 1usize), (256, 4), (1024, 1), (1024, 4), (2048, 1), (2048, 8)] {
+    for (edge, k) in [
+        (256u32, 1usize),
+        (256, 4),
+        (1024, 1),
+        (1024, 4),
+        (2048, 1),
+        (2048, 8),
+    ] {
         let image = frame(edge);
         let measured = (cpu_ns(&image, k), gpu_ns(&gpu, &image, k));
         let p = model.predict(u64::from(edge) * u64::from(edge), k);

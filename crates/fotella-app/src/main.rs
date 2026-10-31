@@ -26,11 +26,12 @@
 //! be read is reported, here and in the Performance panel, and the defaults
 //! are used. `--workers` overrides the file's thread count for one run.
 
+mod capabilities;
 mod edits;
-mod sidecar;
 #[cfg(test)]
 mod fixtures;
 mod raw;
+mod sidecar;
 #[cfg(test)]
 mod thumb_bench;
 mod thumbs;
@@ -249,6 +250,20 @@ fn main() -> Result<()> {
             .with_context(|| format!("cannot open thumbnail cache {}", thumbs_dir.display()))?
             .with_raw(raw_sources.clone()),
     );
+    // The capability report, aggregated in src/capabilities.rs from the open
+    // cache, the RAW supervisor and the same profile source handed to the
+    // UI; core alone cannot reach those lanes. [claude-code 2026-10-31]
+    let display_source: Arc<dyn fotella_image::display::DisplayProfileSource> =
+        Arc::from(fotella_image::display::platform_source());
+    let capabilities = capabilities::probe_all(
+        &loader,
+        &raw_sources,
+        display_source.as_ref(),
+        &std::env::temp_dir(),
+    );
+    for line in capabilities.ci_lines() {
+        println!("{line}");
+    }
     // Under pressure a plan's first step evicts the resident thumbnails and
     // the kept RAW decodes.
     let relief: Arc<dyn fotella_core::PressureRelief> = loader.clone();
@@ -291,7 +306,7 @@ fn main() -> Result<()> {
         // covers; the shipped table is empty, so this reports a fallback.
         display: Some(fotella_ui::display::DisplayConfig {
             governor: memory_governor.clone(),
-            source: Arc::from(fotella_image::display::platform_source()),
+            source: display_source,
             gpu: display_gpu,
         }),
     })?;

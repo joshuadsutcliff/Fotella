@@ -237,11 +237,11 @@ impl Gallery {
                 || row.contains("refused")
                 || row.contains("unreadable")
                 || row.contains("unmanaged");
-            display = display.push(
-                text(row)
-                    .size(m.text.small)
-                    .color(if warn { theme::WARN } else { theme::HIST_TEXT }),
-            );
+            display = display.push(text(row).size(m.text.small).color(if warn {
+                theme::WARN
+            } else {
+                theme::HIST_TEXT
+            }));
         }
 
         // One row per node the last preview and export ran, from the
@@ -249,11 +249,11 @@ impl Gallery {
         let mut backends = column![].spacing(m.pad * 0.25);
         for row in self.backend_rows() {
             let warn = row.contains("(fallback:");
-            backends = backends.push(
-                text(row)
-                    .size(m.text.small)
-                    .color(if warn { theme::WARN } else { theme::HIST_TEXT }),
-            );
+            backends = backends.push(text(row).size(m.text.small).color(if warn {
+                theme::WARN
+            } else {
+                theme::HIST_TEXT
+            }));
         }
 
         let saved_to = |what: &str, p: Option<&std::path::PathBuf>| match p {

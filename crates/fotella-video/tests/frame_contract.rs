@@ -35,7 +35,10 @@ fn frame8(
 ) -> VideoFrame {
     let mut f = VideoFrame::alloc_yuv(
         governor,
-        YuvFormat { subsampling: sub, bits: 8 },
+        YuvFormat {
+            subsampling: sub,
+            bits: 8,
+        },
         w,
         h,
         colour,
@@ -111,20 +114,44 @@ fn range_and_matrix_follow_the_frame_description() {
         range: ColourRange::Full,
         ..VideoColour::BT709_LIMITED
     };
-    let limited_black = frame8(&governor, ChromaSubsampling::Yuv444, (1, 1), VideoColour::BT709_LIMITED, (16, 128, 128));
-    let full_16 = frame8(&governor, ChromaSubsampling::Yuv444, (1, 1), full, (16, 128, 128));
-    let a = capture_still(&limited_black, &governor).unwrap().image().pixels()[0];
+    let limited_black = frame8(
+        &governor,
+        ChromaSubsampling::Yuv444,
+        (1, 1),
+        VideoColour::BT709_LIMITED,
+        (16, 128, 128),
+    );
+    let full_16 = frame8(
+        &governor,
+        ChromaSubsampling::Yuv444,
+        (1, 1),
+        full,
+        (16, 128, 128),
+    );
+    let a = capture_still(&limited_black, &governor)
+        .unwrap()
+        .image()
+        .pixels()[0];
     let b = capture_still(&full_16, &governor).unwrap().image().pixels()[0];
     assert!(a[0].abs() < 1e-6, "{a:?}");
     let want = bt709_to_linear(16.0 / 255.0);
-    assert!((f64::from(b[0]) - want).abs() < 1e-6, "{b:?} against {want}");
+    assert!(
+        (f64::from(b[0]) - want).abs() < 1e-6,
+        "{b:?} against {want}"
+    );
 
     // The same codes under BT.601 coefficients are a different colour.
     let bt601 = VideoColour {
         matrix: MatrixCoefficients::Bt601,
         ..VideoColour::BT709_LIMITED
     };
-    let red601 = frame8(&governor, ChromaSubsampling::Yuv444, (1, 1), bt601, (63, 102, 240));
+    let red601 = frame8(
+        &governor,
+        ChromaSubsampling::Yuv444,
+        (1, 1),
+        bt601,
+        (63, 102, 240),
+    );
     let c = capture_still(&red601, &governor).unwrap().image().pixels()[0];
     assert!((c[1] - px[1]).abs() > 0.01, "601 {c:?} against 709 {px:?}");
 }
@@ -140,7 +167,10 @@ fn ten_bit_codes_and_wide_primaries_survive_capture() {
     };
     let mut f = VideoFrame::alloc_yuv(
         &governor,
-        YuvFormat { subsampling: ChromaSubsampling::Yuv444, bits: 10 },
+        YuvFormat {
+            subsampling: ChromaSubsampling::Yuv444,
+            bits: 10,
+        },
         3,
         1,
         bt2020_full,
@@ -163,45 +193,100 @@ fn ten_bit_codes_and_wide_primaries_survive_capture() {
     let still = capture_still(&f, &governor).unwrap();
     let px = still.image().pixels();
     assert_eq!(502 >> 2, 503 >> 2, "the pair narrows to one 8-bit code");
-    assert!(px[1][1] > px[0][1], "10-bit codes 502 and 503 collapsed: {:?}", &px[..2]);
-    let want = [bt709_to_linear(502.0 / 1023.0), bt709_to_linear(503.0 / 1023.0)];
+    assert!(
+        px[1][1] > px[0][1],
+        "10-bit codes 502 and 503 collapsed: {:?}",
+        &px[..2]
+    );
+    let want = [
+        bt709_to_linear(502.0 / 1023.0),
+        bt709_to_linear(503.0 / 1023.0),
+    ];
     for (p, w) in px[..2].iter().zip(want) {
         assert!((f64::from(p[1]) - w).abs() < 1e-6, "{p:?} against {w}");
     }
     // BT.2020 green in linear Rec.709 is the second column of the BT.2087
     // matrix, (-0.5876, 1.1329, -0.1006): red and blue stay negative.
     for (got, want) in px[2][..3].iter().zip([-0.5876f32, 1.1329, -0.1006]) {
-        assert!((got - want).abs() < 0.01, "BT.2020 green captured as {:?}", px[2]);
+        assert!(
+            (got - want).abs() < 0.01,
+            "BT.2020 green captured as {:?}",
+            px[2]
+        );
     }
 }
 
 #[test]
 fn frames_lease_before_they_exist_and_the_queue_gives_them_back() {
-    let format = YuvFormat { subsampling: ChromaSubsampling::Yuv420, bits: 8 };
+    let format = YuvFormat {
+        subsampling: ChromaSubsampling::Yuv420,
+        bits: 8,
+    };
     let bytes = VideoFrame::plane_bytes(format, 64, 32).unwrap();
     assert_eq!(bytes, 64 * 32 + 2 * 32 * 16);
 
     let short = MemoryGovernor::new(bytes - 1).unwrap();
-    let err = VideoFrame::alloc_yuv(&short, format, 64, 32, VideoColour::BT709_LIMITED, at(0), at(1))
-        .unwrap_err();
+    let err = VideoFrame::alloc_yuv(
+        &short,
+        format,
+        64,
+        32,
+        VideoColour::BT709_LIMITED,
+        at(0),
+        at(1),
+    )
+    .unwrap_err();
     assert!(matches!(err, VideoError::Memory(_)), "{err}");
     assert!(settled(&short));
 
     let governor = MemoryGovernor::new(1 << 20).unwrap();
     let queue = FrameQueue::new(&governor, 2, 3 * bytes);
     for i in 0..2 {
-        let f = VideoFrame::alloc_yuv(&governor, format, 64, 32, VideoColour::BT709_LIMITED, at(i), at(1))
-            .unwrap();
+        let f = VideoFrame::alloc_yuv(
+            &governor,
+            format,
+            64,
+            32,
+            VideoColour::BT709_LIMITED,
+            at(i),
+            at(1),
+        )
+        .unwrap();
         queue.push(f).unwrap();
     }
     assert_eq!(queue.queued_bytes(), 2 * bytes);
-    let third = VideoFrame::alloc_yuv(&governor, format, 64, 32, VideoColour::BT709_LIMITED, at(2), at(1))
-        .unwrap();
+    let third = VideoFrame::alloc_yuv(
+        &governor,
+        format,
+        64,
+        32,
+        VideoColour::BT709_LIMITED,
+        at(2),
+        at(1),
+    )
+    .unwrap();
     let (err, back) = *queue.push(third).unwrap_err();
-    assert!(matches!(err, VideoError::QueueFull { queued_frames: 2, .. }), "{err}");
-    assert_eq!(back.timestamp(), at(2), "a refused frame comes back to the caller");
+    assert!(
+        matches!(
+            err,
+            VideoError::QueueFull {
+                queued_frames: 2,
+                ..
+            }
+        ),
+        "{err}"
+    );
+    assert_eq!(
+        back.timestamp(),
+        at(2),
+        "a refused frame comes back to the caller"
+    );
     drop(back);
-    assert_eq!(queue.pop().unwrap().timestamp(), at(0), "first in, first out");
+    assert_eq!(
+        queue.pop().unwrap().timestamp(),
+        at(0),
+        "first in, first out"
+    );
 
     // A still job under pressure takes the queued frames back.
     assert_eq!(governor.active_bytes_for(MemoryKind::Queue), bytes);
@@ -212,12 +297,34 @@ fn frames_lease_before_they_exist_and_the_queue_gives_them_back() {
 
     // The byte ceiling binds before the frame ceiling.
     let tight = FrameQueue::new(&governor, 10, bytes + 1);
-    let a = VideoFrame::alloc_yuv(&governor, format, 64, 32, VideoColour::BT709_LIMITED, at(0), at(1))
-        .unwrap();
-    let b = VideoFrame::alloc_yuv(&governor, format, 64, 32, VideoColour::BT709_LIMITED, at(1), at(1))
-        .unwrap();
+    let a = VideoFrame::alloc_yuv(
+        &governor,
+        format,
+        64,
+        32,
+        VideoColour::BT709_LIMITED,
+        at(0),
+        at(1),
+    )
+    .unwrap();
+    let b = VideoFrame::alloc_yuv(
+        &governor,
+        format,
+        64,
+        32,
+        VideoColour::BT709_LIMITED,
+        at(1),
+        at(1),
+    )
+    .unwrap();
     tight.push(a).unwrap();
-    assert!(matches!(tight.push(b).unwrap_err().0, VideoError::QueueFull { queued_frames: 1, .. }));
+    assert!(matches!(
+        tight.push(b).unwrap_err().0,
+        VideoError::QueueFull {
+            queued_frames: 1,
+            ..
+        }
+    ));
     drop(tight);
     assert!(settled(&governor));
 }
@@ -234,12 +341,22 @@ fn textures_lease_their_bytes_and_unsupported_captures_say_why() {
     };
     let short = MemoryGovernor::new(texture.requested_bytes - 1).unwrap();
     assert!(matches!(
-        VideoFrame::wrap_texture(&short, texture.clone(), VideoColour::BT709_LIMITED, at(0), at(1)),
+        VideoFrame::wrap_texture(
+            &short,
+            texture.clone(),
+            VideoColour::BT709_LIMITED,
+            at(0),
+            at(1)
+        ),
         Err(VideoError::Memory(_))
     ));
     let frame =
-        VideoFrame::wrap_texture(&governor, texture, VideoColour::BT709_LIMITED, at(0), at(1)).unwrap();
-    assert_eq!(governor.active_bytes_for(MemoryKind::Gpu), 1920 * 1080 * 3 / 2);
+        VideoFrame::wrap_texture(&governor, texture, VideoColour::BT709_LIMITED, at(0), at(1))
+            .unwrap();
+    assert_eq!(
+        governor.active_bytes_for(MemoryKind::Gpu),
+        1920 * 1080 * 3 / 2
+    );
     let err = capture_still(&frame, &governor).unwrap_err();
     assert!(err.to_string().contains("readback"), "{err}");
 
@@ -247,15 +364,30 @@ fn textures_lease_their_bytes_and_unsupported_captures_say_why() {
         transfer: TransferCharacteristic::Pq,
         ..VideoColour::BT709_LIMITED
     };
-    let hdr = frame8(&governor, ChromaSubsampling::Yuv444, (1, 1), pq, (100, 128, 128));
+    let hdr = frame8(
+        &governor,
+        ChromaSubsampling::Yuv444,
+        (1, 1),
+        pq,
+        (100, 128, 128),
+    );
     let err = capture_still(&hdr, &governor).unwrap_err();
     assert!(err.to_string().contains("HDR transfer"), "{err}");
 
     // A capture the budget cannot hold allocates nothing and leaves the
     // frame as it was.
     let tiny = MemoryGovernor::new(16).unwrap();
-    let small = frame8(&tiny, ChromaSubsampling::Yuv444, (1, 1), VideoColour::BT709_LIMITED, (100, 128, 128));
-    assert!(matches!(capture_still(&small, &tiny), Err(VideoError::Memory(_))));
+    let small = frame8(
+        &tiny,
+        ChromaSubsampling::Yuv444,
+        (1, 1),
+        VideoColour::BT709_LIMITED,
+        (100, 128, 128),
+    );
+    assert!(matches!(
+        capture_still(&small, &tiny),
+        Err(VideoError::Memory(_))
+    ));
     assert_eq!(tiny.active_bytes_for(MemoryKind::CpuPixels), 0);
     drop((frame, hdr, small));
     assert!(settled(&governor) && settled(&tiny));

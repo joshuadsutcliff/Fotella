@@ -361,7 +361,11 @@ impl Profile {
         };
         let xyz = |c: &moxcms::Xyzd| [c.x, c.y, c.z];
         Some(MatrixShaper {
-            colorants: [xyz(&p.red_colorant), xyz(&p.green_colorant), xyz(&p.blue_colorant)],
+            colorants: [
+                xyz(&p.red_colorant),
+                xyz(&p.green_colorant),
+                xyz(&p.blue_colorant),
+            ],
             curves: [raw(&p.red_trc)?, raw(&p.green_trc)?, raw(&p.blue_trc)?],
         })
     }
@@ -370,10 +374,17 @@ impl Profile {
     /// fixtures that need a monitor profile other than sRGB. The bytes go
     /// through [`Profile::parse`], so the result is validated like any
     /// profile read from a file or the system.
-    pub fn from_matrix_shaper(description: &str, tags: &MatrixShaper) -> std::result::Result<Self, ColourError> {
+    pub fn from_matrix_shaper(
+        description: &str,
+        tags: &MatrixShaper,
+    ) -> std::result::Result<Self, ColourError> {
         let mut p = ColorProfile::new_srgb();
         p.profile_class = ProfileClass::DisplayDevice;
-        let xyz = |c: [f64; 3]| moxcms::Xyzd { x: c[0], y: c[1], z: c[2] };
+        let xyz = |c: [f64; 3]| moxcms::Xyzd {
+            x: c[0],
+            y: c[1],
+            z: c[2],
+        };
         p.red_colorant = xyz(tags.colorants[0]);
         p.green_colorant = xyz(tags.colorants[1]);
         p.blue_colorant = xyz(tags.colorants[2]);
@@ -439,9 +450,7 @@ impl std::fmt::Display for TransferCurve {
             _ if self.is_srgb() => write!(f, "sRGB piecewise"),
             Self::Parametric(p) if p.len() == 1 => write!(f, "gamma {:.4}", p[0]),
             Self::Parametric(p) => write!(f, "parametric {p:?}"),
-            Self::Sampled {
-                gamma: Some(g), ..
-            } => write!(f, "gamma {g:.4}"),
+            Self::Sampled { gamma: Some(g), .. } => write!(f, "gamma {g:.4}"),
             Self::Sampled { entries, .. } => write!(f, "sampled, {entries} entries"),
         }
     }
@@ -573,7 +582,11 @@ impl Transform {
     /// Convert interleaved RGB `f32` samples from an RGB source into `dst`,
     /// without allocating. `dst` must be as long as `src`. Non-finite results
     /// become 0, as in [`Self::convert_rgb`].
-    pub fn convert_flat(&self, src: &[f32], dst: &mut [f32]) -> std::result::Result<(), ColourError> {
+    pub fn convert_flat(
+        &self,
+        src: &[f32],
+        dst: &mut [f32],
+    ) -> std::result::Result<(), ColourError> {
         if self.grey_source {
             return Err(ColourError::Unsupported {
                 reason: "convert_flat takes an RGB source".into(),
@@ -904,7 +917,9 @@ mod tests {
     #[test]
     fn contract_matches_the_earlier_working_decode() {
         use image::codecs::jpeg::JpegEncoder;
-        let p3 = Profile::builtin(BuiltinProfile::DisplayP3).icc_bytes().to_vec();
+        let p3 = Profile::builtin(BuiltinProfile::DisplayP3)
+            .icc_bytes()
+            .to_vec();
         let (w, h) = (37u32, 5u32);
         let n = (w * h) as usize;
         let ramp8 = |ch: usize| -> Vec<u8> { (0..n * ch).map(|i| (i * 7 % 256) as u8).collect() };
@@ -948,10 +963,19 @@ mod tests {
             ("l8", encode(&ramp8(1), ExtendedColorType::L8, None)),
             ("la8", encode(&ramp8(2), ExtendedColorType::La8, None)),
             ("rgb16", encode(&ramp16(3), ExtendedColorType::Rgb16, None)),
-            ("rgba16", encode(&ramp16(4), ExtendedColorType::Rgba16, None)),
+            (
+                "rgba16",
+                encode(&ramp16(4), ExtendedColorType::Rgba16, None),
+            ),
             ("l16", encode(&ramp16(1), ExtendedColorType::L16, None)),
-            ("rgb8 p3", encode(&ramp8(3), ExtendedColorType::Rgb8, Some(&p3))),
-            ("rgba16 p3", encode(&ramp16(4), ExtendedColorType::Rgba16, Some(&p3))),
+            (
+                "rgb8 p3",
+                encode(&ramp8(3), ExtendedColorType::Rgb8, Some(&p3)),
+            ),
+            (
+                "rgba16 p3",
+                encode(&ramp16(4), ExtendedColorType::Rgba16, Some(&p3)),
+            ),
             ("jpeg", jpeg),
         ];
         for (name, bytes) in cases {

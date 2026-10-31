@@ -152,23 +152,37 @@ impl Gallery {
     /// message, or why it is off.
     pub(super) fn undo_delete(&self) -> (String, Option<Message>, &'static str) {
         match self.trash_undo.last() {
-            Some(batch) if self.lightbox.is_none() => {
-                (format!("Undo Delete ({})", photos(batch.len())), Some(Message::UndoTrash), "")
-            }
+            Some(batch) if self.lightbox.is_none() => (
+                format!("Undo Delete ({})", photos(batch.len())),
+                Some(Message::UndoTrash),
+                "",
+            ),
             Some(_) => ("Undo Delete".into(), None, "Go back to the library first"),
-            None => ("Undo Delete".into(), None, "Nothing has been moved to the Trash"),
+            None => (
+                "Undo Delete".into(),
+                None,
+                "Nothing has been moved to the Trash",
+            ),
         }
     }
 
     /// The delete dialog's question: the count and the names it will move.
     pub(super) fn trash_question(&self, items: &[usize]) -> String {
-        let names: Vec<String> = items.iter().take(5).map(|&i| file_name(&self.config.entries[i].path)).collect();
+        let names: Vec<String> = items
+            .iter()
+            .take(5)
+            .map(|&i| file_name(&self.config.entries[i].path))
+            .collect();
         let more = items.len().saturating_sub(names.len());
         format!(
             "Move {} to the Trash? {}{}",
             photos(items.len()),
             names.join(", "),
-            if more > 0 { format!(" and {more} more") } else { String::new() }
+            if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            }
         )
     }
 
@@ -207,11 +221,17 @@ impl Gallery {
     /// B10: what the grid says when it shows nothing, and the action that
     /// names and performs the next step: the message, the action's label,
     /// its message, and why it is off. `None` while photos are showing.
-    pub(super) fn empty_state(&self) -> Option<(String, &'static str, Option<Message>, &'static str)> {
+    pub(super) fn empty_state(
+        &self,
+    ) -> Option<(String, &'static str, Option<Message>, &'static str)> {
         if !self.shown.is_empty() {
             return None;
         }
-        let root = self.config.root.clone().filter(|p| !p.as_os_str().is_empty());
+        let root = self
+            .config
+            .root
+            .clone()
+            .filter(|p| !p.as_os_str().is_empty());
         Some(if self.config.entries.is_empty() {
             (
                 "No photos in this folder. Add photos to it, then open fotella on it again.".into(),
@@ -220,10 +240,20 @@ impl Gallery {
                 "fotella was not given the folder's path",
             )
         } else if !self.search.trim().is_empty() {
-            (format!("No photos match \"{}\"", self.search.trim()), "Clear the Search", Some(Message::ShowAll), "")
+            (
+                format!("No photos match \"{}\"", self.search.trim()),
+                "Clear the Search",
+                Some(Message::ShowAll),
+                "",
+            )
         } else {
             let (_, on, why) = self.undo_delete();
-            ("Every photo here is in the Trash".into(), "Undo Delete", on, why)
+            (
+                "Every photo here is in the Trash".into(),
+                "Undo Delete",
+                on,
+                why,
+            )
         })
     }
 
@@ -837,8 +867,7 @@ impl Gallery {
             area = area.push(
                 container(
                     row![
-                        text(banner)
-                        .size(m.text.body),
+                        text(banner).size(m.text.body),
                         button(text("Show all").size(m.text.body))
                             .padding([m.pad * 0.25, m.pad])
                             .style(theme::raised)
@@ -853,7 +882,11 @@ impl Gallery {
             );
         }
         let grid: Element<'_, Message> = if let Some((say, action, on, why)) = self.empty_state() {
-            let label = if on.is_some() { action.to_owned() } else { format!("{action} ({why})") };
+            let label = if on.is_some() {
+                action.to_owned()
+            } else {
+                format!("{action} ({why})")
+            };
             container(
                 column![
                     text(say).size(m.text.body),

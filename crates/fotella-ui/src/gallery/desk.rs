@@ -123,7 +123,11 @@ fn run(program: &str, args: &[&std::ffi::OsStr]) -> Result<(), String> {
         Ok(())
     } else {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        Err(if err.is_empty() { format!("{program} exited with {}", out.status) } else { err })
+        Err(if err.is_empty() {
+            format!("{program} exited with {}", out.status)
+        } else {
+            err
+        })
     }
 }
 
@@ -148,7 +152,9 @@ impl Desk for SystemDesk {
             let args: Vec<&std::ffi::OsStr> = paths.iter().map(|p| p.as_os_str()).collect();
             run("/usr/bin/open", &args)
         } else {
-            paths.iter().try_for_each(|p| run("xdg-open", &[p.as_os_str()]))
+            paths
+                .iter()
+                .try_for_each(|p| run("xdg-open", &[p.as_os_str()]))
         }
     }
 
@@ -219,7 +225,9 @@ mod macos {
             }
             let landed = landed.as_ref().ok_or("the Trash gave no location")?;
             let p: *mut AnyObject = msg_send![landed, path];
-            text(p).map(PathBuf::from).ok_or_else(|| "the Trash gave no path".into())
+            text(p)
+                .map(PathBuf::from)
+                .ok_or_else(|| "the Trash gave no path".into())
         }
     }
 }
@@ -243,7 +251,10 @@ pub(super) mod tests {
     impl FakeDesk {
         fn note(&self, what: &str, paths: &[PathBuf]) -> Result<(), String> {
             let names: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
-            self.calls.lock().unwrap().push(format!("{what} {}", names.join(" ")));
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("{what} {}", names.join(" ")));
             match paths.iter().find(|p| self.fail.lock().unwrap().contains(p)) {
                 Some(p) => Err(format!("refused {}", p.display())),
                 None => Ok(()),
@@ -273,7 +284,9 @@ pub(super) mod tests {
     /// A fresh directory under the workspace's `target/`, removed first if a
     /// previous run left it.
     pub fn scratch(name: &str) -> PathBuf {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-scratch").join(name);
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-scratch")
+            .join(name);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -296,13 +309,21 @@ pub(super) mod tests {
         let restored = SystemDesk.restore(&landed, &file);
         assert!(restored.is_ok(), "restore: {restored:?}");
         assert!(gone, "the file left its folder");
-        assert_eq!(there.as_deref(), Some(&b"fotella"[..]), "the bytes are in the Trash");
+        assert_eq!(
+            there.as_deref(),
+            Some(&b"fotella"[..]),
+            "the bytes are in the Trash"
+        );
         assert!(
             landed.components().any(|c| c.as_os_str() == ".Trash"),
             "{} is in a .Trash",
             landed.display()
         );
-        assert_eq!(std::fs::read(&file).unwrap(), b"fotella", "back at its path");
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            b"fotella",
+            "back at its path"
+        );
         assert!(!landed.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -311,14 +332,20 @@ pub(super) mod tests {
     #[test]
     fn a_failed_launch_reports_its_error() {
         let r = run("/nonexistent/fotella-no-such-program", &[]);
-        assert!(r.as_ref().is_err_and(|e| e.contains("did not start")), "{r:?}");
+        assert!(
+            r.as_ref().is_err_and(|e| e.contains("did not start")),
+            "{r:?}"
+        );
         // A program that starts and exits non-zero with nothing on stderr.
         let r = if cfg!(windows) {
             run("cmd", &["/c".as_ref(), "exit 1".as_ref()])
         } else {
             run("/usr/bin/false", &[])
         };
-        assert!(r.as_ref().is_err_and(|e| e.contains("exited with")), "{r:?}");
+        assert!(
+            r.as_ref().is_err_and(|e| e.contains("exited with")),
+            "{r:?}"
+        );
     }
 
     #[test]
@@ -342,11 +369,13 @@ pub(super) mod tests {
         let to = dir.join("original.bin");
         std::fs::write(&from, b"trashed photo bytes").unwrap();
 
-        let result = restore_no_replace_with(&from, &to, || {
-            std::fs::write(&to, b"new destination bytes")
-        });
+        let result =
+            restore_no_replace_with(&from, &to, || std::fs::write(&to, b"new destination bytes"));
 
-        assert!(result.is_err(), "restore must fail on the atomic rename collision");
+        assert!(
+            result.is_err(),
+            "restore must fail on the atomic rename collision"
+        );
         assert_eq!(std::fs::read(&from).unwrap(), b"trashed photo bytes");
         assert_eq!(std::fs::read(&to).unwrap(), b"new destination bytes");
         std::fs::remove_dir_all(&dir).unwrap();

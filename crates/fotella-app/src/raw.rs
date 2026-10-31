@@ -188,6 +188,17 @@ impl RawSources {
         self.slots.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The worker-RSS capability from the decoder's own supervisor
+    /// (`IsolatedRawDecoder::rss_capability`): its ceiling under this
+    /// governor and its reader. [claude-code 2026-10-31]
+    pub fn rss_capability(
+        &self,
+    ) -> fotella_core::platform_capability::CapabilityReport<
+        fotella_core::platform_capability::RssCeiling,
+    > {
+        self.decoder.rss_capability()
+    }
+
     /// The photo's shared decode, decoding it in the worker only when no kept
     /// decode matches the file's modification time and length.
     pub fn shared(&self, path: &Path) -> Result<Arc<RawShared>, String> {
@@ -255,17 +266,13 @@ impl RawSources {
         let (pw, ph) = if long <= max_edge {
             (w, h)
         } else {
-            let scale = |v: u32| ((u64::from(v) * u64::from(max_edge) / u64::from(long)) as u32).max(1);
+            let scale =
+                |v: u32| ((u64::from(v) * u64::from(max_edge) / u64::from(long)) as u32).max(1);
             (scale(w), scale(h))
         };
-        let image = fotella_image::tiled::proxy_from_source(
-            &mut source,
-            READ_EDGE,
-            pw,
-            ph,
-            &self.governor,
-        )
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+        let image =
+            fotella_image::tiled::proxy_from_source(&mut source, READ_EDGE, pw, ph, &self.governor)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
         let _out = self
             .governor
             .try_acquire(MemoryKind::CpuPixels, u64::from(pw) * u64::from(ph) * 4)
@@ -347,7 +354,12 @@ mod tests {
 
     /// The pixels `shared` develops to at `width` by `height`, computed here
     /// from the kept frame without the screen route.
-    fn develop_at(shared: &RawShared, width: u32, height: u32, governor: &MemoryGovernor) -> Vec<u8> {
+    fn develop_at(
+        shared: &RawShared,
+        width: u32,
+        height: u32,
+        governor: &MemoryGovernor,
+    ) -> Vec<u8> {
         let frame = shared.source.raw_frame().unwrap();
         let recipe = shared.recipe.as_ref().unwrap();
         let mut source = RawTileSource::new(frame, recipe).unwrap();
@@ -375,12 +387,14 @@ mod tests {
     #[test]
     #[ignore = "needs FOTELLA_RAW_CORPUS; run with --include-ignored"]
     fn corpus_raw_families_map_to_the_isolated_worker() {
-        let corpus = std::env::var_os(CORPUS_VAR).map(PathBuf::from).unwrap_or_else(|| {
-            panic!(
+        let corpus = std::env::var_os(CORPUS_VAR)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                panic!(
                 "{CORPUS_VAR} is not set. This inventory test needs the RAW corpus: run it with \
                  {CORPUS_VAR}={CORPUS_PATH}"
             )
-        });
+            });
         assert!(
             corpus.is_dir(),
             "{CORPUS_VAR}={} is not a directory; the RAW corpus is at {CORPUS_PATH}",
@@ -391,13 +405,24 @@ mod tests {
         let raws: Vec<PathBuf> = all.into_iter().filter(|p| is_raw(p)).collect();
         let mut families: Vec<String> = raws
             .iter()
-            .map(|p| p.extension().unwrap().to_string_lossy().to_ascii_lowercase())
+            .map(|p| {
+                p.extension()
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+            })
             .collect();
         families.sort();
         families.dedup();
-        println!("corpus RAW families: {families:?} over {} files", raws.len());
+        println!(
+            "corpus RAW families: {families:?} over {} files",
+            raws.len()
+        );
         for f in ["cr2", "dng", "raf"] {
-            assert!(families.iter().any(|x| x == f), "the corpus has no {f}: {families:?}");
+            assert!(
+                families.iter().any(|x| x == f),
+                "the corpus has no {f}: {families:?}"
+            );
         }
     }
 
@@ -426,7 +451,11 @@ mod tests {
         let index = work.join("index.sqlite");
         let entries = crate::scan_and_index(&album, &index).unwrap();
         assert_eq!(entries.len(), 1, "the RAW is imported as a photo");
-        let facts = CatalogIndex::open(&index).unwrap().media_facts(&photo).unwrap().unwrap();
+        let facts = CatalogIndex::open(&index)
+            .unwrap()
+            .media_facts(&photo)
+            .unwrap()
+            .unwrap();
         assert_eq!(facts.media_kind.as_deref(), Some("raw"));
         assert_eq!(facts.decode_capability.as_deref(), Some("raw-worker"));
         let worker = worker_path();
@@ -446,12 +475,18 @@ mod tests {
         println!("acceptance file: {}", photo.display());
 
         // Wired as main does: one governor, one RAW route shared by both.
-        let governor = fotella_core::PerformanceSettings::default().memory_governor().unwrap();
+        let governor = fotella_core::PerformanceSettings::default()
+            .memory_governor()
+            .unwrap();
         let raw = Arc::new(RawSources::new(worker, governor.clone()));
         let loader = Arc::new(
-            ThumbLoader::open_with_governor(&work.join("thumbs"), gallery::THUMB_EDGE, governor.clone())
-                .unwrap()
-                .with_raw(raw.clone()),
+            ThumbLoader::open_with_governor(
+                &work.join("thumbs"),
+                gallery::THUMB_EDGE,
+                governor.clone(),
+            )
+            .unwrap()
+            .with_raw(raw.clone()),
         );
         let edits = Arc::new(SidecarEdits::with_governor(governor.clone()).with_raw(raw.clone()));
 
@@ -462,7 +497,14 @@ mod tests {
         let (tx, mut rx) = iced::futures::channel::mpsc::unbounded();
         let paths: Arc<[PathBuf]> = Arc::from(vec![photo.clone()]);
         let edit_store: Arc<dyn EditStore> = edits.clone();
-        let pipeline = Pipeline::new(paths, loader.clone(), Some(edit_store.clone()), gallery::THUMB_EDGE, 1, tx);
+        let pipeline = Pipeline::new(
+            paths,
+            loader.clone(),
+            Some(edit_store.clone()),
+            gallery::THUMB_EDGE,
+            1,
+            tx,
+        );
         pipeline.request(&[0], 0..1);
         let loaded = iced::futures::executor::block_on(rx.next()).unwrap();
         drop(pipeline);
@@ -470,9 +512,19 @@ mod tests {
             Loaded::Done(0, Ok(d)) => d,
             other => panic!("no thumbnail: {other:?}"),
         };
-        let thumb_note = thumb.source.clone().expect("the thumbnail names its decode");
-        println!("thumbnail {} x {}: {}", thumb.width, thumb.height, thumb_note.detail);
-        assert_eq!(fotella_image::raw::last_decode_run(), run, "the thumbnail decoded once");
+        let thumb_note = thumb
+            .source
+            .clone()
+            .expect("the thumbnail names its decode");
+        println!(
+            "thumbnail {} x {}: {}",
+            thumb.width, thumb.height, thumb_note.detail
+        );
+        assert_eq!(
+            fotella_image::raw::last_decode_run(),
+            run,
+            "the thumbnail decoded once"
+        );
         assert_eq!(thumb_note.run, run);
         assert!(thumb.width.max(thumb.height) <= gallery::THUMB_EDGE);
 
@@ -507,12 +559,22 @@ mod tests {
         )
         .unwrap();
         println!("preview rows: {:#?}", preview.rows);
-        let base_note = preview.base.source.clone().expect("the lightbox image names its decode");
-        assert_eq!(base_note.run, run, "the preview used the thumbnail's decode");
+        let base_note = preview
+            .base
+            .source
+            .clone()
+            .expect("the lightbox image names its decode");
+        assert_eq!(
+            base_note.run, run,
+            "the preview used the thumbnail's decode"
+        );
         let lead = &preview.nodes.nodes[0];
         assert_eq!(lead.decl.name, "RAW decode", "{:#?}", preview.rows);
         let preview_row = lead.row();
-        assert!(preview_row.contains(&format!("worker decode run {run}:")), "{preview_row}");
+        assert!(
+            preview_row.contains(&format!("worker decode run {run}:")),
+            "{preview_row}"
+        );
         assert!(
             preview.rows.iter().any(|r| r == &preview_row),
             "the Performance panel shows the decode row: {:#?}",
@@ -521,12 +583,20 @@ mod tests {
 
         // Export: the sidecar store's saved-record export, as the Edit screen calls it.
         let out = edits.export_saved(&photo, MetadataChoice::Strip).unwrap();
-        let record = edits.last_backend_record().expect("the export kept its record");
+        let record = edits
+            .last_backend_record()
+            .expect("the export kept its record");
         let export_row = record.nodes[0].row();
         println!("export {}: {export_row}", out.display());
         assert_eq!(record.nodes[0].decl.name, "RAW decode");
-        assert!(export_row.contains(&format!("worker decode run {run}:")), "{export_row}");
-        assert!(record.run.is_some(), "the export ran the version 2 executor");
+        assert!(
+            export_row.contains(&format!("worker decode run {run}:")),
+            "{export_row}"
+        );
+        assert!(
+            record.run.is_some(),
+            "the export ran the version 2 executor"
+        );
         record.check().unwrap();
 
         // One worker decode fed all three routes.
@@ -539,22 +609,35 @@ mod tests {
         // Each record states the decoder identity, what the worker returned,
         // and the diagnostics, from the one decode.
         let shared = raw.shared(&photo).unwrap();
-        assert_eq!(shared.run(), run, "the kept decode is the one the routes used");
+        assert_eq!(
+            shared.run(),
+            run,
+            "the kept decode is the one the routes used"
+        );
         let identity = shared.report.decoder_identity.unwrap().wire();
         for (route, text) in [
             ("thumbnail", thumb_note.detail.as_str()),
             ("preview", preview_row.as_str()),
             ("export", export_row.as_str()),
         ] {
-            assert!(text.contains(&format!("{identity} by rawler-isolated")), "{route}: {text}");
-            assert!(text.contains("undemosaiced"), "{route} says what the worker returned: {text}");
+            assert!(
+                text.contains(&format!("{identity} by rawler-isolated")),
+                "{route}: {text}"
+            );
+            assert!(
+                text.contains("undemosaiced"),
+                "{route} says what the worker returned: {text}"
+            );
             assert!(text.contains("decoder diagnostics: "), "{route}: {text}");
         }
 
         // The pixels are that frame's develop: the thumbnail and the lightbox
         // image equal a develop of the kept frame computed here, and the
         // export has the developed frame's full size.
-        assert_eq!(thumb.rgba, develop_at(&shared, thumb.width, thumb.height, &governor));
+        assert_eq!(
+            thumb.rgba,
+            develop_at(&shared, thumb.width, thumb.height, &governor)
+        );
         assert_eq!(
             preview.base.rgba,
             develop_at(&shared, preview.base.width, preview.base.height, &governor)
@@ -589,18 +672,32 @@ mod tests {
         let album = tempdir("keep-album");
         let photo = album.join("stand-in.cr2");
         std::fs::write(&photo, b"not decoded: the refusal precedes any read").unwrap();
-        let governor = fotella_core::PerformanceSettings::default().memory_governor().unwrap();
+        let governor = fotella_core::PerformanceSettings::default()
+            .memory_governor()
+            .unwrap();
         let raw = Arc::new(RawSources::new(worker_path(), governor.clone()));
         let edits = SidecarEdits::with_governor(governor).with_raw(raw);
         let before = fotella_image::raw::last_decode_run();
-        let err = edits.export_saved(&photo, MetadataChoice::Keep).unwrap_err();
+        let err = edits
+            .export_saved(&photo, MetadataChoice::Keep)
+            .unwrap_err();
         assert!(
             err.contains(&RawExportRefusal::KeepMetadata.to_string()),
             "the refusal names its reason: {err}"
         );
-        assert!(err.contains("not exported, so no metadata is lost"), "{err}");
-        assert_eq!(fotella_image::raw::last_decode_run(), before, "a refused export decodes nothing");
-        assert!(!album.join(fotella_export::EXPORT_DIR_NAME).exists(), "a refused export writes nothing");
+        assert!(
+            err.contains("not exported, so no metadata is lost"),
+            "{err}"
+        );
+        assert_eq!(
+            fotella_image::raw::last_decode_run(),
+            before,
+            "a refused export decodes nothing"
+        );
+        assert!(
+            !album.join(fotella_export::EXPORT_DIR_NAME).exists(),
+            "a refused export writes nothing"
+        );
         let _ = std::fs::remove_dir_all(&album);
     }
 }

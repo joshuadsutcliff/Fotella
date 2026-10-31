@@ -174,8 +174,13 @@ fn real_dng_decodes_with_levels_wb_and_matrix() {
     let (source, report) = managed.decode_source(&dng).unwrap();
     assert_eq!(source.metadata.family, fotella_image::SourceFamily::Raw);
     assert!(!source.metadata.orientation_applied);
-    let f = source.raw_frame().expect("a RAW source holds the worker's frame");
-    assert_eq!((source.metadata.width, source.metadata.height), (f.width, f.height));
+    let f = source
+        .raw_frame()
+        .expect("a RAW source holds the worker's frame");
+    assert_eq!(
+        (source.metadata.width, source.metadata.height),
+        (f.width, f.height)
+    );
     eprintln!(
         "elapsed={:?} peak_rss={:?}",
         report.elapsed, report.peak_rss_bytes
@@ -283,7 +288,12 @@ fn worker_panic_message_reaches_the_panic_log() {
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
-        assert_eq!(out.status.signal(), Some(6), "abort ends on SIGABRT: {:?}", out.status);
+        assert_eq!(
+            out.status.signal(),
+            Some(6),
+            "abort ends on SIGABRT: {:?}",
+            out.status
+        );
     }
     #[cfg(windows)]
     assert!(
@@ -291,7 +301,10 @@ fn worker_panic_message_reaches_the_panic_log() {
         "abort exits abnormally: {:?}",
         out.status
     );
-    assert!(!log.exists(), "an abort is not a panic, so nothing is logged");
+    assert!(
+        !log.exists(),
+        "an abort is not a panic, so nothing is logged"
+    );
 }
 
 #[test]

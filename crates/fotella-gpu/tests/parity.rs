@@ -15,7 +15,9 @@
 //! prints the adapter's absence, which is the reason the executor reports.
 
 use fotella_core::{MemoryGovernor, MemoryKind};
-use fotella_gpu::display_lut::{validation_patches, worst_codes, ArmedDisplayLut, LutTables, LUT_TOLERANCE_CODES};
+use fotella_gpu::display_lut::{
+    validation_patches, worst_codes, ArmedDisplayLut, LutTables, LUT_TOLERANCE_CODES,
+};
 use fotella_gpu::GpuContext;
 use fotella_image::accel::{PixelAccelerator, PixelKernel};
 use fotella_image::display::DisplayTransform;
@@ -24,7 +26,9 @@ use fotella_image::{BuiltinProfile, LinearImage, MatrixShaper, Profile, RawCurve
 fn gpu() -> Option<GpuContext> {
     match GpuContext::new() {
         Ok(g) => Some(g),
-        Err(e) if cfg!(target_os = "macos") => panic!("{e}: macOS has Metal, so this is a failure, not a skip"),
+        Err(e) if cfg!(target_os = "macos") => {
+            panic!("{e}: macOS has Metal, so this is a failure, not a skip")
+        }
         Err(e) => {
             println!("no GPU on this machine: {e}");
             None
@@ -43,7 +47,14 @@ fn fixture(width: u32, height: u32) -> LinearImage {
         (state >> 40) as f32 / (1u64 << 24) as f32
     };
     let mut px: Vec<[f32; 4]> = (0..width * height)
-        .map(|_| [next() * 4.2 - 0.2, next() * 1.2, next() * next(), 0.25 + next() * 0.75])
+        .map(|_| {
+            [
+                next() * 4.2 - 0.2,
+                next() * 1.2,
+                next() * next(),
+                0.25 + next() * 0.75,
+            ]
+        })
         .collect();
     px[0] = [3.0e38, 3.0e38, 3.0e38, 1.0];
     px[1] = [-3.0e38, 1.0, 0.5, 1.0];
@@ -65,8 +76,14 @@ const KERNELS: [PixelKernel; 10] = [
     PixelKernel::WhiteBalance { shift: -100.0 },
     PixelKernel::Saturation { mult: 1.8 },
     PixelKernel::Saturation { mult: 0.0 },
-    PixelKernel::Levels { black: 0.05, white: 0.9 },
-    PixelKernel::Levels { black: -0.1, white: 2.0 },
+    PixelKernel::Levels {
+        black: 0.05,
+        white: 0.9,
+    },
+    PixelKernel::Levels {
+        black: -0.1,
+        white: 2.0,
+    },
 ];
 
 #[test]
@@ -84,8 +101,17 @@ fn pixel_kernels_match_the_cpu_reference() {
         let run = gpu.run(&mut gpu_out, &[k], &governor).unwrap();
         let mut worst_rel = 0f32;
         let mut exact = 0usize;
-        for ((a, b), s) in cpu.pixels().iter().zip(gpu_out.pixels()).zip(source.pixels()) {
-            assert_eq!(a[3].to_bits(), b[3].to_bits(), "{k:?}: alpha is bit-identical");
+        for ((a, b), s) in cpu
+            .pixels()
+            .iter()
+            .zip(gpu_out.pixels())
+            .zip(source.pixels())
+        {
+            assert_eq!(
+                a[3].to_bits(),
+                b[3].to_bits(),
+                "{k:?}: alpha is bit-identical"
+            );
             if a == b {
                 exact += 1;
             }
@@ -108,8 +134,15 @@ fn pixel_kernels_match_the_cpu_reference() {
         );
         assert!(codes <= 1, "{k:?}: {codes} codes from the CPU reference");
         assert!(worst_rel < 1.0e-5, "{k:?}: scaled difference {worst_rel}");
-        assert_eq!(run.requested_bytes, 3 * n as u64 * 16 + 256, "{k:?}: exact requested bytes");
-        assert!(governor.snapshot().is_settled(), "{k:?}: GPU leases returned");
+        assert_eq!(
+            run.requested_bytes,
+            3 * n as u64 * 16 + 256,
+            "{k:?}: exact requested bytes"
+        );
+        assert!(
+            governor.snapshot().is_settled(),
+            "{k:?}: GPU leases returned"
+        );
         chain.push(k);
     }
     // The whole chain in one run: one upload, ten dispatches, one readback.
@@ -123,10 +156,17 @@ fn pixel_kernels_match_the_cpu_reference() {
     let run = gpu.run(&mut gpu_out, &chain, &governor).unwrap();
     let log = gpu.take_dispatches();
     let codes = worst_codes(&encode(&cpu), &encode(&gpu_out));
-    println!("chain of {}: worst {codes} codes, {} dispatches logged", chain.len(), log.len());
+    println!(
+        "chain of {}: worst {codes} codes, {} dispatches logged",
+        chain.len(),
+        log.len()
+    );
     assert!(codes <= 1);
     assert_eq!(run.dispatches as usize, chain.len());
-    assert_eq!(log.iter().map(|d| d.kernel).collect::<Vec<_>>(), chain.iter().map(PixelKernel::name).collect::<Vec<_>>());
+    assert_eq!(
+        log.iter().map(|d| d.kernel).collect::<Vec<_>>(),
+        chain.iter().map(PixelKernel::name).collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -138,7 +178,11 @@ fn a_short_budget_refuses_the_gpu_run_and_leaves_the_frame() {
     let mut image = source.clone();
     let _ = gpu.take_dispatches();
     let err = gpu
-        .run(&mut image, &[PixelKernel::Exposure { stops: 1.0 }], &governor)
+        .run(
+            &mut image,
+            &[PixelKernel::Exposure { stops: 1.0 }],
+            &governor,
+        )
         .unwrap_err();
     println!("refused: {err}");
     assert!(err.starts_with("GPU buffers: "), "{err}");
@@ -157,7 +201,10 @@ fn padding_alone_refuses_a_gpu_run_whose_requested_bytes_fit() {
     // requested bytes exactly, so only the charged padding can refuse.
     let requested = 3 * 96 * 96 * 16 + 256;
     let charged = gpu.lease_bytes(96, 96, 1).unwrap();
-    assert!(charged > requested, "the lease charges padding over {requested} requested bytes");
+    assert!(
+        charged > requested,
+        "the lease charges padding over {requested} requested bytes"
+    );
     let governor = MemoryGovernor::new(requested).unwrap();
     assert_eq!(
         governor.try_acquire(MemoryKind::Gpu, charged).unwrap_err(),
@@ -171,11 +218,18 @@ fn padding_alone_refuses_a_gpu_run_whose_requested_bytes_fit() {
     let mut image = source.clone();
     let _ = gpu.take_dispatches();
     let err = gpu
-        .run(&mut image, &[PixelKernel::Exposure { stops: 1.0 }], &governor)
+        .run(
+            &mut image,
+            &[PixelKernel::Exposure { stops: 1.0 }],
+            &governor,
+        )
         .unwrap_err();
     println!("refused: {err}");
     assert!(err.starts_with("GPU buffers: "), "{err}");
-    assert!(err.contains(&format!("request of {charged} bytes")), "{err}");
+    assert!(
+        err.contains(&format!("request of {charged} bytes")),
+        "{err}"
+    );
     assert_eq!(image, source, "a refused run leaves the frame");
     assert!(gpu.take_dispatches().is_empty(), "nothing was dispatched");
     assert!(governor.snapshot().is_settled());
@@ -190,7 +244,10 @@ fn padding_alone_refuses_a_gpu_run_whose_requested_bytes_fit() {
 fn the_display_lut_leases_its_charge_on_the_real_path() {
     let Some(gpu) = gpu() else { return };
     let image = fixture(96, 96);
-    let tables = LutTables::sample(&DisplayTransform::srgb_fallback("lease test: the sRGB fallback target")).unwrap();
+    let tables = LutTables::sample(&DisplayTransform::srgb_fallback(
+        "lease test: the sRGB fallback target",
+    ))
+    .unwrap();
     let governor = MemoryGovernor::new(u64::MAX / 2).unwrap();
     let lut = gpu.evaluate_lut(&tables, &image, &governor).unwrap();
     let frame = lut.rgba.len() as u64;
@@ -203,13 +260,20 @@ fn the_display_lut_leases_its_charge_on_the_real_path() {
         governor.snapshot().peak_bytes
     );
     assert_eq!(frame, 96 * 96 * 4);
-    assert!(lut.padding_estimate_bytes > 0, "the run is charged padding over its requested bytes");
+    assert!(
+        lut.padding_estimate_bytes > 0,
+        "the run is charged padding over its requested bytes"
+    );
     assert_eq!(
         governor.snapshot().peak_bytes,
         frame + gpu_leased,
         "the frame's lease and the GPU lease of requested bytes plus the charge were held together"
     );
-    assert_eq!(governor.active_bytes_for(MemoryKind::Gpu), 0, "the GPU lease was returned");
+    assert_eq!(
+        governor.active_bytes_for(MemoryKind::Gpu),
+        0,
+        "the GPU lease was returned"
+    );
     drop(lut);
     assert!(governor.snapshot().is_settled());
 
@@ -219,7 +283,10 @@ fn the_display_lut_leases_its_charge_on_the_real_path() {
     let err = gpu.evaluate_lut(&tables, &image, &governor).unwrap_err();
     println!("refused: {err}");
     assert!(err.starts_with("GPU buffers: "), "{err}");
-    assert!(err.contains(&format!("request of {gpu_leased} bytes")), "{err}");
+    assert!(
+        err.contains(&format!("request of {gpu_leased} bytes")),
+        "{err}"
+    );
     assert!(gpu.take_dispatches().is_empty(), "nothing was dispatched");
     assert!(governor.snapshot().is_settled());
 }
@@ -251,7 +318,9 @@ fn sampled_curve_profile() -> Profile {
     let table: Vec<u16> = (0..1024)
         .map(|i| (rec709(f64::from(i) / 1023.0) * 65535.0).round() as u16)
         .collect();
-    let srgb = Profile::builtin(BuiltinProfile::Srgb).matrix_shaper().unwrap();
+    let srgb = Profile::builtin(BuiltinProfile::Srgb)
+        .matrix_shaper()
+        .unwrap();
     Profile::from_matrix_shaper(
         "Fixture sampled Rec. 709 curve",
         &MatrixShaper {
@@ -267,9 +336,15 @@ fn sampled_curve_profile() -> Profile {
 fn lut_sweep() -> LinearImage {
     let decode = |c: u8| {
         let x = f64::from(c) / 255.0;
-        (if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }) as f32
+        (if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }) as f32
     };
-    let mut px: Vec<[f32; 4]> = (0..=255u8).map(|c| [decode(c), decode(c), decode(c), 1.0]).collect();
+    let mut px: Vec<[f32; 4]> = (0..=255u8)
+        .map(|c| [decode(c), decode(c), decode(c), 1.0])
+        .collect();
     for r in (0..=255u8).step_by(17) {
         for g in (0..=255u8).step_by(17) {
             for b in (0..=255u8).step_by(17) {
@@ -288,7 +363,10 @@ fn display_lut_tables_match_the_cpu_transform() {
     let sweep = lut_sweep();
     let fallback = DisplayTransform::srgb_fallback("parity test: the sRGB fallback target");
     let fixtures = [
-        ("fixture Display P3", Profile::builtin(BuiltinProfile::DisplayP3).clone()),
+        (
+            "fixture Display P3",
+            Profile::builtin(BuiltinProfile::DisplayP3).clone(),
+        ),
         ("fixture wide gamma 2.2", wide_gamma_profile()),
         ("fixture sampled Rec. 709 curve", sampled_curve_profile()),
     ];
@@ -302,7 +380,12 @@ fn display_lut_tables_match_the_cpu_transform() {
         let cpu = transform.encode(&governor, &sweep).unwrap();
         let lut = gpu.evaluate_lut(&tables, &sweep, &governor).unwrap();
         let worst = worst_codes(cpu.rgba(), &lut.rgba);
-        let off = cpu.rgba().iter().zip(&lut.rgba).filter(|(a, b)| a != b).count();
+        let off = cpu
+            .rgba()
+            .iter()
+            .zip(&lut.rgba)
+            .filter(|(a, b)| a != b)
+            .count();
         println!(
             "{label}: {} pixels, worst {worst} codes, {off} of {} channels differ; GPU requested {} bytes, \
              padding estimate {}",
@@ -320,13 +403,20 @@ fn display_lut_tables_match_the_cpu_transform() {
 #[test]
 fn the_display_lut_refuses_an_srgb_fallback_with_its_reason() {
     let Some(gpu) = gpu() else { return };
-    let reason = "macOS: the compositor step is unmeasured: the layer declares no colour match (fixture)";
+    let reason =
+        "macOS: the compositor step is unmeasured: the layer declares no colour match (fixture)";
     let fallback = DisplayTransform::srgb_fallback(reason);
     let governor = MemoryGovernor::new(u64::MAX / 2).unwrap();
     let _ = gpu.take_dispatches();
     let refused = ArmedDisplayLut::arm(&fallback, &gpu, &governor).unwrap_err();
-    assert_eq!(refused, reason, "the refusal is the verdict's reason, verbatim");
-    assert!(gpu.take_dispatches().is_empty(), "a refused arm dispatches nothing");
+    assert_eq!(
+        refused, reason,
+        "the refusal is the verdict's reason, verbatim"
+    );
+    assert!(
+        gpu.take_dispatches().is_empty(),
+        "a refused arm dispatches nothing"
+    );
     assert!(governor.snapshot().is_settled());
 }
 
@@ -335,11 +425,15 @@ fn the_display_lut_refuses_an_srgb_fallback_with_its_reason() {
 #[test]
 fn the_display_lut_refuses_a_profile_transform() {
     let Some(gpu) = gpu() else { return };
-    let fixture = DisplayTransform::for_profile(Profile::builtin(BuiltinProfile::DisplayP3).clone()).unwrap();
+    let fixture =
+        DisplayTransform::for_profile(Profile::builtin(BuiltinProfile::DisplayP3).clone()).unwrap();
     let governor = MemoryGovernor::new(u64::MAX / 2).unwrap();
     let _ = gpu.take_dispatches();
     let refused = ArmedDisplayLut::arm(&fixture, &gpu, &governor).unwrap_err();
-    assert_eq!(refused, fotella_image::display::PROFILE_TRANSFORM_IS_NOT_A_DISPLAY);
+    assert_eq!(
+        refused,
+        fotella_image::display::PROFILE_TRANSFORM_IS_NOT_A_DISPLAY
+    );
     assert!(gpu.take_dispatches().is_empty());
     assert!(governor.snapshot().is_settled());
 }
@@ -356,7 +450,11 @@ fn gpu_runs_repeat_bit_for_bit_on_one_device() {
     println!("adapter: {}", gpu.adapter());
     let source = fixture(613, 409);
     let bits = |image: &LinearImage| -> Vec<u32> {
-        image.pixels().iter().flat_map(|p| p.map(f32::to_bits)).collect()
+        image
+            .pixels()
+            .iter()
+            .flat_map(|p| p.map(f32::to_bits))
+            .collect()
     };
     let run = |kernels: &[PixelKernel]| -> Vec<u32> {
         let governor = MemoryGovernor::new(u64::MAX / 2).unwrap();
@@ -364,34 +462,62 @@ fn gpu_runs_repeat_bit_for_bit_on_one_device() {
         gpu.run(&mut out, kernels, &governor).unwrap();
         bits(&out)
     };
-    let mut cases: Vec<(String, Vec<PixelKernel>)> = KERNELS.iter().map(|k| (format!("{k:?}"), vec![*k])).collect();
+    let mut cases: Vec<(String, Vec<PixelKernel>)> = KERNELS
+        .iter()
+        .map(|k| (format!("{k:?}"), vec![*k]))
+        .collect();
     cases.push(("chain of 10".into(), KERNELS.to_vec()));
     for (label, kernels) in &cases {
         let first = run(kernels);
         for repeat in 2..=3 {
             let again = run(kernels);
             let differ = first.iter().zip(&again).filter(|(a, b)| a != b).count();
-            assert_eq!(differ, 0, "{label}: run {repeat} differs from run 1 in {differ} of {} floats", first.len());
+            assert_eq!(
+                differ,
+                0,
+                "{label}: run {repeat} differs from run 1 in {differ} of {} floats",
+                first.len()
+            );
         }
-        println!("{label}: 3 runs, {} floats each, bit-identical", first.len());
+        println!(
+            "{label}: 3 runs, {} floats each, bit-identical",
+            first.len()
+        );
     }
 
     let sweep = lut_sweep();
     for (label, transform) in [
-        ("sRGB fallback target", DisplayTransform::srgb_fallback("determinism test")),
+        (
+            "sRGB fallback target",
+            DisplayTransform::srgb_fallback("determinism test"),
+        ),
         (
             "fixture Display P3",
-            DisplayTransform::for_profile(Profile::builtin(BuiltinProfile::DisplayP3).clone()).unwrap(),
+            DisplayTransform::for_profile(Profile::builtin(BuiltinProfile::DisplayP3).clone())
+                .unwrap(),
         ),
-        ("fixture wide gamma 2.2", DisplayTransform::for_profile(wide_gamma_profile()).unwrap()),
-        ("fixture sampled Rec. 709 curve", DisplayTransform::for_profile(sampled_curve_profile()).unwrap()),
+        (
+            "fixture wide gamma 2.2",
+            DisplayTransform::for_profile(wide_gamma_profile()).unwrap(),
+        ),
+        (
+            "fixture sampled Rec. 709 curve",
+            DisplayTransform::for_profile(sampled_curve_profile()).unwrap(),
+        ),
     ] {
         let tables = LutTables::sample(&transform).unwrap();
         let governor = MemoryGovernor::new(u64::MAX / 2).unwrap();
-        let first = gpu.evaluate_lut(&tables, &sweep, &governor).unwrap().rgba.clone();
+        let first = gpu
+            .evaluate_lut(&tables, &sweep, &governor)
+            .unwrap()
+            .rgba
+            .clone();
         for repeat in 2..=3 {
             let again = gpu.evaluate_lut(&tables, &sweep, &governor).unwrap();
-            assert_eq!(first, again.rgba, "{label}: LUT run {repeat} differs from run 1");
+            assert_eq!(
+                first, again.rgba,
+                "{label}: LUT run {repeat} differs from run 1"
+            );
         }
         println!("{label}: 3 LUT runs, {} bytes each, identical", first.len());
     }

@@ -26,9 +26,100 @@ pub mod display_lut;
 use std::sync::Mutex;
 
 use fotella_core::backend::{GpuBuffer, GpuMemory, GpuObjects, GpuOverheadModel, OverheadBasis};
+use fotella_core::platform_capability::{
+    classify_adapter, gpu_report_from_identity, Capability, CapabilityReport, CapabilityStatus,
+    GpuAdapter, UnavailableReason,
+};
 use fotella_core::{MemoryGovernor, MemoryKind};
 use fotella_image::accel::{AcceleratorRun, PixelAccelerator, PixelKernel};
 use fotella_image::LinearImage;
+
+/// The GPU-adapter capability: request the adapter [`GpuContext::new`]
+/// would open (high performance, no forced fallback) on every backend this
+/// build enables, without opening a device, and report its identity through
+/// [`adapter_report`]. No adapter is a typed `Failed` carrying wgpu's error.
+/// [claude-code 2026-10-31]
+pub fn probe_adapter() -> CapabilityReport<GpuAdapter> {
+    probe_adapter_on(wgpu::Backends::all())
+}
+
+/// [`probe_adapter`] restricted to `backends`, so a test can ask an instance
+/// with no backend at all and see the no-adapter path. [claude-code 2026-10-31]
+pub fn probe_adapter_on(backends: wgpu::Backends) -> CapabilityReport<GpuAdapter> {
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends,
+        ..Default::default()
+    });
+    match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        compatible_surface: None,
+    })) {
+        Ok(adapter) => {
+            let info = adapter.get_info();
+            adapter_report(
+                &info.name,
+                info.vendor,
+                info.device,
+                info.backend,
+                info.device_type,
+            )
+        }
+        Err(e) => CapabilityReport::unavailable(
+            Capability::GpuAdapter,
+            UnavailableReason::Failed,
+            format!("wgpu found no adapter on backends {backends:?}: {e}"),
+        ),
+    }
+}
+
+/// The report for one adapter as wgpu describes it. wgpu reports a vendor or
+/// device id of 0 when the backend has none (Metal reports 0 for both on
+/// every Apple GPU), so 0 becomes `None` in the payload rather than a fake
+/// id. The class is core's [`classify_adapter`] over the name, the reported
+/// vendor and wgpu's `DeviceType` (its `Debug` spelling, which core's hint
+/// table matches: `Cpu` is Software, `VirtualGpu` Paravirtual). When the
+/// backend reported no vendor, the class alone is computed with a vendor read
+/// from the adapter name's maker (Apple, NVIDIA, AMD, Intel); the payload's
+/// `vendor` stays `None`, so nothing the backend did not say is reported as
+/// said. Software and paravirtual names win before that read, as in core.
+/// [claude-code 2026-10-31]
+pub fn adapter_report(
+    name: &str,
+    vendor: u32,
+    device: u32,
+    backend: wgpu::Backend,
+    device_type: wgpu::DeviceType,
+) -> CapabilityReport<GpuAdapter> {
+    let vendor = (vendor != 0).then_some(vendor);
+    let device = (device != 0).then_some(device);
+    let hint = format!("{device_type:?}");
+    let mut report =
+        gpu_report_from_identity(name, vendor, device, &format!("{backend:?}"), Some(&hint));
+    if vendor.is_none() {
+        if let CapabilityStatus::Available(adapter) = &mut report.status {
+            adapter.class = classify_adapter(name, vendor_from_name(name), Some(&hint));
+        }
+    }
+    report
+}
+
+/// The PCI vendor id of the maker an adapter name starts with or names, for
+/// classification only. [claude-code 2026-10-31]
+fn vendor_from_name(name: &str) -> Option<u32> {
+    let n = name.to_ascii_lowercase();
+    if n.starts_with("apple ") {
+        Some(0x106B)
+    } else if n.contains("nvidia") || n.contains("geforce") || n.contains("quadro") {
+        Some(0x10DE)
+    } else if n.starts_with("amd ") || n.contains("radeon") {
+        Some(0x1002)
+    } else if n.starts_with("intel") {
+        Some(0x8086)
+    } else {
+        None
+    }
+}
 
 /// Threads per workgroup in both shaders.
 const WORKGROUP: u32 = 64;
@@ -78,7 +169,9 @@ pub const MEASURED_GPU_OVERHEAD: GpuOverheadModel = GpuOverheadModel {
 /// bind group layout and bind group), the zero rests on Metal-specific
 /// facts, so each is charged one estimate granule instead.
 pub const ESTIMATED_GPU_OVERHEAD: GpuOverheadModel = GpuOverheadModel {
-    basis: OverheadBasis::Estimate("not measured on this device; the Apple M4 figures, each at least doubled"),
+    basis: OverheadBasis::Estimate(
+        "not measured on this device; the Apple M4 figures, each at least doubled",
+    ),
     granule_bytes: 64 * 1024,
     small_chunk_bytes: 256 * 1024,
     texture_tile_texels: 128,
@@ -179,13 +272,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 /// cost (buffer creation, submit and wait) was about 9 ms, so the model
 /// predicts a CPU win for every frame and kernel count it was measured at, up
 /// to 2048 x 2048 with eight kernels, and the measurements agreed.
-pub const MEASURED_COST_MODEL: fotella_core::backend::CostModel = fotella_core::backend::CostModel {
-    measured_on: "Apple M4 (Metal), release build, 2026-10-23",
-    cpu_ns_per_pixel_kernel: 0.8269,
-    gpu_fixed_ns: 9_122_750.0,
-    transfer_ns_per_byte: 0.1029,
-    gpu_ns_per_pixel_kernel: 0.2618,
-};
+pub const MEASURED_COST_MODEL: fotella_core::backend::CostModel =
+    fotella_core::backend::CostModel {
+        measured_on: "Apple M4 (Metal), release build, 2026-10-23",
+        cpu_ns_per_pixel_kernel: 0.8269,
+        gpu_fixed_ns: 9_122_750.0,
+        transfer_ns_per_byte: 0.1029,
+        gpu_ns_per_pixel_kernel: 0.2618,
+    };
 
 /// One kernel dispatch the device submitted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -210,7 +304,9 @@ pub struct GpuContext {
 
 impl std::fmt::Debug for GpuContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GpuContext").field("adapter", &self.adapter).finish()
+        f.debug_struct("GpuContext")
+            .field("adapter", &self.adapter)
+            .finish()
     }
 }
 
@@ -224,12 +320,18 @@ fn frame_bytes(width: u32, height: u32) -> Result<u64, String> {
 
 /// A buffer that is not staged.
 pub(crate) const fn plain(bytes: u64) -> GpuBuffer {
-    GpuBuffer { bytes, staged: false }
+    GpuBuffer {
+        bytes,
+        staged: false,
+    }
 }
 
 /// A buffer created mapped without host-write usage, which wgpu stages.
 pub(crate) const fn staged(bytes: u64) -> GpuBuffer {
-    GpuBuffer { bytes, staged: true }
+    GpuBuffer {
+        bytes,
+        staged: true,
+    }
 }
 
 impl GpuContext {
@@ -290,12 +392,18 @@ impl GpuContext {
 
     /// What a lease of `buffers` and `objects` holds on this device, or why
     /// it overflows.
-    pub(crate) fn charge(&self, buffers: &[GpuBuffer], objects: GpuObjects) -> Result<(GpuMemory, u64), String> {
+    pub(crate) fn charge(
+        &self,
+        buffers: &[GpuBuffer],
+        objects: GpuObjects,
+    ) -> Result<(GpuMemory, u64), String> {
         let memory = self
             .overhead
             .charge(buffers, objects)
             .map_err(|e| format!("GPU buffer charge: {e}"))?;
-        let leased = memory.leased_bytes().map_err(|e| format!("GPU buffer charge: {e}"))?;
+        let leased = memory
+            .leased_bytes()
+            .map_err(|e| format!("GPU buffer charge: {e}"))?;
         Ok((memory, leased))
     }
 
@@ -329,7 +437,13 @@ impl GpuContext {
         Ok((x as u32, y as u32, (x * u64::from(WORKGROUP)) as u32))
     }
 
-    fn buffer(&self, label: &str, size: u64, usage: wgpu::BufferUsages, mapped: bool) -> wgpu::Buffer {
+    fn buffer(
+        &self,
+        label: &str,
+        size: u64,
+        usage: wgpu::BufferUsages,
+        mapped: bool,
+    ) -> wgpu::Buffer {
         self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size,
@@ -353,7 +467,12 @@ impl GpuContext {
     }
 
     /// The buffers [`PixelAccelerator::run`] creates.
-    fn pixel_buffers(&self, width: u32, height: u32, kernels: usize) -> Result<[GpuBuffer; 4], String> {
+    fn pixel_buffers(
+        &self,
+        width: u32,
+        height: u32,
+        kernels: usize,
+    ) -> Result<[GpuBuffer; 4], String> {
         let frame = frame_bytes(width, height)?;
         if frame > self.binding_limit() {
             return Err(format!(
@@ -380,7 +499,16 @@ fn params(kernel: &PixelKernel, count: u32, stride: u32) -> [u32; 8] {
         PixelKernel::Saturation { mult } => (3, mult, 0.0),
         PixelKernel::Levels { black, white } => (4, black, white - black),
     };
-    [kind, count, stride, 0, f32::to_bits(a), f32::to_bits(b), 0, 0]
+    [
+        kind,
+        count,
+        stride,
+        0,
+        f32::to_bits(a),
+        f32::to_bits(b),
+        0,
+        0,
+    ]
 }
 
 /// Whether `kernel` is the identity, which the CPU kernels skip.
@@ -399,7 +527,12 @@ impl PixelAccelerator for GpuContext {
     }
 
     fn lease_bytes(&self, width: u32, height: u32, kernels: usize) -> Result<u64, String> {
-        Ok(self.charge(&self.pixel_buffers(width, height, kernels)?, pixel_objects(kernels))?.1)
+        Ok(self
+            .charge(
+                &self.pixel_buffers(width, height, kernels)?,
+                pixel_objects(kernels),
+            )?
+            .1)
     }
 
     fn run(
@@ -409,7 +542,8 @@ impl PixelAccelerator for GpuContext {
         governor: &MemoryGovernor,
     ) -> Result<AcceleratorRun, String> {
         for k in kernels {
-            k.validate().map_err(|e| format!("{} refused its parameters: {e}", k.name()))?;
+            k.validate()
+                .map_err(|e| format!("{} refused its parameters: {e}", k.name()))?;
         }
         let (width, height) = (image.width(), image.height());
         let buffers = self.pixel_buffers(width, height, kernels.len())?;
@@ -419,10 +553,16 @@ impl PixelAccelerator for GpuContext {
             .map_err(|e| format!("GPU buffers: {e}"))?;
         let count = u64::from(width) * u64::from(height);
         let (gx, gy, stride) = self.grid(count)?;
-        let count32 = u32::try_from(count).map_err(|_| format!("{count} pixels exceed a 32-bit index"))?;
+        let count32 =
+            u32::try_from(count).map_err(|_| format!("{count} pixels exceed a 32-bit index"))?;
         let frame = buffers[0].bytes;
 
-        let upload = self.buffer("fotella upload", frame, wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC, true);
+        let upload = self.buffer(
+            "fotella upload",
+            frame,
+            wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+            true,
+        );
         upload
             .slice(..)
             .get_mapped_range_mut()
@@ -431,10 +571,17 @@ impl PixelAccelerator for GpuContext {
         let storage = self.buffer(
             "fotella pixels",
             frame,
-            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
             false,
         );
-        let readback = self.buffer("fotella readback", frame, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, false);
+        let readback = self.buffer(
+            "fotella readback",
+            frame,
+            wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            false,
+        );
         let uniforms = self.buffer(
             "fotella kernel parameters",
             buffers[3].bytes,
@@ -453,7 +600,9 @@ impl PixelAccelerator for GpuContext {
         let layout = self.pixel.get_bind_group_layout(0);
         let mut encoder = self
             .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fotella pixel run") });
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("fotella pixel run"),
+            });
         encoder.copy_buffer_to_buffer(&upload, 0, &storage, 0, frame);
         let mut submitted = Vec::new();
         for (i, k) in kernels.iter().enumerate() {

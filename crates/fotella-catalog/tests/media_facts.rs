@@ -86,8 +86,14 @@ fn media_facts_are_projections_that_rebuild_identically() {
         expect("still", "contract")
     );
     let declared = wide.declared_colour.as_deref().unwrap();
-    assert!(declared.starts_with("embedded ICC: Display P3"), "{declared}");
-    assert!(declared.contains(&format!("{:016x}", p3.digest)), "{declared}");
+    assert!(
+        declared.starts_with("embedded ICC: Display P3"),
+        "{declared}"
+    );
+    assert!(
+        declared.contains(&format!("{:016x}", p3.digest)),
+        "{declared}"
+    );
     assert_eq!(wide.duration_ms, None);
 
     assert_eq!(
@@ -126,14 +132,22 @@ fn a_changed_file_loses_its_probed_colour_until_probed_again() {
     library(&dir.0);
     let index = build(&dir.0);
     let path = dir.0.join("wide.tif");
-    assert!(index.media_facts(&path).unwrap().unwrap().declared_colour.is_some());
+    assert!(index
+        .media_facts(&path)
+        .unwrap()
+        .unwrap()
+        .declared_colour
+        .is_some());
 
     // Rewrite the file untagged and longer; a rescan upserts the new stat.
     std::fs::write(&path, tiff::Tiff::rgb16(9, 9, vec![7; 243]).encode()).unwrap();
     let photos = Scanner::with_defaults().scan(&dir.0).unwrap();
     let changed = photos.iter().find(|p| p.path == path).unwrap();
     index.upsert(changed).unwrap();
-    assert_eq!(index.media_facts(&path).unwrap().unwrap().declared_colour, None);
+    assert_eq!(
+        index.media_facts(&path).unwrap().unwrap().declared_colour,
+        None
+    );
     assert_eq!(
         index.probe_media(&path).unwrap().as_deref(),
         Some("none declared; decode assumes sRGB")

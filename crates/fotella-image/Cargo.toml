@@ -40,6 +40,14 @@ thiserror.workspace = true
 # measured. LGPL-2.1, so it is optional and only the worker links it.
 rawler = { version = "=0.8.0", optional = true }
 
+# windows-sys: the Windows resident-set reader for the isolated RAW worker
+# (raw/isolated.rs: OpenProcess + K32GetProcessMemoryInfo + CloseHandle), so
+# the worker memory ceiling is enforced on Windows instead of silently off.
+# Exact pin and crate already in the graph through fotella-core, so Cargo.lock
+# gains no package; only the three features this reader needs are enabled.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
 [features]
 default = []
 # rawler is LGPL-2.1 while the workspace is MIT OR Apache-2.0, so only the

@@ -112,6 +112,9 @@ pub enum Stage {
 pub type FaultHook = dyn Fn(Stage) -> Result<(), String> + Send + Sync;
 
 /// The hook that never faults.
+// [claude-code 2026-10-31] Only tests call this (here and through lib.rs in
+// tests/phase0_integrity_e2e.rs), so the binary target sees it unused.
+#[allow(dead_code)]
 pub fn no_fault(_: Stage) -> Result<(), String> {
     Ok(())
 }
@@ -245,7 +248,10 @@ fn records(ini: &PicasaIni) -> BTreeMap<String, Record> {
 
 /// The resolved records of every photo, for comparing two files.
 fn resolved_all(records: &BTreeMap<String, Record>) -> BTreeMap<&str, [Option<&Payload>; 3]> {
-    records.iter().map(|(p, r)| (p.as_str(), r.resolved())).collect()
+    records
+        .iter()
+        .map(|(p, r)| (p.as_str(), r.resolved()))
+        .collect()
 }
 
 /// Whether `ini` carries the completion marker.
@@ -266,8 +272,12 @@ pub fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
 
 /// The bytes as UTF-8 text; a sidecar is never guessed at.
 pub fn utf8<'a>(path: &Path, bytes: &'a [u8]) -> Result<&'a str, String> {
-    std::str::from_utf8(bytes)
-        .map_err(|e| format!("{} is not UTF-8 ({e}); leaving it untouched", path.display()))
+    std::str::from_utf8(bytes).map_err(|e| {
+        format!(
+            "{} is not UTF-8 ({e}); leaving it untouched",
+            path.display()
+        )
+    })
 }
 
 /// The line terminator `PicasaIni::parse` would detect in `text`.
@@ -286,7 +296,8 @@ fn append_sections(ini: &PicasaIni, only: &[String], nl: &str, out: &mut String)
     for line in ini.lines() {
         match line {
             Line::Section { name, raw } => {
-                copying = recognized(name).is_some_and(|(photo, _, _)| only.iter().any(|o| o == photo));
+                copying =
+                    recognized(name).is_some_and(|(photo, _, _)| only.iter().any(|o| o == photo));
                 if copying {
                     out.push_str(raw);
                     out.push_str(nl);
@@ -376,14 +387,22 @@ fn remove_stale_temps(dir: &Path) -> Result<(), CutoverError> {
     let prefix = format!("{FOTELLA_SIDECAR}.");
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(e) => return Err(CutoverError::Io(format!("cannot list {}: {e}", dir.display()))),
+        Err(e) => {
+            return Err(CutoverError::Io(format!(
+                "cannot list {}: {e}",
+                dir.display()
+            )))
+        }
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if name.starts_with(&prefix) && name.ends_with(".tmp") {
             std::fs::remove_file(entry.path()).map_err(|e| {
-                CutoverError::Io(format!("cannot remove stale {}: {e}", entry.path().display()))
+                CutoverError::Io(format!(
+                    "cannot remove stale {}: {e}",
+                    entry.path().display()
+                ))
             })?;
         }
     }
@@ -426,12 +445,13 @@ pub fn cutover_folder(
 
     let mut conflicts = Vec::new();
     for (photo, record) in &source {
-        for k in 0..3 {
+        // [claude-code 2026-10-31] iterate KINDS directly (clippy::needless_range_loop)
+        for (k, kind) in KINDS.iter().enumerate() {
             if let (Some(c), Some(l)) = (&record.current[k], &record.legacy[k]) {
                 if c != l {
                     conflicts.push(Conflict::LegacyAndCurrent {
                         photo: photo.clone(),
-                        kind: KINDS[k],
+                        kind,
                     });
                 }
             }
@@ -470,7 +490,9 @@ pub fn cutover_folder(
     let intended = records(&PicasaIni::parse(&text));
     let reopened = read_optional(&fotella_path)
         .map_err(CutoverError::Io)?
-        .ok_or_else(|| CutoverError::Io(format!("{} vanished after publish", fotella_path.display())))?;
+        .ok_or_else(|| {
+            CutoverError::Io(format!("{} vanished after publish", fotella_path.display()))
+        })?;
     let reopened = PicasaIni::parse(utf8(&fotella_path, &reopened).map_err(CutoverError::Io)?);
     if resolved_all(&records(&reopened)) != resolved_all(&intended) {
         return Err(CutoverError::Io(format!(
@@ -489,8 +511,12 @@ pub fn cutover_folder(
     let mut done = reopened;
     done.set(MARKER_SECTION, MARKER_KEY, MARKER_DONE);
     publish_with(&fotella_path, &done.to_string_lossless(), &|| Ok(()))?;
-    let marked = read_optional(&fotella_path).map_err(CutoverError::Io)?.unwrap_or_default();
-    if !is_complete(&PicasaIni::parse(utf8(&fotella_path, &marked).map_err(CutoverError::Io)?)) {
+    let marked = read_optional(&fotella_path)
+        .map_err(CutoverError::Io)?
+        .unwrap_or_default();
+    if !is_complete(&PicasaIni::parse(
+        utf8(&fotella_path, &marked).map_err(CutoverError::Io)?,
+    )) {
         return Err(CutoverError::Io(format!(
             "{} does not carry the completion marker just published",
             fotella_path.display()
@@ -518,7 +544,12 @@ mod tests {
 [fotella.undo:a.jpg]\r\n0=exposure:1.5:~\r\n[b.jpg]\r\nstar=yes\r\n\
 [grainfold.edit:b.jpg]\r\ncontrast=0.25\r\n[.album:x]\r\nname=Trip\r\n";
 
-    const STAGES: [Stage; 4] = [Stage::Staged, Stage::Published, Stage::Verified, Stage::Complete];
+    const STAGES: [Stage; 4] = [
+        Stage::Staged,
+        Stage::Published,
+        Stage::Verified,
+        Stage::Complete,
+    ];
 
     #[test]
     fn a_clean_cutover_copies_records_only_and_leaves_picasa_identical() {
@@ -534,11 +565,16 @@ mod tests {
         );
         assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), before);
         let text = std::fs::read_to_string(dir.join(FOTELLA_SIDECAR)).unwrap();
-        assert!(text.contains("[fotella.edit:a.jpg]\r\nexposure=1.5\r\nschema_version=2\r\nrender_version=2\r\n"));
+        assert!(text.contains(
+            "[fotella.edit:a.jpg]\r\nexposure=1.5\r\nschema_version=2\r\nrender_version=2\r\n"
+        ));
         assert!(text.contains("[grainfold.edit:b.jpg]\r\ncontrast=0.25\r\n"));
         assert!(!text.contains("star=") && !text.contains("caption") && !text.contains(".album"));
         assert!(text.contains("[Fotella]\r\ncutover=complete"));
-        assert_eq!(cutover_folder(&dir, &no_fault).unwrap(), CutoverOutcome::AlreadyComplete);
+        assert_eq!(
+            cutover_folder(&dir, &no_fault).unwrap(),
+            CutoverOutcome::AlreadyComplete
+        );
         assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), before);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -553,7 +589,13 @@ mod tests {
             let dir = tempdir(&format!("resume-{stage:?}"));
             std::fs::write(dir.join(PICASA_SIDECAR), PICASA).unwrap();
             let before = std::fs::read(dir.join(PICASA_SIDECAR)).unwrap();
-            let stop = |s: Stage| if s == stage { Err("injected".to_string()) } else { Ok(()) };
+            let stop = |s: Stage| {
+                if s == stage {
+                    Err("injected".to_string())
+                } else {
+                    Ok(())
+                }
+            };
             let err = cutover_folder(&dir, &stop).unwrap_err();
             assert_eq!(
                 err,
@@ -563,7 +605,10 @@ mod tests {
                 }
             );
             if stage == Stage::Staged {
-                assert!(!dir.join(FOTELLA_SIDECAR).exists(), "nothing published at Staged");
+                assert!(
+                    !dir.join(FOTELLA_SIDECAR).exists(),
+                    "nothing published at Staged"
+                );
                 assert!(
                     std::fs::read_dir(&dir).unwrap().any(|e| e
                         .unwrap()
@@ -573,10 +618,22 @@ mod tests {
                     "the crash leaves its temp file"
                 );
             }
-            assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), before, "{stage:?}");
+            assert_eq!(
+                std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
+                before,
+                "{stage:?}"
+            );
             cutover_folder(&dir, &no_fault).unwrap();
-            assert_eq!(std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap(), want, "{stage:?}");
-            assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), before, "{stage:?}");
+            assert_eq!(
+                std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap(),
+                want,
+                "{stage:?}"
+            );
+            assert_eq!(
+                std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
+                before,
+                "{stage:?}"
+            );
             assert!(!std::fs::read_dir(&dir).unwrap().any(|e| e
                 .unwrap()
                 .file_name()
@@ -602,8 +659,15 @@ mod tests {
         );
         assert!(err.to_string().contains("a.jpg"), "{err}");
         assert!(!dir.join(FOTELLA_SIDECAR).exists());
-        assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), picasa.as_bytes());
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing else written");
+        assert_eq!(
+            std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
+            picasa.as_bytes()
+        );
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "nothing else written"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -621,9 +685,19 @@ mod tests {
                 photo: "a.jpg".into()
             }])
         );
-        assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), picasa.as_bytes());
-        assert_eq!(std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap(), fotella.as_bytes());
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "nothing else written");
+        assert_eq!(
+            std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
+            picasa.as_bytes()
+        );
+        assert_eq!(
+            std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap(),
+            fotella.as_bytes()
+        );
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            2,
+            "nothing else written"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -631,7 +705,10 @@ mod tests {
     fn a_folder_without_records_cuts_over_to_a_marker_only() {
         let dir = tempdir("trivial");
         cutover_folder(&dir, &no_fault).unwrap();
-        assert!(!dir.join(PICASA_SIDECAR).exists(), "no Picasa file is created");
+        assert!(
+            !dir.join(PICASA_SIDECAR).exists(),
+            "no Picasa file is created"
+        );
         let ini = PicasaIni::parse(&std::fs::read_to_string(dir.join(FOTELLA_SIDECAR)).unwrap());
         assert!(is_complete(&ini));
         std::fs::remove_dir_all(&dir).unwrap();

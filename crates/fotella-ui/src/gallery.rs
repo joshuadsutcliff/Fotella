@@ -350,7 +350,11 @@ pub type Snapshot = fn(&std::path::Path, u32, u32, &[u8]) -> Result<(), String>;
 
 /// Open the gallery window. Blocks until it is closed.
 pub fn run(config: Config) -> iced::Result {
-    let (size, at) = opening_frame(&config, session_of(&config).as_ref(), &crate::surface::displays());
+    let (size, at) = opening_frame(
+        &config,
+        session_of(&config).as_ref(),
+        &crate::surface::displays(),
+    );
     let app = iced::application(
         move || Gallery::new(config.clone()),
         Gallery::update,
@@ -394,7 +398,10 @@ pub struct HeadlessPreview {
 pub fn preview_headless(config: Config, index: usize) -> Result<HeadlessPreview, String> {
     let (mut g, _) = Gallery::new(config);
     if index >= g.config.entries.len() {
-        return Err(format!("no photo {index} in a gallery of {}", g.config.entries.len()));
+        return Err(format!(
+            "no photo {index} in a gallery of {}",
+            g.config.entries.len()
+        ));
     }
     let (_, path) = g.open_lightbox(index);
     let base = Arc::new(g.config.loader.load(&path, FULL_EDGE)?);
@@ -405,7 +412,10 @@ pub fn preview_headless(config: Config, index: usize) -> Result<HeadlessPreview,
     if let Err(e) = &render.shown {
         return Err(e.clone());
     }
-    let rendered = render.stage.take().ok_or("the render kept no stage image")?;
+    let rendered = render
+        .stage
+        .take()
+        .ok_or("the render kept no stage image")?;
     let _ = g.update(Message::Rendered(serial, Some(Arc::new(render))));
     let hash = g.lightbox.as_ref().ok_or("the lightbox closed")?.hash;
     let preview = HeadlessPreview {
@@ -459,7 +469,9 @@ impl desk::Desk for BinDesk {
 impl Harness {
     /// A gallery over `config`, as the application builds it.
     pub fn new(config: Config) -> Harness {
-        Harness { g: Gallery::new(config).0 }
+        Harness {
+            g: Gallery::new(config).0,
+        }
     }
 
     /// Open photo `index` on the Edit screen, as a double-click does.
@@ -596,7 +608,11 @@ impl Harness {
 
     /// The lightbox's status line.
     pub fn status(&self) -> String {
-        self.g.lightbox.as_ref().map(|lb| lb.status.clone()).unwrap_or_default()
+        self.g
+            .lightbox
+            .as_ref()
+            .map(|lb| lb.status.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -756,7 +772,8 @@ struct Unsaved {
 /// sliders, undo and redo edit it; every other tool (the rotate buttons, crop,
 /// straighten panel tools, neutral picker, red-eye, text, retouch, effect
 /// tiles, tint and filter swatches and the shape controls) is off for it.
-const V2_EDITING_NOTE: &str = "Version 2 record: sliders, undo and redo edit it; other tools are off";
+const V2_EDITING_NOTE: &str =
+    "Version 2 record: sliders, undo and redo edit it; other tools are off";
 /// The status line for a version 3 record, which opens for viewing only.
 const V3_READ_ONLY_NOTE: &str = "Version 3 record: read only here; editing and saving are off so its final crop is never rewritten";
 
@@ -948,7 +965,11 @@ impl Lightbox {
             }
             Err(error) => {
                 self.status = format!("Could not save {failed}: {error}. Retry or Discard it");
-                self.unsaved = Some(Unsaved { candidate, path, error });
+                self.unsaved = Some(Unsaved {
+                    candidate,
+                    path,
+                    error,
+                });
                 false
             }
         }
@@ -1565,7 +1586,9 @@ impl Gallery {
         }
         if s.fullscreen {
             self.fullscreen = true;
-            tasks.push(window::latest().and_then(|id| window::set_mode(id, window::Mode::Fullscreen)));
+            tasks.push(
+                window::latest().and_then(|id| window::set_mode(id, window::Mode::Fullscreen)),
+            );
         }
         if s.view == fotella_core::SessionView::Edit {
             // Only a photo the grid shows, so no hidden photo is focused.
@@ -1598,7 +1621,11 @@ impl Gallery {
         let line = m.text.body * 1.3;
         // The "Showing ..." banner a search puts above the grid: a row of
         // body text and a button padded `pad * 0.25`, padded `pad * 0.5`.
-        let banner = if self.search.trim().is_empty() { 0.0 } else { line + m.pad * 1.5 };
+        let banner = if self.search.trim().is_empty() {
+            0.0
+        } else {
+            line + m.pad * 1.5
+        };
         let top = m.menu_h + m.toolbar_h + 2.0 * m.hairline + banner;
         // The grid area starts a gutter before the first thumbnail column.
         let left = self.content_x() - m.gutter;
@@ -1629,16 +1656,27 @@ impl Gallery {
         let half = self.cell / 2.0;
         let at = |pos: usize| {
             let (x, y) = layout.cell_origin(width, pos);
-            format!("{:.1}:{:.1}", left + x + half, top + y - self.visible.top + half)
+            format!(
+                "{:.1}:{:.1}",
+                left + x + half,
+                top + y - self.visible.top + half
+            )
         };
         let thumbs: Vec<String> = (0..self.shown.len().min(4)).map(at).collect();
-        let header = layout
-            .section_top(width, 0)
-            .map_or("none".into(), |y| format!("{:.1}:{:.1}", left + 2.5 * self.cell, top + y - self.visible.top + m.header_h / 2.0));
-        let focus_y = self.selected.and_then(|i| self.pos_of(i)).map_or("none".into(), |p| {
-            let (_, y) = layout.cell_origin(width, p);
-            format!("{:.1}:{:.1}", y, y + self.cell)
+        let header = layout.section_top(width, 0).map_or("none".into(), |y| {
+            format!(
+                "{:.1}:{:.1}",
+                left + 2.5 * self.cell,
+                top + y - self.visible.top + m.header_h / 2.0
+            )
         });
+        let focus_y = self
+            .selected
+            .and_then(|i| self.pos_of(i))
+            .map_or("none".into(), |p| {
+                let (_, y) = layout.cell_origin(width, p);
+                format!("{:.1}:{:.1}", y, y + self.cell)
+            });
         let (target, ctx) = match self.menu {
             Some(MenuId::Context(t)) => (
                 match t {
@@ -1651,7 +1689,9 @@ impl Gallery {
             _ => ("none".into(), "0x0".into()),
         };
         let selection: Vec<String> = self.selected_set().iter().map(usize::to_string).collect();
-        let empty = self.empty_state().map_or("none".into(), |(_, action, _, _)| action.replace(' ', "_"));
+        let empty = self
+            .empty_state()
+            .map_or("none".into(), |(_, action, _, _)| action.replace(' ', "_"));
         let (ex, ey) = self.empty_action_at();
         format!(
             "EDIT pointer menu={} target={target} ctx={ctx} focus={} selection={} shown={} scroll_top={:.1} \
@@ -1717,11 +1757,17 @@ impl Gallery {
     /// record, and then it reveals the file and states the last record.
     pub(super) fn error_log_entry(&self) -> (Option<Message>, &'static str) {
         let Some(path) = &self.panic_log else {
-            return (None, "There is no log location: no home directory was found");
+            return (
+                None,
+                "There is no log location: no home directory was found",
+            );
         };
         match fotella_core::panic_log::last_record(path) {
             Ok(Some(_)) => (Some(Message::ErrorLog), ""),
-            Ok(None) => (None, "No error has been recorded; the log is written when one happens"),
+            Ok(None) => (
+                None,
+                "No error has been recorded; the log is written when one happens",
+            ),
             Err(_) => (None, "The error log cannot be read"),
         }
     }
@@ -1735,10 +1781,17 @@ impl Gallery {
             Ok(Some(r)) => {
                 let shown = self.desk.reveal(std::slice::from_ref(&path));
                 let said = r.text.lines().take(2).collect::<Vec<_>>().join(" ");
-                let of = if r.records == 1 { String::new() } else { format!(" (last of {})", r.records) };
+                let of = if r.records == 1 {
+                    String::new()
+                } else {
+                    format!(" (last of {})", r.records)
+                };
                 match shown {
                     Ok(()) => format!("Last recorded error{of}: {said}"),
-                    Err(e) => format!("Last recorded error{of}: {said}. Could not reveal {}: {e}", path.display()),
+                    Err(e) => format!(
+                        "Last recorded error{of}: {said}. Could not reveal {}: {e}",
+                        path.display()
+                    ),
                 }
             }
             Ok(None) => "No error has been recorded".to_owned(),
@@ -1987,7 +2040,9 @@ impl Gallery {
             rows.push("Preview: no render yet in this session".to_string());
         } else {
             if let Some(run) = self.render_nodes.run {
-                rows.push(format!("Preview run {run}: rows below as the version 2 executor recorded them"));
+                rows.push(format!(
+                    "Preview run {run}: rows below as the version 2 executor recorded them"
+                ));
             }
             rows.extend(self.render_nodes.rows());
         }
@@ -2019,7 +2074,9 @@ impl Gallery {
     /// Every count of the library, and Export Album, reads this, so none
     /// counts a photo the grid can no longer show.
     fn library_photos(&self) -> Vec<usize> {
-        (0..self.config.entries.len()).filter(|&i| !self.trashed[i]).collect()
+        (0..self.config.entries.len())
+            .filter(|&i| !self.trashed[i])
+            .collect()
     }
 
     /// The library's count as the user reads it: the untrashed photos, or,
@@ -2050,7 +2107,11 @@ impl Gallery {
         if !self.searching() {
             return None;
         }
-        Some(format!("Showing matching \"{}\": {}", self.search.trim(), self.library_count_line()))
+        Some(format!(
+            "Showing matching \"{}\": {}",
+            self.search.trim(),
+            self.library_count_line()
+        ))
     }
 
     /// The window title: the app's title and the library count, recounted
@@ -2081,8 +2142,8 @@ impl Gallery {
                 let e = &self.config.entries[i];
                 !self.trashed[i]
                     && (q.is_empty()
-                    || e.caption.to_lowercase().contains(&q)
-                    || file_name(&e.path).to_lowercase().contains(&q))
+                        || e.caption.to_lowercase().contains(&q)
+                        || file_name(&e.path).to_lowercase().contains(&q))
             })
             .collect();
         // A photo the search hides leaves the range or Select All set, so
@@ -2095,7 +2156,10 @@ impl Gallery {
         // selection (tray, Hold, Mark Strip, Edit View, Enter, the status
         // line) reads this state, so none can reach a hidden photo.
         if self.lightbox.is_none() {
-            if let Some(f) = self.selected.filter(|&i| self.shown.binary_search(&i).is_err()) {
+            if let Some(f) = self
+                .selected
+                .filter(|&i| self.shown.binary_search(&i).is_err())
+            {
                 match self.selection.first().copied() {
                     Some(next) => self.focus(next),
                     None => (self.selected, self.picked) = (None, None),
@@ -3054,6 +3118,9 @@ impl Gallery {
                     Err(e) => println!("EDIT surface unreadable={e:?}"),
                 }
                 let changed = d.set_surface(surface);
+                for line in d.capability_lines() {
+                    println!("{line}");
+                }
                 for row in d.rows() {
                     println!("EDIT display {row}");
                 }
@@ -3080,6 +3147,9 @@ impl Gallery {
                     "EDIT display moved centre={x:.0},{y:.0} resolutions={}",
                     d.resolutions()
                 );
+                for line in d.capability_lines() {
+                    println!("{line}");
+                }
                 for row in d.rows() {
                     println!("EDIT display {row}");
                 }
@@ -3225,7 +3295,10 @@ impl Gallery {
         if self.lightbox.is_some() {
             return Task::none();
         }
-        let focus = self.selected.filter(|&i| self.pos_of(i).is_some()).unwrap_or(first);
+        let focus = self
+            .selected
+            .filter(|&i| self.pos_of(i).is_some())
+            .unwrap_or(first);
         self.selection = self.shown.clone();
         self.anchor = self.anchor.or(Some(focus));
         self.focus(focus);
@@ -3295,12 +3368,18 @@ impl Gallery {
 
     /// The files of these entries.
     fn paths_of(&self, items: &[usize]) -> Vec<PathBuf> {
-        items.iter().map(|&i| self.config.entries[i].path.clone()).collect()
+        items
+            .iter()
+            .map(|&i| self.config.entries[i].path.clone())
+            .collect()
     }
 
     /// These entries' file names, joined for a status line.
     fn names(&self, items: &[usize]) -> String {
-        let names: Vec<String> = items.iter().map(|&i| file_name(&self.config.entries[i].path)).collect();
+        let names: Vec<String> = items
+            .iter()
+            .map(|&i| file_name(&self.config.entries[i].path))
+            .collect();
         names.join(", ")
     }
 
@@ -3330,13 +3409,20 @@ impl Gallery {
         let gone: Vec<usize> = moved.iter().map(|(i, _)| *i).collect();
         self.held.retain(|i| !gone.contains(i));
         self.status = if failed.is_empty() {
-            format!("Moved {} to the Trash; Edit > Undo Delete puts them back", photos(gone.len()))
+            format!(
+                "Moved {} to the Trash; Edit > Undo Delete puts them back",
+                photos(gone.len())
+            )
         } else {
             format!(
                 "Moved {} of {} to the Trash ({}); could not move {}",
                 gone.len(),
                 items.len(),
-                if gone.is_empty() { "none".to_owned() } else { self.names(&gone) },
+                if gone.is_empty() {
+                    "none".to_owned()
+                } else {
+                    self.names(&gone)
+                },
                 failed.join(", ")
             )
         };
@@ -3371,7 +3457,11 @@ impl Gallery {
         self.status = if failed.is_empty() {
             format!("Put {} back from the Trash", photos(back.len()))
         } else {
-            format!("Put {} back; still in the Trash: {}", photos(back.len()), failed.join(", "))
+            format!(
+                "Put {} back; still in the Trash: {}",
+                photos(back.len()),
+                failed.join(", ")
+            )
         };
         if !left.is_empty() {
             self.trash_undo.push(left);
@@ -3392,7 +3482,11 @@ impl Gallery {
     /// The tray: held photos, then the selected photos not held.
     fn tray(&self) -> Vec<usize> {
         let mut t = self.held.clone();
-        t.extend(self.selected_set().into_iter().filter(|i| !self.held.contains(i)));
+        t.extend(
+            self.selected_set()
+                .into_iter()
+                .filter(|i| !self.held.contains(i)),
+        );
         t
     }
 
@@ -3471,9 +3565,13 @@ impl Gallery {
         // A version 2 record previews as the live record, else the unsaved
         // candidate, with the slider being dragged applied.
         let v2 = match (&lb.unsaved, &lb.v2) {
-            (Some(Unsaved { candidate: Candidate::V2(c), .. }), Some(_)) => {
-                Some(fotella_edit::StackRecord::V2(c.clone()))
-            }
+            (
+                Some(Unsaved {
+                    candidate: Candidate::V2(c),
+                    ..
+                }),
+                Some(_),
+            ) => Some(fotella_edit::StackRecord::V2(c.clone())),
             _ => lb.v2.clone(),
         }
         .map(|mut record| {
@@ -3504,137 +3602,144 @@ impl Gallery {
             Some(Err(e)) => format!("the application opened no GPU device: {e}"),
             None => "no display path is configured, so no GPU device".to_string(),
         };
-        Some((serial, Box::new(move || {
-            let (proxy, built) = match proxy {
-                Some(p) => (p, None),
-                None => {
-                    let p = Arc::new(downscale(&base, edge));
-                    (p.clone(), Some(p))
-                }
-            };
-            let t = Instant::now();
-            let (width, height, rgba, mut nodes, ms) = match &v2 {
-                // A version 2 record renders through the instrumented
-                // executor; its record, run identifier and all, is the one
-                // the report shows. The decode the loader ran leads it.
-                Some(record) => {
-                    let backends = fotella_edit::Backends {
-                        request,
-                        gpu: Err(&no_gpu),
-                        cost: fotella_edit::backend::NO_COST_MODEL,
-                    };
-                    let done = governor
-                        .as_ref()
-                        .ok_or_else(|| "no application memory governor is configured".to_string())
-                        .and_then(|g| render_v2_preview(record, &proxy, source_id, g, &backends));
-                    match done {
-                        Ok((width, height, rgba, mut nodes)) => {
-                            let ms = t.elapsed().as_secs_f64() * 1e3;
-                            nodes.nodes.insert(0, decode_row());
-                            (width, height, rgba, nodes, ms)
-                        }
-                        Err(e) => {
-                            return Render {
-                                shown: Err(format!("version 2 preview not rendered: {e}")),
-                                mean: 0.0,
-                                hash: 0,
-                                ms: t.elapsed().as_secs_f64() * 1e3,
-                                histogram: Box::new([[0; HIST_BINS]; 3]),
-                                small: Decoded {
-                                    width: 0,
-                                    height: 0,
-                                    rgba: Vec::new(),
-                                    source: None,
-                                },
-                                effects: Vec::new(),
-                                proxy: built,
-                                nodes: Default::default(),
-                                stage: None,
-                            };
+        Some((
+            serial,
+            Box::new(move || {
+                let (proxy, built) = match proxy {
+                    Some(p) => (p, None),
+                    None => {
+                        let p = Arc::new(downscale(&base, edge));
+                        (p.clone(), Some(p))
+                    }
+                };
+                let t = Instant::now();
+                let (width, height, rgba, mut nodes, ms) = match &v2 {
+                    // A version 2 record renders through the instrumented
+                    // executor; its record, run identifier and all, is the one
+                    // the report shows. The decode the loader ran leads it.
+                    Some(record) => {
+                        let backends = fotella_edit::Backends {
+                            request,
+                            gpu: Err(&no_gpu),
+                            cost: fotella_edit::backend::NO_COST_MODEL,
+                        };
+                        let done = governor
+                            .as_ref()
+                            .ok_or_else(|| {
+                                "no application memory governor is configured".to_string()
+                            })
+                            .and_then(|g| {
+                                render_v2_preview(record, &proxy, source_id, g, &backends)
+                            });
+                        match done {
+                            Ok((width, height, rgba, mut nodes)) => {
+                                let ms = t.elapsed().as_secs_f64() * 1e3;
+                                nodes.nodes.insert(0, decode_row());
+                                (width, height, rgba, nodes, ms)
+                            }
+                            Err(e) => {
+                                return Render {
+                                    shown: Err(format!("version 2 preview not rendered: {e}")),
+                                    mean: 0.0,
+                                    hash: 0,
+                                    ms: t.elapsed().as_secs_f64() * 1e3,
+                                    histogram: Box::new([[0; HIST_BINS]; 3]),
+                                    small: Decoded {
+                                        width: 0,
+                                        height: 0,
+                                        rgba: Vec::new(),
+                                        source: None,
+                                    },
+                                    effects: Vec::new(),
+                                    proxy: built,
+                                    nodes: Default::default(),
+                                    stage: None,
+                                };
+                            }
                         }
                     }
+                    None => {
+                        let (width, height, rgba) = render_banded(&preview, &proxy, source_id);
+                        let ms = t.elapsed().as_secs_f64() * 1e3;
+                        // Version 1 stacks render through the byte renderer: the
+                        // decode the loader ran and every byte-renderer node, on
+                        // the CPU. These rows are rebuilt from the stack after the
+                        // render, and the record says so.
+                        let v1 = fotella_edit::record_v1(
+                            &preview,
+                            proxy.width,
+                            proxy.height,
+                            fotella_core::backend::NodeStage::Preview,
+                            request,
+                        );
+                        let mut nodes = fotella_core::backend::BackendRecord {
+                            provenance: v1.provenance,
+                            ..Default::default()
+                        };
+                        nodes.push(decode_row());
+                        nodes.nodes.extend(v1.nodes);
+                        (width, height, rgba, nodes, ms)
+                    }
+                };
+                let image = Decoded {
+                    width,
+                    height,
+                    rgba,
+                    source: None,
+                };
+                let small = shrink(&image, PREVIEW_EDGE);
+                let effects = tiles
+                    .into_iter()
+                    .filter_map(|(e, op)| {
+                        let mut stack = EditStack::new();
+                        stack.set(op).ok()?;
+                        let (width, height, rgba) = fotella_edit::apply(
+                            &stack,
+                            small.width,
+                            small.height,
+                            &small.rgba,
+                            source_id,
+                        );
+                        Some((
+                            e,
+                            Decoded {
+                                width,
+                                height,
+                                rgba,
+                                source: None,
+                            },
+                        ))
+                    })
+                    .collect();
+                let mean = mean_rgb(&image.rgba);
+                let hash = fnv1a(&image.rgba);
+                let histogram = histogram(&image.rgba);
+                // The stage image is encoded for the display here, off the UI
+                // thread. The mean, hash and histogram describe the rendered sRGB
+                // pixels, before the display transform.
+                let stage = keep.then(|| image.clone());
+                let shown = match &handoff {
+                    Some(h) => {
+                        let (shown, node) = h.thumb_recorded(image);
+                        nodes.push(node);
+                        shown
+                    }
+                    None => Ok(to_thumb(image)),
+                };
+                Render {
+                    mean,
+                    hash,
+                    ms,
+                    histogram,
+                    shown,
+                    small,
+                    effects,
+                    proxy: built,
+                    nodes,
+                    stage,
                 }
-                None => {
-                    let (width, height, rgba) = render_banded(&preview, &proxy, source_id);
-                    let ms = t.elapsed().as_secs_f64() * 1e3;
-                    // Version 1 stacks render through the byte renderer: the
-                    // decode the loader ran and every byte-renderer node, on
-                    // the CPU. These rows are rebuilt from the stack after the
-                    // render, and the record says so.
-                    let v1 = fotella_edit::record_v1(
-                        &preview,
-                        proxy.width,
-                        proxy.height,
-                        fotella_core::backend::NodeStage::Preview,
-                        request,
-                    );
-                    let mut nodes = fotella_core::backend::BackendRecord {
-                        provenance: v1.provenance,
-                        ..Default::default()
-                    };
-                    nodes.push(decode_row());
-                    nodes.nodes.extend(v1.nodes);
-                    (width, height, rgba, nodes, ms)
-                }
-            };
-            let image = Decoded {
-                width,
-                height,
-                rgba,
-                source: None,
-            };
-            let small = shrink(&image, PREVIEW_EDGE);
-            let effects = tiles
-                .into_iter()
-                .filter_map(|(e, op)| {
-                    let mut stack = EditStack::new();
-                    stack.set(op).ok()?;
-                    let (width, height, rgba) = fotella_edit::apply(
-                        &stack,
-                        small.width,
-                        small.height,
-                        &small.rgba,
-                        source_id,
-                    );
-                    Some((
-                        e,
-                        Decoded {
-                            width,
-                            height,
-                            rgba,
-                            source: None,
-                        },
-                    ))
-                })
-                .collect();
-            let mean = mean_rgb(&image.rgba);
-            let hash = fnv1a(&image.rgba);
-            let histogram = histogram(&image.rgba);
-            // The stage image is encoded for the display here, off the UI
-            // thread. The mean, hash and histogram describe the rendered sRGB
-            // pixels, before the display transform.
-            let stage = keep.then(|| image.clone());
-            let shown = match &handoff {
-                Some(h) => {
-                    let (shown, node) = h.thumb_recorded(image);
-                    nodes.push(node);
-                    shown
-                }
-                None => Ok(to_thumb(image)),
-            };
-            Render {
-                mean,
-                hash,
-                ms,
-                histogram,
-                shown,
-                small,
-                effects,
-                proxy: built,
-                nodes,
-                stage,
-            }
-        })))
+            }),
+        ))
     }
 
     /// Record the slider being dragged as one undoable edit and save it, if
@@ -3678,7 +3783,9 @@ impl Gallery {
 
     /// Whether an edit the store refused is waiting for Retry or Discard.
     fn unsaved_open(&self) -> bool {
-        self.lightbox.as_ref().is_some_and(|lb| lb.unsaved.is_some())
+        self.lightbox
+            .as_ref()
+            .is_some_and(|lb| lb.unsaved.is_some())
     }
 
     /// Refuse to leave the photo while an edit is unsaved: say so on the
@@ -5120,7 +5227,8 @@ impl Gallery {
             // bar: nothing to move to.
             Named::ArrowLeft | Named::ArrowRight => {}
             Named::ArrowDown | Named::ArrowUp => {
-                self.menu_cursor = self.menu_next(open, self.menu_cursor, named == Named::ArrowDown);
+                self.menu_cursor =
+                    self.menu_next(open, self.menu_cursor, named == Named::ArrowDown);
             }
             Named::Enter => {
                 let picked = self.menu_cursor.and_then(|i| {
@@ -5267,7 +5375,9 @@ impl Gallery {
         let layout = self.layout();
         let (_, y) = layout.cell_origin(v.width, p);
         let bottom = y + layout.spec.cell + layout.spec.caption;
-        layout.visible_items(v.width, v.top, v.height, 0).contains(&p)
+        layout
+            .visible_items(v.width, v.top, v.height, 0)
+            .contains(&p)
             && y >= v.top
             && bottom <= v.top + v.height
     }
@@ -5324,7 +5434,10 @@ impl Gallery {
                 Some(r),
             ),
             Ok(r @ fotella_edit::StackRecord::V3(_)) => (
-                Err("render version 3: the version 1 tools and the sliders are off for this record".to_string()),
+                Err(
+                    "render version 3: the version 1 tools and the sliders are off for this record"
+                        .to_string(),
+                ),
                 Some(r),
             ),
             Err(_) => (self.config.edits.load(&path), None),
@@ -6327,8 +6440,9 @@ fn render_v2_preview(
     governor: &fotella_core::MemoryGovernor,
     backends: &fotella_edit::Backends<'_>,
 ) -> Result<(u32, u32, Vec<u8>, fotella_core::backend::BackendRecord), String> {
-    let mut source = fotella_image::tiled::Srgb8TileSource::new(proxy.width, proxy.height, &proxy.rgba)
-        .map_err(|e| e.to_string())?;
+    let mut source =
+        fotella_image::tiled::Srgb8TileSource::new(proxy.width, proxy.height, &proxy.rgba)
+            .map_err(|e| e.to_string())?;
     let work = fotella_edit::FloatWork {
         record,
         source: &source,
@@ -6338,8 +6452,16 @@ fn render_v2_preview(
         available_temporary_bytes: 0,
     };
     let plan = fotella_edit::plan_float_work(&work, governor).map_err(|e| e.to_string())?;
-    let done = fotella_edit::execute_plan_with(record, &plan, &mut source, source_id, governor, None, backends)
-        .map_err(|e| e.to_string())?;
+    let done = fotella_edit::execute_plan_with(
+        record,
+        &plan,
+        &mut source,
+        source_id,
+        governor,
+        None,
+        backends,
+    )
+    .map_err(|e| e.to_string())?;
     match done.output {
         fotella_edit::Output::Image(leased) => {
             let image = leased.image();
@@ -6720,8 +6842,13 @@ mod tests {
         let rows = shipped.rows();
         println!("{rows:#?}");
         assert!(rows[0].starts_with(&unmeasured), "{rows:?}");
-        assert!(rows[3].starts_with("Grid thumbnails: sRGB bytes, the same as the sRGB fallback"), "{rows:?}");
-        assert!(rows[4].starts_with("Display memory: colour transform tables 65536 bytes estimated, not leased"));
+        assert!(
+            rows[3].starts_with("Grid thumbnails: sRGB bytes, the same as the sRGB fallback"),
+            "{rows:?}"
+        );
+        assert!(rows[4].starts_with(
+            "Display memory: colour transform tables 65536 bytes estimated, not leased"
+        ));
         // The one change that would flip this surface: a retained
         // observation with this key. The table holds none.
         let key = declared(None).key();
@@ -6766,22 +6893,39 @@ mod tests {
 
         let _ = g.update(Message::Surface(Ok(declared(Some("kCGColorSpaceSRGB")))));
         let rows = g.display_rows();
-        assert!(rows[0].contains(": the surface is colour-matched"), "{rows:?}");
+        assert!(
+            rows[0].contains(": the surface is colour-matched"),
+            "{rows:?}"
+        );
 
         let tracked = |g: &Gallery| g.display.as_ref().and_then(|d| d.display()).map(|d| d.0);
         let _ = g.update(Message::Surface(Ok(declared(None))));
         let rows = g.display_rows();
         assert!(rows[0].starts_with(&unmeasured), "{rows:?}");
-        assert!(rows[1].starts_with("Display transform: CPU to sRGB (fallback: "), "{rows:?}");
-        assert!(rows[3].starts_with("Grid thumbnails: sRGB bytes"), "{rows:?}");
+        assert!(
+            rows[1].starts_with("Display transform: CPU to sRGB (fallback: "),
+            "{rows:?}"
+        );
+        assert!(
+            rows[3].starts_with("Grid thumbnails: sRGB bytes"),
+            "{rows:?}"
+        );
         assert_eq!(tracked(g), Some(1));
 
         // The window's top left at x = 1200 puts its centre on display 2.
         let before = g.display.as_ref().unwrap().resolutions();
         let _ = g.update(Message::Moved(iced::Point::new(1200.0, 100.0)));
         assert_eq!(tracked(g), Some(2));
-        assert_eq!(g.display.as_ref().unwrap().resolutions(), before + 1, "re-resolved on the crossing");
-        assert!(g.display_rows()[0].starts_with(&unmeasured), "{:?}", g.display_rows());
+        assert_eq!(
+            g.display.as_ref().unwrap().resolutions(),
+            before + 1,
+            "re-resolved on the crossing"
+        );
+        assert!(
+            g.display_rows()[0].starts_with(&unmeasured),
+            "{:?}",
+            g.display_rows()
+        );
         let _ = g.update(Message::Moved(iced::Point::new(100.0, 100.0)));
         assert_eq!(tracked(g), Some(1));
 
@@ -6791,7 +6935,11 @@ mod tests {
             ..declared(None)
         })));
         assert_eq!(tracked(g), Some(2));
-        assert!(g.display_rows()[0].starts_with(&unmeasured), "{:?}", g.display_rows());
+        assert!(
+            g.display_rows()[0].starts_with(&unmeasured),
+            "{:?}",
+            g.display_rows()
+        );
         assert!(
             g.display_rows().iter().all(|r| !r.contains("managed (")),
             "no row may call the display managed: {:?}",
@@ -8436,7 +8584,9 @@ mod tests {
         }
         fn load_record(&self, p: &std::path::Path) -> Result<fotella_edit::StackRecord, String> {
             if self.v2 {
-                Ok(fotella_edit::StackRecord::V2(self.saved_record.lock().unwrap().clone()))
+                Ok(fotella_edit::StackRecord::V2(
+                    self.saved_record.lock().unwrap().clone(),
+                ))
             } else {
                 self.load(p).map(fotella_edit::StackRecord::V1)
             }
@@ -8446,7 +8596,11 @@ mod tests {
             *self.saved.lock().unwrap() = s.clone();
             Ok(())
         }
-        fn save_record(&self, _: &std::path::Path, r: &fotella_edit::StackRecord) -> Result<(), String> {
+        fn save_record(
+            &self,
+            _: &std::path::Path,
+            r: &fotella_edit::StackRecord,
+        ) -> Result<(), String> {
             self.attempt()?;
             match r {
                 fotella_edit::StackRecord::V2(f) => *self.saved_record.lock().unwrap() = f.clone(),
@@ -8470,7 +8624,10 @@ mod tests {
         Config {
             title: String::new(),
             entries: ["a.png", "b.png", "c.png"]
-                .map(|n| Entry { path: n.into(), caption: n.into() })
+                .map(|n| Entry {
+                    path: n.into(),
+                    caption: n.into(),
+                })
                 .to_vec(),
             folders: Vec::new(),
             loader: Arc::new(Budgeted(std::sync::Mutex::new(64))),
@@ -8502,13 +8659,30 @@ mod tests {
     fn a_refused_save_blocks_every_way_off_the_photo_until_retry() {
         let store = Flaky::new(false);
         let mut h = refused_edit(&store);
-        assert_eq!(h.saved_exposure_live(), Some(0.0), "the live stack is the last saved one");
-        assert_eq!(h.exposure_shown(), Some(0.5), "the lightbox shows the held edit");
-        for named in [Named::ArrowLeft, Named::ArrowRight, Named::Space, Named::Escape] {
+        assert_eq!(
+            h.saved_exposure_live(),
+            Some(0.0),
+            "the live stack is the last saved one"
+        );
+        assert_eq!(
+            h.exposure_shown(),
+            Some(0.5),
+            "the lightbox shows the held edit"
+        );
+        for named in [
+            Named::ArrowLeft,
+            Named::ArrowRight,
+            Named::Space,
+            Named::Escape,
+        ] {
             h.key(named);
             assert_eq!(h.lightbox_index(), Some(1), "{named:?} stays on the photo");
             assert!(h.is_dirty(), "{named:?} keeps the candidate");
-            assert_eq!(h.exposure_shown(), Some(0.5), "{named:?} keeps the candidate");
+            assert_eq!(
+                h.exposure_shown(),
+                Some(0.5),
+                "{named:?} keeps the candidate"
+            );
         }
         // Further edits are refused too, and leave the held candidate alone.
         h.set_exposure(0.9);
@@ -8522,9 +8696,17 @@ mod tests {
         h.retry();
         assert!(!h.is_dirty());
         assert_eq!(h.saved_exposure_live(), Some(0.5));
-        assert_eq!(store.exposure(), Some(Op::Exposure(0.5)), "the store holds the candidate");
+        assert_eq!(
+            store.exposure(),
+            Some(Op::Exposure(0.5)),
+            "the store holds the candidate"
+        );
         h.key(Named::ArrowRight);
-        assert_eq!(h.lightbox_index(), Some(2), "navigation works once resolved");
+        assert_eq!(
+            h.lightbox_index(),
+            Some(2),
+            "navigation works once resolved"
+        );
         h.key(Named::Escape);
         assert_eq!(h.lightbox_index(), None);
     }
@@ -8547,9 +8729,17 @@ mod tests {
         assert!(!h.is_dirty());
         assert_eq!(h.saved_exposure_live(), Some(0.25));
         assert_eq!(h.exposure_shown(), Some(0.25));
-        assert_eq!(store.exposure(), Some(Op::Exposure(0.25)), "the refused edit never reached the store");
+        assert_eq!(
+            store.exposure(),
+            Some(Op::Exposure(0.25)),
+            "the refused edit never reached the store"
+        );
         h.key(Named::ArrowLeft);
-        assert_eq!(h.lightbox_index(), Some(0), "navigation works after Discard");
+        assert_eq!(
+            h.lightbox_index(),
+            Some(0),
+            "navigation works after Discard"
+        );
     }
 
     #[test]
@@ -8573,11 +8763,18 @@ mod tests {
                 assert!(!h.exit_issued(), "a failing Retry does not exit");
                 store.fail(false);
                 h.retry();
-                assert_eq!(store.exposure(), Some(Op::Exposure(0.5)), "the edit was saved before exit");
+                assert_eq!(
+                    store.exposure(),
+                    Some(Op::Exposure(0.5)),
+                    "the edit was saved before exit"
+                );
             } else {
                 h.discard();
             }
-            assert!(h.exit_issued(), "menu={via_menu} retry={retry}: the choice completes the exit");
+            assert!(
+                h.exit_issued(),
+                "menu={via_menu} retry={retry}: the choice completes the exit"
+            );
         }
     }
 
@@ -8618,12 +8815,27 @@ mod tests {
         store.fail(true);
         let _ = g.update(Message::Undo);
         assert!(g.unsaved_open(), "{}", g.lightbox.as_ref().unwrap().status);
-        let live = |g: &Gallery| g.lightbox.as_ref().unwrap().stack.as_ref().unwrap().get(OpKind::Exposure);
-        assert_eq!(live(&g), Some(Op::Exposure(0.5)), "the live stack is still the saved one");
+        let live = |g: &Gallery| {
+            g.lightbox
+                .as_ref()
+                .unwrap()
+                .stack
+                .as_ref()
+                .unwrap()
+                .get(OpKind::Exposure)
+        };
+        assert_eq!(
+            live(&g),
+            Some(Op::Exposure(0.5)),
+            "the live stack is still the saved one"
+        );
         let _ = g.update(Message::DiscardUnsaved);
         let _ = g.rotate(RotateDir::Right);
         assert!(g.unsaved_open(), "a refused rotation is held");
-        assert_eq!(turns_of(g.lightbox.as_ref().unwrap().stack.as_ref().unwrap()), 0);
+        assert_eq!(
+            turns_of(g.lightbox.as_ref().unwrap().stack.as_ref().unwrap()),
+            0
+        );
         let _ = g.update(Message::DiscardUnsaved);
         assert_eq!(g.turns[1], 0);
     }
@@ -8637,7 +8849,11 @@ mod tests {
         h.set_exposure(0.4);
         assert!(!h.is_dirty(), "{}", h.status());
         assert_eq!(h.saved_exposure_live(), Some(0.4));
-        assert_eq!(store.exposure(), Some(Op::Exposure(0.4)), "save_record received the V2 exposure");
+        assert_eq!(
+            store.exposure(),
+            Some(Op::Exposure(0.4)),
+            "save_record received the V2 exposure"
+        );
         // A refused V2 save is held and blocks the way off like a V1 one.
         store.fail(true);
         h.set_exposure(0.8);
@@ -8677,7 +8893,11 @@ mod tests {
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err("the open stack was exported".into())
         }
-        fn export_saved(&self, photo: &std::path::Path, _: MetadataChoice) -> Result<PathBuf, String> {
+        fn export_saved(
+            &self,
+            photo: &std::path::Path,
+            _: MetadataChoice,
+        ) -> Result<PathBuf, String> {
             self.saved.lock().unwrap().push(photo.to_path_buf());
             Ok(PathBuf::from("/out/a-fotella.png"))
         }
@@ -8923,11 +9143,13 @@ mod tests {
     fn a_refused_display_frame_is_reported_and_not_shown() {
         let mut g = two_ready(Arc::new(Memory(Default::default())), 1);
         let governor = fotella_core::MemoryGovernor::new(1).unwrap();
-        g.display = Some(crate::display::DisplayRuntime::new(crate::display::DisplayConfig {
-            governor: governor.clone(),
-            source: Arc::new(TwoDisplays),
-            gpu: Err(NO_TEST_GPU.into()),
-        }));
+        g.display = Some(crate::display::DisplayRuntime::new(
+            crate::display::DisplayConfig {
+                governor: governor.clone(),
+                source: Arc::new(TwoDisplays),
+                gpu: Err(NO_TEST_GPU.into()),
+            },
+        ));
         let _ = g.open(0);
         let serial = g.lightbox.as_ref().unwrap().serial;
         let px = |w: u32| Decoded {
@@ -8963,17 +9185,39 @@ mod tests {
         let Err(why) = shown else {
             panic!("the stage shows a frame the hand-off refused");
         };
-        assert!(why.starts_with("display frame refused: display frame: memory request"), "{why}");
-        assert!(lb.small.is_none(), "the small preview is not shown untransformed");
-        assert!(lb.effects.is_empty(), "the effect tile is not shown untransformed");
+        assert!(
+            why.starts_with("display frame refused: display frame: memory request"),
+            "{why}"
+        );
+        assert!(
+            lb.small.is_none(),
+            "the small preview is not shown untransformed"
+        );
+        assert!(
+            lb.effects.is_empty(),
+            "the effect tile is not shown untransformed"
+        );
         let rows = g.display_rows();
         println!("{rows:#?}");
         let transform = &rows[1];
-        assert!(transform.contains("last render refused 3 frames, not shown"), "{transform}");
-        for surface in ["stage: ", "small preview: ", &format!("effect tile {}: ", EFFECTS[tile].0)] {
-            assert!(transform.contains(surface), "{surface} missing from {transform}");
+        assert!(
+            transform.contains("last render refused 3 frames, not shown"),
+            "{transform}"
+        );
+        for surface in [
+            "stage: ",
+            "small preview: ",
+            &format!("effect tile {}: ", EFFECTS[tile].0),
+        ] {
+            assert!(
+                transform.contains(surface),
+                "{surface} missing from {transform}"
+            );
         }
-        assert!(governor.snapshot().is_settled(), "a refusal leaves no lease open");
+        assert!(
+            governor.snapshot().is_settled(),
+            "a refusal leaves no lease open"
+        );
     }
 
     /// A store whose saved record is version 2, as `SidecarEdits` reads it:
@@ -8989,7 +9233,12 @@ mod tests {
         fn save(&self, _: &std::path::Path, _: &EditStack) -> Result<(), String> {
             Err("no save in this test".into())
         }
-        fn export(&self, _: &std::path::Path, _: &EditStack, _: MetadataChoice) -> Result<PathBuf, String> {
+        fn export(
+            &self,
+            _: &std::path::Path,
+            _: &EditStack,
+            _: MetadataChoice,
+        ) -> Result<PathBuf, String> {
             Err("no export in this test".into())
         }
     }
@@ -9012,11 +9261,21 @@ mod tests {
             self.saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err("no save in this test".into())
         }
-        fn save_record(&self, _: &std::path::Path, _: &fotella_edit::StackRecord) -> Result<(), String> {
-            self.record_saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        fn save_record(
+            &self,
+            _: &std::path::Path,
+            _: &fotella_edit::StackRecord,
+        ) -> Result<(), String> {
+            self.record_saves
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err("no save in this test".into())
         }
-        fn export(&self, _: &std::path::Path, _: &EditStack, _: MetadataChoice) -> Result<PathBuf, String> {
+        fn export(
+            &self,
+            _: &std::path::Path,
+            _: &EditStack,
+            _: MetadataChoice,
+        ) -> Result<PathBuf, String> {
             Err("no export in this test".into())
         }
     }
@@ -9047,7 +9306,11 @@ mod tests {
         assert!(lb.drag.is_none(), "the slider move started no edit");
         assert_eq!(lb.status, V3_READ_ONLY_NOTE);
         assert_eq!(store.saves.load(SeqCst), 0, "save was never called");
-        assert_eq!(store.record_saves.load(SeqCst), 0, "save_record was never called");
+        assert_eq!(
+            store.record_saves.load(SeqCst),
+            0,
+            "save_record was never called"
+        );
     }
 
     /// Integration row clause 1: the lightbox's version 2 preview runs through
@@ -9063,15 +9326,22 @@ mod tests {
     fn v2_preview_report_shows_the_executor_run_id_of_the_displayed_pixels() {
         use fotella_core::backend::{Provenance, Ran, REBUILT_FROM_V1_STACK};
         let record = fotella_edit::StackRecord::V2(
-            fotella_edit::FloatStack::from_ops([Op::Exposure(0.6), Op::Contrast(1.3), Op::Sharpen(0.5)]).unwrap(),
+            fotella_edit::FloatStack::from_ops([
+                Op::Exposure(0.6),
+                Op::Contrast(1.3),
+                Op::Sharpen(0.5),
+            ])
+            .unwrap(),
         );
         let mut g = one_photo(Arc::new(StoredVersion2(record.clone())));
         let governor = fotella_core::MemoryGovernor::new(64 << 20).unwrap();
-        g.display = Some(crate::display::DisplayRuntime::new(crate::display::DisplayConfig {
-            governor: governor.clone(),
-            source: Arc::new(TwoDisplays),
-            gpu: Err(NO_TEST_GPU.into()),
-        }));
+        g.display = Some(crate::display::DisplayRuntime::new(
+            crate::display::DisplayConfig {
+                governor: governor.clone(),
+                source: Arc::new(TwoDisplays),
+                gpu: Err(NO_TEST_GPU.into()),
+            },
+        ));
         g.perf.backend = ComputeBackend::Gpu;
         let _ = g.open(0);
         let (w, h) = (96u32, 64u32);
@@ -9081,17 +9351,24 @@ mod tests {
             rgba: (0..w * h)
                 .flat_map(|i| [(i % w * 2) as u8, (i / w * 3) as u8, 90, 255])
                 .collect(),
-                source: None,
+            source: None,
         };
         let lb = g.lightbox.as_mut().unwrap();
-        assert!(lb.stack.is_err(), "the version 1 stack stays off for a version 2 record, which lb.v2 holds");
+        assert!(
+            lb.stack.is_err(),
+            "the version 1 stack stays off for a version 2 record, which lb.v2 holds"
+        );
         lb.base = Some(Arc::new(base));
 
         let before = fotella_edit::last_run_id();
         let (serial, job) = g.render_job().expect("a render starts");
         let render = job();
         let run = fotella_edit::last_run_id();
-        assert_eq!(run, before + 1, "the preview job ran the executor exactly once");
+        assert_eq!(
+            run,
+            before + 1,
+            "the preview job ran the executor exactly once"
+        );
         let proxy = render.proxy.clone().expect("the job built the stage proxy");
         let _ = g.update(Message::Rendered(serial, Some(Arc::new(render))));
 
@@ -9099,24 +9376,47 @@ mod tests {
         let rows = g.backend_rows();
         println!("{rows:#?}");
         assert_eq!(g.render_nodes.provenance, Provenance::Executed, "{rows:#?}");
-        assert_eq!(g.render_nodes.run, Some(run), "the record carries the executor's run: {rows:#?}");
+        assert_eq!(
+            g.render_nodes.run,
+            Some(run),
+            "the record carries the executor's run: {rows:#?}"
+        );
         assert_eq!(
             rows[0],
             format!("Preview run {run}: rows below as the version 2 executor recorded them"),
             "the user sees the executor's run identifier"
         );
-        assert!(!rows.iter().any(|r| r == REBUILT_FROM_V1_STACK), "{rows:#?}");
+        assert!(
+            !rows.iter().any(|r| r == REBUILT_FROM_V1_STACK),
+            "{rows:#?}"
+        );
         g.render_nodes.check().unwrap();
         let names: Vec<_> = g.render_nodes.nodes.iter().map(|n| n.decl.name).collect();
-        assert_eq!(names, ["Decode", "Exposure", "Contrast", "Sharpen", "Display transform"], "{rows:#?}");
+        assert_eq!(
+            names,
+            [
+                "Decode",
+                "Exposure",
+                "Contrast",
+                "Sharpen",
+                "Display transform"
+            ],
+            "{rows:#?}"
+        );
         for n in &g.render_nodes.nodes[1..4] {
             assert!(!n.ran.is_gpu() && n.ran != Ran::CpuCanonical, "{}", n.row());
-            assert!(n.row().contains("(fallback: "), "a GPU request on the CPU says why: {}", n.row());
+            assert!(
+                n.row().contains("(fallback: "),
+                "a GPU request on the CPU says why: {}",
+                n.row()
+            );
         }
 
         // The displayed pixels are that run's: an independent execution of the
         // same record over the same proxy gives the stage's hash.
-        let mut source = fotella_image::tiled::Srgb8TileSource::new(proxy.width, proxy.height, &proxy.rgba).unwrap();
+        let mut source =
+            fotella_image::tiled::Srgb8TileSource::new(proxy.width, proxy.height, &proxy.rgba)
+                .unwrap();
         let work = fotella_edit::FloatWork {
             record: &record,
             source: &source,
@@ -9128,15 +9428,24 @@ mod tests {
         let plan = fotella_edit::plan_float_work(&work, &governor).unwrap();
         let source_id = g.lightbox.as_ref().unwrap().source_id;
         let done =
-            fotella_edit::execute_plan(&record, &plan, &mut source, source_id, &governor, None).unwrap();
-        assert_ne!(done.nodes.run, Some(run), "every run has its own identifier");
+            fotella_edit::execute_plan(&record, &plan, &mut source, source_id, &governor, None)
+                .unwrap();
+        assert_ne!(
+            done.nodes.run,
+            Some(run),
+            "every run has its own identifier"
+        );
         let fotella_edit::Output::Image(leased) = done.output else {
             panic!("an interactive proxy plan renders a contiguous frame");
         };
         let want = leased.image().to_srgb8();
         drop(leased);
         assert_ne!(want, proxy.rgba, "the stack changes the pixels");
-        assert_eq!(g.lightbox.as_ref().unwrap().hash, fnv1a(&want), "the stage shows the executor's pixels");
+        assert_eq!(
+            g.lightbox.as_ref().unwrap().hash,
+            fnv1a(&want),
+            "the stage shows the executor's pixels"
+        );
         // The stage's display frame holds its lease while shown; closing the
         // Edit screen returns it, and the executor's leases are already back.
         let _ = g.close();
@@ -9177,7 +9486,11 @@ mod tests {
         let mut g = menu_gallery(0);
         let _ = g.update(Message::Menu(Some(MenuId::File)));
         let _ = g.update(Message::MenuHover(MenuId::Edit));
-        assert_eq!(g.menu, Some(MenuId::Edit), "a hover on another title switches to it");
+        assert_eq!(
+            g.menu,
+            Some(MenuId::Edit),
+            "a hover on another title switches to it"
+        );
 
         // The click still toggles: the open title closes on its own click.
         let _ = g.update(Message::Menu(Some(MenuId::File)));
@@ -9191,7 +9504,11 @@ mod tests {
         let mut g = menu_gallery(0);
         let _ = g.update(Message::Menu(Some(MenuId::Edit)));
         let _ = g.update(Message::MenuHover(MenuId::Edit));
-        assert_eq!(g.menu, Some(MenuId::Edit), "a hover on the open title keeps it open");
+        assert_eq!(
+            g.menu,
+            Some(MenuId::Edit),
+            "a hover on the open title keeps it open"
+        );
     }
 
     /// A1: with no menu open, hovering a title opens nothing.
@@ -9214,7 +9531,11 @@ mod tests {
         let _ = g.update(Message::Menu(Some(MenuId::Settings)));
         assert_eq!(g.menu, Some(MenuId::Settings));
         let _ = g.update(Message::MenuHover(MenuId::File));
-        assert_eq!(g.menu, Some(MenuId::Settings), "the gear's menu ignores the menu bar's hover");
+        assert_eq!(
+            g.menu,
+            Some(MenuId::Settings),
+            "the gear's menu ignores the menu bar's hover"
+        );
     }
 
     /// With a photo open and a menu open, Escape closes the menu and leaves
@@ -9230,7 +9551,10 @@ mod tests {
         assert_eq!(g.menu, None, "Escape closes the menu");
         assert!(g.lightbox.is_some(), "and leaves the photo open");
         let _ = g.update(press(Key::Named(Named::Escape), false));
-        assert!(g.lightbox.is_none(), "with no menu open, Escape closes the photo");
+        assert!(
+            g.lightbox.is_none(),
+            "with no menu open, Escape closes the photo"
+        );
 
         let _ = g.open(0);
         let _ = g.update(Message::Menu(Some(MenuId::View)));
@@ -9267,7 +9591,11 @@ mod tests {
             .map(|(_, l)| l.trim_start_matches('\u{2713}').trim())
             .collect();
         assert_eq!(labels, ["Keep Metadata on Export", "Exit"]);
-        assert_eq!(g.menu_cursor, Some(live[0].0), "the first enabled item, past the disabled ones");
+        assert_eq!(
+            g.menu_cursor,
+            Some(live[0].0),
+            "the first enabled item, past the disabled ones"
+        );
         let _ = g.update(key(Named::ArrowDown));
         assert_eq!(g.menu_cursor, Some(live[1].0));
         let _ = g.update(key(Named::ArrowDown));
@@ -9279,7 +9607,10 @@ mod tests {
         // Enter picks the highlighted item and closes the menu.
         let before = g.keep_metadata;
         let _ = g.update(key(Named::Enter));
-        assert_eq!(g.keep_metadata, !before, "Enter ran Keep Metadata on Export");
+        assert_eq!(
+            g.keep_metadata, !before,
+            "Enter ran Keep Metadata on Export"
+        );
         assert_eq!((g.menu, g.menu_cursor), (None, None));
 
         // Left from File wraps to Help; Right comes back to File.
@@ -9383,8 +9714,13 @@ mod tests {
             }
             for menu in ALL_MENUS {
                 for e in g.menu_entries(menu) {
-                    let shell::MenuEntry::Item(label, _, _, keys) = e else { continue };
-                    assert!(!label.trim_start().contains("    "),"{label:?} still carries inline shortcut text");
+                    let shell::MenuEntry::Item(label, _, _, keys) = e else {
+                        continue;
+                    };
+                    assert!(
+                        !label.trim_start().contains("    "),
+                        "{label:?} still carries inline shortcut text"
+                    );
                     if let Some(k) = keys {
                         let row = commands::COMMANDS
                             .iter()
@@ -9413,11 +9749,25 @@ mod tests {
         assert!(g.strip[1], "M marks the selected photo");
         let _ = g.open(1);
         let _ = g.update(press(Key::Character("m".into()), false));
-        assert!(!g.strip[1], "M works on the open photo too, as its menu item does");
+        assert!(
+            !g.strip[1],
+            "M works on the open photo too, as its menu item does"
+        );
 
         // Undo and Redo dispatch exactly what their menu items would.
-        for (c, shift, id) in [("z", false, commands::Cmd::Undo), ("z", true, commands::Cmd::Redo), ("y", false, commands::Cmd::Redo)] {
-            let row = commands::find(&Key::Character(c.into()), if shift { keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT } else { keyboard::Modifiers::COMMAND });
+        for (c, shift, id) in [
+            ("z", false, commands::Cmd::Undo),
+            ("z", true, commands::Cmd::Redo),
+            ("y", false, commands::Cmd::Redo),
+        ] {
+            let row = commands::find(
+                &Key::Character(c.into()),
+                if shift {
+                    keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT
+                } else {
+                    keyboard::Modifiers::COMMAND
+                },
+            );
             assert_eq!(row.map(|r| r.id), Some(id));
             let _ = g.update(chord(c, shift));
         }
@@ -9426,13 +9776,29 @@ mod tests {
         let _ = g.update(chord("w", false));
         assert!(g.lightbox.is_none(), "Cmd+W closes the open photo");
         let (_, on, why) = g.command(commands::Cmd::ClosePhoto);
-        assert!(on.is_none() && !why.is_empty(), "with no photo open, Close Photo is disabled with a reason");
+        assert!(
+            on.is_none() && !why.is_empty(),
+            "with no photo open, Close Photo is disabled with a reason"
+        );
 
-        assert!(matches!(g.command(commands::Cmd::Quit).1, Some(Message::Exit)), "Cmd+Q runs Exit");
-        assert!(matches!(g.command(commands::Cmd::FocusSearch).1, Some(Message::FocusSearch)));
-        assert_eq!(g.update(chord("f", false)).units(), 1, "Cmd+F returns the focus task");
+        assert!(
+            matches!(g.command(commands::Cmd::Quit).1, Some(Message::Exit)),
+            "Cmd+Q runs Exit"
+        );
+        assert!(matches!(
+            g.command(commands::Cmd::FocusSearch).1,
+            Some(Message::FocusSearch)
+        ));
+        assert_eq!(
+            g.update(chord("f", false)).units(),
+            1,
+            "Cmd+F returns the focus task"
+        );
         let _ = g.open(0);
-        assert!(g.command(commands::Cmd::FocusSearch).1.is_none(), "the Edit screen has no search field");
+        assert!(
+            g.command(commands::Cmd::FocusSearch).1.is_none(),
+            "the Edit screen has no search field"
+        );
         assert_eq!(g.update(chord("f", false)).units(), 0);
     }
 
@@ -9445,19 +9811,33 @@ mod tests {
         let mut g = menu_gallery(12);
         g.selected = Some(1);
         assert!(commands::command_row(commands::Cmd::SelectAll).bound);
-        assert!(matches!(g.command(commands::Cmd::SelectAll).1, Some(Message::SelectAll)));
+        assert!(matches!(
+            g.command(commands::Cmd::SelectAll).1,
+            Some(Message::SelectAll)
+        ));
         let _ = g.update(chord("a", false));
         assert_eq!(g.selected_set(), (0..12).collect::<Vec<_>>());
         assert_eq!(g.selected, Some(1), "the focused photo stays focused");
-        assert!((0..12).all(|p| g.chosen(p)), "every shown cell carries the outline");
+        assert!(
+            (0..12).all(|p| g.chosen(p)),
+            "every shown cell carries the outline"
+        );
 
         // A search narrows what is shown, and Select All selects only that.
         let _ = g.update(Message::Search("1".into()));
-        assert_eq!(g.selected_set(), vec![1, 10, 11], "hidden photos leave the set");
+        assert_eq!(
+            g.selected_set(),
+            vec![1, 10, 11],
+            "hidden photos leave the set"
+        );
         let _ = g.update(Message::Deselect);
         let _ = g.update(Message::Pick(Box::new(Message::SelectAll)));
         assert_eq!(g.selected_set(), vec![1, 10, 11]);
-        assert_eq!(g.selected, Some(1), "with no focus, the first shown is focused");
+        assert_eq!(
+            g.selected,
+            Some(1),
+            "with no focus, the first shown is focused"
+        );
 
         let _ = g.open(1);
         let (_, on, why) = g.command(commands::Cmd::SelectAll);
@@ -9468,7 +9848,11 @@ mod tests {
         assert_eq!(why, "Inverting the selection is not built yet");
         // Every unbound row is disabled whatever the state.
         for c in commands::COMMANDS.iter().filter(|c| !c.bound) {
-            assert!(g.command(c.id).1.is_none(), "{} is unbound but enabled", c.label);
+            assert!(
+                g.command(c.id).1.is_none(),
+                "{} is unbound but enabled",
+                c.label
+            );
         }
     }
 
@@ -9511,13 +9895,17 @@ mod tests {
             g.menu_entries(MenuId::Edit)
                 .into_iter()
                 .find_map(|e| match e {
-                    shell::MenuEntry::Item(l, on, why, _) if l == "Clear Selection" => Some((on, why)),
+                    shell::MenuEntry::Item(l, on, why, _) if l == "Clear Selection" => {
+                        Some((on, why))
+                    }
                     _ => None,
                 })
                 .unwrap()
         };
         let (on, _) = clear(&g);
-        let _ = g.update(Message::Pick(Box::new(on.expect("Clear Selection is live"))));
+        let _ = g.update(Message::Pick(Box::new(
+            on.expect("Clear Selection is live"),
+        )));
         assert!(g.selected_set().is_empty() && g.selection.is_empty());
         assert_eq!(g.selected, None);
         assert!(g.tray().is_empty());
@@ -9573,10 +9961,12 @@ mod tests {
 
     /// The live File > Export Picture to Folder message, if it is live.
     fn export_entry(g: &Gallery) -> Option<Message> {
-        g.menu_entries(MenuId::File).into_iter().find_map(|e| match e {
-            shell::MenuEntry::Item(l, on, _, _) if l == "Export Picture to Folder..." => on,
-            _ => None,
-        })
+        g.menu_entries(MenuId::File)
+            .into_iter()
+            .find_map(|e| match e {
+                shell::MenuEntry::Item(l, on, _, _) if l == "Export Picture to Folder..." => on,
+                _ => None,
+            })
     }
 
     /// B1 fix, the verifier's case: select 1 through 4 and search `1`. The
@@ -9592,18 +9982,35 @@ mod tests {
         let _ = g.update(modifiers(keyboard::Modifiers::empty()));
         let _ = g.update(Message::Search("1".into()));
         assert_eq!(g.shown, vec![1]);
-        assert_eq!(g.selected_set(), vec![1], "the stated selection is the shown one");
+        assert_eq!(
+            g.selected_set(),
+            vec![1],
+            "the stated selection is the shown one"
+        );
         assert_eq!(g.selected, Some(1));
         assert_eq!(g.tray(), vec![1], "the tray export takes the shown photo");
-        let _ = g.update(Message::Pick(Box::new(export_entry(&g).expect("export is live"))));
+        let _ = g.update(Message::Pick(Box::new(
+            export_entry(&g).expect("export is live"),
+        )));
         assert_eq!(g.album_status, "Exporting 1 from the tray");
         let _ = g.update(press(Key::Character("m".into()), false));
-        assert_eq!(g.strip, vec![false, true, false, false, false, false], "M marks 1 only");
+        assert_eq!(
+            g.strip,
+            vec![false, true, false, false, false, false],
+            "M marks 1 only"
+        );
         let _ = g.update(Message::Hold);
         assert_eq!(g.held, vec![1], "Hold holds 1 only");
-        assert!(matches!(g.command(commands::Cmd::EditView).1, Some(Message::Edit(1))));
+        assert!(matches!(
+            g.command(commands::Cmd::EditView).1,
+            Some(Message::Edit(1))
+        ));
         let _ = g.update(press(Key::Named(Named::Enter), false));
-        assert_eq!(g.lightbox.as_ref().map(|lb| lb.index), Some(1), "Enter opens 1");
+        assert_eq!(
+            g.lightbox.as_ref().map(|lb| lb.index),
+            Some(1),
+            "Enter opens 1"
+        );
     }
 
     /// B1 fix: a search that hides the focus and every selected photo
@@ -9645,7 +10052,11 @@ mod tests {
     fn laid_out(n: usize, width: f32, rows: f32) -> Gallery {
         let mut g = menu_gallery(n);
         let height = g.layout().spec.row_height() * rows;
-        let _ = g.update(Message::Visible(Visible { width, top: 0.0, height }));
+        let _ = g.update(Message::Visible(Visible {
+            width,
+            top: 0.0,
+            height,
+        }));
         g
     }
 
@@ -9671,7 +10082,11 @@ mod tests {
         assert_eq!(key(&mut g, Named::PageUp), Some(1));
         assert_eq!(key(&mut g, Named::PageUp), Some(1), "the top row stays put");
         let _ = key(&mut g, Named::End);
-        assert_eq!(key(&mut g, Named::PageDown), Some(39), "the last row stays put");
+        assert_eq!(
+            key(&mut g, Named::PageDown),
+            Some(39),
+            "the last row stays put"
+        );
         // In the Edit screen the four keys leave the photo alone.
         let _ = g.open(5);
         for k in [Named::Home, Named::End, Named::PageUp, Named::PageDown] {
@@ -9684,9 +10099,21 @@ mod tests {
     #[test]
     fn the_selected_photo_is_visible_after_each_page_key() {
         let mut g = laid_out(40, 5.0 * 168.0 - 8.0, 2.5);
-        for k in [Named::End, Named::PageUp, Named::PageUp, Named::Home, Named::PageDown, Named::PageDown] {
+        for k in [
+            Named::End,
+            Named::PageUp,
+            Named::PageUp,
+            Named::Home,
+            Named::PageDown,
+            Named::PageDown,
+        ] {
             let _ = g.update(press(Key::Named(k), false));
-            assert!(g.selected_visible(), "{k:?}: {:?} at top {}", g.selected, g.visible.top);
+            assert!(
+                g.selected_visible(),
+                "{k:?}: {:?} at top {}",
+                g.selected,
+                g.visible.top
+            );
         }
         let _ = g.update(press(Key::Named(Named::End), false));
         assert!(g.visible.top > 0.0, "End scrolled the grid down");
@@ -9726,7 +10153,11 @@ mod tests {
         assert_eq!(g.visible.width, 0.0, "no width reported yet, as after Back");
         let width = drawn_grid_width(&g);
         let layout = g.layout();
-        assert_eq!(layout.columns(width), 4, "a 1000-point window draws 4 columns");
+        assert_eq!(
+            layout.columns(width),
+            4,
+            "a 1000-point window draws 4 columns"
+        );
         let m = &g.metrics;
         let top = m.menu_h + m.toolbar_h + 2.0 * m.hairline;
         let left = g.content_x();
@@ -9741,7 +10172,11 @@ mod tests {
         assert_eq!(thumbs.len(), 4);
         for (k, &(x, y)) in thumbs.iter().enumerate() {
             assert!(y < g.window.height, "thumb {k} at {y} is inside the window");
-            assert_eq!(layout.item_at(width, x - left, y - top), Some(k), "thumb {k} at ({x},{y})");
+            assert_eq!(
+                layout.item_at(width, x - left, y - top),
+                Some(k),
+                "thumb {k} at ({x},{y})"
+            );
         }
         // The script's thumb-menu check: a right press at the second point
         // targets the second thumbnail, and the report says so.
@@ -9785,7 +10220,10 @@ mod tests {
         );
         let area_left = g.content_x() - m.gutter;
         let centre = area_left + (g.window.width - area_left) / 2.0;
-        assert!((ex - centre).abs() < 0.5, "empty_at x {ex}, the area's centre {centre}");
+        assert!(
+            (ex - centre).abs() < 0.5,
+            "empty_at x {ex}, the area's centre {centre}"
+        );
     }
 
     /// A9: a right press opens a menu for a thumbnail, a folder's header
@@ -9804,10 +10242,20 @@ mod tests {
                 match (e, id) {
                     (shell::MenuEntry::Sep, None) => {}
                     (shell::MenuEntry::Item(label, on, why, keys), Some(id)) => {
-                        let (l, o, w) = if folder { g.folder_command(*id, 0) } else { g.command(*id) };
-                        assert_eq!((label.as_str(), on.is_some(), why), (l.as_str(), o.is_some(), w));
+                        let (l, o, w) = if folder {
+                            g.folder_command(*id, 0)
+                        } else {
+                            g.command(*id)
+                        };
+                        assert_eq!(
+                            (label.as_str(), on.is_some(), why),
+                            (l.as_str(), o.is_some(), w)
+                        );
                         assert_eq!(keys, commands::command_row(*id).keys.first().copied());
-                        assert!(on.is_some() || !why.is_empty(), "{label} is disabled with no reason");
+                        assert!(
+                            on.is_some() || !why.is_empty(),
+                            "{label} is disabled with no reason"
+                        );
                     }
                     _ => panic!("entry and table disagree"),
                 }
@@ -9817,16 +10265,26 @@ mod tests {
 
         let _ = g.update(Message::Press(Press::Context(2, at)));
         assert_eq!(g.menu, Some(MenuId::Context(ContextTarget::Thumb(2))));
-        assert_eq!((g.selected, g.context_at), (Some(2), at), "the clicked photo is selected");
+        assert_eq!(
+            (g.selected, g.context_at),
+            (Some(2), at),
+            "the clicked photo is selected"
+        );
         check(&g, commands::PHOTO_CONTEXT, false);
         let delete = g.command(commands::Cmd::DeleteFromDisk);
         if cfg!(target_os = "macos") {
-            assert!(matches!(delete.1, Some(Message::TrashAsk(ref t)) if *t == vec![2]), "{delete:?}");
+            assert!(
+                matches!(delete.1, Some(Message::TrashAsk(ref t)) if *t == vec![2]),
+                "{delete:?}"
+            );
         } else {
             // Moving to the Trash is macOS-only in this build: the entry is
             // present but disabled, with its reason.
             assert!(delete.1.is_none(), "{delete:?}");
-            assert_eq!(delete.2, "Moving to the Trash is supported on macOS only in this build");
+            assert_eq!(
+                delete.2,
+                "Moving to the Trash is supported on macOS only in this build"
+            );
         }
         // Left and Right do not walk a right-click menu onto the menu bar.
         let _ = g.update(press(Key::Named(Named::ArrowRight), false));
@@ -9837,7 +10295,10 @@ mod tests {
         assert_eq!(g.menu, None);
 
         let _ = g.update(Message::Press(Press::HeaderContext(0, at)));
-        assert_eq!(g.menu, Some(MenuId::Context(ContextTarget::FolderHeader(0))));
+        assert_eq!(
+            g.menu,
+            Some(MenuId::Context(ContextTarget::FolderHeader(0)))
+        );
         check(&g, commands::FOLDER_CONTEXT, true);
 
         let _ = g.update(Message::RailContext(0));
@@ -9861,7 +10322,10 @@ mod tests {
             })
             .expect("Edit View is live");
         let _ = g.update(Message::Pick(Box::new(edit)));
-        assert_eq!((g.menu, g.lightbox.as_ref().map(|lb| lb.index)), (None, Some(1)));
+        assert_eq!(
+            (g.menu, g.lightbox.as_ref().map(|lb| lb.index)),
+            (None, Some(1))
+        );
     }
 
     /// A9 fix: a folder's right-click menu gives folder reasons for Rename,
@@ -9879,24 +10343,44 @@ mod tests {
                     shell::MenuEntry::Item(l, on, why, _) => Some((l, on.is_some(), why)),
                     shell::MenuEntry::Sep => None,
                 })
-                .filter(|(l, _, _)| ["Rename...", "Locate on Disk", "Delete from Disk"].contains(&l.as_str()))
+                .filter(|(l, _, _)| {
+                    ["Rename...", "Locate on Disk", "Delete from Disk"].contains(&l.as_str())
+                })
                 .collect()
         };
         let folder = vec![
-            ("Rename...".to_owned(), false, "Renaming folders is not built yet"),
-            ("Locate on Disk".to_owned(), false, "fotella was not given this folder's path"),
-            ("Delete from Disk".to_owned(), false, "Deleting folders is not built yet"),
+            (
+                "Rename...".to_owned(),
+                false,
+                "Renaming folders is not built yet",
+            ),
+            (
+                "Locate on Disk".to_owned(),
+                false,
+                "fotella was not given this folder's path",
+            ),
+            (
+                "Delete from Disk".to_owned(),
+                false,
+                "Deleting folders is not built yet",
+            ),
         ];
         let _ = g.update(Message::Press(Press::HeaderContext(0, at)));
         assert_eq!(reasons(&g), folder, "header band");
         let _ = g.update(Message::RailContext(0));
         assert_eq!(reasons(&g), folder, "rail row");
         for (_, _, why) in reasons(&g) {
-            assert!(!why.contains("photo"), "{why:?} names photos on a folder menu");
+            assert!(
+                !why.contains("photo"),
+                "{why:?} names photos on a folder menu"
+            );
         }
         let _ = g.update(Message::Press(Press::Context(1, at)));
         for (_, _, why) in reasons(&g) {
-            assert!(!why.contains("folder"), "{why:?} names folders on a photo menu");
+            assert!(
+                !why.contains("folder"),
+                "{why:?} names folders on a photo menu"
+            );
         }
     }
 
@@ -9904,7 +10388,10 @@ mod tests {
     /// trash is `bin` when given.
     fn desk_gallery(n: usize, bin: Option<PathBuf>) -> (Gallery, Arc<desk::tests::FakeDesk>) {
         let mut g = menu_gallery(n);
-        let fake = Arc::new(desk::tests::FakeDesk { bin, ..Default::default() });
+        let fake = Arc::new(desk::tests::FakeDesk {
+            bin,
+            ..Default::default()
+        });
         g.desk = fake.clone();
         (g, fake)
     }
@@ -9959,15 +10446,24 @@ mod tests {
         let _ = g.update(modifiers(keyboard::Modifiers::SHIFT));
         let _ = g.update(Message::Press(Press::Select(4)));
         let _ = g.update(modifiers(keyboard::Modifiers::empty()));
-        assert_eq!(g.command(commands::Cmd::LocateOnDisk).0, "Locate on Disk (3 photos)");
-        assert_eq!(g.command(commands::Cmd::OpenInEditor).0, "Open File(s) in an Editor (3 photos)");
+        assert_eq!(
+            g.command(commands::Cmd::LocateOnDisk).0,
+            "Locate on Disk (3 photos)"
+        );
+        assert_eq!(
+            g.command(commands::Cmd::OpenInEditor).0,
+            "Open File(s) in an Editor (3 photos)"
+        );
         run_cmd(&mut g, commands::Cmd::OpenInEditor);
         assert_eq!(calls(&fake), vec!["open 2.png 3.png 4.png"]);
         assert_eq!(g.status, "Opened 2.png, 3.png, 4.png");
 
         fake.fail.lock().unwrap().push("3.png".into());
         run_cmd(&mut g, commands::Cmd::LocateOnDisk);
-        assert_eq!(g.status, "Could not reveal 2.png, 3.png, 4.png: refused 3.png");
+        assert_eq!(
+            g.status,
+            "Could not reveal 2.png, 3.png, 4.png: refused 3.png"
+        );
 
         let _ = g.open(1);
         run_cmd(&mut g, commands::Cmd::OpenInEditor);
@@ -9977,8 +10473,13 @@ mod tests {
         let _ = g.close();
         g.folders[0].path = "/photos/trip".into();
         let (_, on, _) = g.folder_command(commands::Cmd::LocateOnDisk, 0);
-        let _ = g.update(Message::Pick(Box::new(on.expect("a folder with a path reveals"))));
-        assert_eq!(calls(&fake).last().map(String::as_str), Some("reveal /photos/trip"));
+        let _ = g.update(Message::Pick(Box::new(
+            on.expect("a folder with a path reveals"),
+        )));
+        assert_eq!(
+            calls(&fake).last().map(String::as_str),
+            Some("reveal /photos/trip")
+        );
     }
 
     /// C5: Delete from Disk states its count before acting, in its label and
@@ -9998,7 +10499,10 @@ mod tests {
         // The Delete key asks the same question; nothing moves yet.
         let _ = g.update(press(Key::Named(Named::Delete), false));
         assert_eq!(g.confirm_trash, Some(vec![1, 2]));
-        assert_eq!(g.trash_question(&[1, 2]), "Move 2 photos to the Trash? 1.png, 2.png");
+        assert_eq!(
+            g.trash_question(&[1, 2]),
+            "Move 2 photos to the Trash? 1.png, 2.png"
+        );
         assert!(calls(&fake).is_empty() && dir.join("1.png").exists());
         let _ = g.view();
         // A confirm for any set but the stated one moves nothing.
@@ -10011,18 +10515,38 @@ mod tests {
 
         let _ = g.update(press(Key::Named(Named::Delete), false));
         let _ = g.update(Message::TrashConfirm(vec![1, 2]));
-        let trashed: Vec<String> = vec![format!("trash {}", dir.join("1.png").display()), format!("trash {}", dir.join("2.png").display())];
-        assert_eq!(calls(&fake), trashed, "the desk's trash, once per stated photo");
+        let trashed: Vec<String> = vec![
+            format!("trash {}", dir.join("1.png").display()),
+            format!("trash {}", dir.join("2.png").display()),
+        ];
+        assert_eq!(
+            calls(&fake),
+            trashed,
+            "the desk's trash, once per stated photo"
+        );
         assert!(!dir.join("1.png").exists() && dir.join("bin/1.png").exists());
         assert_eq!(g.shown, vec![0, 3]);
-        assert_eq!((g.selected, g.selected_set()), (None, Vec::new()), "nothing hidden stays selected");
-        assert_eq!(g.status, "Moved 2 photos to the Trash; Edit > Undo Delete puts them back");
+        assert_eq!(
+            (g.selected, g.selected_set()),
+            (None, Vec::new()),
+            "nothing hidden stays selected"
+        );
+        assert_eq!(
+            g.status,
+            "Moved 2 photos to the Trash; Edit > Undo Delete puts them back"
+        );
 
         let (label, on, _) = g.undo_delete();
         assert_eq!(label, "Undo Delete (2 photos)");
         let _ = g.update(Message::Pick(Box::new(on.expect("Undo Delete is live"))));
-        assert_eq!(std::fs::read_to_string(dir.join("1.png")).unwrap(), "photo 1");
-        assert_eq!(std::fs::read_to_string(dir.join("2.png")).unwrap(), "photo 2");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("1.png")).unwrap(),
+            "photo 1"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("2.png")).unwrap(),
+            "photo 2"
+        );
         assert!(!dir.join("bin/1.png").exists());
         assert_eq!(g.shown, vec![0, 1, 2, 3]);
         assert_eq!(g.status, "Put 2 photos back from the Trash");
@@ -10045,12 +10569,28 @@ mod tests {
         let _ = g.update(Message::TrashAsk(vec![1, 2]));
         let _ = g.update(Message::TrashConfirm(vec![1, 2]));
         assert_eq!(g.shown, vec![0, 3]);
-        assert!(g.facts_line().starts_with("2 photos,"), "{}", g.facts_line());
-        assert!(g.header(0).detail.ends_with("    2 photos"), "{}", g.header(0).detail);
+        assert!(
+            g.facts_line().starts_with("2 photos,"),
+            "{}",
+            g.facts_line()
+        );
+        assert!(
+            g.header(0).detail.ends_with("    2 photos"),
+            "{}",
+            g.header(0).detail
+        );
         assert_eq!(g.library_photos(), vec![0, 3], "what Export Album acts on");
         let _ = g.update(Message::UndoTrash);
-        assert!(g.facts_line().starts_with("4 photos,"), "{}", g.facts_line());
-        assert!(g.header(0).detail.ends_with("    4 photos"), "{}", g.header(0).detail);
+        assert!(
+            g.facts_line().starts_with("4 photos,"),
+            "{}",
+            g.facts_line()
+        );
+        assert!(
+            g.header(0).detail.ends_with("    4 photos"),
+            "{}",
+            g.header(0).detail
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -10065,26 +10605,64 @@ mod tests {
         assert_eq!(g.window_title(), "fotella: lib (4 photos)");
         let _ = g.update(Message::TrashAsk(vec![1, 2]));
         let _ = g.update(Message::TrashConfirm(vec![1, 2]));
-        assert_eq!(g.window_title(), "fotella: lib (2 photos)", "no stale launch count");
+        assert_eq!(
+            g.window_title(),
+            "fotella: lib (2 photos)",
+            "no stale launch count"
+        );
         let _ = g.update(Message::UndoTrash);
         assert_eq!(g.window_title(), "fotella: lib (4 photos)");
         let _ = g.update(Message::Search("3".into()));
         assert_eq!(g.shown, vec![3]);
         assert_eq!(g.window_title(), "fotella: lib (1 of 4 photos)");
-        assert!(g.facts_line().starts_with("1 of 4 photos,"), "{}", g.facts_line());
-        assert!(g.header(0).detail.ends_with("    1 of 4 photos"), "{}", g.header(0).detail);
-        assert_eq!(g.library_photos(), vec![0, 1, 2, 3], "what Export Album acts on");
-        assert_eq!(g.search_banner().as_deref(), Some("Showing matching \"3\": 1 of 4 photos"));
+        assert!(
+            g.facts_line().starts_with("1 of 4 photos,"),
+            "{}",
+            g.facts_line()
+        );
+        assert!(
+            g.header(0).detail.ends_with("    1 of 4 photos"),
+            "{}",
+            g.header(0).detail
+        );
+        assert_eq!(
+            g.library_photos(),
+            vec![0, 1, 2, 3],
+            "what Export Album acts on"
+        );
+        assert_eq!(
+            g.search_banner().as_deref(),
+            Some("Showing matching \"3\": 1 of 4 photos")
+        );
         let _ = g.update(Message::Search("png".into()));
         assert_eq!(g.shown, vec![0, 1, 2, 3], "a search matching everything");
         assert_eq!(g.window_title(), "fotella: lib (4 of 4 photos)");
-        assert!(g.facts_line().starts_with("4 of 4 photos,"), "{}", g.facts_line());
-        assert!(g.header(0).detail.ends_with("    4 of 4 photos"), "{}", g.header(0).detail);
-        assert_eq!(g.search_banner().as_deref(), Some("Showing matching \"png\": 4 of 4 photos"));
+        assert!(
+            g.facts_line().starts_with("4 of 4 photos,"),
+            "{}",
+            g.facts_line()
+        );
+        assert!(
+            g.header(0).detail.ends_with("    4 of 4 photos"),
+            "{}",
+            g.header(0).detail
+        );
+        assert_eq!(
+            g.search_banner().as_deref(),
+            Some("Showing matching \"png\": 4 of 4 photos")
+        );
         let _ = g.update(Message::ShowAll);
         assert_eq!(g.search_banner(), None);
-        assert!(g.facts_line().starts_with("4 photos,"), "{}", g.facts_line());
-        assert!(g.header(0).detail.ends_with("    4 photos"), "{}", g.header(0).detail);
+        assert!(
+            g.facts_line().starts_with("4 photos,"),
+            "{}",
+            g.facts_line()
+        );
+        assert!(
+            g.header(0).detail.ends_with("    4 photos"),
+            "{}",
+            g.header(0).detail
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -10103,7 +10681,10 @@ mod tests {
         let _ = g.update(Message::TrashConfirm(vec![1, 2]));
         assert_eq!(
             g.status,
-            format!("Moved 1 of 2 to the Trash (1.png); could not move 2.png (refused {})", dir.join("2.png").display())
+            format!(
+                "Moved 1 of 2 to the Trash (1.png); could not move 2.png (refused {})",
+                dir.join("2.png").display()
+            )
         );
         assert_eq!(g.shown, vec![0, 2]);
         assert!(dir.join("2.png").exists() && !dir.join("1.png").exists());
@@ -10116,11 +10697,17 @@ mod tests {
         assert!(on.is_none());
         assert_eq!(why, "Go back to the library first");
         let (mut g, _) = desk_gallery(2, None);
-        g.desk = Arc::new(desk::tests::FakeDesk { no_trash: true, ..Default::default() });
+        g.desk = Arc::new(desk::tests::FakeDesk {
+            no_trash: true,
+            ..Default::default()
+        });
         g.selected = Some(0);
         let (_, on, why) = g.command(commands::Cmd::DeleteFromDisk);
         assert!(on.is_none());
-        assert_eq!(why, "Moving to the Trash is supported on macOS only in this build");
+        assert_eq!(
+            why,
+            "Moving to the Trash is supported on macOS only in this build"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -10134,7 +10721,14 @@ mod tests {
         let (mut g, fake) = desk_gallery(0, None);
         let (say, action, on, why) = g.empty_state().expect("empty");
         assert!(say.starts_with("No photos in this folder"));
-        assert_eq!((action, on.is_none(), why), ("Show the Folder", true, "fotella was not given the folder's path"));
+        assert_eq!(
+            (action, on.is_none(), why),
+            (
+                "Show the Folder",
+                true,
+                "fotella was not given the folder's path"
+            )
+        );
         let _ = g.view();
         g.config.root = Some("/photos".into());
         let (_, _, on, _) = g.empty_state().unwrap();
@@ -10146,7 +10740,10 @@ mod tests {
         assert!(g.empty_state().is_none(), "photos are showing");
         let _ = g.update(Message::Search("zzz".into()));
         let (say, action, on, _) = g.empty_state().unwrap();
-        assert_eq!((say.as_str(), action), ("No photos match \"zzz\"", "Clear the Search"));
+        assert_eq!(
+            (say.as_str(), action),
+            ("No photos match \"zzz\"", "Clear the Search")
+        );
         let _ = g.view();
         let _ = g.update(on.unwrap());
         assert_eq!((g.search.as_str(), g.shown.len()), ("", 3));
@@ -10156,7 +10753,10 @@ mod tests {
         run_cmd(&mut g, commands::Cmd::DeleteFromDisk);
         let _ = g.update(Message::TrashConfirm(vec![0, 1]));
         let (say, action, on, _) = g.empty_state().unwrap();
-        assert_eq!((say.as_str(), action), ("Every photo here is in the Trash", "Undo Delete"));
+        assert_eq!(
+            (say.as_str(), action),
+            ("Every photo here is in the Trash", "Undo Delete")
+        );
         let _ = g.view();
         let _ = g.update(on.unwrap());
         assert_eq!(g.shown, vec![0, 1]);
@@ -10175,9 +10775,17 @@ mod tests {
             for i in 0..n {
                 let p = path.join(format!("{folder}{i}.png"));
                 std::fs::write(&p, "photo").unwrap();
-                c.entries.push(Entry { caption: file_name(&p), path: p });
+                c.entries.push(Entry {
+                    caption: file_name(&p),
+                    path: p,
+                });
             }
-            c.folders.push(Folder { name: folder.to_string(), path, date: None, range: f * n..(f + 1) * n });
+            c.folders.push(Folder {
+                name: folder.to_string(),
+                path,
+                date: None,
+                range: f * n..(f + 1) * n,
+            });
         }
         c.prefs_path = Some(dir.join("settings.json"));
         (c, dir)
@@ -10192,8 +10800,18 @@ mod tests {
         let (c, dir) = session_config("session-restore", 3);
         // A display the test supplies, placed where no host display sits, so
         // the outcome is the same with or without a display attached.
-        let display = crate::prefs::Display { x: 5000.0, y: 0.0, width: 2560.0, height: 1440.0 };
-        let frame = fotella_core::WindowFrame { x: 5000.0, y: 30.0, width: 900.0, height: 640.0 };
+        let display = crate::prefs::Display {
+            x: 5000.0,
+            y: 0.0,
+            width: 2560.0,
+            height: 1440.0,
+        };
+        let frame = fotella_core::WindowFrame {
+            x: 5000.0,
+            y: 30.0,
+            width: 900.0,
+            height: 640.0,
+        };
         let saved = crate::prefs::Session {
             window: Some(frame),
             fullscreen: true,
@@ -10204,13 +10822,25 @@ mod tests {
         };
         crate::prefs::save_session(c.prefs_path.as_ref().unwrap(), &saved).unwrap();
         let (mut g, _) = Gallery::new_on(c.clone(), &[display]);
-        assert_eq!(g.at, Some(iced::Point::new(5000.0, 30.0)), "the frame keeps its place on its display");
+        assert_eq!(
+            g.at,
+            Some(iced::Point::new(5000.0, 30.0)),
+            "the frame keeps its place on its display"
+        );
         assert_eq!((g.folder, g.cell, g.fullscreen), (Some(1), 96.0, true));
-        assert_eq!(g.lightbox.as_ref().map(|_| g.current()), Some(Some(4)), "b1 is entry 4");
+        assert_eq!(
+            g.lightbox.as_ref().map(|_| g.current()),
+            Some(Some(4)),
+            "b1 is entry 4"
+        );
         assert_eq!(g.selected_set(), vec![4]);
         assert_eq!(g.windowed, Size::new(900.0, 640.0));
         let _ = g.update(Message::Resized(Size::new(1920.0, 1080.0)));
-        assert_eq!(g.windowed, Size::new(900.0, 640.0), "the full-screen size is not the window's");
+        assert_eq!(
+            g.windowed,
+            Size::new(900.0, 640.0),
+            "the full-screen size is not the window's"
+        );
         assert_eq!(g.session(), saved);
 
         let _ = g.close();
@@ -10220,9 +10850,20 @@ mod tests {
         let _ = g.update(Message::Exit);
         let after = crate::prefs::load_session(c.prefs_path.as_ref().unwrap());
         assert_eq!(
-            (after.window, after.fullscreen, after.view, after.photo, after.folder.clone()),
             (
-                Some(fotella_core::WindowFrame { x: 50.0, y: 70.0, width: 1000.0, height: 700.0 }),
+                after.window,
+                after.fullscreen,
+                after.view,
+                after.photo,
+                after.folder.clone()
+            ),
+            (
+                Some(fotella_core::WindowFrame {
+                    x: 50.0,
+                    y: 70.0,
+                    width: 1000.0,
+                    height: 700.0
+                }),
                 false,
                 fotella_core::SessionView::Library,
                 None,
@@ -10248,15 +10889,24 @@ mod tests {
         crate::prefs::save_session(c.prefs_path.as_ref().unwrap(), &saved).unwrap();
         std::fs::rename(dir.join("b"), dir.join("b-moved")).unwrap();
         let (g, _) = Gallery::new(c.clone());
-        assert_eq!((g.folder, g.lightbox.is_some(), g.selected), (None, false, None));
+        assert_eq!(
+            (g.folder, g.lightbox.is_some(), g.selected),
+            (None, false, None)
+        );
         assert_eq!(
             g.status,
-            format!("The last folder, {}, is no longer in this library; showing every folder", dir.join("b").display())
+            format!(
+                "The last folder, {}, is no longer in this library; showing every folder",
+                dir.join("b").display()
+            )
         );
 
         std::fs::write(c.prefs_path.as_ref().unwrap(), "{\"session\": [1, 2").unwrap();
         let (g, _) = Gallery::new(c.clone());
-        assert_eq!((g.folder, g.lightbox.is_some(), g.cell, g.fullscreen), (None, false, CELL_DEFAULT, false));
+        assert_eq!(
+            (g.folder, g.lightbox.is_some(), g.cell, g.fullscreen),
+            (None, false, CELL_DEFAULT, false)
+        );
         assert_eq!(g.status, "");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -10268,7 +10918,10 @@ mod tests {
     #[test]
     fn the_error_log_item_reveals_the_hook_s_file_and_states_its_last_error() {
         let (mut g, fake) = desk_gallery(1, None);
-        assert_eq!(g.panic_log, fotella_core::panic_log::log_path(fotella_core::panic_log::APP));
+        assert_eq!(
+            g.panic_log,
+            fotella_core::panic_log::log_path(fotella_core::panic_log::APP)
+        );
         let dir = desk::tests::scratch("error-log");
         let log = dir.join("fotella-panic.log");
         g.panic_log = Some(log.clone());
@@ -10276,14 +10929,19 @@ mod tests {
             g.menu_entries(MenuId::Help)
                 .into_iter()
                 .find_map(|e| match e {
-                    shell::MenuEntry::Item(l, on, why, _) if l == "Show the Error Log" => Some((on, why)),
+                    shell::MenuEntry::Item(l, on, why, _) if l == "Show the Error Log" => {
+                        Some((on, why))
+                    }
                     _ => None,
                 })
                 .expect("Help lists the item")
         };
         let (on, why) = help(&g);
         assert!(on.is_none());
-        assert_eq!(why, "No error has been recorded; the log is written when one happens");
+        assert_eq!(
+            why,
+            "No error has been recorded; the log is written when one happens"
+        );
 
         std::fs::write(
             &log,
@@ -10294,7 +10952,10 @@ mod tests {
         let (on, _) = help(&g);
         let _ = g.update(Message::Pick(Box::new(on.expect("live with a record"))));
         assert_eq!(calls(&fake), vec![format!("reveal {}", log.display())]);
-        assert_eq!(g.status, "Last recorded error (last of 2): panicked at src/b.rs:3:4: the second error");
+        assert_eq!(
+            g.status,
+            "Last recorded error (last of 2): panicked at src/b.rs:3:4: the second error"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -10332,12 +10993,18 @@ mod tests {
             })
             .unwrap();
         let _ = g.update(Message::Menu(Some(MenuId::Help)));
-        let _ = g.update(Message::Pick(Box::new(item.expect("the Help item is enabled"))));
+        let _ = g.update(Message::Pick(Box::new(
+            item.expect("the Help item is enabled"),
+        )));
         assert!(g.shortcuts);
         assert_eq!(g.menu, None);
 
         let listed: Vec<&str> = commands::listed().into_iter().map(|(_, l, _)| l).collect();
-        let bound: Vec<&str> = commands::COMMANDS.iter().filter(|c| c.bound).map(|c| c.label).collect();
+        let bound: Vec<&str> = commands::COMMANDS
+            .iter()
+            .filter(|c| c.bound)
+            .map(|c| c.label)
+            .collect();
         assert_eq!(listed, bound);
         assert!(listed.contains(&"Undo") && listed.contains(&"Select All"));
         assert!(!listed.contains(&"Invert Selection"));

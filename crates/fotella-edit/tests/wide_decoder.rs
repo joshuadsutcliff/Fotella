@@ -31,8 +31,8 @@ use fotella_edit::{
 };
 use fotella_export::{ExportFormat, MetadataPolicy, SourceSpace};
 use fotella_image::{
-    decode_source_file_governed, BuiltinProfile, DecodedSource, InputColour, LinearImage,
-    Profile, SourceColour,
+    decode_source_file_governed, BuiltinProfile, DecodedSource, InputColour, LinearImage, Profile,
+    SourceColour,
 };
 use tiff::Tiff;
 
@@ -136,8 +136,15 @@ fn export_record(
         available_temporary_bytes: u64::MAX,
     };
     let plan = plan_float_work(&work, governor).unwrap();
-    let done =
-        execute_plan(&record, &plan, &mut tiles, SOURCE_ID, governor, Some(target)).unwrap();
+    let done = execute_plan(
+        &record,
+        &plan,
+        &mut tiles,
+        SOURCE_ID,
+        governor,
+        Some(target),
+    )
+    .unwrap();
     match done.output {
         Output::Exported(record) => record,
         other => panic!("expected an export, got {other:?}"),
@@ -186,7 +193,11 @@ fn wide_decoder_contract_preserves_depth_and_colour() {
             );
         }
         for i in (0..got.len()).step_by(2) {
-            assert_eq!(samples[i] >> 8, samples[i + 1] >> 8, "fixture pairs share a high byte");
+            assert_eq!(
+                samples[i] >> 8,
+                samples[i + 1] >> 8,
+                "fixture pairs share a high byte"
+            );
             assert!(
                 got[i + 1] > got[i],
                 "{label}: samples {:#06x} and {:#06x} collapsed to {} and {}: narrowed to 8 bits",
@@ -226,7 +237,10 @@ fn wide_decoder_contract_preserves_depth_and_colour() {
         .encode();
         std::fs::write(&path, bytes).unwrap();
         let source = decode_source_file_governed(&path, &governor).unwrap();
-        assert_eq!(source.metadata.bits_per_sample, 16, "{which:?}: declared depth");
+        assert_eq!(
+            source.metadata.bits_per_sample, 16,
+            "{which:?}: declared depth"
+        );
         assert_eq!(
             source.metadata.colour,
             InputColour::Raster(SourceColour::Embedded(profile.info().clone())),
@@ -239,9 +253,9 @@ fn wide_decoder_contract_preserves_depth_and_colour() {
         for (k, patch) in patches[..3].iter().enumerate() {
             let enc = patch.map(srgb_to_linear);
             let want: [f64; 3] = match which {
-                BuiltinProfile::DisplayP3 => P3_TO_709.map(|row| {
-                    row.iter().zip(&enc).map(|(m, c)| m * c).sum::<f64>()
-                }),
+                BuiltinProfile::DisplayP3 => {
+                    P3_TO_709.map(|row| row.iter().zip(&enc).map(|(m, c)| m * c).sum::<f64>())
+                }
                 _ => enc,
             };
             for c in 0..3 {

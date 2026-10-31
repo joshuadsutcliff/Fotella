@@ -103,7 +103,9 @@ fn arm(
         DisplayTarget::Profile { .. } => return Err(PROFILE_TRANSFORM_IS_NOT_A_DISPLAY.into()),
         DisplayTarget::Managed { .. } => {}
     }
-    let gpu = gpu.as_ref().map_err(|e| format!("no GPU for the display LUT: {e}"))?;
+    let gpu = gpu
+        .as_ref()
+        .map_err(|e| format!("no GPU for the display LUT: {e}"))?;
     ArmedDisplayLut::arm(transform, gpu, governor).map(Arc::new)
 }
 
@@ -167,7 +169,8 @@ impl Handoff {
 
     /// [`Self::thumb`], and the display node as it ran.
     pub fn thumb_recorded(&self, d: Decoded) -> (Result<Thumb, String>, ExecutedNode) {
-        let mut node = ExecutedNode::new(display_decl(), NodeStage::Display, self.request, Ran::Cpu);
+        let mut node =
+            ExecutedNode::new(display_decl(), NodeStage::Display, self.request, Ran::Cpu);
         let mut lut_failed = None;
         if let Ok((lut, gpu)) = &self.lut {
             match self.encode_lut(lut, gpu, &d) {
@@ -176,7 +179,9 @@ impl Handoff {
                     node.gpu = Some(memory);
                     return (Ok(thumb), node);
                 }
-                Err(e) => lut_failed = Some(format!("the GPU LUT run failed, so the CPU ran it: {e}")),
+                Err(e) => {
+                    lut_failed = Some(format!("the GPU LUT run failed, so the CPU ran it: {e}"))
+                }
             }
         }
         match self.transform.target() {
@@ -216,13 +221,19 @@ impl Handoff {
 
     /// Encode through the armed table: the linear copy is leased for the
     /// call, the encoded frame holds its own lease.
-    fn encode_lut(&self, lut: &ArmedDisplayLut, gpu: &GpuContext, d: &Decoded) -> Result<(Thumb, GpuMemory), String> {
+    fn encode_lut(
+        &self,
+        lut: &ArmedDisplayLut,
+        gpu: &GpuContext,
+        d: &Decoded,
+    ) -> Result<(Thumb, GpuMemory), String> {
         let linear_bytes = u64::from(d.width) * u64::from(d.height) * 16;
         let _linear_lease = self
             .governor
             .try_acquire(MemoryKind::CpuScratch, linear_bytes)
             .map_err(|e| format!("display frame: {e}"))?;
-        let linear = LinearImage::from_srgb8(d.width, d.height, &d.rgba).map_err(|e| e.to_string())?;
+        let linear =
+            LinearImage::from_srgb8(d.width, d.height, &d.rgba).map_err(|e| e.to_string())?;
         let frame = lut.encode(gpu, &linear, &self.governor)?;
         let memory = GpuMemory {
             requested_bytes: frame.requested_gpu_bytes,
@@ -292,7 +303,11 @@ impl DisplayRuntime {
 
     /// Re-arm the GPU table from the transform now current.
     fn rearm(&mut self) {
-        self.lut = arm(self.tracker.transform(), &self.config.gpu, &self.config.governor);
+        self.lut = arm(
+            self.tracker.transform(),
+            &self.config.gpu,
+            &self.config.governor,
+        );
     }
 
     /// The GPU table armed for the current transform, or why not: under an
@@ -309,9 +324,10 @@ impl DisplayRuntime {
         let mut changed = self.tracker.set_surface(self.config.source.as_ref(), v);
         // The window's own screen, which may not be the main display.
         if let Some(id) = on {
-            changed |= self
-                .tracker
-                .set_display(self.config.source.as_ref(), fotella_image::display::DisplayId(id));
+            changed |= self.tracker.set_display(
+                self.config.source.as_ref(),
+                fotella_image::display::DisplayId(id),
+            );
         }
         if changed {
             self.rearm();
@@ -355,6 +371,25 @@ impl DisplayRuntime {
     /// window under an sRGB fallback too.
     pub fn display(&self) -> Option<fotella_image::display::DisplayId> {
         self.tracker.display()
+    }
+
+    /// Display-ICC and display-bounds capability lines for the display the
+    /// window is tracked on, read through the same profile source the
+    /// transform uses. With no tracked display, a platform whose adapter is
+    /// missing still reports its `Unsupported` reason; otherwise each line is
+    /// a typed `Failed` carrying why, never an empty list.
+    /// [claude-code 2026-10-31]
+    pub fn capability_lines(&self) -> Vec<String> {
+        let source = self.config.source.as_ref();
+        let display = self.display().ok_or_else(|| match source.main_display() {
+            Ok(d) => format!(
+                "the window is not tracked on a display (main display {})",
+                d.0
+            ),
+            Err(e) => format!("the window is not tracked on a display: {e}"),
+        });
+        let (icc, bounds) = display_capabilities(source, display);
+        vec![icc.ci_line(), bounds.ci_line()]
     }
 
     /// The live surface declaration, when read.
@@ -411,6 +446,59 @@ impl DisplayRuntime {
             rows.push(format!("Profile: {}", t.profile().character()));
         }
         rows
+    }
+}
+
+/// The display-ICC and display-bounds capabilities for `display`, or for no
+/// display with the reason there is none. The profile is read through
+/// `source` (the same `DisplayProfileSource` the transform uses) and the
+/// bounds through [`crate::surface::display_bounds`], the windowing layer's
+/// live read. With no display, a source whose platform adapter is missing
+/// still reports its `Unsupported` reason, as do bounds on a platform whose
+/// monitor API is not wired; anything else is a typed `Failed` carrying the
+/// reason. The app's capability aggregation and the window's lines both call
+/// this, so the two never disagree. [claude-code 2026-10-31]
+pub fn display_capabilities(
+    source: &dyn fotella_image::display::DisplayProfileSource,
+    display: Result<fotella_image::display::DisplayId, String>,
+) -> (
+    fotella_core::platform_capability::CapabilityReport<
+        fotella_core::platform_capability::DisplayIcc,
+    >,
+    fotella_core::platform_capability::CapabilityReport<
+        fotella_core::platform_capability::DisplayBounds,
+    >,
+) {
+    use fotella_core::platform_capability::{CapabilityReport, UnavailableReason};
+    use fotella_image::display::{probe_display_icc, DisplayId};
+    match display {
+        Ok(display) => (
+            probe_display_icc(source, display),
+            crate::surface::display_bounds(display),
+        ),
+        Err(why) => {
+            let icc = if source.adapter_missing().is_some() {
+                // Answers Unsupported before it reads any display.
+                probe_display_icc(source, DisplayId(0))
+            } else {
+                CapabilityReport::unavailable(
+                    fotella_core::Capability::DisplayIcc,
+                    UnavailableReason::Failed,
+                    why.clone(),
+                )
+            };
+            let bounds = if cfg!(target_os = "macos") {
+                CapabilityReport::unavailable(
+                    fotella_core::Capability::DisplayBounds,
+                    UnavailableReason::Failed,
+                    why,
+                )
+            } else {
+                // Answers Unsupported, naming the monitor API not wired here.
+                crate::surface::display_bounds(DisplayId(0))
+            };
+            (icc, bounds)
+        }
     }
 }
 

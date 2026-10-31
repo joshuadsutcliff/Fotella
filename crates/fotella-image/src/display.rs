@@ -42,9 +42,16 @@
 //! as an estimate ([`DisplayTransform::table_estimate`]), the category the plan
 //! gives colour-engine tables.
 
-use fotella_core::{MemoryEstimate, MemoryEstimateKind, MemoryError, MemoryGovernor, MemoryKind, MemoryLease};
+use fotella_core::platform_capability::{
+    Capability, CapabilityReport, DisplayBounds, DisplayIcc, UnavailableReason,
+};
+use fotella_core::{
+    MemoryError, MemoryEstimate, MemoryEstimateKind, MemoryGovernor, MemoryKind, MemoryLease,
+};
 
-use crate::colour::{BuiltinProfile, ColourError, MatrixShaper, Profile, ProfileInfo, RawCurve, Transform};
+use crate::colour::{
+    BuiltinProfile, ColourError, MatrixShaper, Profile, ProfileInfo, RawCurve, Transform,
+};
 use crate::linear::LinearImage;
 
 /// The platform this build presents on, as reports name it.
@@ -434,9 +441,10 @@ impl Stage {
             ]
         };
         let to_xyz = columns(working.colorants);
-        let from_xyz = invert3(columns(tags.colorants)).ok_or_else(|| ColourError::Unsupported {
-            reason: "the profile's colorant matrix is singular".into(),
-        })?;
+        let from_xyz =
+            invert3(columns(tags.colorants)).ok_or_else(|| ColourError::Unsupported {
+                reason: "the profile's colorant matrix is singular".into(),
+            })?;
         let m = mul3(from_xyz, to_xyz);
         let linear_target = Profile::from_matrix_shaper(
             "Fotella linear display stage",
@@ -479,11 +487,24 @@ fn invert3(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
     if det.abs() < 1e-12 {
         return None;
     }
-    let c = |r1: usize, c1: usize, r2: usize, c2: usize| m[r1][c1] * m[r2][c2] - m[r1][c2] * m[r2][c1];
+    let c =
+        |r1: usize, c1: usize, r2: usize, c2: usize| m[r1][c1] * m[r2][c2] - m[r1][c2] * m[r2][c1];
     Some([
-        [c(1, 1, 2, 2) / det, -c(0, 1, 2, 2) / det, c(0, 1, 1, 2) / det],
-        [-c(1, 0, 2, 2) / det, c(0, 0, 2, 2) / det, -c(0, 0, 1, 2) / det],
-        [c(1, 0, 2, 1) / det, -c(0, 0, 2, 1) / det, c(0, 0, 1, 1) / det],
+        [
+            c(1, 1, 2, 2) / det,
+            -c(0, 1, 2, 2) / det,
+            c(0, 1, 1, 2) / det,
+        ],
+        [
+            -c(1, 0, 2, 2) / det,
+            c(0, 0, 2, 2) / det,
+            -c(0, 0, 1, 2) / det,
+        ],
+        [
+            c(1, 0, 2, 1) / det,
+            -c(0, 0, 2, 1) / det,
+            c(0, 0, 1, 1) / det,
+        ],
     ])
 }
 
@@ -529,7 +550,11 @@ impl DisplayTransform {
     /// The managed transform for `display`, from a profile transform and the
     /// retained observation that proved the surface. Only [`resolve`] calls
     /// this, and only for a [`SurfacePassThrough::Proven`] verdict.
-    fn presented(mut self, display: DisplayId, observation: &'static CompositorObservation) -> Self {
+    fn presented(
+        mut self,
+        display: DisplayId,
+        observation: &'static CompositorObservation,
+    ) -> Self {
         self.target = DisplayTarget::Managed {
             display,
             profile: self.profile.info().clone(),
@@ -541,7 +566,8 @@ impl DisplayTransform {
     /// Encode for sRGB, recording why.
     pub fn srgb_fallback(reason: impl Into<String>) -> Self {
         let profile = Profile::builtin(BuiltinProfile::Srgb).clone();
-        let stage = Stage::new(&profile).expect("the built-in sRGB profile always builds a transform");
+        let stage =
+            Stage::new(&profile).expect("the built-in sRGB profile always builds a transform");
         Self {
             target: DisplayTarget::SrgbFallback {
                 reason: reason.into(),
@@ -671,7 +697,12 @@ impl DisplayTransform {
                 .run(&mut src[..n * 3], &mut dst[..n * 3])
                 .map_err(DisplayError::Colour)?;
             for (d, p) in dst[..n * 3].as_chunks::<3>().0.iter().zip(band) {
-                rgba.extend_from_slice(&[quantise(d[0]), quantise(d[1]), quantise(d[2]), quantise(p[3])]);
+                rgba.extend_from_slice(&[
+                    quantise(d[0]),
+                    quantise(d[1]),
+                    quantise(d[2]),
+                    quantise(p[3]),
+                ]);
             }
         }
         drop((src, dst));
@@ -700,8 +731,11 @@ impl DisplayTransform {
             .and_then(|p| p.checked_mul(16))
             .ok_or(OVERFLOW)?;
         let linear_lease = governor.try_acquire(MemoryKind::CpuScratch, linear_bytes)?;
-        let linear = LinearImage::from_srgb8(width, height, rgba)
-            .map_err(|e| DisplayError::Colour(ColourError::Transform { reason: e.to_string() }))?;
+        let linear = LinearImage::from_srgb8(width, height, rgba).map_err(|e| {
+            DisplayError::Colour(ColourError::Transform {
+                reason: e.to_string(),
+            })
+        })?;
         let frame = self.encode(governor, &linear);
         drop(linear);
         linear_lease.release();
@@ -813,7 +847,9 @@ fn resolve(
         Err(why) => return DisplayTransform::srgb_fallback(format!("{platform}: {why}")),
     };
     display()
-        .and_then(|display| profile_transform(source, display).map(|t| t.presented(display, observation)))
+        .and_then(|display| {
+            profile_transform(source, display).map(|t| t.presented(display, observation))
+        })
         .unwrap_or_else(|e| DisplayTransform::srgb_fallback(format!("{platform}: {e}")))
 }
 
@@ -826,8 +862,125 @@ pub fn profile_transform(
     display: DisplayId,
 ) -> Result<DisplayTransform, DisplayProfileError> {
     let bytes = source.profile_bytes(display)?;
-    let profile = Profile::parse(&bytes).map_err(|source| DisplayProfileError::Unusable { display, source })?;
-    DisplayTransform::for_profile(profile).map_err(|source| DisplayProfileError::Unusable { display, source })
+    let profile = Profile::parse(&bytes)
+        .map_err(|source| DisplayProfileError::Unusable { display, source })?;
+    DisplayTransform::for_profile(profile)
+        .map_err(|source| DisplayProfileError::Unusable { display, source })
+}
+
+/// The display-ICC capability for `display` as a typed report. It reads the
+/// profile through `source` and parses it with the colour engine, so a
+/// report that says Available means the bytes are a usable ICC profile, not
+/// merely non-empty. Mapping: a profile found is Available with its
+/// description and byte length (an ICC profile with no description reads
+/// `unnamed profile` plus the source name, never an invented name); the
+/// typed stub (`Unsupported`) is Unsupported and names the OS and the
+/// missing adapters; no display, no profile, or an unusable profile is
+/// Failed. `DisplayProfileError` has no access-denied variant, so `Denied`
+/// is not produced here. Nothing is substituted: the sRGB fallback that
+/// [`resolve_display`] builds is never reported as a display's profile.
+/// [claude-code 2026-10-31]
+pub fn probe_display_icc(
+    source: &dyn DisplayProfileSource,
+    display: DisplayId,
+) -> CapabilityReport<DisplayIcc> {
+    if let Some(DisplayProfileError::Unsupported { platform, api }) = source.adapter_missing() {
+        return CapabilityReport::unavailable(
+            Capability::DisplayIcc,
+            UnavailableReason::Unsupported,
+            format!(
+                "{platform}: the {api} adapter is not implemented; the Windows (WCS / GetICMProfile) \
+                 and Linux (colord / _ICC_PROFILE) display-profile adapters do not exist yet"
+            ),
+        );
+    }
+    let bytes = match source.profile_bytes(display) {
+        Ok(bytes) => bytes,
+        Err(DisplayProfileError::Unsupported { platform, api }) => {
+            return CapabilityReport::unavailable(
+                Capability::DisplayIcc,
+                UnavailableReason::Unsupported,
+                format!("{platform}: the {api} adapter is not implemented"),
+            )
+        }
+        Err(e) => {
+            return CapabilityReport::unavailable(
+                Capability::DisplayIcc,
+                UnavailableReason::Failed,
+                e.to_string(),
+            )
+        }
+    };
+    match Profile::parse(&bytes) {
+        Ok(profile) => {
+            let profile_name = match profile.info().description.as_deref() {
+                Some(d) if !d.trim().is_empty() => d.to_owned(),
+                _ => format!("unnamed profile ({})", source.name()),
+            };
+            CapabilityReport::available(
+                Capability::DisplayIcc,
+                DisplayIcc {
+                    display: display.0,
+                    profile_name,
+                    profile_bytes: bytes.len(),
+                },
+            )
+        }
+        Err(source) => CapabilityReport::unavailable(
+            Capability::DisplayIcc,
+            UnavailableReason::Failed,
+            DisplayProfileError::Unusable { display, source }.to_string(),
+        ),
+    }
+}
+
+/// The display-bounds capability. `DisplayProfileSource` carries no geometry
+/// and a profile adapter should not grow it, so this lane does not probe:
+/// bounds come from the windowing layer (the winit monitor handle in
+/// fotella-ui) and reach the report through [`display_bounds_report`].
+/// [claude-code 2026-10-31]
+pub fn probe_display_bounds() -> CapabilityReport<DisplayBounds> {
+    CapabilityReport::unavailable(
+        Capability::DisplayBounds,
+        UnavailableReason::NotProbed,
+        "display bounds come from the windowing layer (the winit monitor handle in fotella-ui); \
+         feed them through display_bounds_report",
+    )
+}
+
+/// A display's bounds as a typed report, for the windowing layer to feed. A
+/// zero width or height is Failed, as is a zero scale: a monitor with no
+/// area is a bad reading, not a display. `scale_milli` is the backing scale
+/// times 1000.
+/// [claude-code 2026-10-31]
+pub fn display_bounds_report(
+    display: DisplayId,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    scale_milli: u32,
+) -> CapabilityReport<DisplayBounds> {
+    if width == 0 || height == 0 || scale_milli == 0 {
+        return CapabilityReport::unavailable(
+            Capability::DisplayBounds,
+            UnavailableReason::Failed,
+            format!(
+                "{display} reported unusable bounds: {width}x{height} at scale_milli {scale_milli}"
+            ),
+        );
+    }
+    CapabilityReport::available(
+        Capability::DisplayBounds,
+        DisplayBounds {
+            display: display.0,
+            x,
+            y,
+            width,
+            height,
+            scale_milli,
+        },
+    )
 }
 
 /// Tracks the display a window is on and re-resolves the profile when the
@@ -856,7 +1009,11 @@ impl DisplayTracker {
 
     /// A new verdict on the surface, from the live window. Returns true when
     /// it differs from the last one and the transform was rebuilt.
-    pub fn set_surface(&mut self, source: &dyn DisplayProfileSource, surface: SurfacePassThrough) -> bool {
+    pub fn set_surface(
+        &mut self,
+        source: &dyn DisplayProfileSource,
+        surface: SurfacePassThrough,
+    ) -> bool {
         if surface == self.surface {
             return false;
         }
@@ -948,7 +1105,10 @@ mod macos {
     #[link(name = "ColorSync", kind = "framework")]
     extern "C" {
         fn ColorSyncProfileCreateWithDisplayID(display: u32) -> *const c_void;
-        fn ColorSyncProfileCopyData(profile: *const c_void, error: *mut *const c_void) -> *const c_void;
+        fn ColorSyncProfileCopyData(
+            profile: *const c_void,
+            error: *mut *const c_void,
+        ) -> *const c_void;
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -975,7 +1135,8 @@ mod macos {
             let mut count = 0u32;
             // SAFETY: one output slot and one count, both live for the call;
             // CoreGraphics writes at most `max_displays` IDs.
-            let err = unsafe { CGGetDisplaysWithPoint(CGPoint { x, y }, 1, &mut display, &mut count) };
+            let err =
+                unsafe { CGGetDisplaysWithPoint(CGPoint { x, y }, 1, &mut display, &mut count) };
             if err != 0 || count == 0 {
                 return Err(DisplayProfileError::NoDisplayAt { x, y });
             }
