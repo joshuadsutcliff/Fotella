@@ -40,7 +40,7 @@ use crate::error::{EditError, Result};
 use crate::op::{Op, OpKind, TextBox};
 use crate::record::{Applied, EditStack, ExportMetadata};
 use crate::version::{
-    FloatStack, RenderVersion, StackRecord, RENDER_VERSION_KEY, SCHEMA_VERSION_KEY,
+    FinalCropStack, FloatStack, RenderVersion, StackRecord, RENDER_VERSION_KEY, SCHEMA_VERSION_KEY,
 };
 
 /// The section-name prefix fotella writes its edit stack under. The photo's
@@ -181,6 +181,10 @@ pub fn read_stack(ini: &PicasaIni, filename: &str) -> Result<EditStack> {
             expected: RenderVersion::V1.as_u32(),
             found: RenderVersion::V2.as_u32(),
         }),
+        RenderVersion::V3 => Err(EditError::WrongRenderVersion {
+            expected: RenderVersion::V1.as_u32(),
+            found: RenderVersion::V3.as_u32(),
+        }),
     }
 }
 
@@ -197,6 +201,11 @@ pub fn read_record(ini: &PicasaIni, filename: &str) -> Result<StackRecord> {
             let mut stack = FloatStack::from_inner(read_edit_stack(ini, filename, false)?);
             stack.set_raw_develop(read_raw_recipe(ini, filename)?);
             Ok(StackRecord::V2(stack))
+        }
+        RenderVersion::V3 => {
+            let mut stack = FloatStack::from_inner(read_edit_stack(ini, filename, false)?);
+            stack.set_raw_develop(read_raw_recipe(ini, filename)?);
+            Ok(StackRecord::V3(FinalCropStack::from_inner(stack)))
         }
     }
 }
@@ -239,6 +248,7 @@ fn read_version(ini: &PicasaIni, filename: &str) -> Result<RenderVersion> {
     let parse = |key: &'static str, value: &str| match value {
         "1" => Ok(1u32),
         "2" => Ok(2u32),
+        "3" => Ok(3u32),
         _ => Err(EditError::UnsupportedVersion {
             key,
             value: value.to_string(),
@@ -257,6 +267,7 @@ fn read_version(ini: &PicasaIni, filename: &str) -> Result<RenderVersion> {
     match (schema_n, render_n) {
         (None, None) | (Some(1), Some(1)) => Ok(RenderVersion::V1),
         (Some(2), Some(2)) => Ok(RenderVersion::V2),
+        (Some(3), Some(3)) => Ok(RenderVersion::V3),
         _ => Err(EditError::VersionMismatch {
             schema: schema.unwrap_or_else(|| "absent".to_string()),
             render: render.unwrap_or_else(|| "absent".to_string()),
@@ -445,6 +456,34 @@ pub fn write_record(ini: &mut PicasaIni, filename: &str, record: &StackRecord) {
             );
             // Recipe keys after write_parts; the version keys above keep the
             // section alive through its empty-section cleanup.
+            match stack.raw_develop() {
+                Some(recipe) => {
+                    for (name, value) in recipe.to_fields() {
+                        ini.set(
+                            &section_name,
+                            &format!("{RAW_RECIPE_KEY_PREFIX}{name}"),
+                            &value,
+                        );
+                    }
+                }
+                None => {
+                    for name in RawDevelopRecipe::FIELD_NAMES {
+                        ini.remove(&section_name, &format!("{RAW_RECIPE_KEY_PREFIX}{name}"));
+                    }
+                }
+            }
+        }
+        StackRecord::V3(stack) => {
+            ini.set(&section_name, SCHEMA_VERSION_KEY, "3");
+            ini.set(&section_name, RENDER_VERSION_KEY, "3");
+            write_parts(
+                ini,
+                filename,
+                &stack.ops(),
+                stack.export_metadata(),
+                stack.journal(),
+                stack.redo_stack(),
+            );
             match stack.raw_develop() {
                 Some(recipe) => {
                     for (name, value) in recipe.to_fields() {

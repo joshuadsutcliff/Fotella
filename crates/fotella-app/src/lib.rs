@@ -1,0 +1,28 @@
+//! Test seam for the integration tests under `tests/`.
+//!
+//! `fotella-app` ships one binary, `fotella`, whose modules are declared in
+//! src/main.rs. An integration test links only a library, so without this file
+//! it could not reach the sidecar store, the RAW route or the thumbnail loader
+//! and would have to test stand-ins instead of the application's own code.
+//! This library declares the same module files again so those tests can use
+//! them. It is not an API: every module is hidden from documentation.
+//!
+//! The modules are left out of the library's own unit-test and doctest builds.
+//! Their in-file tests already run in the binary's test target, and some of
+//! them reach items only main.rs defines (raw.rs's tests call
+//! `crate::scan_and_index`), so compiling them here would fail and would run
+//! every unit test twice. `fixtures` is not declared: only `#[cfg(test)]` code
+//! uses it.
+
+#[cfg(not(any(test, doctest)))]
+#[doc(hidden)]
+pub mod edits;
+#[cfg(not(any(test, doctest)))]
+#[doc(hidden)]
+pub mod raw;
+#[cfg(not(any(test, doctest)))]
+#[doc(hidden)]
+pub mod sidecar;
+#[cfg(not(any(test, doctest)))]
+#[doc(hidden)]
+pub mod thumbs;

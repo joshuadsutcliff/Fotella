@@ -380,6 +380,9 @@ pub struct HeadlessPreview {
     pub rows: Vec<String>,
     /// FNV-1a of the rendered stage pixels, before the display transform.
     pub hash: u64,
+    /// The edited stage pixels the render job produced, sRGB, before the
+    /// display transform.
+    pub rendered: Decoded,
 }
 
 /// Open photo `index` on the Edit screen without a window: build the gallery
@@ -396,11 +399,13 @@ pub fn preview_headless(config: Config, index: usize) -> Result<HeadlessPreview,
     let (_, path) = g.open_lightbox(index);
     let base = Arc::new(g.config.loader.load(&path, FULL_EDGE)?);
     g.lightbox.as_mut().ok_or("the lightbox did not open")?.base = Some(base.clone());
+    g.keep_stage = true;
     let (serial, job) = g.render_job().ok_or("the lightbox started no render")?;
-    let render = job();
+    let mut render = job();
     if let Err(e) = &render.shown {
         return Err(e.clone());
     }
+    let rendered = render.stage.take().ok_or("the render kept no stage image")?;
     let _ = g.update(Message::Rendered(serial, Some(Arc::new(render))));
     let hash = g.lightbox.as_ref().ok_or("the lightbox closed")?.hash;
     let preview = HeadlessPreview {
@@ -408,10 +413,191 @@ pub fn preview_headless(config: Config, index: usize) -> Result<HeadlessPreview,
         nodes: g.render_nodes.clone(),
         rows: g.backend_rows(),
         hash,
+        rendered,
     };
     // Closing returns the stage frame's display lease.
     let _ = g.close();
     Ok(preview)
+}
+
+/// A gallery driven without a window, for integration tests in other crates:
+/// every method sends the message the user's action sends, and the tasks it
+/// returns are dropped (no runtime runs them). Not part of the application.
+#[doc(hidden)]
+pub struct Harness {
+    g: Gallery,
+}
+
+/// The test harness's desk: its Trash is a plain directory, and restore is
+/// the trait's default, the platform no-replace move.
+struct BinDesk {
+    bin: PathBuf,
+}
+
+impl desk::Desk for BinDesk {
+    fn reveal(&self, _paths: &[PathBuf]) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn open(&self, _paths: &[PathBuf]) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn can_trash(&self) -> bool {
+        true
+    }
+
+    fn trash(&self, path: &std::path::Path) -> Result<PathBuf, String> {
+        let name = path.file_name().ok_or("the path names no file")?;
+        let at = self.bin.join(name);
+        std::fs::rename(path, &at).map_err(|e| e.to_string())?;
+        Ok(at)
+    }
+}
+
+#[doc(hidden)]
+impl Harness {
+    /// A gallery over `config`, as the application builds it.
+    pub fn new(config: Config) -> Harness {
+        Harness { g: Gallery::new(config).0 }
+    }
+
+    /// Open photo `index` on the Edit screen, as a double-click does.
+    pub fn open(&mut self, index: usize) {
+        if index < self.g.config.entries.len() {
+            let _ = self.g.open(index);
+        }
+    }
+
+    /// Drag the Exposure slider to `stops` and release it, which is the
+    /// commit path a user's drag takes.
+    pub fn set_exposure(&mut self, stops: f32) {
+        let _ = self.g.update(Message::Slide(OpKind::Exposure, stops));
+        let _ = self.g.update(Message::Commit);
+    }
+
+    /// Press a named key, through the keyboard listener's message.
+    pub fn key(&mut self, named: Named) {
+        let key = Key::Named(named);
+        let _ = self.g.update(Message::Key(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        }));
+    }
+
+    /// File > Exit, or Cmd+Q: the message the menu item carries.
+    pub fn menu_exit(&mut self) {
+        if let Some(m) = self.g.command(commands::Cmd::Quit).1 {
+            let _ = self.g.update(Message::Pick(Box::new(m)));
+        }
+    }
+
+    /// The window's close button: the message the close-request
+    /// subscription produces.
+    pub fn window_close(&mut self) {
+        let _ = self.g.update(Message::Exit);
+    }
+
+    /// Route Delete through a desk whose Trash is the directory `bin`: a
+    /// trashed photo is renamed into it, and restore is the desk's own
+    /// no-replace move, so the real restore seam runs without the system
+    /// Trash.
+    pub fn trash_into(&mut self, bin: PathBuf) {
+        self.g.desk = Arc::new(BinDesk { bin });
+    }
+
+    /// Delete photo `index`, as the Delete dialog's confirm does.
+    pub fn trash(&mut self, index: usize) {
+        let _ = self.g.update(Message::TrashAsk(vec![index]));
+        let _ = self.g.update(Message::TrashConfirm(vec![index]));
+    }
+
+    /// Edit > Undo Delete. `Ok` when the last delete's batch was consumed
+    /// whole; otherwise the status line the user sees.
+    pub fn undo_restore(&mut self) -> Result<(), String> {
+        let before = self.g.trash_undo.len();
+        let _ = self.g.update(Message::UndoTrash);
+        if self.g.trash_undo.len() < before {
+            Ok(())
+        } else {
+            Err(self.g.status.clone())
+        }
+    }
+
+    /// How many deletes Undo Delete can still put back.
+    pub fn undo_len(&self) -> usize {
+        self.g.trash_undo.len()
+    }
+
+    /// The Retry choice.
+    pub fn retry(&mut self) {
+        let _ = self.g.update(Message::RetrySave);
+    }
+
+    /// The Discard choice.
+    pub fn discard(&mut self) {
+        let _ = self.g.update(Message::DiscardUnsaved);
+    }
+
+    /// An edit the store refused is waiting for Retry or Discard.
+    pub fn is_dirty(&self) -> bool {
+        self.g.unsaved_open()
+    }
+
+    /// An exit that would have called `iced::exit()` was issued.
+    pub fn exit_issued(&self) -> bool {
+        self.g.exit_issued
+    }
+
+    /// The photo the lightbox shows, if it is open.
+    pub fn lightbox_index(&self) -> Option<usize> {
+        self.g.lightbox.as_ref().map(|lb| lb.index)
+    }
+
+    /// The Exposure of the live (last saved) stack, 0 when unset; `None`
+    /// with no lightbox or no editable stack.
+    pub fn saved_exposure_live(&self) -> Option<f32> {
+        let lb = self.g.lightbox.as_ref()?;
+        let op = match &lb.stack {
+            Ok(s) => s.get(OpKind::Exposure),
+            Err(_) => lb.float()?.get(OpKind::Exposure),
+        };
+        Some(match op {
+            Some(Op::Exposure(v)) => v,
+            _ => 0.0,
+        })
+    }
+
+    /// The Exposure the lightbox shows now: the unsaved edit while one is
+    /// held, else the live stack's.
+    pub fn exposure_shown(&self) -> Option<f32> {
+        let lb = self.g.lightbox.as_ref()?;
+        Some(match lb.shown_get(OpKind::Exposure) {
+            Some(Op::Exposure(v)) => v,
+            _ => 0.0,
+        })
+    }
+
+    /// The open photo's saved record is render version 2 and the lightbox
+    /// holds it as editable.
+    pub fn record_is_v2_editable(&self) -> bool {
+        self.g
+            .lightbox
+            .as_ref()
+            .is_some_and(|lb| lb.stack.is_err() && lb.float().is_some() && lb.editable())
+    }
+
+    /// The lightbox's status line.
+    pub fn status(&self) -> String {
+        self.g.lightbox.as_ref().map(|lb| lb.status.clone()).unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -504,6 +690,79 @@ enum Batch {
     Tray,
 }
 
+/// An edit stack of either render version: the candidate a save is tried
+/// with before it replaces the live stack.
+#[derive(Debug, Clone)]
+enum Candidate {
+    V1(EditStack),
+    V2(fotella_edit::FloatStack),
+}
+
+impl Candidate {
+    fn get(&self, kind: OpKind) -> Option<Op> {
+        match self {
+            Candidate::V1(s) => s.get(kind),
+            Candidate::V2(s) => s.get(kind),
+        }
+    }
+
+    fn set(&mut self, op: Op) -> Result<(), String> {
+        match self {
+            Candidate::V1(s) => s.set(op).map(|_| ()),
+            Candidate::V2(s) => s.set(op).map(|_| ()),
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    /// Undo the latest edit; the kind it touched, or `None` with nothing to undo.
+    fn undo(&mut self) -> Result<Option<OpKind>, String> {
+        match self {
+            Candidate::V1(s) => s.undo().map(|a| a.map(|a| a.op.kind())),
+            Candidate::V2(s) => s.undo().map(|a| a.map(|a| a.op.kind())),
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    fn redo(&mut self) -> Result<Option<OpKind>, String> {
+        match self {
+            Candidate::V1(s) => s.redo().map(|a| a.map(|a| a.op.kind())),
+            Candidate::V2(s) => s.redo().map(|a| a.map(|a| a.op.kind())),
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    /// Write the candidate through the store: a version 1 stack with `save`,
+    /// a version 2 record with `save_record`.
+    fn save(&self, edits: &dyn EditStore, photo: &std::path::Path) -> Result<(), String> {
+        match self {
+            Candidate::V1(s) => edits.save(photo, s),
+            Candidate::V2(s) => edits.save_record(photo, &fotella_edit::StackRecord::V2(s.clone())),
+        }
+    }
+}
+
+/// An edit the store refused to save. The live stack is still the last saved
+/// one; this holds the change that would replace it. While it exists the
+/// lightbox stays on its photo and takes no further edit: the user resolves
+/// it with Retry (save the same candidate again) or Discard (drop it).
+#[derive(Debug, Clone)]
+struct Unsaved {
+    candidate: Candidate,
+    path: PathBuf,
+    error: String,
+}
+
+/// The status line for a photo whose saved record is render version 2: the
+/// sliders, undo and redo edit it; every other tool (the rotate buttons, crop,
+/// straighten panel tools, neutral picker, red-eye, text, retouch, effect
+/// tiles, tint and filter swatches and the shape controls) is off for it.
+const V2_EDITING_NOTE: &str = "Version 2 record: sliders, undo and redo edit it; other tools are off";
+/// The status line for a version 3 record, which opens for viewing only.
+const V3_READ_ONLY_NOTE: &str = "Version 3 record: read only here; editing and saving are off so its final crop is never rewritten";
+
+/// The status line when an edit or a way out is refused for an unsaved edit.
+const UNSAVED_REFUSES: &str = "The last edit is not saved. Retry or Discard it first";
+
 /// The Edit screen's state: the open photo, its edit stack and preview.
 struct Lightbox {
     index: usize,
@@ -525,8 +784,13 @@ struct Lightbox {
     /// error, so a sidecar fotella cannot parse is never written over.
     stack: Result<EditStack, String>,
     /// The stored record when it is render version 2. Its preview runs
-    /// through the instrumented executor, not the byte renderer.
+    /// through the instrumented executor, not the byte renderer. It is the
+    /// live editable record: the sliders, undo and redo change it and save
+    /// it through `save_record`; `stack` stays an error for it, so every
+    /// version 1 only tool stays off.
     v2: Option<fotella_edit::StackRecord>,
+    /// An edit the store refused to save; see [`Unsaved`].
+    unsaved: Option<Unsaved>,
     /// The slider being dragged and not yet released, as the op it would
     /// set. The preview shows it; the stack has it once it is released.
     drag: Option<Op>,
@@ -611,6 +875,85 @@ struct Lightbox {
 }
 
 impl Lightbox {
+    /// The live version 2 record, when the photo has one.
+    fn float(&self) -> Option<&fotella_edit::FloatStack> {
+        match &self.v2 {
+            Some(fotella_edit::StackRecord::V2(f)) => Some(f),
+            _ => None,
+        }
+    }
+
+    /// Whether the sliders can edit this photo: a version 1 stack or a
+    /// version 2 record is held.
+    fn editable(&self) -> bool {
+        self.stack.is_ok() || self.float().is_some()
+    }
+
+    /// The live stack as a candidate to change, version 1 first.
+    fn live_candidate(&self) -> Option<Candidate> {
+        match (&self.stack, self.float()) {
+            (Ok(s), _) => Some(Candidate::V1(s.clone())),
+            (Err(_), Some(f)) => Some(Candidate::V2(f.clone())),
+            _ => None,
+        }
+    }
+
+    /// The version 1 stack the edit controls show: the unsaved candidate
+    /// while there is one, else the live stack.
+    fn shown_stack(&self) -> Option<&EditStack> {
+        match self.unsaved.as_ref().map(|u| &u.candidate) {
+            Some(Candidate::V1(s)) => Some(s),
+            _ => self.stack.as_ref().ok(),
+        }
+    }
+
+    /// The op of `kind` the controls show, for either render version.
+    fn shown_get(&self, kind: OpKind) -> Option<Op> {
+        match self.unsaved.as_ref().map(|u| &u.candidate) {
+            Some(c) => c.get(kind),
+            None => match &self.stack {
+                Ok(s) => s.get(kind),
+                Err(_) => self.float().and_then(|f| f.get(kind)),
+            },
+        }
+    }
+
+    /// Replace the live stack with a candidate that was saved.
+    fn adopt(&mut self, candidate: Candidate) {
+        match candidate {
+            Candidate::V1(s) => self.stack = Ok(s),
+            Candidate::V2(f) => self.v2 = Some(fotella_edit::StackRecord::V2(f)),
+        }
+        self.edited = true;
+        self.unsaved = None;
+    }
+
+    /// Try to save `candidate` for `path`. On success it replaces the live
+    /// stack and `done` is the status. On failure the live stack is kept, the
+    /// candidate is held as the unsaved edit, and the status names the error
+    /// and the two ways out. True if it was saved.
+    fn land(
+        &mut self,
+        edits: &dyn EditStore,
+        path: PathBuf,
+        candidate: Candidate,
+        done: String,
+        failed: &str,
+    ) -> bool {
+        match candidate.save(edits, &path) {
+            Ok(()) => {
+                self.adopt(candidate);
+                self.status = done;
+                true
+            }
+            Err(error) => {
+                self.status = format!("Could not save {failed}: {error}. Retry or Discard it");
+                self.unsaved = Some(Unsaved { candidate, path, error });
+                false
+            }
+        }
+    }
+
     /// Forget a blemish clicked but not yet matched, and its heal preview.
     /// True if a preview was on the stage, so it needs a new render.
     fn drop_retouch(&mut self) -> bool {
@@ -638,6 +981,9 @@ struct Render {
     proxy: Option<Arc<Decoded>>,
     /// The nodes this render ran and the backend each ran on.
     nodes: fotella_core::backend::BackendRecord,
+    /// A copy of the rendered sRGB stage image before the display transform,
+    /// kept only for the headless preview.
+    stage: Option<Decoded>,
 }
 
 /// What the status bar shows about the current photo, read off the UI thread.
@@ -795,6 +1141,10 @@ enum Message {
     /// A menu item: close the menu, then act.
     Pick(Box<Message>),
     Exit,
+    /// Save the unsaved edit again (the Retry choice).
+    RetrySave,
+    /// Drop the unsaved edit and keep the last saved stack (the Discard choice).
+    DiscardUnsaved,
     FullScreen,
     About(bool),
     /// Open (true) or close (false) the Keyboard Shortcuts window.
@@ -870,6 +1220,9 @@ enum Message {
 
 struct Gallery {
     config: Config,
+    /// Whether the render job keeps a copy of its stage image. Only
+    /// `preview_headless` sets it.
+    keep_stage: bool,
     slots: Vec<Slot>,
     pipeline: Pipeline,
     /// Loader results, drained once per frame rather than one message per
@@ -992,6 +1345,12 @@ struct Gallery {
     windowed: Size,
     /// The file the panic hook writes, from the hook's own path function.
     panic_log: Option<PathBuf>,
+    /// Exit was asked for (window close, menu, Cmd+Q) while an unsaved edit
+    /// stood; it completes once Retry saves or Discard drops that edit.
+    exit_requested: bool,
+    /// Set where `iced::exit()` is returned for a user exit, so a test can
+    /// see the decision without a running window.
+    exit_issued: bool,
 }
 
 /// The session a launch restores: none for a scripted or smoke run, which
@@ -1074,6 +1433,7 @@ impl Gallery {
         config.edits.set_backend(perf.backend);
         let mut g = Gallery {
             config,
+            keep_stage: false,
             slots: vec![Slot::Empty; n],
             pipeline,
             results: rx,
@@ -1139,6 +1499,8 @@ impl Gallery {
             at,
             windowed: config_window,
             panic_log: fotella_core::panic_log::log_path(fotella_core::panic_log::APP),
+            exit_requested: false,
+            exit_issued: false,
         };
         g.refilter();
         let restored = match session {
@@ -1928,7 +2290,11 @@ impl Gallery {
             Message::Key(_) => Task::none(),
             Message::Close => self.close(),
             Message::Slide(kind, v) => {
-                if self.lightbox.as_ref().is_none_or(|lb| lb.stack.is_err()) {
+                if self.lightbox.as_ref().is_none_or(|lb| !lb.editable()) {
+                    return Task::none();
+                }
+                // Further edits are refused while one is unsaved.
+                if self.blocked_by_unsaved() {
                     return Task::none();
                 }
                 // Moving a second slider releases the first.
@@ -2444,11 +2810,9 @@ impl Gallery {
                 self.menu_cursor = None;
                 self.update(*m)
             }
-            Message::Exit => {
-                self.commit();
-                self.save_session();
-                iced::exit()
-            }
+            Message::Exit => self.request_exit(),
+            Message::RetrySave => self.retry_unsaved(),
+            Message::DiscardUnsaved => self.discard_unsaved(),
             Message::ErrorLog => {
                 self.show_error_log();
                 Task::none()
@@ -3071,7 +3435,8 @@ impl Gallery {
         }
         lb.rendering = true;
         lb.dirty = false;
-        let mut preview = lb.stack.clone().unwrap_or_default();
+        // The preview shows the unsaved edit while one is held.
+        let mut preview = lb.shown_stack().cloned().unwrap_or_default();
         if lb.crop.is_some() {
             // The crop tool draws over the photo as rotated: no crop, no straighten.
             preview.clear(OpKind::Crop);
@@ -3103,8 +3468,22 @@ impl Gallery {
             .collect();
         let serial = lb.serial;
         let source_id = lb.source_id;
-        let v2 = lb.v2.clone();
+        // A version 2 record previews as the live record, else the unsaved
+        // candidate, with the slider being dragged applied.
+        let v2 = match (&lb.unsaved, &lb.v2) {
+            (Some(Unsaved { candidate: Candidate::V2(c), .. }), Some(_)) => {
+                Some(fotella_edit::StackRecord::V2(c.clone()))
+            }
+            _ => lb.v2.clone(),
+        }
+        .map(|mut record| {
+            if let (fotella_edit::StackRecord::V2(f), Some(op)) = (&mut record, lb.drag.clone()) {
+                let _ = f.set(op);
+            }
+            record
+        });
         let handoff = self.display.as_ref().map(|d| d.handoff());
+        let keep = self.keep_stage;
         let request = self.perf.backend;
         // The decode the stage's pixels came from: a RAW photo's shared worker
         // decode, named with its run, or the loader's plain decode.
@@ -3170,6 +3549,7 @@ impl Gallery {
                                 effects: Vec::new(),
                                 proxy: built,
                                 nodes: Default::default(),
+                                stage: None,
                             };
                         }
                     }
@@ -3233,6 +3613,7 @@ impl Gallery {
             // The stage image is encoded for the display here, off the UI
             // thread. The mean, hash and histogram describe the rendered sRGB
             // pixels, before the display transform.
+            let stage = keep.then(|| image.clone());
             let shown = match &handoff {
                 Some(h) => {
                     let (shown, node) = h.thumb_recorded(image);
@@ -3251,6 +3632,7 @@ impl Gallery {
                 effects,
                 proxy: built,
                 nodes,
+                stage,
             }
         })))
     }
@@ -3262,24 +3644,157 @@ impl Gallery {
             return;
         };
         let Some(op) = lb.drag.take() else { return };
-        let Ok(stack) = lb.stack.as_mut() else { return };
-        let now = stack.get(op.kind());
+        // A failed save is unresolved: no further edit is taken until Retry
+        // or Discard, so the held candidate is never built upon or lost.
+        if lb.unsaved.is_some() {
+            lb.status = UNSAVED_REFUSES.into();
+            return;
+        }
+        let Some(mut candidate) = lb.live_candidate() else {
+            return;
+        };
+        let now = candidate.get(op.kind());
         if now.as_ref() == Some(&op) || (now.is_none() && op.is_identity()) {
             return;
         }
-        let path = &self.config.entries[lb.index].path;
+        let path = self.config.entries[lb.index].path.clone();
         let kind = op.kind();
         let label = describe(op.clone());
-        lb.status = match stack.set(op) {
-            Err(e) => format!("Could not apply {}: {e}", kind.key()),
-            Ok(_) => match self.config.edits.save(path, stack) {
-                Ok(()) => {
-                    lb.edited = true;
-                    format!("Saved {label}")
-                }
-                Err(e) => format!("Could not save the edit: {e}"),
-            },
+        // The change is made on a clone and the live stack is replaced only
+        // when the store has saved it.
+        match candidate.set(op) {
+            Err(e) => lb.status = format!("Could not apply {}: {e}", kind.key()),
+            Ok(()) => {
+                lb.land(
+                    self.config.edits.as_ref(),
+                    path,
+                    candidate,
+                    format!("Saved {label}"),
+                    "the edit",
+                );
+            }
+        }
+    }
+
+    /// Whether an edit the store refused is waiting for Retry or Discard.
+    fn unsaved_open(&self) -> bool {
+        self.lightbox.as_ref().is_some_and(|lb| lb.unsaved.is_some())
+    }
+
+    /// Refuse to leave the photo while an edit is unsaved: say so on the
+    /// status line and report true.
+    fn blocked_by_unsaved(&mut self) -> bool {
+        match self.lightbox.as_mut().filter(|lb| lb.unsaved.is_some()) {
+            Some(lb) => {
+                lb.status = UNSAVED_REFUSES.into();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Exit, as the window close request, the menu and Cmd+Q ask for it. An
+    /// unreleased drag is committed first. If that save fails, or an unsaved
+    /// edit already stands, the window stays open on the Retry/Discard choice
+    /// and the exit is remembered; resolving the choice completes it.
+    fn request_exit(&mut self) -> Task<Message> {
+        self.commit();
+        if self.unsaved_open() {
+            self.exit_requested = true;
+            if let Some(lb) = self.lightbox.as_mut() {
+                lb.status =
+                    "The last edit is not saved. Retry or Discard it, then fotella closes".into();
+            }
+            return Task::none();
+        }
+        self.finish_exit()
+    }
+
+    fn finish_exit(&mut self) -> Task<Message> {
+        self.exit_requested = false;
+        self.save_session();
+        self.exit_issued = true;
+        iced::exit()
+    }
+
+    /// Retry: save the held candidate again.
+    fn retry_unsaved(&mut self) -> Task<Message> {
+        let Some(lb) = self.lightbox.as_mut() else {
+            return Task::none();
         };
+        let Some(u) = lb.unsaved.take() else {
+            return Task::none();
+        };
+        lb.land(
+            self.config.edits.as_ref(),
+            u.path,
+            u.candidate,
+            "Saved the edit".into(),
+            "the edit",
+        );
+        if self.exit_requested && !self.unsaved_open() {
+            return self.finish_exit();
+        }
+        self.render()
+    }
+
+    /// Discard: drop the held candidate and show the last saved stack again.
+    fn discard_unsaved(&mut self) -> Task<Message> {
+        let Some(lb) = self.lightbox.as_mut() else {
+            return Task::none();
+        };
+        if lb.unsaved.take().is_none() {
+            return Task::none();
+        }
+        lb.status = "Discarded the unsaved edit".into();
+        self.sync_controls();
+        if self.exit_requested {
+            return self.finish_exit();
+        }
+        self.render()
+    }
+
+    /// Point the effect, rotation and crop controls at the stack the
+    /// lightbox now shows (after an undo, a redo or a discard).
+    fn sync_controls(&mut self) {
+        let Some(lb) = self.lightbox.as_mut() else {
+            return;
+        };
+        let Some(stack) = lb.shown_stack().cloned() else {
+            return;
+        };
+        learn_effects(
+            &mut lb.grain_seed,
+            &mut lb.tint,
+            &mut lb.filter,
+            &mut lb.focal,
+            &mut lb.grad_colour,
+            &mut lb.grad,
+            &stack,
+        );
+        learn_blurs(&mut lb.soft, &mut lb.glow, &stack);
+        let (i, t) = (lb.index, turns_of(&stack));
+        (self.turns[i], self.turns_known[i]) = (t, true);
+        resync_crop(&mut lb.crop, &mut lb.crop_grab, &stack);
+    }
+
+    /// The Retry and Discard choice, to sit under the status line of the
+    /// Edit screen while an edit is unsaved; `None` otherwise.
+    fn unsaved_choice<'a>(&'a self, lb: &'a Lightbox) -> Option<iced::Element<'a, Message>> {
+        let u = lb.unsaved.as_ref()?;
+        let m = self.m();
+        Some(
+            iced::widget::column![
+                iced::widget::text(format!("Not saved: {}", u.error)).size(m.text.small),
+                iced::widget::row![
+                    iced::widget::button("Retry").on_press(Message::RetrySave),
+                    iced::widget::button("Discard").on_press(Message::DiscardUnsaved),
+                ]
+                .spacing(m.pad),
+            ]
+            .spacing(m.pad)
+            .into(),
+        )
     }
 
     /// Make `op` one undoable edit at once, as a button does, and re-render.
@@ -3685,81 +4200,56 @@ impl Gallery {
         }
         // A drag not yet released is an edit too; record it so undo reverts it.
         self.commit();
-        let Some(lb) = self.lightbox.as_mut() else {
-            return Task::none();
-        };
-        let Ok(stack) = lb.stack.as_mut() else {
-            return Task::none();
-        };
-        let path = &self.config.entries[lb.index].path;
-        lb.status = match stack.undo() {
-            Ok(None) => "Nothing to undo".into(),
-            Err(e) => format!("Could not undo: {e}"),
-            Ok(Some(a)) => match self.config.edits.save(path, stack) {
-                Ok(()) => {
-                    lb.edited = true;
-                    format!("Undid {}", a.op.kind().key())
-                }
-                Err(e) => format!("Undid {}, but could not save: {e}", a.op.kind().key()),
-            },
-        };
-        learn_effects(
-            &mut lb.grain_seed,
-            &mut lb.tint,
-            &mut lb.filter,
-            &mut lb.focal,
-            &mut lb.grad_colour,
-            &mut lb.grad,
-            stack,
-        );
-        learn_blurs(&mut lb.soft, &mut lb.glow, stack);
-        let (i, t) = (lb.index, turns_of(stack));
-        (self.turns[i], self.turns_known[i]) = (t, true);
-        resync_crop(&mut lb.crop, &mut lb.crop_grab, stack);
-        self.render()
+        self.history_step(false)
     }
 
     fn redo(&mut self) -> Task<Message> {
         if self.lightbox.is_none() {
             return self.library_history(true);
         }
+        self.history_step(true)
+    }
+
+    /// Undo or redo one edit on the open photo. The step is made on a clone
+    /// of the live stack and saved; the live stack changes only when the
+    /// store saved it, else the clone is held as the unsaved edit. Refused
+    /// while an edit is already unsaved.
+    fn history_step(&mut self, redo: bool) -> Task<Message> {
+        if self.blocked_by_unsaved() {
+            return Task::none();
+        }
         let Some(lb) = self.lightbox.as_mut() else {
             return Task::none();
         };
-        let Ok(stack) = lb.stack.as_mut() else {
+        let Some(mut candidate) = lb.live_candidate() else {
             return Task::none();
         };
-        if lb.drag.is_some() {
+        if redo && lb.drag.is_some() {
             // An unreleased drag is a new edit, which would clear the redo
             // history; redo is offered only once it is released.
             lb.status = "Nothing to redo".into();
             return Task::none();
         }
-        let path = &self.config.entries[lb.index].path;
-        lb.status = match stack.redo() {
-            Ok(None) => "Nothing to redo".into(),
-            Err(e) => format!("Could not redo: {e}"),
-            Ok(Some(a)) => match self.config.edits.save(path, stack) {
-                Ok(()) => {
-                    lb.edited = true;
-                    format!("Redid {}", a.op.kind().key())
-                }
-                Err(e) => format!("Redid {}, but could not save: {e}", a.op.kind().key()),
-            },
+        let (verb, past, r) = if redo {
+            ("redo", "Redid", candidate.redo())
+        } else {
+            ("undo", "Undid", candidate.undo())
         };
-        learn_effects(
-            &mut lb.grain_seed,
-            &mut lb.tint,
-            &mut lb.filter,
-            &mut lb.focal,
-            &mut lb.grad_colour,
-            &mut lb.grad,
-            stack,
-        );
-        learn_blurs(&mut lb.soft, &mut lb.glow, stack);
-        let (i, t) = (lb.index, turns_of(stack));
-        (self.turns[i], self.turns_known[i]) = (t, true);
-        resync_crop(&mut lb.crop, &mut lb.crop_grab, stack);
+        match r {
+            Ok(None) => lb.status = format!("Nothing to {verb}"),
+            Err(e) => lb.status = format!("Could not {verb}: {e}"),
+            Ok(Some(kind)) => {
+                let path = self.config.entries[lb.index].path.clone();
+                lb.land(
+                    self.config.edits.as_ref(),
+                    path,
+                    candidate,
+                    format!("{past} {}", kind.key()),
+                    &format!("the {verb}"),
+                );
+            }
+        }
+        self.sync_controls();
         self.render()
     }
 
@@ -3769,9 +4259,12 @@ impl Gallery {
         let Some(i) = self.selected.filter(|_| !self.several()) else {
             return Task::none();
         };
-        let Some(Ok(stack)) = self.picked.as_mut() else {
+        let Some(Ok(live)) = self.picked.as_mut() else {
             return Task::none();
         };
+        // The step is made on a clone; the picked stack is replaced only once
+        // the store has saved it.
+        let mut stack = live.clone();
         let (verb, r) = if redo {
             ("Redid", stack.redo())
         } else {
@@ -3780,16 +4273,23 @@ impl Gallery {
         self.status = match r {
             Ok(None) => format!("Nothing to {}", if redo { "redo" } else { "undo" }),
             Err(e) => format!("Could not {}: {e}", if redo { "redo" } else { "undo" }),
-            Ok(Some(a)) => match self.config.edits.save(&self.config.entries[i].path, stack) {
-                Ok(()) => format!(
-                    "{verb} {} on {}",
-                    a.op.kind().key(),
-                    self.config.entries[i].caption
+            Ok(Some(a)) => match self.config.edits.save(&self.config.entries[i].path, &stack) {
+                Ok(()) => {
+                    *live = stack;
+                    format!(
+                        "{verb} {} on {}",
+                        a.op.kind().key(),
+                        self.config.entries[i].caption
+                    )
+                }
+                Err(e) => format!(
+                    "Could not save the {}: {e}. The {} change was not kept",
+                    if redo { "redo" } else { "undo" },
+                    a.op.kind().key()
                 ),
-                Err(e) => format!("{verb} {}, but could not save: {e}", a.op.kind().key()),
             },
         };
-        let t = turns_of(stack);
+        let t = turns_of(live);
         (self.turns[i], self.turns_known[i]) = (t, true);
         self.refresh_thumb(i);
         Task::none()
@@ -3802,12 +4302,19 @@ impl Gallery {
             return (Err(ONE_AT_A_TIME), Err(ONE_AT_A_TIME));
         }
         let (undo, redo) = match (&self.lightbox, &self.picked) {
-            (Some(lb), _) => match &lb.stack {
-                Ok(s) => (
+            (Some(lb), _) => match lb.shown_stack() {
+                Some(s) => (
                     !s.journal_is_empty() || lb.drag.is_some(),
                     !s.redo_is_empty() && lb.drag.is_none(),
                 ),
-                Err(_) => {
+                // A version 2 record keeps its journal private, so undo is
+                // offered while it holds an op and redo whenever nothing is
+                // being dragged; a step with nothing behind it says so.
+                None if lb.float().is_some() => (
+                    lb.float().is_some_and(|f| !f.is_empty()) || lb.drag.is_some(),
+                    lb.drag.is_none(),
+                ),
+                None => {
                     return (
                         Err("Editing is off for this photo"),
                         Err("Editing is off for this photo"),
@@ -3841,6 +4348,9 @@ impl Gallery {
         };
         if self.lightbox.is_some() {
             self.commit();
+            if self.blocked_by_unsaved() {
+                return Task::none();
+            }
             let Some(lb) = self.lightbox.as_mut() else {
                 return Task::none();
             };
@@ -3848,15 +4358,18 @@ impl Gallery {
             let Ok(stack) = lb.stack.as_mut() else {
                 return Task::none();
             };
-            let (status, saved) = turn(
-                stack,
-                step,
-                self.config.edits.as_ref(),
-                &self.config.entries[i].path,
-            );
+            let path = self.config.entries[i].path.clone();
+            let (status, saved, failed) = turn(stack, step, self.config.edits.as_ref(), &path);
             lb.status = status;
             lb.edited |= saved;
-            let t = turns_of(stack);
+            if let Some((candidate, error)) = failed {
+                lb.unsaved = Some(Unsaved {
+                    candidate: Candidate::V1(candidate),
+                    path,
+                    error,
+                });
+            }
+            let t = lb.shown_stack().map_or(0, turns_of);
             (self.turns[i], self.turns_known[i]) = (t, true);
             return self.render();
         }
@@ -3869,13 +4382,17 @@ impl Gallery {
         let Some(Ok(stack)) = self.picked.as_mut() else {
             return Task::none();
         };
-        self.status = turn(
+        // A failed save leaves the picked stack as it was and says so.
+        let (status, _, failed) = turn(
             stack,
             step,
             self.config.edits.as_ref(),
             &self.config.entries[i].path,
-        )
-        .0;
+        );
+        self.status = match failed {
+            Some(_) => status.replace(". Retry or Discard it", ". The turn was not kept"),
+            None => status,
+        };
         let t = turns_of(stack);
         (self.turns[i], self.turns_known[i]) = (t, true);
         self.refresh_thumb(i);
@@ -4522,6 +5039,15 @@ impl Gallery {
         let Key::Named(named) = key else {
             return Task::none();
         };
+        // While an edit is unsaved, Enter is Retry and Delete is Discard; the
+        // other keys fall through to their handlers, which refuse to leave.
+        if self.unsaved_open() && self.menu.is_none() {
+            match named {
+                Named::Enter => return self.retry_unsaved(),
+                Named::Delete => return self.discard_unsaved(),
+                _ => {}
+            }
+        }
         // An open menu is consulted first: it takes Escape, the arrows and
         // Enter before the open photo or the grid does.
         if self.menu.is_some() {
@@ -4639,6 +5165,9 @@ impl Gallery {
     /// Move the selection, or the lightbox, by `delta` through the shown
     /// photos. A current photo the filter hides starts from the first shown.
     fn step(&mut self, delta: isize) -> Task<Message> {
+        if self.blocked_by_unsaved() {
+            return Task::none();
+        }
         let n = self.shown.len();
         if n == 0 {
             return Task::none();
@@ -4744,6 +5273,14 @@ impl Gallery {
     }
 
     fn open(&mut self, index: usize) -> Task<Message> {
+        // Opening a photo replaces the lightbox, which would drop an edit the
+        // store refused; it waits for Retry or Discard. A drag not yet
+        // released is saved first, as `open_lightbox` would, so a refusal of
+        // that save is seen here, before anything is replaced.
+        self.commit();
+        if self.blocked_by_unsaved() {
+            return Task::none();
+        }
         let (serial, path) = self.open_lightbox(index);
         let (tx, rx) = oneshot::channel();
         let loader = self.config.loader.clone();
@@ -4773,23 +5310,42 @@ impl Gallery {
         self.serial += 1;
         let serial = self.serial;
         let path = self.config.entries[index].path.clone();
-        let stack = self.config.edits.load(&path);
-        let status = match &stack {
-            Ok(_) => String::new(),
-            Err(e) => format!("Editing is off for this photo: {e}"),
+        // The stored record decides the version. A version 2 record is held
+        // as the live editable record (`v2`) and the version 1 `stack` stays
+        // an error, so the version 1 only tools stay off. A version 3 record is
+        // also held in `v2`, but `Lightbox::float()` yields nothing for it, so
+        // the sliders and every save stay off; its preview renders through
+        // the planned path, which accepts version 3. A version 1 record, or
+        // any record the store cannot read, loads as before.
+        let (stack, v2) = match self.config.edits.load_record(&path) {
+            Ok(fotella_edit::StackRecord::V1(s)) => (Ok(s), None),
+            Ok(r @ fotella_edit::StackRecord::V2(_)) => (
+                Err("render version 2: the version 1 tools are off for this record".to_string()),
+                Some(r),
+            ),
+            Ok(r @ fotella_edit::StackRecord::V3(_)) => (
+                Err("render version 3: the version 1 tools and the sliders are off for this record".to_string()),
+                Some(r),
+            ),
+            Err(_) => (self.config.edits.load(&path), None),
+        };
+        // Film grain is seeded from the stored record's identity: the
+        // path-derived one for version 1 (frozen bytes) and the content-derived
+        // one for version 2 and 3, so a folder move keeps their grain.
+        let source_id = match &v2 {
+            Some(r) => fotella_edit::source_identity(r, &path),
+            None => fotella_edit::source_fingerprint(&path),
+        }
+        .unwrap_or(0);
+        let status = match (&stack, &v2) {
+            (Ok(_), _) => String::new(),
+            (Err(_), Some(fotella_edit::StackRecord::V3(_))) => V3_READ_ONLY_NOTE.to_string(),
+            (Err(_), Some(_)) => V2_EDITING_NOTE.to_string(),
+            (Err(e), None) => format!("Editing is off for this photo: {e}"),
         };
         if let Ok(s) = &stack {
             self.learn_turns(index, s);
         }
-        // A version 1 stack loads as before. Only a record `load` refused is
-        // read again, and kept if it is version 2.
-        let v2 = match &stack {
-            Ok(_) => None,
-            Err(_) => match self.config.edits.load_record(&path) {
-                Ok(r @ fotella_edit::StackRecord::V2(_)) => Some(r),
-                _ => None,
-            },
-        };
         self.picked = Some(stack.clone());
         // Stepping to the next photo keeps the tab, as Picasa does, and the
         // effect showing and its tint and filter colours.
@@ -4843,9 +5399,10 @@ impl Gallery {
             proxies: Vec::new(),
             stack,
             v2,
+            unsaved: None,
             drag: None,
             grain_seed,
-            source_id: fotella_edit::source_fingerprint(&path).unwrap_or(0),
+            source_id,
             tint,
             filter,
             focal,
@@ -4888,6 +5445,11 @@ impl Gallery {
         // Leaving the photo leaves no menu open over the library.
         (self.menu, self.menu_cursor) = (None, None);
         self.commit();
+        // Closing drops the lightbox, and with it an edit the store refused
+        // (including a drag whose commit just failed): stay until resolved.
+        if self.blocked_by_unsaved() {
+            return Task::none();
+        }
         let Some(lb) = self.lightbox.take() else {
             return Task::none();
         };
@@ -5262,27 +5824,38 @@ fn date_label(date: Option<SystemTime>) -> String {
     format!("{} {day}, {year}", MONTHS[(month - 1) as usize])
 }
 
-/// Turn `stack` by `step` clockwise quarter turns and save it. The status line,
-/// and whether the turn was saved.
+/// Turn `stack` by `step` clockwise quarter turns and save it. The turn is made
+/// on a clone and `stack` is replaced only when the store saved it. The status
+/// line, whether the turn was saved, and, if the store refused it, the clone
+/// that holds the turn with the error.
 fn turn(
     stack: &mut EditStack,
     step: u8,
     edits: &dyn EditStore,
     path: &std::path::Path,
-) -> (String, bool) {
+) -> (String, bool, Option<(EditStack, String)>) {
     let to = Rotate::from_quarter_turns(i64::from(turns_of(stack) + step));
-    match stack.set(Op::Rotate(to)) {
-        Err(e) => (format!("Could not rotate: {e}"), false),
-        Ok(_) => match edits.save(path, stack) {
-            Ok(()) => (
-                format!(
-                    "Rotated {} to {} degrees",
-                    file_name(path),
-                    u16::from(to.quarter_turns()) * 90
-                ),
-                true,
+    let mut candidate = stack.clone();
+    match candidate.set(Op::Rotate(to)) {
+        Err(e) => (format!("Could not rotate: {e}"), false, None),
+        Ok(_) => match edits.save(path, &candidate) {
+            Ok(()) => {
+                *stack = candidate;
+                (
+                    format!(
+                        "Rotated {} to {} degrees",
+                        file_name(path),
+                        u16::from(to.quarter_turns()) * 90
+                    ),
+                    true,
+                    None,
+                )
+            }
+            Err(e) => (
+                format!("Could not save the rotation: {e}. Retry or Discard it"),
+                false,
+                Some((candidate, e)),
             ),
-            Err(e) => (format!("Could not save the rotation: {e}"), false),
         },
     }
 }
@@ -5374,7 +5947,7 @@ fn value_of(lb: &Lightbox, kind: OpKind) -> f32 {
     lb.drag
         .clone()
         .filter(|d| d.kind() == kind)
-        .or_else(|| lb.stack.as_ref().ok()?.get(kind))
+        .or_else(|| lb.shown_get(kind))
         .as_ref()
         .and_then(scalar_of)
         .or_else(|| kind.identity())
@@ -7816,6 +8389,269 @@ mod tests {
         .0
     }
 
+    /// A store whose saves fail while `failing` is set, so one test can fail a
+    /// save and then let the same candidate succeed on Retry. It keeps the last
+    /// saved version 1 stack, or the last saved version 2 record when `v2` is
+    /// set (then `load` refuses, as the sidecar reader does for version 2).
+    struct Flaky {
+        failing: std::sync::atomic::AtomicBool,
+        v2: bool,
+        saved: std::sync::Mutex<EditStack>,
+        saved_record: std::sync::Mutex<fotella_edit::FloatStack>,
+    }
+    impl Flaky {
+        fn new(v2: bool) -> Arc<Flaky> {
+            Arc::new(Flaky {
+                failing: false.into(),
+                v2,
+                saved: Default::default(),
+                saved_record: Default::default(),
+            })
+        }
+        fn fail(&self, on: bool) {
+            self.failing.store(on, std::sync::atomic::Ordering::SeqCst);
+        }
+        fn attempt(&self) -> Result<(), String> {
+            if self.failing.load(std::sync::atomic::Ordering::SeqCst) {
+                Err("disk full".into())
+            } else {
+                Ok(())
+            }
+        }
+        fn exposure(&self) -> Option<Op> {
+            if self.v2 {
+                self.saved_record.lock().unwrap().get(OpKind::Exposure)
+            } else {
+                self.saved.lock().unwrap().get(OpKind::Exposure)
+            }
+        }
+    }
+    impl EditStore for Flaky {
+        fn load(&self, _: &std::path::Path) -> Result<EditStack, String> {
+            if self.v2 {
+                Err("render version 2: no version 1 stack to edit".into())
+            } else {
+                Ok(self.saved.lock().unwrap().clone())
+            }
+        }
+        fn load_record(&self, p: &std::path::Path) -> Result<fotella_edit::StackRecord, String> {
+            if self.v2 {
+                Ok(fotella_edit::StackRecord::V2(self.saved_record.lock().unwrap().clone()))
+            } else {
+                self.load(p).map(fotella_edit::StackRecord::V1)
+            }
+        }
+        fn save(&self, _: &std::path::Path, s: &EditStack) -> Result<(), String> {
+            self.attempt()?;
+            *self.saved.lock().unwrap() = s.clone();
+            Ok(())
+        }
+        fn save_record(&self, _: &std::path::Path, r: &fotella_edit::StackRecord) -> Result<(), String> {
+            self.attempt()?;
+            match r {
+                fotella_edit::StackRecord::V2(f) => *self.saved_record.lock().unwrap() = f.clone(),
+                fotella_edit::StackRecord::V1(_) => return Err("a version 1 record".into()),
+                fotella_edit::StackRecord::V3(_) => return Err("a version 3 record".into()),
+            }
+            Ok(())
+        }
+        fn export(
+            &self,
+            _: &std::path::Path,
+            _: &EditStack,
+            _: MetadataChoice,
+        ) -> Result<PathBuf, String> {
+            Err("no export in this test".into())
+        }
+    }
+
+    /// Three photos over `store`.
+    fn three_photos(store: Arc<dyn EditStore>) -> Config {
+        Config {
+            title: String::new(),
+            entries: ["a.png", "b.png", "c.png"]
+                .map(|n| Entry { path: n.into(), caption: n.into() })
+                .to_vec(),
+            folders: Vec::new(),
+            loader: Arc::new(Budgeted(std::sync::Mutex::new(64))),
+            edits: store,
+            workers: 1,
+            smoke: false,
+            root: None,
+            edit_script: Vec::new(),
+            prefs_path: None,
+            performance: Performance::default(),
+            window: None,
+            snapshot: None,
+            display: None,
+        }
+    }
+
+    /// Photo 1 of 3 open, with an exposure edit the failing store refused.
+    fn refused_edit(store: &Arc<Flaky>) -> Harness {
+        let mut h = Harness::new(three_photos(store.clone()));
+        h.open(1);
+        assert_eq!(h.lightbox_index(), Some(1));
+        store.fail(true);
+        h.set_exposure(0.5);
+        assert!(h.is_dirty(), "the refused save is held: {}", h.status());
+        h
+    }
+
+    #[test]
+    fn a_refused_save_blocks_every_way_off_the_photo_until_retry() {
+        let store = Flaky::new(false);
+        let mut h = refused_edit(&store);
+        assert_eq!(h.saved_exposure_live(), Some(0.0), "the live stack is the last saved one");
+        assert_eq!(h.exposure_shown(), Some(0.5), "the lightbox shows the held edit");
+        for named in [Named::ArrowLeft, Named::ArrowRight, Named::Space, Named::Escape] {
+            h.key(named);
+            assert_eq!(h.lightbox_index(), Some(1), "{named:?} stays on the photo");
+            assert!(h.is_dirty(), "{named:?} keeps the candidate");
+            assert_eq!(h.exposure_shown(), Some(0.5), "{named:?} keeps the candidate");
+        }
+        // Further edits are refused too, and leave the held candidate alone.
+        h.set_exposure(0.9);
+        assert_eq!(h.exposure_shown(), Some(0.5));
+        // Retry while the store still fails keeps the choice open.
+        h.retry();
+        assert!(h.is_dirty());
+        assert_eq!(h.saved_exposure_live(), Some(0.0));
+        // Retry with the store fixed saves the same candidate.
+        store.fail(false);
+        h.retry();
+        assert!(!h.is_dirty());
+        assert_eq!(h.saved_exposure_live(), Some(0.5));
+        assert_eq!(store.exposure(), Some(Op::Exposure(0.5)), "the store holds the candidate");
+        h.key(Named::ArrowRight);
+        assert_eq!(h.lightbox_index(), Some(2), "navigation works once resolved");
+        h.key(Named::Escape);
+        assert_eq!(h.lightbox_index(), None);
+    }
+
+    #[test]
+    fn discard_reverts_to_the_last_saved_exposure_and_frees_navigation() {
+        let store = Flaky::new(false);
+        let mut h = Harness::new(three_photos(store.clone()));
+        h.open(1);
+        h.set_exposure(0.25);
+        assert!(!h.is_dirty());
+        assert_eq!(store.exposure(), Some(Op::Exposure(0.25)));
+        store.fail(true);
+        h.set_exposure(0.75);
+        assert!(h.is_dirty());
+        assert_eq!(h.saved_exposure_live(), Some(0.25));
+        h.key(Named::ArrowLeft);
+        assert_eq!(h.lightbox_index(), Some(1));
+        h.discard();
+        assert!(!h.is_dirty());
+        assert_eq!(h.saved_exposure_live(), Some(0.25));
+        assert_eq!(h.exposure_shown(), Some(0.25));
+        assert_eq!(store.exposure(), Some(Op::Exposure(0.25)), "the refused edit never reached the store");
+        h.key(Named::ArrowLeft);
+        assert_eq!(h.lightbox_index(), Some(0), "navigation works after Discard");
+    }
+
+    #[test]
+    fn exit_waits_for_the_choice_and_then_completes() {
+        for (via_menu, retry) in [(true, true), (false, true), (true, false), (false, false)] {
+            let store = Flaky::new(false);
+            let mut h = refused_edit(&store);
+            if via_menu {
+                h.menu_exit();
+            } else {
+                h.window_close();
+            }
+            assert!(!h.exit_issued(), "menu={via_menu}: the exit waits");
+            assert!(h.is_dirty(), "menu={via_menu}");
+            assert_eq!(h.lightbox_index(), Some(1));
+            // A second close request changes nothing.
+            h.window_close();
+            assert!(!h.exit_issued());
+            if retry {
+                h.retry();
+                assert!(!h.exit_issued(), "a failing Retry does not exit");
+                store.fail(false);
+                h.retry();
+                assert_eq!(store.exposure(), Some(Op::Exposure(0.5)), "the edit was saved before exit");
+            } else {
+                h.discard();
+            }
+            assert!(h.exit_issued(), "menu={via_menu} retry={retry}: the choice completes the exit");
+        }
+    }
+
+    #[test]
+    fn exit_with_nothing_unsaved_is_immediate() {
+        let store = Flaky::new(false);
+        let mut h = Harness::new(three_photos(store.clone()));
+        h.open(1);
+        h.set_exposure(0.5);
+        assert!(!h.is_dirty());
+        h.window_close();
+        assert!(h.exit_issued());
+    }
+
+    #[test]
+    fn exit_with_an_unreleased_drag_whose_final_save_fails_stays_open() {
+        let store = Flaky::new(false);
+        let (mut g, _) = Gallery::new(three_photos(store.clone()));
+        let _ = g.open(1);
+        let _ = g.update(Message::Slide(OpKind::Exposure, 0.5));
+        store.fail(true);
+        let _ = g.update(Message::Exit);
+        assert!(!g.exit_issued, "the final commit failed");
+        assert!(g.unsaved_open());
+        store.fail(false);
+        let _ = g.update(Message::RetrySave);
+        assert!(g.exit_issued);
+        assert_eq!(store.exposure(), Some(Op::Exposure(0.5)));
+    }
+
+    #[test]
+    fn undo_and_rotate_with_a_refused_save_keep_the_last_saved_stack() {
+        let store = Flaky::new(false);
+        let (mut g, _) = Gallery::new(three_photos(store.clone()));
+        let _ = g.open(1);
+        let _ = g.update(Message::Slide(OpKind::Exposure, 0.5));
+        let _ = g.update(Message::Commit);
+        store.fail(true);
+        let _ = g.update(Message::Undo);
+        assert!(g.unsaved_open(), "{}", g.lightbox.as_ref().unwrap().status);
+        let live = |g: &Gallery| g.lightbox.as_ref().unwrap().stack.as_ref().unwrap().get(OpKind::Exposure);
+        assert_eq!(live(&g), Some(Op::Exposure(0.5)), "the live stack is still the saved one");
+        let _ = g.update(Message::DiscardUnsaved);
+        let _ = g.rotate(RotateDir::Right);
+        assert!(g.unsaved_open(), "a refused rotation is held");
+        assert_eq!(turns_of(g.lightbox.as_ref().unwrap().stack.as_ref().unwrap()), 0);
+        let _ = g.update(Message::DiscardUnsaved);
+        assert_eq!(g.turns[1], 0);
+    }
+
+    #[test]
+    fn a_version_2_record_edits_and_saves_through_save_record() {
+        let store = Flaky::new(true);
+        let mut h = Harness::new(three_photos(store.clone()));
+        h.open(0);
+        assert!(h.record_is_v2_editable());
+        h.set_exposure(0.4);
+        assert!(!h.is_dirty(), "{}", h.status());
+        assert_eq!(h.saved_exposure_live(), Some(0.4));
+        assert_eq!(store.exposure(), Some(Op::Exposure(0.4)), "save_record received the V2 exposure");
+        // A refused V2 save is held and blocks the way off like a V1 one.
+        store.fail(true);
+        h.set_exposure(0.8);
+        assert!(h.is_dirty());
+        h.key(Named::ArrowRight);
+        assert_eq!(h.lightbox_index(), Some(0));
+        assert_eq!(h.saved_exposure_live(), Some(0.4));
+        store.fail(false);
+        h.retry();
+        assert!(!h.is_dirty());
+        assert_eq!(store.exposure(), Some(Op::Exposure(0.8)));
+        assert_eq!(h.saved_exposure_live(), Some(0.8));
+    }
+
     /// A store whose saved record is version 2. `load` refuses it, as the
     /// sidecar reader does, so the lightbox opens with no editable stack;
     /// each export entry point records that it was called.
@@ -8069,6 +8905,7 @@ mod tests {
                 effects: Vec::new(),
                 proxy: None,
                 nodes: Default::default(),
+                stage: None,
             })),
         ));
         assert_eq!(width(g.strip_thumb(lb(&g), 0)), Some(7), "the preview");
@@ -8118,6 +8955,7 @@ mod tests {
                 effects: vec![(tile, px(5))],
                 proxy: None,
                 nodes: Default::default(),
+                stage: None,
             })),
         ));
         let lb = g.lightbox.as_ref().unwrap();
@@ -8156,6 +8994,62 @@ mod tests {
         }
     }
 
+    /// A store whose saved record is version 3, counting every save attempt of
+    /// either kind so a test can prove none happened.
+    struct StoredVersion3 {
+        record: fotella_edit::StackRecord,
+        saves: std::sync::atomic::AtomicUsize,
+        record_saves: std::sync::atomic::AtomicUsize,
+    }
+    impl EditStore for StoredVersion3 {
+        fn load(&self, _: &std::path::Path) -> Result<EditStack, String> {
+            Err("render version 3: no version 1 stack to edit".into())
+        }
+        fn load_record(&self, _: &std::path::Path) -> Result<fotella_edit::StackRecord, String> {
+            Ok(self.record.clone())
+        }
+        fn save(&self, _: &std::path::Path, _: &EditStack) -> Result<(), String> {
+            self.saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err("no save in this test".into())
+        }
+        fn save_record(&self, _: &std::path::Path, _: &fotella_edit::StackRecord) -> Result<(), String> {
+            self.record_saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err("no save in this test".into())
+        }
+        fn export(&self, _: &std::path::Path, _: &EditStack, _: MetadataChoice) -> Result<PathBuf, String> {
+            Err("no export in this test".into())
+        }
+    }
+
+    /// A version 3 record opens read only: the lightbox names why, offers no
+    /// editable stack or live candidate, and a slider move and its commit
+    /// reach neither save path.
+    #[test]
+    fn a_version_3_record_opens_read_only_and_is_never_saved() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let store = Arc::new(StoredVersion3 {
+            record: fotella_edit::StackRecord::V3(
+                fotella_edit::FinalCropStack::from_ops([Op::Exposure(0.5)]).unwrap(),
+            ),
+            saves: Default::default(),
+            record_saves: Default::default(),
+        });
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        let lb = g.lightbox.as_ref().expect("the lightbox opens");
+        assert_eq!(lb.status, V3_READ_ONLY_NOTE);
+        assert!(!lb.editable(), "a version 3 record is not editable");
+        assert!(lb.live_candidate().is_none(), "no live candidate to change");
+
+        let _ = g.update(Message::Slide(OpKind::Exposure, 0.8));
+        let _ = g.update(Message::Commit);
+        let lb = g.lightbox.as_ref().unwrap();
+        assert!(lb.drag.is_none(), "the slider move started no edit");
+        assert_eq!(lb.status, V3_READ_ONLY_NOTE);
+        assert_eq!(store.saves.load(SeqCst), 0, "save was never called");
+        assert_eq!(store.record_saves.load(SeqCst), 0, "save_record was never called");
+    }
+
     /// Integration row clause 1: the lightbox's version 2 preview runs through
     /// the instrumented executor under the application's governor, and the
     /// backend report the user sees names that run. The lightbox's real render
@@ -8190,7 +9084,7 @@ mod tests {
                 source: None,
         };
         let lb = g.lightbox.as_mut().unwrap();
-        assert!(lb.stack.is_err(), "editing stays off for a version 2 record");
+        assert!(lb.stack.is_err(), "the version 1 stack stays off for a version 2 record, which lb.v2 holds");
         lb.base = Some(Arc::new(base));
 
         let before = fotella_edit::last_run_id();

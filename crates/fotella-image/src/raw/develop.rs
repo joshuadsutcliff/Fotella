@@ -18,8 +18,8 @@
 //!    then each channel clipped at `1.0`, so a saturated photosite stays white
 //!    instead of turning magenta (dcraw's clip mode; highlight reconstruction is
 //!    later work).
-//! 3. Demosaic: bilinear on a 2x2 CFA. Each missing colour is the mean of the
-//!    same-colour samples in the 3x3 neighbourhood that lie inside the frame.
+//! 3. Demosaic: bilinear on a 2x2 CFA, or a 5x5 same-colour mean on a 6x6 CFA. Each missing colour is the mean of the
+//!    same-colour samples in the neighbourhood that lie inside the frame.
 //!    A `LinearRaw` frame is already three samples per pixel and skips this.
 //! 4. Camera to working space: one stored 3x3 matrix taking white-balanced
 //!    camera RGB to linear Rec.709 D65 (see "The matrix" below). RGB may leave
@@ -124,6 +124,8 @@ pub enum Demosaic {
     Bilinear,
     /// The frame was already three samples per pixel (`LinearRaw`).
     NotNeeded,
+    /// 5x5 same-colour mean on a 6x6 X-Trans CFA.
+    XTransMean,
 }
 
 /// Where a recipe's white balance came from.
@@ -198,7 +200,7 @@ pub struct RawDevelopRecipe {
 ///
 /// Refuses a frame that fails [`RawFrame::validate`] or whose levels do not
 /// index its layout ([`DevelopError::Inconsistent`]), and a frame this develop
-/// does not handle ([`DevelopError::Unsupported`]): a CFA that is not 2x2 or
+/// does not handle ([`DevelopError::Unsupported`]): a CFA that is neither 2x2 nor 6x6 or
 /// uses a fourth colour, a monochrome sensor, a 4x3 matrix, or no matrix.
 pub fn plan(frame: &RawFrame, decoder: &str) -> Result<RawDevelopRecipe, DevelopError> {
     let kind = check_frame(frame)?;
@@ -341,7 +343,14 @@ pub fn plan(frame: &RawFrame, decoder: &str) -> Result<RawDevelopRecipe, Develop
     let cam_to_rec709 = final_matrix(&m, &n)?;
 
     let (cfa, demosaic) = match &kind {
-        Kind::Cfa(p) => (p.to_vec(), Demosaic::Bilinear),
+        Kind::Cfa(p, n) => (
+            p.to_vec(),
+            if *n == 2 {
+                Demosaic::Bilinear
+            } else {
+                Demosaic::XTransMean
+            },
+        ),
         Kind::Linear => (Vec::new(), Demosaic::NotNeeded),
     };
     Ok(RawDevelopRecipe {
@@ -406,9 +415,9 @@ pub fn develop(frame: &RawFrame, recipe: &RawDevelopRecipe) -> Result<LinearImag
             )));
         }
         let (idx, colour) = match &kind {
-            Kind::Cfa(p) => {
+            Kind::Cfa(p, n) => {
                 let (x, y) = (i % w, i / w);
-                let pos = (y % 2) * 2 + (x % 2);
+                let pos = (y % n) * n + (x % n);
                 (pos, p[pos] as usize)
             }
             Kind::Linear => (i % channels, i % channels),
@@ -433,7 +442,7 @@ pub fn develop(frame: &RawFrame, recipe: &RawDevelopRecipe) -> Result<LinearImag
         for x in 0..ow {
             let (sx, sy) = source_of(recipe.orientation, x, y, w, h);
             let rgb = match &kind {
-                Kind::Cfa(p) => cfa_pixel(&plane, w, h, p, sx, sy),
+                Kind::Cfa(p, n) => cfa_pixel(&plane, w, h, p, *n, sx, sy),
                 Kind::Linear => {
                     let i = (sy * w + sx) * 3;
                     [plane[i], plane[i + 1], plane[i + 2]]
@@ -472,8 +481,8 @@ const XYZ_TO_REC709: M3 = [
 
 /// What the frame's layout reduced to once checked.
 enum Kind {
-    /// A 2x2 CFA with colour indices `0..=2`, row-major.
-    Cfa([u8; 4]),
+    /// A square CFA with colour indices `0..=2`, row-major.
+    Cfa(Vec<u8>, usize),
     Linear,
 }
 
@@ -660,9 +669,9 @@ fn check_frame(frame: &RawFrame) -> Result<Kind, DevelopError> {
         .map_err(|e| DevelopError::Inconsistent(e.to_string()))?;
     let kind = match &frame.layout {
         SampleLayout::Cfa(p) => {
-            if p.width != 2 || p.height != 2 {
+            if !((p.width == 2 && p.height == 2) || (p.width == 6 && p.height == 6)) {
                 return Err(DevelopError::Unsupported(format!(
-                    "{}x{} CFA (X-Trans or other non-2x2 pattern)",
+                    "{}x{} CFA (only 2x2 and 6x6 patterns are supported)",
                     p.width, p.height
                 )));
             }
@@ -676,7 +685,7 @@ fn check_frame(frame: &RawFrame) -> Result<Kind, DevelopError> {
                     "CFA does not contain all of red, green and blue".into(),
                 ));
             }
-            Kind::Cfa([p.colors[0], p.colors[1], p.colors[2], p.colors[3]])
+            Kind::Cfa(p.colors.clone(), p.width as usize)
         }
         SampleLayout::LinearRaw => {
             if frame.channels != 3 {
@@ -697,11 +706,11 @@ fn check_frame(frame: &RawFrame) -> Result<Kind, DevelopError> {
     Ok(kind)
 }
 
-/// Level counts must be 1, or one per CFA position (4) / channel (3); per index
+/// Level counts must be 1, or one per CFA position (4 or 36) / channel (3); per index
 /// the white must exceed the black. U16 whites cannot exceed 65535.
 fn levels_ok(black: &[f32], white: &[u32], kind: &Kind, is_u16: bool) -> Result<(), String> {
     let positions = match kind {
-        Kind::Cfa(_) => 4,
+        Kind::Cfa(_, n) => n * n,
         Kind::Linear => 3,
     };
     for (name, len) in [("black", black.len()), ("white", white.len())] {
@@ -740,12 +749,18 @@ fn check_recipe(
         ));
     }
     match kind {
-        Kind::Cfa(p) => {
+        Kind::Cfa(p, n) => {
             if recipe.cfa != p[..] {
                 return bad("recipe CFA differs from the frame's".into());
             }
-            if recipe.demosaic != Demosaic::Bilinear {
-                return bad("a CFA frame needs the bilinear demosaic".into());
+            if recipe.demosaic
+                != if *n == 2 {
+                    Demosaic::Bilinear
+                } else {
+                    Demosaic::XTransMean
+                }
+            {
+                return bad("demosaic does not fit the CFA".into());
             }
         }
         Kind::Linear => {
@@ -787,23 +802,32 @@ fn source_of(orientation: u8, x: usize, y: usize, w: usize, h: usize) -> (usize,
     }
 }
 
-/// Bilinear demosaic of one pixel: the native colour is its own sample, each
-/// other colour the f32 mean of that colour's samples in the 3x3 neighbourhood
-/// inside the frame, accumulated dy = -1..=1, dx = -1..=1. A colour with no
+/// Same-colour mean demosaic of one pixel: the native colour is its own sample, each
+/// other colour the f32 mean of that colour's samples in a 3x3 or 5x5 neighbourhood
+/// inside the frame, accumulated in row-major order. A colour with no
 /// sample in range (a 1-pixel-wide frame) is 0.
-fn cfa_pixel(plane: &[f32], w: usize, h: usize, pat: &[u8; 4], x: usize, y: usize) -> [f32; 3] {
-    let native = pat[(y % 2) * 2 + (x % 2)] as usize;
+fn cfa_pixel(
+    plane: &[f32],
+    w: usize,
+    h: usize,
+    pat: &[u8],
+    n: usize,
+    x: usize,
+    y: usize,
+) -> [f32; 3] {
+    let native = pat[(y % n) * n + (x % n)] as usize;
+    let radius = if n == 2 { 1 } else { 2 };
     let mut sum = [0.0f32; 3];
     let mut count = [0u32; 3];
-    for dy in -1i64..=1 {
-        for dx in -1i64..=1 {
+    for dy in -radius..=radius {
+        for dx in -radius..=radius {
             let nx = x as i64 + dx;
             let ny = y as i64 + dy;
             if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
                 continue;
             }
             let (nx, ny) = (nx as usize, ny as usize);
-            let c = pat[(ny % 2) * 2 + (nx % 2)] as usize;
+            let c = pat[(ny % n) * n + (nx % n)] as usize;
             sum[c] += plane[ny * w + nx];
             count[c] += 1;
         }
@@ -878,8 +902,8 @@ impl<'a> RawTileSource<'a> {
 
     fn window_elems(&self, edge: u32) -> Result<usize, crate::tiled::TiledImageError> {
         match self.kind {
-            Kind::Cfa(_) => (edge as usize + 2)
-                .checked_mul(edge as usize + 2)
+            Kind::Cfa(_, n) => (edge as usize + if n == 2 { 2 } else { 4 })
+                .checked_mul(edge as usize + if n == 2 { 2 } else { 4 })
                 .ok_or(crate::tiled::TiledImageError::Overflow {
                     context: "RAW tile window",
                 }),
@@ -931,7 +955,8 @@ impl crate::tiled::TileSource for RawTileSource<'_> {
         let dx0 = tx as usize * edge_us;
         let dy0 = ty as usize * edge_us;
         match &self.kind {
-            Kind::Cfa(p) => {
+            Kind::Cfa(p, n) => {
+                let radius = if *n == 2 { 1usize } else { 2usize };
                 let (c0x, c0y) = source_of(recipe.orientation, dx0, dy0, w, h);
                 let (c1x, c1y) = source_of(
                     recipe.orientation,
@@ -942,19 +967,19 @@ impl crate::tiled::TileSource for RawTileSource<'_> {
                 );
                 let (sx_min, sx_max) = (c0x.min(c1x), c0x.max(c1x));
                 let (sy_min, sy_max) = (c0y.min(c1y), c0y.max(c1y));
-                let win_x0 = sx_min.saturating_sub(1);
-                let win_x1 = (sx_max + 1).min(w - 1);
-                let win_y0 = sy_min.saturating_sub(1);
-                let win_y1 = (sy_max + 1).min(h - 1);
+                let win_x0 = sx_min.saturating_sub(radius);
+                let win_x1 = (sx_max + radius).min(w - 1);
+                let win_y0 = sy_min.saturating_sub(radius);
+                let win_y1 = (sy_max + radius).min(h - 1);
                 let win_w = win_x1 - win_x0 + 1;
 
                 for sy in win_y0..=win_y1 {
                     let dst_row = (sy - win_y0) * win_w;
                     let src_row = sy * w;
-                    let y_mod = (sy % 2) * 2;
+                    let y_mod = (sy % n) * n;
                     for sx in win_x0..=win_x1 {
                         let s = sample_at(src_row + sx);
-                        let pos = y_mod + (sx % 2);
+                        let pos = y_mod + (sx % n);
                         let colour = p[pos] as usize;
                         let b = level(black, pos);
                         let range = level_w(white, pos) - b;
@@ -969,18 +994,18 @@ impl crate::tiled::TileSource for RawTileSource<'_> {
                     for ldx in 0..interior_w {
                         let x = dx0 + ldx;
                         let (sx, sy) = source_of(recipe.orientation, x, y, w, h);
-                        let native = p[(sy % 2) * 2 + (sx % 2)] as usize;
+                        let native = p[(sy % n) * n + (sx % n)] as usize;
                         let mut sum = [0.0f32; 3];
                         let mut count = [0u32; 3];
-                        for dy in -1i64..=1 {
-                            for dx in -1i64..=1 {
+                        for dy in -(radius as i64)..=radius as i64 {
+                            for dx in -(radius as i64)..=radius as i64 {
                                 let nx = sx as i64 + dx;
                                 let ny = sy as i64 + dy;
                                 if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
                                     continue;
                                 }
                                 let (nx, ny) = (nx as usize, ny as usize);
-                                let c = p[(ny % 2) * 2 + (nx % 2)] as usize;
+                                let c = p[(ny % n) * n + (nx % n)] as usize;
                                 sum[c] += win_plane[(ny - win_y0) * win_w + (nx - win_x0)];
                                 count[c] += 1;
                             }
@@ -1083,12 +1108,14 @@ impl Demosaic {
         match self {
             Demosaic::Bilinear => "bilinear",
             Demosaic::NotNeeded => "none",
+            Demosaic::XTransMean => "xtrans_mean_5x5",
         }
     }
     fn parse(s: &str) -> Option<Self> {
         match s {
             "bilinear" => Some(Demosaic::Bilinear),
             "none" => Some(Demosaic::NotNeeded),
+            "xtrans_mean_5x5" => Some(Demosaic::XTransMean),
             _ => None,
         }
     }
@@ -1564,13 +1591,13 @@ mod tests {
     }
 
     #[test]
-    fn four_colour_and_xtrans_are_unsupported() {
+    fn four_colour_and_malformed_cfa_are_unsupported() {
         let mut f = synth_frame(wb_for(&M_D65, XYZ_D65));
         f.layout = cfa("RGBE", 2, 2, vec![0, 1, 2, 3]);
         assert!(matches!(plan(&f, "t"), Err(DevelopError::Unsupported(m)) if m.contains("four")));
         f.layout = cfa("XTRANS", 6, 6, vec![1; 36]);
         assert!(
-            matches!(plan(&f, "t"), Err(DevelopError::Unsupported(m)) if m.contains("X-Trans"))
+            matches!(plan(&f, "t"), Err(DevelopError::Unsupported(m)) if m.contains("all of red"))
         );
         f.layout = SampleLayout::BlackIsZero;
         assert!(matches!(plan(&f, "t"), Err(DevelopError::Unsupported(m)) if m == "monochrome"));
@@ -1579,6 +1606,62 @@ mod tests {
         assert!(matches!(plan(&f, "t"), Err(DevelopError::Unsupported(_))));
         f.color_matrices.clear();
         assert!(matches!(plan(&f, "t"), Err(DevelopError::Unsupported(_))));
+    }
+
+    #[test]
+    fn xtrans_develop_round_trips_and_matches_tiled_at_all_orientations() {
+        let pattern: Vec<u8> = "GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG"
+            .bytes()
+            .map(|c| match c {
+                b'R' => 0,
+                b'G' => 1,
+                _ => 2,
+            })
+            .collect();
+        let mut f = synth_frame([1.0, 1.0, 1.0, f32::NAN]);
+        f.layout = cfa("XTRANS", 6, 6, pattern.clone());
+        f.black_levels = vec![0.0; 36];
+        f.white_levels = vec![1000; 36];
+        f.pixels = RawPixels::U16(
+            (0..f.width * f.height)
+                .map(|i| {
+                    let pos =
+                        (i as usize / f.width as usize % 6) * 6 + i as usize % f.width as usize % 6;
+                    [200, 400, 600][pattern[pos] as usize]
+                })
+                .collect(),
+        );
+        for orientation in 1..=8 {
+            f.orientation = orientation;
+            let mut recipe = plan(&f, "test").unwrap();
+            assert_eq!(recipe.demosaic, Demosaic::XTransMean);
+            let fields: HashMap<String, String> = recipe
+                .to_fields()
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+            assert_eq!(
+                RawDevelopRecipe::from_fields(|k| fields.get(k).cloned()).unwrap(),
+                recipe
+            );
+            recipe.cam_to_rec709 = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+            let full = develop(&f, &recipe).unwrap();
+            for pixel in full.pixels() {
+                assert!(
+                    close(pixel[0], 0.2) && close(pixel[1], 0.4) && close(pixel[2], 0.6),
+                    "{pixel:?}"
+                );
+            }
+            let governor = fotella_core::MemoryGovernor::new(1 << 30).unwrap();
+            let tiled = develop_tiled(&f, &recipe, 6, 1, true, &governor).unwrap();
+            assert_eq!(
+                tiled.to_linear_diagnostic().unwrap(),
+                full,
+                "orientation {orientation}"
+            );
+            drop(tiled);
+            assert!(governor.snapshot().is_settled());
+        }
     }
 
     #[test]

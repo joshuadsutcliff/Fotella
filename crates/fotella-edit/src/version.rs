@@ -69,7 +69,7 @@
 //! unsupported error plus an explicit migration, never silent new pixels.
 
 use crate::error::Result;
-use crate::op::{Op, OpKind};
+use crate::op::{CropRect, Op, OpKind, Rotate};
 use crate::record::{Applied, EditStack, ExportMetadata};
 use fotella_image::RawDevelopRecipe;
 
@@ -87,6 +87,74 @@ pub enum RenderVersion {
     V1 = 1,
     /// The linear float core. Only the ops ported to float can render.
     V2 = 2,
+    /// Linear float with straighten before the migrated final crop.
+    V3 = 3,
+}
+
+/// A v3 float record whose crop is expressed in the straightened frame.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FinalCropStack {
+    inner: FloatStack,
+}
+
+impl FinalCropStack {
+    pub fn from_ops<I: IntoIterator<Item = Op>>(ops: I) -> Result<Self> {
+        Ok(Self {
+            inner: FloatStack::from_ops(ops)?,
+        })
+    }
+
+    pub fn ops(&self) -> Vec<Op> {
+        self.inner.ops()
+    }
+
+    pub fn get(&self, kind: OpKind) -> Option<Op> {
+        self.inner.get(kind)
+    }
+
+    pub fn set(&mut self, op: Op) -> Result<Applied> {
+        self.inner.set(op)
+    }
+
+    pub fn undo(&mut self) -> Result<Option<Applied>> {
+        self.inner.undo()
+    }
+
+    pub fn redo(&mut self) -> Result<Option<Applied>> {
+        self.inner.redo()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
+    pub fn raw_develop(&self) -> Option<&RawDevelopRecipe> {
+        self.inner.raw_develop()
+    }
+
+    pub fn set_raw_develop(&mut self, recipe: Option<RawDevelopRecipe>) {
+        self.inner.set_raw_develop(recipe);
+    }
+
+    pub fn render_version(&self) -> RenderVersion {
+        RenderVersion::V3
+    }
+
+    pub(crate) fn from_inner(inner: FloatStack) -> Self {
+        Self { inner }
+    }
+
+    pub(crate) fn journal(&self) -> &[Applied] {
+        self.inner.journal()
+    }
+
+    pub(crate) fn redo_stack(&self) -> &[Applied] {
+        self.inner.redo_stack()
+    }
+
+    pub(crate) fn export_metadata(&self) -> ExportMetadata {
+        self.inner.export_metadata()
+    }
 }
 
 impl RenderVersion {
@@ -199,6 +267,8 @@ pub enum StackRecord {
     V1(EditStack),
     /// A v2 float record.
     V2(FloatStack),
+    /// A v3 float record with straighten-before-final-crop geometry.
+    V3(FinalCropStack),
 }
 
 impl StackRecord {
@@ -207,14 +277,82 @@ impl StackRecord {
         match self {
             StackRecord::V1(_) => RenderVersion::V1,
             StackRecord::V2(_) => RenderVersion::V2,
+            StackRecord::V3(_) => RenderVersion::V3,
         }
     }
 
-    /// The record grammar version: 1 for V1, 2 for V2.
+    /// The record grammar version, matched to the render version.
     pub fn schema_version(&self) -> u32 {
         match self {
             StackRecord::V1(_) => 1,
             StackRecord::V2(_) => 2,
+            StackRecord::V3(_) => 3,
         }
+    }
+}
+
+/// Explicitly migrate a v2 crop into the straightened v3 frame.
+/// Calling this on v3 is an idempotent clone; v1 must first migrate to v2.
+pub fn migrate_final_crop(record: &StackRecord, width: u32, height: u32) -> Result<StackRecord> {
+    let StackRecord::V2(stack) = record else {
+        return match record {
+            StackRecord::V3(_) => Ok(record.clone()),
+            StackRecord::V1(_) => Err(crate::error::EditError::WrongRenderVersion {
+                expected: RenderVersion::V2.as_u32(),
+                found: RenderVersion::V1.as_u32(),
+            }),
+            StackRecord::V2(_) => unreachable!(),
+        };
+    };
+    let mut migrated = stack.clone();
+    let ops = stack.ops();
+    let crop = ops.iter().find_map(|op| match op {
+        Op::Crop(rect) => Some(*rect),
+        _ => None,
+    });
+    let deg = ops.iter().find_map(|op| match op {
+        Op::Straighten(deg) => Some(*deg),
+        _ => None,
+    });
+    if let (Some(crop), Some(deg)) = (crop, deg.filter(|deg| *deg != 0.0)) {
+        let rotate = ops
+            .iter()
+            .find_map(|op| match op {
+                Op::Rotate(r) => Some(*r),
+                _ => None,
+            })
+            .unwrap_or(Rotate::None);
+        let (w, h) = match rotate {
+            Rotate::Cw90 | Rotate::Cw270 => (height, width),
+            Rotate::None | Rotate::Cw180 => (width, height),
+        };
+        migrated.set(Op::Crop(crop_after_straighten(crop, w, h, deg)))?;
+    }
+    Ok(StackRecord::V3(FinalCropStack::from_inner(migrated)))
+}
+
+fn crop_after_straighten(rect: CropRect, width: u32, height: u32, deg: f32) -> CropRect {
+    let (nw, nh) = fotella_image::float::geometry::straighten_size(width, height, deg);
+    let (sin, cos) = (deg as f64).to_radians().sin_cos();
+    let (cx, cy) = (width as f64 / 2.0, height as f64 / 2.0);
+    let (dcx, dcy) = (nw as f64 / 2.0, nh as f64 / 2.0);
+    let x0 = rect.x as f64 * width as f64;
+    let y0 = rect.y as f64 * height as f64;
+    let x1 = (rect.x + rect.w) as f64 * width as f64;
+    let y1 = (rect.y + rect.h) as f64 * height as f64;
+    let mut bounds = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+        let (dx, dy) = (x - cx, y - cy);
+        let (tx, ty) = (dx * cos - dy * sin + dcx, dx * sin + dy * cos + dcy);
+        bounds.0 = bounds.0.min(tx);
+        bounds.1 = bounds.1.min(ty);
+        bounds.2 = bounds.2.max(tx);
+        bounds.3 = bounds.3.max(ty);
+    }
+    CropRect {
+        x: (bounds.0 / nw as f64).clamp(0.0, 1.0) as f32,
+        y: (bounds.1 / nh as f64).clamp(0.0, 1.0) as f32,
+        w: ((bounds.2 - bounds.0) / nw as f64).clamp(f64::EPSILON, 1.0) as f32,
+        h: ((bounds.3 - bounds.1) / nh as f64).clamp(f64::EPSILON, 1.0) as f32,
     }
 }

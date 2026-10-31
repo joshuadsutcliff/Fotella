@@ -57,6 +57,11 @@ pub trait EditStore: Send + Sync + 'static {
     fn load_record(&self, photo: &Path) -> Result<fotella_edit::StackRecord, String> {
         self.load(photo).map(fotella_edit::StackRecord::V1)
     }
+    /// Save a record of either render version for `photo`. The default refuses.
+    fn save_record(&self, photo: &Path, record: &fotella_edit::StackRecord) -> Result<(), String> {
+        let _ = (photo, record);
+        Err("this store cannot save a version 2 record".to_string())
+    }
     /// The backend the settings request, for the store's later jobs. A store
     /// that records no backend report ignores it.
     fn set_backend(&self, _request: fotella_core::ComputeBackend) {}

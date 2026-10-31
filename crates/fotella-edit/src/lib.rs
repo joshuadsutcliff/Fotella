@@ -48,7 +48,9 @@ pub mod sidecar;
 pub mod text;
 pub mod version;
 
+pub use backend::{decode_node, record_v1, source_decode_node, Backends};
 pub use error::{EditError, Result};
+pub use execute::{execute_plan, execute_plan_with, last_run_id, Execution, ExportTarget, Output};
 pub use fotella_image::analysis_sample;
 pub use op::{
     auto_color, auto_levels, neutral_balance_from_sample, Band, Bounds, CropRect, FilmGrain,
@@ -58,12 +60,11 @@ pub use op::{
     RETOUCH_RENDER_VERSION,
 };
 pub use record::{Applied, EditStack, ExportMetadata};
-pub use backend::{decode_node, record_v1, source_decode_node, Backends};
-pub use execute::{execute_plan, execute_plan_with, last_run_id, Execution, ExportTarget, Output};
 pub use render::{
-    apply, apply_band, apply_retouch, plan_float_work, render, render_linear_diagnostic,
-    render_tiled, retouch_status, source_fingerprint, tiled_cost, Coverage, ExportShape, FloatWork,
-    FrameMap, PatchStatus, Rendered, TileGeometry,
+    apply, apply_band, apply_retouch, apply_v1_export_governed, intrinsic_source_fingerprint,
+    plan_float_work, render, render_linear_diagnostic, render_tiled, retouch_status,
+    source_fingerprint, source_identity, tiled_cost, Coverage, ExportShape, FloatWork, FrameMap,
+    LeasedV1Render, PatchStatus, Rendered, TileGeometry,
 };
 pub use sidecar::{
     edit_section, read_record, read_stack, redo_section, undo_section, write_record, write_stack,
@@ -71,4 +72,7 @@ pub use sidecar::{
     UNDO_SECTION_PREFIX,
 };
 pub use text::{font_families, resolve_family, FontResolution};
-pub use version::{FloatStack, RenderVersion, StackRecord, RENDER_VERSION_KEY, SCHEMA_VERSION_KEY};
+pub use version::{
+    migrate_final_crop, FinalCropStack, FloatStack, RenderVersion, StackRecord, RENDER_VERSION_KEY,
+    SCHEMA_VERSION_KEY,
+};

@@ -27,6 +27,7 @@
 //! are used. `--workers` overrides the file's thread count for one run.
 
 mod edits;
+mod sidecar;
 #[cfg(test)]
 mod fixtures;
 mod raw;

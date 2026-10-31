@@ -52,13 +52,16 @@
 //! geometry has cut away is reported by [`retouch_status`] and is not healed
 //! from whatever pixels happen to be nearest.
 
-use crate::backend::{cpu_node, decl, pixel_kernel, Backends, IDENTITY_RUNS_NOTHING, TILED_PATH_IS_CPU};
+use crate::backend::{
+    cpu_node, decl, pixel_kernel, Backends, IDENTITY_RUNS_NOTHING, TILED_PATH_IS_CPU,
+};
 use crate::error::{EditError, Result};
 use crate::op::{Band, CropRect, Op, OpKind, Patch, RetouchStack, Rotate};
-use fotella_core::backend::{BackendRecord, ExecutedNode, GpuMemory, NodeStage, Ran};
-use fotella_core::ComputeBackend;
 use crate::record::EditStack;
 use crate::version::{RenderVersion, StackRecord};
+use fotella_core::backend::{BackendRecord, ExecutedNode, GpuMemory, NodeStage, Ran};
+use fotella_core::ComputeBackend;
+use fotella_core::{MemoryError, MemoryGovernor, MemoryKind, MemoryLease};
 use fotella_image::float::{composite, effects, geometry, tone};
 use fotella_image::linear::LinearImage;
 use fotella_image::ops as pixel;
@@ -81,6 +84,48 @@ pub fn source_fingerprint(path: &std::path::Path) -> Option<u64> {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     Some(hash)
+}
+
+/// A move-stable identity for new versioned records.
+///
+/// This hashes the photo bytes and length in bounded chunks. The legacy
+/// [`source_fingerprint`] remains unchanged so V1 records keep their frozen,
+/// path-derived grain field.
+pub fn intrinsic_source_fingerprint(path: &std::path::Path) -> Option<u64> {
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut chunk).ok()?;
+        if read == 0 {
+            break;
+        }
+        for byte in &chunk[..read] {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    for byte in len.to_le_bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    Some(hash)
+}
+
+/// Select the grain identity from the stored render record.
+///
+/// V1 remains path-derived so existing records keep their frozen grain field.
+/// V2 and V3 use the source contents, so moving a photo does not change its
+/// grain. The app and gallery should use this in place of
+/// [`source_fingerprint`] whenever they have the record available.
+pub fn source_identity(record: &StackRecord, path: &std::path::Path) -> Option<u64> {
+    match record {
+        StackRecord::V1(_) => source_fingerprint(path),
+        StackRecord::V2(_) | StackRecord::V3(_) => intrinsic_source_fingerprint(path),
+    }
 }
 
 /// Apply `stack` to an RGBA8 buffer and return the rendered buffer with its
@@ -156,6 +201,47 @@ pub fn apply(
     );
 
     (w, h, buf)
+}
+
+/// A frozen V1 render whose memory grant stays live through output encoding.
+pub struct LeasedV1Render {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    _lease: MemoryLease,
+}
+
+/// Run the frozen V1 byte renderer only after its conservative resident peak
+/// has been admitted by the shared governor.
+///
+/// Sixteen source-sized buffers conservatively cover the input clone, the
+/// largest straighten output, replacement geometry, whole-frame blur scratch,
+/// and bounded text masks. The lease remains in the returned value, so
+/// encoding cannot overlap the render with an unaccounted resident output.
+pub fn apply_v1_export_governed(
+    stack: &EditStack,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    source_id: u64,
+    governor: &MemoryGovernor,
+) -> std::result::Result<LeasedV1Render, MemoryError> {
+    let source_bytes = u64::try_from(rgba.len()).map_err(|_| MemoryError::ArithmeticOverflow {
+        context: "V1 render source bytes",
+    })?;
+    let peak = source_bytes
+        .checked_mul(16)
+        .ok_or(MemoryError::ArithmeticOverflow {
+            context: "V1 render conservative peak",
+        })?;
+    let lease = governor.try_acquire(MemoryKind::CpuPixels, peak)?;
+    let (width, height, rgba) = apply(stack, width, height, rgba, source_id);
+    Ok(LeasedV1Render {
+        width,
+        height,
+        rgba,
+        _lease: lease,
+    })
 }
 
 /// Apply the non-geometry stages of `stack` in place to a band of whole rows.
@@ -822,7 +908,31 @@ pub fn render(
             })
         }
         StackRecord::V2(stack) => render_float(&stack.ops(), width, height, rgba, source_id),
+        StackRecord::V3(stack) => render_float_v3(&stack.ops(), width, height, rgba, source_id),
     }
+}
+
+fn render_float_v3(
+    ops: &[Op],
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    source_id: u64,
+) -> Result<Rendered> {
+    if ops.iter().any(|op| matches!(op, Op::Retouch(_))) {
+        return Err(EditError::NotInRenderVersion {
+            op: OpKind::Retouch.key(),
+            version: RenderVersion::V3.as_u32(),
+        });
+    }
+    ensure_float_kernels(
+        ops.iter()
+            .map(|op| (op.kind().key(), float_kernel_available(op))),
+    )?;
+    let image = LinearImage::from_srgb8(width, height, rgba)?;
+    let ordered = final_crop_ops(ops);
+    let out = render_float_ops(&ordered, image, source_id)?;
+    Ok(Rendered::Float(out))
 }
 
 /// The render v2 pipeline. Decode once, carry linear float through every
@@ -1088,7 +1198,10 @@ fn render_contiguous_governed(
     while i < ops.len() {
         let op = &ops[i];
         let (w, h) = (image.width(), image.height());
-        if pending.is_none() && stage == NodeStage::Preview && backends.request != ComputeBackend::Cpu {
+        if pending.is_none()
+            && stage == NodeStage::Preview
+            && backends.request != ComputeBackend::Cpu
+        {
             let run = ops[i..]
                 .iter()
                 .take_while(|op| !op.is_identity() && pixel_kernel(op).is_some())
@@ -1105,7 +1218,8 @@ fn render_contiguous_governed(
                                 backends.cost.measured_on
                             ))
                         } else {
-                            let kernels: Vec<_> = ops[i..i + run].iter().filter_map(pixel_kernel).collect();
+                            let kernels: Vec<_> =
+                                ops[i..i + run].iter().filter_map(pixel_kernel).collect();
                             gpu.run(&mut image, &kernels, governor)
                                 .map_err(|e| format!("the GPU run failed, so the CPU ran it: {e}"))
                         }
@@ -1118,8 +1232,12 @@ fn render_contiguous_governed(
                             .map(|op| decl(op, w, h, true).name)
                             .unwrap_or_default();
                         for (j, op) in ops[i..i + run].iter().enumerate() {
-                            let mut node =
-                                ExecutedNode::new(decl(op, w, h, true), stage, backends.request, Ran::Gpu);
+                            let mut node = ExecutedNode::new(
+                                decl(op, w, h, true),
+                                stage,
+                                backends.request,
+                                Ran::Gpu,
+                            );
                             node.gpu = Some(if j == 0 {
                                 GpuMemory {
                                     requested_bytes: done.requested_bytes,
@@ -1145,7 +1263,9 @@ fn render_contiguous_governed(
                 }
                 Some(reason)
             }
-            None if op.is_identity() && pixel_kernel(op).is_some() => Some(IDENTITY_RUNS_NOTHING.to_string()),
+            None if op.is_identity() && pixel_kernel(op).is_some() => {
+                Some(IDENTITY_RUNS_NOTHING.to_string())
+            }
             None => None,
         };
         let node = cpu_node(decl(op, w, h, true), stage, backends.request, reason);
@@ -1279,7 +1399,10 @@ impl FloatCost<'_> {
 
     /// The tiled job on edge `edge`: its largest halo, its peak-live leases
     /// and the most spill bytes alive at once.
-    fn tiled_schedule(&self, edge: u32) -> std::result::Result<(u32, u64, u64), fotella_core::MemoryError> {
+    fn tiled_schedule(
+        &self,
+        edge: u32,
+    ) -> std::result::Result<(u32, u64, u64), fotella_core::MemoryError> {
         use fotella_image::tiled::schedule;
         let tile = fotella_image::tiled::tile_bytes(edge);
         let frame_bytes = |w: u32, h: u32| {
@@ -1302,7 +1425,10 @@ impl FloatCost<'_> {
                 Op::Rotate(_) | Op::Crop(_) => {
                     (schedule::rotate_or_crop(edge), input + frame_bytes(ow, oh)?)
                 }
-                Op::Straighten(deg) => (schedule::straighten(edge, *deg), input + frame_bytes(ow, oh)?),
+                Op::Straighten(deg) => (
+                    schedule::straighten(edge, *deg),
+                    input + frame_bytes(ow, oh)?,
+                ),
                 Op::Sharpen(amount) => (schedule::sharpen(edge, *amount), 2 * input),
                 Op::SoftFocus(s) => {
                     if s.amount() != 0.0 {
@@ -1314,13 +1440,35 @@ impl FloatCost<'_> {
                     if g.intensity() != 0.0 {
                         halo = halo.max(schedule::glow_radius(g.radius(), w, h));
                     }
-                    (schedule::glow(edge, g.intensity(), g.radius(), w, h), 4 * input)
+                    (
+                        schedule::glow(edge, g.intensity(), g.radius(), w, h),
+                        4 * input,
+                    )
                 }
-                Op::FocalBw(f) => (if f.amount() == 0.0 { 0 } else { schedule::in_place(edge) }, input),
-                Op::GraduatedTint(g) => {
-                    (if g.amount() == 0.0 { 0 } else { schedule::in_place(edge) }, input)
-                }
-                Op::FilmGrain(g) => (if g.amount() == 0.0 { 0 } else { schedule::in_place(edge) }, input),
+                Op::FocalBw(f) => (
+                    if f.amount() == 0.0 {
+                        0
+                    } else {
+                        schedule::in_place(edge)
+                    },
+                    input,
+                ),
+                Op::GraduatedTint(g) => (
+                    if g.amount() == 0.0 {
+                        0
+                    } else {
+                        schedule::in_place(edge)
+                    },
+                    input,
+                ),
+                Op::FilmGrain(g) => (
+                    if g.amount() == 0.0 {
+                        0
+                    } else {
+                        schedule::in_place(edge)
+                    },
+                    input,
+                ),
                 Op::RedEye(r) => {
                     let idle = r.strength() == 0.0 || r.regions().is_empty();
                     (if idle { 0 } else { schedule::in_place(edge) }, input)
@@ -1379,7 +1527,11 @@ impl fotella_core::WorkCost for FloatCost<'_> {
         Ok(build.max(ops).max(export))
     }
 
-    fn proxy_peak(&self, width: u32, height: u32) -> std::result::Result<u64, fotella_core::MemoryError> {
+    fn proxy_peak(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> std::result::Result<u64, fotella_core::MemoryError> {
         let build = fotella_image::tiled::schedule::proxy_build(
             SOURCE_READ_EDGE,
             width,
@@ -1390,7 +1542,10 @@ impl fotella_core::WorkCost for FloatCost<'_> {
         Ok(build.max(ops))
     }
 
-    fn tiled(&self, edge: u32) -> std::result::Result<Option<fotella_core::TiledCost>, fotella_core::MemoryError> {
+    fn tiled(
+        &self,
+        edge: u32,
+    ) -> std::result::Result<Option<fotella_core::TiledCost>, fotella_core::MemoryError> {
         let (halo, peak_bytes, temporary_bytes) = self.tiled_schedule(edge)?;
         if halo >= edge {
             return Ok(None);
@@ -1403,14 +1558,44 @@ impl fotella_core::WorkCost for FloatCost<'_> {
     }
 }
 
-fn v2_ops(record: &StackRecord) -> Result<Vec<Op>> {
-    let StackRecord::V2(stack) = record else {
-        return Err(EditError::WrongRenderVersion {
-            expected: RenderVersion::V2.as_u32(),
-            found: record.render_version().as_u32(),
-        });
+fn final_crop_ops(ops: &[Op]) -> Vec<Op> {
+    let mut ordered = Vec::with_capacity(ops.len());
+    for kind in [OpKind::Rotate, OpKind::Straighten, OpKind::Crop] {
+        ordered.extend(ops.iter().filter(|op| op.kind() == kind).cloned());
+    }
+    ordered.extend(
+        ops.iter()
+            .filter(|op| {
+                !matches!(
+                    op.kind(),
+                    OpKind::Rotate | OpKind::Straighten | OpKind::Crop
+                )
+            })
+            .cloned(),
+    );
+    ordered
+}
+
+fn planned_float_ops(record: &StackRecord) -> Result<Vec<Op>> {
+    let ops = match record {
+        StackRecord::V2(stack) => stack.ops(),
+        StackRecord::V3(stack) => {
+            let ops = stack.ops();
+            if ops.iter().any(|op| matches!(op, Op::Retouch(_))) {
+                return Err(EditError::NotInRenderVersion {
+                    op: OpKind::Retouch.key(),
+                    version: RenderVersion::V3.as_u32(),
+                });
+            }
+            final_crop_ops(&ops)
+        }
+        StackRecord::V1(_) => {
+            return Err(EditError::WrongRenderVersion {
+                expected: RenderVersion::V2.as_u32(),
+                found: record.render_version().as_u32(),
+            });
+        }
     };
-    let ops = stack.ops();
     ensure_float_kernels(
         ops.iter()
             .map(|op| (op.kind().key(), float_kernel_available(op))),
@@ -1427,7 +1612,7 @@ pub fn plan_float_work(
     work: &FloatWork<'_>,
     governor: &fotella_core::MemoryGovernor,
 ) -> Result<fotella_core::PressureDecision> {
-    let ops = v2_ops(work.record)?;
+    let ops = planned_float_ops(work.record)?;
     let (width, height) = work.source.dimensions();
     let cost = FloatCost {
         ops,
@@ -1457,7 +1642,7 @@ pub fn plan_float_work(
 /// measured peak at any edge.
 pub fn tiled_cost(work: &FloatWork<'_>, edge: u32) -> Result<Option<fotella_core::TiledCost>> {
     use fotella_core::WorkCost;
-    let ops = v2_ops(work.record)?;
+    let ops = planned_float_ops(work.record)?;
     let (width, height) = work.source.dimensions();
     let cost = FloatCost {
         ops,
@@ -1553,7 +1738,7 @@ pub(crate) fn render_tiled_recorded(
     nodes: &mut BackendRecord,
 ) -> Result<fotella_image::tiled::TiledImage> {
     use fotella_image::tiled::schedule;
-    let ops = v2_ops(record)?;
+    let ops = planned_float_ops(record)?;
     if (image.tile_edge(), image.halo()) != (tiles.edge, tiles.halo) {
         return Err(EditError::PlanMismatch(format!(
             "frame tiles are edge {} halo {}, the plan selected edge {} halo {}",
@@ -1595,12 +1780,7 @@ pub(crate) fn render_tiled_recorded(
             Op::Crop(rect) => {
                 let (x, y, w, h) = crop_bounds(image.width(), image.height(), *rect);
                 image = fotella_image::tiled::crop_tiled(
-                    &image,
-                    x as u32,
-                    y as u32,
-                    w as u32,
-                    h as u32,
-                    governor,
+                    &image, x as u32, y as u32, w as u32, h as u32, governor,
                 )?;
             }
             Op::Straighten(deg) => {
@@ -1670,9 +1850,7 @@ pub(crate) fn render_tiled_recorded(
                 })?;
             }
             Op::Saturation(mult) => {
-                apply_pixel_local_tiled(&mut image, governor, |sub| {
-                    tone::saturation(sub, *mult)
-                })?;
+                apply_pixel_local_tiled(&mut image, governor, |sub| tone::saturation(sub, *mult))?;
             }
             Op::Sharpen(amount) => {
                 needs_halo(1)?;
@@ -1727,14 +1905,14 @@ pub(crate) fn render_tiled_recorded(
             }
             Op::Glow(g) => {
                 if g.intensity() != 0.0 {
-                    needs_halo(schedule::glow_radius(g.radius(), image.width(), image.height()))?;
+                    needs_halo(schedule::glow_radius(
+                        g.radius(),
+                        image.width(),
+                        image.height(),
+                    ))?;
                 }
-                image = fotella_image::tiled::glow_tiled(
-                    &image,
-                    g.intensity(),
-                    g.radius(),
-                    governor,
-                )?;
+                image =
+                    fotella_image::tiled::glow_tiled(&image, g.intensity(), g.radius(), governor)?;
             }
             Op::FilmGrain(g) => {
                 fotella_image::tiled::film_grain_tiled(
@@ -1765,7 +1943,7 @@ pub(crate) fn render_contiguous(
     stage: NodeStage,
     nodes: &mut BackendRecord,
 ) -> Result<fotella_image::tiled::LeasedImage> {
-    let ops = v2_ops(record)?;
+    let ops = planned_float_ops(record)?;
     render_contiguous_governed(&ops, image, source_id, governor, backends, stage, nodes)
 }
 

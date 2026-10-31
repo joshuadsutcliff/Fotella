@@ -495,7 +495,13 @@ mod tests {
                 performance: gallery::Performance::default(),
                 window: None,
                 snapshot: None,
-                display: None,
+                // As main wires it: the one governor, the platform adapter,
+                // and no GPU device (the test opens none).
+                display: Some(fotella_ui::display::DisplayConfig {
+                    governor: governor.clone(),
+                    source: Arc::from(fotella_image::display::platform_source()),
+                    gpu: Err("the test opens no GPU device".to_string()),
+                }),
             },
             0,
         )

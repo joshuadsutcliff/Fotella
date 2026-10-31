@@ -383,9 +383,9 @@ fn decode_governed(path: &Path, max_edge: u32, governor: &MemoryGovernor) -> Res
 }
 
 /// Decode `path` to display-order RGBA8 no larger than `max_edge` on either
-/// side. Smaller images are not upscaled. Outside the governor: the version
-/// 1 export path decodes through this, and stays ungoverned until Josh
-/// decides that path's policy.
+/// side. Smaller images are not upscaled. Outside the governor; the version
+/// 1 export path now decodes governed, so only tests call this.
+#[cfg(test)]
 pub fn decode(path: &Path, max_edge: u32) -> Result<Decoded, String> {
     let d = fotella_image::decode_file(path).map_err(|e| e.to_string())?;
     if d.width <= max_edge && d.height <= max_edge {

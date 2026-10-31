@@ -20,8 +20,8 @@
 //! - The tiled path runs the canonical CPU kernels.
 
 use fotella_core::backend::{
-    Backend, BackendRecord, CostModel, Determinism, ExecutedNode, NodeDecl, NodeStage, Precision, Provenance,
-    Ran, Tiling,
+    Backend, BackendRecord, CostModel, Determinism, ExecutedNode, NodeDecl, NodeStage, Precision,
+    Provenance, Ran, Tiling,
 };
 use fotella_core::ComputeBackend;
 use fotella_image::accel::{PixelAccelerator, PixelKernel};
@@ -37,7 +37,8 @@ pub const TILED_PATH_IS_CPU: &str =
     "the tiled path runs the canonical CPU kernels; GPU preview kernels run on contiguous and proxy frames";
 
 /// The reason a version 1 node ran on the CPU.
-pub const RENDER_V1_IS_CPU: &str = "render version 1 is the frozen byte path and runs only on the CPU";
+pub const RENDER_V1_IS_CPU: &str =
+    "render version 1 is the frozen byte path and runs only on the CPU";
 
 /// The reason an identity operation ran nothing on a GPU.
 pub const IDENTITY_RUNS_NOTHING: &str = "the operation is the identity, so there is nothing to run";
@@ -49,11 +50,13 @@ const NO_KERNEL_PIXEL_LOCAL: &str =
     "pixel-local and eligible for a GPU preview, but no GPU kernel is implemented for it yet";
 const NO_KERNEL_NEIGHBOURHOOD: &str =
     "eligible for a GPU preview now that the tiled CPU path exists, but no GPU kernel is implemented for it yet";
-const NO_KERNEL_GEOMETRY: &str = "geometry is canonical on the CPU; a GPU preview waits for parity tests";
+const NO_KERNEL_GEOMETRY: &str =
+    "geometry is canonical on the CPU; a GPU preview waits for parity tests";
 const NO_KERNEL_CPU_YEAR_ONE: &str = "Retouch and Text stay on the CPU in year one";
 const NO_KERNEL_POSITIONAL: &str =
     "position-dependent, and no GPU kernel is implemented for it yet";
-const NO_KERNEL_GRAIN: &str = "its seeded noise stream is defined on the CPU, and no GPU kernel reproduces it";
+const NO_KERNEL_GRAIN: &str =
+    "its seeded noise stream is defined on the CPU, and no GPU kernel reproduces it";
 
 /// The GPU kernel for `op`, when one exists.
 pub fn pixel_kernel(op: &Op) -> Option<PixelKernel> {
@@ -148,7 +151,11 @@ pub fn decl(op: &Op, width: u32, height: u32, float: bool) -> NodeDecl {
         } else {
             Some(RENDER_V1_IS_CPU)
         },
-        precision: if float { Precision::LinearF32 } else { Precision::SrgbU8 },
+        precision: if float {
+            Precision::LinearF32
+        } else {
+            Precision::SrgbU8
+        },
         tiling: if float { tiling } else { Tiling::WholeFrame },
         scratch_bytes_per_pixel: per_px,
         fixed_scratch_bytes: fixed,
@@ -222,7 +229,11 @@ pub(crate) fn cpu_node(
     request: ComputeBackend,
     reason: Option<String>,
 ) -> ExecutedNode {
-    let ran = if stage.is_export() { Ran::CpuCanonical } else { Ran::Cpu };
+    let ran = if stage.is_export() {
+        Ran::CpuCanonical
+    } else {
+        Ran::Cpu
+    };
     let mut node = ExecutedNode::new(decl, stage, request, ran);
     if request != ComputeBackend::Cpu {
         node.reason = Some(match reason {
@@ -243,7 +254,9 @@ pub fn decode_decl(raw: bool) -> NodeDecl {
     NodeDecl {
         name: if raw { "RAW decode" } else { "Decode" },
         backends: CPU_ONLY,
-        no_gpu: Some("decode is canonical on the CPU; the year-one backend table defers a GPU decode"),
+        no_gpu: Some(
+            "decode is canonical on the CPU; the year-one backend table defers a GPU decode",
+        ),
         precision: Precision::Source,
         tiling: Tiling::WholeFrame,
         scratch_bytes_per_pixel: 0,
@@ -289,10 +302,20 @@ pub fn record_v1(
             continue;
         }
         let reason = (stage != NodeStage::Export).then(|| RENDER_V1_IS_CPU.to_string());
-        record.push(cpu_node(decl(&op, width, height, false), stage, request, reason));
+        record.push(cpu_node(
+            decl(&op, width, height, false),
+            stage,
+            request,
+            reason,
+        ));
     }
     if stage == NodeStage::Export {
-        record.push(cpu_node(export_encode_decl(), NodeStage::Encode, request, None));
+        record.push(cpu_node(
+            export_encode_decl(),
+            NodeStage::Encode,
+            request,
+            None,
+        ));
     }
     record
 }

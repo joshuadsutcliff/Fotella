@@ -30,8 +30,8 @@ use fotella_core::backend::{BackendRecord, NodeStage};
 
 use crate::backend::{cpu_node, export_encode_decl, Backends};
 use crate::error::{EditError, Result};
-use crate::StackRecord;
 use crate::render::{ExportShape, TileGeometry, SOURCE_READ_EDGE};
+use crate::StackRecord;
 
 /// Where an executed full-resolution job writes.
 #[derive(Clone, Copy)]
@@ -103,7 +103,15 @@ pub fn execute_plan(
     governor: &MemoryGovernor,
     export: Option<ExportTarget<'_>>,
 ) -> Result<Execution> {
-    execute_plan_with(record, plan, source, source_id, governor, export, &Backends::cpu())
+    execute_plan_with(
+        record,
+        plan,
+        source,
+        source_id,
+        governor,
+        export,
+        &Backends::cpu(),
+    )
 }
 
 /// [`execute_plan`] with the job's backends. A full export runs the
@@ -134,7 +142,10 @@ pub fn execute_plan_with(
     }
     let mut performed = Vec::new();
     let mut relieved_bytes = 0;
-    if plan.steps.contains(&PressureStep::EvictDecodedPreviewsAndResidentThumbnails) {
+    if plan
+        .steps
+        .contains(&PressureStep::EvictDecodedPreviewsAndResidentThumbnails)
+    {
         relieved_bytes = governor.relieve_pressure();
         performed.push(PressureStep::EvictDecodedPreviewsAndResidentThumbnails);
     }
@@ -155,28 +166,42 @@ pub fn execute_plan_with(
         }));
     }
 
-    let stage = if export.is_some() { NodeStage::Export } else { NodeStage::Preview };
+    let stage = if export.is_some() {
+        NodeStage::Export
+    } else {
+        NodeStage::Preview
+    };
     let mut nodes = BackendRecord {
         run: Some(LAST_RUN.fetch_add(1, Ordering::SeqCst) + 1),
         ..Default::default()
     };
-    let encode_node = || cpu_node(export_encode_decl(), NodeStage::Encode, backends.request, None);
+    let encode_node = || {
+        cpu_node(
+            export_encode_decl(),
+            NodeStage::Encode,
+            backends.request,
+            None,
+        )
+    };
     let output = match plan.path {
         PixelPath::Contiguous => {
-            let image = fotella_image::tiled::linear_from_source(source, SOURCE_READ_EDGE, governor)?;
+            let image =
+                fotella_image::tiled::linear_from_source(source, SOURCE_READ_EDGE, governor)?;
             let rendered = crate::render::render_contiguous(
                 record, image, source_id, governor, backends, stage, &mut nodes,
             )?;
             match export {
-                Some(target) => Output::Exported(fotella_export::export_linear(
-                    rendered.image(),
-                    target.source_colour,
-                    target.format,
-                    target.path,
-                    target.metadata,
-                    governor,
-                )
-                .inspect(|_| nodes.push(encode_node()))?),
+                Some(target) => Output::Exported(
+                    fotella_export::export_linear(
+                        rendered.image(),
+                        target.source_colour,
+                        target.format,
+                        target.path,
+                        target.metadata,
+                        governor,
+                    )
+                    .inspect(|_| nodes.push(encode_node()))?,
+                ),
                 None => Output::Image(rendered),
             }
         }

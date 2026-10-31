@@ -302,6 +302,7 @@ impl Gallery {
                         .size(m.text.small)
                         .color(theme::HIST_TEXT)
                 ]
+                .extend(self.unsaved_choice(lb))
                 .spacing(m.pad * 3.0)
             )
             .padding(m.gutter),
@@ -528,7 +529,7 @@ impl Gallery {
         } else {
             format!("{v:.2}")
         };
-        let control: Element<'_, Message> = if lb.stack.is_ok() {
+        let control: Element<'_, Message> = if lb.editable() {
             slider(b.min..=b.max, v, move |v| Message::Slide(kind, v))
                 .step(0.01f32)
                 .on_release(Message::Commit)
