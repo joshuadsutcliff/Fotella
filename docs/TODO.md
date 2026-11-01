@@ -9,10 +9,7 @@ Milestones amended (2026-10-28, plan 16.7): `[1.0]` ships its desktop applicatio
 ## Release and platform (2026-10-28, plan 16.7)
 
 - [ ] [1.0] CI on every push builds and runs the tests on Windows, macOS and Linux, with `cargo deny` as 16.5 states. No platform-conditional path without a seam the other two targets compile against.
-- [ ] [1.0] Move the edit store from the legacy sidecar to a Fotella-owned, versioned sidecar per folder (doctrine, 2026-10-20; plan 16.7). Keep the lossless writer and point it at the new file; pick and record the file name.
-  - [ ] [1.0] Migration copies only Fotella's own sections (`fotella.edit:`, `fotella.undo:`, and the legacy names `sidecar.rs` reads). Atomic write, reopen and verify, idempotent retry, visible error on a conflict or an unrecognised record. Never delete, rewrite or truncate the legacy sidecar. Test an interrupted migration.
-  - [ ] [1.0] Replace `an_edit_and_its_undo_survive_a_fresh_store_and_keep_legacy_keys` in `edits.rs` with a test that a save leaves the legacy sidecar byte-identical. Keep the `faces=` assertion in `crates/fotella-catalog/tests/catalog.rs` only as a writer test of unknown keys.
-  - [ ] [1.0] Change the interface text that says edits live in the legacy sidecar (`gallery.rs`, `gallery/shell.rs`, `gallery/commands.rs`).
+- [x] [1.0] Keep edits in `.fotella.ini`, Fotella's own per-folder store. Each save reads the current store, applies one record change, publishes durably, and leaves every other file untouched. Done 2026-10-31.
 - [ ] [1.0] A versioned, installable macOS artifact (an `.app` in a disk image) with the application and the RAW worker, ad-hoc signed (`codesign -s -`), with clean-machine install and launch evidence, a test that launches the worker from the installed artifact, gate 4's artifact check, and the `rawler` notices and source offer.
 - [ ] [1.0.1] The display probing in `crates/fotella-image/src/display.rs` has macOS-only paths. Give Windows and Linux their own. First item of 1.0.1.
 - [ ] [1.0.1] Windows desktop parity: a live pass and an installable artifact with a SHA-256 manifest.

@@ -483,7 +483,7 @@ impl EditStore for SidecarEdits {
     }
 
     /// Read-modify-write of `.fotella.ini` under the folder's slot lock,
-    /// cutting the folder over first if it has not been. See `persist`.
+    /// preserving outside changes made since the cached read. See `persist`.
     fn save(&self, photo: &Path, stack: &EditStack) -> Result<(), String> {
         self.persist(photo, |ini, name| {
             fotella_edit::write_stack(ini, name, stack)
