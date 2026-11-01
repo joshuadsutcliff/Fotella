@@ -218,7 +218,7 @@ filenames must be proven separately. Recorded as an open item, not as a delivera
 
 ## 11. Cut outright
 
-the legacy app's web albums, Google Plus, Blogger, TiVo, Gmail and FTP upload, and online print ordering, all dead.
+The legacy app's web albums, Google Plus, Blogger, TiVo, Gmail and FTP upload, and online print ordering, all dead.
 Gift CDs, backup-to-disc sets and the screen saver. The legacy app's EBGM engine. Decoding `.yt`. Writing `.pmp`.
 
 The legacy app's filter library is replaced by a modern filter set, with one carve-out. The twelve filters on the

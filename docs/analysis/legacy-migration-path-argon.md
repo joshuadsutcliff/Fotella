@@ -146,6 +146,8 @@ pub fn migrate_legacy_library(
 
 Run these steps to resolve the five unknowns above.
 
+The install directory, executable, AppData directory and sidecar file names in the blocks below (`Legacy3\legacy_app.exe`, `Legacy2/db3`, `Legacy2Albums`, `legacy-sidecar`) are placeholders for the retired product's real names, which this repository does not record. Substitute the real names before running.
+
 ### Step 1: isolated Wine prefix and test assets
 
 ```bash
