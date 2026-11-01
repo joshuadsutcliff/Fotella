@@ -28,7 +28,7 @@ use crate::PHOTO_EXTENSIONS;
 /// both the name and the marker's first line, so the constant is stable.
 const EXPORT_MARKER_NAME: &str = ".fotella-exports";
 
-/// Marker name written by this product before it was renamed from Grainfold.
+/// Marker name written by this product before it was renamed to Fotella.
 /// Mirrors `fotella_export::LEGACY_EXPORT_MARKER_NAME`, duplicated for the same
 /// layering reason as the current name. Export directories that already exist on
 /// disk carry this one, so detection must accept both or every earlier export

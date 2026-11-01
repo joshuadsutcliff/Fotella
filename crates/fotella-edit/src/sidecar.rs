@@ -58,7 +58,7 @@ pub const UNDO_SECTION_PREFIX: &str = "fotella.undo:";
 /// the app and reopens can still redo (round-5 decision).
 pub const REDO_SECTION_PREFIX: &str = "fotella.redo:";
 
-/// The section prefixes this product wrote before it was renamed from Grainfold.
+/// The section prefixes this product wrote before it was renamed to Fotella.
 ///
 /// Sidecars already on disk carry these, so every read falls back to them and
 /// every write removes them once the data has moved under the current prefix. A

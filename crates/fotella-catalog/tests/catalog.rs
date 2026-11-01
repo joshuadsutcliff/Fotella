@@ -740,7 +740,7 @@ fn crlf_terminated_marker_is_detected() {
 /// the old first line. Detection must still recognise it, or every export made by
 /// an older build becomes visible to the scan and the duplicate-export bug returns.
 #[test]
-fn legacy_grainfold_marker_is_detected() {
+fn pre_rename_export_marker_is_detected() {
     let dir = tempdir();
     let exports = dir.path().join("grainfold-exports");
     fs::create_dir_all(&exports).unwrap();

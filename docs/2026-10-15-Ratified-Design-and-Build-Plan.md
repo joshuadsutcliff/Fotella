@@ -551,7 +551,7 @@ narrowed the cause without removing the remaining gate.
 | 5 | Reconcile the plan, README, vault hub, handoffs and runbook against one named current record. | H x H | Open after correction. The README scaffold claim is closed; the other stale records remain. Fable lowers impact to H x M, and Astra says this plan already names the authoritative record. |
 | 6 | Explain the 2026-10-23 SIGABRT or obtain release-build evidence that bounds it. | M x H | Open. Its native origin remains a hypothesis. |
 | 7 | Complete hands-on acceptance of user workflows on a release build. | H x M | Open. No advisor disputes the gate. |
-| 8 | Fix bundle and path identity before release and preserve deliberate Grainfold compatibility readers only. | M x H | Open after correction. Fotella writers already emit Fotella keys, which closes the live dual-prefix corruption framing. Argon disputes the original row and keeps only the bounded identity choice. |
+| 8 | Fix bundle and path identity before release and preserve deliberate pre-rename compatibility readers only. | M x H | Open after correction. Fotella writers already emit Fotella keys, which closes the live dual-prefix corruption framing. Argon disputes the original row and keeps only the bounded identity choice. |
 | 9 | Ship rawler LGPL-2.1 materials and resolve the product-name trademark question before external distribution. | M x M | Open. Astra disputes combining the verified release-material obligation with an unverified trademark claim; track them as separate checks. |
 | 10 | Prove the colour-management claim with compositor observations and export-pixel comparisons. | H x H | Open. No advisor disputes the gate. |
 | 11 | Make RAW v2 edit, reopen and export work through the ordinary user path, including the default metadata choice. | H x H | Open. Promoted into the top ten by all three in round two. |
@@ -571,7 +571,7 @@ Price native text input, IME, standard menu and shortcut behaviour for the wgpu 
 ### 17.2 Fact-sheet corrections that amend planning assumptions
 
 - Cargo.toml lists 19 workspace members.
-- The sidecar and export writers already emit Fotella keys. Grainfold readers remain as deliberate
+- The sidecar and export writers already emit Fotella keys. Pre-rename readers remain as deliberate
   compatibility paths.
 - The 18 macOS-gated files are real: 16 Rust files and 2 Cargo manifests. The manifests show target-gated
   dependencies and are not missing source modules, so both facts must stay visible.

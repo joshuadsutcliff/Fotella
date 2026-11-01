@@ -42,7 +42,7 @@ pub const EXPORT_DIR_NAME: &str = "fotella-exports";
 /// with the same name.
 pub const EXPORT_MARKER_NAME: &str = ".fotella-exports";
 
-/// Marker name written by this product before it was renamed from Grainfold.
+/// Marker name written by this product before it was renamed to Fotella.
 ///
 /// Kept so export directories created by an older build are still recognised
 /// and stay excluded from scanning. The scanner reads both names; only the

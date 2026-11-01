@@ -1093,7 +1093,7 @@ export_metadata=keep\r\n";
     );
 }
 
-/// A sidecar written before the Grainfold to Fotella rename must still load, and a
+/// A sidecar written before the rename to Fotella must still load, and a
 /// save must migrate it: the data moves under the new section prefix and the old
 /// section is retired, so the file never carries the edit history twice.
 #[test]
