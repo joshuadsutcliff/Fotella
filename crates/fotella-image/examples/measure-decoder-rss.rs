@@ -383,6 +383,11 @@ struct KernelMetrics {
     peak_memory_footprint_bytes: Option<u64>,
 }
 
+// The worker peak is emitted by the RAW worker from `peak_rss.rs`. On Windows
+// that is PeakWorkingSetSize via windows-sys `K32GetProcessMemoryInfo`, which is
+// type-checked against x86_64-pc-windows-msvc and has never been run on
+// Windows. The certutil spawn in `provenance` below is for hashing the worker
+// binary, not for memory, and is left as is.
 fn parse_kernel_metrics(stderr: &str) -> Result<KernelMetrics, String> {
     let maximum_resident_set_size_bytes = stderr.lines().find_map(|line| {
         line.trim()

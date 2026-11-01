@@ -592,131 +592,662 @@ pub fn probe_trash() -> CapabilityReport<DesktopAction> {
 
 // ---------------------------------------------------------------- printing
 
-/// Where print jobs would be spooled.
+// Discovery shape adapted after craft-libs f3b62ec crates/print/src/lib.rs:306-407
+// (inventory row B26) with behaviour notes from craft-libs c5a1cbfb (row C20);
+// MIT, see THIRD-PARTY-NOTICES.md. Unlike both sources, a failed `lpstat -e`
+// or `EnumPrinters` call is never folded into an empty destination list.
+// [claude-code 2026-11-01]
+
+/// The typed result of print-spool discovery. Reachability is NOT
+/// "at least one destination": `ReachableNoDestinations` only comes from a
+/// discovery call that succeeded and listed nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrintOutcome {
+    /// Discovery succeeded and listed these destinations.
+    Reachable {
+        destinations: Vec<String>,
+        default: Option<String>,
+    },
+    /// Discovery succeeded and listed no destination.
+    ReachableNoDestinations,
+    /// This OS has no print mechanism Fotella knows.
+    Unsupported { detail: String },
+    /// No CUPS client (`lpstat`) was found. `endpoint` is the CUPS socket
+    /// that answered a connect, or `None` when none did.
+    MissingClient {
+        endpoint: Option<String>,
+        detail: String,
+    },
+    /// The spooler refused this process.
+    Denied { operation: String, message: String },
+    /// A discovery call failed, timed out or could not be started.
+    Failed {
+        operation: String,
+        code: Option<i32>,
+        message: String,
+    },
+    /// Not probed here (for example a network `CUPS_SERVER` with no client).
+    NotProbed { detail: String },
+}
+
+impl PrintOutcome {
+    /// The stable `outcome=` token.
+    pub fn key(&self) -> &'static str {
+        match self {
+            PrintOutcome::Reachable { .. } => "reachable",
+            PrintOutcome::ReachableNoDestinations => "reachable_no_destinations",
+            PrintOutcome::Unsupported { .. } => "unsupported",
+            PrintOutcome::MissingClient { .. } => "missing_client",
+            PrintOutcome::Denied { .. } => "denied",
+            PrintOutcome::Failed { .. } => "failed",
+            PrintOutcome::NotProbed { .. } => "not_probed",
+        }
+    }
+}
+
+/// Where print jobs would be spooled, and what discovery found there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrintSpool {
+    /// The `lpstat` path, the CUPS socket, or `spooler` on Windows.
     pub endpoint: String,
+    /// Always `Reachable`, `ReachableNoDestinations` or
+    /// `MissingClient { endpoint: Some(..) }` inside an Available report.
+    pub outcome: PrintOutcome,
 }
 
 impl CiFields for PrintSpool {
     fn ci_fields(&self) -> Vec<(&'static str, String)> {
-        vec![("endpoint", self.endpoint.clone())]
+        let (destinations, default) = match &self.outcome {
+            PrintOutcome::Reachable {
+                destinations,
+                default,
+            } => (
+                destinations.len().to_string(),
+                default.clone().unwrap_or_else(|| "-".to_owned()),
+            ),
+            PrintOutcome::ReachableNoDestinations => ("0".to_owned(), "-".to_owned()),
+            _ => ("-".to_owned(), "-".to_owned()),
+        };
+        vec![
+            ("outcome", self.outcome.key().to_owned()),
+            ("destinations", destinations),
+            ("default", default),
+            ("endpoint", self.endpoint.clone()),
+        ]
     }
 }
 
-/// The print spooler's reachability; nothing is printed. On Unix this
-/// connects to the CUPS domain socket (`$CUPS_SERVER` when it is a path,
-/// else the standard locations) and closes it again. A host-name
-/// `$CUPS_SERVER` is not probed. On Windows a zero-byte `EnumPrintersW`
-/// size query (local and connected printers) asks the spooler without
-/// reading any printer, so a host with no printers is still Available.
+/// Map a typed outcome onto the shared status: `Reachable`,
+/// `ReachableNoDestinations` and a `MissingClient` whose CUPS socket
+/// answered are Available; a `MissingClient` with no answering socket and
+/// `Unsupported` are Unsupported; `Denied`, `Failed` and `NotProbed` keep
+/// their names. `endpoint` is used for the reachable variants.
+pub fn print_spool_report(endpoint: &str, outcome: PrintOutcome) -> CapabilityReport<PrintSpool> {
+    let (reason, detail) = match &outcome {
+        PrintOutcome::Reachable { .. } | PrintOutcome::ReachableNoDestinations => {
+            return CapabilityReport::available(
+                Capability::PrintSpool,
+                PrintSpool {
+                    endpoint: endpoint.to_owned(),
+                    outcome,
+                },
+            )
+        }
+        PrintOutcome::MissingClient {
+            endpoint: Some(socket),
+            ..
+        } => {
+            let socket = socket.clone();
+            return CapabilityReport::available(
+                Capability::PrintSpool,
+                PrintSpool {
+                    endpoint: socket,
+                    outcome,
+                },
+            );
+        }
+        PrintOutcome::MissingClient {
+            endpoint: None,
+            detail,
+        } => (
+            UnavailableReason::Unsupported,
+            format!("no CUPS client and no CUPS socket answered: {detail}"),
+        ),
+        PrintOutcome::Unsupported { detail } => (UnavailableReason::Unsupported, detail.clone()),
+        PrintOutcome::Denied { operation, message } => {
+            (UnavailableReason::Denied, format!("{operation}: {message}"))
+        }
+        PrintOutcome::Failed {
+            operation,
+            code,
+            message,
+        } => (
+            UnavailableReason::Failed,
+            match code {
+                Some(c) => format!("{operation} failed (code {c}): {message}"),
+                None => format!("{operation} failed: {message}"),
+            },
+        ),
+        PrintOutcome::NotProbed { detail } => (UnavailableReason::NotProbed, detail.clone()),
+    };
+    CapabilityReport::unavailable(Capability::PrintSpool, reason, detail)
+}
+
+/// One finished `lpstat` run, as plain values so classifiers are testable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LpstatRun {
+    pub success: bool,
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// `None` when the run succeeded; otherwise the outcome its failure means.
+///
+/// Assumption from the CUPS lpstat(1) man page, UNVERIFIED on this host
+/// (lpstat could not be run here): with zero destinations CUPS may exit
+/// non-zero with `lpstat: No destinations added.` on stderr, which is a
+/// reachable spooler with nothing in it. Refusal wording (`Forbidden`,
+/// `not authorized`, `permission denied`) is `Denied`; anything else
+/// non-zero is `Failed`, never an empty list.
+pub fn classify_lpstat_exit(operation: &str, run: &LpstatRun) -> Option<PrintOutcome> {
+    if run.success {
+        return None;
+    }
+    let stderr = run.stderr.trim();
+    if stderr.contains("No destinations added") {
+        return Some(PrintOutcome::ReachableNoDestinations);
+    }
+    let message = if stderr.is_empty() {
+        match run.code {
+            Some(c) => format!("exited with status {c} and no message"),
+            None => "terminated by a signal with no message".to_owned(),
+        }
+    } else {
+        stderr.to_owned()
+    };
+    let lower = stderr.to_ascii_lowercase();
+    if [
+        "forbidden",
+        "not authorized",
+        "unauthorized",
+        "permission denied",
+    ]
+    .iter()
+    .any(|w| lower.contains(w))
+    {
+        return Some(PrintOutcome::Denied {
+            operation: operation.to_owned(),
+            message,
+        });
+    }
+    Some(PrintOutcome::Failed {
+        operation: operation.to_owned(),
+        code: run.code,
+        message,
+    })
+}
+
+/// Destination names from `lpstat -e` (one name per line) or `lpstat -p`
+/// (`printer NAME is idle.  enabled since ...`, `printer NAME disabled
+/// since ...`). Indented lines (the `-l` detail) are skipped. Formats are
+/// per the CUPS lpstat(1) man page, unverified on this host.
+pub fn parse_lpstat_destinations(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .filter(|l| !l.starts_with(char::is_whitespace))
+        .filter_map(|l| {
+            let mut words = l.split_whitespace();
+            match words.next()? {
+                "printer" => words.next(),
+                first => Some(first),
+            }
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The default from `lpstat -d`: `system default destination: NAME`, or
+/// `None` for `no system default destination`. Man-page format, unverified
+/// on this host.
+pub fn parse_lpstat_default(stdout: &str) -> Option<String> {
+    stdout.lines().find_map(|l| {
+        l.trim()
+            .strip_prefix("system default destination:")
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+    })
+}
+
+/// The outcome of two successful runs: `lpstat -e` and `lpstat -d`.
+pub fn outcome_from_lpstat(destinations_stdout: &str, default_stdout: &str) -> PrintOutcome {
+    let mut destinations = parse_lpstat_destinations(destinations_stdout);
+    let default = parse_lpstat_default(default_stdout);
+    if let Some(d) = &default {
+        if !destinations.contains(d) {
+            destinations.push(d.clone());
+        }
+    }
+    if destinations.is_empty() {
+        PrintOutcome::ReachableNoDestinations
+    } else {
+        PrintOutcome::Reachable {
+            destinations,
+            default,
+        }
+    }
+}
+
+/// The zero-byte `EnumPrintersW` size query as plain values: `Ok(0)` when
+/// it succeeded (no printers), `Ok(needed)` on ERROR_INSUFFICIENT_BUFFER,
+/// otherwise the typed failure. Pure, so it is tested on every host.
+pub fn classify_enum_printers_query(
+    ok: bool,
+    last_error: i32,
+    needed: u32,
+) -> Result<u32, PrintOutcome> {
+    const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+    if ok {
+        Ok(0)
+    } else if last_error == ERROR_INSUFFICIENT_BUFFER {
+        Ok(needed)
+    } else {
+        Err(classify_enum_printers_error(last_error))
+    }
+}
+
+/// A Win32 error from `EnumPrintersW`: ERROR_ACCESS_DENIED (5) is
+/// `Denied`, anything else `Failed` with the code.
+pub fn classify_enum_printers_error(code: i32) -> PrintOutcome {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    let message = std::io::Error::from_raw_os_error(code).to_string();
+    if code == ERROR_ACCESS_DENIED {
+        PrintOutcome::Denied {
+            operation: "EnumPrintersW".to_owned(),
+            message,
+        }
+    } else {
+        PrintOutcome::Failed {
+            operation: "EnumPrintersW".to_owned(),
+            code: Some(code),
+            message,
+        }
+    }
+}
+
+/// Where Unix print discovery looks. Built by [`PrintProbeConfig::from_env`]
+/// for the real probe; tests build it by hand so nothing mutates the
+/// process environment.
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrintProbeConfig {
+    /// The `lpstat` binary; `None` means none was found.
+    pub lpstat: Option<PathBuf>,
+    /// The deadline for each `lpstat` run; the child is killed on expiry.
+    pub deadline: std::time::Duration,
+    /// CUPS sockets tried when there is no client.
+    pub cups_sockets: Vec<PathBuf>,
+    /// A host-name `CUPS_SERVER`, which is not probed without a client.
+    pub network_server: Option<String>,
+}
+
+#[cfg(unix)]
+impl PrintProbeConfig {
+    /// `lpstat` from `PATH` (read, never written), the socket from an
+    /// absolute `$CUPS_SERVER` or the standard locations, and a 5 s deadline.
+    pub fn from_env() -> Self {
+        let lpstat = std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|d| d.join("lpstat"))
+                .find(|p| p.is_file())
+        });
+        let (cups_sockets, network_server) =
+            match std::env::var_os("CUPS_SERVER").filter(|s| !s.is_empty()) {
+                Some(s) if Path::new(&s).is_absolute() => (vec![PathBuf::from(s)], None),
+                Some(s) => (Vec::new(), Some(s.to_string_lossy().into_owned())),
+                None => (
+                    [
+                        "/var/run/cups/cups.sock",
+                        "/run/cups/cups.sock",
+                        "/var/run/cupsd",
+                        "/private/var/run/cupsd",
+                    ]
+                    .iter()
+                    .map(PathBuf::from)
+                    .collect(),
+                    None,
+                ),
+            };
+        Self {
+            lpstat,
+            deadline: std::time::Duration::from_secs(5),
+            cups_sockets,
+            network_server,
+        }
+    }
+}
+
+#[cfg(unix)]
+enum RunError {
+    Spawn(std::io::Error),
+    Timeout,
+    Io(String),
+}
+
+/// Run `program args` with stdin closed, collecting stdout and stderr on
+/// reader threads, and kill the child if it outlives `deadline` (std has no
+/// wait_timeout, so this polls `try_wait`).
+#[cfg(unix)]
+fn run_with_deadline(
+    program: &Path,
+    args: &[&str],
+    deadline: std::time::Duration,
+) -> Result<LpstatRun, RunError> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let mut attempts = 0;
+    let mut child = loop {
+        match Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
+            Ok(c) => break c,
+            // A just-written script can be briefly busy while another
+            // thread forks; retry a few times rather than fail.
+            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && attempts < 5 => {
+                attempts += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => return Err(RunError::Spawn(e)),
+        }
+    };
+    fn reader<R: Read + Send + 'static>(
+        pipe: Option<R>,
+    ) -> Option<std::thread::JoinHandle<std::io::Result<Vec<u8>>>> {
+        pipe.map(|mut p| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                p.read_to_end(&mut buf).map(|_| buf)
+            })
+        })
+    }
+    let out = reader(child.stdout.take());
+    let err = reader(child.stderr.take());
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(RunError::Timeout);
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(RunError::Io(format!("wait: {e}")));
+            }
+        }
+    };
+    let collect = |h: Option<std::thread::JoinHandle<std::io::Result<Vec<u8>>>>, name: &str| match h
+    {
+        None => Ok(String::new()),
+        Some(h) => match h.join() {
+            Ok(Ok(bytes)) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+            Ok(Err(e)) => Err(RunError::Io(format!("reading {name}: {e}"))),
+            Err(_) => Err(RunError::Io(format!("{name} reader panicked"))),
+        },
+    };
+    let stdout = collect(out, "stdout")?;
+    let stderr = collect(err, "stderr")?;
+    Ok(LpstatRun {
+        success: status.success(),
+        code: status.code(),
+        stdout,
+        stderr,
+    })
+}
+
+/// The no-client path: the original CUPS socket connect, reported as
+/// `MissingClient` with the socket that answered, if any.
+#[cfg(unix)]
+fn missing_client(config: &PrintProbeConfig, why: String) -> PrintOutcome {
+    if config.cups_sockets.is_empty() {
+        if let Some(server) = &config.network_server {
+            return PrintOutcome::NotProbed {
+                detail: format!(
+                    "{why}; CUPS_SERVER names a network server ({server}), which is not probed"
+                ),
+            };
+        }
+    }
+    let mut problems = Vec::new();
+    for socket in &config.cups_sockets {
+        match std::os::unix::net::UnixStream::connect(socket) {
+            Ok(_stream) => {
+                return PrintOutcome::MissingClient {
+                    endpoint: Some(socket.display().to_string()),
+                    detail: format!("{why}; install the CUPS client tools (lpstat)"),
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => problems.push(format!("{}: {e}", socket.display())),
+        }
+    }
+    let tried = config
+        .cups_sockets
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sockets = if problems.is_empty() {
+        format!("no CUPS socket at [{tried}]")
+    } else {
+        problems.join("; ")
+    };
+    PrintOutcome::MissingClient {
+        endpoint: None,
+        detail: format!("{why}; {sockets}; install the CUPS client tools (lpstat)"),
+    }
+}
+
+#[cfg(unix)]
+fn run_error_outcome(
+    config: &PrintProbeConfig,
+    lpstat: &Path,
+    operation: &str,
+    error: RunError,
+) -> PrintOutcome {
+    match error {
+        RunError::Spawn(e) if e.kind() == ErrorKind::NotFound => {
+            missing_client(config, format!("{} not found", lpstat.display()))
+        }
+        RunError::Spawn(e) if e.kind() == ErrorKind::PermissionDenied => PrintOutcome::Denied {
+            operation: format!("spawn {operation}"),
+            message: e.to_string(),
+        },
+        RunError::Spawn(e) => PrintOutcome::Failed {
+            operation: format!("spawn {operation}"),
+            code: e.raw_os_error(),
+            message: e.to_string(),
+        },
+        RunError::Timeout => PrintOutcome::Failed {
+            operation: operation.to_owned(),
+            code: None,
+            message: format!(
+                "timed out after {} ms; the child was killed",
+                config.deadline.as_millis()
+            ),
+        },
+        RunError::Io(message) => PrintOutcome::Failed {
+            operation: operation.to_owned(),
+            code: None,
+            message,
+        },
+    }
+}
+
+/// Unix print discovery: `lpstat -e` for destinations, then `lpstat -d`
+/// for the default, each under `config.deadline`. No job is submitted.
+#[cfg(unix)]
+pub fn probe_print_outcome(config: &PrintProbeConfig) -> PrintOutcome {
+    let Some(lpstat) = &config.lpstat else {
+        return missing_client(config, "lpstat not found on PATH".to_owned());
+    };
+    let mut stdouts = Vec::with_capacity(2);
+    for (operation, arg) in [("lpstat -e", "-e"), ("lpstat -d", "-d")] {
+        let run = match run_with_deadline(lpstat, &[arg], config.deadline) {
+            Ok(run) => run,
+            Err(e) => return run_error_outcome(config, lpstat, operation, e),
+        };
+        if let Some(outcome) = classify_lpstat_exit(operation, &run) {
+            return outcome;
+        }
+        stdouts.push(run.stdout);
+    }
+    outcome_from_lpstat(&stdouts[0], &stdouts[1])
+}
+
+/// [`probe_print_outcome`] as a shared-status report.
+#[cfg(unix)]
+pub fn probe_print_spool_with(config: &PrintProbeConfig) -> CapabilityReport<PrintSpool> {
+    let endpoint = config
+        .lpstat
+        .as_ref()
+        .map_or_else(|| "lpstat".to_owned(), |p| p.display().to_string());
+    print_spool_report(&endpoint, probe_print_outcome(config))
+}
+
+#[cfg(windows)]
+fn wide_to_string(ptr: *const u16) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    // SAFETY: `ptr` is a NUL-terminated wide string owned by a live buffer.
+    unsafe {
+        while *ptr.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+    }
+}
+
+/// The default printer's name, or `None` when there is none
+/// (ERROR_FILE_NOT_FOUND) or the query fails; a missing default never
+/// changes reachability.
+#[cfg(windows)]
+fn windows_default_printer() -> Option<String> {
+    use windows_sys::Win32::Graphics::Printing::GetDefaultPrinterW;
+    let mut len: u32 = 0;
+    // SAFETY: a size query with a null buffer; only `len` is written.
+    unsafe { GetDefaultPrinterW(std::ptr::null_mut(), &mut len) };
+    if len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; len as usize];
+    // SAFETY: `buf` holds `len` u16s and `len` says so.
+    let ok = unsafe { GetDefaultPrinterW(buf.as_mut_ptr(), &mut len) };
+    if ok == 0 {
+        return None;
+    }
+    let name = wide_to_string(buf.as_ptr());
+    (!name.is_empty()).then_some(name)
+}
+
+/// Windows discovery: the zero-byte `EnumPrintersW` size query, then a
+/// level-4 enumeration for names and `GetDefaultPrinterW` for the default.
+#[cfg(windows)]
+fn windows_print_outcome() -> PrintOutcome {
+    use windows_sys::Win32::Graphics::Printing::{
+        EnumPrintersW, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_INFO_4W,
+    };
+    let flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
+    let mut needed: u32 = 0;
+    let mut returned: u32 = 0;
+    // SAFETY: a size query: a null buffer of zero bytes, with `needed`
+    // and `returned` writable u32s. The call writes only those two.
+    let ok = unsafe {
+        EnumPrintersW(
+            flags,
+            std::ptr::null(),
+            4,
+            std::ptr::null_mut(),
+            0,
+            &mut needed,
+            &mut returned,
+        )
+    } != 0;
+    let last = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+    let bytes = match classify_enum_printers_query(ok, last, needed) {
+        Ok(0) => return PrintOutcome::ReachableNoDestinations,
+        Ok(n) => n,
+        Err(outcome) => return outcome,
+    };
+    // u64 storage keeps the buffer aligned for PRINTER_INFO_4W.
+    let mut buf = vec![0u64; (bytes as usize).div_ceil(8)];
+    // SAFETY: `buf` is at least `bytes` bytes long and suitably aligned.
+    let ok = unsafe {
+        EnumPrintersW(
+            flags,
+            std::ptr::null(),
+            4,
+            buf.as_mut_ptr().cast::<u8>(),
+            bytes,
+            &mut needed,
+            &mut returned,
+        )
+    } != 0;
+    if !ok {
+        let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        return classify_enum_printers_error(code);
+    }
+    // SAFETY: on success the buffer starts with `returned` PRINTER_INFO_4W
+    // records whose strings point into the same live buffer.
+    let infos = unsafe {
+        std::slice::from_raw_parts(buf.as_ptr().cast::<PRINTER_INFO_4W>(), returned as usize)
+    };
+    let destinations: Vec<String> = infos
+        .iter()
+        .map(|i| wide_to_string(i.pPrinterName))
+        .filter(|n| !n.is_empty())
+        .collect();
+    if destinations.is_empty() {
+        return PrintOutcome::ReachableNoDestinations;
+    }
+    PrintOutcome::Reachable {
+        destinations,
+        default: windows_default_printer(),
+    }
+}
+
+/// The print spooler's reachability; nothing is printed. On Unix this runs
+/// `lpstat -e` and `lpstat -d` under a deadline, falling back to the CUPS
+/// socket connect when no `lpstat` exists. On Windows it enumerates
+/// printers. See [`PrintOutcome`] and [`print_spool_report`].
 pub fn probe_print_spool() -> CapabilityReport<PrintSpool> {
     #[cfg(unix)]
     {
-        let candidates: Vec<PathBuf> =
-            match std::env::var_os("CUPS_SERVER").filter(|s| !s.is_empty()) {
-                Some(server) if Path::new(&server).is_absolute() => vec![PathBuf::from(server)],
-                Some(server) => {
-                    return CapabilityReport::unavailable(
-                        Capability::PrintSpool,
-                        UnavailableReason::NotProbed,
-                        format!(
-                            "CUPS_SERVER names a network server ({}), which is not probed",
-                            server.to_string_lossy()
-                        ),
-                    )
-                }
-                None => [
-                    "/var/run/cups/cups.sock",
-                    "/run/cups/cups.sock",
-                    "/var/run/cupsd",
-                    "/private/var/run/cupsd",
-                ]
-                .iter()
-                .map(PathBuf::from)
-                .collect(),
-            };
-        let mut denied = None;
-        let mut failed = None;
-        for socket in &candidates {
-            match std::os::unix::net::UnixStream::connect(socket) {
-                Ok(_stream) => {
-                    return CapabilityReport::available(
-                        Capability::PrintSpool,
-                        PrintSpool {
-                            endpoint: socket.display().to_string(),
-                        },
-                    )
-                }
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) if e.kind() == ErrorKind::PermissionDenied => {
-                    denied.get_or_insert_with(|| format!("{}: {e}", socket.display()));
-                }
-                Err(e) => {
-                    failed.get_or_insert_with(|| format!("{}: {e}", socket.display()));
-                }
-            }
-        }
-        let tried = candidates
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let (reason, detail) = match (denied, failed) {
-            (Some(d), _) => (UnavailableReason::Denied, d),
-            (None, Some(f)) => (UnavailableReason::Failed, f),
-            (None, None) => (
-                UnavailableReason::Unsupported,
-                format!("no CUPS socket at {tried}"),
-            ),
-        };
-        CapabilityReport::unavailable(Capability::PrintSpool, reason, detail)
+        probe_print_spool_with(&PrintProbeConfig::from_env())
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Graphics::Printing::{
-            EnumPrintersW, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL,
-        };
-        let mut needed: u32 = 0;
-        let mut returned: u32 = 0;
-        // SAFETY: a size query: a null buffer of zero bytes, with `needed`
-        // and `returned` writable u32s. The call writes only those two.
-        let ok = unsafe {
-            EnumPrintersW(
-                PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS,
-                std::ptr::null(),
-                4,
-                std::ptr::null_mut(),
-                0,
-                &mut needed,
-                &mut returned,
-            )
-        };
-        // A zero-byte query succeeds with no printers, or fails with
-        // ERROR_INSUFFICIENT_BUFFER and a size when there are some; either
-        // way the spooler answered. Any other error means it did not.
-        let error = std::io::Error::last_os_error();
-        const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
-        if ok != 0 || error.raw_os_error() == Some(ERROR_INSUFFICIENT_BUFFER) {
-            CapabilityReport::available(
-                Capability::PrintSpool,
-                PrintSpool {
-                    endpoint: format!("spooler (enum level 4, {needed} bytes of printer info)"),
-                },
-            )
-        } else {
-            CapabilityReport::new(
-                Capability::PrintSpool,
-                CapabilityStatus::Unavailable(Unavailable::from_io("EnumPrintersW", &error)),
-            )
-        }
+        print_spool_report("spooler", windows_print_outcome())
     }
     #[cfg(not(any(unix, windows)))]
     {
-        CapabilityReport::unavailable(
-            Capability::PrintSpool,
-            UnavailableReason::Unsupported,
-            "no print-spool mechanism on this OS",
+        print_spool_report(
+            "-",
+            PrintOutcome::Unsupported {
+                detail: "no print-spool mechanism on this OS".to_owned(),
+            },
         )
     }
 }

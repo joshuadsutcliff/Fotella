@@ -31,9 +31,10 @@
 //! channels before its tables, and no independent reference checks it, so
 //! such a profile is an sRGB fallback with that reason.
 //!
-//! Only the macOS adapter is implemented. Windows and Linux return
-//! [`DisplayProfileError::Unsupported`] naming the platform, and the display
-//! falls back to sRGB with that reason. Every fallback reason starts with the
+//! The macOS adapter (ColorSync) and, in a Windows build, the Windows adapter
+//! (`wcs`, GDI `GetICMProfileW`) are implemented. Linux, and Windows code
+//! seen from another OS, return [`DisplayProfileError::Unsupported`] naming
+//! the platform, and the display falls back to sRGB with that reason. Every fallback reason starts with the
 //! platform's name.
 //!
 //! Memory: the transformed frame and the transform's row scratch are leased
@@ -108,6 +109,15 @@ pub enum DisplayProfileError {
         /// Why the profile was refused.
         source: ColourError,
     },
+    /// A platform call failed or the profile file could not be read, so no
+    /// profile bytes exist to parse. The reason names the failed step.
+    #[error("the colour profile of {display} could not be read: {reason}")]
+    ProfileUnreadable {
+        /// The display asked about.
+        display: DisplayId,
+        /// The failed step and the OS error, in words.
+        reason: String,
+    },
 }
 
 /// Finds which display a point is on and reads that display's profile.
@@ -159,6 +169,9 @@ pub fn source_for(os: &str) -> Box<dyn DisplayProfileSource> {
             platform: "macOS",
             api: "ColorSync",
         }),
+        #[cfg(windows)]
+        "windows" => Box::new(wcs::WindowsWcs),
+        #[cfg(not(windows))]
         "windows" => Box::new(Unsupported {
             platform: "Windows",
             api: "Windows Color System",
@@ -1077,6 +1090,278 @@ impl DisplayTracker {
     }
 }
 
+/// Whether the profiles of all displays are the same, as a typed outcome.
+///
+/// Multi-display rule: Fotella follows the identity the seam provides. A
+/// window on display D is encoded for D's own profile ([`DisplayProfileSource::profile_bytes`]),
+/// and a new window uses [`DisplayProfileSource::main_display`] (the primary
+/// monitor on Windows). It never substitutes one display's profile for
+/// another's. Disagreement between displays is made observable here instead
+/// of being resolved by averaging or by picking a winner.
+///
+/// Behaviour reference only, no code copied: the extraction inventory
+/// (`Areas/Work/Projects/Fotella/Prep/2026-11-01-Source-Readings-Artcraft-and-Face-Models.md`,
+/// line 256 and row B18) records that LightCraft uses one shared profile on
+/// Linux only when all displays agree (`apps/lightcraft/src/screen_profile.rs:9-19`,
+/// `apps/lightcraft/src/colord.rs:1-12`, `docs/display-profiles.md`), and that
+/// no source supplies Windows (it needs the WCS/GDI FFI in `wcs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileAgreement {
+    /// No display supplied a profile.
+    NoDisplays,
+    /// Every display (one or more) has byte-identical profile data.
+    Agree {
+        /// How many displays were compared.
+        displays: usize,
+    },
+    /// At least two displays have different profile data.
+    Disagree {
+        /// How many displays were compared.
+        displays: usize,
+        /// How many distinct profiles those displays have, at least 2.
+        distinct: usize,
+    },
+}
+
+/// Compare per-display profile bytes. Equality is byte equality of the ICC
+/// data, so two files that differ only in name still agree.
+pub fn profile_agreement(profiles: &[&[u8]]) -> ProfileAgreement {
+    let displays = profiles.len();
+    if displays == 0 {
+        return ProfileAgreement::NoDisplays;
+    }
+    let mut sorted: Vec<&[u8]> = profiles.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    match sorted.len() {
+        1 => ProfileAgreement::Agree { displays },
+        distinct => ProfileAgreement::Disagree { displays, distinct },
+    }
+}
+
+/// The profile bytes recorded for exactly `display`, never another display's.
+pub fn profile_of(profiles: &[(DisplayId, Vec<u8>)], display: DisplayId) -> Option<&[u8]> {
+    profiles
+        .iter()
+        .find(|(id, _)| *id == display)
+        .map(|(_, bytes)| bytes.as_slice())
+}
+
+/// Windows adapter: GDI/ICM `GetICMProfileW` for a monitor's device context.
+///
+/// Call sequence per profile: `EnumDisplayMonitors` + `GetMonitorInfoW`
+/// (`MONITORINFOEXW` for the device name), `CreateDCW` for that device,
+/// `GetICMProfileW` twice (size query, then fill; it returns a profile FILE
+/// PATH), `DeleteDC`, then the file is read to bytes. `GetICMProfileW` was
+/// chosen over `WcsGetDefaultColorProfile` because it needs only the device
+/// context and returns the profile in effect for that monitor.
+///
+/// `DisplayId` here is the 1-based position of the monitor in
+/// `EnumDisplayMonitors` order at the time of the call. It is NOT stable
+/// across hotplug, resolution or arrangement changes: a stored id can name a
+/// different monitor after the display set changes.
+///
+/// Written without a Windows toolchain run: type-checked only, never executed.
+#[cfg(windows)]
+pub mod wcs {
+    use super::{
+        profile_agreement, DisplayId, DisplayProfileError, DisplayProfileSource, ProfileAgreement,
+    };
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::core::BOOL;
+    use windows_sys::Win32::Foundation::{LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{
+        CreateDCW, DeleteDC, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+        MONITORINFOEXW,
+    };
+    use windows_sys::Win32::UI::ColorSystem::GetICMProfileW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
+
+    /// The Windows adapter.
+    pub struct WindowsWcs;
+
+    struct Monitor {
+        /// NUL-terminated device name, e.g. `\\.\DISPLAY1`.
+        device: [u16; 32],
+        primary: bool,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    unsafe extern "system" fn collect(
+        monitor: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        // SAFETY: `data` is the `&mut Vec<Monitor>` passed by `monitors`,
+        // live for the whole EnumDisplayMonitors call.
+        let out = unsafe { &mut *(data as *mut Vec<Monitor>) };
+        // SAFETY: all-zero is a valid MONITORINFOEXW (plain integers).
+        let mut info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        // SAFETY: `info` is live, cbSize is set, and MONITORINFOEXW begins
+        // with a MONITORINFO as the API requires.
+        let ok = unsafe {
+            GetMonitorInfoW(
+                monitor,
+                &mut info as *mut MONITORINFOEXW as *mut MONITORINFO,
+            )
+        };
+        if ok != 0 {
+            let r = info.monitorInfo.rcMonitor;
+            out.push(Monitor {
+                device: info.szDevice,
+                primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+                left: r.left,
+                top: r.top,
+                right: r.right,
+                bottom: r.bottom,
+            });
+        }
+        1
+    }
+
+    fn monitors() -> Result<Vec<Monitor>, DisplayProfileError> {
+        let mut out: Vec<Monitor> = Vec::new();
+        // SAFETY: a null HDC and clip rect enumerate all monitors; the
+        // callback only touches `out`, which outlives the call.
+        let ok = unsafe {
+            EnumDisplayMonitors(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                Some(collect),
+                &mut out as *mut Vec<Monitor> as LPARAM,
+            )
+        };
+        if ok == 0 || out.is_empty() {
+            return Err(DisplayProfileError::NoDisplayAt { x: 0.0, y: 0.0 });
+        }
+        Ok(out)
+    }
+
+    fn unreadable(display: DisplayId, reason: String) -> DisplayProfileError {
+        DisplayProfileError::ProfileUnreadable { display, reason }
+    }
+
+    fn os_error(step: &str) -> String {
+        format!("{step} failed: {}", std::io::Error::last_os_error())
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// The ICC bytes for `monitor`, which `display` names.
+    fn read_profile(display: DisplayId, monitor: &Monitor) -> Result<Vec<u8>, DisplayProfileError> {
+        let driver = wide("DISPLAY");
+        // SAFETY: driver and device are NUL-terminated and live for the call;
+        // the port and DEVMODE are optional and null.
+        let hdc = unsafe {
+            CreateDCW(
+                driver.as_ptr(),
+                monitor.device.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        if hdc.is_null() {
+            return Err(unreadable(display, os_error("CreateDCW")));
+        }
+        let path = icm_path(display, hdc);
+        // SAFETY: `hdc` was created above and is deleted exactly once.
+        unsafe { DeleteDC(hdc) };
+        let path = path?;
+        let bytes = std::fs::read(std::ffi::OsString::from_wide(&path))
+            .map_err(|e| unreadable(display, format!("reading the profile file failed: {e}")))?;
+        if bytes.is_empty() {
+            return Err(DisplayProfileError::NoProfile { display });
+        }
+        Ok(bytes)
+    }
+
+    /// Two-call `GetICMProfileW`: the size query, then the fill. Returns the
+    /// path without its NUL.
+    fn icm_path(display: DisplayId, hdc: HDC) -> Result<Vec<u16>, DisplayProfileError> {
+        let mut len: u32 = 0;
+        // SAFETY: a null buffer with a zero size asks for the needed length,
+        // written to `len` in characters including the NUL.
+        unsafe { GetICMProfileW(hdc, &mut len, std::ptr::null_mut()) };
+        if len == 0 {
+            return Err(DisplayProfileError::NoProfile { display });
+        }
+        let mut buf = vec![0u16; len as usize];
+        // SAFETY: `buf` holds `len` characters, the size passed in.
+        let ok = unsafe { GetICMProfileW(hdc, &mut len, buf.as_mut_ptr()) };
+        if ok == 0 {
+            return Err(unreadable(display, os_error("GetICMProfileW")));
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        buf.truncate(end);
+        if buf.is_empty() {
+            return Err(DisplayProfileError::NoProfile { display });
+        }
+        Ok(buf)
+    }
+
+    fn id_of(index: usize) -> DisplayId {
+        DisplayId(index as u32 + 1)
+    }
+
+    impl WindowsWcs {
+        /// Read every monitor's profile and report whether they agree. Any
+        /// monitor whose profile cannot be read fails the whole call with that
+        /// monitor's error, so disagreement is never inferred from a gap.
+        pub fn profiles_agreement(&self) -> Result<ProfileAgreement, DisplayProfileError> {
+            let all = monitors()?;
+            let mut bytes = Vec::with_capacity(all.len());
+            for (i, m) in all.iter().enumerate() {
+                bytes.push(read_profile(id_of(i), m)?);
+            }
+            let refs: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
+            Ok(profile_agreement(&refs))
+        }
+    }
+
+    impl DisplayProfileSource for WindowsWcs {
+        fn name(&self) -> &'static str {
+            "Windows Color System (GDI ICM)"
+        }
+
+        fn platform(&self) -> &'static str {
+            "Windows"
+        }
+
+        fn display_at(&self, x: f64, y: f64) -> Result<DisplayId, DisplayProfileError> {
+            let (px, py) = (x.floor() as i32, y.floor() as i32);
+            monitors()?
+                .iter()
+                .position(|m| px >= m.left && px < m.right && py >= m.top && py < m.bottom)
+                .map(id_of)
+                .ok_or(DisplayProfileError::NoDisplayAt { x, y })
+        }
+
+        fn main_display(&self) -> Result<DisplayId, DisplayProfileError> {
+            monitors()?
+                .iter()
+                .position(|m| m.primary)
+                .map(id_of)
+                .ok_or(DisplayProfileError::NoDisplayAt { x: 0.0, y: 0.0 })
+        }
+
+        fn profile_bytes(&self, display: DisplayId) -> Result<Vec<u8>, DisplayProfileError> {
+            let all = monitors()?;
+            let monitor = (display.0 as usize)
+                .checked_sub(1)
+                .and_then(|i| all.get(i))
+                .ok_or(DisplayProfileError::NoProfile { display })?;
+            read_profile(display, monitor)
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     //! ColorSync profile discovery through CoreGraphics display IDs.
@@ -1185,5 +1470,70 @@ mod macos {
             }
             Ok(bytes)
         }
+    }
+}
+
+#[cfg(test)]
+mod profile_agreement_tests {
+    use super::*;
+
+    #[test]
+    fn agreement_of_no_displays_is_no_displays() {
+        assert_eq!(profile_agreement(&[]), ProfileAgreement::NoDisplays);
+    }
+
+    #[test]
+    fn agreement_one_display_agrees_with_itself() {
+        assert_eq!(
+            profile_agreement(&[b"a"]),
+            ProfileAgreement::Agree { displays: 1 }
+        );
+    }
+
+    #[test]
+    fn agreement_identical_bytes_agree() {
+        assert_eq!(
+            profile_agreement(&[b"abc", b"abc", b"abc"]),
+            ProfileAgreement::Agree { displays: 3 }
+        );
+    }
+
+    #[test]
+    fn agreement_counts_distinct_profiles() {
+        assert_eq!(
+            profile_agreement(&[b"a", b"b", b"a", b"c"]),
+            ProfileAgreement::Disagree {
+                displays: 4,
+                distinct: 3
+            }
+        );
+        assert_eq!(
+            profile_agreement(&[b"a", b"b"]),
+            ProfileAgreement::Disagree {
+                displays: 2,
+                distinct: 2
+            }
+        );
+    }
+
+    #[test]
+    fn profile_of_uses_that_displays_own_profile() {
+        let profiles = vec![
+            (DisplayId(1), b"one".to_vec()),
+            (DisplayId(2), b"two".to_vec()),
+        ];
+        assert_eq!(profile_of(&profiles, DisplayId(2)), Some(&b"two"[..]));
+        assert_eq!(profile_of(&profiles, DisplayId(1)), Some(&b"one"[..]));
+        assert_eq!(profile_of(&profiles, DisplayId(3)), None);
+    }
+
+    #[test]
+    fn unreadable_profile_error_names_display_and_reason() {
+        let e = DisplayProfileError::ProfileUnreadable {
+            display: DisplayId(2),
+            reason: "CreateDCW failed".into(),
+        };
+        let text = e.to_string();
+        assert!(text.contains("display 2") && text.contains("CreateDCW failed"));
     }
 }

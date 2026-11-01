@@ -6,7 +6,7 @@
 # the crates.io index checksum): Cargo.toml line 45, LICENSE-MIT and
 # LICENSE-APACHE. See docs/acceptance-harness.md.
 #
-# Run with: cargo deny check licenses
+# Run with: cargo deny check licenses bans
 #
 # How this fails: in cargo-deny 0.20 every licence that is not in `allow` is
 # denied, and a crate with no licence information cannot satisfy the list, so
@@ -31,6 +31,23 @@
 # scripts/platform-ci-acceptance.sh adds a separate `licence-scope` check that
 # fails if `rawler` reaches the `fotella` app binary. Tightening this to a
 # per-crate exception is an owner decision.
+#
+# The [bans] section below exists because of a GPL trap a licence check cannot
+# see. hypher's crate licence is MIT OR Apache-2.0, but its `slovak` feature
+# embeds GPL-2.0-or-later hyphenation data (hyph-sk.tex), and hypher's own
+# default features enable `slovak`. Cargo unifies features, so any dependency
+# that takes hypher with defaults switches the data on for the whole graph while
+# the crate licence stays permissive. `cargo deny check licenses` reads crate
+# licence expressions only, never features, so this is a bans check
+# ([[bans.features]] denies the feature by name), not a licences check. The
+# acceptance harness (scripts/platform-ci-acceptance.sh) runs both:
+# `licence-bans` (cargo deny check bans) and `hyphenation-gpl` (a cargo tree
+# feature walk). Source: inventory Areas/Work/Projects/Fotella/Prep/2026-11-01-
+# Source-Readings-Artcraft-and-Face-Models.md line 237, which cites craft-libs
+# NOTICE:28-36. hypher is absent from Cargo.lock today, so the ban is a
+# tripwire for a future dependency, not a current failure. Bans stay otherwise
+# permissive: wgpu 27 and 30 coexist by design, so multiple versions are
+# allowed. See docs/licence-gates.md.
 
 [graph]
 # All targets (no `targets` filter), so Windows-only and Linux-only crates are
@@ -61,3 +78,15 @@ allow = [
 [licenses.private]
 # Workspace crates are checked too (they carry MIT OR Apache-2.0).
 ignore = false
+
+[bans]
+# wgpu 27 (iced_wgpu) and wgpu 30 (eframe dev-dependency) coexist by design.
+multiple-versions = "allow"
+wildcards = "allow"
+
+# UNVERIFIED syntax: `crate = ...` is the cargo-deny 0.20 key (older releases
+# used `name`). The conductor proves it with `cargo deny --locked check bans`
+# and a probe crate that enables hypher defaults.
+[[bans.features]]
+crate = "hypher"
+deny = ["slovak"]

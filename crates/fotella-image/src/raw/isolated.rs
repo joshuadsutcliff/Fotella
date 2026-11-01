@@ -812,10 +812,15 @@ fn describe(status: &std::process::ExitStatus) -> String {
 
 /// Resident memory of `pid` in bytes, or `None` if it cannot be read.
 ///
-/// Implemented for macOS (`proc_pidinfo`) and Linux (`/proc/<pid>/statm`). On
-/// other targets this returns `None`, so the memory ceiling is not enforced and
-/// only the timeout and the preflight apply. Windows needs a Job Object memory
-/// limit, which is left to a later increment.
+/// Implemented for macOS (`proc_pidinfo`), Linux (`/proc/<pid>/statm`) and
+/// Windows (`OpenProcess` + `K32GetProcessMemoryInfo` working set, no process
+/// spawn). The Windows reader is type-checked against `x86_64-pc-windows-msvc`
+/// but has never been run on Windows. On other targets this returns `None`, so
+/// the memory ceiling is not enforced and only the timeout and the preflight
+/// apply. Behaviour references (no code copied): lightcraft
+/// `crates/engine/src/memory.rs` tracks cache bytes not RSS and returns `None`
+/// on Windows; effectcraft `crates/engine/src/system/sysinfo.rs` memory()
+/// prefers GlobalMemoryStatusEx over a PowerShell spawn.
 #[cfg(target_os = "macos")]
 fn resident_bytes(pid: u32) -> Option<u64> {
     // Mirrors `struct proc_taskinfo` from <sys/proc_info.h>.

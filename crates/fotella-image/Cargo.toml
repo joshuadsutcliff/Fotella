@@ -46,7 +46,7 @@ rawler = { version = "=0.8.0", optional = true }
 # Exact pin and crate already in the graph through fotella-core, so Cargo.lock
 # gains no package; only the three features this reader needs are enabled.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_ColorSystem", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
 default = []

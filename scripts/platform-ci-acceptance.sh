@@ -2,7 +2,7 @@
 # Phase 1 platform acceptance harness. [claude-code 2026-10-31]
 #
 # One command per OS (macOS, Linux, Windows under Git Bash) that checks the
-# build, the suite, the lints, the licence policy, the RAW worker budget and
+# build, the suite, the lints, the licence policy (licences, bans, the hypher GPL gate), the RAW worker budget and
 # the capability probes, prints one result line per check, never stops at the
 # first failure, and exits non-zero if any REQUIRED check fails.
 #
@@ -152,6 +152,48 @@ else
     record FAIL licence-scope $((SECONDS - t0)) "cargo tree failed ($scope_log)"
     show_tail "$scope_log"
 fi
+
+# 5c. Licence bans (deny.toml [bans]): a cargo-deny feature ban on hypher/slovak,
+#     which is GPL-2.0-or-later data that `check licenses` cannot see because
+#     hypher's crate licence is permissive (docs/licence-gates.md, gate 1).
+if cargo deny --version > /dev/null 2>&1; then
+    run_check licence-bans required cargo deny --locked check bans
+else
+    record FAIL licence-bans 0 "cargo-deny not installed; install with: cargo install cargo-deny --locked --version 0.20.2"
+fi
+
+# 5d. Hyphenation GPL gate: independent feature walk, so the ban above is not the
+#     only line of defence. hyphenation_verdict LOGFILE EXIT_CODE echoes
+#     "PASS <detail>" or "FAIL <detail>".
+#       exit 0 with a line containing: hypher feature "slovak"  -> FAIL
+#       exit 0 without it                                        -> PASS (slovak off)
+#       non-zero, log has "did not match any packages" or
+#         "nothing to print"                                     -> PASS (hypher absent)
+#       any other non-zero                                       -> FAIL
+hyphenation_verdict() {
+    local logf="$1" st="$2"
+    if [ "$st" -eq 0 ]; then
+        if grep -q 'hypher feature "slovak"' "$logf"; then
+            echo "FAIL hypher feature \"slovak\" is enabled (GPL-2.0-or-later hyphenation data)"
+        else
+            echo "PASS hypher present, slovak off"
+        fi
+    elif grep -q -e 'did not match any packages' -e 'nothing to print' "$logf"; then
+        echo "PASS hypher absent from the graph"
+    else
+        echo "FAIL cargo tree failed with exit $st"
+    fi
+}
+hyph_log="$log_dir/hyphenation-gpl.log"
+t0=$SECONDS
+echo "==> hyphenation-gpl: cargo tree --workspace -e features -i hypher --target all"
+cargo tree --workspace -e features -i hypher --target all > "$hyph_log" 2>&1
+hyph_st=$?
+hyph_verdict="$(hyphenation_verdict "$hyph_log" "$hyph_st")"
+hyph_result="${hyph_verdict%% *}"
+hyph_detail="${hyph_verdict#* }"
+record "$hyph_result" hyphenation-gpl $((SECONDS - t0)) "$hyph_detail ($hyph_log)"
+if [ "$hyph_result" = FAIL ]; then show_tail "$hyph_log"; fi
 
 # 6. RAW worker budget: the supervisor kills a worker that crosses its memory
 #    ceiling. The test exists for macOS and Linux; Windows has no such test yet.

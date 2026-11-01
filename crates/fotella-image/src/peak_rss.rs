@@ -50,49 +50,28 @@ fn parse_linux_peak(status: &str) -> Result<u64, String> {
 
 #[cfg(windows)]
 pub fn peak_rss_bytes() -> Result<u64, String> {
-    #[repr(C)]
-    struct Counters {
-        cb: u32,
-        page_fault_count: u32,
-        peak_working_set_size: usize,
-        working_set_size: usize,
-        quota_peak_paged_pool_usage: usize,
-        quota_paged_pool_usage: usize,
-        quota_peak_non_paged_pool_usage: usize,
-        quota_non_paged_pool_usage: usize,
-        pagefile_usage: usize,
-        peak_pagefile_usage: usize,
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetCurrentProcess() -> *mut std::ffi::c_void;
-    }
-    #[link(name = "psapi")]
-    extern "system" {
-        fn GetProcessMemoryInfo(
-            process: *mut std::ffi::c_void,
-            counters: *mut Counters,
-            size: u32,
-        ) -> i32;
-    }
-    // SAFETY: all-zero integer fields are valid and the pseudo-handle denotes
-    // this process; counters is a writable buffer of exactly cb bytes.
-    let mut counters: Counters = unsafe { std::mem::zeroed() };
-    counters.cb = std::mem::size_of::<Counters>() as u32;
-    if unsafe {
-        GetProcessMemoryInfo(
-            GetCurrentProcess(),
-            &mut counters,
-            std::mem::size_of::<Counters>() as u32,
-        )
-    } == 0
-    {
+    // Uses windows-sys declarations instead of a hand-declared layout and its
+    // own psapi extern block. Type-checked against x86_64-pc-windows-msvc only;
+    // never run on Windows. Failure or an empty peak is Err, never a zero.
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    // SAFETY: PROCESS_MEMORY_COUNTERS is plain integers, so all-zero is valid.
+    let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+    counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    // SAFETY: GetCurrentProcess returns a pseudo-handle for this process that
+    // needs no closing; `counters` is a live, writable struct whose `cb` states
+    // its size.
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
+    if ok == 0 {
         return Err(format!(
-            "GetProcessMemoryInfo: {}",
+            "K32GetProcessMemoryInfo: {}",
             std::io::Error::last_os_error()
         ));
     }
-    u64::try_from(counters.peak_working_set_size)
+    u64::try_from(counters.PeakWorkingSetSize)
         .ok()
         .filter(|&rss| rss > 0)
         .ok_or_else(|| "Windows returned an empty peak working set".into())
