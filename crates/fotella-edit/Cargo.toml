@@ -6,10 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-# fotella-catalog owns the lossless `.picasa.ini` reader/writer, which the
+# fotella-catalog owns the lossless legacy-sidecar reader/writer, which the
 # ratified design (sections 6 and 10) names as the durability path for
 # non-destructive edits: edits live in sidecars, not in the pixels. This crate
-# models the operation set and serialises it through catalog's PicasaIni so a
+# models the operation set and serialises it through catalog's LosslessIni so a
 # round-trip stays byte-exact on the keys it does not change. No cycle: catalog
 # does not depend on edit.
 fotella-catalog = { path = "../fotella-catalog" }

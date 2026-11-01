@@ -2,7 +2,7 @@
 
 Date: 2026-10-20. Applies the 2026-10-20 doctrine, which settles Retouch as patch vectors in Fotella's own sidecar,
 rendered on demand and flattened only at export. Built from the corrected design
-(`Design/2026-10-20-Retouch-Patch-Model.md` in the vault) and the two advisor reviews of it. Picasa's destructive
+(`Design/2026-10-20-Retouch-Patch-Model.md` in the vault) and the two advisor reviews of it. The legacy photo manager's destructive
 bake is not reproduced.
 
 ## The op

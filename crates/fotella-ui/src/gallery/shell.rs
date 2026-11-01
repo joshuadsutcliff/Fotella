@@ -1,4 +1,4 @@
-//! The window's bands, top to bottom, as Picasa 3.9 draws them in
+//! The window's bands, top to bottom, as the legacy photo manager 3.9 draws them in
 //! `library-full.png`: the menu bar, the toolbar, the body (folder rail
 //! beside the grid) and the status bar (a blue facts strip over the selection
 //! tray and the photo actions). The Edit screen swaps the toolbar and the
@@ -121,7 +121,7 @@ impl Gallery {
                             column![
                                 text("fotella").size(m.text.title + 4.0),
                                 text(format!("Version {}", env!("CARGO_PKG_VERSION"))).size(m.text.body),
-                                text("A photo organiser after Picasa 3.9. Edits live in .picasa.ini beside your photos.")
+                                text("A photo organiser after the legacy photo manager 3.9. Edits live in the sidecar beside your photos.")
                                     .size(m.text.small),
                                 button(text("Close").size(m.text.body))
                                     .style(theme::raised)
@@ -300,7 +300,7 @@ impl Gallery {
         )
     }
 
-    /// A one-pixel line in Picasa's rule grey.
+    /// A one-pixel line in the legacy app's rule grey.
     pub(super) fn rule(&self) -> Element<'_, Message> {
         container(space().width(Length::Fill).height(self.m().hairline))
             .style(theme::fill(theme::RULE))
@@ -337,7 +337,7 @@ impl Gallery {
     }
 
     /// Each menu's items in the order the menu captures show them. Folder,
-    /// Picture and Create were not captured; theirs follow Picasa 3.9's
+    /// Picture and Create were not captured; theirs follow the legacy photo manager 3.9's
     /// context menu and are marked so in the layout spec. fotella's own
     /// additions (album export, the metadata choice, undo and redo, full
     /// screen) sit with the group they belong to. The menu draws from this
@@ -391,10 +391,10 @@ impl Gallery {
             MenuId::File => vec![
                 cmd(Cmd::NewAlbum),
                 sep(),
-                item("Add Folder to Picasa...", None, "fotella shows the folder it was opened on"),
+                item("Add Folder to Library...", None, "fotella shows the folder it was opened on"),
                 cmd(Cmd::AddFile),
                 cmd(Cmd::ImportFrom),
-                item("Import from Picasa Web Albums...", None, NO_WEB),
+                item("Import from Web Albums...", None, NO_WEB),
                 sep(),
                 cmd(Cmd::OpenInEditor),
                 sep(),
@@ -505,7 +505,7 @@ impl Gallery {
                 item("Hide Folder", None, "Hiding folders is not built yet"),
                 item("Locate on Disk", None, "Revealing files is not built yet"),
                 sep(),
-                item("Remove from Picasa", None, "fotella shows the folder it was opened on"),
+                item("Remove from Library", None, "fotella shows the folder it was opened on"),
                 item("Move Folder...", None, "Moving folders is not built yet"),
                 item("Delete Folder", None, "Deleting folders is not built yet"),
                 sep(),
@@ -545,7 +545,7 @@ impl Gallery {
                 item("Back Up Pictures...", None, "No backup engine yet"),
                 item("Batch Upload...", None, NO_WEB),
                 item("Adjust Date and Time...", None, "Photo dates are not read yet"),
-                item("Download Name Tags from Picasa Web Albums", None, NO_WEB),
+                item("Download Name Tags from Web Albums", None, NO_WEB),
                 sep(),
                 item("Upload", None, NO_WEB),
                 item("Geotag", None, NO_PLACES),
@@ -562,7 +562,7 @@ impl Gallery {
                     item("Show the Error Log", on, why)
                 },
                 sep(),
-                item("Picasa Forums", None, NO_WEB),
+                item("Forums", None, NO_WEB),
                 item("Online ReadMe", None, NO_WEB),
                 item("Release Notes", None, NO_WEB),
                 item("Privacy Policy", None, NO_WEB),
@@ -1098,7 +1098,7 @@ impl Gallery {
                 },
             )
         };
-        // Picasa's Share is the widest button in the row, 110 of 2560 px.
+        // the legacy app's Share is the widest button in the row, 110 of 2560 px.
         let share = self.hint(
             button(container(self.glyph_label(Glyph::Share, false)).center_x(Length::Fill))
                 .width(
@@ -1311,7 +1311,7 @@ impl Gallery {
         )
     }
 
-    /// A button with no icon in the set: a text glyph standing for Picasa's
+    /// A button with no icon in the set: a text glyph standing for the legacy app's
     /// icon, its name on hover, and with labels on, the name too.
     pub(super) fn text_tool<'a>(
         &self,
@@ -1384,7 +1384,7 @@ impl Gallery {
         let m = self.m();
         let enabled = on.is_some();
         // The label on the left, the shortcut right-aligned in its own
-        // column, as Picasa's menus lay them out. Every item fills the
+        // column, as the legacy app's menus lay them out. Every item fills the
         // menu's fixed width, so the column lines up down the menu.
         let b = button(
             row![
@@ -1422,7 +1422,7 @@ impl Gallery {
     }
 }
 
-/// A file size as Picasa writes it: `427KB`, or `3.1MB` past a megabyte.
+/// A file size as the legacy app writes it: `427KB`, or `3.1MB` past a megabyte.
 pub(super) fn size_label(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
         format!("{:.1}MB", bytes as f64 / (1024.0 * 1024.0))
@@ -1479,7 +1479,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sizes_read_as_picasa_writes_them() {
+    fn sizes_read_as_legacy_writes_them() {
         assert_eq!(size_label(12 * 1024), "12KB");
         assert_eq!(size_label(437_000), "427KB");
         assert_eq!(size_label(1), "1KB");

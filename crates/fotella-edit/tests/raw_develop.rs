@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use fotella_catalog::PicasaIni;
+use fotella_catalog::LosslessIni;
 use fotella_edit::{read_record, write_record, FloatStack, Op, StackRecord};
 use fotella_image::linear::LinearImage;
 use fotella_image::raw::{develop, develop_as_shot, plan};
@@ -100,10 +100,10 @@ fn sidecar_round_trip(recipe: &RawDevelopRecipe) -> (String, RawDevelopRecipe) {
     let mut stack = FloatStack::new();
     stack.set(Op::Exposure(0.5)).unwrap();
     stack.set_raw_develop(Some(recipe.clone()));
-    let mut ini = PicasaIni::parse("; kept comment\n[IMG_0001.DNG]\nstar=yes\n");
+    let mut ini = LosslessIni::parse("; kept comment\n[IMG_0001.DNG]\nstar=yes\n");
     write_record(&mut ini, FILE, &StackRecord::V2(stack));
     let text = ini.to_string_lossless();
-    let reread = PicasaIni::parse(&text);
+    let reread = LosslessIni::parse(&text);
     match read_record(&reread, FILE).unwrap() {
         StackRecord::V2(s) => (text, s.raw_develop().cloned().expect("recipe")),
         other => panic!("expected V2, got {other:?}"),
@@ -119,12 +119,12 @@ fn raw_develop_recipe_reopens_identically() {
     stack.set(Op::Exposure(0.5)).unwrap();
     stack.set_raw_develop(Some(recipe.clone()));
     let record = StackRecord::V2(stack);
-    let mut ini = PicasaIni::parse("; kept comment\n[IMG_0001.DNG]\nstar=yes\n");
+    let mut ini = LosslessIni::parse("; kept comment\n[IMG_0001.DNG]\nstar=yes\n");
     write_record(&mut ini, FILE, &record);
     let text = ini.to_string_lossless();
     assert!(text.contains("; kept comment") && text.contains("star=yes"));
 
-    let mut reread = PicasaIni::parse(&text);
+    let mut reread = LosslessIni::parse(&text);
     let back = read_record(&reread, FILE).unwrap();
     assert_eq!(back, record);
     let StackRecord::V2(back_stack) = &back else {
@@ -286,7 +286,7 @@ fn raw_develop_refuses_inconsistent_frames() {
         .map(|l| format!("{l}\n"))
         .collect();
     assert_ne!(truncated, text);
-    let ini = PicasaIni::parse(&truncated);
+    let ini = LosslessIni::parse(&truncated);
     assert!(matches!(
         read_record(&ini, FILE),
         Err(fotella_edit::EditError::RawRecipe(_))

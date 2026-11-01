@@ -2,7 +2,7 @@
 //!
 //! The ratified design (sections 6 and 10) is explicit: edits are
 //! non-destructive and live in sidecars, never in the pixels, and the
-//! `.picasa.ini` writer in `fotella-catalog` is the durability path. This
+//! legacy sidecar writer in `fotella-catalog` is the durability path. This
 //! module holds the *data* half of that promise: every operation has a declared
 //! local bound or typed structural validation and an identity value, plus the
 //! parse/serialise logic for the compact text form a sidecar stores.
@@ -95,7 +95,7 @@ impl Bounds {
 /// A crop rectangle in normalised image coordinates: `(x, y)` is the top-left
 /// corner and `(w, h)` the size, all in `[0, 1]` relative to the *current*
 /// image. Normalised rather than pixel so the crop is resolution independent
-/// and survives into a thumbnail; Picasa itself stores `crop=rect64(...)` in
+/// and survives into a thumbnail; the legacy app itself stores `crop=rect64(...)` in
 /// 16-bit normalised fixed point, which maps onto this exactly.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CropRect {
@@ -143,7 +143,7 @@ impl CropRect {
     }
 }
 
-/// Fixed 90-degree rotation steps, counter-clockwise, matching Picasa's
+/// Fixed 90-degree rotation steps, counter-clockwise, matching the legacy app's
 /// `rotate=rotate(n)` where `n` is the number of clockwise quarter turns.
 /// Orientation is a discrete choice, not a scalar, so it has no `Bounds`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -601,7 +601,7 @@ pub struct GraduatedTint {
 }
 
 impl GraduatedTint {
-    /// Picasa's preset: its blue, off, half shade, a wide feather, split at
+    /// the legacy app's preset: its blue, off, half shade, a wide feather, split at
     /// mid-frame. The UI starts from this shape.
     pub const DEFAULT: GraduatedTint = GraduatedTint {
         color: [123, 180, 216],
@@ -745,7 +745,7 @@ impl TextAlign {
 /// fill and outline colours as ARGB, the outline width as a fraction of the
 /// font size, the numeric weight and the line alignment. A size of `pt` points
 /// draws an em of `pt / 360` of the image's longer side, the same scale the
-/// decoded Picasa record uses, so a preview and a full-size export agree.
+/// decoded the legacy app record uses, so a preview and a full-size export agree.
 ///
 /// The family is stored exactly as chosen. A family the host lacks falls back
 /// at render time and is never rewritten here.
@@ -776,7 +776,7 @@ impl TextBox {
         identity: TextBox::DEFAULT_SIZE,
     };
     /// Inclusive bounds for the centre coordinates. A box may sit partly or
-    /// wholly off the frame, as Picasa allowed; the render clips it.
+    /// wholly off the frame, as the legacy app allowed; the render clips it.
     pub const POSITION_BOUNDS: Bounds = Bounds {
         min: -2.0,
         max: 3.0,
@@ -966,7 +966,7 @@ impl TextBox {
         self.text.is_empty()
     }
 
-    /// Decode Picasa's legacy `text=` value, the part after `text=`, into a
+    /// Decode the legacy app's legacy `text=` value, the part after `text=`, into a
     /// box. A one-way courtesy read: Fotella never writes this record.
     ///
     /// The value is `1;<len>;<strlen>;<string>;<family>;<x>,<y>,<size>,<rot>;
@@ -974,7 +974,7 @@ impl TextBox {
     /// length, so a `;` inside it does not split it. `size` is points over 360
     /// and the colours are ARGB in decimal. Fields Fotella cannot interpret are
     /// skipped. Returns `None` for anything that does not have this shape.
-    pub fn from_picasa_record(value: &str) -> Option<TextBox> {
+    pub fn from_legacy_record(value: &str) -> Option<TextBox> {
         let rest = value.trim().strip_prefix("1;")?;
         let (_, rest) = rest.split_once(';')?;
         let (strlen, rest) = rest.split_once(';')?;
@@ -1356,7 +1356,7 @@ impl RetouchStack {
 }
 
 impl Rotate {
-    /// The number of clockwise quarter turns, `0..=3`, as Picasa stores it.
+    /// The number of clockwise quarter turns, `0..=3`, as the legacy app stores it.
     pub fn quarter_turns(self) -> u8 {
         match self {
             Rotate::None => 0,
@@ -1570,8 +1570,8 @@ impl OpKind {
     ];
 
     /// The stable lower-case key used in the sidecar serialisation. These are
-    /// fotella's own keys written under a fotella section, not Picasa's, so
-    /// they never collide with Picasa's `rotate`/`crop`/`filters` keys and a
+    /// fotella's own keys written under a fotella section, not the legacy app's, so
+    /// they never collide with the legacy app's `rotate`/`crop`/`filters` keys and a
     /// round-trip through the lossless writer is byte-exact.
     pub fn key(self) -> &'static str {
         match self {

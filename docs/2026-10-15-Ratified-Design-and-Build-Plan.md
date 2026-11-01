@@ -9,7 +9,7 @@ tags: [work, reference, planning]
 # fotella: ratified Rust design and build plan
 
 The council unanimously ratified this design on 2026-10-15. Companion to
-[[2026-10-15-Picasa-RE-and-Rust-Scope]], which records the reverse engineering, and to
+the vault note on the reverse engineering and Rust scope (2026-10-15), which records the reverse engineering, and to
 [[NexusSystemMonitor]] for the shared method.
 
 ## How it was ratified
@@ -38,7 +38,7 @@ which the width proof lifted.
 ## The name
 
 The product is **fotella**, chosen unanimously by the council on 2026-10-15 after Josh ruled that the name
-must not be Picasa or derived from it. Four names were proposed, three of which were preferred, and
+must not be the legacy photo manager or derived from it. Four names were proposed, three of which were preferred, and
 `fotella` took three votes with the fourth agent moving to it as its second choice. The crate prefix is
 `fotella-`, the CLI command is `fotella`, and the repository and this folder share the name.
 
@@ -62,7 +62,7 @@ The ratified text follows, unaltered from the version all four agents voted on.
 
 # fotella: consolidated Rust design, for ratification
 
-Built by the coordinator from four proposals: Claude Code on architecture and Picasa-parity UI, Codex on
+Built by the coordinator from four proposals: Claude Code on architecture and legacy-parity UI, Codex on
 the AI layer, Kiro CLI on modern feature parity and the build plan, Antigravity on media, integrations and
 the face model. This document is the thing being voted on. Every item is either AGREED, meaning all four
 proposed it or nobody objected, or OPEN, meaning the council must settle it now.
@@ -85,15 +85,15 @@ proposed it or nobody objected, or OPEN, meaning the council must settle it now.
 
 ## 1. Product shape
 
-A native, offline-first photo manager in Rust that mirrors Picasa's interface and workflow, modernised,
+A native, offline-first photo manager in Rust that mirrors the legacy photo manager's interface and workflow, modernised,
 with an optional AI layer. Josh's framing is explicit: AI is **supplemental**. With every model disabled the
-product must still scan, index, search, edit, export and migrate a legacy Picasa library.
+product must still scan, index, search, edit, export and migrate a legacy library.
 
 ## 2. Workspace
 
 AGREED crates: `fotella-catalog`, `fotella-image`, `fotella-edit`, `fotella-thumb`, `fotella-faces`, `fotella-geo`,
 `fotella-ui`, `fotella-export`, `fotella-app`. Added by review: **`fotella-fen`** owns the re-authored dialog
-interpreter, since section 4 adopts one and no crate claimed it. The `.picasa.ini` lossless round-trip lives
+interpreter, since section 4 adopts one and no crate claimed it. The legacy sidecar lossless round-trip lives
 in `fotella-catalog`, and the read-only `.pmp` reader lives in a separate `fotella-legacy` crate so the legacy
 container logic can be deleted once migration is done. Added by the AI proposal: `fotella-ai-core`, `fotella-ai-local`,
 `fotella-ai-cloud`, and `fotella-agent` later. Added by the media proposal: `fotella-video`, `fotella-cloud`.
@@ -114,7 +114,7 @@ reason.
 
 ## 4. OPEN DECISION 2, layout fidelity
 
-- AGREED: mirror the Picasa layout. Tier 1 parity means the tri-pane shell, the Photo Tray, the folder-header
+- AGREED: mirror the legacy layout. Tier 1 parity means the tri-pane shell, the Photo Tray, the folder-header
   grid, the zoom slider, 1up and 2up, and the keyboard shortcuts.
 - AGREED: do **not** decode the `.yt` skin codec and do **not** ship Google's bitmaps, fonts or strings.
 - Claude Code proposes a `.fen`-style dialog interpreter with content re-authored by us. 46 dialogs exist.
@@ -141,7 +141,7 @@ three-theme version.
 AGREED: XMP writeback is in scope for metadata and face tags, using an XML library plus `little_exif` for
 the EXIF write path.
 
-AGREED: a float, colour-managed RAW pipeline rather than Picasa's 8-bit path, with `rawler` primary and
+AGREED: a float, colour-managed RAW pipeline rather than the legacy photo manager's 8-bit path, with `rawler` primary and
 `libraw` bindings as fallback for exotic sensors. Wide formats via `image`, `zune-jpeg`, `libheif-rs` for
 HEIC and AVIF including HDR gain maps, and `jxl-oxide` for JPEG XL.
 
@@ -151,10 +151,10 @@ and export. A full timeline editor is deferred.
 
 ## 7. Faces
 
-AGREED: cut Picasa's 2006 EBGM engine, `Red.dll` and `red.cfg`, outright. Replace with an Apache-2.0 local
+AGREED: cut the legacy photo manager's 2006 EBGM engine, `Red.dll` and `red.cfg`, outright. Replace with an Apache-2.0 local
 ONNX pipeline running through `ort` using the **CoreML execution provider, with the Neural Engine used
 where supported**, **YuNet** for detection and **AuraFace-v1** for embeddings, with `usearch` and HDBSCAN for
-clustering, preserving Picasa's manual face box and unnamed-versus-ignored workflow. Per Codex, the Neural
+clustering, preserving the legacy photo manager's manual face box and unnamed-versus-ignored workflow. Per Codex, the Neural
 Engine is not a separate execution provider, so the application must report which processor it actually
 used rather than claiming one, and must retain CPU fallback.
 
@@ -205,12 +205,12 @@ image generation. Cloud face recognition or uploading face crops.
 
 ## 10. Legacy migration
 
-AGREED: read `.pmp`, `.picasa.ini` and `contacts.xml` so an existing user keeps stars, captions, keywords,
-crops, albums and face names. `.picasa.ini` writer must be custom and lossless, not a generic INI crate.
-`.picasaoriginals` is honoured. SQLite is a rebuildable index only, and sidecars remain authoritative.
+AGREED: read `.pmp`, the legacy sidecar and `contacts.xml` so an existing user keeps stars, captions, keywords,
+crops, albums and face names. The legacy sidecar writer must be custom and lossless, not a generic INI crate.
+The legacy backup folder is honoured. SQLite is a rebuildable index only, and sidecars remain authoritative.
 **Write** support for `.pmp` is cut. Reading the legacy thumbnail block store is cut because thumbnails are
 rebuildable, and because the record layout inside a block is still undecoded, while face identity maps
-through `contacts.xml` paired with `.picasa.ini` `rect64` hashes and `.pmp` `personalbumrecs`.
+through `contacts.xml` paired with the legacy sidecar `rect64` hashes and `.pmp` `personalbumrecs`.
 
 OPEN, raised by Codex and Antigravity together: face name migration is **not** settled by the proven
 `.pmp` widths. Before promising it, the mapping among `contacts.xml`, `personalbumrecs`, the rectangles and
@@ -218,11 +218,11 @@ filenames must be proven separately. Recorded as an open item, not as a delivera
 
 ## 11. Cut outright
 
-Picasa Web Albums, Google Plus, Blogger, TiVo, Gmail and FTP upload, and online print ordering, all dead.
-Gift CDs, backup-to-disc sets and the screen saver. Picasa's EBGM engine. Decoding `.yt`. Writing `.pmp`.
+the legacy app's web albums, Google Plus, Blogger, TiVo, Gmail and FTP upload, and online print ordering, all dead.
+Gift CDs, backup-to-disc sets and the screen saver. The legacy photo manager's EBGM engine. Decoding `.yt`. Writing `.pmp`.
 
-Picasa's filter library is replaced by a modern filter set, with one carve-out. The twelve filters on the
-Effects tab are kept, because sections 4 and 15.1 and the layout spec require exact parity with Picasa 3.9's
+The legacy photo manager's filter library is replaced by a modern filter set, with one carve-out. The twelve filters on the
+Effects tab are kept, because sections 4 and 15.1 and the layout spec require exact parity with the legacy photo manager 3.9's
 twelve Effects-tab tiles: the ten compiled native filters Sharpen, Sepia, B&W, Warmify, Saturation, Soft
 Focus, Glow, Filtered B&W, Focal B&W and Graduated Tint, plus the two Picnik filter graphs Film Grain and
 Tint. Only native filters outside that tab are cut. This cut does not reach the twelve core Effects-tab
@@ -236,7 +236,7 @@ Google Earth KML and KMZ export. The justified grid and Survey view. gpui.
 ## 13. Build sequence and effort
 
 1. Walking skeleton: in-place scan, SQLite index, virtualised grid, lightbox, JPEG display. 4 to 6 weeks.
-2. Catalogue correctness: `.picasa.ini` round-trip, non-destructive op list, migration. Adds 6 to 8 weeks.
+2. Catalogue correctness: the legacy sidecar round-trip, non-destructive op list, migration. Adds 6 to 8 weeks.
 3. Editing and export: tuning maths, modern filters, export and print. Part of the above overlap.
 4. Media: RAW float pipeline, wide formats, the video player and `fotella-video`.
 5. Faces: detect, embed, cluster, naming workflow.
@@ -245,7 +245,7 @@ Google Earth KML and KMZ export. The justified grid and Survey view. gpui.
 7. Cloud and network: `opendal` VFS and the provider integrations.
 
 Total for a credible **modern** 1.0 including float RAW, the video player, faces, AI and cloud: **11 to 15
-engineer-months**. A strict **Picasa-parity** 1.0, meaning walking skeleton, catalogue correctness, editing
+engineer-months**. A strict **legacy-parity** 1.0, meaning walking skeleton, catalogue correctness, editing
 and RAW, and faces, is **7 to 9 engineer-months**. Cloud and network is the softest estimate of the set.
 
 This supersedes the earlier 6 to 9 figure, which was Kiro's own pre-revision number carried into the merge
@@ -275,10 +275,10 @@ than replacing it. Numbering follows the sequence in section 13.
 
 ### 15.1 Interface parity, scales with the window. Attaches to step 1 and step 3.
 
-- Every element measured against the real Picasa captures and expressed as a scalable metric, not a magic
+- Every element measured against the real legacy captures and expressed as a scalable metric, not a magic
   number. Must respond dynamically to display resolution and window size. This is the largest open item in
   `docs/TODO.md`.
-- Palette matches Picasa: pale grey surfaces, blue selection, muted blue strip, green primary actions. The
+- Palette matches the legacy photo manager: pale grey surfaces, blue selection, muted blue strip, green primary actions. The
   current dark theme is the largest single visual difference from the reference.
 - Icon buttons by default, with labels togglable. Filename captions off by default, togglable in the same
   place. Both toggles live in a new toolbar settings menu, which also hosts the performance controls in
@@ -319,8 +319,8 @@ than replacing it. Numbering follows the sequence in section 13.
   shared by the noise-shaped ops.
 
 The new monochrome and spatial effects are implemented in linear-light Rec.709 under the named assumption
-`color_model: linear-rec709`. This does not reproduce Picasa 3.9's gamma-space byte maths exactly: midtones
-land darker and the green channel reads brighter than Picasa's 2011 output. The plain B&W tile stays on the
+`color_model: linear-rec709`. This does not reproduce the legacy photo manager 3.9's gamma-space byte maths exactly: midtones
+land darker and the green channel reads brighter than the legacy photo manager's 2011 output. The plain B&W tile stays on the
 legacy gamma path, Rec.601 on gamma-encoded bytes, until sidecars carry a version field to gate the change,
 so saved `saturation=0` edits keep re-rendering the way they were saved.
 
@@ -348,8 +348,8 @@ Sections 0 to 15 are not edited. Where this section conflicts with them, this se
 This is the single place these milestones are defined. Every other document, including `docs/TODO.md`,
 points here and does not restate them.
 
-- **Picasa parity** is section 13's strict-parity list (walking skeleton, catalogue correctness, editing and
-  RAW, faces), less Picasa migration per 16.2.
+- **Legacy parity** is section 13's strict-parity list (walking skeleton, catalogue correctness, editing and
+  RAW, faces), less the legacy photo manager migration per 16.2.
 - **Core photo 1.0** is the first release. It contains:
   - device and folder import as the 2026-10-20 doctrine and the import scope define it, including the
     durable copy, verify, journal and recover core
@@ -362,27 +362,27 @@ points here and does not restate them.
   - Windows, macOS and Linux, per the cross-platform requirement Josh set on 2026-10-17
   It excludes automated face detection, embedding, clustering and the naming workflow, the video player,
   AI inference, and cloud and network.
-- **1.1** completes Picasa parity with faces (section 7), and adds the video player.
+- **1.1** completes legacy parity with faces (section 7), and adds the video player.
 - **1.2** adds the modern layer: AI (section 9) and cloud and network (section 8).
 
 ### 16.2 Face-name migration. Amends sections 1, 10, 13 (step 2) and 13a.
 
 The 2026-10-20 doctrine says it wins over older notes. It states "No two-way compatibility work, ever" and
-"Import means importing photos from devices and folders. It never means importing Picasa." Section 10's
-AGREED read of `.pmp`, `.picasa.ini` and `contacts.xml` to migrate face names is therefore out of active
+"Import means importing photos from devices and folders. It never means importing the legacy photo manager." Section 10's
+AGREED read of `.pmp`, the legacy sidecar and `contacts.xml` to migrate face names is therefore out of active
 scope. The same doctrine supersedes the migration wording in two earlier places: section 1's requirement that
-the product "migrate a legacy Picasa library", and the "migration" item in section 13 step 2. Neither puts
+the product "migrate a legacy library", and the "migration" item in section 13 step 2. Neither puts
 migration in scope for any milestone 16.1 defines.
 
-Reading a stray `.picasa.ini` beside imported photos for stars and captions remains an optional one-way
+Reading a stray legacy sidecar beside imported photos for stars and captions remains an optional one-way
 courtesy. Fotella does not modify that file and makes no promise to interpret or round-trip legacy `faces=`
 entries.
 
 The catalogue does write that file today. `save` in `crates/fotella-app/src/edits.rs` stores the edit stack in
-the folder's `.picasa.ini` through the lossless writer in `crates/fotella-catalog/src/ini.rs`, which keeps
+the folder's legacy sidecar through the lossless writer in `crates/fotella-catalog/src/ini.rs`, which keeps
 every key it does not model, and `crates/fotella-catalog/tests/catalog.rs` asserts at line 146 that a `faces=`
 entry survives an edit verbatim. That conflicts with the doctrine's "never a format Fotella writes". The write
-path owes Picasa nothing and is not a compatibility promise. Whether the code should stop writing the file, or
+path owes the legacy photo manager nothing and is not a compatibility promise. Whether the code should stop writing the file, or
 the doctrine should be narrowed to "not as a primary store", is an open item for Josh. This section does not
 decide it.
 
@@ -467,22 +467,22 @@ and Argon for, Astra against.
 
 **The edit store's file. Decides the open item in 16.2's last paragraph.** Unanimous: the code violates the
 doctrine, and the doctrine stands as written, not narrowed to "not as a primary store". Before 1.0 the edit
-store moves from `.picasa.ini` to a Fotella-owned, versioned sidecar file in each folder.
+store moves from the legacy sidecar to a Fotella-owned, versioned sidecar file in each folder.
 - The lossless writer in `crates/fotella-catalog/src/ini.rs` is kept and pointed at the new file. Whoever builds
   the change picks its name and records it there. The 2026-10-21 separate edit record design suggests a
   `.fotella.ini`-shaped file and leaves the name to be ratified.
 - The store writes only Fotella's own sections today (`[fotella.edit:<file>]` and `[fotella.undo:...]`), so
   migration copies those sections, and the legacy section names `crates/fotella-edit/src/sidecar.rs` still
-  reads, and nothing else. It never deletes, rewrites or truncates `.picasa.ini`. The new file is written
+  reads, and nothing else. It never deletes, rewrites or truncates the legacy sidecar. The new file is written
   atomically and reopened and verified before a migration counts as done. Retries are idempotent. A
   conflicting destination or an unrecognised record is a visible error, never an empty stack or a silent
   overwrite. Stack payloads and render versions are kept as written. An interrupted migration is tested.
-- Fotella no longer claims to preserve `faces=` or any other Picasa key across its writes, because it no
-  longer writes that file. The application's test becomes "a save leaves `.picasa.ini` byte-identical"
-  (Fable), in place of `an_edit_and_its_undo_survive_a_fresh_store_and_keep_picasa_keys` in
+- Fotella no longer claims to preserve `faces=` or any other legacy key across its writes, because it no
+  longer writes that file. The application's test becomes "a save leaves the legacy sidecar byte-identical"
+  (Fable), in place of `an_edit_and_its_undo_survive_a_fresh_store_and_keep_legacy_keys` in
   `crates/fotella-app/src/edits.rs`. The `faces=` assertion at `crates/fotella-catalog/tests/catalog.rs:146`
-  stays only as a test of the writer's unknown-key preservation, without the Picasa framing.
-- The interface text that tells the user edits live in `.picasa.ini` (`crates/fotella-ui/src/gallery.rs`,
+  stays only as a test of the writer's unknown-key preservation, without the legacy framing.
+- The interface text that tells the user edits live in the legacy sidecar (`crates/fotella-ui/src/gallery.rs`,
   `gallery/shell.rs` and `gallery/commands.rs`) changes with it.
 - The optional one-way courtesy read of stars and captions stays 1.x. When it lands it states its merge
   precedence, so a first edit never drops an imported star or caption (Argon).
@@ -545,7 +545,7 @@ narrowed the cause without removing the remaining gate.
 | Rank | Release gate | Likelihood x impact | State and recorded dispute |
 |---|---|---|---|
 | 1 | Build and accept device and folder import, including first contact with hardware and operating-system device APIs. | H x H | Open. No advisor disputes the gate. |
-| 2 | Complete the cutover from .picasa.ini to the Fotella-owned store without forking or losing edits. | H x H | Open. Astra disputes the claim that a planned second store proves two writers are currently active. |
+| 2 | Complete the cutover from the legacy sidecar to the Fotella-owned store without forking or losing edits. | H x H | Open. Astra disputes the claim that a planned second store proves two writers are currently active. |
 | 3 | Exercise helper launch and dynamic-library loading under a hardened-runtime ad-hoc build before the external-distribution gate. | H x H | Open for external distribution. All three disputed the original scope. Fable and Astra remove IPC from the claim; Argon adds that codesign hardened runtime can be exercised before a paid certificate exists. |
 | 4 | Establish three-target CI and cross-platform seams for the 18 macOS-gated files before macOS 1.0 and 1.0.1 platform work diverge. | H x H | Open. Argon disputes treating 16 Rust files and 2 Cargo manifests as 18 missing source counterparts, while accepting the absent implementations and CI as high risk. |
 | 5 | Reconcile the plan, README, vault hub, handoffs and runbook against one named current record. | H x H | Open after correction. The README scaffold claim is closed; the other stale records remain. Fable lowers impact to H x M, and Astra says this plan already names the authoritative record. |

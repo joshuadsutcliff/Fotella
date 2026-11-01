@@ -67,6 +67,6 @@ times with 141 passing before the UI work and 144 after, with zero failures.
    sidecar key, owned by fotella-edit or fotella-catalog.
 3. Export still drops metadata families outside EXIF and XMP: IPTC APP13 and ICC colour profiles.
 4. Grid thumbnails still do not show edits; only the lightbox preview and the export do.
-5. Nobody has tested whether Picasa 3.9 tolerates an LF sidecar. The decision does not depend on it, but our
-   PRESERVATION of a third-party LF file meeting Picasa later is untested.
+5. Nobody has tested whether the legacy photo manager 3.9 tolerates an LF sidecar. The decision does not depend on it, but our
+   PRESERVATION of a third-party LF file meeting the legacy photo manager later is untested.
 6. An album failure path is proven by unit test, not by a headless run.

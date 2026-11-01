@@ -1,7 +1,7 @@
 //! Auto Contrast (levels), Auto Colour (grey-world neutral balance) and manual
 //! red eye: no-ops, reference cases, determinism, bounds and banding.
 
-use fotella_catalog::PicasaIni;
+use fotella_catalog::LosslessIni;
 use fotella_edit::{
     apply, apply_band, auto_color, auto_levels, read_stack, write_stack, Band, CropRect, EditStack,
     Levels, NeutralBalance, Op, OpKind, RedEye, MAX_RED_EYE_REGIONS,
@@ -42,10 +42,10 @@ fn set(op: Op) -> EditStack {
 }
 
 fn roundtrip_sidecar(stack: &EditStack) -> EditStack {
-    let mut ini = PicasaIni::parse("[encoding]\r\nutf8=1\r\n");
+    let mut ini = LosslessIni::parse("[encoding]\r\nutf8=1\r\n");
     write_stack(&mut ini, "basic.jpg", stack);
     let bytes = ini.to_string_lossless();
-    read_stack(&PicasaIni::parse(&bytes), "basic.jpg").unwrap()
+    read_stack(&LosslessIni::parse(&bytes), "basic.jpg").unwrap()
 }
 
 #[test]

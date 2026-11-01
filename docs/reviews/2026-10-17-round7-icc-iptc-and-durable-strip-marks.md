@@ -68,4 +68,4 @@ So stripping removes the personal metadata and preserves the colour profile, whi
    not told the colour profile was kept. Noted by Claude Code.
 3. Opening `fotella-exports` itself as an album root nests another export directory inside it.
 4. A metadata-read failure under Keep leaves an empty marked export directory behind.
-5. Picasa's tolerance of an LF sidecar remains untested, which all three voters agreed can wait indefinitely.
+5. The legacy photo manager's tolerance of an LF sidecar remains untested, which all three voters agreed can wait indefinitely.

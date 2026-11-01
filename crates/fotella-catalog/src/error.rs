@@ -25,9 +25,9 @@ pub enum CatalogError {
     #[error("sqlite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
 
-    /// The `.picasa.ini` content was not valid UTF-8.
+    /// The legacy sidecar content was not valid UTF-8.
     ///
-    /// Picasa writes `[encoding] utf8=1`, so a non-UTF-8 sidecar is malformed
+    /// the legacy app writes `[encoding] utf8=1`, so a non-UTF-8 sidecar is malformed
     /// rather than a legacy codepage we must guess at.
     #[error("sidecar is not valid utf-8: {0}")]
     SidecarEncoding(#[from] std::str::Utf8Error),

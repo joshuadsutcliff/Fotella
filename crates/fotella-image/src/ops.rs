@@ -819,8 +819,8 @@ pub const AUTO_COLOR_DEAD_BAND: f32 = 0.02;
 /// Linear-light sRGB through CIE XYZ and Bradford LMS; the usable-pixel test uses
 /// Rec.709 luminance. Whole-buffer statistic.
 ///
-/// Why grey-world: the only capture evidence (PicasaRE
-/// filters/neutral-colour-picker.md:22) says Picasa's one-click Auto Colour is
+/// Why grey-world: the only capture evidence (the reverse-engineering
+/// dossier in the vault, filters/neutral-colour-picker.md:22) says the legacy app's one-click Auto Colour is
 /// a white-point adjustment applied through the same Bradford engine as the
 /// neutral picker. Grey-world estimates an illuminant, which is what the
 /// Bradford adaptation needs, while white-patch keys off the brightest pixels

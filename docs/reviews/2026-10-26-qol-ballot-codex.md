@@ -18,9 +18,9 @@ E5 means a local, cross-platform Space preview. It does not require a macOS-only
 
 ## Parity ruling
 
-RATIFY-NEEDED: E8's follow-system-appearance clause can introduce a dark theme before the layout spec permits it. `docs/2026-10-17-picasa-ui-layout-spec.md:71-77,291` puts Picasa's light palette first and defers selectable themes. Split that clause from reduced motion, high contrast, and text scaling, which the council can approve.
+RATIFY-NEEDED: E8's follow-system-appearance clause can introduce a dark theme before the layout spec permits it. `docs/2026-10-17-legacy-ui-layout-spec.md:71-77,291` puts the legacy photo manager's light palette first and defers selectable themes. Split that clause from reduced motion, high contrast, and text scaling, which the council can approve.
 
-COUNCIL-CAN-DECIDE: A6 and A8; B5's sticky and inertial parts, B6's wheel and pinch parts, B7-B10; C2, C4-C6, and C9's survey mode; D1, D6-D8, and D10; E1-E10 apart from E8's theme clause; F1, F3-F4, F6-F7, and F9; G1-G4. These are modern additions or platform conventions. The doctrine authorizes Picasa's features and behaviour plus modern work at `Areas/Work/Projects/Fotella/Design/2026-10-20-Fotella-Doctrine.md:15-22`. Items omitted from this list are parity work or close extensions of captured Picasa behaviour.
+COUNCIL-CAN-DECIDE: A6 and A8; B5's sticky and inertial parts, B6's wheel and pinch parts, B7-B10; C2, C4-C6, and C9's survey mode; D1, D6-D8, and D10; E1-E10 apart from E8's theme clause; F1, F3-F4, F6-F7, and F9; G1-G4. These are modern additions or platform conventions. The doctrine authorizes the legacy photo manager's features and behaviour plus modern work at `Areas/Work/Projects/Fotella/Design/2026-10-20-Fotella-Doctrine.md:15-22`. Items omitted from this list are parity work or close extensions of captured the legacy photo manager behaviour.
 
 ## Status falsification
 
@@ -35,12 +35,12 @@ B4 resolves from UNVERIFIED to PARTIAL: arrows and Enter work at `crates/fotella
 
 The current titles bind only `.on_press(Message::Menu(Some(id)))` at `crates/fotella-ui/src/gallery/shell.rs:138-151`. Wrap each existing button in `mouse_area`. Add `.on_enter(Message::Menu(Some(id)))` only when `self.menu.is_some() && self.menu != Some(id)`. Keep the click binding. The different-id guard matters because `gallery.rs:1911-1913` toggles the same menu closed.
 
-Iced 0.14.2 exposes `MouseArea::on_enter` in `iced_widget-0.14.2/src/mouse_area.rs:104-109`. The Picasa captures show the open top menus, shortcut labels, submenus, and context menus. A still capture cannot prove pointer transitions. Josh's observed Picasa behaviour supplies that part of the parity evidence.
+Iced 0.14.2 exposes `MouseArea::on_enter` in `iced_widget-0.14.2/src/mouse_area.rs:104-109`. The legacy photo manager captures show the open top menus, shortcut labels, submenus, and context menus. A still capture cannot prove pointer transitions. Josh's observed the legacy photo manager behaviour supplies that part of the parity evidence.
 
 ## Documentation home
 
-Create `docs/2026-10-26-desktop-quality-of-life-spec.md` for the accepted set, departures, priorities, and staged states. Add referenced work items to `docs/TODO.md`. Record the ballot outcome in a vault decision note. Keep `docs/2026-10-17-picasa-ui-layout-spec.md` focused on captured parity and add one link to the QoL spec instead of a departures section.
+Create `docs/2026-10-26-desktop-quality-of-life-spec.md` for the accepted set, departures, priorities, and staged states. Add referenced work items to `docs/TODO.md`. Record the ballot outcome in a vault decision note. Keep `docs/2026-10-17-legacy-ui-layout-spec.md` focused on captured parity and add one link to the QoL spec instead of a departures section.
 
-G4 starts with a cold-start benchmark and a budget. Lazy loading follows only if the measurement fails the budget. Partially built controls stay disabled with a reason until their whole action is honest, as required by `docs/2026-10-17-picasa-ui-layout-spec.md:113`.
+G4 starts with a cold-start benchmark and a budget. Lazy loading follows only if the measurement fails the budget. Partially built controls stay disabled with a reason until their whole action is honest, as required by `docs/2026-10-17-legacy-ui-layout-spec.md:113`.
 
 [codex 2026-10-26]

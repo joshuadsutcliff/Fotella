@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use fotella_catalog::PicasaIni;
+use fotella_catalog::LosslessIni;
 use fotella_edit::{
     apply, neutral_balance_from_sample, read_record, read_stack, render, CropRect, EditError,
     EditStack, FilmGrain, FilteredBw, FloatStack, FocalBw, FrameMap, Glow, GraduatedTint, Levels,
@@ -288,7 +288,7 @@ fn every_single_operation_golden_changes_the_source() {
 #[test]
 fn missing_version_defaults_to_v1_and_render_versions_stay_isolated() {
     const FILE: &str = "fixture.png";
-    let legacy = PicasaIni::parse("[fotella.edit:fixture.png]\nexposure=0.65\n");
+    let legacy = LosslessIni::parse("[fotella.edit:fixture.png]\nexposure=0.65\n");
     let legacy_stack = read_stack(&legacy, FILE).unwrap();
     let legacy_record = read_record(&legacy, FILE).unwrap();
     assert_eq!(legacy_record, StackRecord::V1(legacy_stack));
@@ -297,7 +297,7 @@ fn missing_version_defaults_to_v1_and_render_versions_stay_isolated() {
         Rendered::Byte { .. }
     ));
 
-    let v2 = PicasaIni::parse(
+    let v2 = LosslessIni::parse(
         "[fotella.edit:fixture.png]\nschema_version=2\nrender_version=2\nexposure=0.65\n",
     );
     assert_eq!(

@@ -1,6 +1,6 @@
 //! `fotella-ui`: the UI layer.
 //!
-//! [`gallery`] is the library window, laid out as Picasa's: menu bar,
+//! [`gallery`] is the library window, laid out as the legacy app's: menu bar,
 //! toolbar, folder list beside a folder-grouped grid, photo tray and output
 //! buttons, and a lightbox with an exposure edit, undo and export behind the
 //! [`edit::EditStore`] seam. [`photo_grid`] is the grid as one custom iced widget, drawn from
@@ -11,7 +11,7 @@
 //! spike (`examples/iced_grid.rs`) and the egui fallback
 //! (`examples/egui_grid.rs`), so neither toolkit can drift from the other's.
 //!
-//! [`theme`] is Picasa's palette, sampled from the captures; [`metrics`] is
+//! [`theme`] is the legacy app's palette, sampled from the captures; [`metrics`] is
 //! every size, computed from the window; [`icons`] is the button icon set,
 //! drawn in code; [`prefs`] holds the two presentation toggles. [`surface`]
 //! reads what the live window's presentation surface declares to the

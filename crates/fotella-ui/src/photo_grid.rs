@@ -8,7 +8,7 @@
 //! the visible thumbnails and captions straight to the renderer. Clicks are
 //! mapped back to an item through [`GridSpec::item_at`].
 //!
-//! Each section's header is drawn here too, as Picasa lays out a folder's:
+//! Each section's header is drawn here too, as the legacy app lays out a folder's:
 //! icon, title and date, a row of the folder's actions, a description prompt
 //! and a right-aligned toggle. An action with no engine behind it is drawn
 //! disabled, and hovering it shows why, drawn by the grid itself. Every
@@ -17,7 +17,7 @@
 //! with the window like the bands around it.
 //!
 //! As in `library-full.png`, the section holding the selection is drawn on
-//! Picasa's lighter grey, and the others on the darker canvas grey.
+//! the legacy app's lighter grey, and the others on the darker canvas grey.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -480,7 +480,7 @@ fn draw_header<R: renderer::Renderer + text::Renderer<Font = Font>>(
     font: Font,
 ) {
     let b = h.boxes(band, st);
-    // Picasa's folder icon: a tab over a body, tan edge on cream.
+    // the legacy app's folder icon: a tab over a body, tan edge on cream.
     let i = b.icon;
     let edge = Border {
         color: theme::FOLDER_EDGE,
@@ -769,7 +769,7 @@ where
                 }
             };
             if self.selected == Some(i) || self.source.chosen(i) {
-                // Picasa's outline: one white pixel, then two of blue.
+                // the legacy app's outline: one white pixel, then two of blue.
                 let white = Border {
                     color: theme::SELECTION_INNER,
                     width: 1.0,

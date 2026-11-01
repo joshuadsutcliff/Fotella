@@ -34,7 +34,7 @@ back, and a single index maps each key to its offset, length and dimensions. One
 kinder to a filesystem than a hundred thousand small ones, and the index can be swapped atomically, so a
 crash mid-write cannot leave a half-updated cache.
 
-This is fotella's own replacement for Picasa's block-file thumbnail store, which the design deliberately
+This is fotella's own replacement for the legacy photo manager's block-file thumbnail store, which the design deliberately
 declines to read: thumbnails are rebuildable, so reading someone else's cache format buys nothing.
 
 **Generation runs in a worker pool.** Workers decode and scale; the cache itself stays on one thread, so it

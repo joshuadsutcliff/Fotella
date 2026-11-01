@@ -21,7 +21,7 @@
 //! `[fotella.edit:<file>]` state section. A reload reconstructs both: the
 //! current stack from the edit section and the journal from the undo section,
 //! so [`undo`](EditStack::undo) works immediately after the app is reopened.
-//! `.picasa.ini` stays the single durability path (design sections 6 and 10);
+//! legacy sidecar stays the single durability path (design sections 6 and 10);
 //! the journal is simply a second section in the same sidecar, not a new file.
 
 use crate::error::Result;

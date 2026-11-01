@@ -27,8 +27,8 @@ not a fresh round trip. That is a commitment rather than a confirmation, and it 
 
 Round 4 opens with entry criteria, and no build work starts until they pass:
 
-1. A real Picasa-written `.picasa.ini` fixture round-trips losslessly, including a `[fotella.edit:<file>]`
-   section that survives Picasa touching the file.
+1. A real legacy-app-written legacy sidecar fixture round-trips losslessly, including a `[fotella.edit:<file>]`
+   section that survives the legacy photo manager touching the file.
 2. EXIF orientation is handled in `fotella-image` and `fotella-thumb`, not in an app-level helper.
 3. The round 3 performance numbers reproduce on the host, cold and warm, with a cache-staleness probe.
 4. Item C: `prune_missing` and `prune_to_paths` refuse or skip when a catalog root is unavailable or the
@@ -38,11 +38,11 @@ Then one editing-to-export vertical slice. Checks 4, 5, 7 and 8 carry as round 4
 
 ## Open risk on check 1, raised by Fable and not resolvable in the repo
 
-Check 1 requires running Picasa to confirm the `[fotella.edit:<file>]` section survives Picasa touching the
-file. Picasa is discontinued. If no working install is reachable, check 1 can never be satisfied and round 4
-is permanently gated on it. A Windows host or VM with Picasa 3.9 would satisfy it. This is a question for
-Josh, not for the council: either a Picasa install is made reachable, or check 1 is redefined to drop the
-Picasa-touches-the-file step and keep the byte-compare.
+Check 1 requires running the legacy photo manager to confirm the `[fotella.edit:<file>]` section survives the legacy photo manager touching the
+file. The legacy photo manager is discontinued. If no working install is reachable, check 1 can never be satisfied and round 4
+is permanently gated on it. A Windows host or VM with the legacy photo manager 3.9 would satisfy it. This is a question for
+Josh, not for the council: either a the legacy photo manager install is made reachable, or check 1 is redefined to drop the
+legacy-app-touches-the-file step and keep the byte-compare.
 
 ## Raw ballots
 
@@ -57,7 +57,7 @@ Picasa-touches-the-file step and keep the byte-compare.
 
 **ITEM C: AGREE.** The coordinator verified against source that the guard is absent. Refusing or skipping when a root is unavailable or the scanned set is empty covers the catastrophic case, where an unmounted drive wipes every catalogue entry under that root.
 
-**Feasibility check on check 1 (not a vote changer).** Check 1 says the fixture must survive "Picasa touching the file," which literally requires running Picasa. Picasa is discontinued. Confirm a working install exists before making this an entry criterion; a Windows host is fine. If no Picasa binary is reachable, check 1 can never be satisfied and B becomes a permanent block. If one exists, no change is needed.
+**Feasibility check on check 1 (not a vote changer).** Check 1 says the fixture must survive "the legacy photo manager touching the file," which literally requires running the legacy photo manager. The legacy photo manager is discontinued. Confirm a working install exists before making this an entry criterion; a Windows host is fine. If no the legacy photo manager binary is reachable, check 1 can never be satisfied and B becomes a permanent block. If one exists, no change is needed.
 
 ### Sol
 
@@ -87,11 +87,11 @@ date: 2026-10-16
 
 ## ITEM A: Accept the Round 3 Outcome as Delivered
 **VOTE: AGREE**
-With the architectural fork (EXIF orientation bypass), real `.picasa.ini` fixture validation, and benchmark reproduction formally promoted to blocking entry gates before any Round 4 feature work begins, accepting the committed Round 3 baseline is safe and keeps the workspace moving forward.
+With the architectural fork (EXIF orientation bypass), real legacy sidecar fixture validation, and benchmark reproduction formally promoted to blocking entry gates before any Round 4 feature work begins, accepting the committed Round 3 baseline is safe and keeps the workspace moving forward.
 
 ## ITEM B: Revised Round 4 Entry Criteria and Single Vertical-Slice Scope
 **VOTE: AGREE**
-Gating Round 4 behind real `.picasa.ini` round-tripping (including Picasa preservation of `[fotella.edit:<file>]`), canonical EXIF orientation in `fotella-image` and `fotella-thumb`, and verified host benchmarks resolves every foundational risk while narrowing build scope to one end-to-end editing-to-export vertical slice.
+Gating Round 4 behind real legacy sidecar round-tripping (including the legacy photo manager preservation of `[fotella.edit:<file>]`), canonical EXIF orientation in `fotella-image` and `fotella-thumb`, and verified host benchmarks resolves every foundational risk while narrowing build scope to one end-to-end editing-to-export vertical slice.
 
 ## ITEM C: Prune Hazard Fix as a Round 4 Entry Item
 **VOTE: AGREE**

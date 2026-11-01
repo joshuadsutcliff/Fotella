@@ -1,15 +1,15 @@
-//! Picasa 3.9's palette, sampled from the captures rather than described.
+//! the legacy photo manager 3.9's palette, sampled from the captures rather than described.
 //!
 //! Every value below names the capture and the pixel (or box) it was read
 //! from, in the capture's own 2560x1440 pixel coordinates, so it can be
 //! audited by sampling the same place again. The captures are in the vault at
-//! `Areas/Work/Projects/PicasaRE/screenshots/`. A box gives the most common
+//! the reverse-engineering dossier in the vault. A box gives the most common
 //! colour inside it for fills, the darkest for text.
 //!
 //! Three values are not the sampled ones, because the capture's own pairing
 //! fails WCAG contrast badly (below 3:1, the floor even for large text):
 //! [`RAIL_SELECTED`], [`TRAY_LABEL`] and [`DISABLED`]. Each says what was
-//! sampled and what it measures. Pairs between 3:1 and 4.5:1 keep Picasa's
+//! sampled and what it measures. Pairs between 3:1 and 4.5:1 keep the legacy app's
 //! value; they are listed in the round 9a report.
 
 use iced::widget::{button, container};
@@ -113,14 +113,14 @@ pub const HIST_TEXT: Color = hex(0x777777);
 /// The caption field: box (1300,1316)-(1500,1332).
 pub const CAPTION_FIELD: Color = hex(0xf5f5f5);
 /// Disabled text. Sampled #b9b9b9 on Undo in box (20,415)-(120,430); on the
-/// sidebar that is 1.60:1, which the disabled Undo can afford in Picasa
+/// sidebar that is 1.60:1, which the disabled Undo can afford in the legacy app
 /// because nothing explains it. Here every disabled control carries a
 /// reason on hover that is worth finding, so it is darkened to #8c8c8c,
 /// 2.74:1 on the sidebar, still plainly off.
 pub const DISABLED: Color = hex(0x8c8c8c);
 
 /// A placeholder cell while its thumbnail decodes: between the canvas and
-/// the rule, not sampled (Picasa draws nothing).
+/// the rule, not sampled (the legacy app draws nothing).
 pub const PLACEHOLDER: Color = hex(0xd0d0d0);
 /// A cell whose thumbnail failed: not in any capture.
 pub const FAILED: Color = hex(0xd9b3b3);
@@ -215,11 +215,11 @@ pub fn contrast(a: Color, b: Color) -> f32 {
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
-/// The iced theme: Picasa's palette, so the stock widgets (text inputs,
+/// The iced theme: the legacy app's palette, so the stock widgets (text inputs,
 /// sliders, scrollbars, tooltips) come out pale grey without restyling each.
-pub fn picasa() -> Theme {
+pub fn legacy_theme() -> Theme {
     Theme::custom(
-        "Picasa 3.9",
+        "Legacy 3.9",
         iced::theme::Palette {
             background: TOOLBAR,
             text: INK,
@@ -248,7 +248,7 @@ pub fn popup(_: &Theme) -> container::Style {
         })
 }
 
-/// Picasa's flat tool button: no fill until hovered, then a light raised
+/// the legacy app's flat tool button: no fill until hovered, then a light raised
 /// box. Disabled ones keep the flat look; their content is dimmed by the
 /// caller, since a button cannot dim an icon it does not draw.
 pub fn tool(_: &Theme, status: button::Status) -> button::Style {
@@ -372,7 +372,7 @@ pub fn raised(_: &Theme, status: button::Status) -> button::Style {
 }
 
 /// A sidebar tab: the selected one merges into the sidebar, the rest are
-/// Picasa's warm grey.
+/// the legacy app's warm grey.
 pub fn tab(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| button::Style {
         background: Some(if selected { TOOLBAR } else { TAB_OFF }.into()),
@@ -395,7 +395,7 @@ mod tests {
     use super::*;
 
     /// The pairs the shell actually draws, with the floor each must meet:
-    /// 4.5 for body text, 3 where Picasa's own value was kept as large or
+    /// 4.5 for body text, 3 where the legacy app's own value was kept as large or
     /// bold text, and the disabled floor where a reason sits on hover.
     #[test]
     fn drawn_text_pairs_meet_their_floor() {

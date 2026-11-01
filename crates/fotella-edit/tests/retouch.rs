@@ -2,7 +2,7 @@
 //! after geometry and red eye, placed through the original frame, and never
 //! healed from pixels the geometry has cut away.
 
-use fotella_catalog::PicasaIni;
+use fotella_catalog::LosslessIni;
 use fotella_edit::{
     apply, read_stack, retouch_status, write_stack, Coverage, CropRect, EditStack, FrameMap, Op,
     OpKind, Patch, RedEye, RetouchStack, Rotate, Tint, MAX_RETOUCH_PATCHES,
@@ -94,17 +94,17 @@ fn retouch_record_round_trips_byte_exact() {
         "the render version, not a marker, carries the contract"
     );
 
-    // Beside other ops, a Picasa key and a key Fotella does not model, a
+    // Beside other ops, a the legacy app key and a key Fotella does not model, a
     // whole sidecar parses and writes back byte for byte, and writing the
     // stack it reads back into it changes nothing.
     let mut stack = EditStack::new();
     stack.set(Op::Exposure(0.5)).unwrap();
     stack.set(op.clone()).unwrap();
-    let mut ini = PicasaIni::parse("[a.jpg]\r\nstar=yes\r\n");
+    let mut ini = LosslessIni::parse("[a.jpg]\r\nstar=yes\r\n");
     write_stack(&mut ini, "a.jpg", &stack);
     let mut text = ini.to_string_lossless();
     text.push_str("[fotella.edit:b.jpg]\r\nfuturekey=keep me\r\n");
-    let parsed = PicasaIni::parse(&text);
+    let parsed = LosslessIni::parse(&text);
     assert_eq!(parsed.to_string_lossless(), text);
     let read = read_stack(&parsed, "a.jpg").unwrap();
     assert_eq!(read.get(OpKind::Retouch), Some(op));
@@ -625,15 +625,15 @@ fn retouch_undo_redo_one_patch() {
     assert_eq!(s.get(OpKind::Retouch), Some(Op::Retouch(two.clone())));
 
     // The same after the sidecar is written and read back.
-    let mut ini = PicasaIni::parse("");
+    let mut ini = LosslessIni::parse("");
     write_stack(&mut ini, "a.jpg", &s);
-    let mut back = read_stack(&PicasaIni::parse(&ini.to_string_lossless()), "a.jpg").unwrap();
+    let mut back = read_stack(&LosslessIni::parse(&ini.to_string_lossless()), "a.jpg").unwrap();
     assert_eq!(back, s);
     back.undo().unwrap();
     assert_eq!(back.get(OpKind::Retouch), Some(Op::Retouch(one)));
-    let mut ini = PicasaIni::parse("");
+    let mut ini = LosslessIni::parse("");
     write_stack(&mut ini, "a.jpg", &back);
-    let mut again = read_stack(&PicasaIni::parse(&ini.to_string_lossless()), "a.jpg").unwrap();
+    let mut again = read_stack(&LosslessIni::parse(&ini.to_string_lossless()), "a.jpg").unwrap();
     again.redo().unwrap();
     assert_eq!(again.get(OpKind::Retouch), Some(Op::Retouch(two.clone())));
 
@@ -673,10 +673,10 @@ fn full_history_bytes(decimals: i32) -> usize {
         s.set(Op::Retouch(list.clone())).unwrap();
     }
     assert!(list.push(list.patches()[0]).is_err());
-    let mut ini = PicasaIni::parse("");
+    let mut ini = LosslessIni::parse("");
     write_stack(&mut ini, "a.jpg", &s);
     let text = ini.to_string_lossless();
-    let back = read_stack(&PicasaIni::parse(&text), "a.jpg").unwrap();
+    let back = read_stack(&LosslessIni::parse(&text), "a.jpg").unwrap();
     assert_eq!(back, s);
     text.len()
 }

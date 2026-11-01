@@ -10,7 +10,7 @@
   - [Images and thumbnails](how-it-works/images.md)
   - [The interface](how-it-works/interface.md)
   - [The AI layer](how-it-works/ai.md)
-  - [Reading legacy Picasa libraries](how-it-works/legacy.md)
+  - [Reading legacy libraries](how-it-works/legacy.md)
 - [Decisions](decisions.md)
 - [Status](status.md)
 - [Building and running](building.md)

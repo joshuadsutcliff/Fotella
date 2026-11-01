@@ -1,7 +1,7 @@
 //! The button icons, drawn in code.
 //!
 //! fotella has no icon assets, so each icon is a 16 by 16 mask of
-//! characters, one per pixel, in the manner of Picasa's own small bitmap
+//! characters, one per pixel, in the manner of the legacy app's own small bitmap
 //! icons. A mask is painted as quads, one per horizontal run of a colour,
 //! scaled to whatever edge [`crate::metrics::Metrics`] gives. That needs no
 //! canvas feature and no new dependency. The rings, the pin and the magnifier

@@ -11,7 +11,7 @@
 //!
 //! * [`DECODABLE_EXTENSIONS`]: formats this crate can actually decode today
 //!   (JPEG, PNG and, since increment 10, TIFF).
-//! * [`RASTER_EXTENSIONS`]: non-RAW raster formats Picasa's own supported-media
+//! * [`RASTER_EXTENSIONS`]: non-RAW raster formats the legacy app's own supported-media
 //!   list recognises (RE dossier section 6). Decode for the ones beyond JPEG and
 //!   PNG lands in later iterations via `image`, `zune-jpeg`, `libheif-rs` and so
 //!   on, per design section 6.
@@ -36,7 +36,7 @@
 /// [`crate::source`].
 pub const DECODABLE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "jpe", "png", "tif", "tiff"];
 
-/// Non-RAW raster formats on Picasa's supported-media list (RE dossier section
+/// Non-RAW raster formats on the legacy app's supported-media list (RE dossier section
 /// 6): JPEG, BMP, GIF, PNG, TGA, TIFF, WEBP, PSD. Decode for the formats beyond
 /// JPEG and PNG is a later iteration; they are recognised now so the catalog
 /// does not silently drop them.
@@ -49,8 +49,8 @@ pub const RASTER_EXTENSIONS: &[&str] = &[
 ///
 /// This is the broad modern set rather than the iteration 1 starter: it covers
 /// the common vendor containers plus the open `dng`. It is deliberately a
-/// superset of what Picasa itself handled, because fotella's RAW story is
-/// explicitly "modern, not Picasa's 8-bit path".
+/// superset of what the legacy app itself handled, because fotella's RAW story is
+/// explicitly "modern, not the legacy app's 8-bit path".
 pub const RAW_EXTENSIONS: &[&str] = &[
     "cr2", "cr3", // Canon
     "nef", "nrw", // Nikon

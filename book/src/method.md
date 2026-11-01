@@ -38,7 +38,7 @@ originally produced the figure corrected it and said so plainly.
 
 **A guess replaced by a measurement.** The single most dangerous unknown in the legacy format was whether an
 element count was stored raw or shifted, because misreading it would silently corrupt every imported column.
-Rather than choosing the more likely reading, Picasa was run against a disposable folder and the real files
+Rather than choosing the more likely reading, the legacy photo manager was run against a disposable folder and the real files
 were inspected. The answer was unambiguous.
 
 **A fix applied in one place and not its counterpart.** During ratification, a correction was made to a

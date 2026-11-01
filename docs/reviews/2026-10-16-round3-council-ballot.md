@@ -52,9 +52,9 @@ a defect the worker round shipped and its own tests passed.
 
 Ranked by how many voters put each first, then by how much is built on top of it.
 
-1. **A real Picasa-written `.picasa.ini` fixture.** All three voters rank this first. The lossless writer
-   has never been tested against a sidecar Picasa itself wrote, and round 3 widened it with a new section.
-   Obtain one from a real Picasa install, byte-compare a read-and-write no-op, then let Picasa touch a file
+1. **A real legacy-app-written legacy sidecar fixture.** All three voters rank this first. The lossless writer
+   has never been tested against a sidecar the legacy photo manager itself wrote, and round 3 widened it with a new section.
+   Obtain one from a real the legacy photo manager install, byte-compare a read-and-write no-op, then let the legacy photo manager touch a file
    carrying `[fotella.edit:<file>]` and confirm it survives. Nothing in the repo can settle this.
 2. **EXIF orientation in the library layer.** Raised by all three. `fotella-image` and `fotella-thumb`
    contain no orientation handling, confirmed by grep, so every caller other than the app helper renders
@@ -92,19 +92,19 @@ ROUND 3 COUNCIL BALLOT RESPONSE
 The coordinator's build, test, lint and API-presence verification is good, and I weigh it. It establishes that the code compiles and that the tests that exist pass. It does not establish that the tests check the properties the reports claim.
 
 **ITEM B: DISAGREE as scoped.** Step 3 is the right next step of the ratified plan, and I do not propose reordering the plan. I propose gating it. Editing and export sit directly on top of two unproven surfaces:
-- The lossless .picasa.ini writer. Round 3 widened it with a new section, and no real Picasa sidecar has ever been tested. Two agents have flagged this, one of them twice.
+- The lossless legacy sidecar writer. Round 3 widened it with a new section, and no real the legacy photo manager sidecar has ever been tested. Two agents have flagged this, one of them twice.
 - The orientation pipeline. Export must write correctly oriented pixels or tags, and the library layer cannot do that today.
 
-Building tuning maths and print on those is building on sand. Round 4 scope: trust checks 1 through 3 below are entry criteria, then step 3. If the real sidecar check cannot be run because no Picasa-written file can be obtained, that is a project-level blocker. It should be surfaced to Josh as such, not absorbed.
+Building tuning maths and print on those is building on sand. Round 4 scope: trust checks 1 through 3 below are entry criteria, then step 3. If the real sidecar check cannot be run because no legacy-app-written file can be obtained, that is a project-level blocker. It should be surfaced to Josh as such, not absorbed.
 
 **RANKED TRUST CHECKS**
 
-1. **Real Picasa sidecar round-trip.**
-   - This cannot be settled without a .picasa.ini that Picasa itself wrote. Obtain one (an old Windows machine or VM running Picasa 3.9, or an archived photo folder) and drop it in as a fixture.
+1. **Real the legacy photo manager sidecar round-trip.**
+   - This cannot be settled without a legacy sidecar that the legacy photo manager itself wrote. Obtain one (an old Windows machine or VM running the legacy photo manager 3.9, or an archived photo folder) and drop it in as a fixture.
    - Read it, write it unchanged, and byte-compare (cmp or sha256sum before and after).
-   - Then write a [fotella.edit:<file>] section, open the folder in real Picasa, let Picasa touch the file, and confirm the fotella section survives.
+   - Then write a [fotella.edit:<file>] section, open the folder in real the legacy photo manager, let the legacy photo manager touch the file, and confirm the fotella section survives.
    - Inference: most INI readers tolerate unknown sections, but a writer that regenerates the whole file would drop it. That is silent data loss for fotella.
-   - This needs Picasa running. Nothing in the repo can prove it.
+   - This needs the legacy photo manager running. Nothing in the repo can prove it.
 
 2. **Orientation in the library layer.**
    - Generate eight asymmetric test JPEGs tagged EXIF orientation 1 through 8 (exiftool -Orientation=N). Run the fotella-thumb generator on each and assert the expected corner pixel.
@@ -140,8 +140,8 @@ Building tuning maths and print on those is building on sand. Round 4 scope: tru
    - Grep confirm and apply in fotella-agent/src to confirm nothing is exported.
    - The claim is probably true. The check is cheap, and it is the security boundary.
 
-9. **Lossless writer preserves Picasa key grammar with the new section present.**
-   - Use a fixture with Picasa's own keys plus a fotella.edit section. Round-trip it and byte-compare.
+9. **Lossless writer preserves the legacy photo manager key grammar with the new section present.**
+   - Use a fixture with the legacy photo manager's own keys plus a fotella.edit section. Round-trip it and byte-compare.
    - This is the in-repo half of check 1 and should pass today. If it does not, nothing else in fotella-edit is trustworthy.
 
 Item (f), face-name migration, is a round 4 planning question, not a round 3 trust check. It is unproven because it is unbuilt. The ballot should say that rather than list it as a defect.
@@ -157,7 +157,7 @@ I read “as delivered” as acceptance of the scoped implementation and its dis
 This vote does not validate:
 
 - The thumbnail timings.
-- Compatibility with genuine Picasa sidecars.
+- Compatibility with genuine the legacy photo manager sidecars.
 - Restart-persistent undo.
 - Power-loss durability of the proposal queue.
 - The face migration design.
@@ -178,17 +178,17 @@ After the gates below pass, I would implement one representative edit through pr
 
 ## Ranked trust checks
 
-1. **Genuine Picasa sidecar interoperability**
+1. **Genuine the legacy photo manager sidecar interoperability**
 
-   Obtain a sidecar written by Picasa. Add `picasa_real_sidecar_roundtrip` to the existing catalog integration tests, then run:
+   Obtain a sidecar written by the legacy photo manager. Add `legacy_real_sidecar_roundtrip` to the existing catalog integration tests, then run:
 
    ```sh
-   cargo test --locked -p fotella-catalog --test catalog picasa_real_sidecar_roundtrip -- --exact --nocapture
+   cargo test --locked -p fotella-catalog --test catalog legacy_real_sidecar_roundtrip -- --exact --nocapture
    ```
 
    Require byte-identical no-op output, preservation of unknown keys and formatting, and a surgical removal that changes only the intended material.
 
-   Code tests cannot fully settle interoperability. Original Picasa must write the fixture and reopen the Fotella-modified sidecar on a machine capable of running Picasa.
+   Code tests cannot fully settle interoperability. Original the legacy photo manager must write the fixture and reopen the Fotella-modified sidecar on a machine capable of running the legacy photo manager.
 
 2. **Prune safety when storage is unavailable**
 
@@ -283,10 +283,10 @@ After the gates below pass, I would implement one representative edit through pr
    Implement the importer and test stable identity mapping, duplicate names, renamed people, missing contacts, and ambiguous identifiers:
 
    ```sh
-   cargo test --locked -p fotella-faces --test picasa_migration -- --nocapture
+   cargo test --locked -p fotella-faces --test legacy_migration -- --nocapture
    ```
 
-   A genuine Picasa face/contact dataset is required. Generating that ground truth requires running Picasa on a suitable host if no authentic artifact can be obtained. Until the importer exists, the mapping remains a design claim rather than relied-upon functionality.
+   A genuine the legacy photo manager face/contact dataset is required. Generating that ground truth requires running the legacy photo manager on a suitable host if no authentic artifact can be obtained. Until the importer exists, the mapping remains a design claim rather than relied-upon functionality.
 hook: Stop
 hook: Stop Completed
 tokens used
@@ -300,7 +300,7 @@ I read “as delivered” as acceptance of the scoped implementation and its dis
 This vote does not validate:
 
 - The thumbnail timings.
-- Compatibility with genuine Picasa sidecars.
+- Compatibility with genuine the legacy photo manager sidecars.
 - Restart-persistent undo.
 - Power-loss durability of the proposal queue.
 - The face migration design.
@@ -321,17 +321,17 @@ After the gates below pass, I would implement one representative edit through pr
 
 ## Ranked trust checks
 
-1. **Genuine Picasa sidecar interoperability**
+1. **Genuine the legacy photo manager sidecar interoperability**
 
-   Obtain a sidecar written by Picasa. Add `picasa_real_sidecar_roundtrip` to the existing catalog integration tests, then run:
+   Obtain a sidecar written by the legacy photo manager. Add `legacy_real_sidecar_roundtrip` to the existing catalog integration tests, then run:
 
    ```sh
-   cargo test --locked -p fotella-catalog --test catalog picasa_real_sidecar_roundtrip -- --exact --nocapture
+   cargo test --locked -p fotella-catalog --test catalog legacy_real_sidecar_roundtrip -- --exact --nocapture
    ```
 
    Require byte-identical no-op output, preservation of unknown keys and formatting, and a surgical removal that changes only the intended material.
 
-   Code tests cannot fully settle interoperability. Original Picasa must write the fixture and reopen the Fotella-modified sidecar on a machine capable of running Picasa.
+   Code tests cannot fully settle interoperability. Original the legacy photo manager must write the fixture and reopen the Fotella-modified sidecar on a machine capable of running the legacy photo manager.
 
 2. **Prune safety when storage is unavailable**
 
@@ -426,10 +426,10 @@ After the gates below pass, I would implement one representative edit through pr
    Implement the importer and test stable identity mapping, duplicate names, renamed people, missing contacts, and ambiguous identifiers:
 
    ```sh
-   cargo test --locked -p fotella-faces --test picasa_migration -- --nocapture
+   cargo test --locked -p fotella-faces --test legacy_migration -- --nocapture
    ```
 
-   A genuine Picasa face/contact dataset is required. Generating that ground truth requires running Picasa on a suitable host if no authentic artifact can be obtained. Until the importer exists, the mapping remains a design claim rather than relied-upon functionality.
+   A genuine the legacy photo manager face/contact dataset is required. Generating that ground truth requires running the legacy photo manager on a suitable host if no authentic artifact can be obtained. Until the importer exists, the mapping remains a design claim rather than relied-upon functionality.
 
 ### Argon, Google frontier, reached through the Gemini web chat
 
@@ -458,9 +458,9 @@ While the code compiles, lints cleanly, and passes 96 unit tests, accepting Roun
 
 Advancing directly to pixel-level tuning maths, export pipelines, and print layouts right now builds high-complexity features on top of unverified foundations. Before or alongside any pixel math, Round 4 must first close the open verification debt:
 
-1. **Ground-Truth `.picasa.ini` Capture:** Kiro has flagged twice that the lossless `.picasa.ini` parser/writer has never been tested against a real file written by Picasa 3.9. Since Picasa already runs under Wine on the host (proven in Iteration 1 when generating `.pmp` files), continuing to build `.picasa.ini` mutation features (`PicasaIni::remove` and `[fotella.edit:<file>]`) without a real Picasa-generated fixture is an unnecessary risk.
+1. **Ground-Truth Legacy Sidecar Capture:** Kiro has flagged twice that the lossless legacy sidecar parser/writer has never been tested against a real file written by the legacy photo manager 3.9. Since the legacy photo manager already runs under Wine on the host (proven in Iteration 1 when generating `.pmp` files), continuing to build legacy sidecar mutation features (`LosslessIni::remove` and `[fotella.edit:<file>]`) without a real legacy-app-generated fixture is an unnecessary risk.
 2. **EXIF Orientation and Worker Pool Consolidation:** Export and editing pipelines depend heavily on authoritative EXIF orientation and background job scheduling. If `fotella-edit` and the exporter are built before unifying the thumbnail/image decode path and fixing LIFO/cancellation in the worker pool, Round 4 will create a third divergent image-loading path.
-3. **Migration and Face Gate Stagnation:** Part 1 (library migration) and Part 2 (face-name mapping) remain unimplemented and unproven in code. Delaying them while building print and export leaves the core Picasa-replacement promise unfulfilled.
+3. **Migration and Face Gate Stagnation:** Part 1 (library migration) and Part 2 (face-name mapping) remain unimplemented and unproven in code. Delaying them while building print and export leaves the core legacy-app-replacement promise unfulfilled.
 
 ---
 
@@ -468,17 +468,17 @@ Advancing directly to pixel-level tuning maths, export pipelines, and print layo
 
 None of these checks can be settled by reading agent reports; each requires running commands on the host machine.
 
-### Rank 1: Generate and Round-Trip a Real Picasa 3.9 `.picasa.ini` (Host Execution Required)
-* **Why:** Settles Kiro's two-round warning and proves that `fotella-catalog`'s lossless parser and `fotella-edit`'s `[fotella.edit:<file>]` section do not corrupt or get wiped by real Picasa 3.9 sidecar expectations (such as line endings, section ordering, or encoding).
+### Rank 1: Generate and Round-Trip a Real the legacy photo manager 3.9 legacy sidecar (Host Execution Required)
+* **Why:** Settles Kiro's two-round warning and proves that `fotella-catalog`'s lossless parser and `fotella-edit`'s `[fotella.edit:<file>]` section do not corrupt or get wiped by real the legacy photo manager 3.9 sidecar expectations (such as line endings, section ordering, or encoding).
 * **What to run on the host:**
-  1. Run Picasa 3.9 under Wine against a disposable folder containing 3 JPEGs, apply a star, a caption, a crop, and a rotation in Picasa, and exit Picasa cleanly so it flushes `.picasa.ini`.
-  2. Copy that real `.picasa.ini` into `fotella-catalog/tests/fixtures/real_picasa_39.ini`.
+  1. Run the legacy photo manager 3.9 under Wine against a disposable folder containing 3 JPEGs, apply a star, a caption, a crop, and a rotation in the legacy photo manager, and exit the legacy photo manager cleanly so it flushes legacy sidecar.
+  2. Copy that real legacy sidecar into `fotella-catalog/tests/fixtures/real_legacy_39.ini`.
   3. Run a byte-exact round-trip test and an edit-injection test:
 ~~~bash
 cargo test -p fotella-catalog --test real_ini_roundtrip
 cargo test -p fotella-edit --test ini_persistence
 ~~~
-  4. Re-open Picasa 3.9 under Wine against the folder after `fotella-edit` writes `[fotella.edit:<file>]` and confirm Picasa does not strip the section or fail to parse the file.
+  4. Re-open the legacy photo manager 3.9 under Wine against the folder after `fotella-edit` writes `[fotella.edit:<file>]` and confirm the legacy photo manager does not strip the section or fail to parse the file.
 
 ### Rank 2: Independent Reproduction of Thumbnail Cache Timings and Corruption Recovery (Host Execution Required)
 * **Why:** Settles the self-reported 83 to 100 ms warm load vs. 1834 ms cold load, and verifies that "corrupt cache deleted and rebuilt" actually happens safely without panicking or deleting unrelated files.
@@ -519,12 +519,12 @@ cargo tree -p fotella-agent
 
 ## 4. Claims Presented as Settled That Are Actually Unsettled
 
-1. **"Lossless `.picasa.ini` reader/writer" and "Picasa's own key grammar is never overwritten":**
-   * **Reality:** Unsettled. It is only proven lossless against a synthetic fixture reconstructed from strings in `Picasa3.exe`. Furthermore, it is unproven how Picasa 3.9 behaves when it encounters an alien `[fotella.edit:<file>]` section during its own `.picasa.ini` rewrite cycle (inference: Picasa may either preserve unknown sections or garbage-collect sections that do not correspond to a filename on disk or a known `[.album:...]` header).
+1. **"Lossless legacy sidecar reader/writer" and "the legacy photo manager's own key grammar is never overwritten":**
+   * **Reality:** Unsettled. It is only proven lossless against a synthetic fixture reconstructed from strings in the legacy app's executable. Furthermore, it is unproven how the legacy photo manager 3.9 behaves when it encounters an alien `[fotella.edit:<file>]` section during its own legacy sidecar rewrite cycle (inference: the legacy photo manager may either preserve unknown sections or garbage-collect sections that do not correspond to a filename on disk or a known `[.album:...]` header).
 2. **"index flushed every 256 inserts, a corrupt cache deleted and rebuilt":**
    * **Reality:** Unsettled as a durability guarantee. Flushing the index only every 256 inserts means an application close or crash at insert 255 loses up to 255 cached entries or leaves orphan thumbnail blobs on disk that are unreferenced by the index unless a clean shutdown hook flushes the remainder.
 3. **"The round is committed" as an indicator of integrated health:**
    * **Reality:** Ninety-six passing unit tests confirm that individual functions match their authors' assumptions, not that the crates integrate cleanly. Specifically, `fotella-ui` bypassing the workspace's thumbnail generator and worker pool proves that inter-crate contracts broke down during Round 3 and were worked around rather than resolved.
 4. **"applied record carrying the previous value for lossless undo":**
-   * **Reality:** Unsettled across sessions. Storing the seven edit parameters (`rotate`, `crop`, `straighten`, `exposure`, `contrast`, `white balance`, `saturation`) in `[fotella.edit:<file>]` persists the *current* parameter state, unless the `.picasa.ini` serialization explicitly writes the full undo stack. Whether lossless undo survives an application restart or only lives in memory is unspecified in the report.
+   * **Reality:** Unsettled across sessions. Storing the seven edit parameters (`rotate`, `crop`, `straighten`, `exposure`, `contrast`, `white balance`, `saturation`) in `[fotella.edit:<file>]` persists the *current* parameter state, unless the legacy sidecar serialization explicitly writes the full undo stack. Whether lossless undo survives an application restart or only lives in memory is unspecified in the report.
 

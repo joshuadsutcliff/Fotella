@@ -1,8 +1,8 @@
 //! Every size the shell and the Edit screen draw with, computed once per
 //! resize from the window and the display.
 //!
-//! The reference geometry is Picasa 3.9 at 2560x1440, measured off the
-//! captures in `Areas/Work/Projects/PicasaRE/screenshots/`. Each band is a
+//! The reference geometry is the legacy photo manager 3.9 at 2560x1440, measured off the
+//! captures in the reverse-engineering dossier in the vault. Each band is a
 //! share of the window, clamped so a small laptop window never collapses a
 //! band and a large display never makes one cartoonish. Type comes in four
 //! discrete steps rather than scaling continuously, so it stays crisp.
@@ -37,9 +37,9 @@ pub struct Metrics {
     /// 0 to 3: which type step the window gets.
     pub step: usize,
     pub text: Type,
-    /// The menu bar; Picasa's is 19 px at 1440, ours floors at 1.7 lines of body type.
+    /// The menu bar; the legacy app's is 19 px at 1440, ours floors at 1.7 lines of body type.
     pub menu_h: f32,
-    /// The toolbar under it; Picasa's is 39 px at 1440, ours floors at its icon, pads and caption.
+    /// The toolbar under it; the legacy app's is 39 px at 1440, ours floors at its icon, pads and caption.
     pub toolbar_h: f32,
     /// The folder rail, 9.6 percent of the width (245 of 2560).
     pub rail_w: f32,
@@ -133,7 +133,7 @@ impl Metrics {
             menu_h: share(h, 0.0135, 18.0, 30.0).max((text.body * 1.7).round()),
             toolbar_h: share(h, 0.031, 38.0, 60.0)
                 .max((icon + 2.0 * pad + text.small * 1.4).ceil()),
-            // Picasa's rail holds about 30 characters of its 11 px type; ours
+            // the legacy app's rail holds about 30 characters of its 11 px type; ours
             // is larger on smaller windows, so the rail keeps room for about
             // 28 of whichever type the step gives, within the same clamp.
             rail_w: (w * 0.096)
@@ -238,12 +238,18 @@ mod tests {
     }
 
     #[test]
-    fn the_reference_window_lands_on_the_measured_picasa_bands() {
+    fn the_reference_window_lands_on_the_measured_legacy_bands() {
         let m = at(2560.0, 1440.0);
-        assert_eq!(m.rail_w, 246.0, "9.6 percent of 2560; Picasa's is 245");
+        assert_eq!(
+            m.rail_w, 246.0,
+            "9.6 percent of 2560; the legacy app's is 245"
+        );
         assert_eq!(m.tray_h, 95.0, "6.6 percent of 1440");
         assert_eq!(m.header_h, 125.0, "8.7 percent of 1440");
-        assert_eq!(m.strip_h, 20.0, "held up by its 13 px text; Picasa's is 16");
+        assert_eq!(
+            m.strip_h, 20.0,
+            "held up by its 13 px text; the legacy app's is 16"
+        );
         assert_eq!(m.bottom_h(), 115.0, "the spec's 8.0 percent bottom");
         assert_eq!(m.step, 2);
     }
@@ -269,7 +275,7 @@ mod tests {
         assert_eq!(
             (m.menu_h, m.toolbar_h),
             (24.0, 49.0),
-            "spec measures 19 and 39; ours are held up by 14 px body type against Picasa's ~11"
+            "spec measures 19 and 39; ours are held up by 14 px body type against the legacy app's ~11"
         );
     }
 

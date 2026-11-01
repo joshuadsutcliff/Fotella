@@ -2,7 +2,7 @@
 //! the application's own sidecar store, RAW route, thumbnail loader and the
 //! gallery's test harness, against real files in temp folders.
 //!
-//! Faults are real: the cutover's fault hook returns `Err` at the named
+//! Faults are real: the publish's fault hook returns `Err` at the named
 //! stage, and the save-failure wrapper makes `save` and `save_record` return
 //! `Err` before the real store is called. Nothing here skips: a missing RAW
 //! worker, fixture or corpus family panics with what to do about it.
@@ -23,10 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use fotella_app::edits::SidecarEdits;
 use fotella_app::raw::{worker_path, RawSources};
-use fotella_app::sidecar::{
-    cutover_folder, no_fault, Conflict, CutoverError, FaultHook, Stage, FOTELLA_SIDECAR,
-    PICASA_SIDECAR,
-};
+use fotella_app::sidecar::{FaultHook, Stage, FOTELLA_SIDECAR};
 use fotella_app::thumbs::ThumbLoader;
 use fotella_core::MemoryGovernor;
 use fotella_edit::{EditStack, Op, OpKind, StackRecord};
@@ -34,12 +31,13 @@ use fotella_ui::edit::{EditStore, MetadataChoice};
 use fotella_ui::gallery::{self, Entry, Harness};
 use iced::keyboard::key::Named;
 
-const STAGES: [Stage; 4] = [
-    Stage::Staged,
-    Stage::Published,
-    Stage::Verified,
-    Stage::Complete,
-];
+const STAGES: [Stage; 2] = [Stage::Staged, Stage::Published];
+
+/// Another application's file in the folder, with INI keys of its own, so
+/// the byte-identity check has a real file. Fotella must never read, create
+/// or modify it.
+const NOTES: &str = "[album]\r\nname=Saves\r\n[b.png]\r\nstar=yes\r\ncaption=kept\r\n";
+const NOTES_FILE: &str = "notes.ini";
 
 fn governor() -> MemoryGovernor {
     fotella_core::PerformanceSettings::default()
@@ -79,28 +77,24 @@ fn write_png(dir: &Path, name: &str) -> PathBuf {
 
 // ---------------------------------------------------------------- row 0.1
 
-/// A Picasa sidecar holding Picasa-native keys (folder name, stars, a
-/// caption, an album) and Fotella edit records for two photos: a current
-/// version 1 record with its undo journal, and a version 2 record. CRLF, as
-/// Picasa writes. Section names are `fotella_edit`'s (`fotella.edit:` and
-/// `fotella.undo:`); the record text is the shape fotella-app's sidecar tests
-/// use.
-const PICASA_WITH_RECORDS: &str =
-    "[Picasa]\r\nname=Trip\r\n[a.png]\r\nstar=yes\r\ncaption=hello\r\n\
-[fotella.edit:a.png]\r\nexposure=0.5\r\n\
+/// Fotella edit records for two photos: a current version 1 record with its
+/// undo journal, and a version 2 record. CRLF. Section names are
+/// `fotella_edit`'s (`fotella.edit:` and `fotella.undo:`); the record text is
+/// the shape fotella-app's sidecar tests use.
+const FOTELLA_RECORDS: &str = "[fotella.edit:a.png]\r\nexposure=0.5\r\n\
 [fotella.undo:a.png]\r\n0=exposure:0.5:~\r\n\
-[b.png]\r\nstar=yes\r\n\
 [fotella.edit:b.png]\r\nexposure=1.5\r\nschema_version=2\r\nrender_version=2\r\n\
-[fotella.undo:b.png]\r\n0=exposure:1.5:~\r\n\
-[.album:x]\r\nname=Trip\r\ntoken=x\r\n";
+[fotella.undo:b.png]\r\n0=exposure:1.5:~\r\n";
 
-/// The folder for row 0.1: three photos (one never edited) and the sidecar.
-fn cutover_folder_fixture(name: &str) -> (PathBuf, Vec<PathBuf>) {
+/// The folder for row 0.1: three photos (one never edited), `.fotella.ini`
+/// and the planted `notes.ini`.
+fn records_folder(name: &str) -> (PathBuf, Vec<PathBuf>) {
     let dir = tempdir(name);
     let photos = ["a.png", "b.png", "c.png"]
         .map(|n| write_png(&dir, n))
         .to_vec();
-    std::fs::write(dir.join(PICASA_SIDECAR), PICASA_WITH_RECORDS).unwrap();
+    std::fs::write(dir.join(FOTELLA_SIDECAR), FOTELLA_RECORDS).unwrap();
+    std::fs::write(dir.join(NOTES_FILE), NOTES).unwrap();
     (dir, photos)
 }
 
@@ -112,38 +106,35 @@ fn records_of(photos: &[PathBuf]) -> Vec<StackRecord> {
         .collect()
 }
 
-/// Row 0.1. Acceptance: interrupt cutover, resume it, reopen the result,
-/// confirm the records persist while `.picasa.ini` stays byte-identical.
+/// Row 0.1. Acceptance: interrupt a save, resume, reopen the result, confirm
+/// the records persist while every file in the folder that is not Fotella's
+/// own stays byte-identical.
 ///
 /// For every stage, a real `save` through a store whose fault hook returns
-/// `Err` at that stage interrupts the cutover. Everything is dropped; the
-/// cutover is resumed with `cutover_folder(no_fault)`; a third, fresh store
-/// reopens the folder and every record equals what the first store read out
-/// of `.picasa.ini` before any cutover. The resumed `.fotella.ini` equals a
-/// clean cutover's bytes, no temp file is left, and `.picasa.ini` equals its
-/// snapshot after every step. A second resume variant resumes through a real
-/// `save` on a fresh store instead.
+/// `Err` at that stage interrupts the publish. Everything is dropped; the
+/// folder is resumed either by retrying the save or by saving another
+/// photo's own record back, on a fresh store; a third, fresh store reopens
+/// the folder and every untouched record equals what the first store read.
+/// No temp file is left, and `notes.ini` equals its snapshot after every
+/// step.
 #[test]
-fn row_0_1_interrupted_cutover_resumes_and_records_persist_picasa_untouched() {
-    // A clean cutover's bytes, the convergence target.
-    let (reference, _) = cutover_folder_fixture("ref");
-    cutover_folder(&reference, &no_fault).unwrap();
-    let want = std::fs::read(reference.join(FOTELLA_SIDECAR)).unwrap();
-
+fn row_0_1_an_interrupted_save_resumes_and_records_persist_other_files_untouched() {
     for stage in STAGES {
-        for resume_by_save in [false, true] {
-            let (dir, photos) = cutover_folder_fixture(&format!("c-{stage:?}-{resume_by_save}"));
-            let picasa = std::fs::read(dir.join(PICASA_SIDECAR)).unwrap();
+        for resume_by_retry in [false, true] {
+            let (dir, photos) = records_folder(&format!("c-{stage:?}-{resume_by_retry}"));
+            let notes = std::fs::read(dir.join(NOTES_FILE)).unwrap();
+            let sidecar_before = std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap();
             let original = records_of(&photos);
-            assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), picasa);
             assert!(
                 matches!(&original[0], StackRecord::V1(s) if s.get(OpKind::Exposure) == Some(Op::Exposure(0.5)))
             );
             assert!(
                 matches!(&original[1], StackRecord::V2(f) if f.get(OpKind::Exposure) == Some(Op::Exposure(1.5)))
             );
+            let mut stack = EditStack::new();
+            stack.set(Op::Exposure(0.25)).unwrap();
 
-            // Interrupt: a real save whose cutover fails at `stage`.
+            // Interrupt: a real save whose publish fails at `stage`.
             {
                 let hook: Arc<FaultHook> = Arc::new(move |s: Stage| {
                     if s == stage {
@@ -153,21 +144,20 @@ fn row_0_1_interrupted_cutover_resumes_and_records_persist_picasa_untouched() {
                     }
                 });
                 let store = SidecarEdits::with_governor(governor()).with_fault(hook);
-                let mut stack = EditStack::new();
-                stack.set(Op::Exposure(0.25)).unwrap();
                 let err = store.save(&photos[2], &stack).unwrap_err();
                 assert!(
                     err.contains(&format!("stopped at {stage:?}: injected")),
                     "{stage:?}: {err}"
                 );
                 assert_eq!(
-                    std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
-                    picasa,
+                    std::fs::read(dir.join(NOTES_FILE)).unwrap(),
+                    notes,
                     "{stage:?} after fault"
                 );
                 if stage == Stage::Staged {
-                    assert!(
-                        !dir.join(FOTELLA_SIDECAR).exists(),
+                    assert_eq!(
+                        std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap(),
+                        sidecar_before,
                         "nothing is published at Staged"
                     );
                     assert_eq!(
@@ -179,16 +169,16 @@ fn row_0_1_interrupted_cutover_resumes_and_records_persist_picasa_untouched() {
             }
 
             // Resume, with nothing of the first run alive.
-            if resume_by_save {
-                let store = SidecarEdits::with_governor(governor());
+            let store = SidecarEdits::with_governor(governor());
+            if resume_by_retry {
+                store.save(&photos[2], &stack).unwrap();
+            } else {
                 // Saving the photo's own record back changes nothing in it.
                 store.save_record(&photos[0], &original[0]).unwrap();
-            } else {
-                cutover_folder(&dir, &no_fault).unwrap();
             }
             assert_eq!(
-                std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
-                picasa,
+                std::fs::read(dir.join(NOTES_FILE)).unwrap(),
+                notes,
                 "{stage:?} after resume"
             );
             assert_eq!(
@@ -196,76 +186,33 @@ fn row_0_1_interrupted_cutover_resumes_and_records_persist_picasa_untouched() {
                 0,
                 "{stage:?}: no temp file survives the resume"
             );
-            if !resume_by_save {
-                assert_eq!(
-                    std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap(),
-                    want,
-                    "{stage:?}"
-                );
-            }
             let fotella = std::fs::read_to_string(dir.join(FOTELLA_SIDECAR)).unwrap();
             assert!(
-                fotella.contains("[Fotella]\r\ncutover=complete"),
-                "{fotella}"
-            );
-            assert!(
-                !fotella.contains("star=")
-                    && !fotella.contains("caption")
-                    && !fotella.contains(".album")
+                !fotella.contains("star=") && !fotella.contains("caption"),
+                "nothing is read from the other file: {fotella}"
             );
 
-            // Reopen with a fresh store: every record is the original.
+            // Reopen with a fresh store: every untouched record is the original.
             let reopened = records_of(&photos);
             assert_eq!(
-                reopened, original,
-                "{stage:?} resume_by_save={resume_by_save}"
+                reopened[..2],
+                original[..2],
+                "{stage:?} resume_by_retry={resume_by_retry}"
             );
+            if resume_by_retry || stage == Stage::Published {
+                assert!(
+                    matches!(&reopened[2], StackRecord::V1(s) if s.get(OpKind::Exposure) == Some(Op::Exposure(0.25))),
+                    "{stage:?}: the published save is on disk"
+                );
+            }
             assert_eq!(
-                std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
-                picasa,
+                std::fs::read(dir.join(NOTES_FILE)).unwrap(),
+                notes,
                 "{stage:?} after reopen"
             );
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
-    std::fs::remove_dir_all(&reference).unwrap();
-}
-
-/// Row 0.1, conflict clause. Acceptance: interrupt cutover, resume it, reopen
-/// the result, confirm the records persist while `.picasa.ini` stays
-/// byte-identical. A folder whose `.picasa.ini` holds a current and a legacy
-/// edit section for one photo with different payloads refuses: the save
-/// fails naming the photo, and nothing is written.
-#[test]
-fn row_0_1_a_conflicting_folder_refuses_and_writes_nothing() {
-    let dir = tempdir("conflict");
-    let photo = write_png(&dir, "a.png");
-    let picasa = "[a.png]\r\nstar=yes\r\n[fotella.edit:a.png]\r\nexposure=1\r\n[grainfold.edit:a.png]\r\nexposure=2\r\n";
-    std::fs::write(dir.join(PICASA_SIDECAR), picasa).unwrap();
-    let files = std::fs::read_dir(&dir).unwrap().count();
-    let store = SidecarEdits::with_governor(governor());
-    let mut stack = EditStack::new();
-    stack.set(Op::Exposure(0.25)).unwrap();
-    let err = store.save(&photo, &stack).unwrap_err();
-    assert!(err.contains("conflict") && err.contains("a.png"), "{err}");
-    assert_eq!(
-        cutover_folder(&dir, &no_fault).unwrap_err(),
-        CutoverError::Conflict(vec![Conflict::LegacyAndCurrent {
-            photo: "a.png".into(),
-            kind: "edit"
-        }])
-    );
-    assert!(!dir.join(FOTELLA_SIDECAR).exists());
-    assert_eq!(
-        std::fs::read_dir(&dir).unwrap().count(),
-        files,
-        "nothing else written"
-    );
-    assert_eq!(
-        std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
-        picasa.as_bytes()
-    );
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 // ------------------------------------------------------------ rows 0.2, 0.3
@@ -331,10 +278,7 @@ impl EditStore for Failing {
     }
 }
 
-/// Picasa-native keys only, so the byte-identity check has a real file.
-const PICASA_NATIVE: &str = "[Picasa]\r\nname=Saves\r\n[b.png]\r\nstar=yes\r\ncaption=kept\r\n";
-
-/// Three real PNGs and a Picasa sidecar, and a gallery config over them
+/// Three real PNGs and a planted `notes.ini`, and a gallery config over them
 /// wired as main.rs wires it (one governor, the thumbnail loader, the
 /// display path).
 fn three_photo_folder(
@@ -346,7 +290,7 @@ fn three_photo_folder(
         .iter()
         .map(|n| write_png(&dir, n))
         .collect();
-    std::fs::write(dir.join(PICASA_SIDECAR), PICASA_NATIVE).unwrap();
+    std::fs::write(dir.join(NOTES_FILE), NOTES).unwrap();
     let work = tempdir(&format!("{name}-work"));
     let g = governor();
     let loader = Arc::new(
@@ -409,7 +353,7 @@ fn exposure_on_disk(photo: &Path) -> Option<Op> {
 fn row_0_2_a_failed_save_blocks_arrows_and_escape_until_retry_or_discard() {
     let store = Failing::new();
     let (dir, photos, config) = three_photo_folder("nav", store.clone());
-    let picasa = std::fs::read(dir.join(PICASA_SIDECAR)).unwrap();
+    let notes = std::fs::read(dir.join(NOTES_FILE)).unwrap();
     let mut h = Harness::new(config);
     h.open(1);
     assert_eq!(h.lightbox_index(), Some(1));
@@ -428,7 +372,7 @@ fn row_0_2_a_failed_save_blocks_arrows_and_escape_until_retry_or_discard() {
         None,
         "the refused edit is not on disk"
     );
-    assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), picasa);
+    assert_eq!(std::fs::read(dir.join(NOTES_FILE)).unwrap(), notes);
     store.fail(false);
     h.retry();
     assert!(!h.is_dirty(), "{}", h.status());
@@ -438,7 +382,7 @@ fn row_0_2_a_failed_save_blocks_arrows_and_escape_until_retry_or_discard() {
         Some(Op::Exposure(0.5)),
         "a fresh store sees the retried save"
     );
-    assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), picasa);
+    assert_eq!(std::fs::read(dir.join(NOTES_FILE)).unwrap(), notes);
 
     // Round 2: fail, then Discard.
     store.fail(true);
@@ -469,7 +413,7 @@ fn row_0_2_a_failed_save_blocks_arrows_and_escape_until_retry_or_discard() {
         Some(2),
         "ArrowRight navigates once resolved"
     );
-    assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), picasa);
+    assert_eq!(std::fs::read(dir.join(NOTES_FILE)).unwrap(), notes);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -482,7 +426,7 @@ fn row_0_3_window_close_and_menu_exit_wait_for_retry_or_discard() {
         let store = Failing::new();
         let (dir, photos, config) =
             three_photo_folder(&format!("exit-{via_menu}-{retry}"), store.clone());
-        let picasa = std::fs::read(dir.join(PICASA_SIDECAR)).unwrap();
+        let notes = std::fs::read(dir.join(NOTES_FILE)).unwrap();
         let mut h = Harness::new(config);
         h.open(1);
         store.fail(true);
@@ -514,7 +458,7 @@ fn row_0_3_window_close_and_menu_exit_wait_for_retry_or_discard() {
             h.exit_issued(),
             "menu={via_menu} retry={retry}: the choice completes the exit"
         );
-        assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), picasa);
+        assert_eq!(std::fs::read(dir.join(NOTES_FILE)).unwrap(), notes);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -905,9 +849,9 @@ fn crop_straighten_v2() -> StackRecord {
 fn crop_straighten_migration_is_idempotent() {
     let dir = tempdir("migrate");
     let photo = write_png(&dir, "a.png");
-    let picasa = dir.join(PICASA_SIDECAR);
-    std::fs::write(&picasa, PICASA_NATIVE).unwrap();
-    let picasa_before = std::fs::read(&picasa).unwrap();
+    let notes = dir.join(NOTES_FILE);
+    std::fs::write(&notes, NOTES).unwrap();
+    let notes_before = std::fs::read(&notes).unwrap();
 
     let store = SidecarEdits::with_governor(governor());
     let migrated = fotella_edit::migrate_final_crop(&crop_straighten_v2(), 48, 32).unwrap();
@@ -950,9 +894,9 @@ fn crop_straighten_migration_is_idempotent() {
     let second = std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap();
     assert_eq!(first, second, "a second migration and save is byte-stable");
     assert_eq!(
-        std::fs::read(&picasa).unwrap(),
-        picasa_before,
-        ".picasa.ini is untouched"
+        std::fs::read(&notes).unwrap(),
+        notes_before,
+        "notes.ini is untouched"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -974,6 +918,7 @@ fn saved_grain_survives_folder_move() {
     let before_dir = root.join("before");
     std::fs::create_dir_all(&before_dir).unwrap();
     let photo = write_png(&before_dir, "a.png");
+    std::fs::write(before_dir.join(NOTES_FILE), NOTES).unwrap();
     let record = StackRecord::V2(fotella_edit::FloatStack::from_ops([grain(0x5eed)]).unwrap());
     SidecarEdits::with_governor(governor())
         .save_record(&photo, &record)
@@ -1024,6 +969,11 @@ fn saved_grain_survives_folder_move() {
     );
     let plain = fotella_image::decode_file(&moved).unwrap();
     assert!(plain.rgba != second.rgba, "the grain changes the render");
+    assert_eq!(
+        std::fs::read(after_dir.join(NOTES_FILE)).unwrap(),
+        NOTES.as_bytes(),
+        "notes.ini is untouched across the save, the move and the reopen"
+    );
     std::fs::remove_dir_all(&root).ok();
 }
 

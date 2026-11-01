@@ -170,7 +170,7 @@ pub(super) const COMMANDS: [Command; 27] = [
     row(Cmd::NewAlbum, "New Album...", &[cmd("n")], false, "File"),
     row(
         Cmd::AddFile,
-        "Add File to Picasa...",
+        "Add File to Library...",
         &[cmd("o")],
         false,
         "File",
@@ -408,7 +408,7 @@ impl Gallery {
                 (counted(label, targets.len()), on, why)
             }
             Cmd::Rename => off("Renaming photos is not built yet"),
-            Cmd::Save => off("Edits save themselves to .picasa.ini as you make them"),
+            Cmd::Save => off("Edits save themselves to the sidecar as you make them"),
             Cmd::Print => off("No print engine yet"),
             Cmd::Email => off(NO_WEB),
             Cmd::Cut => off("Moving photos is not built yet"),

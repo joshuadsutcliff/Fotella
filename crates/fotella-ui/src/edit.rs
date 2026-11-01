@@ -6,7 +6,7 @@
 //! Every export carries a [`MetadataChoice`]. Everything that touches a
 //! file sits behind [`EditStore`], which `fotella-app` supplies, the same
 //! way [`Loader`](crate::loader::Loader) keeps decode out of this crate. That
-//! keeps the user's `.picasa.ini` and the export codecs out of the UI layer.
+//! keeps the user's legacy sidecar and the export codecs out of the UI layer.
 
 use std::path::{Path, PathBuf};
 
@@ -126,7 +126,7 @@ pub enum EditStep {
     /// Press Export Album and wait for every file, printing one line each.
     Album,
     /// Select folder n in the left panel (`folder=<n>`), scrolling the grid
-    /// to it as Picasa does, or clear the selection (`folder=all`).
+    /// to it as the legacy app does, or clear the selection (`folder=all`).
     Folder(Option<usize>),
     /// Type this into the search field; `search=` clears it.
     Search(String),
@@ -330,7 +330,7 @@ fn on_off(v: &str) -> Result<bool, String> {
     }
 }
 
-/// The Edit screen's sidebar tabs that have content. Picasa 3.9 shows two
+/// The Edit screen's sidebar tabs that have content. the legacy photo manager 3.9 shows two
 /// more effects pages after these; fotella draws them disabled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EditTab {
@@ -343,7 +343,7 @@ pub enum EditTab {
 impl EditTab {
     pub const ALL: [EditTab; 3] = [EditTab::BasicFixes, EditTab::Tuning, EditTab::Effects];
 
-    /// The tab's label, as Picasa names it.
+    /// The tab's label, as the legacy app names it.
     pub fn label(self) -> &'static str {
         match self {
             EditTab::BasicFixes => "Basic Fixes",

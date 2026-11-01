@@ -23,7 +23,7 @@ fotella-thumb = { path = "../fotella-thumb" }
 # Display-order decode (EXIF orientation applied) for thumbnails, the lightbox
 # and export, and decode of the PNG bytes the thumbnail cache hands back.
 fotella-image = { path = "../fotella-image" }
-# The edit stack and its `.picasa.ini` sidecar round trip, including the
+# The edit stack and its `.fotella.ini` sidecar round trip, including the
 # durable undo journal (src/edits.rs).
 fotella-edit = { path = "../fotella-edit" }
 # Writes the edited photo to a new file, refusing to overwrite.

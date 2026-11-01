@@ -7,8 +7,8 @@
 //!    moves or copies photos; it records where they already live.
 //! 2. [`index`]: a SQLite index. Per the design the index is a *rebuildable*
 //!    cache, never library truth. Sidecars remain authoritative.
-//! 3. [`ini`]: a lossless `.picasa.ini` reader and writer. This is the hard
-//!    requirement: it must round-trip a real Picasa sidecar without losing
+//! 3. [`ini`]: a lossless legacy sidecar reader and writer. This is the hard
+//!    requirement: it must round-trip a real the legacy app sidecar without losing
 //!    unknown keys, comments, blank lines or ordering, because generic INI
 //!    crates discard exactly that information.
 //!
@@ -21,7 +21,7 @@ pub mod scan;
 
 pub use error::{CatalogError, Result};
 pub use index::{CatalogIndex, MediaFacts};
-pub use ini::{PicasaIni, Section};
+pub use ini::{LosslessIni, Section};
 pub use scan::{is_export_directory, ScanOptions, ScannedPhoto, Scanner};
 
 /// File extensions fotella treats as photos during an in-place scan.

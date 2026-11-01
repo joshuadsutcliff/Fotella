@@ -9,20 +9,20 @@ Milestones amended (2026-10-28, plan 16.7): `[1.0]` ships its desktop applicatio
 ## Release and platform (2026-10-28, plan 16.7)
 
 - [ ] [1.0] CI on every push builds and runs the tests on Windows, macOS and Linux, with `cargo deny` as 16.5 states. No platform-conditional path without a seam the other two targets compile against.
-- [ ] [1.0] Move the edit store from `.picasa.ini` to a Fotella-owned, versioned sidecar per folder (doctrine, 2026-10-20; plan 16.7). Keep the lossless writer and point it at the new file; pick and record the file name.
-  - [ ] [1.0] Migration copies only Fotella's own sections (`fotella.edit:`, `fotella.undo:`, and the legacy names `sidecar.rs` reads). Atomic write, reopen and verify, idempotent retry, visible error on a conflict or an unrecognised record. Never delete, rewrite or truncate `.picasa.ini`. Test an interrupted migration.
-  - [ ] [1.0] Replace `an_edit_and_its_undo_survive_a_fresh_store_and_keep_picasa_keys` in `edits.rs` with a test that a save leaves `.picasa.ini` byte-identical. Keep the `faces=` assertion in `crates/fotella-catalog/tests/catalog.rs` only as a writer test of unknown keys.
-  - [ ] [1.0] Change the interface text that says edits live in `.picasa.ini` (`gallery.rs`, `gallery/shell.rs`, `gallery/commands.rs`).
+- [ ] [1.0] Move the edit store from the legacy sidecar to a Fotella-owned, versioned sidecar per folder (doctrine, 2026-10-20; plan 16.7). Keep the lossless writer and point it at the new file; pick and record the file name.
+  - [ ] [1.0] Migration copies only Fotella's own sections (`fotella.edit:`, `fotella.undo:`, and the legacy names `sidecar.rs` reads). Atomic write, reopen and verify, idempotent retry, visible error on a conflict or an unrecognised record. Never delete, rewrite or truncate the legacy sidecar. Test an interrupted migration.
+  - [ ] [1.0] Replace `an_edit_and_its_undo_survive_a_fresh_store_and_keep_legacy_keys` in `edits.rs` with a test that a save leaves the legacy sidecar byte-identical. Keep the `faces=` assertion in `crates/fotella-catalog/tests/catalog.rs` only as a writer test of unknown keys.
+  - [ ] [1.0] Change the interface text that says edits live in the legacy sidecar (`gallery.rs`, `gallery/shell.rs`, `gallery/commands.rs`).
 - [ ] [1.0] A versioned, installable macOS artifact (an `.app` in a disk image) with the application and the RAW worker, ad-hoc signed (`codesign -s -`), with clean-machine install and launch evidence, a test that launches the worker from the installed artifact, gate 4's artifact check, and the `rawler` notices and source offer.
 - [ ] [1.0.1] The display probing in `crates/fotella-image/src/display.rs` has macOS-only paths. Give Windows and Linux their own. First item of 1.0.1.
 - [ ] [1.0.1] Windows desktop parity: a live pass and an installable artifact with a SHA-256 manifest.
 - [ ] [1.0.1] Linux desktop parity: a live pass and an installable artifact with a SHA-256 manifest.
 - [ ] [1.x] Distribution gate, before any binary goes to another person: Developer ID, hardened runtime and notarisation on macOS; Authenticode on Windows; signed checksums on Linux.
 
-## Interface, Picasa parity
+## Interface, legacy parity
 
 - [ ] [1.0] **Scale, alignment and sizing across the whole program** (Josh, 2026-10-17). Every element measured
-      against the real Picasa captures and expressed as a scalable metric, not a magic number. Must be
+      against the real legacy captures and expressed as a scalable metric, not a magic number. Must be
       user-friendly and respond dynamically to display resolution and window size.
   - [x] Layout sizes come from one `Metrics` set that is rebuilt on every window resize.
   - [ ] [1.0] Fixed pixel values still in the UI moved into the metrics: scrollbar width, tooltip gap, the
@@ -35,7 +35,7 @@ Milestones amended (2026-10-28, plan 16.7): `[1.0]` ships its desktop applicatio
 
 ## Quality of life
 
-The modern items follow in council order. A1 precedes them under Interface, Picasa parity above. The first thirteen below, with A1, were increment one (`fb67e6e` to `73c1e55`, 2026-10-26 to 2026-10-27), built and verified.
+The modern items follow in council order. A1 precedes them under Interface, legacy parity above. The first thirteen below, with A1, were increment one (`fb67e6e` to `73c1e55`, 2026-10-26 to 2026-10-27), built and verified.
 
 - [x] `A2` Menu keyboard traversal. Done in increment one, commit fb67e6e; test `the_keyboard_walks_the_menus_and_skips_disabled_items`.
 - [x] `A3` Right-aligned shortcut column and real bindings. Shortcut text already appears inline in item labels. Done in increment one, commit fb67e6e; test `every_printed_shortcut_comes_from_the_table`.
@@ -115,9 +115,9 @@ the figure originally claimed (622 ms against 275 to 294 ms), and that discrepan
 
 ## Engine and features
 
-- [ ] [1.0] Printing. Open council decision, not a reproduction of Picasa's 17 layouts (doctrine, 2026-10-20).
+- [ ] [1.0] Printing. Open council decision, not a reproduction of the legacy photo manager's 17 layouts (doctrine, 2026-10-20).
       Kiro and Argon cost and compare reproducing the old layout set against designing the equivalent
-      feature as Picasa would build it today, advisors review, Josh rules.
+      feature as the legacy photo manager would build it today, advisors review, Josh rules.
 - [x] Tuning beyond exposure: fill light, highlights, shadows, colour temperature, and neutral colour picker are wired.
 - [ ] [1.0] Basic Fixes tools:
   - [x] Crop: interactive tool with Apply, Reset, and Cancel. Guides, aspect presets, and rotate handle remain open.
@@ -139,8 +139,8 @@ the figure originally claimed (622 ms against 275 to 294 ms), and that discrepan
 
 ## Device and folder import
 
-Import means bringing photos in from devices and folders, not from Picasa. Picasa is not a source (doctrine,
-2026-10-20). Model the behaviour on how Picasa handled device import, which is the behaviour bar.
+Import means bringing photos in from devices and folders, not from the legacy photo manager. The legacy photo manager is not a source (doctrine,
+2026-10-20). Model the behaviour on how the legacy photo manager handled device import, which is the behaviour bar.
 
 - [ ] [1.0] Device detection and a guided import flow: show the source, the shoot grouping and the count before
       anything is copied.
@@ -151,7 +151,7 @@ Import means bringing photos in from devices and folders, not from Picasa. Picas
 - [ ] [1.0] Optional erase from the source only after a verified copy, never by default.
 - [ ] [1.0] Cancellable progress that never leaves a half-imported, half-erased card.
 - [ ] [1.0] Update the library index from the imported files, with no second copy of the pixels.
-- [ ] [1.x] Optional one-way `.picasa.ini` courtesy read for stars and captions on imported photos. Never a
+- [ ] [1.x] Optional one-way legacy sidecar courtesy read for stars and captions on imported photos. Never a
       format Fotella writes.
 - [ ] [1.x] Confirm the licence of the exact YuNet and AuraFace-v1 weights files at a pinned revision, at adoption. Narrowed 2026-10-27: the upstream licence files read MIT (YuNet model directory, copyright 2020 Shiqi Yu) and Apache-2.0 (AuraFace-v1), so no noncommercial term blocks it. Attaches to the 1.1 faces release. (Carried over; not import-specific.)
 
@@ -170,7 +170,7 @@ Import means bringing photos in from devices and folders, not from Picasa. Picas
 
 ## Known defects
 
-- [ ] [1.x] Untested: whether Picasa itself tolerates a Unix-ended sidecar. All three voters agreed this can wait.
+- [ ] [1.x] Untested: whether the legacy photo manager itself tolerates a Unix-ended sidecar. All three voters agreed this can wait.
 - [ ] [1.x] Parity note, not a bug: a neutral Filtered B&W does not match the plain B&W (saturation 0) result, because Filtered B&W is linear-light Rec.709 and the legacy saturation kernel is gamma-encoded Rec.601. This stays true until the legacy tile migrates behind sidecar versioning.
 
 ## Closed
@@ -178,29 +178,29 @@ Import means bringing photos in from devices and folders, not from Picasa. Picas
 - [x] Film grain seeded from the op's input buffer: fixed in `7c6ccf0`, which seeds it from
       `render.rs::source_fingerprint` (path and length) at every call site; pinned by
       `film_grain_follows_the_source_not_the_buffer`.
-- [x] `.picasa.ini` line endings: unanimous council decision, CRLF for new content.
+- [x] Legacy sidecar line endings: unanimous council decision, CRLF for new content.
 - [x] Redo, persisting across restarts.
 - [x] Export metadata carry or strip, per photo.
 - [x] Select-to-strip album export, mixed per photo.
 - [x] Exports routed to a scanner-excluded subfolder.
 - [x] ICC colour profiles preserved under both export policies; IPTC carry.
 - [x] Strip marks persisted to the sidecar.
-- [x] Picasa library shell: menu bar, toolbar, left rail, grid headers, bottom bar.
+- [x] Legacy library shell: menu bar, toolbar, left rail, grid headers, bottom bar.
 - [x] Edit screen with five left-hand tabs.
 - [x] The twelve effects. All twelve have real ops and none is missing: Sharpen, Sepia, B&W, Warmify, Film
       Grain, Tint, Saturation, Soft Focus, Glow, Filtered B&W, Focal B&W, Graduated Tint.
 - [x] Effect tiles preview the current photo for all twelve.
-- [x] **Palette matches Picasa** (Josh, 2026-10-17). The captures are pale grey with a blue selection, a muted
+- [x] **Palette matches the legacy photo manager** (Josh, 2026-10-17). The captures are pale grey with a blue selection, a muted
       blue strip and green primary actions. Shipped: `crates/fotella-ui/src/theme.rs` samples the captures
       (canvas `0xe2e2e2`, toolbar and rail `0xe8e8e8`, blue selection). The earlier sentence here saying
       fotella was still dark was stale and is corrected (2026-10-27).
-- [x] **Icon buttons by default, text togglable** (Josh, 2026-10-17). Picasa uses icons. A toolbar settings menu
+- [x] **Icon buttons by default, text togglable** (Josh, 2026-10-17). The legacy photo manager uses icons. A toolbar settings menu
       toggles the labels on.
 - [x] **Filename captions off by default** (Josh, 2026-10-17), togglable in the same toolbar settings menu.
 - [x] **Toolbar settings menu.** The home for the two toggles above, and for performance settings.
 - [x] Folder rows carry their per-folder icon, per the capture.
 - [x] Grid should not show file-name captions by default, per the capture.
-- [x] Selecting a folder should scroll the grid to it, as Picasa does, rather than filter to it.
+- [x] Selecting a folder should scroll the grid to it, as the legacy photo manager does, rather than filter to it.
 - [x] Grid thumbnails render edits through `render_edits`; the thumbnail is dropped when the photo is left, and `loader.rs` says rendered thumbnails are never cached.
 - [x] The label on a stripped export does not mention the colour profile was kept.
 - [x] Opening `fotella-exports` itself as a library root nests another export directory inside it.

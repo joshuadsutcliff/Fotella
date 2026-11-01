@@ -10,10 +10,10 @@ dependency, so the library, the decoders and the AI contracts can be tested and 
 | Crate | Responsibility | State |
 |---|---|---|
 | `fotella-core` | Shared types, errors, the domain model | stub |
-| `fotella-catalog` | In-place scanner, SQLite index, `.picasa.ini` read/write | built |
+| `fotella-catalog` | In-place scanner, SQLite index, legacy sidecar read/write | built |
 | `fotella-image` | Format detection, decode, the canonical media list | built (JPEG, PNG) |
 | `fotella-thumb` | Thumbnail generation, packed cache, worker pool | built |
-| `fotella-legacy` | Read-only Picasa `.pmp` column store reader | built |
+| `fotella-legacy` | Read-only legacy `.pmp` column store reader | built |
 
 **Presentation**
 

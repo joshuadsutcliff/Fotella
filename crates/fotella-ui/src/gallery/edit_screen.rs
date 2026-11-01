@@ -1,4 +1,4 @@
-//! The Edit screen, as Picasa 3.9 draws it in `edit-basic-fixes.png`,
+//! The Edit screen, as the legacy photo manager 3.9 draws it in `edit-basic-fixes.png`,
 //! `edit-tuning.png`, `edit-effects.png` and `edit-filmstrip.png`.
 //!
 //! The navigation band replaces the toolbar: Back to Library on the left, then
@@ -64,16 +64,16 @@ const TUNING: [(&str, OpKind); 3] = [
 const PICKER: &str = "Neutral Color Picker";
 const AUTO_TUNING: (&str, &str) = ("Auto Tuning", "No automatic tuning analysis yet");
 
-/// Picasa 3.9's fourth and fifth tabs: two more pages of effects.
+/// the legacy photo manager 3.9's fourth and fifth tabs: two more pages of effects.
 const MORE_TABS: [(&str, &str, Glyph); 2] = [
     (
         "Effects 2",
-        "Picasa's second effects page; no engine for its effects yet",
+        "the legacy app's second effects page; no engine for its effects yet",
         Glyph::BrushGreen,
     ),
     (
         "Effects 3",
-        "Picasa's third effects page; no engine for its effects yet",
+        "the legacy app's third effects page; no engine for its effects yet",
         Glyph::BrushBlue,
     ),
 ];
@@ -326,7 +326,7 @@ impl Gallery {
         .into()
     }
 
-    /// Picasa's five tabs: three with content, two drawn disabled. Per
+    /// the legacy app's five tabs: three with content, two drawn disabled. Per
     /// `edit-basic-fixes.png` they are icons alone (a wrench, a half-lit sun,
     /// a brush, and the brush over a green and a blue picture), named on
     /// hover. With button labels on, each also carries its name beneath,
@@ -1335,7 +1335,7 @@ impl Gallery {
         .into()
     }
 
-    /// The photo on Picasa's flat grey stage, fitted to the room the bands
+    /// The photo on the legacy app's flat grey stage, fitted to the room the bands
     /// leave it, with a thin border.
     /// The room the stage gives the photo, logical width and height.
     pub(super) fn stage_room(&self) -> (f32, f32) {
@@ -1346,7 +1346,7 @@ impl Gallery {
         )
     }
 
-    /// The photo on Picasa's flat grey stage, fitted to the room the bands
+    /// The photo on the legacy app's flat grey stage, fitted to the room the bands
     /// leave it, with a thin border. While the neutral picker is armed the
     /// photo takes a crosshair and its next click picks the neutral point.
     fn stage<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {

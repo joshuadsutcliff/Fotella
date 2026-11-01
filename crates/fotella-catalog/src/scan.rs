@@ -2,14 +2,14 @@
 //!
 //! The ratified design (section 1) requires that fotella "indexes folders in
 //! place": it records where photos already live and never moves or copies them.
-//! Picasa itself has a folder exclusion list and scan modes (dossier section
+//! the legacy app itself has a folder exclusion list and scan modes (dossier section
 //! 6); this is the Rust equivalent.
 //!
 //! The scanner walks a root directory, yields every recognised photo with its
 //! size and mtime, and skips any directory whose name is on the exclusion list.
-//! Picasa's own working directories (`#db3`, `#cache`, `#tmp`) and the
-//! `.picasaoriginals` backup folder are excluded by default so a migrated
-//! library does not index Picasa's scratch space as if it were photos.
+//! the legacy app's own working directories (`#db3`, `#cache`, `#tmp`) are
+//! excluded by default so a migrated library does not index its scratch space
+//! as if it were photos.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -112,7 +112,7 @@ pub struct ScanOptions {
     /// where Wine's `Z: -> /` link let a scanner walk the whole host.
     pub follow_symlinks: bool,
     /// Whether to skip hidden entries (names beginning with `.`). Note that
-    /// `.picasa.ini` is a file, not a directory, so this never hides sidecars
+    /// legacy sidecar is a file, not a directory, so this never hides sidecars
     /// from the sidecar reader; it only prunes dot-directories during scan.
     pub skip_hidden_dirs: bool,
 }
@@ -121,14 +121,12 @@ impl Default for ScanOptions {
     fn default() -> Self {
         ScanOptions {
             excluded_dir_names: vec![
-                // Picasa scratch and container directories (dossier section 5).
+                // the legacy app scratch and container directories (dossier section 5).
                 "#db3".into(),
                 "#db3_d".into(),
                 "#cache".into(),
                 "#tmp".into(),
                 "#tmp_d".into(),
-                // Picasa's non-destructive original backups: not library photos.
-                ".picasaoriginals".into(),
                 // common VCS / OS noise
                 ".git".into(),
                 ".svn".into(),
@@ -185,7 +183,7 @@ impl Scanner {
         Scanner { options }
     }
 
-    /// Create a scanner with default options (Picasa scratch dirs excluded).
+    /// Create a scanner with default options (the legacy app scratch dirs excluded).
     pub fn with_defaults() -> Self {
         Scanner::new(ScanOptions::default())
     }

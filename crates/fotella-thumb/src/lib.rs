@@ -9,7 +9,7 @@
 //!   bytes; one index file maps a [`ThumbKey`] to its byte range. Because the
 //!   key folds in mtime, a rescan of unchanged files hits every time and
 //!   regenerates nothing. This is fotella's rebuildable replacement for
-//!   Picasa's legacy thumbnail block store, which the design cut from the
+//!   the legacy app's legacy thumbnail block store, which the design cut from the
 //!   reader side.
 //! * [`pool`]: a `std::thread` worker pool that runs generation off the UI
 //!   thread. The UI submits jobs and drains results without ever blocking on a

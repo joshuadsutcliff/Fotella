@@ -2,7 +2,7 @@
 //!
 //! This is iteration 3's second deliverable from the ratified design
 //! (`docs/2026-10-15-Ratified-Design-and-Build-Plan.md`, sections 6 and 10):
-//! the non-destructive operation list that `.picasa.ini` edits round-trip into.
+//! the non-destructive operation list that legacy sidecar edits round-trip into.
 //!
 //! The four pieces:
 //!
@@ -16,8 +16,8 @@
 //!    applied and the original value it replaced, and a durable undo journal so
 //!    undo survives an app restart (round-4 decision 1), so undo is lossless.
 //! 3. [`sidecar`]: the durability path. It round-trips the stack *and its undo
-//!    journal* through the lossless `.picasa.ini` writer in `fotella-catalog`,
-//!    writing fotella's edits beside Picasa's own keys without disturbing
+//!    journal* through the lossless legacy sidecar writer in `fotella-catalog`,
+//!    writing fotella's edits beside the legacy app's own keys without disturbing
 //!    them, the edit state under `[fotella.edit:<file>]` and the journal under
 //!    `[fotella.undo:<file>]`.
 //! 4. [`render`]: [`apply`](render::apply), the one place the pure-data stack

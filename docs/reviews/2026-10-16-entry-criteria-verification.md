@@ -38,10 +38,10 @@ definition rather than the crate's own transform.
 `docs/reviews/2026-10-16-entry-criterion-3-perf-reproduction.md`. Warm median 95.6 ms against a claimed
 83 to 100 ms, staleness probe passed, cold `first_screen` did not reproduce and is recorded unexplained.
 
-## Criterion 1, a real Picasa-written sidecar: NOT MET, blocked outside the repo
+## Criterion 1, a real legacy-app-written sidecar: NOT MET, blocked outside the repo
 
-No `.picasa.ini` written by Picasa exists to test against, and Picasa is discontinued. This needs a
-Windows host or VM carrying a working Picasa 3.9. Until one is available, criterion 1 cannot pass and the
+No legacy sidecar written by the legacy photo manager exists to test against, and the legacy photo manager is discontinued. This needs a
+Windows host or VM carrying a working the legacy photo manager 3.9. Until one is available, criterion 1 cannot pass and the
 round 4 gate on it cannot lift.
 
 ## Workspace state at this commit

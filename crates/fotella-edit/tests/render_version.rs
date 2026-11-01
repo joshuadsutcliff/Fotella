@@ -16,7 +16,7 @@
 
 use std::path::PathBuf;
 
-use fotella_catalog::PicasaIni;
+use fotella_catalog::LosslessIni;
 use fotella_edit::{
     apply, read_record, read_stack, render, resolve_family, write_record, write_stack, CropRect,
     EditError, EditStack, FloatStack, Glow, Op, Patch, RenderVersion, Rendered, RetouchStack,
@@ -237,7 +237,7 @@ fn golden_cases_are_not_vacuous() {
 const FILE: &str = "IMG_0001.JPG";
 const EDIT_HEADER: &str = "[fotella.edit:IMG_0001.JPG]";
 
-/// A sidecar with Picasa's own keys, a comment and a blank line around the
+/// A sidecar with the legacy app's own keys, a comment and a blank line around the
 /// photo, and `edit_body` (possibly empty) as the fotella edit section.
 fn sidecar(edit_body: &str) -> String {
     format!(
@@ -251,7 +251,7 @@ fn v2_sidecar() -> String {
 
 #[test]
 fn v2_record_refused_by_byte_path() {
-    let ini = PicasaIni::parse(&v2_sidecar());
+    let ini = LosslessIni::parse(&v2_sidecar());
     assert_eq!(
         read_stack(&ini, FILE),
         Err(EditError::WrongRenderVersion {
@@ -272,7 +272,7 @@ fn unknown_future_render_version_is_refused() {
         key,
         value: value.to_string(),
     };
-    let future = PicasaIni::parse(&sidecar(
+    let future = LosslessIni::parse(&sidecar(
         "schema_version=4\nrender_version=4\nexposure=0.5\n",
     ));
     assert_eq!(
@@ -283,12 +283,12 @@ fn unknown_future_render_version_is_refused() {
         read_record(&future, FILE),
         Err(unsupported("schema_version", "4"))
     );
-    let render_only = PicasaIni::parse(&sidecar("schema_version=3\nrender_version=4\n"));
+    let render_only = LosslessIni::parse(&sidecar("schema_version=3\nrender_version=4\n"));
     assert_eq!(
         read_record(&render_only, FILE),
         Err(unsupported("render_version", "4"))
     );
-    let junk = PicasaIni::parse(&sidecar("schema_version=1\nrender_version=two\n"));
+    let junk = LosslessIni::parse(&sidecar("schema_version=1\nrender_version=two\n"));
     assert_eq!(
         read_stack(&junk, FILE),
         Err(unsupported("render_version", "two"))
@@ -302,13 +302,13 @@ fn unknown_future_render_version_is_refused() {
         schema: schema.to_string(),
         render: render.to_string(),
     };
-    let pair = PicasaIni::parse(&sidecar("schema_version=1\nrender_version=2\n"));
+    let pair = LosslessIni::parse(&sidecar("schema_version=1\nrender_version=2\n"));
     assert_eq!(read_stack(&pair, FILE), Err(mismatch("1", "2")));
     assert_eq!(read_record(&pair, FILE), Err(mismatch("1", "2")));
-    let lone = PicasaIni::parse(&sidecar("render_version=2\nexposure=0.5\n"));
+    let lone = LosslessIni::parse(&sidecar("render_version=2\nexposure=0.5\n"));
     assert_eq!(read_stack(&lone, FILE), Err(mismatch("absent", "2")));
     assert_eq!(read_record(&lone, FILE), Err(mismatch("absent", "2")));
-    let lone_schema = PicasaIni::parse(&sidecar("schema_version=1\n"));
+    let lone_schema = LosslessIni::parse(&sidecar("schema_version=1\n"));
     assert_eq!(
         read_record(&lone_schema, FILE),
         Err(mismatch("1", "absent"))
@@ -318,22 +318,22 @@ fn unknown_future_render_version_is_refused() {
 #[test]
 fn missing_version_is_treated_as_v1() {
     let text = sidecar("exposure=0.5\ncontrast=1.2\n");
-    let ini = PicasaIni::parse(&text);
+    let ini = LosslessIni::parse(&text);
     let stack = read_stack(&ini, FILE).unwrap();
     assert_eq!(stack.ops().len(), 2);
     let record = read_record(&ini, FILE).unwrap();
     assert_eq!(record, StackRecord::V1(stack.clone()));
 
-    let mut a = PicasaIni::parse(&text);
+    let mut a = LosslessIni::parse(&text);
     write_stack(&mut a, FILE, &stack);
     assert_eq!(a.to_string_lossless(), text);
-    let mut b = PicasaIni::parse(&text);
+    let mut b = LosslessIni::parse(&text);
     write_record(&mut b, FILE, &record);
     assert_eq!(b.to_string_lossless(), text);
     assert!(!b.to_string_lossless().contains("render_version"));
 
     // An explicit 1/1 pair is also v1, and an explicit v1 write drops the keys.
-    let explicit = PicasaIni::parse(&sidecar(
+    let explicit = LosslessIni::parse(&sidecar(
         "schema_version=1\nrender_version=1\nexposure=0.5\n",
     ));
     let rec = read_record(&explicit, FILE).unwrap();
@@ -346,7 +346,7 @@ fn missing_version_is_treated_as_v1() {
 #[test]
 fn write_stack_leaves_v2_version_keys_alone() {
     let text = v2_sidecar();
-    let mut ini = PicasaIni::parse(&text);
+    let mut ini = LosslessIni::parse(&text);
     write_stack(
         &mut ini,
         FILE,
@@ -358,16 +358,16 @@ fn write_stack_leaves_v2_version_keys_alone() {
 
 #[test]
 fn empty_v2_record_keeps_its_version_keys() {
-    let mut ini = PicasaIni::parse("[IMG_0001.JPG]\nstar=yes\n");
+    let mut ini = LosslessIni::parse("[IMG_0001.JPG]\nstar=yes\n");
     write_record(&mut ini, FILE, &StackRecord::V2(FloatStack::new()));
     let out = ini.to_string_lossless();
     assert!(out.contains("schema_version=2") && out.contains("render_version=2"));
     assert_eq!(
-        read_record(&PicasaIni::parse(&out), FILE).unwrap(),
+        read_record(&LosslessIni::parse(&out), FILE).unwrap(),
         StackRecord::V2(FloatStack::new())
     );
     // Writing the same photo back as v1 removes the keys and the empty section.
-    let mut back = PicasaIni::parse(&out);
+    let mut back = LosslessIni::parse(&out);
     write_record(&mut back, FILE, &StackRecord::V1(EditStack::new()));
     assert_eq!(back.to_string_lossless(), "[IMG_0001.JPG]\nstar=yes\n");
 }

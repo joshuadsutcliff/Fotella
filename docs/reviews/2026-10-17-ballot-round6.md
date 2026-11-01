@@ -22,7 +22,7 @@ Here is the advisor's response, unchanged:
 **Q4.** Split them. ICC is not personal metadata, it is colour interpretation; dropping it changes how the image looks under both Strip and Carry, so a stripped export that shifts colour is a rendering regression the user did not ask for. That blocks calling the feature done. IPTC is a real but narrow gap (press captions) and can ship documented.
 **Verdict Q4: shipping with ICC dropped is wrong; preserve ICC under both policies before calling export metadata done; IPTC may ship as a documented gap.**
 
-**Q5.** None of 4, 5, 6 blocks the next round. Item 6's real-camera JPEG should ride along as the acceptance test for item 1 (two-pass album export, zero phantoms), and it will surface ICC and GPS behaviour for the round after. Item 4 is next in line after item 1 and ICC, not before. Item 5 can wait indefinitely: fotella writes CRLF, so Picasa's LF tolerance only affects files fotella did not write, and fotella reading them is already covered. Inference: 5 only becomes relevant if fotella ever rewrites a third-party LF file preserving LF, which the ballot says it does not. The headless failure-path run in 6 can also wait.
+**Q5.** None of 4, 5, 6 blocks the next round. Item 6's real-camera JPEG should ride along as the acceptance test for item 1 (two-pass album export, zero phantoms), and it will surface ICC and GPS behaviour for the round after. Item 4 is next in line after item 1 and ICC, not before. Item 5 can wait indefinitely: fotella writes CRLF, so the legacy photo manager's LF tolerance only affects files fotella did not write, and fotella reading them is already covered. Inference: 5 only becomes relevant if fotella ever rewrites a third-party LF file preserving LF, which the ballot says it does not. The headless failure-path run in 6 can also wait.
 **Verdict Q5: 6's camera JPEG rides with the next round; 4 waits one round; 5 waits indefinitely.**
 
 **Q6.**
@@ -71,8 +71,8 @@ ITEM 3. Export carries EXIF and XMP but not IPTC (APP13) or ICC colour profiles.
 round trip can shift colours, and press-style captions are lost.
 ITEM 4. Grid thumbnails do not show edits. The lightbox preview and the export do, so the grid shows the
 uncorrected photo next to a corrected one.
-ITEM 5. Nobody has verified whether Picasa 3.9 itself tolerates an LF sidecar: does it parse one, rewrite it,
-or discard it. Picasa runs under Wine on this machine and we already drive it, so it is testable. This matters
+ITEM 5. Nobody has verified whether the legacy photo manager 3.9 itself tolerates an LF sidecar: does it parse one, rewrite it,
+or discard it. The legacy photo manager runs under Wine on this machine and we already drive it, so it is testable. This matters
 only for files a third party wrote, since fotella now always writes CRLF.
 ITEM 6. An album export failure path is proven by unit test but not by a headless run, and nobody has tried a
 real camera JPEG (fixtures carry real EXIF and XMP segments but not maker notes or a GPS block).
@@ -198,24 +198,24 @@ date: 2026-10-17
 ## Q1: Priority Ranking by Damage to Library and User Trust
 1. **Item 1 (Recursive export ingestion)** is catastrophic because it actively pollutes the user's photo directory, shifts catalog indices on re-scan, and causes exponential file duplication (`beach-fotella-fotella.jpg`) on repeated album exports.
 2. **Item 3 (Missing ICC/IPTC on export)** silently corrupts colors for any wide-gamut (Display P3 / AdobeRGB) camera or phone photo when re-encoded without its APP2 ICC profile, which destroys trust in an image editor's export pipeline.
-3. **Item 4 (Unedited grid thumbnails)** breaks the primary Picasa mental model where non-destructive edits appear live across the library grid.
+3. **Item 4 (Unedited grid thumbnails)** breaks the primary the legacy photo manager mental model where non-destructive edits appear live across the library grid.
 4. **Item 2 (Ephemeral strip marks)** silently drops a user's privacy settings across app restarts, risking accidental GPS/EXIF leakage on a later album export.
 5. **Item 6 (Real camera JPEG with MakerNotes/GPS + headless failure test)** risks unhandled parser edge cases on real-world photos.
-6. **Item 5 (Picasa 3.9 LF tolerance)** has near-zero user impact now that fotella writes CRLF by default.
+6. **Item 5 (the legacy photo manager 3.9 LF tolerance)** has near-zero user impact now that fotella writes CRLF by default.
 
 **Q1: 1 > 3 > 4 > 2 > 6 > 5. Fix Item 1 first because it actively mutates and pollutes the user's watched filesystem and breaks index stability on every export.**
 
 ---
 
 ## Q2: Fixing Recursive Export Ingestion (Item 1)
-Never write exports back into the scanned source folder and never filter files by magic filename substrings (`-fotella.jpg`), because filename filtering hides legitimate files if a user renames them and dumping exports beside originals clutters the source tree. Just as original Picasa exported to a dedicated `Picasa Exports/<Album or Folder Name>/` directory outside the watched folder (or an explicit user-chosen output directory) while the scanner also skips any subfolder containing a `.fotella-export` marker file if the user chooses a subfolder inside a watched root.
+Never write exports back into the scanned source folder and never filter files by magic filename substrings (`-fotella.jpg`), because filename filtering hides legitimate files if a user renames them and dumping exports beside originals clutters the source tree. Just as original the legacy photo manager exported to a dedicated `the legacy photo manager Exports/<Album or Folder Name>/` directory outside the watched folder (or an explicit user-chosen output directory) while the scanner also skips any subfolder containing a `.fotella-export` marker file if the user chooses a subfolder inside a watched root.
 
 **Q2: Export to a dedicated target directory outside the source folder by default (e.g., an `Exports/<FolderName>/` destination), plus write a `.fotella-ignore` / `.fotella-export` sentinel file in the export folder that the scanner skips if placed inside a watched tree; reject filename-pattern filtering.**
 
 ---
 
 ## Q3: Persistence of Metadata Strip Marks (Item 2)
-Because `MetadataPolicy::Strip` is a privacy and publishing guardrail (inference: users mark photos to strip GPS or camera serials before sharing an album), losing that mark on app restart is a silent privacy regression when they re-export the album later. It must persist in `.picasa.ini` under the existing `[fotella.edit:<file>]` section (owned by `fotella-edit`, persisted via `fotella-catalog`'s INI writer) as `metadata_policy=strip` (omitted when default `CarryFrom` applies).
+Because `MetadataPolicy::Strip` is a privacy and publishing guardrail (inference: users mark photos to strip GPS or camera serials before sharing an album), losing that mark on app restart is a silent privacy regression when they re-export the album later. It must persist in the legacy sidecar under the existing `[fotella.edit:<file>]` section (owned by `fotella-edit`, persisted via `fotella-catalog`'s INI writer) as `metadata_policy=strip` (omitted when default `CarryFrom` applies).
 
 **Q3: Persist to the sidecar; `fotella-edit` owns the schema and writes `metadata_policy=strip` inside `[fotella.edit:<file>]` so privacy flags survive restarts alongside edit state.**
 
@@ -231,7 +231,7 @@ Shipping `CarryFrom` without carrying the ICC color profile (JPEG `APP2` `ICC_pr
 ## Q5: Gate Status of Items 4, 5, and 6
 * **Item 6 (Real camera JPEG fixture with GPS + MakerNotes):** Must close in Round 6 alongside the export hardening, because testing `Strip` and `CarryFrom` without a real GPS/MakerNote/ICC JPEG leaves the core Round 5 feature unproven against actual cameras.
 * **Item 4 (Edited grid thumbnails):** Should be a dedicated UI/cache round immediately after export is sealed, not mixed into the export bugfix round, so it does not block starting Round 6.
-* **Item 5 (Picasa 3.9 LF sidecar test):** Can wait indefinitely or be dropped; fotella already emits CRLF on all new files, and preserving existing LF in already-LF files changes nothing for Picasa.
+* **Item 5 (the legacy photo manager 3.9 LF sidecar test):** Can wait indefinitely or be dropped; fotella already emits CRLF on all new files, and preserving existing LF in already-LF files changes nothing for the legacy photo manager.
 
 **Q5: Item 6 must close in Round 6 as part of sealing export; Item 4 waits for the next UI/thumbnail round; Item 5 does not matter and can wait indefinitely.**
 

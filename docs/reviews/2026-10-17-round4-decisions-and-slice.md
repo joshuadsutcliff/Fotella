@@ -56,16 +56,16 @@ three launches above are that path, run through the real window and the real upd
 
 ## Defects found while verifying. None block the goal, all are real
 
-1. **The sidecar fotella writes uses LF line endings; every real Picasa sidecar uses CRLF.** Confirmed by
-   hexdump on both. This matters because the whole point of criterion 1 was compatibility with Picasa's own
-   format, and it is untested whether Picasa tolerates LF. If it does not, fotella would produce a sidecar
-   Picasa rewrites or discards.
-2. **A sidecar fotella creates from scratch begins with a blank line** before the first section header. Picasa
+1. **The sidecar fotella writes uses LF line endings; every real the legacy photo manager sidecar uses CRLF.** Confirmed by
+   hexdump on both. This matters because the whole point of criterion 1 was compatibility with the legacy photo manager's own
+   format, and it is untested whether the legacy photo manager tolerates LF. If it does not, fotella would produce a sidecar
+   the legacy photo manager rewrites or discards.
+2. **A sidecar fotella creates from scratch begins with a blank line** before the first section header. The legacy photo manager
    does not do that.
 3. **After undoing back to empty, empty section headers are left behind** in the sidecar.
 4. **Redo does not exist.** `undo` pops the journal entry, so there is no way forward again. Nobody specified
    redo; it is raised here so it is a decision rather than an accident.
 5. **Export drops all metadata.** `export_rgba` takes pixels only, so an exported file loses EXIF and XMP:
-   date, camera, GPS, and the caption Picasa embeds. A future signature needs a metadata pass-through.
+   date, camera, GPS, and the caption the legacy photo manager embeds. A future signature needs a metadata pass-through.
 6. Grid thumbnails do not show edits; only the lightbox preview and the export do.
 7. Exports land in the library folder and are picked up as new photos on the next launch.

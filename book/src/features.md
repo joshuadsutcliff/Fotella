@@ -2,7 +2,7 @@
 
 Three groups. The first two are the product. The third is optional and off by default.
 
-## 1. The Picasa model, retained
+## 1. The legacy model, retained
 
 These are what make fotella a continuation rather than a new program.
 
@@ -14,7 +14,7 @@ These are what make fotella a continuation rather than a new program.
 | A dense virtualised thumbnail grid, smooth under zoom | built |
 | Lightbox, with keyboard navigation | built |
 | Five thumbnail size tiers, cached and rebuildable | built |
-| Legacy Picasa library import: stars, captions, keywords, albums | reader built, migration in progress |
+| Legacy library import: stars, captions, keywords, albums | reader built, migration in progress |
 | Face tagging and naming | not started |
 | Albums, stars, quick tags | not started |
 | Timeline, people and places views | not started |
@@ -23,7 +23,7 @@ These are what make fotella a continuation rather than a new program.
 
 ## 2. The modern staples
 
-What a photo manager is expected to have now and Picasa never did.
+What a photo manager is expected to have now and the legacy photo manager never did.
 
 | Feature | State |
 |---|---|
@@ -38,7 +38,7 @@ What a photo manager is expected to have now and Picasa never did.
 
 ## 3. The AI layer, optional and off by default
 
-Picasa could not have had this. It is the one genuinely new capability.
+The legacy photo manager could not have had this. It is the one genuinely new capability.
 
 The rule that governs all of it: **AI is additive.** With every model disabled and every network
 connection refused, fotella is still a complete photo manager. AI produces suggestions and reviewable

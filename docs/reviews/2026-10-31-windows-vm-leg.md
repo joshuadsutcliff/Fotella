@@ -46,7 +46,7 @@ portability defects. All six are fixed in the sigmamini tree, proven on the host
     not a build input.
   - Five `crates/fotella-catalog/tests/fixtures/*.ini` files differed only because host Git has
     `core.autocrlf true`. With `hash-object --no-filters` they match byte for byte, for example
-    `8da4686c1a85c9810513e660bd7b1d6716b90b7d` on both sides for `after_picasa_startup_unchanged.ini`.
+    `8da4686c1a85c9810513e660bd7b1d6716b90b7d` on both sides for a real legacy-sidecar fixture (since deleted).
 
 ## Step 3: toolchains and runs
 

@@ -1,6 +1,6 @@
 //! Round-11 tuning and effect integration tests.
 
-use fotella_catalog::PicasaIni;
+use fotella_catalog::LosslessIni;
 use fotella_edit::{
     apply, apply_band, neutral_balance_from_sample, read_stack, write_stack, Band, EditError,
     EditStack, FilmGrain, FilteredBw, FocalBw, Glow, GraduatedTint, NeutralBalance, Op, OpKind,
@@ -109,13 +109,13 @@ fn every_round11_operation_changes_known_pixels_and_survives_reload_and_undo() {
         let (_, _, edited) = apply(&stack, width, height, &source, 0);
         assert_ne!(edited, source, "{op:?} did not change the fixture pixels");
 
-        let mut ini = PicasaIni::parse("[encoding]\r\nutf8=1\r\n");
+        let mut ini = LosslessIni::parse("[encoding]\r\nutf8=1\r\n");
         write_stack(&mut ini, "round11.jpg", &stack);
         let bytes = ini.to_string_lossless();
         assert!(!bytes.replace("\r\n", "").contains('\n'));
         drop(stack);
 
-        let reparsed = PicasaIni::parse(&bytes);
+        let reparsed = LosslessIni::parse(&bytes);
         let mut reloaded = read_stack(&reparsed, "round11.jpg").unwrap();
         assert_eq!(
             reloaded.get(op.kind()),
@@ -129,11 +129,11 @@ fn every_round11_operation_changes_known_pixels_and_survives_reload_and_undo() {
         let (_, _, after_undo) = apply(&reloaded, width, height, &source, 0);
         assert_eq!(after_undo, source, "pixel undo of {op:?}");
 
-        let mut after_undo_ini = PicasaIni::parse(&bytes);
+        let mut after_undo_ini = LosslessIni::parse(&bytes);
         write_stack(&mut after_undo_ini, "round11.jpg", &reloaded);
         let redo_bytes = after_undo_ini.to_string_lossless();
         drop(reloaded);
-        let reparsed_undo = PicasaIni::parse(&redo_bytes);
+        let reparsed_undo = LosslessIni::parse(&redo_bytes);
         let mut redo_reloaded = read_stack(&reparsed_undo, "round11.jpg").unwrap();
         redo_reloaded.redo().unwrap();
         let (_, _, after_redo) = apply(&redo_reloaded, width, height, &source, 0);
@@ -493,7 +493,7 @@ fn linear_ops_record_their_colour_model_through_the_ini_text_and_undo_journal() 
     // A scalar op carries no marker.
     stack.set(Op::Exposure(0.5)).unwrap();
 
-    let mut ini = PicasaIni::parse("[encoding]\r\nutf8=1\r\n");
+    let mut ini = LosslessIni::parse("[encoding]\r\nutf8=1\r\n");
     write_stack(&mut ini, "m.jpg", &stack);
     let text = ini.to_string_lossless();
     assert_eq!(text.matches("color_model=linear-rec709").count(), 8 + 8);
@@ -501,7 +501,7 @@ fn linear_ops_record_their_colour_model_through_the_ini_text_and_undo_journal() 
     assert!(text.contains("redeye=redeye(1;0.25,0.25,0.5,0.5);color_model=linear-rec709"));
     assert!(text.contains("exposure=0.5\r\n"));
 
-    let mut back = read_stack(&PicasaIni::parse(&text), "m.jpg").unwrap();
+    let mut back = read_stack(&LosslessIni::parse(&text), "m.jpg").unwrap();
     assert_eq!(back, stack);
 
     // Undo still works from the reloaded journal: exposure was the last edit.
@@ -524,7 +524,7 @@ fn pre_marker_sidecars_load_to_the_same_ops_as_marked_ones() {
     let section = "[encoding]\r\nutf8=1\r\n[fotella.edit:p.jpg]\r\n\
         filteredbw=filteredbw(220,50,40,0.35)\r\n\
         redeye=redeye(1;0.25,0.25,0.5,0.5)\r\n";
-    let old = read_stack(&PicasaIni::parse(section), "p.jpg").unwrap();
+    let old = read_stack(&LosslessIni::parse(section), "p.jpg").unwrap();
     let mut expected = EditStack::new();
     expected
         .set(Op::parse(OpKind::FilteredBw, "filteredbw(220,50,40,0.35)").unwrap())

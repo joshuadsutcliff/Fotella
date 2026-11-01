@@ -1,12 +1,12 @@
-# Reading legacy Picasa libraries
+# Reading legacy libraries
 
 `fotella-legacy`
 
-The point of this crate is that someone who used Picasa for a decade should not lose that decade.
+The point of this crate is that someone who used the legacy photo manager for a decade should not lose that decade.
 
 ## The format
 
-Picasa did not use a database. It stored its library as a set of column files, one file per field, each
+The legacy photo manager did not use a database. It stored its library as a set of column files, one file per field, each
 holding that field's value for every photo, packed in order. The file is named after the table and the
 field it belongs to.
 
@@ -24,7 +24,7 @@ or a shifted form, because the structure holds `(count << 1) | flag` in memory, 
 whether the buffer is borrowed. A misreading would double or halve every column, which would be silent and
 catastrophic.
 
-This was settled empirically rather than by argument. Picasa was run under a Windows compatibility layer
+This was settled empirically rather than by argument. The legacy photo manager was run under a Windows compatibility layer
 against a disposable folder containing three generated images, with networking blocked and the host
 filesystem deliberately unmapped so it could not go wandering. It wrote 25 real column files.
 
@@ -40,7 +40,7 @@ disassembly appeared to disagree with itself. That is now understood rather than
 ## What is not done
 
 - Migration into the index is in progress.
-- Face names are **not** migrated. The mapping between Picasa's contacts file, its per-photo face rectangles
+- Face names are **not** migrated. The mapping between the legacy photo manager's contacts file, its per-photo face rectangles
   and its album records has not been proven, and it is recorded as an open gate rather than promised.
 - Writing `.pmp` files is deliberately out of scope. Reading someone else's format is a migration path;
   writing it is a commitment to a dead one.

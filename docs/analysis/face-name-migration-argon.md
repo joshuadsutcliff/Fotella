@@ -3,7 +3,7 @@
 Source: Gemini (Argon) via the Safari web chat, 2026-10-15, at the coordinator's request. Produced when the
 Antigravity workstream was unavailable (subscription quota exhausted for roughly 163 hours).
 
-How to read this document: it is a *proposal*, not a finding. The author had no access to a Picasa library
+How to read this document: it is a *proposal*, not a finding. The author had no access to a legacy library
 and could not inspect any of the artefacts it reasons about. It states plainly what it considers proven
 versus unproven, and its "proven" list is restricted to what this project already recovered by reverse
 engineering. The ranked hypotheses and the experiment design in sections 2 and 3 are its reasoning, and are
@@ -19,7 +19,7 @@ Columnar Storage: imagedata.*, catdata.*, and albumdata.* files share a 20-byte 
 
 Columnar Field Existence: imagedata contains six face-related columns: personalbumid, facequality, facerect, deferredface, facerectdata, personalbumrecs, and peoplealbumchecksum.
 
-Sidecar Syntax: .picasa.ini stores per-file keys, including IIDLIST_%s=%s, crop=rect64(...), and face rectangles serialized using rect64(...).
+Sidecar Syntax: the legacy sidecar stores per-file keys, including IIDLIST_%s=%s, crop=rect64(...), and face rectangles serialized using rect64(...).
 
 Landmark Syntax: Face geometry strings exist in the format conf(%.3f),pan(%.3f),leye(...),reye(...),mouth(...).
 
@@ -37,18 +37,18 @@ N faces, yet fixed-stride column files store one element per row. It is unproven
 The rect64 Bit Layout: Whether the 64-bit integer inside rect64(%x) is four packed u16 normalized coordinates (left, top, right, bottom divided by 65536
 65536) or fixed-point floats.
 
-Person ID Foreign Key: What string or integer format identifies a person inside contacts.xml, and whether that exact token appears in .picasa.ini (faces= or IIDLIST_) or imagedata.personalbum*.
+Person ID Foreign Key: What string or integer format identifies a person inside contacts.xml, and whether that exact token appears in the legacy sidecar (faces= or IIDLIST_) or imagedata.personalbum*.
 
 Positional Alignment: If facerect and personalbumrecs both hold multiple items per image, whether index k
 k in the rectangle list strictly corresponds to index k
 k in the person list.
 
 2. Candidate Mapping Hypotheses (Ranked by Confidence)
-Rank 1: .picasa.ini + contacts.xml (High Confidence)
+Rank 1: the legacy sidecar + contacts.xml (High Confidence)
 
-Mechanism: .picasa.ini stores face associations directly under each [filename.jpg] section alongside rect64(...) tokens and person IDs (either via a key like faces=rect64(...),<person_id> or cross-referenced with [Contacts2] / IIDLIST_%s=%s), where <person_id> is a 16-hex-char hash or string key resolving to a <contact id="..."> entry in contacts.xml.
+Mechanism: the legacy sidecar stores face associations directly under each [filename.jpg] section alongside rect64(...) tokens and person IDs (either via a key like faces=rect64(...),<person_id> or cross-referenced with [Contacts2] / IIDLIST_%s=%s), where <person_id> is a 16-hex-char hash or string key resolving to a <contact id="..."> entry in contacts.xml.
 
-Reasoning: Picasa's core design principle was portability via .picasa.ini sidecars so metadata survived folder moves outside the database. Putting the rect64 and contact hash in .picasa.ini satisfies this invariant without requiring binary column reconstruction.
+Reasoning: the legacy photo manager's core design principle was portability via the legacy sidecars so metadata survived folder moves outside the database. Putting the rect64 and contact hash in the legacy sidecar satisfies this invariant without requiring binary column reconstruction.
 
 Rank 2: imagedata Columns (facerect, facerectdata, personalbumrecs, personalbumid) + contacts.xml (Medium-High Confidence)
 
@@ -65,9 +65,9 @@ personalbumid (u32 or pooled string) holds the primary person ID when count =
 1
 =1.
 
-peoplealbumchecksum (u32/u64) is a dirty-check hash of the .picasa.ini face state used to detect out-of-band edits (matching the pattern of catdata.inisync and imagedata.fdbhash).
+peoplealbumchecksum (u32/u64) is a dirty-check hash of the legacy sidecar face state used to detect out-of-band edits (matching the pattern of catdata.inisync and imagedata.fdbhash).
 
-Reasoning: Picasa caches all .picasa.ini data in imagedata.* for instant UI rendering at startup. This path is necessary for photos whose folders were read-only or where .picasa.ini was not yet flushed.
+Reasoning: the legacy photo manager caches all the legacy sidecar data in imagedata.* for instant UI rendering at startup. This path is necessary for photos whose folders were read-only or where the legacy sidecar was not yet flushed.
 
 Rank 3: facetemplates*.db / profilephotos.db (Low Confidence for Name Mapping)
 
@@ -78,7 +78,7 @@ Reasoning: Biometric template caches are downstream of naming or upstream of sug
 3. Minimum Disambiguation Experiment
 Setup
 
-Provision a clean Picasa 3.9 environment with an empty database directory (%LocalAppData%\Google\Picasa2\db3 and \contacts).
+Provision a clean legacy photo manager 3.9 environment with an empty database directory (%LocalAppData%\Google\Legacy2\db3 and \contacts).
 
 Create folder C:\test_album\ containing three synthetic 1000
 ×
@@ -106,15 +106,15 @@ x∈[100,300],y∈[100,300]).
 
 img2_twofaces.jpg: two faces at known, asymmetric coordinates (e.g., left half vs. right half).
 
-Launch Picasa, let indexing settle, and snapshot db3/, contacts/, and C:\test_album\.picasa.ini as State A (Detected, Unnamed).
+Launch the legacy photo manager, let indexing settle, and snapshot db3/, contacts/, and C:\test_album\legacy-sidecar as State A (Detected, Unnamed).
 
-In Picasa UI:
+In legacy UI:
 
 Name the single face in img1_oneface.jpg as "Alice_Test_Alpha".
 
 In img2_twofaces.jpg, name the left face "Alice_Test_Alpha" and the right face "Bob_Test_Beta".
 
-Close Picasa cleanly (forcing INI and DB flush) and snapshot as State B (Named).
+Close the legacy photo manager cleanly (forcing INI and DB flush) and snapshot as State B (Named).
 
 Inspection Protocol
 
@@ -132,7 +132,7 @@ B
 ​	
  ).
 
-C:\test_album\.picasa.ini: Diff State A vs. B.
+C:\test_album\legacy-sidecar: Diff State A vs. B.
 
 Locate rect64(...) under [img1_oneface.jpg]. Unpack the 64-bit hex payload as four big-endian u16 values (
 u
@@ -234,7 +234,7 @@ All proven photo metadata: stars, captions, keywords, rotations, crops, and albu
 
 People Tags as Flat Keywords (Opt-in Fallback): If a photo can be linked to a person name (contacts.xml), but the specific rect64 coordinate pairing is ambiguous (e.g., 2 names and 3 rectangles with unknown ordering), attach "Person: <Name>" as a photo-level tag/person association without a bounding box.
 
-Unlabeled Face Boxes: If rect64 coordinates are parsed cleanly from .picasa.ini or facerect, import them as unnamed detected face regions so fotella does not need to re-run detection.
+Unlabeled Face Boxes: If rect64 coordinates are parsed cleanly from the legacy sidecar or facerect, import them as unnamed detected face regions so fotella does not need to re-run detection.
 
 What to Refuse:
 
@@ -244,7 +244,7 @@ Refuse binary heuristics against facetemplates*.db.
 
 User Communication:
 
-Present an explicit post-import summary: "Imported X face tags with exact positions. For Y multi-face photos where Picasa's database format could not unambiguously pair names to boxes, we attached the people's names to the photo without drawing face boxes so no one is mislabeled."
+Present an explicit post-import summary: "Imported X face tags with exact positions. For Y multi-face photos where the legacy photo manager's database format could not unambiguously pair names to boxes, we attached the people's names to the photo without drawing face boxes so no one is mislabeled."
 
 5. Rust Reader Module API Surface
 Rust
@@ -275,25 +275,25 @@ pub enum FaceAssignment {
 
 /// Non-panicking error type covering I/O, bad magic (`0x3fcccccd`), truncated strides, and syntax errors.
 #[derive(Debug)]
-pub enum PicasaReadError { Io(std::io::Error), BadHeaderMagic(u32), UnknownTypeTag(u32), TruncatedColumn, MalformedSyntax(String) }
+pub enum IniReadError { Io(std::io::Error), BadHeaderMagic(u32), UnknownTypeTag(u32), TruncatedColumn, MalformedSyntax(String) }
 
-/// Raw reader for a single Picasa PMP column file (`imagedata.*`, `catdata.*`, `albumdata.*`).
+/// Raw reader for a single the legacy photo manager PMP column file (`imagedata.*`, `catdata.*`, `albumdata.*`).
 pub struct PmpColumnReader<'a> { _data: &'a [u8], _type_tag: u32, _count: u32 }
 
 /// Validates the 20-byte header (`0x3fcccccd`, matching type tags, count) and returns a zero-copy reader over `bytes`.
-pub fn open_pmp_column(bytes: &[u8]) -> Result<PmpColumnReader<'_>, PicasaReadError>;
+pub fn open_pmp_column(bytes: &[u8]) -> Result<PmpColumnReader<'_>, IniReadError>;
 
-/// Unpacks a Picasa `rect64(...)` 64-bit integer into normalized `[0.0, 1.0]` coordinates, validating `left <= right` and `top <= bottom`.
-pub fn decode_rect64(packed: u64) -> Result<NormalizedRect, PicasaReadError>;
+/// Unpacks a legacy photo manager `rect64(...)` 64-bit integer into normalized `[0.0, 1.0]` coordinates, validating `left <= right` and `top <= bottom`.
+pub fn decode_rect64(packed: u64) -> Result<NormalizedRect, IniReadError>;
 
 /// Parses a `conf(...),pan(...),leye(...),reye(...),mouth(...)` geometry string into `FaceLandmarks`.
-pub fn parse_face_landmarks(raw: &str) -> Result<FaceLandmarks, PicasaReadError>;
+pub fn parse_face_landmarks(raw: &str) -> Result<FaceLandmarks, IniReadError>;
 
 /// Parses `contacts.xml` bytes into a lookup list of `Contact` records without panicking on malformed XML.
-pub fn parse_contacts_xml(xml_bytes: &[u8]) -> Result<Vec<Contact>, PicasaReadError>;
+pub fn parse_contacts_xml(xml_bytes: &[u8]) -> Result<Vec<Contact>, IniReadError>;
 
-/// Parses a `.picasa.ini` file from raw bytes, returning a map of filename to extracted `FaceAssignment` records.
-pub fn parse_picasa_ini_faces(ini_bytes: &[u8]) -> Result<std::collections::HashMap<String, Vec<FaceAssignment>>, PicasaReadError>;
+/// Parses a legacy sidecar file from raw bytes, returning a map of filename to extracted `FaceAssignment` records.
+pub fn parse_ini_faces(ini_bytes: &[u8]) -> Result<std::collections::HashMap<String, Vec<FaceAssignment>>, IniReadError>;
 
-/// High-level coordinator that reads `db3/` and `.picasa.ini` sidecars to yield per-file face assignments and non-fatal warnings.
-pub fn read_library_faces(db3_dir: &Path, contacts_xml: &Path) -> Result<Vec<(std::path::PathBuf, Vec<FaceAssignment>)>, PicasaReadError>;
+/// High-level coordinator that reads `db3/` and the legacy sidecars to yield per-file face assignments and non-fatal warnings.
+pub fn read_library_faces(db3_dir: &Path, contacts_xml: &Path) -> Result<Vec<(std::path::PathBuf, Vec<FaceAssignment>)>, IniReadError>;

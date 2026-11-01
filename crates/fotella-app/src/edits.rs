@@ -2,13 +2,10 @@
 //!
 //! A photo's edit stack and its undo journal go through
 //! `fotella_edit::{read_record, write_record}` into the `.fotella.ini` beside
-//! the photo, keyed by the photo's file name. Fotella never writes
-//! `.picasa.ini`, which is the user's Picasa sidecar: before a folder is cut
-//! over its records are read from `.picasa.ini` read-only, and the first save
-//! in the folder runs the cutover (src/sidecar.rs), which copies them into
-//! `.fotella.ini`, verifies and marks it. From then on records are read and
-//! written only in `.fotella.ini`. A cutover conflict refuses the save with
-//! its reason. Every write is the durable publish: a same-folder temp file,
+//! the photo, keyed by the photo's file name. Records are read and written
+//! only in `.fotella.ini` (src/sidecar.rs); Fotella creates and modifies no
+//! other file in the folder, and a folder with no `.fotella.ini` has an empty
+//! store. Every write is the durable publish: a same-folder temp file,
 //! fsynced, renamed over, and the folder fsynced.
 //!
 //! The grid loads a stack per thumbnail, so each sidecar's parse is cached per
@@ -55,7 +52,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use fotella_catalog::{is_export_directory, PicasaIni};
+use fotella_catalog::{is_export_directory, LosslessIni};
 use fotella_core::backend::{BackendRecord, NodeStage};
 use fotella_core::{ComputeBackend, MemoryGovernor};
 use fotella_edit::{EditStack, FloatStack, StackRecord};
@@ -66,15 +63,14 @@ use fotella_export::{
 use fotella_ui::edit::{EditStore, MetadataChoice};
 
 use crate::raw::{is_raw, RawSources};
-use crate::sidecar::{self, cutover_folder, FaultHook, Stage, FOTELLA_SIDECAR, PICASA_SIDECAR};
+use crate::sidecar::{self, FaultHook, Stage, FOTELLA_SIDECAR};
 #[cfg(test)]
 use crate::thumbs::decode;
 
 /// Export names tried before giving up, `-fotella` through `-fotella-999`.
 const EXPORT_NAMES: u32 = 999;
 
-/// The store over every folder's `.fotella.ini`, reading `.picasa.ini` until
-/// the folder is cut over. It keeps each sidecar it has parsed, so a grid of N
+/// The store over every folder's `.fotella.ini`. It keeps each sidecar it has parsed, so a grid of N
 /// thumbnails in one folder parses that file once, not N times. See the module
 /// docs for when an entry is trusted.
 pub struct SidecarEdits {
@@ -91,7 +87,7 @@ pub struct SidecarEdits {
     last: Mutex<Option<BackendRecord>>,
     /// The RAW route, whose shared decodes a RAW export develops from.
     raw: Option<Arc<RawSources>>,
-    /// The fault hook a folder's cutover calls at each stage, if installed.
+    /// The fault hook a save's publish calls at each stage, if installed.
     fault: Option<Arc<FaultHook>>,
 }
 
@@ -99,9 +95,7 @@ type Slot = Arc<Mutex<Option<Entry>>>;
 
 /// A parsed sidecar and the content it is valid for.
 struct Entry {
-    ini: Arc<PicasaIni>,
-    /// Whether this is the folder's `.fotella.ini` (else `.picasa.ini`).
-    fotella: bool,
+    ini: Arc<LosslessIni>,
     hash: u64,
     len: usize,
 }
@@ -136,9 +130,9 @@ impl SidecarEdits {
         self
     }
 
-    /// Call `hook` at each stage of every folder cutover this store runs. An
-    /// `Err` stops the cutover there as a crash would, and the save that ran
-    /// it fails with that reason. For fault-injection tests.
+    /// Call `hook` at each stage of every save's publish. An `Err` stops the
+    /// publish there as a crash would, and the save fails with that reason.
+    /// For fault-injection tests.
     // [claude-code 2026-10-31] Only tests call this (the unit tests here and
     // tests/phase0_integrity_e2e.rs through lib.rs), so the binary target
     // sees it unused; cfg(test) would hide it from the integration test.
@@ -273,11 +267,12 @@ impl SidecarEdits {
     fn record(&self, photo: &Path) -> Result<StackRecord, String> {
         let (dir, name) = locate(photo)?;
         let slot = self.slot(&dir);
-        let (ini, sidecar) = {
+        let ini = {
             let mut entry = slot.lock().unwrap_or_else(|e| e.into_inner());
             self.current(&dir, &mut entry)?
         };
-        fotella_edit::read_record(&ini, name).map_err(|e| format!("{}: {e}", sidecar.display()))
+        fotella_edit::read_record(&ini, name)
+            .map_err(|e| format!("{}: {e}", dir.join(FOTELLA_SIDECAR).display()))
     }
 
     /// Render a version 2 record through the governor: decode under a lease,
@@ -397,31 +392,17 @@ impl SidecarEdits {
         slots.entry(dir.to_path_buf()).or_default().clone()
     }
 
-    /// The folder's current records and the sidecar they came from: its
-    /// `.fotella.ini` once that is marked complete, else its `.picasa.ini`,
-    /// read only. Each file is read in full and its parse taken from `entry`
-    /// only if the bytes hash to the ones parsed, so any outside change is
-    /// seen. A missing `.picasa.ini` is an empty sidecar and is not cached. A
-    /// failure clears the entry.
-    fn current(
-        &self,
-        dir: &Path,
-        entry: &mut Option<Entry>,
-    ) -> Result<(Arc<PicasaIni>, PathBuf), String> {
-        let fotella = dir.join(FOTELLA_SIDECAR);
-        let bytes = sidecar::read_optional(&fotella).inspect_err(|_| *entry = None)?;
-        if let Some(bytes) = bytes {
-            let ini = self.parsed(&fotella, &bytes, true, entry)?;
-            if sidecar::is_complete(&ini) {
-                return Ok((ini, fotella));
-            }
-        }
-        let picasa = dir.join(PICASA_SIDECAR);
-        match sidecar::read_optional(&picasa) {
-            Ok(Some(bytes)) => Ok((self.parsed(&picasa, &bytes, false, entry)?, picasa)),
+    /// The folder's current records, from its `.fotella.ini`. The file is
+    /// read in full and its parse taken from `entry` only if the bytes hash to
+    /// the ones parsed, so any outside change is seen. A missing `.fotella.ini`
+    /// is an empty sidecar and is not cached. A failure clears the entry.
+    fn current(&self, dir: &Path, entry: &mut Option<Entry>) -> Result<Arc<LosslessIni>, String> {
+        let path = dir.join(FOTELLA_SIDECAR);
+        match sidecar::read_optional(&path) {
+            Ok(Some(bytes)) => self.parsed(&path, &bytes, entry),
             Ok(None) => {
                 *entry = None;
-                Ok((Arc::new(PicasaIni::default()), picasa))
+                Ok(Arc::new(LosslessIni::default()))
             }
             Err(e) => {
                 *entry = None;
@@ -431,26 +412,24 @@ impl SidecarEdits {
     }
 
     /// The parse of `bytes`, read from `path`: the cached one if it is of the
-    /// same file and the same content, else a fresh parse, which is cached.
+    /// same content, else a fresh parse, which is cached.
     fn parsed(
         &self,
         path: &Path,
         bytes: &[u8],
-        fotella: bool,
         entry: &mut Option<Entry>,
-    ) -> Result<Arc<PicasaIni>, String> {
+    ) -> Result<Arc<LosslessIni>, String> {
         let hash = content_hash(bytes);
         if let Some(e) = entry.as_ref() {
-            if e.fotella == fotella && e.hash == hash && e.len == bytes.len() {
+            if e.hash == hash && e.len == bytes.len() {
                 return Ok(e.ini.clone());
             }
         }
         *entry = None;
-        let ini = Arc::new(PicasaIni::parse(sidecar::utf8(path, bytes)?));
+        let ini = Arc::new(LosslessIni::parse(sidecar::utf8(path, bytes)?));
         self.parses.fetch_add(1, Ordering::Relaxed);
         *entry = Some(Entry {
             ini: ini.clone(),
-            fotella,
             hash,
             len: bytes.len(),
         });
@@ -458,47 +437,32 @@ impl SidecarEdits {
     }
 
     /// Write `photo`'s record with `write` under the folder's slot lock. A
-    /// folder not yet cut over is cut over first, and a cutover that fails or
-    /// conflicts refuses the save with its reason, writing nothing more. The
+    /// temp file an interrupted earlier save left is removed first. The
     /// change is applied to `.fotella.ini` as it is on disk now, so an outside
     /// change since the cached read is kept rather than replaced, then
     /// published durably and kept as the entry. A failure clears the entry.
     fn persist(
         &self,
         photo: &Path,
-        write: impl FnOnce(&mut PicasaIni, &str),
+        write: impl FnOnce(&mut LosslessIni, &str),
     ) -> Result<(), String> {
         let (dir, name) = locate(photo)?;
         let slot = self.slot(&dir);
         let mut entry = slot.lock().unwrap_or_else(|e| e.into_inner());
         let target = dir.join(FOTELLA_SIDECAR);
-        let (_, from) = self.current(&dir, &mut entry)?;
-        if from != target {
-            let hook = |stage: Stage| match &self.fault {
-                Some(fault) => fault(stage),
-                None => Ok(()),
-            };
-            cutover_folder(&dir, &hook).map_err(|e| {
-                *entry = None;
-                format!("{}: {e}", dir.display())
-            })?;
-        }
-        let (ini, from) = self.current(&dir, &mut entry)?;
-        if from != target {
-            *entry = None;
-            return Err(format!(
-                "{}: the cutover did not complete",
-                target.display()
-            ));
-        }
+        let ini = self.current(&dir, &mut entry)?;
         let mut ini = (*ini).clone();
         write(&mut ini, name);
         let text = ini.to_string_lossless();
         *entry = None;
-        sidecar::publish(&target, &text)?;
+        sidecar::remove_stale_temps(&dir)?;
+        let hook = |stage: Stage| match &self.fault {
+            Some(fault) => fault(stage),
+            None => Ok(()),
+        };
+        sidecar::publish_with(&target, &text, &hook)?;
         *entry = Some(Entry {
             ini: Arc::new(ini),
-            fotella: true,
             hash: content_hash(text.as_bytes()),
             len: text.len(),
         });
@@ -510,11 +474,12 @@ impl EditStore for SidecarEdits {
     fn load(&self, photo: &Path) -> Result<EditStack, String> {
         let (dir, name) = locate(photo)?;
         let slot = self.slot(&dir);
-        let (ini, sidecar) = {
+        let ini = {
             let mut entry = slot.lock().unwrap_or_else(|e| e.into_inner());
             self.current(&dir, &mut entry)?
         };
-        fotella_edit::read_stack(&ini, name).map_err(|e| format!("{}: {e}", sidecar.display()))
+        fotella_edit::read_stack(&ini, name)
+            .map_err(|e| format!("{}: {e}", dir.join(FOTELLA_SIDECAR).display()))
     }
 
     /// Read-modify-write of `.fotella.ini` under the folder's slot lock,
@@ -776,6 +741,7 @@ fn locate(photo: &Path) -> Result<(PathBuf, &str), String> {
 mod tests {
     use super::*;
     use fotella_edit::Op;
+    use std::ffi::OsStr;
 
     fn tempdir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("gf-edits-{name}-{}", std::process::id()));
@@ -941,11 +907,10 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_and_its_undo_survive_a_fresh_store_and_keep_picasa_keys() {
+    fn an_edit_and_its_undo_survive_a_fresh_store_and_leave_other_files_untouched() {
         let dir = tempdir("persist");
         let p = photo(&dir, "a.png");
-        let picasa = "[a.png]\r\nstar=yes\r\n[.album:x]\r\nname=Trip\r\n";
-        std::fs::write(dir.join(PICASA_SIDECAR), picasa).unwrap();
+        std::fs::write(dir.join("notes.ini"), NOTES).unwrap();
 
         let mut stack = SidecarEdits::new().load(&p).unwrap();
         assert!(stack.is_empty() && stack.journal_is_empty());
@@ -954,16 +919,16 @@ mod tests {
         drop(stack);
 
         // Nothing carried over but the file: a new store, a new read. The
-        // record is in Fotella's sidecar and Picasa's is byte-identical.
+        // record is in Fotella's sidecar and the other file is byte-identical.
         assert_eq!(
-            std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
-            picasa.as_bytes()
+            std::fs::read(dir.join("notes.ini")).unwrap(),
+            NOTES.as_bytes()
         );
         let text = std::fs::read_to_string(dir.join(FOTELLA_SIDECAR)).unwrap();
         assert!(text.contains("[fotella.edit:a.png]"), "{text}");
         assert!(
             !text.contains("star=") && !text.contains("Trip"),
-            "no Picasa keys copied:\n{text}"
+            "nothing read from the other file:\n{text}"
         );
         let mut again = SidecarEdits::new().load(&p).unwrap();
         assert_eq!(
@@ -977,8 +942,8 @@ mod tests {
         let undone = SidecarEdits::new().load(&p).unwrap();
         assert!(undone.is_empty() && undone.journal_is_empty());
         assert_eq!(
-            std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
-            picasa.as_bytes()
+            std::fs::read(dir.join("notes.ini")).unwrap(),
+            NOTES.as_bytes()
         );
         assert!(!dir.read_dir().unwrap().any(|e| e
             .unwrap()
@@ -998,10 +963,15 @@ mod tests {
         stack.get(fotella_edit::OpKind::Exposure)
     }
 
-    /// `n` photos `p0.png`.. with a Picasa key each and a stack on every one.
+    /// Another application's file in the folder, with INI keys of its own.
+    /// Fotella must never read, create or modify it.
+    const NOTES: &str = "[a.png]\r\nstar=yes\r\n[.album:x]\r\nname=Trip\r\n";
+
+    /// `n` photos `p0.png`.. with a stack on every one in `.fotella.ini`, and
+    /// a planted `notes.ini` beside them.
     fn folder_of(name: &str, n: usize) -> (PathBuf, Vec<PathBuf>) {
         let dir = tempdir(name);
-        let mut ini = PicasaIni::parse("");
+        let mut ini = LosslessIni::parse("");
         let paths: Vec<PathBuf> = (0..n)
             .map(|i| {
                 let file = format!("p{i}.png");
@@ -1009,11 +979,8 @@ mod tests {
                 photo(&dir, &file)
             })
             .collect();
-        let mut text: String = (0..n)
-            .map(|i| format!("[p{i}.png]\r\nstar=yes\r\n"))
-            .collect();
-        text.push_str(&ini.to_string_lossless());
-        std::fs::write(dir.join(PICASA_SIDECAR), text).unwrap();
+        std::fs::write(dir.join(FOTELLA_SIDECAR), ini.to_string_lossless()).unwrap();
+        std::fs::write(dir.join("notes.ini"), NOTES).unwrap();
         (dir, paths)
     }
 
@@ -1063,15 +1030,14 @@ mod tests {
             Some(Op::Exposure(0.5)),
             "a neighbour keeps its own stack"
         );
-        // The first save cuts the folder over and parses the published
-        // `.fotella.ini` once; after that a save keeps what it wrote.
-        assert_eq!(store.parses(), 2, "one parse of each sidecar");
+        // The load parsed `.fotella.ini` once; a save keeps what it wrote.
+        assert_eq!(store.parses(), 1, "one parse of the sidecar");
         store.save(&paths[2], &exposure(2.0)).unwrap();
         assert_eq!(
             exposure_of(&store.load(&paths[2]).unwrap()),
             Some(Op::Exposure(2.0))
         );
-        assert_eq!(store.parses(), 2, "the save kept what it wrote");
+        assert_eq!(store.parses(), 1, "the save kept what it wrote");
         // What was kept is what is on disk.
         let fresh = SidecarEdits::new();
         assert_eq!(
@@ -1086,10 +1052,10 @@ mod tests {
         let (dir, paths) = folder_of("outside", 2);
         let store = SidecarEdits::new();
         assert!(!store.load(&paths[0]).unwrap().is_empty());
-        std::fs::write(dir.join(PICASA_SIDECAR), "[p0.png]\nstar=yes\n").unwrap();
+        std::fs::write(dir.join(FOTELLA_SIDECAR), "[p0.png]\nstar=yes\n").unwrap();
         assert!(store.load(&paths[0]).unwrap().is_empty());
         assert_eq!(store.parses(), 2);
-        std::fs::remove_file(dir.join(PICASA_SIDECAR)).unwrap();
+        std::fs::remove_file(dir.join(FOTELLA_SIDECAR)).unwrap();
         assert!(store.load(&paths[0]).unwrap().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1120,11 +1086,10 @@ mod tests {
         let dir = tempdir("latin1");
         let p = photo(&dir, "a.png");
         let bytes = b"[a.png]\r\ncaption=caf\xe9\r\n";
-        std::fs::write(dir.join(PICASA_SIDECAR), bytes).unwrap();
+        std::fs::write(dir.join(FOTELLA_SIDECAR), bytes).unwrap();
         assert!(SidecarEdits::new().load(&p).is_err());
         assert!(SidecarEdits::new().save(&p, &EditStack::new()).is_err());
-        assert_eq!(std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(), bytes);
-        assert!(!dir.join(FOTELLA_SIDECAR).exists());
+        assert_eq!(std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap(), bytes);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1183,52 +1148,15 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A save whose publish is stopped by the fault hook at each stage fails,
+    /// leaves the planted `notes.ini` byte-identical, and a fresh store's
+    /// next save converges: every photo's record reopens from `.fotella.ini`
+    /// and the interrupted save's temp file is gone.
     #[test]
-    fn a_cutover_conflict_refuses_the_save_and_writes_nothing() {
-        let dir = tempdir("save-conflict");
-        let p = photo(&dir, "a.png");
-        let picasa = "[a.png]\r\nstar=yes\r\n[fotella.edit:a.png]\r\nexposure=1\r\n\
-[grainfold.edit:a.png]\r\nexposure=2\r\n";
-        std::fs::write(dir.join(PICASA_SIDECAR), picasa).unwrap();
-        let err = SidecarEdits::new().save(&p, &exposure(0.5)).unwrap_err();
-        assert!(err.contains("conflict") && err.contains("a.png"), "{err}");
-        assert_eq!(
-            std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
-            picasa.as_bytes()
-        );
-        assert!(!dir.join(FOTELLA_SIDECAR).exists());
-        // An unmarked `.fotella.ini` that disagrees refuses too.
-        let fotella = "[fotella.edit:a.png]\r\nexposure=3\r\n";
-        let picasa = "[a.png]\r\nstar=yes\r\n[fotella.edit:a.png]\r\nexposure=1\r\n";
-        std::fs::write(dir.join(PICASA_SIDECAR), picasa).unwrap();
-        std::fs::write(dir.join(FOTELLA_SIDECAR), fotella).unwrap();
-        let record = StackRecord::V1(exposure(0.5));
-        let err = SidecarEdits::new().save_record(&p, &record).unwrap_err();
-        assert!(err.contains("a.png") && err.contains("differs"), "{err}");
-        assert_eq!(
-            std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
-            picasa.as_bytes()
-        );
-        assert_eq!(
-            std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap(),
-            fotella.as_bytes()
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// A save whose cutover is stopped by the fault hook at each stage fails,
-    /// leaves `.picasa.ini` byte-identical, and a fresh store's next save
-    /// converges: every photo's record reopens from `.fotella.ini`.
-    #[test]
-    fn a_save_stopped_at_every_cutover_stage_converges_with_a_fresh_store() {
-        for stage in [
-            Stage::Staged,
-            Stage::Published,
-            Stage::Verified,
-            Stage::Complete,
-        ] {
+    fn a_save_stopped_at_every_publish_stage_converges_and_leaves_other_files_untouched() {
+        for stage in [Stage::Staged, Stage::Published] {
             let (dir, paths) = folder_of(&format!("fault-{stage:?}"), 3);
-            let before = std::fs::read(dir.join(PICASA_SIDECAR)).unwrap();
+            let sidecar_before = std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap();
             let hook: Arc<FaultHook> = Arc::new(move |s| {
                 if s == stage {
                     Err("injected crash".into())
@@ -1240,15 +1168,22 @@ mod tests {
             let err = faulty.save(&paths[0], &exposure(1.0)).unwrap_err();
             assert!(err.contains("injected crash"), "{stage:?}: {err}");
             assert_eq!(
-                std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
-                before,
+                std::fs::read(dir.join("notes.ini")).unwrap(),
+                NOTES.as_bytes(),
                 "{stage:?}"
             );
+            if stage == Stage::Staged {
+                assert_eq!(
+                    std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap(),
+                    sidecar_before,
+                    "nothing is published at Staged"
+                );
+            }
             let store = SidecarEdits::new();
             store.save(&paths[0], &exposure(1.0)).unwrap();
             assert_eq!(
-                std::fs::read(dir.join(PICASA_SIDECAR)).unwrap(),
-                before,
+                std::fs::read(dir.join("notes.ini")).unwrap(),
+                NOTES.as_bytes(),
                 "{stage:?}"
             );
             let fresh = SidecarEdits::new();
@@ -1263,9 +1198,6 @@ mod tests {
                     "{stage:?}"
                 );
             }
-            assert!(sidecar::is_complete(&PicasaIni::parse(
-                &std::fs::read_to_string(dir.join(FOTELLA_SIDECAR)).unwrap()
-            )));
             assert!(!dir.read_dir().unwrap().any(|e| e
                 .unwrap()
                 .file_name()
@@ -1314,10 +1246,18 @@ mod tests {
         assert!(matches!(&back, StackRecord::V2(s) if s.raw_develop().is_some()));
         let out = fresh.export_saved(&p, MetadataChoice::Strip).unwrap();
         assert!(out.is_file(), "{}", out.display());
-        assert!(
-            !dir.join(PICASA_SIDECAR).exists(),
-            "no Picasa sidecar is created"
-        );
+        for e in dir.read_dir().unwrap() {
+            let name = e.unwrap().file_name();
+            assert!(
+                [
+                    OsStr::new("eos20d-raw.cr2"),
+                    OsStr::new(FOTELLA_SIDECAR),
+                    OsStr::new(EXPORT_DIR_NAME)
+                ]
+                .contains(&name.as_os_str()),
+                "no other file is created: {name:?}"
+            );
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1442,7 +1382,7 @@ mod tests {
         }
         assert_eq!(std::fs::read(&p).unwrap(), source, "the photo is untouched");
         assert!(
-            !dir.join(PICASA_SIDECAR).exists() && !dir.join(FOTELLA_SIDECAR).exists(),
+            !dir.join(FOTELLA_SIDECAR).exists(),
             "export writes no sidecar"
         );
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1662,9 +1602,9 @@ mod tests {
         .unwrap();
         let record =
             StackRecord::V2(FloatStack::from_ops([Op::Exposure(0.4), Op::Sharpen(0.7)]).unwrap());
-        let mut ini = PicasaIni::default();
+        let mut ini = LosslessIni::default();
         write_record(&mut ini, "v2.png", &record);
-        std::fs::write(dir.join(PICASA_SIDECAR), ini.to_string_lossless()).unwrap();
+        std::fs::write(dir.join(FOTELLA_SIDECAR), ini.to_string_lossless()).unwrap();
 
         // The contiguous oracle, outside any budget.
         let decoded = fotella_image::decode_file(&p).unwrap();
@@ -1713,9 +1653,9 @@ mod tests {
         let dir = tempdir("v2-load-record");
         let p = photo(&dir, "v2.png");
         let record = StackRecord::V2(FloatStack::from_ops([Op::Exposure(0.4)]).unwrap());
-        let mut ini = PicasaIni::default();
+        let mut ini = LosslessIni::default();
         write_record(&mut ini, "v2.png", &record);
-        std::fs::write(dir.join(PICASA_SIDECAR), ini.to_string_lossless()).unwrap();
+        std::fs::write(dir.join(FOTELLA_SIDECAR), ini.to_string_lossless()).unwrap();
         let store = SidecarEdits::new();
         assert_eq!(store.load_record(&p).unwrap(), record);
         assert!(store.load(&p).is_err());
@@ -1742,9 +1682,9 @@ mod tests {
             .unwrap();
         let record =
             StackRecord::V2(FloatStack::from_ops([Op::Exposure(0.4), Op::Sharpen(0.7)]).unwrap());
-        let mut ini = PicasaIni::default();
+        let mut ini = LosslessIni::default();
         write_record(&mut ini, "v2.png", &record);
-        std::fs::write(dir.join(PICASA_SIDECAR), ini.to_string_lossless()).unwrap();
+        std::fs::write(dir.join(FOTELLA_SIDECAR), ini.to_string_lossless()).unwrap();
         let store = SidecarEdits::new();
         assert!(
             store.last_backend_record().is_none(),
@@ -1792,9 +1732,9 @@ mod tests {
         });
         img.save(&p).unwrap();
         let record = StackRecord::V2(FloatStack::from_ops([Op::Exposure(0.5)]).unwrap());
-        let mut ini = PicasaIni::default();
+        let mut ini = LosslessIni::default();
         write_record(&mut ini, "wide.tif", &record);
-        std::fs::write(dir.join(PICASA_SIDECAR), ini.to_string_lossless()).unwrap();
+        std::fs::write(dir.join(FOTELLA_SIDECAR), ini.to_string_lossless()).unwrap();
         let store = SidecarEdits::new();
         let out = store.export_saved(&p, MetadataChoice::Strip).unwrap();
         let nodes = store.last_backend_record().unwrap();
@@ -1850,9 +1790,9 @@ mod tests {
     /// `dir`) and return the exported RGBA8 and the decode row's name. A PNG
     /// exports as PNG, so the bytes compare exactly.
     fn export_png_v2(dir: &Path, name: &str, record: &StackRecord) -> (Vec<u8>, &'static str) {
-        let mut ini = PicasaIni::default();
+        let mut ini = LosslessIni::default();
         fotella_edit::write_record(&mut ini, name, record);
-        std::fs::write(dir.join(PICASA_SIDECAR), ini.to_string_lossless()).unwrap();
+        std::fs::write(dir.join(FOTELLA_SIDECAR), ini.to_string_lossless()).unwrap();
         let store = SidecarEdits::new();
         let out = store
             .export_saved(&dir.join(name), MetadataChoice::Strip)

@@ -5,7 +5,7 @@
 //! handed to the `fotella-ui` gallery. Thumbnails come from the
 //! `fotella-thumb` packed cache. The index and the thumbnail cache live in
 //! the user cache directory, never inside the photo folder. Edits are the
-//! exception by design: they live in the folder's `.picasa.ini` (src/edits.rs).
+//! exception by design: they live in the folder's `.fotella.ini` (src/edits.rs).
 //!
 //! The gallery shows the photos grouped folder by folder (see [`library`]),
 //! so `--edit-script`'s `open=<n>` and `mark=<n>` count in that order: the
@@ -620,10 +620,10 @@ mod tests {
     fn scan_index_and_list_round_trip() {
         let root = tempdir("roundtrip");
         std::fs::create_dir_all(root.join("sub")).unwrap();
-        std::fs::create_dir_all(root.join(".picasaoriginals")).unwrap();
+        std::fs::create_dir_all(root.join("#cache")).unwrap();
         write_png(&root.join("a.png"), 4, 4);
         write_png(&root.join("sub/b.png"), 4, 4);
-        write_png(&root.join(".picasaoriginals/old.png"), 4, 4);
+        write_png(&root.join("#cache/old.png"), 4, 4);
         std::fs::write(root.join("notes.txt"), "x").unwrap();
         let index = root.join("index.sqlite");
 

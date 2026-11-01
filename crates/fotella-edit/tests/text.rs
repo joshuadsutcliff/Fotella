@@ -1,16 +1,16 @@
-//! The Text op: Fotella's own sidecar record, the one-way read of Picasa's
+//! The Text op: Fotella's own sidecar record, the one-way read of the legacy app's
 //! legacy record, font fallback, and where text sits in the render.
 
-use fotella_catalog::PicasaIni;
+use fotella_catalog::LosslessIni;
 use fotella_edit::{
     apply, apply_band, read_stack, resolve_family, write_stack, Band, EditStack, FilmGrain, Op,
     OpKind, TextAlign, TextBox,
 };
 
-/// The record Picasa 3.9 wrote for case 5 of the 2026-10-20 capture.
-const CASE_5: &str = "1;139;12;Hello Picasa;Andale Mono;0.151423,0.270512,0.055556,5.733205;v1,4284678174,4278190080,128.000000,1.000000,0.000000,0.468750,700,0,49152;;";
+/// The record the legacy photo manager 3.9 wrote for case 5 of the 2026-10-20 capture.
+const CASE_5: &str = "1;139;12;Hello Legacy;Andale Mono;0.151423,0.270512,0.055556,5.733205;v1,4284678174,4278190080,128.000000,1.000000,0.000000,0.468750,700,0,49152;;";
 
-/// The record Picasa 3.9 wrote for case 6: 96 pt, running off the frame.
+/// The record the legacy photo manager 3.9 wrote for case 6: 96 pt, running off the frame.
 const CASE_6: &str = "1;177;49;OVERFLOW TEST THIS STRING RUNS OFF THE FRAME EDGE;Andale Mono;-1.532812,0.721979,0.266667,0.000000;v1,4284678174,4278190080,128.000000,1.000000,0.000000,0.468750,700,0,49152;;";
 
 const NO_SUCH_FAMILY: &str = "Fotella No Such Family 7f3a";
@@ -67,7 +67,7 @@ fn fotella_text_record_round_trip_is_byte_stable() {
     let parsed = Op::parse(OpKind::Text, &value).unwrap();
     assert_eq!(parsed, op);
     assert_eq!(parsed.serialize_value(), value);
-    assert!(!value.contains("text=1"), "never Picasa's record");
+    assert!(!value.contains("text=1"), "never the legacy app's record");
     assert_eq!(op.color_model(), None, "no colour-model marker");
 }
 
@@ -80,7 +80,7 @@ fn malformed_fotella_text_records_are_rejected() {
         "text(a%2,Arial,0.5,0.5,24,0,ffffffff,ff000000,0.06,400,center)",
         "text(a,Arial,0.5,0.5,999,0,ffffffff,ff000000,0.06,400,center)",
         "text(a,%20,0.5,0.5,24,0,ffffffff,ff000000,0.06,400,center)",
-        "1;139;12;Hello Picasa;Andale Mono;0.1,0.2,0.05,0;v1,1,2,3,4,5,6,700,0,0;;",
+        "1;139;12;Hello Legacy;Andale Mono;0.1,0.2,0.05,0;v1,1,2,3,4,5,6,700,0,0;;",
     ] {
         assert!(Op::parse(OpKind::Text, bad).is_err(), "{bad}");
     }
@@ -113,9 +113,9 @@ fn editing_the_fill_touches_only_the_fill_field() {
 }
 
 #[test]
-fn legacy_reader_decodes_the_captured_picasa_record() {
-    let b = TextBox::from_picasa_record(CASE_5).unwrap();
-    assert_eq!(b.text(), "Hello Picasa");
+fn legacy_reader_decodes_the_captured_legacy_record() {
+    let b = TextBox::from_legacy_record(CASE_5).unwrap();
+    assert_eq!(b.text(), "Hello Legacy");
     assert_eq!(b.family(), "Andale Mono");
     assert_eq!(b.position(), [0.151423, 0.270512]);
     assert!((b.size() - 20.0).abs() < 1e-3, "0.055556 * 360 is 20 pt");
@@ -124,7 +124,7 @@ fn legacy_reader_decodes_the_captured_picasa_record() {
     assert_eq!(b.outline(), 0xFF00_0000);
     assert_eq!(b.weight(), 700);
 
-    let wide = TextBox::from_picasa_record(CASE_6).unwrap();
+    let wide = TextBox::from_legacy_record(CASE_6).unwrap();
     assert_eq!(
         wide.text(),
         "OVERFLOW TEST THIS STRING RUNS OFF THE FRAME EDGE"
@@ -134,41 +134,42 @@ fn legacy_reader_decodes_the_captured_picasa_record() {
 
     // The string is read by its length, so a ';' inside it does not split it.
     let semi = "1;20;7;a;b;c;d;Arial;0.5,0.5,0.1,0;v1,4294967295,4278190080,128.000000,1.000000,0.000000,0.468750,400,0,49152;;";
-    assert_eq!(TextBox::from_picasa_record(semi).unwrap().text(), "a;b;c;d");
+    assert_eq!(TextBox::from_legacy_record(semi).unwrap().text(), "a;b;c;d");
 
     for bad in [
-        "2;139;12;Hello Picasa;Andale Mono;0.1,0.2,0.05,0;v1,1,2,3,4,5,6,700,0,0;;",
-        "1;139;40;Hello Picasa;Andale Mono;0.1,0.2,0.05,0;v1,1,2,3,4,5,6,700,0,0;;",
-        "1;139;12;Hello Picasa;Andale Mono;0.1,0.2,0.05;v1,1,2,3,4,5,6,700,0,0;;",
-        "1;139;12;Hello Picasa;Andale Mono;0.1,0.2,0.05,0;v2,1,2,3,4,5,6,700,0,0;;",
-        "1;139;12;Hello Picasa;Andale Mono;0.1,0.2,0.05,0;v1,1,2;;",
+        "2;139;12;Hello Legacy;Andale Mono;0.1,0.2,0.05,0;v1,1,2,3,4,5,6,700,0,0;;",
+        "1;139;40;Hello Legacy;Andale Mono;0.1,0.2,0.05,0;v1,1,2,3,4,5,6,700,0,0;;",
+        "1;139;12;Hello Legacy;Andale Mono;0.1,0.2,0.05;v1,1,2,3,4,5,6,700,0,0;;",
+        "1;139;12;Hello Legacy;Andale Mono;0.1,0.2,0.05,0;v2,1,2,3,4,5,6,700,0,0;;",
+        "1;139;12;Hello Legacy;Andale Mono;0.1,0.2,0.05,0;v1,1,2;;",
     ] {
-        assert!(TextBox::from_picasa_record(bad).is_none(), "{bad}");
+        assert!(TextBox::from_legacy_record(bad).is_none(), "{bad}");
     }
 }
 
 #[test]
 fn legacy_record_seeds_a_fotella_op_one_way() {
-    let picasa = format!("[test1.jpg]\r\ntext={CASE_5}\r\nbackuphash=1596\r\ntextactive=1\r\n");
-    let mut ini = PicasaIni::parse(&picasa);
+    let legacy_ini_text =
+        format!("[test1.jpg]\r\ntext={CASE_5}\r\nbackuphash=1596\r\ntextactive=1\r\n");
+    let mut ini = LosslessIni::parse(&legacy_ini_text);
     let stack = read_stack(&ini, "test1.jpg").unwrap();
     let Some(Op::Text(seeded)) = stack.get(OpKind::Text) else {
         panic!("the legacy record should seed a text op");
     };
-    assert_eq!(seeded.text(), "Hello Picasa");
+    assert_eq!(seeded.text(), "Hello Legacy");
 
-    // Writing stores Fotella's own record and leaves Picasa's line alone.
+    // Writing stores Fotella's own record and leaves the legacy app's line alone.
     write_stack(&mut ini, "test1.jpg", &stack);
     let written = ini.to_string_lossless();
     assert!(
-        written.starts_with(&picasa),
-        "Picasa's section is untouched"
+        written.starts_with(&legacy_ini_text),
+        "the legacy app's section is untouched"
     );
     let ours = ini.section("fotella.edit:test1.jpg").unwrap();
     assert!(ours
         .get("text")
         .unwrap()
-        .starts_with("text(Hello%20Picasa,"));
+        .starts_with("text(Hello%20Legacy,"));
     assert_eq!(written.matches("text=1;").count(), 1, "never written back");
 
     // Deleting the box in Fotella does not bring the legacy record back.
@@ -182,8 +183,8 @@ fn legacy_record_seeds_a_fotella_op_one_way() {
         None
     );
 
-    // Picasa's own "text off" switch seeds nothing.
-    let off = PicasaIni::parse(&format!("[test1.jpg]\ntext={CASE_5}\ntextactive=0\n"));
+    // the legacy app's own "text off" switch seeds nothing.
+    let off = LosslessIni::parse(&format!("[test1.jpg]\ntext={CASE_5}\ntextactive=0\n"));
     assert_eq!(
         read_stack(&off, "test1.jpg").unwrap().get(OpKind::Text),
         None
@@ -208,7 +209,7 @@ fn missing_font_falls_back_and_leaves_the_stored_family_unchanged() {
         assert_ne!(out, src, "the fallback face still draws");
     }
 
-    let mut ini = PicasaIni::parse("");
+    let mut ini = LosslessIni::parse("");
     write_stack(&mut ini, "a.jpg", &stack);
     let reread = read_stack(&ini, "a.jpg").unwrap();
     let Some(Op::Text(stored)) = reread.get(OpKind::Text) else {
@@ -299,7 +300,7 @@ fn whole_sidecar_write_is_lossless_with_a_text_op() {
     journal_stack.set(text.clone()).unwrap();
     let entry = format!("text:{}:~", text.serialize_value());
     let sidecar = format!(
-        "; a comment Picasa never wrote\r\n\
+        "; a comment the legacy app never wrote\r\n\
          [test1.jpg]\r\n\
          text={CASE_5}\r\n\
          backuphash=1596\r\n\
@@ -314,11 +315,11 @@ fn whole_sidecar_write_is_lossless_with_a_text_op() {
          [fotella.undo:test1.jpg]\r\n\
          0={entry}\r\n\
          \r\n\
-         [Picasa]\r\n\
+         [album]\r\n\
          name=Holiday\r\n",
         text.serialize_value()
     );
-    let mut ini = PicasaIni::parse(&sidecar);
+    let mut ini = LosslessIni::parse(&sidecar);
     let stack = read_stack(&ini, "test1.jpg").unwrap();
     assert_eq!(stack.get(OpKind::Text), Some(text.clone()));
     assert_eq!(

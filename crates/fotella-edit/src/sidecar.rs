@@ -1,23 +1,23 @@
-//! Round-trip the edit stack into a `.picasa.ini` sidecar.
+//! Round-trip the edit stack into a legacy sidecar.
 //!
-//! The ratified design names the `.picasa.ini` writer in `fotella-catalog` as
+//! The ratified design names the legacy sidecar writer in `fotella-catalog` as
 //! the durability path for non-destructive edits (sections 6 and 10). This
-//! module is the bridge: it reads an [`EditStack`] out of a [`PicasaIni`] and
-//! writes one back, using only [`PicasaIni::set`], which is surgical and
+//! module is the bridge: it reads an [`EditStack`] out of a [`LosslessIni`] and
+//! writes one back, using only [`LosslessIni::set`], which is surgical and
 //! lossless. Keys this crate does not model, comments, blank lines, ordering
-//! and the whole of Picasa's own `[filename]` section ride through untouched,
+//! and the whole of the legacy app's own `[filename]` section ride through untouched,
 //! because catalog's writer never rewrites a line it was not told to.
 //!
 //! # Where edits are stored
 //!
 //! fotella's edit stack is written under a dedicated section named
 //! `fotella.edit:<filename>`, one key per operation, using fotella's own
-//! [`OpKind::key`] names. It is kept out of Picasa's own `[<filename>]` section
-//! deliberately: Picasa's `rotate`/`crop`/`filters` keys have their own exact
-//! grammar and another tool (or a future Picasa) may read them, so fotella
+//! [`OpKind::key`] names. It is kept out of the legacy app's own `[<filename>]` section
+//! deliberately: the legacy app's `rotate`/`crop`/`filters` keys have their own exact
+//! grammar and another tool (or a future the legacy app) may read them, so fotella
 //! writes its edits beside them rather than over them. A fotella edit is
 //! therefore additive and reversible at the sidecar level too: clearing the
-//! stack removes fotella's keys and leaves any Picasa keys exactly as found.
+//! stack removes fotella's keys and leaves any the legacy app keys exactly as found.
 //!
 //! # The durable undo journal (round-4 decision 1)
 //!
@@ -31,9 +31,9 @@
 //! reflects exactly the current history. On read the journal is parsed back
 //! and reinstated with [`EditStack::set_journal`], so `undo` resumes exactly
 //! where it left off. The journal lives in the same sidecar as everything else;
-//! `.picasa.ini` stays the single durability path.
+//! legacy sidecar stays the single durability path.
 
-use fotella_catalog::PicasaIni;
+use fotella_catalog::LosslessIni;
 use fotella_image::RawDevelopRecipe;
 
 use crate::error::{EditError, Result};
@@ -71,7 +71,7 @@ const LEGACY_REDO_SECTION_PREFIX: &str = "grainfold.redo:";
 /// Look up `name` in the sidecar, falling back to the pre-rename spelling of the
 /// same section. `name` always carries the current prefix, so the fallback is a
 /// single prefix substitution rather than a second lookup table.
-fn section_or_legacy<'a>(ini: &'a PicasaIni, name: &str) -> Option<fotella_catalog::Section<'a>> {
+fn section_or_legacy<'a>(ini: &'a LosslessIni, name: &str) -> Option<fotella_catalog::Section<'a>> {
     if let Some(section) = ini.section(name) {
         return Some(section);
     }
@@ -174,7 +174,7 @@ fn parse_applied(value: &str) -> Result<Applied> {
 /// record is refused with [`EditError::WrongRenderVersion`], and an unknown or
 /// inconsistent version is refused too. A sidecar with no version keys is v1
 /// and reads exactly as it always has. Use [`read_record`] to load either.
-pub fn read_stack(ini: &PicasaIni, filename: &str) -> Result<EditStack> {
+pub fn read_stack(ini: &LosslessIni, filename: &str) -> Result<EditStack> {
     match read_version(ini, filename)? {
         RenderVersion::V1 => read_edit_stack(ini, filename, true),
         RenderVersion::V2 => Err(EditError::WrongRenderVersion {
@@ -192,9 +192,9 @@ pub fn read_stack(ini: &PicasaIni, filename: &str) -> Result<EditStack> {
 /// under. The version comes only from the stored keys: both absent or `1`/`1`
 /// is [`StackRecord::V1`], `2`/`2` is [`StackRecord::V2`], anything else is an
 /// error. A v2 record is read from the same op keys, export metadata, undo
-/// journal and redo section as v1, and never seeds the legacy Picasa text
+/// journal and redo section as v1, and never seeds the legacy the legacy app text
 /// record.
-pub fn read_record(ini: &PicasaIni, filename: &str) -> Result<StackRecord> {
+pub fn read_record(ini: &LosslessIni, filename: &str) -> Result<StackRecord> {
     match read_version(ini, filename)? {
         RenderVersion::V1 => Ok(StackRecord::V1(read_edit_stack(ini, filename, true)?)),
         RenderVersion::V2 => {
@@ -213,7 +213,7 @@ pub fn read_record(ini: &PicasaIni, filename: &str) -> Result<StackRecord> {
 /// Read the RAW develop recipe from the `raw.*` keys of the edit section. No
 /// such key is `None`; any such key means a recipe is expected, and a partial
 /// or malformed one is a hard error.
-fn read_raw_recipe(ini: &PicasaIni, filename: &str) -> Result<Option<RawDevelopRecipe>> {
+fn read_raw_recipe(ini: &LosslessIni, filename: &str) -> Result<Option<RawDevelopRecipe>> {
     let Some(section) = section_or_legacy(ini, &edit_section(filename)) else {
         return Ok(None);
     };
@@ -237,7 +237,7 @@ fn read_raw_recipe(ini: &PicasaIni, filename: &str) -> Result<Option<RawDevelopR
 /// [`EditError::UnsupportedVersion`], so a future version is refused rather
 /// than defaulted. Any other combination, including a lone key, is
 /// [`EditError::VersionMismatch`].
-fn read_version(ini: &PicasaIni, filename: &str) -> Result<RenderVersion> {
+fn read_version(ini: &LosslessIni, filename: &str) -> Result<RenderVersion> {
     let section = section_or_legacy(ini, &edit_section(filename));
     let get = |key: &str| {
         section
@@ -276,8 +276,8 @@ fn read_version(ini: &PicasaIni, filename: &str) -> Result<RenderVersion> {
 }
 
 /// The shared body of [`read_stack`] and [`read_record`]. `seed_legacy_text`
-/// allows the one-way Picasa text courtesy read.
-fn read_edit_stack(ini: &PicasaIni, filename: &str, seed_legacy_text: bool) -> Result<EditStack> {
+/// allows the one-way the legacy app text courtesy read.
+fn read_edit_stack(ini: &LosslessIni, filename: &str, seed_legacy_text: bool) -> Result<EditStack> {
     let section_name = edit_section(filename);
     let mut ops: Vec<Op> = Vec::new();
     let mut export_metadata = ExportMetadata::Carry;
@@ -318,17 +318,17 @@ fn read_edit_stack(ini: &PicasaIni, filename: &str, seed_legacy_text: bool) -> R
     Ok(stack)
 }
 
-/// The courtesy read of Picasa's legacy text record, one way.
+/// The courtesy read of the legacy app's legacy text record, one way.
 ///
-/// A photo Picasa captioned with its Text tool carries `text=1;...` in the
+/// A photo the legacy app captioned with its Text tool carries `text=1;...` in the
 /// photo's own `[<filename>]` section. When Fotella has never written any
 /// state for this photo (no edit, undo or redo section under either prefix),
-/// that record seeds a text op, decoded by [`TextBox::from_picasa_record`].
+/// that record seeds a text op, decoded by [`TextBox::from_legacy_record`].
 /// Once Fotella writes its own record the legacy one is never consulted again,
 /// so deleting the box in Fotella cannot bring it back, and Fotella never
-/// writes, updates or removes the Picasa key. `textactive=0` means Picasa had
+/// writes, updates or removes the the legacy app key. `textactive=0` means the legacy app had
 /// the text switched off, so nothing is seeded.
-fn legacy_text(ini: &PicasaIni, filename: &str) -> Option<TextBox> {
+fn legacy_text(ini: &LosslessIni, filename: &str) -> Option<TextBox> {
     let ours = [
         edit_section(filename),
         undo_section(filename),
@@ -340,18 +340,18 @@ fn legacy_text(ini: &PicasaIni, filename: &str) -> Option<TextBox> {
     {
         return None;
     }
-    let picasa = ini.section(filename)?;
-    if picasa.get("textactive").map(str::trim) == Some("0") {
+    let legacy_section = ini.section(filename)?;
+    if legacy_section.get("textactive").map(str::trim) == Some("0") {
         return None;
     }
-    TextBox::from_picasa_record(picasa.get("text")?)
+    TextBox::from_legacy_record(legacy_section.get("text")?)
 }
 
 /// Move a pre-rename section out of the sidecar once its contents have been
 /// written under the current name. Without this a saved sidecar would carry the
 /// edit history twice, and the stale copy would be invisible to the reader but
 /// still rewritten forever.
-fn retire_legacy_section(ini: &mut PicasaIni, legacy_name: &str) {
+fn retire_legacy_section(ini: &mut LosslessIni, legacy_name: &str) {
     let keys: Vec<String> = match ini.section(legacy_name) {
         Some(section) => section
             .entries()
@@ -370,7 +370,7 @@ fn retire_legacy_section(ini: &mut PicasaIni, legacy_name: &str) {
 /// entry first. Entries are keyed by their position; we sort numerically so the
 /// order is stable regardless of the sidecar's physical key order. Shared by
 /// the undo journal and the redo stack, which serialise identically.
-fn read_indexed_section(ini: &PicasaIni, section_name: &str) -> Result<Vec<Applied>> {
+fn read_indexed_section(ini: &LosslessIni, section_name: &str) -> Result<Vec<Applied>> {
     let section = match section_or_legacy(ini, section_name) {
         Some(s) => s,
         None => return Ok(Vec::new()),
@@ -390,7 +390,7 @@ fn read_indexed_section(ini: &PicasaIni, section_name: &str) -> Result<Vec<Appli
 }
 
 /// Read and reconstruct the undo journal for `filename`, oldest entry first.
-fn read_journal(ini: &PicasaIni, filename: &str) -> Result<Vec<Applied>> {
+fn read_journal(ini: &LosslessIni, filename: &str) -> Result<Vec<Applied>> {
     read_indexed_section(ini, &undo_section(filename))
 }
 
@@ -401,13 +401,13 @@ fn read_journal(ini: &PicasaIni, filename: &str) -> Result<Vec<Applied>> {
 /// the stack no longer has, so a reset or an undo converges the sidecar to the
 /// current state. It also persists the stack's undo journal to the
 /// `fotella.undo:<file>` section so undo survives a restart. Because it only
-/// ever calls [`PicasaIni::set`] and removes fotella keys, a parse-then-write
+/// ever calls [`LosslessIni::set`] and removes fotella keys, a parse-then-write
 /// with no change is byte-exact.
 ///
 /// The version keys are neither added nor removed here: a v2 record's keys must
 /// survive a v1 writer untouched, because stripping them would silently
 /// downgrade the record. Use [`write_record`] to choose the version explicitly.
-pub fn write_stack(ini: &mut PicasaIni, filename: &str, stack: &EditStack) {
+pub fn write_stack(ini: &mut LosslessIni, filename: &str, stack: &EditStack) {
     write_parts(
         ini,
         filename,
@@ -428,7 +428,7 @@ pub fn write_stack(ini: &mut PicasaIni, filename: &str, stack: &EditStack) {
 /// survives and the photo stays identifiable as v2. The empty-section cleanup
 /// never removes a section that still holds the version keys, which is the
 /// intended result; it only removes the v1 section once the keys are gone.
-pub fn write_record(ini: &mut PicasaIni, filename: &str, record: &StackRecord) {
+pub fn write_record(ini: &mut LosslessIni, filename: &str, record: &StackRecord) {
     let section_name = edit_section(filename);
     match record {
         StackRecord::V1(stack) => {
@@ -507,7 +507,7 @@ pub fn write_record(ini: &mut PicasaIni, filename: &str, record: &StackRecord) {
 /// The shared body of [`write_stack`] and [`write_record`], taking the parts of
 /// a record so it never needs to know which record type they came from.
 fn write_parts(
-    ini: &mut PicasaIni,
+    ini: &mut LosslessIni,
     filename: &str,
     ops: &[Op],
     export_metadata: ExportMetadata,
@@ -550,21 +550,21 @@ fn write_parts(
     // Do not leave an empty fotella header behind when its last key is gone
     // (for example an undo back to no edits, or an exhausted redo stack). This
     // removes only a fotella section whose body is now empty; a section that
-    // still holds keys, and every Picasa section, is left untouched.
+    // still holds keys, and every the legacy app section, is left untouched.
     ini.remove_section_if_empty(&section_name);
     ini.remove_section_if_empty(&undo_section(filename));
     ini.remove_section_if_empty(&redo_section(filename));
 }
 
 /// Persist the stack's undo journal to the `fotella.undo:<file>` section.
-fn write_journal(ini: &mut PicasaIni, filename: &str, journal: &[Applied]) {
+fn write_journal(ini: &mut LosslessIni, filename: &str, journal: &[Applied]) {
     write_indexed_section(ini, &undo_section(filename), journal);
     retire_legacy_section(ini, &format!("{LEGACY_UNDO_SECTION_PREFIX}{filename}"));
 }
 
 /// Persist the stack's redo stack to the `fotella.redo:<file>` section, so
 /// redo survives a restart exactly as the undo journal does.
-fn write_redo(ini: &mut PicasaIni, filename: &str, redo: &[Applied]) {
+fn write_redo(ini: &mut LosslessIni, filename: &str, redo: &[Applied]) {
     write_indexed_section(ini, &redo_section(filename), redo);
     retire_legacy_section(ini, &format!("{LEGACY_REDO_SECTION_PREFIX}{filename}"));
 }
@@ -575,7 +575,7 @@ fn write_redo(ini: &mut PicasaIni, filename: &str, redo: &[Applied]) {
 /// reflects exactly the current state. When the list is empty the section is
 /// emptied of its numbered keys entirely, so an exhausted history leaves no
 /// residue behind. Shared by the undo journal and the redo stack.
-fn write_indexed_section(ini: &mut PicasaIni, section_name: &str, entries: &[Applied]) {
+fn write_indexed_section(ini: &mut LosslessIni, section_name: &str, entries: &[Applied]) {
     // Write the current entries under their chronological index.
     for (i, applied) in entries.iter().enumerate() {
         ini.set(section_name, &i.to_string(), &serialize_applied(applied));
@@ -615,7 +615,7 @@ mod tests {
         assert!(!inner.journal_is_empty() && !inner.redo_is_empty());
         let record = StackRecord::V2(FloatStack::from_inner(inner));
 
-        let mut ini = PicasaIni::parse("; kept comment\n[IMG_0001.JPG]\nstar=yes\n");
+        let mut ini = LosslessIni::parse("; kept comment\n[IMG_0001.JPG]\nstar=yes\n");
         write_record(&mut ini, file, &record);
         let text = ini.to_string_lossless();
         assert!(text.contains("schema_version=2") && text.contains("render_version=2"));
@@ -624,7 +624,7 @@ mod tests {
         assert!(text.contains("[fotella.undo:IMG_0001.JPG]"));
         assert!(text.contains("[fotella.redo:IMG_0001.JPG]"));
 
-        let mut reread = PicasaIni::parse(&text);
+        let mut reread = LosslessIni::parse(&text);
         let back = read_record(&reread, file).unwrap();
         assert_eq!(back, record);
 
@@ -665,11 +665,11 @@ mod tests {
         let mut stack = FloatStack::new();
         stack.set_raw_develop(Some(sample_recipe()));
         let record = StackRecord::V2(stack);
-        let mut ini = PicasaIni::parse("; c\n[IMG_0002.DNG]\nstar=yes\n");
+        let mut ini = LosslessIni::parse("; c\n[IMG_0002.DNG]\nstar=yes\n");
         write_record(&mut ini, file, &record);
         let text = ini.to_string_lossless();
         assert!(text.contains("raw.end=1"));
-        let mut reread = PicasaIni::parse(&text);
+        let mut reread = LosslessIni::parse(&text);
         let back = read_record(&reread, file).unwrap();
         assert_eq!(back, record);
         write_record(&mut reread, file, &back);

@@ -1,4 +1,4 @@
-use fotella_catalog::PicasaIni;
+use fotella_catalog::LosslessIni;
 use fotella_core::{MemoryError, MemoryGovernor};
 use fotella_edit::{
     apply, apply_v1_export_governed, intrinsic_source_fingerprint, migrate_final_crop, read_record,
@@ -135,11 +135,11 @@ fn v3_migration_is_explicit_idempotent_and_reopens_with_final_crop() {
         );
     }
 
-    let mut ini = PicasaIni::parse("");
+    let mut ini = LosslessIni::parse("");
     write_record(&mut ini, "photo.jpg", &migrated);
     let text = ini.to_string_lossless();
     assert!(text.contains("schema_version=3") && text.contains("render_version=3"));
-    let reopened = read_record(&PicasaIni::parse(&text), "photo.jpg").unwrap();
+    let reopened = read_record(&LosslessIni::parse(&text), "photo.jpg").unwrap();
     assert_eq!(reopened, migrated);
     let Rendered::Float(reopened_render) = render(&reopened, width, height, &rgba, 0).unwrap()
     else {

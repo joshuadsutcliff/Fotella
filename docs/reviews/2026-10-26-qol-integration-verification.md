@@ -6,7 +6,7 @@ Scope: the four artifacts named in the verification brief. Read-only; nothing re
 
 **J2 CUTS: PASS.** E6, A8, C6, E10, B7 are absent from the accepted table and listed with reasons at spec:123-129; TODO names them only in its deferred sentence (TODO:83). None leaked back.
 
-**J3 PARITY ATTRIBUTION: A1 PASS, E8 PASS.** A1 is "a parity repair against the captures, not a modern departure" (spec:103, 111) and sits under `Interface, Picasa parity` (TODO:15), not under Quality of life. E8 is split into E8a-c accepted and E8d "Awaiting Josh" (spec:60-63, 109).
+**J3 PARITY ATTRIBUTION: A1 PASS, E8 PASS.** A1 is "a parity repair against the captures, not a modern departure" (spec:103, 111) and sits under `Interface, the legacy photo manager parity` (TODO:15), not under Quality of life. E8 is split into E8a-c accepted and E8d "Awaiting Josh" (spec:60-63, 109).
 
 **J4 HOVER MECHANISM: PASS, text correct.** Spec:103 specifies a new `Message::MenuHover(MenuId)`, an arm setting `self.menu = Some(id)` only when a menu is open, the title differs and it is not the gear, `mouse_area` `on_enter`, click binding kept, `Message::Menu(Some(id))` rejected for toggling. Tree agrees: toggle arm `self.menu = if self.menu == m { None } else { m }` (gallery.rs:1911-1912); gear is `Message::Menu(Some(MenuId::Settings))` (shell.rs:433-442), so the gear exclusion is necessary; click-away `mouse_area` is pushed above `shell` in the stack (shell.rs:76, 92-97), so the recorded starvation doubt is real. No correction needed. Not verified: `on_enter` in the iced_widget 0.14.2 source (registry read denied).
 

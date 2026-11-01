@@ -1,4 +1,4 @@
-//! The library window, laid out as Picasa 3.9's: a menu bar, a toolbar, a
+//! The library window, laid out as the legacy photo manager 3.9's: a menu bar, a toolbar, a
 //! body of the folder rail beside the thumbnail grid, and the bottom status
 //! bar. Double-clicking a photo swaps the toolbar and the body for the Edit
 //! screen; the menu bar and the status bar stay. The library bands are drawn
@@ -16,7 +16,7 @@
 //! and step through the shown photos in the Edit screen. Escape, or Back to
 //! Library, returns to the grid.
 //!
-//! Most Picasa controls have no engine behind them yet. They are drawn
+//! Most the legacy app controls have no engine behind them yet. They are drawn
 //! disabled, with the reason on hover, never enabled and inert. Thumbnails and full images are decoded by a [`Loader`] on
 //! worker threads; this module only turns finished pixels into GPU handles.
 //!
@@ -129,7 +129,7 @@ enum Effect {
     Slider(OpKind),
 }
 
-/// Picasa's twelve effects, in the order `edit-effects.png` shows them. B&W
+/// the legacy app's twelve effects, in the order `edit-effects.png` shows them. B&W
 /// and the Saturation effect share the saturation op, so either replaces the
 /// other, as Warmify shares the white balance op.
 const EFFECTS: [(&str, Effect); 12] = [
@@ -150,7 +150,7 @@ const EFFECTS: [(&str, Effect); 12] = [
     ("Graduated Tint", Effect::Slider(OpKind::GraduatedTint)),
 ];
 
-/// The Tint effect's colour choices, Picasa's sepia brown first.
+/// The Tint effect's colour choices, the legacy app's sepia brown first.
 pub(super) const TINT_SWATCHES: [[u8; 3]; 7] = [
     [112, 66, 20],
     [190, 60, 50],
@@ -211,7 +211,7 @@ fn effect_preview(
         Effect::Slider(OpKind::SoftFocus) => {
             SoftFocus::DEFAULT.with_amount(1.0).ok().map(Op::SoftFocus)
         }
-        // Picasa's default Glow intensity.
+        // the legacy app's default Glow intensity.
         Effect::Slider(OpKind::Glow) => Glow::new(0.65, Glow::DEFAULT.radius()).ok().map(Op::Glow),
         Effect::Slider(_) => None,
     }
@@ -361,7 +361,7 @@ pub fn run(config: Config) -> iced::Result {
         Gallery::view,
     )
     .title(Gallery::window_title)
-    .theme(|_: &Gallery| crate::theme::picasa())
+    .theme(|_: &Gallery| crate::theme::legacy_theme())
     .subscription(Gallery::subscription)
     .window_size(size)
     // A close request goes through Exit, which saves the session first.
@@ -632,7 +632,7 @@ enum SmokeStep {
     AllThumbs,
 }
 
-/// The menu bar's menus, left to right, as Picasa 3.9 has them.
+/// The menu bar's menus, left to right, as the legacy photo manager 3.9 has them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MenuId {
     File,
@@ -1155,7 +1155,7 @@ enum Message {
     /// Open a menu, or close the open one.
     Menu(Option<MenuId>),
     /// The pointer entered a menu-bar title: with another menu open, that
-    /// title's menu opens in its place, as Picasa 3.9's system menus do.
+    /// title's menu opens in its place, as the legacy photo manager 3.9's system menus do.
     MenuHover(MenuId),
     /// A scripted `wait=` has run its time.
     ScriptWake,
@@ -1287,7 +1287,7 @@ struct Gallery {
     folders: Vec<Folder>,
     /// Entry index to folder index.
     folder_of: Vec<usize>,
-    /// The folder selected in the left panel, if one is. Picasa scrolls the
+    /// The folder selected in the left panel, if one is. the legacy app scrolls the
     /// grid to it; it never narrows what the grid shows.
     folder: Option<usize>,
     search: String,
@@ -2196,7 +2196,7 @@ impl Gallery {
         Some(top.min(room))
     }
 
-    /// Scroll the grid to the selected folder, as Picasa does.
+    /// Scroll the grid to the selected folder, as the legacy app does.
     fn scroll_to_folder(&mut self) -> Task<Message> {
         match self.folder.and_then(|f| self.folder_scroll_y(f)) {
             Some(y) => {
@@ -5460,7 +5460,7 @@ impl Gallery {
             self.learn_turns(index, s);
         }
         self.picked = Some(stack.clone());
-        // Stepping to the next photo keeps the tab, as Picasa does, and the
+        // Stepping to the next photo keeps the tab, as the legacy app does, and the
         // effect showing and its tint and filter colours.
         let (tab, effect, mut tint, mut filter, mut focal, mut grad_colour, mut grad) =
             self.lightbox.as_ref().map_or(
@@ -5841,7 +5841,7 @@ impl CellSource for Gallery {
         0
     }
 
-    /// Picasa's folder header: title, date, the folder's actions, the
+    /// the legacy app's folder header: title, date, the folder's actions, the
     /// description prompt and Sync to Web. No action has an engine yet, so
     /// each carries the reason it is disabled.
     fn header(&self, section: usize) -> SectionHeader {
@@ -5854,7 +5854,7 @@ impl CellSource for Gallery {
         let action = |label, glyph, why| HeaderAction { label, glyph, why };
         // Collage, Movie and Save have no icon in fotella's set, so they
         // stay as text rather than as a guessed picture. Share is text in
-        // Picasa's own header, per `library-folder-header.png`.
+        // the legacy app's own header, per `library-folder-header.png`.
         SectionHeader {
             title: folder.name.clone(),
             detail: format!("{}    {count}", date_label(folder.date)),
@@ -5866,7 +5866,7 @@ impl CellSource for Gallery {
                 action(
                     "Save",
                     None,
-                    "Edits save themselves to .picasa.ini as you make them",
+                    "Edits save themselves to the sidecar as you make them",
                 ),
                 action("Share", None, shell::NO_WEB),
             ],
@@ -5913,7 +5913,7 @@ fn photos(n: usize) -> String {
     }
 }
 
-/// A date as Picasa writes it, "Oct 17, 2026", in UTC.
+/// A date as the legacy app writes it, "Oct 17, 2026", in UTC.
 fn date_label(date: Option<SystemTime>) -> String {
     let Some(secs) = date
         .and_then(|d| d.duration_since(SystemTime::UNIX_EPOCH).ok())
@@ -7166,7 +7166,7 @@ mod tests {
     }
 
     #[test]
-    fn dates_read_as_picasa_writes_them() {
+    fn dates_read_as_legacy_writes_them() {
         let at = |s| Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(s));
         assert_eq!(date_label(at(0)), "Jan 1, 1970");
         assert_eq!(date_label(at(1_792_195_200)), "Oct 17, 2026");

@@ -1,5 +1,5 @@
 //! Ignored bench: what a 1000-photo folder costs the grid when every
-//! thumbnail also loads its edit stack from the folder's one `.picasa.ini`.
+//! thumbnail also loads its edit stack from the folder's one `.fotella.ini`.
 //!
 //! `cargo test -p fotella-app --release -- --ignored --nocapture thumb_bench`
 
@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fotella_catalog::PicasaIni;
+use fotella_catalog::LosslessIni;
 use fotella_core::PerformanceSettings;
 use fotella_edit::{EditStack, Op};
 use fotella_ui::edit::EditStore;
@@ -25,7 +25,7 @@ fn folder() -> (PathBuf, Vec<PathBuf>) {
     let dir = std::env::temp_dir().join(format!("gf-thumb-bench-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let mut ini = PicasaIni::parse("");
+    let mut ini = LosslessIni::parse("");
     let mut paths = Vec::new();
     for i in 0..PHOTOS {
         let name = format!("p{i:04}.jpg");
@@ -38,13 +38,7 @@ fn folder() -> (PathBuf, Vec<PathBuf>) {
         fotella_edit::write_stack(&mut ini, &name, &stack);
         paths.push(dir.join(&name));
     }
-    // Picasa's own keys beside the edit stacks.
-    let mut text = String::new();
-    for i in 0..PHOTOS {
-        text.push_str(&format!("[p{i:04}.jpg]\r\nstar=yes\r\n"));
-    }
-    text.push_str(&ini.to_string_lossless());
-    std::fs::write(dir.join(".picasa.ini"), text).unwrap();
+    std::fs::write(dir.join(".fotella.ini"), ini.to_string_lossless()).unwrap();
     (dir, paths)
 }
 

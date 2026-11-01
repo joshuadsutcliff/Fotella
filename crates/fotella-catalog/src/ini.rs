@@ -1,12 +1,12 @@
-//! Lossless `.picasa.ini` reader and writer.
+//! Lossless legacy sidecar reader and writer.
 //!
 //! # Why not a generic INI crate
 //!
-//! Picasa's per-folder sidecar is INI-shaped but order-, comment- and
+//! the legacy app's per-folder sidecar is INI-shaped but order-, comment- and
 //! unknown-key-sensitive. The RE dossier
-//! (`Areas/Work/Projects/PicasaRE/2026-10-15-Picasa-RE-and-Rust-Scope.md`,
+//! (the reverse-engineering dossier in the vault,
 //! section 5) shows the live format: an `[encoding]` header with `utf8=1`, a
-//! `[Picasa]` section with album-level keys, and one section *per filename*
+//! `[album]` section with album-level keys, and one section *per filename*
 //! carrying `crop=rect64(...)`, `star=yes`, `caption=`, `keywords=`,
 //! `filters=`, `rotate(...)`, `redeye=1;` and `IIDLIST_...` entries, with face
 //! rectangles serialised as `rect64(...)`.
@@ -21,7 +21,7 @@
 //!
 //! # The model
 //!
-//! A [`PicasaIni`] is an ordered list of [`Line`]s. Every byte of a line we did
+//! A [`LosslessIni`] is an ordered list of [`Line`]s. Every byte of a line we did
 //! not deliberately change is preserved: leading section comments, blank lines,
 //! exact key spelling and spacing, and keys we have no typed accessor for. The
 //! structure (which section a key belongs to, what its value is) is derived on
@@ -30,13 +30,13 @@
 
 use std::collections::BTreeSet;
 
-/// One physical line of a `.picasa.ini`, preserved verbatim on read.
+/// One physical line of a legacy sidecar, preserved verbatim on read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Line {
     /// A `[section]` header. `raw` keeps the exact original text including any
     /// surrounding spaces; `name` is the trimmed section name for lookup.
     Section {
-        /// Trimmed section name, e.g. `Picasa` or `IMG_0001.JPG`.
+        /// Trimmed section name, e.g. `album` or `IMG_0001.JPG`.
         name: String,
         /// Exact original line text, without the line terminator.
         raw: String,
@@ -51,7 +51,7 @@ pub enum Line {
     },
     /// A blank line (possibly containing whitespace), preserved verbatim.
     Blank(String),
-    /// A comment line. Picasa itself does not emit these, but third-party
+    /// A comment line. the legacy app itself does not emit these, but third-party
     /// tools and hand edits do, so we keep them. `;` and `#` lead comments.
     Comment(String),
 }
@@ -83,11 +83,11 @@ impl<'a> Section<'a> {
     }
 }
 
-/// A parsed `.picasa.ini` that preserves everything it did not change.
+/// A parsed legacy sidecar that preserves everything it did not change.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PicasaIni {
+pub struct LosslessIni {
     lines: Vec<Line>,
-    /// Line terminator observed on read, reused on write. Picasa under Windows
+    /// Line terminator observed on read, reused on write. the legacy app under Windows
     /// writes CRLF; we honour whatever we saw so a round-trip is byte-exact.
     newline: Newline,
     /// Whether the input ended with a trailing newline.
@@ -97,7 +97,7 @@ pub struct PicasaIni {
 /// Line terminator style, remembered so writing matches reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Newline {
-    /// `\r\n`, Picasa's native Windows style. Default for new documents.
+    /// `\r\n`, the legacy app's native Windows style. Default for new documents.
     #[default]
     Crlf,
     /// `\n`.
@@ -113,13 +113,13 @@ impl Newline {
     }
 }
 
-impl PicasaIni {
-    /// Parse `.picasa.ini` text. Never fails on content: anything that is not a
+impl LosslessIni {
+    /// Parse legacy sidecar text. Never fails on content: anything that is not a
     /// section header or `key=value` is preserved as a blank or comment line.
     pub fn parse(text: &str) -> Self {
         // Line-ending detection, per the council's ratified decision
         // (docs/reviews/2026-10-17-decision-sidecar-line-endings.md):
-        // `.picasa.ini` is a Win32 wire format whose canonical writer emits
+        // legacy sidecar is a Win32 wire format whose canonical writer emits
         // CRLF, so CRLF is the default for any input with no line ending to
         // detect. Treat a zero-byte or zero-newline input as "no ending
         // detected" and default to CRLF; only when the input actually contains
@@ -142,7 +142,7 @@ impl PicasaIni {
         // with a blank line before its first section header. A created sidecar
         // must begin directly with its first header.
         if text.is_empty() {
-            return PicasaIni {
+            return LosslessIni {
                 lines: Vec::new(),
                 newline,
                 trailing_newline,
@@ -184,7 +184,7 @@ impl PicasaIni {
             }
         }
 
-        PicasaIni {
+        LosslessIni {
             lines,
             newline,
             trailing_newline,
@@ -235,7 +235,7 @@ impl PicasaIni {
     /// A read-only view of a section's entries, or `None` if absent.
     ///
     /// Entries before the first section header belong to no section and are not
-    /// returned here; Picasa always opens with `[encoding]` so that is fine for
+    /// returned here; the legacy app always opens with `[encoding]` so that is fine for
     /// real files, and the raw [`lines`](Self::lines) still expose them.
     pub fn section(&self, name: &str) -> Option<Section<'_>> {
         let mut entries = Vec::new();
@@ -395,7 +395,7 @@ impl PicasaIni {
     /// of a section whose body carries no entries, so it never touches a
     /// section that still holds keys, and it leaves comments, blank lines and
     /// every other section untouched. A section that still has any `Entry` is
-    /// left alone, so this can never drop a Picasa section with keys in it.
+    /// left alone, so this can never drop a the legacy app section with keys in it.
     pub fn remove_section_if_empty(&mut self, section: &str) -> bool {
         // Locate the header and the half-open body range [header+1, end).
         let mut header: Option<usize> = None;

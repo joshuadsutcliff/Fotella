@@ -5,10 +5,10 @@
 //!      bounds are exactly the ones the design implies for each op.
 //!   2. The edit is non-destructive and recorded: `set` returns the original
 //!      value and `restore` returns the stack to that value exactly.
-//!   3. The stack round-trips through the lossless `.picasa.ini` writer in
-//!      `fotella-catalog` without disturbing Picasa's own keys.
+//!   3. The stack round-trips through the lossless legacy sidecar writer in
+//!      `fotella-catalog` without disturbing the legacy app's own keys.
 
-use fotella_catalog::PicasaIni;
+use fotella_catalog::LosslessIni;
 use fotella_edit::op::{CropRect, Op, OpKind, Rotate};
 use fotella_edit::{read_stack, write_stack, EditError, EditStack};
 
@@ -211,8 +211,8 @@ fn parse_rejects_out_of_bounds_and_garbage() {
     assert!(Op::parse(OpKind::Rotate, "rotate(x)").is_err());
 }
 
-/// A realistic Picasa sidecar carrying Picasa's own keys plus an unknown key.
-/// CRLF, as Picasa writes under Windows. The edit round-trip must never touch
+/// A realistic the legacy app sidecar carrying the legacy app's own keys plus an unknown key.
+/// CRLF, as the legacy app writes under Windows. The edit round-trip must never touch
 /// any of these lines.
 const SIDECAR: &str = "\
 [encoding]\r\n\
@@ -227,7 +227,7 @@ fotella_future_key=keep_me\r\n";
 
 #[test]
 fn stack_round_trips_through_the_lossless_sidecar_writer() {
-    let mut ini = PicasaIni::parse(SIDECAR);
+    let mut ini = LosslessIni::parse(SIDECAR);
 
     let mut stack = EditStack::new();
     stack.set(Op::Exposure(0.75)).unwrap();
@@ -244,12 +244,12 @@ fn stack_round_trips_through_the_lossless_sidecar_writer() {
     write_stack(&mut ini, "IMG_0001.JPG", &stack);
     let out = ini.to_string_lossless();
 
-    // Picasa's own keys and the unknown key are all untouched.
+    // the legacy app's own keys and the unknown key are all untouched.
     assert!(out.contains("star=yes\r\n"));
     assert!(out.contains("caption=Alfama rooftops\r\n"));
     assert!(
         out.contains("rotate=rotate(1)\r\n"),
-        "Picasa's own rotate key is left alone"
+        "the legacy app's own rotate key is left alone"
     );
     assert!(out.contains("backuphash=5f2e1a\r\n"));
     assert!(out.contains("fotella_future_key=keep_me\r\n"));
@@ -261,14 +261,14 @@ fn stack_round_trips_through_the_lossless_sidecar_writer() {
     assert!(out.contains("rotate=rotate(1)\r\n"));
 
     // Reading the stack back reproduces it exactly.
-    let reparsed = PicasaIni::parse(&out);
+    let reparsed = LosslessIni::parse(&out);
     let back = read_stack(&reparsed, "IMG_0001.JPG").unwrap();
     assert_eq!(back, stack);
 }
 
 #[test]
 fn writing_an_empty_stack_is_a_byte_exact_no_op() {
-    let ini = PicasaIni::parse(SIDECAR);
+    let ini = LosslessIni::parse(SIDECAR);
     let mut ini2 = ini.clone();
     write_stack(&mut ini2, "IMG_0001.JPG", &EditStack::new());
     assert_eq!(
@@ -280,7 +280,7 @@ fn writing_an_empty_stack_is_a_byte_exact_no_op() {
 
 #[test]
 fn clearing_an_edit_removes_only_fotella_keys_from_the_sidecar() {
-    let mut ini = PicasaIni::parse(SIDECAR);
+    let mut ini = LosslessIni::parse(SIDECAR);
     let mut stack = EditStack::new();
     stack.set(Op::Exposure(0.75)).unwrap();
     stack.set(Op::Saturation(1.4)).unwrap();
@@ -298,19 +298,22 @@ fn clearing_an_edit_removes_only_fotella_keys_from_the_sidecar() {
         "cleared edit leaves no dangling key"
     );
 
-    // Reset the whole stack: fotella keys vanish, Picasa keys remain.
+    // Reset the whole stack: fotella keys vanish, the legacy app keys remain.
     stack.reset();
     write_stack(&mut ini, "IMG_0001.JPG", &stack);
     let out = ini.to_string_lossless();
     assert!(!out.contains("exposure="), "reset clears all fotella edits");
-    assert!(out.contains("star=yes"), "Picasa keys are never touched");
+    assert!(
+        out.contains("star=yes"),
+        "the legacy app keys are never touched"
+    );
     assert!(out.contains("fotella_future_key=keep_me"));
 }
 
 #[test]
-fn emptying_fotellas_section_removes_its_header_but_leaves_picasa_untouched() {
+fn emptying_fotellas_section_removes_its_header_but_leaves_legacy_untouched() {
     // One edit, persisted: both the edit header and the undo header appear.
-    let mut ini = PicasaIni::parse(SIDECAR);
+    let mut ini = LosslessIni::parse(SIDECAR);
     let mut stack = EditStack::new();
     stack.set(Op::Exposure(0.75)).unwrap();
     write_stack(&mut ini, "IMG_0001.JPG", &stack);
@@ -343,8 +346,8 @@ fn emptying_fotellas_section_removes_its_header_but_leaves_picasa_untouched() {
         "redo header kept while it has a key"
     );
 
-    // Picasa's own keys and the unknown key are all present and intact.
-    assert!(out.contains("star=yes"), "Picasa keys untouched");
+    // the legacy app's own keys and the unknown key are all present and intact.
+    assert!(out.contains("star=yes"), "the legacy app keys untouched");
     assert!(out.contains("caption=Alfama rooftops"));
     assert!(out.contains("rotate=rotate(1)"));
     assert!(
@@ -368,7 +371,7 @@ fn emptying_fotellas_section_removes_its_header_but_leaves_picasa_untouched() {
     stack.set(Op::WhiteBalance(10.0)).unwrap(); // clears redo, journal has it
     stack.undo().unwrap(); // wb gone, redo has it, journal empty
                            // At this point ops empty, journal empty, redo has one entry (wb). Persist
-                           // and confirm edit+undo headers absent, redo header present, Picasa intact.
+                           // and confirm edit+undo headers absent, redo header present, the legacy app intact.
     write_stack(&mut ini, "IMG_0001.JPG", &stack);
     let out = ini.to_string_lossless();
     assert!(
@@ -385,7 +388,7 @@ fn emptying_fotellas_section_removes_its_header_but_leaves_picasa_untouched() {
     );
     assert!(
         out.contains("star=yes"),
-        "Picasa keys still present after churn"
+        "the legacy app keys still present after churn"
     );
     assert!(out.contains("fotella_future_key=keep_me"));
 }
@@ -397,7 +400,7 @@ fn an_unknown_key_inside_the_fotella_section_is_preserved_on_read() {
 [fotella.edit:IMG_0001.JPG]\r\n\
 exposure=0.5\r\n\
 vignette=0.3\r\n";
-    let ini = PicasaIni::parse(sidecar);
+    let ini = LosslessIni::parse(sidecar);
     // read_stack ignores vignette rather than erroring on it.
     let stack = read_stack(&ini, "IMG_0001.JPG").unwrap();
     assert_eq!(stack.get(OpKind::Exposure), Some(Op::Exposure(0.5)));
@@ -417,7 +420,7 @@ fn undo_survives_a_persist_drop_reload_cycle() {
     // Session one: edit exposure, persist to the sidecar, then throw the stack
     // away entirely. The only thing that crosses the restart is the ini text.
     let sidecar_text = {
-        let mut ini = PicasaIni::parse(SIDECAR);
+        let mut ini = LosslessIni::parse(SIDECAR);
         let mut stack = EditStack::new();
         stack.set(Op::Exposure(0.75)).unwrap();
         assert_eq!(stack.get(OpKind::Exposure), Some(Op::Exposure(0.75)));
@@ -435,7 +438,7 @@ fn undo_survives_a_persist_drop_reload_cycle() {
     };
 
     // Session two: a fresh process parses the sidecar from scratch.
-    let ini = PicasaIni::parse(&sidecar_text);
+    let ini = LosslessIni::parse(&sidecar_text);
     let mut reloaded = read_stack(&ini, "IMG_0001.JPG").unwrap();
 
     // The edit is still there after the restart.
@@ -470,7 +473,7 @@ fn undo_survives_a_persist_drop_reload_cycle() {
 /// undo peels edits back in reverse order exactly as it would in one session.
 #[test]
 fn a_multi_step_journal_round_trips_and_undoes_in_order() {
-    let mut ini = PicasaIni::parse(SIDECAR);
+    let mut ini = LosslessIni::parse(SIDECAR);
     let mut stack = EditStack::new();
     stack.set(Op::Exposure(0.5)).unwrap();
     stack.set(Op::Exposure(1.5)).unwrap(); // replaces, previous = 0.5
@@ -479,7 +482,7 @@ fn a_multi_step_journal_round_trips_and_undoes_in_order() {
 
     // Drop and reload.
     let out = ini.to_string_lossless();
-    let reparsed = PicasaIni::parse(&out);
+    let reparsed = LosslessIni::parse(&out);
     let mut reloaded = read_stack(&reparsed, "IMG_0001.JPG").unwrap();
     assert_eq!(reloaded, stack, "full stack incl. journal round-trips");
     assert_eq!(reloaded.journal().len(), 3);
@@ -613,7 +616,7 @@ fn three_step_undo_then_three_step_redo_restores_state_in_order() {
 fn redo_survives_a_persist_drop_reload_cycle() {
     // Session one: two edits, then undo the second, then persist.
     let sidecar_text = {
-        let mut ini = PicasaIni::parse(SIDECAR);
+        let mut ini = LosslessIni::parse(SIDECAR);
         let mut stack = EditStack::new();
         stack.set(Op::Exposure(0.75)).unwrap();
         stack.set(Op::Saturation(1.4)).unwrap();
@@ -636,7 +639,7 @@ fn redo_survives_a_persist_drop_reload_cycle() {
     };
 
     // Session two: reload from the sidecar text alone.
-    let ini = PicasaIni::parse(&sidecar_text);
+    let ini = LosslessIni::parse(&sidecar_text);
     let mut reloaded = read_stack(&ini, "IMG_0001.JPG").unwrap();
     assert_eq!(
         reloaded.get(OpKind::Exposure),
@@ -867,7 +870,7 @@ use fotella_edit::{ExportMetadata, EXPORT_METADATA_KEY};
 #[test]
 fn marking_a_photo_writes_exactly_the_expected_strip_line_and_stays_crlf() {
     // No prior edits at all: a bare sidecar, then a strip mark on its own.
-    let mut ini = PicasaIni::parse(SIDECAR);
+    let mut ini = LosslessIni::parse(SIDECAR);
     let mut stack = EditStack::new();
     assert_eq!(
         stack.export_metadata(),
@@ -897,13 +900,13 @@ fn marking_a_photo_writes_exactly_the_expected_strip_line_and_stays_crlf() {
         "every newline is a CRLF"
     );
 
-    // Picasa's own keys are untouched by the mark.
+    // the legacy app's own keys are untouched by the mark.
     assert!(out.contains("star=yes\r\n"));
     assert!(out.contains("caption=Alfama rooftops\r\n"));
     assert!(out.contains("fotella_future_key=keep_me\r\n"));
 
     // It reads back as a strip mark.
-    let reparsed = PicasaIni::parse(&out);
+    let reparsed = LosslessIni::parse(&out);
     let back = read_stack(&reparsed, "IMG_0001.JPG").unwrap();
     assert_eq!(back.export_metadata(), ExportMetadata::Strip);
     assert_eq!(back, stack, "a persist/reload round-trip is exact");
@@ -911,7 +914,7 @@ fn marking_a_photo_writes_exactly_the_expected_strip_line_and_stays_crlf() {
 
 #[test]
 fn unmarking_removes_the_key_rather_than_writing_keep() {
-    let mut ini = PicasaIni::parse(SIDECAR);
+    let mut ini = LosslessIni::parse(SIDECAR);
     let mut stack = EditStack::new();
     stack.set_export_metadata(ExportMetadata::Strip);
     write_stack(&mut ini, "IMG_0001.JPG", &stack);
@@ -935,11 +938,11 @@ fn unmarking_removes_the_key_rather_than_writing_keep() {
         !out.contains("[fotella.edit:IMG_0001.JPG]"),
         "empty edit header removed"
     );
-    // Picasa keys survive the churn.
+    // the legacy app keys survive the churn.
     assert!(out.contains("star=yes\r\n"));
     assert!(out.contains("fotella_future_key=keep_me\r\n"));
 
-    let back = read_stack(&PicasaIni::parse(&out), "IMG_0001.JPG").unwrap();
+    let back = read_stack(&LosslessIni::parse(&out), "IMG_0001.JPG").unwrap();
     assert_eq!(back.export_metadata(), ExportMetadata::Carry);
 }
 
@@ -947,7 +950,7 @@ fn unmarking_removes_the_key_rather_than_writing_keep() {
 fn a_never_marked_photo_leaves_the_sidecar_byte_exact() {
     // Opening a folder and doing nothing must not modify any sidecar: a stack
     // that was never marked and never edited writes nothing.
-    let ini = PicasaIni::parse(SIDECAR);
+    let ini = LosslessIni::parse(SIDECAR);
     let mut ini2 = ini.clone();
     let stack = read_stack(&ini, "IMG_0001.JPG").unwrap();
     assert_eq!(
@@ -971,7 +974,7 @@ fn a_never_marked_photo_leaves_the_sidecar_byte_exact() {
 fn the_strip_mark_survives_a_persist_drop_reload_cycle() {
     // Session one: mark, persist, throw away all in-memory state.
     let sidecar_text = {
-        let mut ini = PicasaIni::parse(SIDECAR);
+        let mut ini = LosslessIni::parse(SIDECAR);
         let mut stack = EditStack::new();
         stack.set(Op::Exposure(0.5)).unwrap();
         stack.set_export_metadata(ExportMetadata::Strip);
@@ -983,7 +986,7 @@ fn the_strip_mark_survives_a_persist_drop_reload_cycle() {
     };
 
     // Session two (a fresh "process"): reload only from the sidecar text.
-    let reloaded = read_stack(&PicasaIni::parse(&sidecar_text), "IMG_0001.JPG").unwrap();
+    let reloaded = read_stack(&LosslessIni::parse(&sidecar_text), "IMG_0001.JPG").unwrap();
     assert_eq!(
         reloaded.export_metadata(),
         ExportMetadata::Strip,
@@ -997,10 +1000,10 @@ fn the_strip_mark_survives_a_persist_drop_reload_cycle() {
 }
 
 #[test]
-fn marking_does_not_disturb_edit_undo_redo_exif_xmp_iptc_or_picasa_keys() {
-    // A rich sidecar: Picasa keys, a future fotella key, and fotella's own
+fn marking_does_not_disturb_edit_undo_redo_exif_xmp_iptc_or_legacy_keys() {
+    // A rich sidecar: the legacy app keys, a future fotella key, and fotella's own
     // edit, undo and redo sections produced by a real edit-then-undo.
-    let mut ini = PicasaIni::parse(SIDECAR);
+    let mut ini = LosslessIni::parse(SIDECAR);
     let mut stack = EditStack::new();
     stack.set(Op::Exposure(0.75)).unwrap();
     stack.set(Op::Contrast(1.2)).unwrap();
@@ -1030,17 +1033,17 @@ fn marking_does_not_disturb_edit_undo_redo_exif_xmp_iptc_or_picasa_keys() {
         "the mark is the only change:\n{after}"
     );
 
-    // Picasa keys (standing in for EXIF/XMP/IPTC in the sidecar) are intact.
+    // the legacy app keys (standing in for EXIF/XMP/IPTC in the sidecar) are intact.
     assert!(after.contains("star=yes\r\n"));
     assert!(after.contains("caption=Alfama rooftops\r\n"));
     assert!(
         after.contains("rotate=rotate(1)\r\n"),
-        "Picasa's own rotate key untouched"
+        "the legacy app's own rotate key untouched"
     );
     assert!(after.contains("fotella_future_key=keep_me\r\n"));
 
     // The edit, undo and redo state all read back unchanged alongside the mark.
-    let back = read_stack(&PicasaIni::parse(&after), "IMG_0001.JPG").unwrap();
+    let back = read_stack(&LosslessIni::parse(&after), "IMG_0001.JPG").unwrap();
     assert_eq!(back.get(OpKind::Exposure), Some(Op::Exposure(0.75)));
     assert_eq!(back.get(OpKind::Contrast), None, "contrast is still undone");
     assert_eq!(back.journal().len(), 1, "undo journal unchanged");
@@ -1052,7 +1055,7 @@ fn marking_does_not_disturb_edit_undo_redo_exif_xmp_iptc_or_picasa_keys() {
 fn an_unmarked_mark_on_an_edited_photo_does_not_add_the_key() {
     // A photo with a real edit but no strip mark: the edit section exists but
     // carries no export_metadata key, so carry stays implicit.
-    let mut ini = PicasaIni::parse(SIDECAR);
+    let mut ini = LosslessIni::parse(SIDECAR);
     let mut stack = EditStack::new();
     stack.set(Op::Exposure(0.5)).unwrap();
     write_stack(&mut ini, "IMG_0001.JPG", &stack);
@@ -1077,7 +1080,7 @@ fn a_non_strip_value_reads_as_carry_and_never_strips() {
 [fotella.edit:IMG_0001.JPG]\r\n\
 exposure=0.5\r\n\
 export_metadata=keep\r\n";
-    let back = read_stack(&PicasaIni::parse(sidecar), "IMG_0001.JPG").unwrap();
+    let back = read_stack(&LosslessIni::parse(sidecar), "IMG_0001.JPG").unwrap();
     assert_eq!(
         back.export_metadata(),
         ExportMetadata::Carry,
@@ -1095,7 +1098,7 @@ export_metadata=keep\r\n";
 /// section is retired, so the file never carries the edit history twice.
 #[test]
 fn a_pre_rename_sidecar_loads_and_is_migrated_on_save() {
-    let mut ini = PicasaIni::parse(
+    let mut ini = LosslessIni::parse(
         "[IMG_0001.JPG]\r\nstar=yes\r\n[grainfold.edit:IMG_0001.JPG]\r\nexposure=0.5\r\n",
     );
     let stack = read_stack(&ini, "IMG_0001.JPG").unwrap();
@@ -1115,5 +1118,8 @@ fn a_pre_rename_sidecar_loads_and_is_migrated_on_save() {
         !out.contains("[grainfold.edit:IMG_0001.JPG]"),
         "the pre-rename section is retired, not duplicated"
     );
-    assert!(out.contains("star=yes"), "Picasa's own keys are untouched");
+    assert!(
+        out.contains("star=yes"),
+        "the legacy app's own keys are untouched"
+    );
 }

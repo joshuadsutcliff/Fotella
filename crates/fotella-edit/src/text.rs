@@ -395,7 +395,7 @@ fn prepare_text(
         return (resolution, None);
     }
 
-    // An em of `size / 360` of the longer side, the scale the decoded Picasa
+    // An em of `size / 360` of the longer side, the scale the decoded the legacy app
     // record uses, so a preview and a full-size export draw the same shape.
     let px = (text.size() / 360.0 * width.max(height) as f32).max(1.0);
     let mut layout = Buffer::new(system, Metrics::new(px, px * LINE_SPACING));

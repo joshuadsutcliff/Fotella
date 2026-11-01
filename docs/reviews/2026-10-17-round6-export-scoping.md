@@ -20,7 +20,7 @@ rather than by its name alone, so a user's own unrelated folder called `fotella-
 normally.
 
 Voter rankings differed on what followed. Fable put strip-mark persistence second, arguing a lost mark can ship
-GPS the user believed removed. Argon and Sol put the missing colour profile second. All three ranked the Picasa
+GPS the user believed removed. Argon and Sol put the missing colour profile second. All three ranked the legacy photo manager
 line-ending question last and agreed it can wait indefinitely. Both frontier voters independently called the
 missing colour profile blocking before the export feature can be called done, so it is round 7.
 
@@ -78,7 +78,7 @@ Claude Code also ran a red check: restoring the old beside-the-original write ma
    sidecar section, with only the non-default stored. Proposed key: `fotella.export_metadata=strip`
    (Fable) or `fotella.metadataPolicy=strip` (Sol). Name not yet settled.
 3. Grid thumbnails still do not show edits. Waits a round, per the vote.
-4. Picasa's tolerance of an LF sidecar is untested. All three voters agreed this can wait indefinitely.
+4. The legacy photo manager's tolerance of an LF sidecar is untested. All three voters agreed this can wait indefinitely.
 5. Opening `fotella-exports` itself as the album root nests another export directory inside it. Noted, not
    fixed.
 6. A metadata-read failure under Keep leaves an empty marked export directory behind.
