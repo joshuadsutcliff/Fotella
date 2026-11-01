@@ -67,7 +67,9 @@ pub use render::{
     LeasedV1Render, PatchStatus, Rendered, TileGeometry,
 };
 pub use sidecar::{
-    edit_section, read_record, read_stack, redo_section, undo_section, write_record, write_stack,
+    edit_section, move_records, move_records_within, read_metadata, read_record, read_stack,
+    redo_section, seed_metadata_from_legacy, undo_section, write_metadata, write_record,
+    write_stack, MetadataRead,
     EDIT_SECTION_PREFIX, EXPORT_METADATA_KEY, RAW_RECIPE_KEY_PREFIX, REDO_SECTION_PREFIX,
     UNDO_SECTION_PREFIX,
 };

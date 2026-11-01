@@ -30,6 +30,8 @@
 
 use std::collections::BTreeSet;
 
+use crate::error::{CatalogError, Result};
+
 /// One physical line of a legacy sidecar, preserved verbatim on read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Line {
@@ -114,6 +116,23 @@ impl Newline {
 }
 
 impl LosslessIni {
+    /// Parse a sidecar's raw bytes for a read-modify-write (row B2, ruled at
+    /// inventory :102). `None` (no file) or whitespace-only bytes give a
+    /// fresh document. Bytes that are not valid UTF-8 are refused with
+    /// [`CatalogError::SidecarEncoding`]: the caller must not write, so an
+    /// unreadable file is never replaced. Anything else goes to [`Self::parse`],
+    /// which keeps malformed lines as opaque comments.
+    pub fn parse_bytes(bytes: Option<&[u8]>) -> Result<Self> {
+        let Some(bytes) = bytes else {
+            return Ok(Self::parse(""));
+        };
+        let text = std::str::from_utf8(bytes).map_err(CatalogError::SidecarEncoding)?;
+        if text.trim().is_empty() {
+            return Ok(Self::parse(""));
+        }
+        Ok(Self::parse(text))
+    }
+
     /// Parse legacy sidecar text. Never fails on content: anything that is not a
     /// section header or `key=value` is preserved as a blank or comment line.
     pub fn parse(text: &str) -> Self {
@@ -423,5 +442,31 @@ impl LosslessIni {
         }
         self.lines.remove(h);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_bytes_none_and_whitespace_are_fresh() {
+        assert!(LosslessIni::parse_bytes(None).unwrap().lines().is_empty());
+        let ws = LosslessIni::parse_bytes(Some(b" \r\n\t\n")).unwrap();
+        assert!(ws.lines().is_empty());
+        assert_eq!(ws.to_string_lossless(), "");
+    }
+
+    #[test]
+    fn parse_bytes_refuses_invalid_utf8() {
+        let err = LosslessIni::parse_bytes(Some(b"[a]\r\nk=\xff\r\n")).unwrap_err();
+        assert!(matches!(err, CatalogError::SidecarEncoding(_)));
+    }
+
+    #[test]
+    fn parse_bytes_round_trips_valid_text_byte_exact() {
+        let text = "; c\r\n[encoding]\r\nutf8=1\r\n\r\n[IMG.JPG]\r\nstar=yes\r\nodd line\r\n";
+        let ini = LosslessIni::parse_bytes(Some(text.as_bytes())).unwrap();
+        assert_eq!(ini.to_string_lossless().as_bytes(), text.as_bytes());
     }
 }

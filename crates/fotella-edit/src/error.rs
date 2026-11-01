@@ -110,6 +110,14 @@ pub enum EditError {
     #[error("export: {0}")]
     Export(String),
 
+    /// A record move found sections for the destination file name already in
+    /// the target sidecar. Records are never merged, so nothing was changed.
+    #[error("sidecar already has records for {section:?}; move refused")]
+    RecordsExist {
+        /// The first destination section found occupied.
+        section: String,
+    },
+
     /// The export destination already existed and was left untouched.
     #[error("export destination already exists: {path}")]
     ExportDestinationExists {

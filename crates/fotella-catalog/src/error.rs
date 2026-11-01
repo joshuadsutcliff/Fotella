@@ -56,6 +56,33 @@ pub enum CatalogError {
         "refusing to prune: keep set is empty (a scan that found nothing must not wipe the index)"
     )]
     EmptyKeepSet,
+
+    /// The index file was written by a newer Fotella. It was opened read-only
+    /// to learn this and left untouched.
+    #[error(
+        "index schema version {found} is newer than supported version {supported}; the file was left untouched"
+    )]
+    SchemaTooNew {
+        /// `PRAGMA user_version` found in the file.
+        found: i32,
+        /// The newest version this build understands.
+        supported: i32,
+    },
+
+    /// The index file is not a Fotella index this build can upgrade. It was
+    /// opened read-only to learn this and left untouched.
+    #[error("index file is unusable ({reason}); the file was left untouched")]
+    SchemaUnusable {
+        /// Why the file was refused.
+        reason: String,
+    },
+
+    /// A move was refused because the destination path is already indexed.
+    #[error("refusing to move: destination is already indexed: {path}")]
+    PathAlreadyIndexed {
+        /// The destination path.
+        path: String,
+    },
 }
 
 impl CatalogError {

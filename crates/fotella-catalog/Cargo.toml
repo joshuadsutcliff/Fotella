@@ -19,3 +19,9 @@ thiserror.workspace = true
 # there from this crate, as the iteration 1 report asked). The scanner imports
 # PHOTO_EXTENSIONS from it so there is one authoritative list across the team.
 fotella-image = { path = "../fotella-image" }
+# blake3: content hashing for scan relink and exact duplicates. Behaviour
+# reference: inventory row A13 (Source-Readings note :81; photocraft
+# crates/format/src/store.rs:58, crates/format/Cargo.toml:24), no code copied.
+# "pure" avoids the C and assembly backends; its speed effect is unmeasured.
+# Pinned.
+blake3 = { version = "=1.8.7", default-features = false, features = ["pure"] }

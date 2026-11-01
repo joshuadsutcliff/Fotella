@@ -143,7 +143,7 @@ version numbers for them are not confirmed against the lockfile.
 - What it is: no lane resolved a full transitive graph of the source repositories; none of them runs `cargo-deny`. Per inventory line 251, not re-read.
 - What settles it: Fotella's own `cargo deny check licenses` on whatever closure it takes (inventory line 251); `deny.toml` is that gate.
 - Owner: LP.
-- Status: gate exists in `deny.toml`; the unchecked licences listed at inventory lines 292-293 stay unverified until a closure is taken.
+- Status: gate exists in `deny.toml`; the unchecked licences listed at inventory lines 292-293 stay unverified until a closure is taken. On 2026-11-01 Fotella took `blake3 1.8.7` into `crates/fotella-catalog/Cargo.toml` with `default-features = false, features = ["pure"]`, the PhotoCraft precedent (inventory row A13, line 81; the speed effect of `pure` is unmeasured). Read from the published crates: blake3 1.8.7 `CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception` (crates.io `version.license` and the extracted `Cargo.toml:29`), constant_time_eq 0.4.2 `CC0-1.0 OR MIT-0 OR Apache-2.0` and cpufeatures 0.3.1 `MIT OR Apache-2.0` (crates.io `version.license`), so those three are no longer unverified. `cargo deny --locked check bans licenses` reported `bans ok, licenses ok` with them in `Cargo.lock`. `exacl 0.13.0`, `winsafe 0.0.29` and `chrono` stay unverified because Fotella does not take them. [claude-code 2026-11-01]
 - Bites today: only for what is already in `Cargo.lock`; the conductor's `cargo deny --locked check licenses` run is the proof.
 
 ### Gate 16. Patents (release review, not licence)

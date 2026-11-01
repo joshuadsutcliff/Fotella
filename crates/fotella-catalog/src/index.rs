@@ -10,14 +10,38 @@
 //! scanner already collected, so a later pass can detect changed files by
 //! comparing size and mtime without re-hashing. `rusqlite` is compiled with the
 //! bundled SQLite so there is no system dependency.
+//!
+//! # Schema versions
+//!
+//! The schema is versioned with `PRAGMA user_version` and upgraded by an
+//! ordered list of steps, all pending steps and the version bump in one
+//! transaction (package
+//! `Areas/Work/Projects/Fotella/Prep/2026-10-31-Phase-2-Work-Package.md:44`).
+//! Inventory rows A4 (Source-Readings note :75) and B4 (:85) are behaviour
+//! reference only: Fotella keeps the version in the SQLite header, not in a
+//! JSON manifest or a journal. A file from a newer build, or one that is not a
+//! Fotella index, is inspected through a read-only connection and refused with
+//! no write at all.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction};
 
+use crate::authority::DurableMetadata;
 use crate::error::{CatalogError, Result};
+use crate::hash::{hash_file, ContentHash};
 use crate::scan::ScannedPhoto;
+
+/// The schema version this build creates and understands.
+pub const SCHEMA_VERSION: i32 = 2;
+
+/// One migration step: `STEPS[n]` takes a version-`n` schema to `n + 1`.
+pub type Step = fn(&Transaction) -> Result<()>;
+
+/// The ordered migration steps. Their count equals [`SCHEMA_VERSION`].
+static STEPS: [Step; 2] = [step_to_v1, step_to_v2];
 
 /// A SQLite-backed, rebuildable photo index.
 pub struct CatalogIndex {
@@ -25,51 +49,63 @@ pub struct CatalogIndex {
 }
 
 impl CatalogIndex {
-    /// Open or create an index at `path`, creating the schema if needed.
+    /// Open or create an index at `path`, upgrading an older schema in place.
+    /// A newer or unrecognised file is refused untouched.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let conn = Connection::open(path)?;
-        Self::init(conn)
+        Self::open_with_steps(path, &STEPS)
     }
 
     /// Open an in-memory index, used by tests and by rebuild-from-scratch flows.
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
-        Self::init(conn)
+        Self::finish(conn, &STEPS)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
-        // WAL keeps reads non-blocking while a scan writes; sensible for a UI
-        // that lists while a background scan updates.
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS photos (
-                 id         INTEGER PRIMARY KEY,
-                 path       TEXT NOT NULL UNIQUE,
-                 size       INTEGER NOT NULL,
-                 mtime_unix INTEGER,
-                 extension  TEXT NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS idx_photos_ext ON photos(extension);",
-        )?;
-        // Increment 10's media facts. An index created before them gains the
-        // columns here; `CREATE TABLE IF NOT EXISTS` would leave it without.
-        // Every column is a rebuildable projection: `media_kind` and
-        // `decode_capability` from the extension at upsert, `declared_colour`
-        // from a header read (`probe_media`), `duration_ms` from a demuxer
-        // when `fotella-video` has one.
-        let existing: Vec<String> = {
-            let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('photos')")?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-            rows.collect::<std::result::Result<_, _>>()?
+    /// [`Self::open`] with an injected step list. Test seam only.
+    #[doc(hidden)]
+    pub fn open_with_steps(path: impl AsRef<Path>, steps: &[Step]) -> Result<Self> {
+        let path = path.as_ref();
+        let fresh = match std::fs::metadata(path) {
+            Ok(m) => m.len() == 0,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(e) => return Err(CatalogError::io(path, e)),
         };
-        for (column, ty) in MEDIA_COLUMNS {
-            if !existing.iter().any(|c| c == column) {
-                conn.execute_batch(&format!("ALTER TABLE photos ADD COLUMN {column} {ty};"))?;
-            }
+        if !fresh {
+            probe_existing(path)?;
         }
+        let conn = Connection::open(path)?;
+        Self::finish(conn, steps)
+    }
+
+    /// The real migration steps, for tests that build a failing list.
+    #[doc(hidden)]
+    pub fn schema_steps() -> &'static [Step] {
+        &STEPS
+    }
+
+    fn finish(mut conn: Connection, steps: &[Step]) -> Result<Self> {
+        migrate_with(&mut conn, steps)?;
+        // WAL keeps reads non-blocking while a scan writes; sensible for a UI
+        // that lists while a background scan updates. Set only after the
+        // migration committed.
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
         let index = CatalogIndex { conn };
+        let version = index.schema_version()?;
+        if version != SCHEMA_VERSION {
+            return Err(CatalogError::SchemaUnusable {
+                reason: format!("schema version {version} after open, expected {SCHEMA_VERSION}"),
+            });
+        }
         index.backfill_media_kinds()?;
         Ok(index)
+    }
+
+    /// The `PRAGMA user_version` of the open index.
+    pub fn schema_version(&self) -> Result<i32> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?)
     }
 
     /// Fill `media_kind` and `decode_capability` on rows written before
@@ -96,22 +132,11 @@ impl CatalogIndex {
     /// over the same tree updates stat fields in place rather than duplicating.
     /// A file whose size or modification time changed loses its probed
     /// `declared_colour`, which the next probe re-reads.
+    ///
+    /// The cached content hash is dropped the same way.
     pub fn upsert(&self, photo: &ScannedPhoto) -> Result<()> {
-        let mtime = photo.modified.and_then(system_time_to_unix);
-        let (kind, capability) = media_projection(&photo.extension);
-        self.conn.execute(
-            UPSERT_SQL,
-            (
-                photo.path.to_string_lossy().as_ref(),
-                // SQLite integers are i64; a photo's size always fits.
-                photo.size as i64,
-                mtime,
-                &photo.extension,
-                kind,
-                capability,
-            ),
-        )?;
-        Ok(())
+        let mut stmt = self.conn.prepare_cached(UPSERT_SQL)?;
+        execute_upsert(&mut stmt, photo)
     }
 
     /// Read `path`'s header and record what it declares about its colour.
@@ -171,16 +196,7 @@ impl CatalogIndex {
         {
             let mut stmt = tx.prepare(UPSERT_SQL)?;
             for p in photos {
-                let mtime = p.modified.and_then(system_time_to_unix);
-                let (kind, capability) = media_projection(&p.extension);
-                stmt.execute((
-                    p.path.to_string_lossy().as_ref(),
-                    p.size as i64,
-                    mtime,
-                    &p.extension,
-                    kind,
-                    capability,
-                ))?;
+                execute_upsert(&mut stmt, p)?;
             }
         }
         tx.commit()?;
@@ -332,6 +348,523 @@ impl CatalogIndex {
         tx.commit()?;
         Ok(())
     }
+
+    /// The row id for `path`, or `None` when it is not indexed.
+    pub fn id_for(&self, path: impl AsRef<Path>) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM photos WHERE path = ?1",
+                [path.as_ref().to_string_lossy().as_ref()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The projected metadata for `path`, or `None` when it is not indexed.
+    pub fn photo(&self, path: impl AsRef<Path>) -> Result<Option<PhotoRow>> {
+        let sql = format!("SELECT {ROW_COLUMNS} FROM photos WHERE path = ?1");
+        let row = self
+            .conn
+            .query_row(&sql, [path.as_ref().to_string_lossy().as_ref()], read_row)
+            .optional()?;
+        match row {
+            Some(mut r) => {
+                load_lists(&self.conn, &mut r)?;
+                Ok(Some(r))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Project the sidecar's authoritative values onto the row (sidecar wins).
+    /// Derived capture date and GPS are passed separately; an override in
+    /// `meta` wins over them. A `None` field in `meta` projects as NULL or
+    /// empty, so the projection mirrors the sidecar exactly. The row is
+    /// rewritten whole in one transaction. Returns `false` when `path` is not
+    /// indexed.
+    pub fn project_metadata(
+        &mut self,
+        path: impl AsRef<Path>,
+        meta: &DurableMetadata,
+        derived_capture: Option<(&str, &str)>,
+        derived_gps: Option<(f64, f64)>,
+        has_edits: bool,
+    ) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        let id: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM photos WHERE path = ?1",
+                [path.as_ref().to_string_lossy().as_ref()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(id) = id else {
+            return Ok(false);
+        };
+        let (capture, capture_source) = match (&meta.capture_date, derived_capture) {
+            (Some(d), _) => (Some(d.as_str()), Some("fotella")),
+            (None, Some((v, s))) => (Some(v), Some(s)),
+            (None, None) => (None, None),
+        };
+        let gps = meta.gps.or(derived_gps);
+        tx.execute(
+            "UPDATE photos SET star = ?1, caption = ?2, hidden = ?3, capture_date = ?4,
+                 capture_date_source = ?5, gps_lat = ?6, gps_lon = ?7, has_edits = ?8
+             WHERE id = ?9",
+            rusqlite::params![
+                meta.star,
+                meta.caption,
+                meta.hidden,
+                capture,
+                capture_source,
+                gps.map(|g| g.0),
+                gps.map(|g| g.1),
+                has_edits,
+                id
+            ],
+        )?;
+        tx.execute("DELETE FROM photo_keywords WHERE photo_id = ?1", [id])?;
+        tx.execute("DELETE FROM album_members WHERE photo_id = ?1", [id])?;
+        {
+            let mut kw = tx.prepare(
+                "INSERT OR IGNORE INTO photo_keywords (photo_id, keyword) VALUES (?1, ?2)",
+            )?;
+            for k in meta.keywords.iter().flatten() {
+                kw.execute((id, k))?;
+            }
+            let mut al = tx
+                .prepare("INSERT OR IGNORE INTO album_members (photo_id, album) VALUES (?1, ?2)")?;
+            for a in meta.albums.iter().flatten() {
+                al.execute((id, a))?;
+            }
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Rows matching `q`. Text matches the file name, caption or any keyword
+    /// as a case-insensitive substring. Hidden rows are excluded by default.
+    pub fn query(&self, q: &Query) -> Result<Vec<PhotoRow>> {
+        let mut sql = format!("SELECT {ROW_COLUMNS} FROM photos p WHERE 1 = 1");
+        let mut params: Vec<String> = Vec::new();
+        if q.starred_only {
+            sql.push_str(" AND p.star = 1");
+        }
+        match q.hidden {
+            HiddenFilter::Exclude => sql.push_str(" AND COALESCE(p.hidden, 0) = 0"),
+            HiddenFilter::Include => {}
+            HiddenFilter::Only => sql.push_str(" AND p.hidden = 1"),
+        }
+        if let Some(album) = &q.album {
+            params.push(album.clone());
+            sql.push_str(&format!(
+                " AND EXISTS (SELECT 1 FROM album_members a WHERE a.photo_id = p.id AND a.album = ?{})",
+                params.len()
+            ));
+        }
+        if let Some(keyword) = &q.keyword {
+            params.push(keyword.clone());
+            sql.push_str(&format!(
+                " AND EXISTS (SELECT 1 FROM photo_keywords k WHERE k.photo_id = p.id \
+                 AND k.keyword = ?{} COLLATE NOCASE)",
+                params.len()
+            ));
+        }
+        sql.push_str(match q.sort {
+            SortKey::Path => " ORDER BY p.path",
+            SortKey::FileName => " ORDER BY p.file_name, p.path",
+            SortKey::CaptureDate => " ORDER BY p.capture_date IS NULL, p.capture_date, p.path",
+        });
+        let mut rows: Vec<PhotoRow> = {
+            let mut stmt = self.conn.prepare(&sql)?;
+            let it = stmt.query_map(rusqlite::params_from_iter(params.iter()), read_row)?;
+            it.collect::<std::result::Result<_, _>>()?
+        };
+        for r in &mut rows {
+            load_lists(&self.conn, r)?;
+        }
+        if let Some(text) = q.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            let needle = text.to_lowercase();
+            rows.retain(|r| {
+                let name = Path::new(&r.path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                name.contains(&needle)
+                    || r.caption
+                        .as_deref()
+                        .is_some_and(|c| c.to_lowercase().contains(&needle))
+                    || r.keywords.iter().any(|k| k.to_lowercase().contains(&needle))
+            });
+        }
+        Ok(rows)
+    }
+
+    /// Rename an indexed path in place, keeping its id and every projection
+    /// and updating `file_name` and `folder`. Returns `false` when `old` is
+    /// not indexed; errors when `new` is already indexed.
+    pub fn move_path(&mut self, old: impl AsRef<Path>, new: impl AsRef<Path>) -> Result<bool> {
+        let old = old.as_ref().to_string_lossy().into_owned();
+        let new = new.as_ref().to_string_lossy().into_owned();
+        let tx = self.conn.transaction()?;
+        let old_id: Option<i64> = tx
+            .query_row("SELECT id FROM photos WHERE path = ?1", [&old], |r| r.get(0))
+            .optional()?;
+        let Some(id) = old_id else {
+            return Ok(false);
+        };
+        let taken: Option<i64> = tx
+            .query_row("SELECT id FROM photos WHERE path = ?1", [&new], |r| r.get(0))
+            .optional()?;
+        if taken.is_some() {
+            return Err(CatalogError::PathAlreadyIndexed { path: new });
+        }
+        let (file_name, folder) = split_path(&new);
+        tx.execute(
+            "UPDATE photos SET path = ?1, file_name = ?2, folder = ?3 WHERE id = ?4",
+            (&new, file_name, folder, id),
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Pair vanished rows with newly scanned paths (contract section 2, row
+    /// B5 behaviour only). A row is vanished when its path is not in
+    /// `scanned` and does not exist on disk. A new path pairs with a vanished
+    /// row only when file name and size match and its blake3 equals the
+    /// row's cached hash, with exactly one candidate on both sides. The
+    /// relinked row keeps its id. Call before the normal upsert and prune.
+    pub fn relink_scanned(&mut self, scanned: &[ScannedPhoto]) -> Result<RelinkReport> {
+        let mut report = RelinkReport::default();
+        let tx = self.conn.transaction()?;
+        let scanned_paths: HashSet<String> = scanned
+            .iter()
+            .map(|p| p.path.to_string_lossy().into_owned())
+            .collect();
+        struct Vanished {
+            id: i64,
+            path: String,
+            file_name: Option<String>,
+            size: i64,
+            hash: Option<String>,
+        }
+        let mut indexed = HashSet::new();
+        let mut vanished = Vec::new();
+        {
+            let mut stmt =
+                tx.prepare("SELECT id, path, file_name, size, content_hash FROM photos")?;
+            let rows = stmt.query_map([], |r| {
+                Ok(Vanished {
+                    id: r.get(0)?,
+                    path: r.get(1)?,
+                    file_name: r.get(2)?,
+                    size: r.get(3)?,
+                    hash: r.get(4)?,
+                })
+            })?;
+            for row in rows {
+                let row = row?;
+                indexed.insert(row.path.clone());
+                if !scanned_paths.contains(&row.path) && !Path::new(&row.path).exists() {
+                    vanished.push(row);
+                }
+            }
+        }
+        // (new path, scanned photo, matched row id, hash)
+        let mut plans: Vec<(String, &ScannedPhoto, i64, ContentHash)> = Vec::new();
+        for p in scanned {
+            let new_path = p.path.to_string_lossy().into_owned();
+            if indexed.contains(&new_path) {
+                continue;
+            }
+            let (name, _) = split_path(&new_path);
+            let candidates: Vec<&Vanished> = vanished
+                .iter()
+                .filter(|v| v.file_name == name && v.size == p.size as i64)
+                .collect();
+            if candidates.is_empty() {
+                continue;
+            }
+            let hashed: Vec<&&Vanished> = candidates.iter().filter(|v| v.hash.is_some()).collect();
+            if hashed.is_empty() {
+                report.unconfirmed.push(new_path);
+                continue;
+            }
+            let Ok(h) = hash_file(&p.path) else {
+                report.unconfirmed.push(new_path);
+                continue;
+            };
+            let matches: Vec<i64> = hashed
+                .iter()
+                .filter(|v| v.hash.as_deref() == Some(h.as_str()))
+                .map(|v| v.id)
+                .collect();
+            match matches.len() {
+                0 if hashed.len() < candidates.len() => report.unconfirmed.push(new_path),
+                0 => {}
+                1 => plans.push((new_path, p, matches[0], h)),
+                _ => report.ambiguous.push(new_path),
+            }
+        }
+        let mut claims: HashMap<i64, usize> = HashMap::new();
+        for (_, _, id, _) in &plans {
+            *claims.entry(*id).or_default() += 1;
+        }
+        for (new_path, p, id, _) in plans {
+            if claims[&id] > 1 {
+                report.ambiguous.push(new_path);
+                continue;
+            }
+            let old = vanished
+                .iter()
+                .find(|v| v.id == id)
+                .map(|v| v.path.clone())
+                .unwrap_or_default();
+            let (file_name, folder) = split_path(&new_path);
+            let mtime = p.modified.and_then(system_time_to_unix);
+            tx.execute(
+                "UPDATE photos SET path = ?1, file_name = ?2, folder = ?3, mtime_unix = ?4,
+                     hash_size = ?5, hash_mtime_unix = ?4
+                 WHERE id = ?6",
+                rusqlite::params![new_path, file_name, folder, mtime, p.size as i64, id],
+            )?;
+            report.relinked.push((old, new_path));
+        }
+        tx.commit()?;
+        Ok(report)
+    }
+
+    /// Up to `limit` rows with no cached hash, ordered by id.
+    pub fn pending_hashes(&self, limit: usize) -> Result<Vec<PendingHash>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, path, size, mtime_unix FROM photos
+             WHERE content_hash IS NULL ORDER BY id LIMIT ?1",
+        )?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = stmt.query_map([limit], |r| {
+            Ok(PendingHash {
+                id: r.get(0)?,
+                path: r.get(1)?,
+                size: r.get::<_, i64>(2)? as u64,
+                mtime_unix: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Record `hash` for row `id`, observed at `size` and `mtime_unix`. Writes
+    /// only when the row's current size and mtime still equal the observed
+    /// ones; returns whether it wrote.
+    pub fn record_hash(
+        &self,
+        id: i64,
+        hash: &ContentHash,
+        size: u64,
+        mtime_unix: Option<i64>,
+    ) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE photos SET content_hash = ?1, hash_size = ?2, hash_mtime_unix = ?3
+             WHERE id = ?4 AND size = ?2 AND mtime_unix IS ?3",
+            rusqlite::params![hash.as_str(), size as i64, mtime_unix, id],
+        )?;
+        Ok(n == 1)
+    }
+
+    /// Hash one bounded batch of pending rows synchronously (package :46).
+    /// Each file is re-statted before and after hashing and skipped when its
+    /// stat no longer matches the row. Returns the number recorded. The
+    /// background thread that drives this is deferred.
+    pub fn hash_pending(&mut self, limit: usize) -> Result<usize> {
+        let mut recorded = 0;
+        for p in self.pending_hashes(limit)? {
+            let stat = |path: &str| {
+                std::fs::metadata(path)
+                    .ok()
+                    .map(|m| (m.len(), m.modified().ok().and_then(system_time_to_unix)))
+            };
+            if stat(&p.path) != Some((p.size, p.mtime_unix)) {
+                continue;
+            }
+            let Ok(h) = hash_file(&p.path) else {
+                continue;
+            };
+            if stat(&p.path) != Some((p.size, p.mtime_unix)) {
+                continue;
+            }
+            if self.record_hash(p.id, &h, p.size, p.mtime_unix)? {
+                recorded += 1;
+            }
+        }
+        Ok(recorded)
+    }
+
+    /// Paths grouped by equal content hash, groups of two or more, each group
+    /// sorted and the groups sorted by their first path.
+    pub fn exact_duplicates(&self) -> Result<Vec<Vec<String>>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT content_hash, path FROM photos WHERE content_hash IN (
+                 SELECT content_hash FROM photos WHERE content_hash IS NOT NULL
+                 GROUP BY content_hash HAVING COUNT(*) > 1)
+             ORDER BY content_hash, path",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut groups: Vec<Vec<String>> = Vec::new();
+        let mut last: Option<String> = None;
+        for row in rows {
+            let (h, path) = row?;
+            if last.as_deref() == Some(h.as_str()) {
+                if let Some(g) = groups.last_mut() {
+                    g.push(path);
+                }
+            } else {
+                groups.push(vec![path]);
+                last = Some(h);
+            }
+        }
+        groups.sort();
+        Ok(groups)
+    }
+}
+
+/// Read-only inspection of an existing index file, before any write. Refuses
+/// a newer version, a negative version, and a version-0 file whose content is
+/// not a `photos` table.
+fn probe_existing(path: &Path) -> Result<()> {
+    let unusable = |e: rusqlite::Error| CatalogError::SchemaUnusable {
+        reason: format!("cannot read as a SQLite index: {e}"),
+    };
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(unusable)?;
+    let version: i32 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(unusable)?;
+    let has_photos: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'photos')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(unusable)?;
+    let objects: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| r.get(0))
+        .map_err(unusable)?;
+    drop(conn);
+    if version > SCHEMA_VERSION {
+        return Err(CatalogError::SchemaTooNew {
+            found: version,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    if version < 0 {
+        return Err(CatalogError::SchemaUnusable {
+            reason: format!("negative schema version {version}"),
+        });
+    }
+    if version == 0 && !has_photos && objects > 0 {
+        return Err(CatalogError::SchemaUnusable {
+            reason: "unversioned file with no photos table".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Run every pending step and the version bump in one transaction. Any step
+/// error rolls back, leaving the file at its previous version and shape.
+fn migrate_with(conn: &mut Connection, steps: &[Step]) -> Result<()> {
+    let current: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let target = steps.len() as i32;
+    if current < 0 {
+        return Err(CatalogError::SchemaUnusable {
+            reason: format!("negative schema version {current}"),
+        });
+    }
+    if current >= target {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    for step in &steps[current as usize..] {
+        step(&tx)?;
+    }
+    tx.pragma_update(None, "user_version", target)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn column_names(tx: &Transaction, table: &str) -> Result<Vec<String>> {
+    let mut stmt = tx.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
+/// Version 0 to 1: the e24b548 shape. Idempotent over the pre-contract
+/// shapes: a missing `photos` table is created, and an older table without
+/// the increment 10 media columns gains them.
+fn step_to_v1(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS photos (
+             id         INTEGER PRIMARY KEY,
+             path       TEXT NOT NULL UNIQUE,
+             size       INTEGER NOT NULL,
+             mtime_unix INTEGER,
+             extension  TEXT NOT NULL
+         );",
+    )?;
+    // Every media column is a rebuildable projection: `media_kind` and
+    // `decode_capability` from the extension at upsert, `declared_colour`
+    // from a header read (`probe_media`), `duration_ms` from a demuxer.
+    let existing = column_names(tx, "photos")?;
+    for (column, ty) in MEDIA_COLUMNS {
+        if !existing.iter().any(|c| c == column) {
+            tx.execute_batch(&format!("ALTER TABLE photos ADD COLUMN {column} {ty};"))?;
+        }
+    }
+    tx.execute_batch("CREATE INDEX IF NOT EXISTS idx_photos_ext ON photos(extension);")?;
+    Ok(())
+}
+
+/// Version 1 to 2: Phase 2 metadata projections, content hash, file name and
+/// folder (backfilled from path), and the keyword and album tables.
+fn step_to_v2(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE photos ADD COLUMN file_name TEXT;
+         ALTER TABLE photos ADD COLUMN folder TEXT;
+         ALTER TABLE photos ADD COLUMN has_edits INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE photos ADD COLUMN star INTEGER;
+         ALTER TABLE photos ADD COLUMN caption TEXT;
+         ALTER TABLE photos ADD COLUMN hidden INTEGER;
+         ALTER TABLE photos ADD COLUMN capture_date TEXT;
+         ALTER TABLE photos ADD COLUMN capture_date_source TEXT;
+         ALTER TABLE photos ADD COLUMN gps_lat REAL;
+         ALTER TABLE photos ADD COLUMN gps_lon REAL;
+         ALTER TABLE photos ADD COLUMN content_hash TEXT;
+         ALTER TABLE photos ADD COLUMN hash_size INTEGER;
+         ALTER TABLE photos ADD COLUMN hash_mtime_unix INTEGER;
+         CREATE TABLE photo_keywords (
+             photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+             keyword  TEXT NOT NULL,
+             UNIQUE (photo_id, keyword)
+         );
+         CREATE TABLE album_members (
+             photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+             album    TEXT NOT NULL,
+             UNIQUE (photo_id, album)
+         );
+         CREATE INDEX idx_photos_name_size ON photos(file_name, size);
+         CREATE INDEX idx_photos_hash ON photos(content_hash);
+         CREATE INDEX idx_album_members_album ON album_members(album);",
+    )?;
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare("SELECT id, path FROM photos")?;
+        let it = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        it.collect::<std::result::Result<_, _>>()?
+    };
+    let mut update = tx.prepare("UPDATE photos SET file_name = ?1, folder = ?2 WHERE id = ?3")?;
+    for (id, path) in rows {
+        let (file_name, folder) = split_path(&path);
+        update.execute((file_name, folder, id))?;
+    }
+    Ok(())
 }
 
 /// The media columns increment 10 added, and their SQLite types.
@@ -342,22 +875,193 @@ const MEDIA_COLUMNS: [(&str, &str); 4] = [
     ("duration_ms", "INTEGER"),
 ];
 
-/// One photo's upsert. The extension projections are rewritten on every
-/// upsert; the probed colour survives only while size and mtime are
-/// unchanged.
+/// One photo's upsert. The extension and path projections are rewritten on
+/// every upsert; the probed colour and the cached hash survive only while
+/// size and mtime are unchanged.
 const UPSERT_SQL: &str = "INSERT INTO photos
-         (path, size, mtime_unix, extension, media_kind, decode_capability)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         (path, size, mtime_unix, extension, media_kind, decode_capability, file_name, folder)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
      ON CONFLICT(path) DO UPDATE SET
          declared_colour = CASE
              WHEN photos.size = excluded.size AND photos.mtime_unix IS excluded.mtime_unix
              THEN photos.declared_colour
          END,
+         content_hash = CASE
+             WHEN photos.size = excluded.size AND photos.mtime_unix IS excluded.mtime_unix
+             THEN photos.content_hash
+         END,
+         hash_size = CASE
+             WHEN photos.size = excluded.size AND photos.mtime_unix IS excluded.mtime_unix
+             THEN photos.hash_size
+         END,
+         hash_mtime_unix = CASE
+             WHEN photos.size = excluded.size AND photos.mtime_unix IS excluded.mtime_unix
+             THEN photos.hash_mtime_unix
+         END,
          size = excluded.size,
          mtime_unix = excluded.mtime_unix,
          extension = excluded.extension,
          media_kind = excluded.media_kind,
-         decode_capability = excluded.decode_capability";
+         decode_capability = excluded.decode_capability,
+         file_name = excluded.file_name,
+         folder = excluded.folder";
+
+fn execute_upsert(stmt: &mut rusqlite::Statement<'_>, photo: &ScannedPhoto) -> Result<()> {
+    let mtime = photo.modified.and_then(system_time_to_unix);
+    let (kind, capability) = media_projection(&photo.extension);
+    let path = photo.path.to_string_lossy();
+    let (file_name, folder) = split_path(&path);
+    stmt.execute(rusqlite::params![
+        path.as_ref(),
+        // SQLite integers are i64; a photo's size always fits.
+        photo.size as i64,
+        mtime,
+        &photo.extension,
+        kind,
+        capability,
+        file_name,
+        folder
+    ])?;
+    Ok(())
+}
+
+/// `file_name` and `folder` projections of a stored path.
+fn split_path(path: &str) -> (Option<String>, Option<String>) {
+    let p = Path::new(path);
+    (
+        p.file_name().map(|n| n.to_string_lossy().into_owned()),
+        p.parent().map(|d| d.to_string_lossy().into_owned()),
+    )
+}
+
+const ROW_COLUMNS: &str = "id, path, star, caption, hidden, capture_date, capture_date_source, \
+                           gps_lat, gps_lon, content_hash, has_edits";
+
+fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PhotoRow> {
+    let lat: Option<f64> = r.get(7)?;
+    let lon: Option<f64> = r.get(8)?;
+    Ok(PhotoRow {
+        id: r.get(0)?,
+        path: r.get(1)?,
+        star: r.get(2)?,
+        caption: r.get(3)?,
+        keywords: Vec::new(),
+        hidden: r.get(4)?,
+        albums: Vec::new(),
+        capture_date: r.get(5)?,
+        capture_date_source: r.get(6)?,
+        gps: lat.zip(lon),
+        content_hash: r.get(9)?,
+        has_edits: r.get(10)?,
+    })
+}
+
+fn load_lists(conn: &Connection, row: &mut PhotoRow) -> Result<()> {
+    let list = |sql: &str| -> Result<Vec<String>> {
+        let mut stmt = conn.prepare_cached(sql)?;
+        let it = stmt.query_map([row.id], |r| r.get::<_, String>(0))?;
+        Ok(it.collect::<std::result::Result<_, _>>()?)
+    };
+    let keywords = list("SELECT keyword FROM photo_keywords WHERE photo_id = ?1 ORDER BY rowid")?;
+    let albums = list("SELECT album FROM album_members WHERE photo_id = ?1 ORDER BY rowid")?;
+    row.keywords = keywords;
+    row.albums = albums;
+    Ok(())
+}
+
+/// One photo's projected metadata.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PhotoRow {
+    /// Working identity (stable across moves and relinks, not rebuilds).
+    pub id: i64,
+    /// Current path.
+    pub path: String,
+    /// Star flag.
+    pub star: Option<bool>,
+    /// Caption.
+    pub caption: Option<String>,
+    /// Keywords, in sidecar order.
+    pub keywords: Vec<String>,
+    /// Hidden flag.
+    pub hidden: Option<bool>,
+    /// Album tokens, in sidecar order.
+    pub albums: Vec<String>,
+    /// Capture date.
+    pub capture_date: Option<String>,
+    /// `exif`, `fotella` or `mtime`.
+    pub capture_date_source: Option<String>,
+    /// `(lat, lon)`.
+    pub gps: Option<(f64, f64)>,
+    /// Cached blake3 hex.
+    pub content_hash: Option<String>,
+    /// Whether the sidecar holds an edit stack.
+    pub has_edits: bool,
+}
+
+/// Which hidden rows a query returns. NULL hidden counts as not hidden.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HiddenFilter {
+    /// Hidden rows are left out.
+    #[default]
+    Exclude,
+    /// Hidden rows are included.
+    Include,
+    /// Only hidden rows.
+    Only,
+}
+
+/// Query sort order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SortKey {
+    /// By path.
+    #[default]
+    Path,
+    /// By file name, ties by path.
+    FileName,
+    /// By capture date, NULLs last, ties by path.
+    CaptureDate,
+}
+
+/// A library query.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Query {
+    /// Case-insensitive substring over file name, caption and keywords.
+    pub text: Option<String>,
+    /// Only starred rows.
+    pub starred_only: bool,
+    /// Hidden handling.
+    pub hidden: HiddenFilter,
+    /// Only members of this album token.
+    pub album: Option<String>,
+    /// Only rows carrying this keyword (case-insensitive).
+    pub keyword: Option<String>,
+    /// Sort order.
+    pub sort: SortKey,
+}
+
+/// Result of [`CatalogIndex::relink_scanned`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RelinkReport {
+    /// `(old path, new path)` pairs relinked in place.
+    pub relinked: Vec<(String, String)>,
+    /// New paths with more than one confirmed candidate, skipped.
+    pub ambiguous: Vec<String>,
+    /// New paths whose candidates had no cached hash, skipped.
+    pub unconfirmed: Vec<String>,
+}
+
+/// A row awaiting a content hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingHash {
+    /// Row id.
+    pub id: i64,
+    /// Path to hash.
+    pub path: String,
+    /// Size recorded in the row.
+    pub size: u64,
+    /// Mtime recorded in the row.
+    pub mtime_unix: Option<i64>,
+}
 
 /// `media_kind` and `decode_capability` for an extension, from the
 /// tiers `fotella-image` owns.
@@ -387,4 +1091,446 @@ fn system_time_to_unix(t: SystemTime) -> Option<i64> {
     t.duration_since(UNIX_EPOCH)
         .ok()
         .map(|d| d.as_secs() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A unique temporary directory, removed on drop.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "fotella-catalog-{tag}-{}-{nanos}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            TempDir(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const V1_DDL: &str = "CREATE TABLE photos (
+             id INTEGER PRIMARY KEY,
+             path TEXT NOT NULL UNIQUE,
+             size INTEGER NOT NULL,
+             mtime_unix INTEGER,
+             extension TEXT NOT NULL,
+             media_kind TEXT,
+             decode_capability TEXT,
+             declared_colour TEXT,
+             duration_ms INTEGER
+         );
+         CREATE INDEX idx_photos_ext ON photos(extension);";
+
+    fn columns(path: &Path) -> Vec<String> {
+        let c = Connection::open(path).unwrap();
+        let mut s = c.prepare("SELECT name FROM pragma_table_info('photos')").unwrap();
+        let rows = s.query_map([], |r| r.get::<_, String>(0)).unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    }
+
+    fn user_version(path: &Path) -> i32 {
+        Connection::open(path)
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn fake(path: &str, size: u64, mtime: u64) -> ScannedPhoto {
+        ScannedPhoto {
+            path: PathBuf::from(path),
+            size,
+            modified: Some(UNIX_EPOCH + std::time::Duration::from_secs(mtime)),
+            extension: "jpg".to_owned(),
+        }
+    }
+
+    fn real(path: &Path) -> ScannedPhoto {
+        let m = std::fs::metadata(path).unwrap();
+        ScannedPhoto {
+            path: path.to_path_buf(),
+            size: m.len(),
+            modified: m.modified().ok(),
+            extension: "jpg".to_owned(),
+        }
+    }
+
+    #[test]
+    fn fresh_database_lands_at_schema_version() {
+        let dir = TempDir::new("fresh");
+        let db = dir.0.join("index.sqlite");
+        let idx = CatalogIndex::open(&db).unwrap();
+        assert_eq!(idx.schema_version().unwrap(), SCHEMA_VERSION);
+        drop(idx);
+        assert_eq!(user_version(&db), SCHEMA_VERSION);
+        // A zero-byte file is fresh too.
+        let empty = dir.0.join("empty.sqlite");
+        std::fs::write(&empty, b"").unwrap();
+        assert_eq!(CatalogIndex::open(&empty).unwrap().schema_version().unwrap(), 2);
+        let mem = CatalogIndex::open_in_memory().unwrap();
+        assert_eq!(mem.schema_version().unwrap(), SCHEMA_VERSION);
+        // Reopening a current file changes nothing.
+        assert_eq!(CatalogIndex::open(&db).unwrap().schema_version().unwrap(), 2);
+    }
+
+    #[test]
+    fn version_one_shape_upgrades_keeping_rows() {
+        let dir = TempDir::new("v1");
+        let db = dir.0.join("index.sqlite");
+        {
+            let c = Connection::open(&db).unwrap();
+            c.execute_batch(V1_DDL).unwrap();
+            c.execute(
+                "INSERT INTO photos (id, path, size, mtime_unix, extension) \
+                 VALUES (7, '/lib/trip/a.jpg', 10, 5, 'jpg')",
+                [],
+            )
+            .unwrap();
+        }
+        let idx = CatalogIndex::open(&db).unwrap();
+        assert_eq!(idx.schema_version().unwrap(), 2);
+        assert_eq!(idx.id_for("/lib/trip/a.jpg").unwrap(), Some(7));
+        let (name, folder): (String, String) = idx
+            .conn
+            .query_row("SELECT file_name, folder FROM photos WHERE id = 7", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((name.as_str(), folder.as_str()), ("a.jpg", "/lib/trip"));
+        let row = idx.photo("/lib/trip/a.jpg").unwrap().unwrap();
+        assert!(!row.has_edits);
+        assert_eq!(row.star, None);
+    }
+
+    #[test]
+    fn older_shape_without_media_columns_upgrades() {
+        let dir = TempDir::new("v0");
+        let db = dir.0.join("index.sqlite");
+        {
+            let c = Connection::open(&db).unwrap();
+            c.execute_batch(
+                "CREATE TABLE photos (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE,
+                     size INTEGER NOT NULL, mtime_unix INTEGER, extension TEXT NOT NULL);
+                 INSERT INTO photos (path, size, mtime_unix, extension)
+                 VALUES ('/l/b.tif', 3, 0, 'tif');",
+            )
+            .unwrap();
+        }
+        let idx = CatalogIndex::open(&db).unwrap();
+        assert_eq!(idx.schema_version().unwrap(), 2);
+        let facts = idx.media_facts("/l/b.tif").unwrap().unwrap();
+        assert_eq!(facts.decode_capability.as_deref(), Some("contract"));
+        drop(idx);
+        let cols = columns(&db);
+        for c in ["media_kind", "duration_ms", "file_name", "content_hash", "star"] {
+            assert!(cols.iter().any(|x| x == c), "missing {c}");
+        }
+    }
+
+    #[test]
+    fn newer_version_is_refused_byte_identical() {
+        let dir = TempDir::new("new");
+        let db = dir.0.join("index.sqlite");
+        {
+            let c = Connection::open(&db).unwrap();
+            c.execute_batch(V1_DDL).unwrap();
+            c.pragma_update(None, "user_version", 99).unwrap();
+        }
+        let before = std::fs::read(&db).unwrap();
+        let err = CatalogIndex::open(&db).err().unwrap();
+        assert!(matches!(err, CatalogError::SchemaTooNew { found: 99, supported: 2 }));
+        assert!(err.to_string().contains("left untouched"));
+        assert_eq!(std::fs::read(&db).unwrap(), before);
+    }
+
+    #[test]
+    fn unversioned_unrelated_file_is_refused_byte_identical() {
+        let dir = TempDir::new("other");
+        let db = dir.0.join("index.sqlite");
+        {
+            let c = Connection::open(&db).unwrap();
+            c.execute_batch("CREATE TABLE notes (x TEXT); INSERT INTO notes VALUES ('k');")
+                .unwrap();
+        }
+        let before = std::fs::read(&db).unwrap();
+        let err = CatalogIndex::open(&db).err().unwrap();
+        assert!(matches!(err, CatalogError::SchemaUnusable { .. }));
+        assert!(err.to_string().contains("left untouched"));
+        assert_eq!(std::fs::read(&db).unwrap(), before);
+    }
+
+    fn failing(_: &Transaction) -> Result<()> {
+        Err(CatalogError::SchemaUnusable {
+            reason: "injected failure".to_owned(),
+        })
+    }
+
+    #[test]
+    fn interrupted_migration_rolls_back() {
+        let dir = TempDir::new("interrupt");
+        let db = dir.0.join("index.sqlite");
+        {
+            let c = Connection::open(&db).unwrap();
+            c.execute_batch(V1_DDL).unwrap();
+            c.execute(
+                "INSERT INTO photos (path, size, extension) VALUES ('/x/a.jpg', 1, 'jpg')",
+                [],
+            )
+            .unwrap();
+        }
+        let steps: [Step; 2] = [CatalogIndex::schema_steps()[0], failing];
+        assert!(CatalogIndex::open_with_steps(&db, &steps).is_err());
+        assert_eq!(user_version(&db), 0);
+        let cols = columns(&db);
+        for c in ["file_name", "folder", "star", "content_hash", "has_edits"] {
+            assert!(!cols.iter().any(|x| x == c), "{c} survived a rollback");
+        }
+        // The real steps still upgrade it afterwards.
+        let idx = CatalogIndex::open(&db).unwrap();
+        assert_eq!(idx.count().unwrap(), 1);
+    }
+
+    #[test]
+    fn upsert_fills_file_name_and_folder() {
+        let idx = CatalogIndex::open_in_memory().unwrap();
+        idx.upsert(&fake("/p/q/IMG_1.JPG", 4, 1)).unwrap();
+        let (n, f): (String, String) = idx
+            .conn
+            .query_row("SELECT file_name, folder FROM photos", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((n.as_str(), f.as_str()), ("IMG_1.JPG", "/p/q"));
+    }
+
+    #[test]
+    fn record_hash_refuses_when_stat_moved() {
+        let idx = CatalogIndex::open_in_memory().unwrap();
+        idx.upsert(&fake("/a/x.jpg", 10, 100)).unwrap();
+        let id = idx.id_for("/a/x.jpg").unwrap().unwrap();
+        let h = crate::hash::hash_bytes(b"x");
+        assert!(!idx.record_hash(id, &h, 11, Some(100)).unwrap());
+        assert!(!idx.record_hash(id, &h, 10, Some(101)).unwrap());
+        assert!(idx.record_hash(id, &h, 10, Some(100)).unwrap());
+        assert_eq!(idx.photo("/a/x.jpg").unwrap().unwrap().content_hash.as_deref(), Some(h.as_str()));
+        assert!(idx.pending_hashes(10).unwrap().is_empty());
+        // Same stat keeps the hash; a changed size drops it.
+        idx.upsert(&fake("/a/x.jpg", 10, 100)).unwrap();
+        assert!(idx.photo("/a/x.jpg").unwrap().unwrap().content_hash.is_some());
+        idx.upsert(&fake("/a/x.jpg", 12, 100)).unwrap();
+        assert!(idx.photo("/a/x.jpg").unwrap().unwrap().content_hash.is_none());
+        assert_eq!(idx.pending_hashes(10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn exact_duplicates_group_equal_bytes() {
+        let dir = TempDir::new("dups");
+        let a = dir.0.join("a.jpg");
+        let b = dir.0.join("b.jpg");
+        let c = dir.0.join("c.jpg");
+        std::fs::write(&a, b"same bytes").unwrap();
+        std::fs::write(&b, b"same bytes").unwrap();
+        std::fs::write(&c, b"other").unwrap();
+        let mut idx = CatalogIndex::open_in_memory().unwrap();
+        idx.upsert_all(&[real(&a), real(&b), real(&c)]).unwrap();
+        assert_eq!(idx.pending_hashes(2).unwrap().len(), 2);
+        assert_eq!(idx.hash_pending(10).unwrap(), 3);
+        let groups = idx.exact_duplicates().unwrap();
+        let want = vec![a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned()];
+        assert_eq!(groups, vec![want]);
+        assert_ne!(idx.id_for(&a).unwrap(), idx.id_for(&b).unwrap());
+    }
+
+    #[test]
+    fn relink_unique_match_keeps_id() {
+        let dir = TempDir::new("relink");
+        let new = dir.0.join("moved").join("a.jpg");
+        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+        std::fs::write(&new, b"photo bytes").unwrap();
+        let scanned = real(&new);
+        let gone = dir.0.join("old").join("a.jpg");
+        let mut idx = CatalogIndex::open_in_memory().unwrap();
+        let mut old = scanned.clone();
+        old.path = gone.clone();
+        idx.upsert(&old).unwrap();
+        let id = idx.id_for(&gone).unwrap().unwrap();
+        let h = crate::hash::hash_bytes(b"photo bytes");
+        assert!(idx
+            .record_hash(id, &h, old.size, old.modified.and_then(system_time_to_unix))
+            .unwrap());
+        let report = idx.relink_scanned(std::slice::from_ref(&scanned)).unwrap();
+        assert_eq!(report.relinked.len(), 1);
+        assert_eq!(idx.id_for(&new).unwrap(), Some(id));
+        assert_eq!(idx.id_for(&gone).unwrap(), None);
+        assert_eq!(idx.photo(&new).unwrap().unwrap().content_hash.as_deref(), Some(h.as_str()));
+    }
+
+    #[test]
+    fn relink_two_candidates_is_ambiguous() {
+        let dir = TempDir::new("ambig");
+        let new = dir.0.join("a.jpg");
+        std::fs::write(&new, b"dup").unwrap();
+        let scanned = real(&new);
+        let h = crate::hash::hash_bytes(b"dup");
+        let mut idx = CatalogIndex::open_in_memory().unwrap();
+        for old_dir in ["gone1", "gone2"] {
+            let mut old = scanned.clone();
+            old.path = dir.0.join(old_dir).join("a.jpg");
+            idx.upsert(&old).unwrap();
+            let id = idx.id_for(&old.path).unwrap().unwrap();
+            idx.record_hash(id, &h, old.size, old.modified.and_then(system_time_to_unix))
+                .unwrap();
+        }
+        let report = idx.relink_scanned(std::slice::from_ref(&scanned)).unwrap();
+        assert!(report.relinked.is_empty());
+        assert_eq!(report.ambiguous, vec![new.to_string_lossy().into_owned()]);
+        assert_eq!(idx.id_for(&new).unwrap(), None);
+    }
+
+    #[test]
+    fn relink_without_cached_hash_is_unconfirmed() {
+        let dir = TempDir::new("unconf");
+        let new = dir.0.join("a.jpg");
+        std::fs::write(&new, b"bytes").unwrap();
+        let scanned = real(&new);
+        let mut idx = CatalogIndex::open_in_memory().unwrap();
+        let mut old = scanned.clone();
+        old.path = dir.0.join("gone").join("a.jpg");
+        idx.upsert(&old).unwrap();
+        let report = idx.relink_scanned(std::slice::from_ref(&scanned)).unwrap();
+        assert!(report.relinked.is_empty());
+        assert_eq!(report.unconfirmed, vec![new.to_string_lossy().into_owned()]);
+        assert!(idx.id_for(&old.path).unwrap().is_some());
+    }
+
+    #[test]
+    fn move_path_keeps_id_and_projections() {
+        let mut idx = CatalogIndex::open_in_memory().unwrap();
+        idx.upsert(&fake("/a/one.jpg", 1, 1)).unwrap();
+        idx.upsert(&fake("/a/two.jpg", 1, 1)).unwrap();
+        let id = idx.id_for("/a/one.jpg").unwrap().unwrap();
+        let meta = DurableMetadata {
+            star: Some(true),
+            keywords: Some(vec!["k".to_owned()]),
+            ..Default::default()
+        };
+        assert!(idx.project_metadata("/a/one.jpg", &meta, None, None, true).unwrap());
+        assert!(idx.move_path("/a/one.jpg", "/b/renamed.jpg").unwrap());
+        let row = idx.photo("/b/renamed.jpg").unwrap().unwrap();
+        assert_eq!((row.id, row.star, row.keywords.clone(), row.has_edits), (id, Some(true), vec!["k".to_owned()], true));
+        assert!(!idx.move_path("/a/missing.jpg", "/b/x.jpg").unwrap());
+        assert!(matches!(
+            idx.move_path("/b/renamed.jpg", "/a/two.jpg"),
+            Err(CatalogError::PathAlreadyIndexed { .. })
+        ));
+    }
+
+    fn query_fixture() -> CatalogIndex {
+        let mut idx = CatalogIndex::open_in_memory().unwrap();
+        for p in ["/l/a_beach.jpg", "/l/b.jpg", "/l/c.jpg", "/l/d.jpg"] {
+            idx.upsert(&fake(p, 1, 1)).unwrap();
+        }
+        let s = |v: &str| v.to_owned();
+        let a = DurableMetadata {
+            star: Some(true),
+            albums: Some(vec![s("trip")]),
+            ..Default::default()
+        };
+        let b = DurableMetadata {
+            caption: Some(s("Sunset at the Pier")),
+            keywords: Some(vec![s("Family"), s("dog")]),
+            ..Default::default()
+        };
+        let c = DurableMetadata {
+            hidden: Some(true),
+            capture_date: Some(s("2020-01-01T00:00:00")),
+            ..Default::default()
+        };
+        idx.project_metadata("/l/a_beach.jpg", &a, Some(("2021-05-05T10:00:00", "exif")), None, false)
+            .unwrap();
+        idx.project_metadata("/l/b.jpg", &b, Some(("2019-01-01T00:00:00", "exif")), Some((1.0, 2.0)), false)
+            .unwrap();
+        idx.project_metadata("/l/c.jpg", &c, Some(("1999-01-01T00:00:00", "exif")), None, false)
+            .unwrap();
+        idx
+    }
+
+    fn paths(rows: &[PhotoRow]) -> Vec<&str> {
+        rows.iter().map(|r| r.path.as_str()).collect()
+    }
+
+    #[test]
+    fn query_filters_search_and_sorts() {
+        let idx = query_fixture();
+        let all = idx.query(&Query::default()).unwrap();
+        assert_eq!(paths(&all), ["/l/a_beach.jpg", "/l/b.jpg", "/l/d.jpg"]);
+        let inc = Query { hidden: HiddenFilter::Include, ..Default::default() };
+        assert_eq!(idx.query(&inc).unwrap().len(), 4);
+        let only = Query { hidden: HiddenFilter::Only, ..Default::default() };
+        assert_eq!(paths(&idx.query(&only).unwrap()), ["/l/c.jpg"]);
+        let text = |t: &str| Query { text: Some(t.to_owned()), ..Default::default() };
+        assert_eq!(paths(&idx.query(&text("BEACH")).unwrap()), ["/l/a_beach.jpg"]);
+        assert_eq!(paths(&idx.query(&text("pier")).unwrap()), ["/l/b.jpg"]);
+        assert_eq!(paths(&idx.query(&text("fam")).unwrap()), ["/l/b.jpg"]);
+        let star = Query { starred_only: true, ..Default::default() };
+        assert_eq!(paths(&idx.query(&star).unwrap()), ["/l/a_beach.jpg"]);
+        let album = Query { album: Some("trip".to_owned()), ..Default::default() };
+        assert_eq!(paths(&idx.query(&album).unwrap()), ["/l/a_beach.jpg"]);
+        let kw = Query { keyword: Some("FAMILY".to_owned()), ..Default::default() };
+        assert_eq!(paths(&idx.query(&kw).unwrap()), ["/l/b.jpg"]);
+        let by_date = Query {
+            sort: SortKey::CaptureDate,
+            hidden: HiddenFilter::Include,
+            ..Default::default()
+        };
+        assert_eq!(
+            paths(&idx.query(&by_date).unwrap()),
+            ["/l/b.jpg", "/l/c.jpg", "/l/a_beach.jpg", "/l/d.jpg"]
+        );
+    }
+
+    #[test]
+    fn projection_override_wins_and_none_clears() {
+        let mut idx = query_fixture();
+        let c = idx.photo("/l/c.jpg").unwrap().unwrap();
+        assert_eq!(c.capture_date.as_deref(), Some("2020-01-01T00:00:00"));
+        assert_eq!(c.capture_date_source.as_deref(), Some("fotella"));
+        let b = idx.photo("/l/b.jpg").unwrap().unwrap();
+        assert_eq!(b.gps, Some((1.0, 2.0)));
+        assert_eq!(b.keywords, ["Family", "dog"]);
+        let over = DurableMetadata { gps: Some((3.0, 4.0)), ..Default::default() };
+        idx.project_metadata("/l/b.jpg", &over, None, Some((1.0, 2.0)), false).unwrap();
+        let b = idx.photo("/l/b.jpg").unwrap().unwrap();
+        assert_eq!(b.gps, Some((3.0, 4.0)));
+        assert!(b.keywords.is_empty());
+        assert_eq!(b.caption, None);
+        assert!(!idx.project_metadata("/l/none.jpg", &over, None, None, false).unwrap());
+    }
+
+    #[test]
+    fn delete_cascades_to_child_tables() {
+        let idx = query_fixture();
+        idx.delete_by_path("/l/b.jpg").unwrap();
+        let n: i64 = idx
+            .conn
+            .query_row("SELECT COUNT(*) FROM photo_keywords", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+    }
 }

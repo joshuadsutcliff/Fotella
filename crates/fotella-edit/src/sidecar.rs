@@ -32,7 +32,32 @@
 //! and reinstated with [`EditStack::set_journal`], so `undo` resumes exactly
 //! where it left off. The journal lives in the same sidecar as everything else;
 //! legacy sidecar stays the single durability path.
+//!
+//! # Durable metadata and the authority split
+//!
+//! A third family of keys lives in `[fotella.meta:<file>]`: star, caption,
+//! keywords, hidden, albums, plus the capture-date and GPS overrides. Which of
+//! these the sidecar owns, and which the index merely projects, is decided by
+//! the table in [`fotella_catalog::authority`]; the sidecar is authoritative
+//! and the index is rebuilt from it. The writer here touches only
+//! `OWNED_META_KEYS` and their `.seed` siblings, so every other key in that
+//! section and every other section rides through byte for byte. The legacy
+//! app's own INI is only ever passed as `&LosslessIni`, so the type system
+//! proves Fotella never writes it; a one-way seed copies legacy values once
+//! and records them under `<key>.seed`.
+//!
+//! Identity across moves: the (folder, file name) pair names a photo's
+//! sections in its folder's `.fotella.ini`, so moving or renaming a file must
+//! carry its `edit`, `undo`, `redo` and `meta` sections with it
+//! ([`move_records`], [`move_records_within`]); contract section 2.
 
+use fotella_catalog::authority::{
+    classify, decode_bool, decode_gps, decode_list, decode_text, encode_bool, encode_gps,
+    encode_list, encode_text, meta_section, seed_as_fotella, DurableMetadata, Provenance,
+    KEY_ALBUMS, KEY_CAPTION, KEY_CAPTURE_DATE, KEY_GPS, KEY_HIDDEN, KEY_KEYWORDS, KEY_STAR,
+    LEGACY_KEY_ALBUMS, LEGACY_KEY_CAPTION, LEGACY_KEY_HIDDEN, LEGACY_KEY_KEYWORDS,
+    LEGACY_KEY_STAR, META_SECTION_PREFIX, SEEDABLE_KEYS, SEED_SUFFIX,
+};
 use fotella_catalog::LosslessIni;
 use fotella_image::RawDevelopRecipe;
 
@@ -598,10 +623,532 @@ fn write_indexed_section(ini: &mut LosslessIni, section_name: &str, entries: &[A
     }
 }
 
+/// What [`read_metadata`] reports for one photo: the Fotella-authored values and,
+/// per seedable key, where each value came from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MetadataRead {
+    /// Every Fotella-authored field; `None` means Fotella never authored it.
+    pub metadata: DurableMetadata,
+    /// One entry per `SEEDABLE_KEYS` key, in that order.
+    pub provenance: Vec<(&'static str, Provenance)>,
+}
+
+/// Map a seedable key to the legacy app's key for the same field.
+fn legacy_key(key: &str) -> Option<&'static str> {
+    match key {
+        KEY_STAR => Some(LEGACY_KEY_STAR),
+        KEY_CAPTION => Some(LEGACY_KEY_CAPTION),
+        KEY_KEYWORDS => Some(LEGACY_KEY_KEYWORDS),
+        KEY_HIDDEN => Some(LEGACY_KEY_HIDDEN),
+        KEY_ALBUMS => Some(LEGACY_KEY_ALBUMS),
+        _ => None,
+    }
+}
+
+fn raw_of<'a>(section: &'a Option<fotella_catalog::Section<'_>>, key: &str) -> Option<&'a str> {
+    section.as_ref().and_then(|s| s.get(key))
+}
+
+/// Read the durable metadata for `filename`, plus the provenance of each
+/// seedable field.
+///
+/// Values decode through the `fotella_catalog::authority` codec. A present key
+/// whose value does not decode (a bool that is neither `yes` nor `no`, a bad
+/// GPS pair) is [`EditError::Parse`], not a silent drop. Provenance comes from
+/// [`classify`] over the Fotella value, the `<key>.seed` record and the value
+/// now in `legacy`'s `[<filename>]` section, which is only read.
+///
+/// Unparseable means refuse (inventory row B2, vault
+/// `Areas/Work/Projects/Fotella/Prep/2026-11-01-Source-Readings-Artcraft-and-Face-Models.md:83`,
+/// ruled at `:102`): callers obtain the document through
+/// `LosslessIni::parse_bytes`, which errors on non-UTF-8, and nothing here
+/// writes a `.bak`.
+pub fn read_metadata(
+    ini: &LosslessIni,
+    legacy: Option<&LosslessIni>,
+    filename: &str,
+) -> Result<MetadataRead> {
+    let section = ini.section(&meta_section(filename));
+    let bad = |v: &str| EditError::Parse(v.to_string());
+    let mut metadata = DurableMetadata::default();
+    if let Some(v) = raw_of(&section, KEY_STAR) {
+        metadata.star = Some(decode_bool(v).ok_or_else(|| bad(v))?);
+    }
+    if let Some(v) = raw_of(&section, KEY_CAPTION) {
+        metadata.caption = Some(decode_text(v));
+    }
+    if let Some(v) = raw_of(&section, KEY_KEYWORDS) {
+        metadata.keywords = Some(decode_list(v));
+    }
+    if let Some(v) = raw_of(&section, KEY_HIDDEN) {
+        metadata.hidden = Some(decode_bool(v).ok_or_else(|| bad(v))?);
+    }
+    if let Some(v) = raw_of(&section, KEY_ALBUMS) {
+        metadata.albums = Some(decode_list(v));
+    }
+    if let Some(v) = raw_of(&section, KEY_CAPTURE_DATE) {
+        let v = v.trim();
+        if !v.is_empty() {
+            metadata.capture_date = Some(v.to_string());
+        }
+    }
+    if let Some(v) = raw_of(&section, KEY_GPS) {
+        metadata.gps = Some(decode_gps(v).ok_or_else(|| bad(v))?);
+    }
+
+    let legacy_section = legacy.and_then(|l| l.section(filename));
+    let mut provenance = Vec::with_capacity(SEEDABLE_KEYS.len());
+    for key in SEEDABLE_KEYS {
+        let seed_key = format!("{key}{SEED_SUFFIX}");
+        let legacy_raw = legacy_key(key).and_then(|lk| raw_of(&legacy_section, lk));
+        provenance.push((
+            key,
+            classify(
+                key,
+                raw_of(&section, key),
+                raw_of(&section, &seed_key),
+                legacy_raw,
+            ),
+        ));
+    }
+    Ok(MetadataRead {
+        metadata,
+        provenance,
+    })
+}
+
+/// Seed empty Fotella fields from the legacy app's values, once (package
+/// `Areas/Work/Projects/Fotella/Prep/2026-10-31-Phase-2-Work-Package.md:45`).
+///
+/// For each seedable key: if the Fotella key is absent, no `<key>.seed` exists
+/// and the legacy `[<filename>]` section has the key, write the Fotella key
+/// (via `seed_as_fotella`) and `<key>.seed=<raw legacy value>`. A present
+/// `.seed` means "seeded once, never again", so deleting a seeded value in
+/// Fotella does not bring it back. Capture date and GPS are never seeded.
+/// `legacy` is `&LosslessIni`, never `&mut`, so the type system proves Fotella
+/// never writes it. Returns the keys seeded.
+pub fn seed_metadata_from_legacy(
+    ini: &mut LosslessIni,
+    legacy: &LosslessIni,
+    filename: &str,
+) -> Vec<&'static str> {
+    let meta_name = meta_section(filename);
+    let Some(legacy_section) = legacy.section(filename) else {
+        return Vec::new();
+    };
+    let mut plan: Vec<(&'static str, String)> = Vec::new();
+    {
+        let ours = ini.section(&meta_name);
+        for key in SEEDABLE_KEYS {
+            let seed_key = format!("{key}{SEED_SUFFIX}");
+            if raw_of(&ours, key).is_some() || raw_of(&ours, &seed_key).is_some() {
+                continue;
+            }
+            let Some(raw) = legacy_key(key).and_then(|lk| legacy_section.get(lk)) else {
+                continue;
+            };
+            plan.push((key, raw.to_string()));
+        }
+    }
+    let mut seeded = Vec::with_capacity(plan.len());
+    for (key, raw) in plan {
+        ini.set(&meta_name, key, &seed_as_fotella(key, &raw));
+        ini.set(&meta_name, &format!("{key}{SEED_SUFFIX}"), &raw);
+        seeded.push(key);
+    }
+    seeded
+}
+
+/// Write every `Some` field of `meta` into `[fotella.meta:<filename>]`.
+///
+/// A `None` field leaves its key as found, and `.seed` keys are never written
+/// here. Every write is a [`LosslessIni::set`], so an unchanged
+/// parse-then-write is byte-exact and every key outside `OWNED_META_KEYS`
+/// (and their `.seed` siblings), and every other section, rides through. This
+/// follows the merge principle of inventory row B1 (vault
+/// `Areas/Work/Projects/Fotella/Prep/2026-11-01-Source-Readings-Artcraft-and-Face-Models.md:82`;
+/// lightcraft `crates/meta/src/xmp_merge.rs:1-19`, `merge_xmp` at `:209`) and
+/// the explicit owned-key table of row B3 (`:84`; lightcraft
+/// `crates/engine/src/sidecar.rs:424`, `:448`); both are behaviour references
+/// only, no code is taken from either.
+pub fn write_metadata(ini: &mut LosslessIni, filename: &str, meta: &DurableMetadata) {
+    let name = meta_section(filename);
+    if let Some(star) = meta.star {
+        ini.set(&name, KEY_STAR, encode_bool(star));
+    }
+    if let Some(caption) = &meta.caption {
+        ini.set(&name, KEY_CAPTION, &encode_text(caption));
+    }
+    if let Some(keywords) = &meta.keywords {
+        ini.set(&name, KEY_KEYWORDS, &encode_list(keywords));
+    }
+    if let Some(hidden) = meta.hidden {
+        ini.set(&name, KEY_HIDDEN, encode_bool(hidden));
+    }
+    if let Some(albums) = &meta.albums {
+        ini.set(&name, KEY_ALBUMS, &encode_list(albums));
+    }
+    if let Some(date) = &meta.capture_date {
+        ini.set(&name, KEY_CAPTURE_DATE, date);
+    }
+    if let Some(gps) = meta.gps {
+        ini.set(&name, KEY_GPS, &encode_gps(gps));
+    }
+}
+
+/// Section kinds a move carries: the current prefix and, where one exists, the
+/// pre-rename spelling.
+const MOVED_KINDS: [(&str, Option<&str>); 4] = [
+    (EDIT_SECTION_PREFIX, Some(LEGACY_EDIT_SECTION_PREFIX)),
+    (UNDO_SECTION_PREFIX, Some(LEGACY_UNDO_SECTION_PREFIX)),
+    (REDO_SECTION_PREFIX, Some(LEGACY_REDO_SECTION_PREFIX)),
+    (META_SECTION_PREFIX, None),
+];
+
+type Carried = Vec<(&'static str, Vec<(String, String)>)>;
+
+/// Copy out every record section for `from`, current spelling preferred.
+fn collect_records(ini: &LosslessIni, from: &str) -> Carried {
+    let mut out: Carried = Vec::new();
+    for (current, legacy) in MOVED_KINDS {
+        let section = ini
+            .section(&format!("{current}{from}"))
+            .or_else(|| legacy.and_then(|l| ini.section(&format!("{l}{from}"))));
+        if let Some(section) = section {
+            let entries = section
+                .entries()
+                .iter()
+                .map(|(k, v)| (k.trim().to_string(), (*v).to_string()))
+                .collect();
+            out.push((current, entries));
+        }
+    }
+    out
+}
+
+/// Refuse if any record section for `to` (either spelling) already exists.
+fn ensure_destination_free(ini: &LosslessIni, to: &str) -> Result<()> {
+    for (current, legacy) in MOVED_KINDS {
+        for prefix in std::iter::once(current).chain(legacy) {
+            let name = format!("{prefix}{to}");
+            if ini.section(&name).is_some() {
+                return Err(EditError::RecordsExist { section: name });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_carried(ini: &mut LosslessIni, to: &str, carried: Carried) {
+    for (prefix, entries) in carried {
+        let name = format!("{prefix}{to}");
+        for (key, value) in entries {
+            ini.set(&name, &key, &value);
+        }
+    }
+}
+
+/// Remove every record section for `from`, both spellings.
+fn remove_records(ini: &mut LosslessIni, from: &str) {
+    for (current, legacy) in MOVED_KINDS {
+        for prefix in std::iter::once(current).chain(legacy) {
+            let name = format!("{prefix}{from}");
+            let keys: Vec<String> = match ini.section(&name) {
+                Some(s) => s
+                    .entries()
+                    .iter()
+                    .map(|(k, _)| k.trim().to_string())
+                    .collect(),
+                None => continue,
+            };
+            for key in keys {
+                while ini.remove(&name, &key) {}
+            }
+            ini.remove_section_if_empty(&name);
+        }
+    }
+}
+
+/// Carry every `fotella.{edit,undo,redo,meta}:<from>` section of `src` (and the
+/// `grainfold.{edit,undo,redo}:<from>` spellings, written under the current
+/// prefix) into `dst` as `<to>`, keys and values in original order, then remove
+/// them from `src`.
+///
+/// If any record section for `to` already exists in `dst`, nothing is changed
+/// and [`EditError::RecordsExist`] is returned: records are never merged.
+pub fn move_records(
+    src: &mut LosslessIni,
+    dst: &mut LosslessIni,
+    from: &str,
+    to: &str,
+) -> Result<()> {
+    ensure_destination_free(dst, to)?;
+    let carried = collect_records(src, from);
+    write_carried(dst, to, carried);
+    remove_records(src, from);
+    Ok(())
+}
+
+/// [`move_records`] within one document (a rename inside a folder). A move onto
+/// the same name is a no-op.
+pub fn move_records_within(ini: &mut LosslessIni, from: &str, to: &str) -> Result<()> {
+    if from == to {
+        return Ok(());
+    }
+    ensure_destination_free(ini, to)?;
+    let carried = collect_records(ini, from);
+    write_carried(ini, to, carried);
+    remove_records(ini, from);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::version::{FloatStack, StackRecord};
+
+    // ---- durable metadata ----
+
+    const F: &str = "a.jpg";
+
+    fn full_meta() -> DurableMetadata {
+        DurableMetadata {
+            star: Some(false),
+            caption: Some("line1\nline2 \\ back, comma".to_string()),
+            keywords: Some(vec![
+                "a,b".to_string(),
+                "c\\d".to_string(),
+                "plain".to_string(),
+            ]),
+            hidden: Some(true),
+            albums: Some(vec!["Trip, 2020".to_string(), "x".to_string()]),
+            capture_date: Some("2020-01-02T03:04:05".to_string()),
+            gps: Some((51.5, -0.25)),
+        }
+    }
+
+    #[test]
+    fn metadata_round_trips_every_field() {
+        let mut ini = LosslessIni::parse("");
+        write_metadata(&mut ini, F, &full_meta());
+        let text = ini.to_string_lossless();
+        let back = read_metadata(&LosslessIni::parse(&text), None, F).unwrap();
+        assert_eq!(back.metadata, full_meta());
+    }
+
+    #[test]
+    fn writing_only_star_adds_only_that_line() {
+        let input = "; c\n[fotella.meta:a.jpg]\ncaption=Hi\nmystery=1\n\n[other]\nx=1\n";
+        let mut ini = LosslessIni::parse(input);
+        let meta = DurableMetadata {
+            star: Some(true),
+            ..DurableMetadata::default()
+        };
+        write_metadata(&mut ini, F, &meta);
+        let expected =
+            "; c\n[fotella.meta:a.jpg]\ncaption=Hi\nmystery=1\nstar=yes\n\n[other]\nx=1\n";
+        assert_eq!(ini.to_string_lossless(), expected);
+    }
+
+    #[test]
+    fn parse_then_write_with_unknown_meta_keys_is_byte_exact() {
+        let input = "; hi\n[fotella.meta:a.jpg]\nstar=yes\nmystery=1\ncaption=Hi\nstar.seed=yes\n\n[other]\nx=1\n";
+        let mut ini = LosslessIni::parse(input);
+        let read = read_metadata(&ini, None, F).unwrap();
+        write_metadata(&mut ini, F, &read.metadata);
+        assert_eq!(ini.to_string_lossless(), input);
+    }
+
+    const LEGACY: &str = "[a.jpg]\nstar=yes\ncaption=Hi\nkeywords=x, y\nhidden=yes\nalbums=A,B\n";
+
+    #[test]
+    fn seed_fills_empty_fields_once_and_never_touches_legacy() {
+        let legacy = LosslessIni::parse(LEGACY);
+        let before = legacy.to_string_lossless();
+        let mut ini = LosslessIni::parse("");
+        let seeded = seed_metadata_from_legacy(&mut ini, &legacy, F);
+        assert_eq!(seeded, SEEDABLE_KEYS.to_vec());
+        assert_eq!(legacy.to_string_lossless(), before);
+
+        let read = read_metadata(&ini, Some(&legacy), F).unwrap();
+        assert_eq!(read.metadata.star, Some(true));
+        assert_eq!(read.metadata.caption.as_deref(), Some("Hi"));
+        assert_eq!(
+            read.metadata.keywords,
+            Some(vec!["x".to_string(), "y".to_string()])
+        );
+        assert_eq!(read.metadata.hidden, Some(true));
+        assert_eq!(
+            read.metadata.albums,
+            Some(vec!["A".to_string(), "B".to_string()])
+        );
+        let text = ini.to_string_lossless();
+        assert!(text.contains("star.seed=yes"));
+
+        assert!(seed_metadata_from_legacy(&mut ini, &legacy, F).is_empty());
+        assert_eq!(ini.to_string_lossless(), text);
+
+        // A seeded value deleted in Fotella is not seeded back.
+        ini.remove(&meta_section(F), KEY_STAR);
+        assert!(!seed_metadata_from_legacy(&mut ini, &legacy, F).contains(&KEY_STAR));
+        assert_eq!(legacy.to_string_lossless(), before);
+    }
+
+    #[test]
+    fn seed_never_overwrites_a_fotella_value() {
+        let legacy = LosslessIni::parse(LEGACY);
+        let mut ini = LosslessIni::parse("[fotella.meta:a.jpg]\nstar=no\n");
+        let seeded = seed_metadata_from_legacy(&mut ini, &legacy, F);
+        assert!(!seeded.contains(&KEY_STAR));
+        let text = ini.to_string_lossless();
+        assert!(text.contains("star=no") && !text.contains("star=yes"));
+        assert!(!text.contains("star.seed"));
+    }
+
+    fn star_provenance(fotella: &str, legacy: &str) -> Provenance {
+        let ini = LosslessIni::parse(fotella);
+        let legacy = LosslessIni::parse(legacy);
+        let read = read_metadata(&ini, Some(&legacy), F).unwrap();
+        assert_eq!(read.provenance.len(), SEEDABLE_KEYS.len());
+        assert_eq!(read.provenance[0].0, KEY_STAR);
+        read.provenance[0].1
+    }
+
+    #[test]
+    fn every_provenance_outcome_is_reachable() {
+        let l_yes = "[a.jpg]\nstar=yes\n";
+        let l_none = "[a.jpg]\ncaption=x\n";
+        assert_eq!(star_provenance("", l_yes), Provenance::Unset);
+        assert_eq!(
+            star_provenance("[fotella.meta:a.jpg]\nstar=yes\n", l_yes),
+            Provenance::Fotella
+        );
+        assert_eq!(
+            star_provenance("[fotella.meta:a.jpg]\nstar=yes\nstar.seed=yes\n", l_yes),
+            Provenance::Seeded
+        );
+        assert_eq!(
+            star_provenance("[fotella.meta:a.jpg]\nstar=no\nstar.seed=yes\n", l_yes),
+            Provenance::FotellaSinceSeed
+        );
+        assert_eq!(
+            star_provenance("[fotella.meta:a.jpg]\nstar=yes\nstar.seed=yes\n", l_none),
+            Provenance::LegacyChangedSinceSeed
+        );
+        assert_eq!(
+            star_provenance("[fotella.meta:a.jpg]\nstar=no\nstar.seed=yes\n", l_none),
+            Provenance::Conflict
+        );
+    }
+
+    #[test]
+    fn legacy_document_is_identical_before_and_after_every_call() {
+        let legacy = LosslessIni::parse(LEGACY);
+        let before = legacy.to_string_lossless();
+        let mut ini = LosslessIni::parse("");
+        let _ = read_metadata(&ini, Some(&legacy), F).unwrap();
+        assert_eq!(legacy.to_string_lossless(), before);
+        seed_metadata_from_legacy(&mut ini, &legacy, F);
+        assert_eq!(legacy.to_string_lossless(), before);
+        write_metadata(&mut ini, F, &full_meta());
+        let _ = read_metadata(&ini, Some(&legacy), F).unwrap();
+        assert_eq!(legacy.to_string_lossless(), before);
+    }
+
+    const RECORDS: &str = "[a.jpg]\nstar=yes\n[fotella.edit:a.jpg]\nexposure=0.5\nzed=1\n[fotella.undo:a.jpg]\n0=exposure:0.5:~\n[fotella.redo:a.jpg]\n0=exposure:1:~\n[fotella.meta:a.jpg]\nstar=yes\nmystery=1\nstar.seed=yes\n";
+
+    fn entries(ini: &LosslessIni, name: &str) -> Vec<(String, String)> {
+        ini.section(name)
+            .map(|s| {
+                s.entries()
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn no_records_for(ini: &LosslessIni, file: &str) -> bool {
+        let suffix = format!(":{file}");
+        !ini.section_names().iter().any(|n| n.ends_with(&suffix))
+    }
+
+    #[test]
+    fn move_within_a_document_carries_all_four_kinds() {
+        let mut ini = LosslessIni::parse(&format!("{RECORDS}[grainfold.edit:c.jpg]\nzoom=2\n"));
+        move_records_within(&mut ini, "a.jpg", "b.jpg").unwrap();
+        assert!(no_records_for(&ini, "a.jpg"));
+        assert_eq!(
+            entries(&ini, "fotella.edit:b.jpg"),
+            vec![
+                ("exposure".to_string(), "0.5".to_string()),
+                ("zed".to_string(), "1".to_string())
+            ]
+        );
+        assert_eq!(entries(&ini, "fotella.undo:b.jpg").len(), 1);
+        assert_eq!(entries(&ini, "fotella.redo:b.jpg").len(), 1);
+        assert_eq!(
+            entries(&ini, "fotella.meta:b.jpg"),
+            vec![
+                ("star".to_string(), "yes".to_string()),
+                ("mystery".to_string(), "1".to_string()),
+                ("star.seed".to_string(), "yes".to_string())
+            ]
+        );
+        assert_eq!(
+            entries(&ini, "a.jpg"),
+            vec![("star".to_string(), "yes".to_string())]
+        );
+
+        // The legacy spelling is written under the current prefix.
+        move_records_within(&mut ini, "c.jpg", "d.jpg").unwrap();
+        assert!(ini.section("grainfold.edit:c.jpg").is_none());
+        assert_eq!(
+            entries(&ini, "fotella.edit:d.jpg"),
+            vec![("zoom".to_string(), "2".to_string())]
+        );
+    }
+
+    #[test]
+    fn move_across_documents_carries_all_four_kinds() {
+        let mut src = LosslessIni::parse(RECORDS);
+        let mut dst = LosslessIni::parse("[c.jpg]\nx=1\n");
+        move_records(&mut src, &mut dst, "a.jpg", "b.jpg").unwrap();
+        assert!(no_records_for(&src, "a.jpg"));
+        assert!(src.section("a.jpg").is_some());
+        for prefix in [
+            "fotella.edit:",
+            "fotella.undo:",
+            "fotella.redo:",
+            "fotella.meta:",
+        ] {
+            assert!(dst.section(&format!("{prefix}b.jpg")).is_some(), "{prefix}");
+        }
+        assert_eq!(entries(&dst, "fotella.meta:b.jpg").len(), 3);
+        assert_eq!(
+            entries(&dst, "c.jpg"),
+            vec![("x".to_string(), "1".to_string())]
+        );
+    }
+
+    #[test]
+    fn move_refuses_when_a_destination_section_exists() {
+        let dst_text = "[fotella.meta:b.jpg]\nstar=no\n";
+        let mut src = LosslessIni::parse(RECORDS);
+        let mut dst = LosslessIni::parse(dst_text);
+        let err = move_records(&mut src, &mut dst, "a.jpg", "b.jpg").unwrap_err();
+        assert!(matches!(err, EditError::RecordsExist { .. }));
+        assert_eq!(src.to_string_lossless(), RECORDS);
+        assert_eq!(dst.to_string_lossless(), dst_text);
+
+        let both = format!("{RECORDS}[fotella.meta:b.jpg]\nstar=no\n");
+        let mut ini = LosslessIni::parse(&both);
+        assert!(matches!(
+            move_records_within(&mut ini, "a.jpg", "b.jpg"),
+            Err(EditError::RecordsExist { .. })
+        ));
+        assert_eq!(ini.to_string_lossless(), both);
+    }
 
     /// Reachable only from inside the crate: the strip mark on a v2 record.
     #[test]

@@ -14,13 +14,24 @@
 //!
 //! Core crates carry no UI dependency (design section 2); this crate holds none.
 
+pub mod authority;
 pub mod error;
+pub mod hash;
 pub mod index;
 pub mod ini;
 pub mod scan;
 
+pub use authority::{
+    classify, decode_bool, decode_gps, decode_list, decode_text, encode_bool, encode_gps,
+    encode_list, encode_text, meta_section, rule, seed_as_fotella, Authority, DurableMetadata,
+    Field, FieldRule, Provenance, AUTHORITY_TABLE, OWNED_META_KEYS, SEEDABLE_KEYS,
+};
 pub use error::{CatalogError, Result};
-pub use index::{CatalogIndex, MediaFacts};
+pub use hash::{hash_bytes, hash_file, hash_reader, ContentHash};
+pub use index::{
+    CatalogIndex, HiddenFilter, MediaFacts, PendingHash, PhotoRow, Query, RelinkReport, SortKey,
+    Step, SCHEMA_VERSION,
+};
 pub use ini::{LosslessIni, Section};
 pub use scan::{is_export_directory, ScanOptions, ScannedPhoto, Scanner};
 
