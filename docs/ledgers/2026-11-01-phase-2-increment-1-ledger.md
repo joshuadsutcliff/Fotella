@@ -34,6 +34,7 @@ The Codex seat was barred this round. Hermes sampled the weekly sink at seven_da
 - The background thread that drives the bounded hashing batch. This round ships the synchronous bounded `hash_pending(limit)` call and the eager `hash_bytes` path.
 - EXIF reading for derived capture date and GPS; the projection takes them as arguments.
 - The two-writer conflict UI. The `Conflict` provenance state is detected; nothing asks the user yet.
+- Provenance after a move needs a rule. The `<key>.seed` records travel with the sections, but the destination folder has no legacy INI, so `classify` sees no legacy value against a recorded seed and reports `LegacyChangedSinceSeed`, or `Conflict` once the user has edited, for every seeded field. The rule must either carry the observed legacy value with the move or treat an absent legacy file as unchanged.
 - Cache rebuild, partial folder-move recovery, the legacy-writer-after-cutover conflict and undo-to-empty interleaved with metadata (package `:19`), and injected failed saves for metadata writes.
 - Invert Selection, the albums and virtual albums surfaces, the Properties and EXIF surfaces, and all grid UI (Codex-assigned).
 - Perceptual grouping and transactional import stay outside Phase 2 (package `:15`). Face and video work belong to 1.1.
