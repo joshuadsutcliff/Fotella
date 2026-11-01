@@ -1123,3 +1123,75 @@ fn a_pre_rename_sidecar_loads_and_is_migrated_on_save() {
         "the legacy app's own keys are untouched"
     );
 }
+
+/// The undo journal and redo stack written before the rename must load and
+/// migrate the same way the edit section does: both still work after a load,
+/// and a save moves them under the current prefixes and retires the old ones.
+#[test]
+fn pre_rename_undo_and_redo_sections_load_and_are_migrated_on_save() {
+    // One edit kept, one undone: the journal and the redo stack each hold one
+    // entry. Written by the current writer, then respelled with the pre-rename
+    // prefix so the entry bodies are exactly what a save produces.
+    let mut stack = EditStack::new();
+    stack.set(Op::Exposure(0.5)).unwrap();
+    stack.set(Op::Contrast(1.2)).unwrap();
+    stack.undo().unwrap();
+    let mut current = LosslessIni::parse("[IMG_0001.JPG]\r\nstar=yes\r\n");
+    write_stack(&mut current, "IMG_0001.JPG", &stack);
+    let legacy = current
+        .to_string_lossless()
+        .replace("[fotella.", "[grainfold.");
+    assert!(
+        legacy.contains("[grainfold.undo:IMG_0001.JPG]")
+            && legacy.contains("[grainfold.redo:IMG_0001.JPG]")
+            && !legacy.contains("[fotella."),
+        "the input carries only the pre-rename undo and redo sections"
+    );
+
+    let mut ini = LosslessIni::parse(&legacy);
+    let mut loaded = read_stack(&ini, "IMG_0001.JPG").unwrap();
+    assert_eq!(loaded.journal().len(), 1, "the pre-rename undo entry loads");
+    assert_eq!(
+        loaded.redo_stack().len(),
+        1,
+        "the pre-rename redo entry loads"
+    );
+
+    write_stack(&mut ini, "IMG_0001.JPG", &loaded);
+    let out = ini.to_string_lossless();
+    assert!(
+        out.contains("[fotella.undo:IMG_0001.JPG]"),
+        "the save writes the current undo prefix"
+    );
+    assert!(
+        out.contains("[fotella.redo:IMG_0001.JPG]"),
+        "the save writes the current redo prefix"
+    );
+    assert!(
+        !out.contains("[grainfold.undo:IMG_0001.JPG]"),
+        "the pre-rename undo section is retired, not duplicated"
+    );
+    assert!(
+        !out.contains("[grainfold.redo:IMG_0001.JPG]"),
+        "the pre-rename redo section is retired, not duplicated"
+    );
+    assert!(
+        out.contains("star=yes"),
+        "the legacy app's own keys are untouched"
+    );
+
+    // The migrated history still drives undo and redo after a reload.
+    let mut reloaded = read_stack(&LosslessIni::parse(&out), "IMG_0001.JPG").unwrap();
+    reloaded.redo().unwrap();
+    assert_eq!(
+        reloaded.get(OpKind::Contrast),
+        Some(Op::Contrast(1.2)),
+        "the migrated redo entry restores the undone edit"
+    );
+    loaded.undo().unwrap();
+    assert_eq!(
+        loaded.get(OpKind::Exposure),
+        None,
+        "the loaded undo entry reverts the kept edit"
+    );
+}

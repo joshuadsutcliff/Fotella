@@ -568,6 +568,12 @@ fn cache_dir() -> Result<PathBuf> {
 /// failure is reported and the app opens with what it has.
 fn migrate_presentation(prefs: &Path) {
     let Ok(cache) = cache_dir() else { return };
+    migrate_presentation_from(&cache, prefs);
+}
+
+/// [`migrate_presentation`] against a given cache directory, so a test can
+/// point it at a temporary one instead of the user's.
+fn migrate_presentation_from(cache: &Path, prefs: &Path) {
     let legacy = [cache.join(LEGACY_PREFS_FILE)].into_iter().chain(
         cache
             .parent()
@@ -812,6 +818,37 @@ mod tests {
         };
         mine.save(&path).unwrap();
         assert_eq!(read_settings(&path), (mine, None));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Presentation preferences saved before the rename sit in the pre-rename
+    /// cache directory beside the current one. They must still be found and
+    /// carried into the settings file, and the old file set aside.
+    #[test]
+    fn pre_rename_presentation_preferences_are_found_and_migrated() {
+        let dir = tempdir("pre-rename-prefs");
+        // Only the pre-rename file exists, so nothing else can satisfy the
+        // migration: the current cache directory holds no preferences.
+        let cache = dir.join("fotella");
+        std::fs::create_dir_all(&cache).unwrap();
+        let old = dir.join("grainfold").join(LEGACY_PREFS_FILE);
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, "button_labels=on\nfilename_captions=on\n").unwrap();
+        let prefs = dir.join("settings.json");
+
+        migrate_presentation_from(&cache, &prefs);
+
+        assert!(
+            fotella_core::Settings::has_presentation(&prefs),
+            "the pre-rename preferences are carried into the settings file"
+        );
+        let p = fotella_ui::prefs::Presentation::load(&prefs);
+        assert!(p.labels && p.captions, "the saved choices survive: {p:?}");
+        assert!(!old.exists(), "the pre-rename file is set aside");
+        assert!(
+            old.with_extension("ini.migrated").is_file(),
+            "and kept beside it as migrated"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
