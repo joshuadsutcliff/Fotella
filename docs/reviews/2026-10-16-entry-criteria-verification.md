@@ -40,8 +40,8 @@ definition rather than the crate's own transform.
 
 ## Criterion 1, a real legacy-app-written sidecar: NOT MET, blocked outside the repo
 
-No legacy sidecar written by the legacy photo manager exists to test against, and the legacy photo manager is discontinued. This needs a
-Windows host or VM carrying a working the legacy photo manager 3.9. Until one is available, criterion 1 cannot pass and the
+No legacy sidecar written by the legacy photo manager exists to test against, and the legacy app is discontinued. This needs a
+Windows host or VM carrying a working legacy app 3.9. Until one is available, criterion 1 cannot pass and the
 round 4 gate on it cannot lift.
 
 ## Workspace state at this commit

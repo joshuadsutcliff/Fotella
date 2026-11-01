@@ -94,7 +94,7 @@ fn retouch_record_round_trips_byte_exact() {
         "the render version, not a marker, carries the contract"
     );
 
-    // Beside other ops, a the legacy app key and a key Fotella does not model, a
+    // Beside other ops, a legacy app key and a key Fotella does not model, a
     // whole sidecar parses and writes back byte for byte, and writing the
     // stack it reads back into it changes nothing.
     let mut stack = EditStack::new();

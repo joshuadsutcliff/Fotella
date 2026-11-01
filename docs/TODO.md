@@ -117,7 +117,7 @@ the figure originally claimed (622 ms against 275 to 294 ms), and that discrepan
 
 - [ ] [1.0] Printing. Open council decision, not a reproduction of the legacy photo manager's 17 layouts (doctrine, 2026-10-20).
       Kiro and Argon cost and compare reproducing the old layout set against designing the equivalent
-      feature as the legacy photo manager would build it today, advisors review, Josh rules.
+      feature as the legacy app would build it today, advisors review, Josh rules.
 - [x] Tuning beyond exposure: fill light, highlights, shadows, colour temperature, and neutral colour picker are wired.
 - [ ] [1.0] Basic Fixes tools:
   - [x] Crop: interactive tool with Apply, Reset, and Cancel. Guides, aspect presets, and rotate handle remain open.
@@ -139,8 +139,8 @@ the figure originally claimed (622 ms against 275 to 294 ms), and that discrepan
 
 ## Device and folder import
 
-Import means bringing photos in from devices and folders, not from the legacy photo manager. The legacy photo manager is not a source (doctrine,
-2026-10-20). Model the behaviour on how the legacy photo manager handled device import, which is the behaviour bar.
+Import means bringing photos in from devices and folders, not from the legacy app. The legacy app is not a source (doctrine,
+2026-10-20). Model the behaviour on how the legacy app handled device import, which is the behaviour bar.
 
 - [ ] [1.0] Device detection and a guided import flow: show the source, the shoot grouping and the count before
       anything is copied.
@@ -170,7 +170,7 @@ Import means bringing photos in from devices and folders, not from the legacy ph
 
 ## Known defects
 
-- [ ] [1.x] Untested: whether the legacy photo manager itself tolerates a Unix-ended sidecar. All three voters agreed this can wait.
+- [ ] [1.x] Untested: whether the legacy app itself tolerates a Unix-ended sidecar. All three voters agreed this can wait.
 - [ ] [1.x] Parity note, not a bug: a neutral Filtered B&W does not match the plain B&W (saturation 0) result, because Filtered B&W is linear-light Rec.709 and the legacy saturation kernel is gamma-encoded Rec.601. This stays true until the legacy tile migrates behind sidecar versioning.
 
 ## Closed
@@ -190,17 +190,17 @@ Import means bringing photos in from devices and folders, not from the legacy ph
 - [x] The twelve effects. All twelve have real ops and none is missing: Sharpen, Sepia, B&W, Warmify, Film
       Grain, Tint, Saturation, Soft Focus, Glow, Filtered B&W, Focal B&W, Graduated Tint.
 - [x] Effect tiles preview the current photo for all twelve.
-- [x] **Palette matches the legacy photo manager** (Josh, 2026-10-17). The captures are pale grey with a blue selection, a muted
+- [x] **Palette matches the legacy app** (Josh, 2026-10-17). The captures are pale grey with a blue selection, a muted
       blue strip and green primary actions. Shipped: `crates/fotella-ui/src/theme.rs` samples the captures
       (canvas `0xe2e2e2`, toolbar and rail `0xe8e8e8`, blue selection). The earlier sentence here saying
       fotella was still dark was stale and is corrected (2026-10-27).
-- [x] **Icon buttons by default, text togglable** (Josh, 2026-10-17). The legacy photo manager uses icons. A toolbar settings menu
+- [x] **Icon buttons by default, text togglable** (Josh, 2026-10-17). The legacy app uses icons. A toolbar settings menu
       toggles the labels on.
 - [x] **Filename captions off by default** (Josh, 2026-10-17), togglable in the same toolbar settings menu.
 - [x] **Toolbar settings menu.** The home for the two toggles above, and for performance settings.
 - [x] Folder rows carry their per-folder icon, per the capture.
 - [x] Grid should not show file-name captions by default, per the capture.
-- [x] Selecting a folder should scroll the grid to it, as the legacy photo manager does, rather than filter to it.
+- [x] Selecting a folder should scroll the grid to it, as the legacy app does, rather than filter to it.
 - [x] Grid thumbnails render edits through `render_edits`; the thumbnail is dropped when the photo is left, and `loader.rs` says rendered thumbnails are never cached.
 - [x] The label on a stripped export does not mention the colour profile was kept.
 - [x] Opening `fotella-exports` itself as a library root nests another export directory inside it.

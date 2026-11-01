@@ -23,14 +23,14 @@ hold its frame rate on ordinary hardware.
 
 ## Where it came from
 
-fotella exists because Google's legacy photo manager was good, and is gone. The legacy photo manager was discontinued in 2016, its
+fotella exists because Google's legacy app was good, and is gone. The legacy app was discontinued in 2016, its
 installer was removed from Google's site, and the last Mac build was a 32-bit application that modern macOS
-cannot run at all. This project began by taking the legacy photo manager apart, on a machine where it can only be run at all
+cannot run at all. This project began by taking the legacy app apart, on a machine where it can only be run at all
 through a Windows compatibility layer, to recover the parts worth keeping.
 
 That work is recorded in [Inspiration](inspiration.md), and it shapes the design directly. The in-place
-folder model, the sidecar edit files and the dense thumbnail grid are all the legacy photo manager's ideas, deliberately
-retained. The parts of the legacy photo manager that were tied to dead services, or that were 2006-era engineering, are
+folder model, the sidecar edit files and the dense thumbnail grid are all the legacy app's ideas, deliberately
+retained. The parts of the legacy app that were tied to dead services, or that were 2006-era engineering, are
 deliberately not retained.
 
 ## What state it is in

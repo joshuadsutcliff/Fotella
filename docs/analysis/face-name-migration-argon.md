@@ -67,7 +67,7 @@ personalbumid (u32 or pooled string) holds the primary person ID when count =
 
 peoplealbumchecksum (u32/u64) is a dirty-check hash of the legacy sidecar face state used to detect out-of-band edits (matching the pattern of catdata.inisync and imagedata.fdbhash).
 
-Reasoning: the legacy photo manager caches all the legacy sidecar data in imagedata.* for instant UI rendering at startup. This path is necessary for photos whose folders were read-only or where the legacy sidecar was not yet flushed.
+Reasoning: the legacy app caches all the legacy sidecar data in imagedata.* for instant UI rendering at startup. This path is necessary for photos whose folders were read-only or where the legacy sidecar was not yet flushed.
 
 Rank 3: facetemplates*.db / profilephotos.db (Low Confidence for Name Mapping)
 
@@ -78,7 +78,7 @@ Reasoning: Biometric template caches are downstream of naming or upstream of sug
 3. Minimum Disambiguation Experiment
 Setup
 
-Provision a clean legacy photo manager 3.9 environment with an empty database directory (%LocalAppData%\Google\Legacy2\db3 and \contacts).
+Provision a clean legacy app 3.9 environment with an empty database directory (%LocalAppData%\Google\Legacy2\db3 and \contacts).
 
 Create folder C:\test_album\ containing three synthetic 1000
 ×
@@ -106,7 +106,7 @@ x∈[100,300],y∈[100,300]).
 
 img2_twofaces.jpg: two faces at known, asymmetric coordinates (e.g., left half vs. right half).
 
-Launch the legacy photo manager, let indexing settle, and snapshot db3/, contacts/, and C:\test_album\legacy-sidecar as State A (Detected, Unnamed).
+Launch the legacy app, let indexing settle, and snapshot db3/, contacts/, and C:\test_album\legacy-sidecar as State A (Detected, Unnamed).
 
 In legacy UI:
 
@@ -114,7 +114,7 @@ Name the single face in img1_oneface.jpg as "Alice_Test_Alpha".
 
 In img2_twofaces.jpg, name the left face "Alice_Test_Alpha" and the right face "Bob_Test_Beta".
 
-Close the legacy photo manager cleanly (forcing INI and DB flush) and snapshot as State B (Named).
+Close the legacy app cleanly (forcing INI and DB flush) and snapshot as State B (Named).
 
 Inspection Protocol
 
@@ -244,7 +244,7 @@ Refuse binary heuristics against facetemplates*.db.
 
 User Communication:
 
-Present an explicit post-import summary: "Imported X face tags with exact positions. For Y multi-face photos where the legacy photo manager's database format could not unambiguously pair names to boxes, we attached the people's names to the photo without drawing face boxes so no one is mislabeled."
+Present an explicit post-import summary: "Imported X face tags with exact positions. For Y multi-face photos where the legacy app's database format could not unambiguously pair names to boxes, we attached the people's names to the photo without drawing face boxes so no one is mislabeled."
 
 5. Rust Reader Module API Surface
 Rust
@@ -277,13 +277,13 @@ pub enum FaceAssignment {
 #[derive(Debug)]
 pub enum IniReadError { Io(std::io::Error), BadHeaderMagic(u32), UnknownTypeTag(u32), TruncatedColumn, MalformedSyntax(String) }
 
-/// Raw reader for a single the legacy photo manager PMP column file (`imagedata.*`, `catdata.*`, `albumdata.*`).
+/// Raw reader for a single legacy app PMP column file (`imagedata.*`, `catdata.*`, `albumdata.*`).
 pub struct PmpColumnReader<'a> { _data: &'a [u8], _type_tag: u32, _count: u32 }
 
 /// Validates the 20-byte header (`0x3fcccccd`, matching type tags, count) and returns a zero-copy reader over `bytes`.
 pub fn open_pmp_column(bytes: &[u8]) -> Result<PmpColumnReader<'_>, IniReadError>;
 
-/// Unpacks a legacy photo manager `rect64(...)` 64-bit integer into normalized `[0.0, 1.0]` coordinates, validating `left <= right` and `top <= bottom`.
+/// Unpacks a legacy app `rect64(...)` 64-bit integer into normalized `[0.0, 1.0]` coordinates, validating `left <= right` and `top <= bottom`.
 pub fn decode_rect64(packed: u64) -> Result<NormalizedRect, IniReadError>;
 
 /// Parses a `conf(...),pan(...),leye(...),reye(...),mouth(...)` geometry string into `FaceLandmarks`.

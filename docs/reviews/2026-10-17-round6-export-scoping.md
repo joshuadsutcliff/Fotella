@@ -78,7 +78,7 @@ Claude Code also ran a red check: restoring the old beside-the-original write ma
    sidecar section, with only the non-default stored. Proposed key: `fotella.export_metadata=strip`
    (Fable) or `fotella.metadataPolicy=strip` (Sol). Name not yet settled.
 3. Grid thumbnails still do not show edits. Waits a round, per the vote.
-4. The legacy photo manager's tolerance of an LF sidecar is untested. All three voters agreed this can wait indefinitely.
+4. The legacy app's tolerance of an LF sidecar is untested. All three voters agreed this can wait indefinitely.
 5. Opening `fotella-exports` itself as the album root nests another export directory inside it. Noted, not
    fixed.
 6. A metadata-read failure under Keep leaves an empty marked export directory behind.

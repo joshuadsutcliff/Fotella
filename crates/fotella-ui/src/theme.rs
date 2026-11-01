@@ -1,4 +1,4 @@
-//! the legacy photo manager 3.9's palette, sampled from the captures rather than described.
+//! The legacy app 3.9's palette, sampled from the captures rather than described.
 //!
 //! Every value below names the capture and the pixel (or box) it was read
 //! from, in the capture's own 2560x1440 pixel coordinates, so it can be

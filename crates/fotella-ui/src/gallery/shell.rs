@@ -1,4 +1,4 @@
-//! The window's bands, top to bottom, as the legacy photo manager 3.9 draws them in
+//! The window's bands, top to bottom, as the legacy app 3.9 draws them in
 //! `library-full.png`: the menu bar, the toolbar, the body (folder rail
 //! beside the grid) and the status bar (a blue facts strip over the selection
 //! tray and the photo actions). The Edit screen swaps the toolbar and the
@@ -337,7 +337,7 @@ impl Gallery {
     }
 
     /// Each menu's items in the order the menu captures show them. Folder,
-    /// Picture and Create were not captured; theirs follow the legacy photo manager 3.9's
+    /// Picture and Create were not captured; theirs follow the legacy app 3.9's
     /// context menu and are marked so in the layout spec. fotella's own
     /// additions (album export, the metadata choice, undo and redo, full
     /// screen) sit with the group they belong to. The menu draws from this

@@ -7,7 +7,7 @@
 **Proven:**
 - The `.pmp` on-disk 4-byte count is the raw, unshifted element count. Verified against 25 real `.pmp` files written by the legacy photo manager under Wine.
 - `fotella-catalog` already ships a scanner, a rebuildable SQLite index, and a byte-exact lossless legacy sidecar reader/writer.
-- The legacy photo manager runs under Wine on this machine; Iteration 1 generated real `.pmp` files that way.
+- The legacy app runs under Wine on this machine; Iteration 1 generated real `.pmp` files that way.
 
 **Unproven:**
 - The row-to-filename join topology between `imagedata_*.pmp` and `catdata_*.pmp`.
@@ -26,8 +26,8 @@ The migration is a deterministic two-source reconciliation that merges portable 
    - **Read:** Parse `contacts.xml` from the legacy appdata directory and any local copy inside `db3/`.
    - **Land in SQLite:** Populate the `persons` / `contacts` table (`contact_id` primary key, display name, email, modified timestamp).
 2. **Stage 2: Catalog and virtual album table scan (`catdata_*.pmp`, `albumdata_*.pmp`, `.pal`)**
-   - **Read:** Load `catdata` columns (`token`, `filename`, `category`, `description`, `location`, `inisync`) and `albumdata` (`date`). Scan the albums directory for `.pal` XML files if present. **Unproven:** whether the legacy photo manager 3.9 relies solely on `catdata` plus the legacy sidecar the album-level section sections for virtual albums, or needs `.pal` files as a primary source.
-   - **Land in SQLite:** Create rows in `albums` (virtual albums, starred collections, people albums) and `folders` (physical directories), keyed by the legacy photo manager's album token. Exact token syntax is **unproven**.
+   - **Read:** Load `catdata` columns (`token`, `filename`, `category`, `description`, `location`, `inisync`) and `albumdata` (`date`). Scan the albums directory for `.pal` XML files if present. **Unproven:** whether the legacy app 3.9 relies solely on `catdata` plus the legacy sidecar the album-level section sections for virtual albums, or needs `.pal` files as a primary source.
+   - **Land in SQLite:** Create rows in `albums` (virtual albums, starred collections, people albums) and `folders` (physical directories), keyed by the legacy app's album token. Exact token syntax is **unproven**.
 3. **Stage 3: Filesystem walk and the legacy sidecar ingestion (via `fotella-catalog`)**
    - **Read:** Run the existing scanner across watched roots. For every folder, invoke the existing byte-exact legacy sidecar reader.
    - **Attachment:**
@@ -134,7 +134,7 @@ pub fn migrate_legacy_library(
 ) -> Result<MigrationReport, MigrationError>;
 ```
 
-## 3. What Cannot Be Determined Without Running the legacy photo manager
+## 3. What Cannot Be Determined Without Running the legacy app
 
 1. **Row-to-filename resolution in `imagedata`:** the field list has `parent` and `uid64` but no filename, while `catdata` has `filename`. It is **unproven** whether `imagedata` shares row indices 1:1 with `catdata`, whether an unlisted `imagedata_filename.pmp` exists, or whether `parent` points into `catdata` rows while another column holds the basename.
 2. **`catdata.category` enumeration values:** which integers distinguish a physical folder, a user-created virtual album, a starred virtual album, and a People album.
@@ -165,7 +165,7 @@ convert -size 400x300 xc:blue  "$TEST_PICS/sub_a/03_album_and_crop.jpg"
 wine "C:\\Program Files (x86)\\Google\\Legacy3\\legacy_app.exe" &
 ```
 
-In the legacy photo manager, set Folder Manager to scan only `C:\test_photos`, remove all other folders. Wait 10 seconds for indexing, then exit the legacy photo manager. Snapshot the baseline:
+In the legacy app, set Folder Manager to scan only `C:\test_photos`, remove all other folders. Wait 10 seconds for indexing, then exit the legacy app. Snapshot the baseline:
 
 ```bash
 LEGACY_APPDATA="$WINEPREFIX/drive_c/users/$USER/Local Settings/Application Data/Google"
@@ -176,7 +176,7 @@ cp "$TEST_PICS/sub_a/legacy-sidecar" "$HOME/tmp/snap_0_legacy.ini" 2>/dev/null |
 
 ### Step 3: mutate stars, albums, captions, crops
 
-Relaunch the legacy photo manager. Star `02_starred.jpg`. On `03_album_and_crop.jpg` add caption `CAPTION_MARKER_XYZ`, apply a 50% center crop, and add it to a new album named `ALBUM_MARKER_777` (also add `02_starred.jpg`). Exit cleanly, wait 3 seconds. Snapshot:
+Relaunch the legacy app. Star `02_starred.jpg`. On `03_album_and_crop.jpg` add caption `CAPTION_MARKER_XYZ`, apply a 50% center crop, and add it to a new album named `ALBUM_MARKER_777` (also add `02_starred.jpg`). Exit cleanly, wait 3 seconds. Snapshot:
 
 ```bash
 cp -r "$LEGACY_APPDATA/Legacy2/db3" "$HOME/tmp/snap_1_mutated_db3"
@@ -205,7 +205,7 @@ cargo test -p fotella-legacy -- --nocapture
 
 ### Second run (idempotence)
 
-All SQLite writes use deterministic keys (`(folder_path, filename)` for media items, `contact_id` for people, `legacy_token` for albums) via `INSERT ... ON CONFLICT DO UPDATE`. Every migrated item records `legacy_source_hash` and `modified_in_fotella: bool`. On a second run: if `modified_in_fotella == false` the row is updated in place to match the legacy photo manager; if true, fotella's user edits win and are never clobbered by stale the legacy photo manager data. No duplicate albums, face boxes, or keywords are inserted.
+All SQLite writes use deterministic keys (`(folder_path, filename)` for media items, `contact_id` for people, `legacy_token` for albums) via `INSERT ... ON CONFLICT DO UPDATE`. Every migrated item records `legacy_source_hash` and `modified_in_fotella: bool`. On a second run: if `modified_in_fotella == false` the row is updated in place to match the legacy app; if true, fotella's user edits win and are never clobbered by stale legacy app data. No duplicate albums, face boxes, or keywords are inserted.
 
 ### Partial library
 
@@ -213,6 +213,6 @@ All SQLite writes use deterministic keys (`(folder_path, filename)` for media it
 - **Missing or corrupt `.pmp` column:** log `ColumnCountMismatch` and skip only that column. If a structural join column is corrupt, fall back to the legacy sidecar authority for all folders on disk.
 - **Orphan `.pmp` rows (photo deleted on disk):** do not insert ghost rows; increment `orphan_pmp_rows`.
 
-### Library actively in use by the legacy photo manager
+### Library actively in use by the legacy app
 
-The legacy photo manager writes `imagedata_*.pmp` non-atomically (each column is a separate file; a mid-flush read yields mismatched element counts). Detection in `preflight_check`: attempt an exclusive non-blocking lock on `catdata_token.pmp` and `imagedata_uid64.pmp`; check for any `.pmp` mtime within the last 3 seconds; read all `imagedata_*.pmp` 20-byte headers and assert an identical element count, retrying once after 500ms. If locks fail or counts stay divergent, abort before the SQLite transaction and return `Err(MigrationError::DatabaseLocked(db3_dir))`, telling the user to close the legacy photo manager first.
+The legacy app writes `imagedata_*.pmp` non-atomically (each column is a separate file; a mid-flush read yields mismatched element counts). Detection in `preflight_check`: attempt an exclusive non-blocking lock on `catdata_token.pmp` and `imagedata_uid64.pmp`; check for any `.pmp` mtime within the last 3 seconds; read all `imagedata_*.pmp` 20-byte headers and assert an identical element count, retrying once after 500ms. If locks fail or counts stay divergent, abort before the SQLite transaction and return `Err(MigrationError::DatabaseLocked(db3_dir))`, telling the user to close the legacy app first.

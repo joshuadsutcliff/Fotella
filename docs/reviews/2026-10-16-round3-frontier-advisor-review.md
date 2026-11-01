@@ -31,7 +31,7 @@ While the code compiles, lints cleanly, and passes 96 unit tests, accepting Roun
 
 Advancing directly to pixel-level tuning maths, export pipelines, and print layouts right now builds high-complexity features on top of unverified foundations. Before or alongside any pixel math, Round 4 must first close the open verification debt:
 
-1. **Ground-Truth Legacy Sidecar Capture:** Kiro has flagged twice that the lossless legacy sidecar parser/writer has never been tested against a real file written by the legacy photo manager 3.9. Since the legacy photo manager already runs under Wine on the host (proven in Iteration 1 when generating `.pmp` files), continuing to build legacy sidecar mutation features (`LosslessIni::remove` and `[fotella.edit:<file>]`) without a real legacy-app-generated fixture is an unnecessary risk.
+1. **Ground-Truth Legacy Sidecar Capture:** Kiro has flagged twice that the lossless legacy sidecar parser/writer has never been tested against a real file written by version 3.9 of the legacy photo manager. Since the legacy app already runs under Wine on the host (proven in Iteration 1 when generating `.pmp` files), continuing to build legacy sidecar mutation features (`LosslessIni::remove` and `[fotella.edit:<file>]`) without a real legacy-app-generated fixture is an unnecessary risk.
 2. **EXIF Orientation and Worker Pool Consolidation:** Export and editing pipelines depend heavily on authoritative EXIF orientation and background job scheduling. If `fotella-edit` and the exporter are built before unifying the thumbnail/image decode path and fixing LIFO/cancellation in the worker pool, Round 4 will create a third divergent image-loading path.
 3. **Migration and Face Gate Stagnation:** Part 1 (library migration) and Part 2 (face-name mapping) remain unimplemented and unproven in code. Delaying them while building print and export leaves the core legacy-app-replacement promise unfulfilled.
 
@@ -41,17 +41,17 @@ Advancing directly to pixel-level tuning maths, export pipelines, and print layo
 
 None of these checks can be settled by reading agent reports; each requires running commands on the host machine.
 
-### Rank 1: Generate and Round-Trip a Real the legacy photo manager 3.9 legacy sidecar (Host Execution Required)
-* **Why:** Settles Kiro's two-round warning and proves that `fotella-catalog`'s lossless parser and `fotella-edit`'s `[fotella.edit:<file>]` section do not corrupt or get wiped by real the legacy photo manager 3.9 sidecar expectations (such as line endings, section ordering, or encoding).
+### Rank 1: Generate and Round-Trip a Real legacy app 3.9 legacy sidecar (Host Execution Required)
+* **Why:** Settles Kiro's two-round warning and proves that `fotella-catalog`'s lossless parser and `fotella-edit`'s `[fotella.edit:<file>]` section do not corrupt or get wiped by real legacy app 3.9 sidecar expectations (such as line endings, section ordering, or encoding).
 * **What to run on the host:**
-  1. Run the legacy photo manager 3.9 under Wine against a disposable folder containing 3 JPEGs, apply a star, a caption, a crop, and a rotation in the legacy photo manager, and exit the legacy photo manager cleanly so it flushes legacy sidecar.
+  1. Run the legacy app 3.9 under Wine against a disposable folder containing 3 JPEGs, apply a star, a caption, a crop, and a rotation in the legacy app, and exit the legacy app cleanly so it flushes legacy sidecar.
   2. Copy that real legacy sidecar into `fotella-catalog/tests/fixtures/real_legacy_39.ini`.
   3. Run a byte-exact round-trip test and an edit-injection test:
 ~~~bash
 cargo test -p fotella-catalog --test real_ini_roundtrip
 cargo test -p fotella-edit --test ini_persistence
 ~~~
-  4. Re-open the legacy photo manager 3.9 under Wine against the folder after `fotella-edit` writes `[fotella.edit:<file>]` and confirm the legacy photo manager does not strip the section or fail to parse the file.
+  4. Re-open the legacy app 3.9 under Wine against the folder after `fotella-edit` writes `[fotella.edit:<file>]` and confirm the legacy app does not strip the section or fail to parse the file.
 
 ### Rank 2: Independent Reproduction of Thumbnail Cache Timings and Corruption Recovery (Host Execution Required)
 * **Why:** Settles the self-reported 83 to 100 ms warm load vs. 1834 ms cold load, and verifies that "corrupt cache deleted and rebuilt" actually happens safely without panicking or deleting unrelated files.
@@ -92,8 +92,8 @@ cargo tree -p fotella-agent
 
 ## 4. Claims Presented as Settled That Are Actually Unsettled
 
-1. **"Lossless legacy sidecar reader/writer" and "the legacy photo manager's own key grammar is never overwritten":**
-   * **Reality:** Unsettled. It is only proven lossless against a synthetic fixture reconstructed from strings in the legacy app's executable. Furthermore, it is unproven how the legacy photo manager 3.9 behaves when it encounters an alien `[fotella.edit:<file>]` section during its own legacy sidecar rewrite cycle (inference: the legacy photo manager may either preserve unknown sections or garbage-collect sections that do not correspond to a filename on disk or a known `[.album:...]` header).
+1. **"Lossless legacy sidecar reader/writer" and "the legacy app's own key grammar is never overwritten":**
+   * **Reality:** Unsettled. It is only proven lossless against a synthetic fixture reconstructed from strings in the legacy app's executable. Furthermore, it is unproven how the legacy app 3.9 behaves when it encounters an alien `[fotella.edit:<file>]` section during its own legacy sidecar rewrite cycle (inference: the legacy app may either preserve unknown sections or garbage-collect sections that do not correspond to a filename on disk or a known `[.album:...]` header).
 2. **"index flushed every 256 inserts, a corrupt cache deleted and rebuilt":**
    * **Reality:** Unsettled as a durability guarantee. Flushing the index only every 256 inserts means an application close or crash at insert 255 loses up to 255 cached entries or leaves orphan thumbnail blobs on disk that are unreferenced by the index unless a clean shutdown hook flushes the remainder.
 3. **"The round is committed" as an indicator of integrated health:**

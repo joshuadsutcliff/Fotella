@@ -3,7 +3,7 @@
 **Revised 2026-10-17 against real screen captures.** The first version of this document was written from
 Google's legacy app's Getting Started Guide. That guide is a reasonable approximation and it is wrong in places. The
 authority is now the legacy photo manager 3.9 itself: twenty captures of the running program at
-the screenshots in the reverse-engineering dossier in the vault, taken from the legacy photo manager 3.9 under Wine on this host on 2026-10-17 and
+the screenshots in the reverse-engineering dossier in the vault, taken from the legacy app 3.9 under Wine on this host on 2026-10-17 and
 indexed in `INDEX.md` there. Where this document and a capture disagree, the capture wins.
 
 What the guide got wrong, recorded so nobody re-derives it: the menu bar is eight menus, not five. The toolbar
@@ -11,10 +11,10 @@ is navigation and filtering, not Slideshow, Timeline and Gift CD. The Edit scree
 sidebar, not the right, and the right side is the adjustment panel for whichever tool is open. The caption field
 lives in the bottom status bar, not under the photo. Basic Fixes also contains Retouch, Text and Edit in Picnik.
 
-The point of matching the legacy photo manager is not nostalgia. Its layout is a solved information architecture, and matching it
+The point of matching the legacy app is not nostalgia. Its layout is a solved information architecture, and matching it
 makes every test comparison meaningful.
 
-The accepted desktop quality-of-life set and modern additions are recorded in [the 2026-10-26 spec](2026-10-26-desktop-quality-of-life-spec.md). This document remains the legacy photo manager 3.9 parity authority.
+The accepted desktop quality-of-life set and modern additions are recorded in [the 2026-10-26 spec](2026-10-26-desktop-quality-of-life-spec.md). This document remains the legacy app 3.9 parity authority.
 
 ## Scale, alignment and sizing
 
@@ -27,7 +27,7 @@ guesses, and every one of them is a ratio rather than a fixed pixel count so it 
 **Corrected 2026-10-17.** The first version of this table was wrong twice, and both errors came from measuring
 the wrong thing. The "menu bar plus toolbar" figure of 105 px was the height of the `library-toolbar.png` crop,
 which begins at the top of the SCREEN and therefore includes the macOS menu bar and the window title bar. The
-The legacy photo manager bands themselves are 19 px of menu bar and 39 px of toolbar, 58 in total. And the bottom band is 115 px
+The legacy app bands themselves are 19 px of menu bar and 39 px of toolbar, 58 in total. And the bottom band is 115 px
 in total, not 115 px of facts strip: a thin facts strip of about 18 px over a tray row of about 95 px. Credit to
 the implementing agent for catching both against the capture.
 
@@ -68,7 +68,7 @@ Rules that follow from those numbers, and that a fixed layout gets wrong:
 
 ## Palette
 
-Josh, 2026-10-17: "The palette should match the legacy photo manager."
+Josh, 2026-10-17: "The palette should match the legacy app."
 
 The captures show a pale grey interface, not a dark one: a light grey canvas, white or very light grey panels, a
 blue selection highlight, a muted blue strip, and green primary action buttons (Share). Sample the exact values
@@ -183,7 +183,7 @@ the 2560 by 1440 reference, 11 percent of the width, clamped 240 to 420 px. An e
 here was wrong against that table; the table wins.
 
 At the top, five tabs as icons with labels, in a horizontal tab row. Three carry content; the last two are
-The legacy photo manager's further effects pages and render disabled until their engines exist:
+The legacy app's further effects pages and render disabled until their engines exist:
 
 1. **Basic Fixes**
 2. **Tuning**

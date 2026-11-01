@@ -330,7 +330,7 @@ fn on_off(v: &str) -> Result<bool, String> {
     }
 }
 
-/// The Edit screen's sidebar tabs that have content. the legacy photo manager 3.9 shows two
+/// The Edit screen's sidebar tabs that have content. The legacy app 3.9 shows two
 /// more effects pages after these; fotella draws them disabled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EditTab {

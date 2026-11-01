@@ -1,7 +1,7 @@
 //! Every size the shell and the Edit screen draw with, computed once per
 //! resize from the window and the display.
 //!
-//! The reference geometry is the legacy photo manager 3.9 at 2560x1440, measured off the
+//! The reference geometry is the legacy app 3.9 at 2560x1440, measured off the
 //! captures in the reverse-engineering dossier in the vault. Each band is a
 //! share of the window, clamped so a small laptop window never collapses a
 //! band and a large display never makes one cartoonish. Type comes in four

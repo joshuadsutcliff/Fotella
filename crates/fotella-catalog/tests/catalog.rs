@@ -36,9 +36,9 @@ use fotella_catalog::{CatalogIndex, LosslessIni, ScanOptions, Scanner};
 use std::fs;
 use std::io::Write;
 
-/// A realistic the legacy app sidecar, CRLF line endings as the legacy app writes under Windows.
+/// A realistic legacy app sidecar, CRLF line endings as the legacy app writes under Windows.
 /// Contains modelled keys AND keys this crate has no accessor for:
-///   - `redo`, `moddate`, `backuphash` (real the legacy app keys we do not model)
+///   - `redo`, `moddate`, `backuphash` (real legacy app keys we do not model)
 ///   - `IIDLIST_...` album membership (modelled only as opaque)
 ///   - `fotella_future_key` (a key a later version might add)
 ///   - `thirdparty.tool.marker` (something another tool wrote)
@@ -46,7 +46,7 @@ use std::io::Write;
 /// If any of these survive a parse+write unchanged, unknown-key fidelity holds.
 ///
 /// NOTE on `caption=Alfama rooftops` below: this is a synthetic stress key, not
-/// a faithful model of real JPEG behaviour. the legacy app does not write `caption=` to
+/// a faithful model of real JPEG behaviour. The legacy app does not write `caption=` to
 /// a JPEG's sidecar; it embeds the caption in the image as XMP/IPTC and writes
 /// `backuphash=` to the sidecar instead (see the file-level caption caveat and
 /// the real legacy-sidecar fixtures, since deleted). The line is kept so the
@@ -188,7 +188,7 @@ fn scanner_indexes_photos_in_place_and_honours_exclusions() {
     write_file(&root.join("notes.txt"), b"ignore me");
     fs::create_dir(root.join("sub")).unwrap();
     write_file(&root.join("sub/b.PNG"), b"png bytes");
-    // A the legacy app scratch dir that must be pruned.
+    // A legacy app scratch dir that must be pruned.
     fs::create_dir(root.join("#db3")).unwrap();
     write_file(
         &root.join("#db3/imagedata_token.pmp"),

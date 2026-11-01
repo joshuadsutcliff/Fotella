@@ -2,7 +2,7 @@
 //!
 //! # Why not a generic INI crate
 //!
-//! the legacy app's per-folder sidecar is INI-shaped but order-, comment- and
+//! The legacy app's per-folder sidecar is INI-shaped but order-, comment- and
 //! unknown-key-sensitive. The RE dossier
 //! (the reverse-engineering dossier in the vault,
 //! section 5) shows the live format: an `[encoding]` header with `utf8=1`, a
@@ -51,7 +51,7 @@ pub enum Line {
     },
     /// A blank line (possibly containing whitespace), preserved verbatim.
     Blank(String),
-    /// A comment line. the legacy app itself does not emit these, but third-party
+    /// A comment line. The legacy app itself does not emit these, but third-party
     /// tools and hand edits do, so we keep them. `;` and `#` lead comments.
     Comment(String),
 }
@@ -87,7 +87,7 @@ impl<'a> Section<'a> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LosslessIni {
     lines: Vec<Line>,
-    /// Line terminator observed on read, reused on write. the legacy app under Windows
+    /// Line terminator observed on read, reused on write. The legacy app under Windows
     /// writes CRLF; we honour whatever we saw so a round-trip is byte-exact.
     newline: Newline,
     /// Whether the input ended with a trailing newline.
@@ -395,7 +395,7 @@ impl LosslessIni {
     /// of a section whose body carries no entries, so it never touches a
     /// section that still holds keys, and it leaves comments, blank lines and
     /// every other section untouched. A section that still has any `Entry` is
-    /// left alone, so this can never drop a the legacy app section with keys in it.
+    /// left alone, so this can never drop a legacy app section with keys in it.
     pub fn remove_section_if_empty(&mut self, section: &str) -> bool {
         // Locate the header and the half-open body range [header+1, end).
         let mut header: Option<usize> = None;

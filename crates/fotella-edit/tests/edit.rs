@@ -211,7 +211,7 @@ fn parse_rejects_out_of_bounds_and_garbage() {
     assert!(Op::parse(OpKind::Rotate, "rotate(x)").is_err());
 }
 
-/// A realistic the legacy app sidecar carrying the legacy app's own keys plus an unknown key.
+/// A realistic legacy app sidecar carrying the legacy app's own keys plus an unknown key.
 /// CRLF, as the legacy app writes under Windows. The edit round-trip must never touch
 /// any of these lines.
 const SIDECAR: &str = "\

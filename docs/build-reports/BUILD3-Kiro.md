@@ -24,7 +24,7 @@ Built from an empty stub into three modules, depending only on `fotella-catalog`
 
 - `op.rs`: the seven operations the design names, as data with local bounds. Rotate (90-degree steps), Crop (normalised `[0,1]` rect, resolution independent so it survives into a thumbnail, matching the legacy photo manager's `rect64` fixed point), Straighten `[-45,45]`, Exposure `[-5,5]` stops, Contrast `[0,2]`, WhiteBalance `[-100,100]`, Saturation `[0,2]`, each with an identity value. `Bounds::check` rejects out-of-range and non-finite values naming the op and the bound; `Bounds::clamp` collapses NaN to identity. Nothing here touches a pixel: the stack is a description, so the same stack can drive a full render, a thumbnail, or an AI preview, and is bounds-checkable one field at a time (design section 9). Each op serialises to a compact value string and parses back with validation.
 - `record.rs`: `EditStack` holds at most one op per kind in canonical pipeline order (geometry then tone/colour), so two stacks with the same ops compare equal regardless of set order. `set(op)` validates, replaces in place, and returns an `Applied { op, previous }` record carrying the original value it replaced. That is the "record of what was applied and what the original values were": `restore(&applied)` undoes losslessly by writing the stored prior value back, no inverse maths. Setting an op to its identity clears the slot, so reset leaves no residue.
-- `sidecar.rs`: the durability path. `write_stack`/`read_stack` round-trip the stack through catalog's lossless `LosslessIni`, under a dedicated `[fotella.edit:<filename>]` section with fotella's own keys, kept out of the legacy photo manager's `[<filename>]` section so the legacy photo manager's `rotate`/`crop`/`filters` grammar is never overwritten. Clearing the stack removes only fotella keys and leaves the legacy photo manager keys and unknown keys exactly as found.
+- `sidecar.rs`: the durability path. `write_stack`/`read_stack` round-trip the stack through catalog's lossless `LosslessIni`, under a dedicated `[fotella.edit:<filename>]` section with fotella's own keys, kept out of the legacy app's `[<filename>]` section so the legacy app's `rotate`/`crop`/`filters` grammar is never overwritten. Clearing the stack removes only fotella keys and leaves the legacy app keys and unknown keys exactly as found.
 
 ## Commands and results
 
@@ -43,13 +43,13 @@ cargo clippy -p fotella-catalog -p fotella-edit -p fotella-image -p fotella-thum
 cargo build --workspace           -> Finished (clean)
 ```
 
-Catalog gained 3 prune tests on top of the 8 from round 2. Edit has 13 covering bounds enforcement, NaN/clamp, crop validation, the applied-record/restore undo, identity-clears-slot, canonical order, value round-trip, and three sidecar tests: a byte-exact no-op on an empty stack, the legacy photo manager and unknown keys surviving a write, and clearing removing only fotella keys.
+Catalog gained 3 prune tests on top of the 8 from round 2. Edit has 13 covering bounds enforcement, NaN/clamp, crop validation, the applied-record/restore undo, identity-clears-slot, canonical order, value round-trip, and three sidecar tests: a byte-exact no-op on an empty stack, the legacy app and unknown keys surviving a write, and clearing removing only fotella keys.
 
 The `cargo build --workspace` prints one note that `block v0.1.6` (a transitive macOS dependency pulled in by another crate's tree, not mine) will be rejected by a future rustc. It is a note, not an error, and the workspace builds.
 
 ## What I could not determine
 
-- No real legacy sidecar exists on disk to diff against (the round 2 finding stands: the Wine run was stopped before a sidecar was written). The round-trip property holds for arbitrary content regardless, but I have not validated against a sidecar the legacy photo manager itself wrote.
+- No real legacy sidecar exists on disk to diff against (the round 2 finding stands: the Wine run was stopped before a sidecar was written). The round-trip property holds for arbitrary content regardless, but I have not validated against a sidecar the legacy app itself wrote.
 - The edit model is pure data. Applying it to float pixels is the RAW/float pipeline's job (design section 6), not started here. White balance is modelled as a single temperature shift, not tint; extend when the pipeline lands.
 
 ## For the next agent

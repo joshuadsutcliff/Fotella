@@ -1,4 +1,4 @@
-//! The library window, laid out as the legacy photo manager 3.9's: a menu bar, a toolbar, a
+//! The library window, laid out as the legacy app 3.9's: a menu bar, a toolbar, a
 //! body of the folder rail beside the thumbnail grid, and the bottom status
 //! bar. Double-clicking a photo swaps the toolbar and the body for the Edit
 //! screen; the menu bar and the status bar stay. The library bands are drawn
@@ -16,7 +16,7 @@
 //! and step through the shown photos in the Edit screen. Escape, or Back to
 //! Library, returns to the grid.
 //!
-//! Most the legacy app controls have no engine behind them yet. They are drawn
+//! Most legacy app controls have no engine behind them yet. They are drawn
 //! disabled, with the reason on hover, never enabled and inert. Thumbnails and full images are decoded by a [`Loader`] on
 //! worker threads; this module only turns finished pixels into GPU handles.
 //!
@@ -632,7 +632,7 @@ enum SmokeStep {
     AllThumbs,
 }
 
-/// The menu bar's menus, left to right, as the legacy photo manager 3.9 has them.
+/// The menu bar's menus, left to right, as the legacy app 3.9 has them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MenuId {
     File,
@@ -1155,7 +1155,7 @@ enum Message {
     /// Open a menu, or close the open one.
     Menu(Option<MenuId>),
     /// The pointer entered a menu-bar title: with another menu open, that
-    /// title's menu opens in its place, as the legacy photo manager 3.9's system menus do.
+    /// title's menu opens in its place, as the legacy app 3.9's system menus do.
     MenuHover(MenuId),
     /// A scripted `wait=` has run its time.
     ScriptWake,
@@ -1287,7 +1287,7 @@ struct Gallery {
     folders: Vec<Folder>,
     /// Entry index to folder index.
     folder_of: Vec<usize>,
-    /// The folder selected in the left panel, if one is. the legacy app scrolls the
+    /// The folder selected in the left panel, if one is. The legacy app scrolls the
     /// grid to it; it never narrows what the grid shows.
     folder: Option<usize>,
     search: String,

@@ -37,14 +37,14 @@ layered on top, and the tests assert byte-exact round tripping.
 The photos and their sidecars are the truth. The index exists for query speed and may be deleted at any
 time. This is why nothing irreplaceable is ever written to it.
 
-## 6. Read the legacy photo manager's format, never write it
+## 6. Read the legacy app's format, never write it
 
 Reading a dead format is a migration path. Writing it is a commitment to it. `.pmp` write support is
 deliberately out of scope.
 
 ## 7. The on-disk count is raw, proven not assumed
 
-Settled against 25 real files written by the legacy photo manager itself, because a misread would silently double or halve
+Settled against 25 real files written by the legacy app itself, because a misread would silently double or halve
 every column, and because the alternative was shipping a guess.
 
 ## 8. AI is additive and off by default

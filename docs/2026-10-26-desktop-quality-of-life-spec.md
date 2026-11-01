@@ -14,7 +14,7 @@ The five deferred cuts are excluded from the accepted set. Five already-built fe
 
 | ID | Feature | Corrected status | Scope or remaining work |
 |---|---|---|---|
-| A1 | Switch between open top menus on hover | Parity defect | Repair to match the legacy photo manager 3.9. See the mechanism below. |
+| A1 | Switch between open top menus on hover | Parity defect | Repair to match the legacy app 3.9. See the mechanism below. |
 | A2 | Keyboard traversal of menus | ABSENT | Focus with Alt or F10; traverse titles and items with arrows; activate with Enter and close with Escape. |
 | A3 | Shortcut column in menu items | PARTIAL | Inline shortcut text exists. Add a right-aligned column and bind the shortcuts to working commands. |
 | A4 | Toggle marks | PRESENT | Toggles show a mark. Full Screen is the remaining exception. |
@@ -100,7 +100,7 @@ Seven items appear in all three proposed orders and six more appear in two. Thei
 
 ## Legacy parity repair: A1 menu hover
 
-The legacy photo manager 3.9 switches menus on hover. `A1` is a parity repair against the captures, not a modern departure. Keep the click binding and add a distinct `Message::MenuHover(MenuId)`. Its update arm sets `self.menu = Some(id)` only when a menu is already open, the target differs from the open title, and the target is not the toolbar settings gear. Each menu title gets a `mouse_area` whose `on_enter` emits this message. Reusing `Message::Menu(Some(id))` is incorrect because that click message toggles the same title closed.
+The legacy app 3.9 switches menus on hover. `A1` is a parity repair against the captures, not a modern departure. Keep the click binding and add a distinct `Message::MenuHover(MenuId)`. Its update arm sets `self.menu = Some(id)` only when a menu is already open, the target differs from the open title, and the target is not the toolbar settings gear. Each menu title gets a `mouse_area` whose `on_enter` emits this message. Reusing `Message::Menu(Some(id))` is incorrect because that click message toggles the same title closed.
 
 The click-away layer doubt is closed by measurement. It was recorded here as open because the sandbox blocked the iced registry and hover starvation could not be tested. The increment one build tested it against the running application with a real pointer: the layer stays above the titles and hovering a different title still switches the open menu, so the below-the-bar arrangement was not needed. Clicking the open title still closes it.
 

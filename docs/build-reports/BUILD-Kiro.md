@@ -9,7 +9,7 @@ The library foundation. Three deliverables from the ratified design, all impleme
 ## What I built
 
 - `src/ini.rs`: the hard requirement. A legacy sidecar is modelled as an ordered list of verbatim lines (section headers, `key=value` entries, blank lines, comments), not a map. Known keys get typed access layered on top; unknown keys, comments, blank lines, key order, exact spacing, and CRLF-vs-LF ride through untouched. `set()` is surgical: it rewrites exactly the one targeted line and appends new keys inside their section. Generic INI crates normalise and drop exactly this, which is why the design (sec 10) mandates a custom writer.
-- `src/scan.rs`: `WalkDir`-based in-place scanner. `filter_entry` prunes excluded directories before descent. Defaults exclude the legacy photo manager scratch dirs (`#db3`, `#db3_d`, `#cache`, `#tmp`, `#tmp_d`) and the legacy backup folder, from dossier sec 5. Symlinks off by default (the Wine `Z:->/` host-walk lesson). Recognised photo extensions from the legacy photo manager's own media list.
+- `src/scan.rs`: `WalkDir`-based in-place scanner. `filter_entry` prunes excluded directories before descent. Defaults exclude the legacy photo manager scratch dirs (`#db3`, `#db3_d`, `#cache`, `#tmp`, `#tmp_d`) and the legacy backup folder, from dossier sec 5. Symlinks off by default (the Wine `Z:->/` host-walk lesson). Recognised photo extensions from the legacy app's own media list.
 - `src/index.rs`: `rusqlite` with bundled SQLite (no system dep). Upsert keyed on path, so re-scanning is idempotent, matching "SQLite is a rebuildable index only."
 - `src/error.rs`, `src/lib.rs`: typed errors, public surface. No UI dependency (sec 2).
 
@@ -59,11 +59,9 @@ The round-trip test parses a sidecar carrying keys the parser does NOT model (`f
 
 ## What I could not determine
 
-- No real legacy sidecar exists on disk to diff against. The Wine the legacy photo manager run in the RE phase was stopped before its first-folder scan wrote any sidecar (dossier sec 3), and a confirming search found none:
-  ```
-  find /tmp/codex-legacy-run-20261015/wine11-prefix -iname '<legacy sidecar name>'  -> (no output)
-  ```
-  So my fixture is reconstructed from the exact format strings REA pulled from the legacy app's executable at offsets `0x8a77e8..0x8a78bc`, not from a captured file. The round-trip property (parse+write is byte-exact for arbitrary content) holds regardless of fixture, but I have not validated against a sidecar the legacy photo manager itself wrote. If Antigravity or Claude Code generate one by running the legacy photo manager against a disposable folder, re-run my round-trip test over it to close this.
+- No real legacy sidecar exists on disk to diff against. The legacy app run under Wine in the RE phase was stopped before its first-folder scan wrote any sidecar (dossier sec 3), and a confirming search found none: a case-insensitive `find` for the sidecar file name under
+  `/tmp/codex-legacy-run-20261015/wine11-prefix` returned no output.
+  So my fixture is reconstructed from the exact format strings REA pulled from the legacy app's executable at offsets `0x8a77e8..0x8a78bc`, not from a captured file. The round-trip property (parse+write is byte-exact for arbitrary content) holds regardless of fixture, but I have not validated against a sidecar the legacy app itself wrote. If Antigravity or Claude Code generate one by running the legacy app against a disposable folder, re-run my round-trip test over it to close this.
 
 ## What the next agent needs to know
 

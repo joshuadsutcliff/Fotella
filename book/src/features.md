@@ -38,7 +38,7 @@ What a photo manager is expected to have now and the legacy photo manager never 
 
 ## 3. The AI layer, optional and off by default
 
-The legacy photo manager could not have had this. It is the one genuinely new capability.
+The legacy app could not have had this. It is the one genuinely new capability.
 
 The rule that governs all of it: **AI is additive.** With every model disabled and every network
 connection refused, fotella is still a complete photo manager. AI produces suggestions and reviewable

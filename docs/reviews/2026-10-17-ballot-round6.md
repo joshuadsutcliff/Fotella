@@ -71,8 +71,8 @@ ITEM 3. Export carries EXIF and XMP but not IPTC (APP13) or ICC colour profiles.
 round trip can shift colours, and press-style captions are lost.
 ITEM 4. Grid thumbnails do not show edits. The lightbox preview and the export do, so the grid shows the
 uncorrected photo next to a corrected one.
-ITEM 5. Nobody has verified whether the legacy photo manager 3.9 itself tolerates an LF sidecar: does it parse one, rewrite it,
-or discard it. The legacy photo manager runs under Wine on this machine and we already drive it, so it is testable. This matters
+ITEM 5. Nobody has verified whether the legacy app 3.9 itself tolerates an LF sidecar: does it parse one, rewrite it,
+or discard it. The legacy app runs under Wine on this machine and we already drive it, so it is testable. This matters
 only for files a third party wrote, since fotella now always writes CRLF.
 ITEM 6. An album export failure path is proven by unit test but not by a headless run, and nobody has tried a
 real camera JPEG (fixtures carry real EXIF and XMP segments but not maker notes or a GPS block).
@@ -198,17 +198,17 @@ date: 2026-10-17
 ## Q1: Priority Ranking by Damage to Library and User Trust
 1. **Item 1 (Recursive export ingestion)** is catastrophic because it actively pollutes the user's photo directory, shifts catalog indices on re-scan, and causes exponential file duplication (`beach-fotella-fotella.jpg`) on repeated album exports.
 2. **Item 3 (Missing ICC/IPTC on export)** silently corrupts colors for any wide-gamut (Display P3 / AdobeRGB) camera or phone photo when re-encoded without its APP2 ICC profile, which destroys trust in an image editor's export pipeline.
-3. **Item 4 (Unedited grid thumbnails)** breaks the primary the legacy photo manager mental model where non-destructive edits appear live across the library grid.
+3. **Item 4 (Unedited grid thumbnails)** breaks the primary legacy app mental model where non-destructive edits appear live across the library grid.
 4. **Item 2 (Ephemeral strip marks)** silently drops a user's privacy settings across app restarts, risking accidental GPS/EXIF leakage on a later album export.
 5. **Item 6 (Real camera JPEG with MakerNotes/GPS + headless failure test)** risks unhandled parser edge cases on real-world photos.
-6. **Item 5 (the legacy photo manager 3.9 LF tolerance)** has near-zero user impact now that fotella writes CRLF by default.
+6. **Item 5 (the legacy app 3.9 LF tolerance)** has near-zero user impact now that fotella writes CRLF by default.
 
 **Q1: 1 > 3 > 4 > 2 > 6 > 5. Fix Item 1 first because it actively mutates and pollutes the user's watched filesystem and breaks index stability on every export.**
 
 ---
 
 ## Q2: Fixing Recursive Export Ingestion (Item 1)
-Never write exports back into the scanned source folder and never filter files by magic filename substrings (`-fotella.jpg`), because filename filtering hides legitimate files if a user renames them and dumping exports beside originals clutters the source tree. Just as original the legacy photo manager exported to a dedicated `the legacy photo manager Exports/<Album or Folder Name>/` directory outside the watched folder (or an explicit user-chosen output directory) while the scanner also skips any subfolder containing a `.fotella-export` marker file if the user chooses a subfolder inside a watched root.
+Never write exports back into the scanned source folder and never filter files by magic filename substrings (`-fotella.jpg`), because filename filtering hides legitimate files if a user renames them and dumping exports beside originals clutters the source tree. Just as original legacy app exported to a dedicated `the legacy app Exports/<Album or Folder Name>/` directory outside the watched folder (or an explicit user-chosen output directory) while the scanner also skips any subfolder containing a `.fotella-export` marker file if the user chooses a subfolder inside a watched root.
 
 **Q2: Export to a dedicated target directory outside the source folder by default (e.g., an `Exports/<FolderName>/` destination), plus write a `.fotella-ignore` / `.fotella-export` sentinel file in the export folder that the scanner skips if placed inside a watched tree; reject filename-pattern filtering.**
 
@@ -231,7 +231,7 @@ Shipping `CarryFrom` without carrying the ICC color profile (JPEG `APP2` `ICC_pr
 ## Q5: Gate Status of Items 4, 5, and 6
 * **Item 6 (Real camera JPEG fixture with GPS + MakerNotes):** Must close in Round 6 alongside the export hardening, because testing `Strip` and `CarryFrom` without a real GPS/MakerNote/ICC JPEG leaves the core Round 5 feature unproven against actual cameras.
 * **Item 4 (Edited grid thumbnails):** Should be a dedicated UI/cache round immediately after export is sealed, not mixed into the export bugfix round, so it does not block starting Round 6.
-* **Item 5 (the legacy photo manager 3.9 LF sidecar test):** Can wait indefinitely or be dropped; fotella already emits CRLF on all new files, and preserving existing LF in already-LF files changes nothing for the legacy photo manager.
+* **Item 5 (the legacy app 3.9 LF sidecar test):** Can wait indefinitely or be dropped; fotella already emits CRLF on all new files, and preserving existing LF in already-LF files changes nothing for the legacy app.
 
 **Q5: Item 6 must close in Round 6 as part of sealing export; Item 4 waits for the next UI/thumbnail round; Item 5 does not matter and can wait indefinitely.**
 

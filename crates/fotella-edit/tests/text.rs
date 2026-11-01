@@ -7,10 +7,10 @@ use fotella_edit::{
     OpKind, TextAlign, TextBox,
 };
 
-/// The record the legacy photo manager 3.9 wrote for case 5 of the 2026-10-20 capture.
+/// The record the legacy app 3.9 wrote for case 5 of the 2026-10-20 capture.
 const CASE_5: &str = "1;139;12;Hello Legacy;Andale Mono;0.151423,0.270512,0.055556,5.733205;v1,4284678174,4278190080,128.000000,1.000000,0.000000,0.468750,700,0,49152;;";
 
-/// The record the legacy photo manager 3.9 wrote for case 6: 96 pt, running off the frame.
+/// The record the legacy app 3.9 wrote for case 6: 96 pt, running off the frame.
 const CASE_6: &str = "1;177;49;OVERFLOW TEST THIS STRING RUNS OFF THE FRAME EDGE;Andale Mono;-1.532812,0.721979,0.266667,0.000000;v1,4284678174,4278190080,128.000000,1.000000,0.000000,0.468750,700,0,49152;;";
 
 const NO_SUCH_FAMILY: &str = "Fotella No Such Family 7f3a";

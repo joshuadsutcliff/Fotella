@@ -745,7 +745,7 @@ impl TextAlign {
 /// fill and outline colours as ARGB, the outline width as a fraction of the
 /// font size, the numeric weight and the line alignment. A size of `pt` points
 /// draws an em of `pt / 360` of the image's longer side, the same scale the
-/// decoded the legacy app record uses, so a preview and a full-size export agree.
+/// decoded legacy app record uses, so a preview and a full-size export agree.
 ///
 /// The family is stored exactly as chosen. A family the host lacks falls back
 /// at render time and is never rewritten here.

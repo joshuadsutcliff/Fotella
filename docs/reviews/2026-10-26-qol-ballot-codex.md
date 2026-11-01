@@ -20,7 +20,7 @@ E5 means a local, cross-platform Space preview. It does not require a macOS-only
 
 RATIFY-NEEDED: E8's follow-system-appearance clause can introduce a dark theme before the layout spec permits it. `docs/2026-10-17-legacy-ui-layout-spec.md:71-77,291` puts the legacy photo manager's light palette first and defers selectable themes. Split that clause from reduced motion, high contrast, and text scaling, which the council can approve.
 
-COUNCIL-CAN-DECIDE: A6 and A8; B5's sticky and inertial parts, B6's wheel and pinch parts, B7-B10; C2, C4-C6, and C9's survey mode; D1, D6-D8, and D10; E1-E10 apart from E8's theme clause; F1, F3-F4, F6-F7, and F9; G1-G4. These are modern additions or platform conventions. The doctrine authorizes the legacy photo manager's features and behaviour plus modern work at `Areas/Work/Projects/Fotella/Design/2026-10-20-Fotella-Doctrine.md:15-22`. Items omitted from this list are parity work or close extensions of captured the legacy photo manager behaviour.
+COUNCIL-CAN-DECIDE: A6 and A8; B5's sticky and inertial parts, B6's wheel and pinch parts, B7-B10; C2, C4-C6, and C9's survey mode; D1, D6-D8, and D10; E1-E10 apart from E8's theme clause; F1, F3-F4, F6-F7, and F9; G1-G4. These are modern additions or platform conventions. The doctrine authorizes the legacy app's features and behaviour plus modern work at `Areas/Work/Projects/Fotella/Design/2026-10-20-Fotella-Doctrine.md:15-22`. Items omitted from this list are parity work or close extensions of captured legacy app behaviour.
 
 ## Status falsification
 
@@ -35,7 +35,7 @@ B4 resolves from UNVERIFIED to PARTIAL: arrows and Enter work at `crates/fotella
 
 The current titles bind only `.on_press(Message::Menu(Some(id)))` at `crates/fotella-ui/src/gallery/shell.rs:138-151`. Wrap each existing button in `mouse_area`. Add `.on_enter(Message::Menu(Some(id)))` only when `self.menu.is_some() && self.menu != Some(id)`. Keep the click binding. The different-id guard matters because `gallery.rs:1911-1913` toggles the same menu closed.
 
-Iced 0.14.2 exposes `MouseArea::on_enter` in `iced_widget-0.14.2/src/mouse_area.rs:104-109`. The legacy photo manager captures show the open top menus, shortcut labels, submenus, and context menus. A still capture cannot prove pointer transitions. Josh's observed the legacy photo manager behaviour supplies that part of the parity evidence.
+Iced 0.14.2 exposes `MouseArea::on_enter` in `iced_widget-0.14.2/src/mouse_area.rs:104-109`. The legacy app captures show the open top menus, shortcut labels, submenus, and context menus. A still capture cannot prove pointer transitions. Josh's observed legacy app behaviour supplies that part of the parity evidence.
 
 ## Documentation home
 

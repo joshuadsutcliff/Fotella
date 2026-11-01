@@ -38,10 +38,10 @@ Then one editing-to-export vertical slice. Checks 4, 5, 7 and 8 carry as round 4
 
 ## Open risk on check 1, raised by Fable and not resolvable in the repo
 
-Check 1 requires running the legacy photo manager to confirm the `[fotella.edit:<file>]` section survives the legacy photo manager touching the
-file. The legacy photo manager is discontinued. If no working install is reachable, check 1 can never be satisfied and round 4
-is permanently gated on it. A Windows host or VM with the legacy photo manager 3.9 would satisfy it. This is a question for
-Josh, not for the council: either a the legacy photo manager install is made reachable, or check 1 is redefined to drop the
+Check 1 requires running the legacy app to confirm the `[fotella.edit:<file>]` section survives the legacy app touching the
+file. The legacy app is discontinued. If no working install is reachable, check 1 can never be satisfied and round 4
+is permanently gated on it. A Windows host or VM with the legacy app 3.9 would satisfy it. This is a question for
+Josh, not for the council: either a legacy app install is made reachable, or check 1 is redefined to drop the
 legacy-app-touches-the-file step and keep the byte-compare.
 
 ## Raw ballots
@@ -57,7 +57,7 @@ legacy-app-touches-the-file step and keep the byte-compare.
 
 **ITEM C: AGREE.** The coordinator verified against source that the guard is absent. Refusing or skipping when a root is unavailable or the scanned set is empty covers the catastrophic case, where an unmounted drive wipes every catalogue entry under that root.
 
-**Feasibility check on check 1 (not a vote changer).** Check 1 says the fixture must survive "the legacy photo manager touching the file," which literally requires running the legacy photo manager. The legacy photo manager is discontinued. Confirm a working install exists before making this an entry criterion; a Windows host is fine. If no the legacy photo manager binary is reachable, check 1 can never be satisfied and B becomes a permanent block. If one exists, no change is needed.
+**Feasibility check on check 1 (not a vote changer).** Check 1 says the fixture must survive "the legacy app touching the file," which literally requires running the legacy app. The legacy app is discontinued. Confirm a working install exists before making this an entry criterion; a Windows host is fine. If no legacy app binary is reachable, check 1 can never be satisfied and B becomes a permanent block. If one exists, no change is needed.
 
 ### Sol
 
@@ -91,7 +91,7 @@ With the architectural fork (EXIF orientation bypass), real legacy sidecar fixtu
 
 ## ITEM B: Revised Round 4 Entry Criteria and Single Vertical-Slice Scope
 **VOTE: AGREE**
-Gating Round 4 behind real legacy sidecar round-tripping (including the legacy photo manager preservation of `[fotella.edit:<file>]`), canonical EXIF orientation in `fotella-image` and `fotella-thumb`, and verified host benchmarks resolves every foundational risk while narrowing build scope to one end-to-end editing-to-export vertical slice.
+Gating Round 4 behind real legacy sidecar round-tripping (including the legacy app preservation of `[fotella.edit:<file>]`), canonical EXIF orientation in `fotella-image` and `fotella-thumb`, and verified host benchmarks resolves every foundational risk while narrowing build scope to one end-to-end editing-to-export vertical slice.
 
 ## ITEM C: Prune Hazard Fix as a Round 4 Entry Item
 **VOTE: AGREE**

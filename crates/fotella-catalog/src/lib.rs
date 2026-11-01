@@ -8,7 +8,7 @@
 //! 2. [`index`]: a SQLite index. Per the design the index is a *rebuildable*
 //!    cache, never library truth. Sidecars remain authoritative.
 //! 3. [`ini`]: a lossless legacy sidecar reader and writer. This is the hard
-//!    requirement: it must round-trip a real the legacy app sidecar without losing
+//!    requirement: it must round-trip a real legacy app sidecar without losing
 //!    unknown keys, comments, blank lines or ordering, because generic INI
 //!    crates discard exactly that information.
 //!

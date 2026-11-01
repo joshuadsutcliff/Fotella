@@ -14,10 +14,10 @@
 //! `fotella.edit:<filename>`, one key per operation, using fotella's own
 //! [`OpKind::key`] names. It is kept out of the legacy app's own `[<filename>]` section
 //! deliberately: the legacy app's `rotate`/`crop`/`filters` keys have their own exact
-//! grammar and another tool (or a future the legacy app) may read them, so fotella
+//! grammar and another tool (or a future legacy app) may read them, so fotella
 //! writes its edits beside them rather than over them. A fotella edit is
 //! therefore additive and reversible at the sidecar level too: clearing the
-//! stack removes fotella's keys and leaves any the legacy app keys exactly as found.
+//! stack removes fotella's keys and leaves any legacy app keys exactly as found.
 //!
 //! # The durable undo journal (round-4 decision 1)
 //!
@@ -192,7 +192,7 @@ pub fn read_stack(ini: &LosslessIni, filename: &str) -> Result<EditStack> {
 /// under. The version comes only from the stored keys: both absent or `1`/`1`
 /// is [`StackRecord::V1`], `2`/`2` is [`StackRecord::V2`], anything else is an
 /// error. A v2 record is read from the same op keys, export metadata, undo
-/// journal and redo section as v1, and never seeds the legacy the legacy app text
+/// journal and redo section as v1, and never seeds the legacy app's text
 /// record.
 pub fn read_record(ini: &LosslessIni, filename: &str) -> Result<StackRecord> {
     match read_version(ini, filename)? {
@@ -326,7 +326,7 @@ fn read_edit_stack(ini: &LosslessIni, filename: &str, seed_legacy_text: bool) ->
 /// that record seeds a text op, decoded by [`TextBox::from_legacy_record`].
 /// Once Fotella writes its own record the legacy one is never consulted again,
 /// so deleting the box in Fotella cannot bring it back, and Fotella never
-/// writes, updates or removes the the legacy app key. `textactive=0` means the legacy app had
+/// writes, updates or removes the legacy app key. `textactive=0` means the legacy app had
 /// the text switched off, so nothing is seeded.
 fn legacy_text(ini: &LosslessIni, filename: &str) -> Option<TextBox> {
     let ours = [
@@ -550,7 +550,7 @@ fn write_parts(
     // Do not leave an empty fotella header behind when its last key is gone
     // (for example an undo back to no edits, or an exhausted redo stack). This
     // removes only a fotella section whose body is now empty; a section that
-    // still holds keys, and every the legacy app section, is left untouched.
+    // still holds keys, and every legacy app section, is left untouched.
     ini.remove_section_if_empty(&section_name);
     ini.remove_section_if_empty(&undo_section(filename));
     ini.remove_section_if_empty(&redo_section(filename));

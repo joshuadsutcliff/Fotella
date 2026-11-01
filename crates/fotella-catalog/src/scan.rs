@@ -2,12 +2,12 @@
 //!
 //! The ratified design (section 1) requires that fotella "indexes folders in
 //! place": it records where photos already live and never moves or copies them.
-//! the legacy app itself has a folder exclusion list and scan modes (dossier section
+//! The legacy app itself has a folder exclusion list and scan modes (dossier section
 //! 6); this is the Rust equivalent.
 //!
 //! The scanner walks a root directory, yields every recognised photo with its
 //! size and mtime, and skips any directory whose name is on the exclusion list.
-//! the legacy app's own working directories (`#db3`, `#cache`, `#tmp`) are
+//! The legacy app's own working directories (`#db3`, `#cache`, `#tmp`) are
 //! excluded by default so a migrated library does not index its scratch space
 //! as if it were photos.
 

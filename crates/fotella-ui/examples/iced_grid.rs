@@ -1,6 +1,6 @@
 //! UI toolkit gate spike, iced side.
 //!
-//! A virtualised grid of 50,000 placeholder thumbnails with a the legacy app-style
+//! A virtualised grid of 50,000 placeholder thumbnails with a legacy app-style
 //! zoom slider. `--bench` runs the scripted scroll, zoom and jump phases from
 //! `fotella_ui::bench`, prints `RESULT` lines and exits. `--churn` gives
 //! every newly visible item a fresh texture instead of reusing a small pool.

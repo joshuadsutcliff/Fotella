@@ -1,4 +1,4 @@
-//! The Edit screen, as the legacy photo manager 3.9 draws it in `edit-basic-fixes.png`,
+//! The Edit screen, as the legacy app 3.9 draws it in `edit-basic-fixes.png`,
 //! `edit-tuning.png`, `edit-effects.png` and `edit-filmstrip.png`.
 //!
 //! The navigation band replaces the toolbar: Back to Library on the left, then
@@ -64,7 +64,7 @@ const TUNING: [(&str, OpKind); 3] = [
 const PICKER: &str = "Neutral Color Picker";
 const AUTO_TUNING: (&str, &str) = ("Auto Tuning", "No automatic tuning analysis yet");
 
-/// the legacy photo manager 3.9's fourth and fifth tabs: two more pages of effects.
+/// the legacy app 3.9's fourth and fifth tabs: two more pages of effects.
 const MORE_TABS: [(&str, &str, Glyph); 2] = [
     (
         "Effects 2",

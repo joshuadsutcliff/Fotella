@@ -85,7 +85,7 @@ proposed it or nobody objected, or OPEN, meaning the council must settle it now.
 
 ## 1. Product shape
 
-A native, offline-first photo manager in Rust that mirrors the legacy photo manager's interface and workflow, modernised,
+A native, offline-first photo manager in Rust that mirrors the legacy app's interface and workflow, modernised,
 with an optional AI layer. Josh's framing is explicit: AI is **supplemental**. With every model disabled the
 product must still scan, index, search, edit, export and migrate a legacy library.
 
@@ -141,7 +141,7 @@ three-theme version.
 AGREED: XMP writeback is in scope for metadata and face tags, using an XML library plus `little_exif` for
 the EXIF write path.
 
-AGREED: a float, colour-managed RAW pipeline rather than the legacy photo manager's 8-bit path, with `rawler` primary and
+AGREED: a float, colour-managed RAW pipeline rather than the legacy app's 8-bit path, with `rawler` primary and
 `libraw` bindings as fallback for exotic sensors. Wide formats via `image`, `zune-jpeg`, `libheif-rs` for
 HEIC and AVIF including HDR gain maps, and `jxl-oxide` for JPEG XL.
 
@@ -151,10 +151,10 @@ and export. A full timeline editor is deferred.
 
 ## 7. Faces
 
-AGREED: cut the legacy photo manager's 2006 EBGM engine, `Red.dll` and `red.cfg`, outright. Replace with an Apache-2.0 local
+AGREED: cut the legacy app's 2006 EBGM engine, `Red.dll` and `red.cfg`, outright. Replace with an Apache-2.0 local
 ONNX pipeline running through `ort` using the **CoreML execution provider, with the Neural Engine used
 where supported**, **YuNet** for detection and **AuraFace-v1** for embeddings, with `usearch` and HDBSCAN for
-clustering, preserving the legacy photo manager's manual face box and unnamed-versus-ignored workflow. Per Codex, the Neural
+clustering, preserving the legacy app's manual face box and unnamed-versus-ignored workflow. Per Codex, the Neural
 Engine is not a separate execution provider, so the application must report which processor it actually
 used rather than claiming one, and must retain CPU fallback.
 
@@ -219,10 +219,10 @@ filenames must be proven separately. Recorded as an open item, not as a delivera
 ## 11. Cut outright
 
 the legacy app's web albums, Google Plus, Blogger, TiVo, Gmail and FTP upload, and online print ordering, all dead.
-Gift CDs, backup-to-disc sets and the screen saver. The legacy photo manager's EBGM engine. Decoding `.yt`. Writing `.pmp`.
+Gift CDs, backup-to-disc sets and the screen saver. The legacy app's EBGM engine. Decoding `.yt`. Writing `.pmp`.
 
-The legacy photo manager's filter library is replaced by a modern filter set, with one carve-out. The twelve filters on the
-Effects tab are kept, because sections 4 and 15.1 and the layout spec require exact parity with the legacy photo manager 3.9's
+The legacy app's filter library is replaced by a modern filter set, with one carve-out. The twelve filters on the
+Effects tab are kept, because sections 4 and 15.1 and the layout spec require exact parity with the legacy app 3.9's
 twelve Effects-tab tiles: the ten compiled native filters Sharpen, Sepia, B&W, Warmify, Saturation, Soft
 Focus, Glow, Filtered B&W, Focal B&W and Graduated Tint, plus the two Picnik filter graphs Film Grain and
 Tint. Only native filters outside that tab are cut. This cut does not reach the twelve core Effects-tab
@@ -278,7 +278,7 @@ than replacing it. Numbering follows the sequence in section 13.
 - Every element measured against the real legacy captures and expressed as a scalable metric, not a magic
   number. Must respond dynamically to display resolution and window size. This is the largest open item in
   `docs/TODO.md`.
-- Palette matches the legacy photo manager: pale grey surfaces, blue selection, muted blue strip, green primary actions. The
+- Palette matches the legacy app: pale grey surfaces, blue selection, muted blue strip, green primary actions. The
   current dark theme is the largest single visual difference from the reference.
 - Icon buttons by default, with labels togglable. Filename captions off by default, togglable in the same
   place. Both toggles live in a new toolbar settings menu, which also hosts the performance controls in
@@ -319,8 +319,8 @@ than replacing it. Numbering follows the sequence in section 13.
   shared by the noise-shaped ops.
 
 The new monochrome and spatial effects are implemented in linear-light Rec.709 under the named assumption
-`color_model: linear-rec709`. This does not reproduce the legacy photo manager 3.9's gamma-space byte maths exactly: midtones
-land darker and the green channel reads brighter than the legacy photo manager's 2011 output. The plain B&W tile stays on the
+`color_model: linear-rec709`. This does not reproduce the legacy app 3.9's gamma-space byte maths exactly: midtones
+land darker and the green channel reads brighter than the legacy app's 2011 output. The plain B&W tile stays on the
 legacy gamma path, Rec.601 on gamma-encoded bytes, until sidecars carry a version field to gate the change,
 so saved `saturation=0` edits keep re-rendering the way they were saved.
 
@@ -349,7 +349,7 @@ This is the single place these milestones are defined. Every other document, inc
 points here and does not restate them.
 
 - **Legacy parity** is section 13's strict-parity list (walking skeleton, catalogue correctness, editing and
-  RAW, faces), less the legacy photo manager migration per 16.2.
+  RAW, faces), less the legacy app migration per 16.2.
 - **Core photo 1.0** is the first release. It contains:
   - device and folder import as the 2026-10-20 doctrine and the import scope define it, including the
     durable copy, verify, journal and recover core
@@ -368,7 +368,7 @@ points here and does not restate them.
 ### 16.2 Face-name migration. Amends sections 1, 10, 13 (step 2) and 13a.
 
 The 2026-10-20 doctrine says it wins over older notes. It states "No two-way compatibility work, ever" and
-"Import means importing photos from devices and folders. It never means importing the legacy photo manager." Section 10's
+"Import means importing photos from devices and folders. It never means importing the legacy app." Section 10's
 AGREED read of `.pmp`, the legacy sidecar and `contacts.xml` to migrate face names is therefore out of active
 scope. The same doctrine supersedes the migration wording in two earlier places: section 1's requirement that
 the product "migrate a legacy library", and the "migration" item in section 13 step 2. Neither puts
@@ -382,7 +382,7 @@ The catalogue does write that file today. `save` in `crates/fotella-app/src/edit
 the folder's legacy sidecar through the lossless writer in `crates/fotella-catalog/src/ini.rs`, which keeps
 every key it does not model, and `crates/fotella-catalog/tests/catalog.rs` asserts at line 146 that a `faces=`
 entry survives an edit verbatim. That conflicts with the doctrine's "never a format Fotella writes". The write
-path owes the legacy photo manager nothing and is not a compatibility promise. Whether the code should stop writing the file, or
+path owes the legacy app nothing and is not a compatibility promise. Whether the code should stop writing the file, or
 the doctrine should be narrowed to "not as a primary store", is an open item for Josh. This section does not
 decide it.
 
