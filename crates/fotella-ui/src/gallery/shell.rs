@@ -121,7 +121,7 @@ impl Gallery {
                             column![
                                 text("fotella").size(m.text.title + 4.0),
                                 text(format!("Version {}", env!("CARGO_PKG_VERSION"))).size(m.text.body),
-                                text("A photo organiser after the legacy photo manager 3.9. Edits live in the sidecar beside your photos.")
+                                text("Fotella is a photo organiser with no database; it keeps lossless edits in a sidecar beside your photos.")
                                     .size(m.text.small),
                                 button(text("Close").size(m.text.body))
                                     .style(theme::raised)
