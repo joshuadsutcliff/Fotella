@@ -1,9 +1,16 @@
+# Manual runs only. Josh ruled on 2026-11-01 that the three-OS verification of
+# record runs on the homelab hosts over the LAN (Linux `plex`, Windows
+# `sigmagamehostvm`, macOS `sigmamini`), not on GitHub-hosted runners. GitHub
+# Actions minutes are not to be spent on it. The last hosted attempt (run
+# 41353375075 at e24b548) failed on billing before any step ran. This workflow
+# is kept for manual runs only. Decision record:
+# docs/decisions/2026-11-01-lan-verification-of-record.md
+# This file is a Codex-owned path, edited by Claude Code under override because
+# the Codex seat is barred until 2026-11-04 00:19 MST (weekly usage seven_day 90,
+# sampled 2026-11-01 13:12 MST).
 name: CI
 
 "on":
-  push:
-  pull_request:
-  # On-demand so the current tree can be run against the published corpus without an empty commit.
   workflow_dispatch:
 
 permissions:
