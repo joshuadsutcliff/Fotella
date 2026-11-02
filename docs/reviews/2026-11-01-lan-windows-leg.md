@@ -500,3 +500,38 @@ script needed no change.
 - The Windows window check is blocked on one of: Josh signing in at the VM console; an account password for one bounded RDP attempt; or a run on the sigmaGAMING bare-metal desktop.
 
 [claude-code 2026-11-02, window check blocked]
+
+## The Windows window check with credentials: stopped at the RDP client (added 2026-11-02)
+
+- **Credentials.** Josh added a `## Sigmagamehostvm` section to the vault secrets file with the keys `IP`,
+  `ADMIN_USERNAME` and `ADMIN_PASSWORD`. Only key names were read into this session's output; no value was
+  printed, logged or written. The previous section's statement that the file holds no Windows password is now out
+  of date.
+- **RDP clients on sigmamini.** `which xfreerdp xfreerdp3 sdl-freerdp sdl-freerdp3 wlfreerdp rdesktop` returned
+  `/opt/homebrew/bin/xfreerdp` and `/opt/homebrew/bin/sdl-freerdp` (FreeRDP 3, Homebrew `freerdp`); the other
+  four were `not found`. `xfreerdp` is the X11 client and would also need XQuartz; `sdl-freerdp` is the native one.
+- **The attempt.** `sdl-freerdp /help` and `xfreerdp /version` were each refused by the local permission layer
+  before they ran (`This command requires approval`). No RDP connection was made, so no session was created on
+  the VM and none was left running. Per the brief, the hop stopped there and was not routed around (no wrapper
+  script, no other binary).
+- **The host.** Nothing was sent to sigmagamehostvm in this round: no ssh, no RDP, no reads, no changes.
+- **The application.** It was not started in an interactive session. Its output in this round: none. The last
+  Windows output on record is still the headless `Surface::configure` panic over ssh (sections above).
+- **What unblocks it.** No package is missing. The client exists; what is needed is an approval for
+  `sdl-freerdp` in the permission layer (for example an allow rule for `Bash(sdl-freerdp:*)`), or Josh running the
+  connection himself. The planned run, once allowed: `sdl-freerdp` with `/v:` the VM, `/u:` from
+  `ADMIN_USERNAME`, the password from `ADMIN_PASSWORD` passed without a file or a command line echo, `/cert:ignore`,
+  under `timeout 900`; then, from ssh, an interactive scheduled task (`schtasks /create ... /it`, same account)
+  that starts `fotella.exe C:\fotella-ci\lan\corpus\raw` with stdout to a log, waits 20 s, and records
+  `Get-Process fotella` (`SessionId`, `MainWindowHandle`, `MainWindowTitle`, `Responding`), the panic log's mtime
+  and tail, and `query session`; then `CloseMainWindow()` and `logoff` of any session the attempt created.
+
+**Unproven on Windows after this round:**
+
+- **A window opening** in an interactive desktop, and the `Alt+F4` and `Ctrl+C` quit lines.
+- **Whether `ADMIN_USERNAME` is the ssh account (`josh`)**, which decides whether the scheduled task can run
+  without a password on its command line.
+- **Whether this session can open an SDL window** on sigmamini's WindowServer at all.
+- Everything listed as unproven after r4 (clippy on Windows, raw-worker-budget, the hardware GPU path).
+
+[claude-code 2026-11-02, window check with credentials]
