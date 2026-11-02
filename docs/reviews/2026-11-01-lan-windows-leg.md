@@ -604,6 +604,13 @@ The VM's Security log has the matching event 4625:
 - The brief allowed one attempt, so there was no second try with the password passed another way (for example
   `/args-from:stdin` with a `/p:` line, still on no command line).
 
+- `file` on the secrets file reports `UTF-8 text` with no CRLF terminators, so a carriage return riding the pipe
+  is ruled out. Trailing whitespace on the value line was not checked (the length read was refused locally).
+- `net accounts` on the VM: `Lockout threshold: Never`, so a second attempt cannot lock the account.
+- **The discriminating next run:** the same pipe feeding `/args-from:stdin` with a `/p:` line. That is parsed as
+  a command-line argument and does not depend on the client's password prompt. A logon means the stdin prompt was
+  the cause; a second `0xC000006A` means the stored value is wrong.
+
 **Cleanup.** Over ssh: both scheduled tasks unregistered (`tasks_left=0`), `C:\fotella-ci\lan\window-check`
 removed (`folder_exists=False`), no `fotella` process (`fotella_procs=0`). `query session` afterwards listed the
 same four rows as before; the failed attempt created no session. The local `sdl-freerdp` had already exited. The
