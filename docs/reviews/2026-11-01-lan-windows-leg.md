@@ -689,11 +689,13 @@ The client log (`ci/lan-logs/2026-11-02/window-check-r2/rdp-client-m1.log`) has 
 `query session` then listed `rdp-tcp#0 Administrator 3 Active`. Method 2 (`/args-from:stdin` with a `/p:` line) was
 not needed and was not run.
 
-What this settles from the last round: `/from-stdin:force` does read a piped password in `sdl-freerdp` 3.32.2. The
-log has no `Username:`, `Domain:` or `Password:` text (`grep -c` returns 0), so prompt text is not a usable signal
-either way. The last round's `0xC000006A` came from the account it tried (`josh`, from `ADMIN_USERNAME`) or the
-value it piped for that account, not from the client ignoring stdin. Which of the two is not tested: this round did
-not try `josh` again.
+What this narrows, without settling: `/from-stdin:force` with a domain-qualified `/u:` does read a piped password
+in `sdl-freerdp` 3.32.2. The log has no `Username:`, `Domain:` or `Password:` text (`grep -c` returns 0), so prompt
+text is not a usable signal either way. Compared with the last round, three things changed at once: the account
+(`josh` to `Administrator`), the `/u:` form (bare to machine-qualified, which removes an empty-domain prompt from
+the stdin reader's path), and the mode (`/from-stdin` to `/from-stdin:force`). So the last round's `0xC000006A`
+may have come from the `josh` account and its value, or from plain `/from-stdin` with a bare `/u:` feeding the
+password to the wrong prompt. This round does not tell those apart.
 
 **Starting the app in the session.** Staged over ssh stdin to `C:\fotella-ci\lan\window-check\`: `launch.ps1`,
 `probe.ps1`, `shot.ps1`, `close.ps1`, `tasks.ps1` (copies in `ci/lan-logs/2026-11-02/window-check-r2/`). After the
@@ -778,7 +780,8 @@ helper scripts `rdp-m1.sh` and `rdp-m2.sh` (refused; they are left untracked and
   (`Microsoft Basic Render Driver`) adapter and CPU thumbnails. Whether this is the raw-worker budget item from r4
   or only this VM's speed is not settled.
 - **The `Ctrl+C` quit line** from a console launch, and a real `Alt+F4` keystroke (this round used `WM_CLOSE`).
-- **Whether `josh` with the stored value would log on.** Not tried.
+- **Whether `josh` with the stored value would log on, and whether plain `/from-stdin` with a bare `/u:` reads
+  a piped password.** Neither was tried, so the cause of the last round's `0xC000006A` is narrowed, not settled.
 - Everything listed as unproven after r4 apart from the window (clippy on Windows, the hardware GPU path).
 
 [claude-code 2026-11-02, RDP as Administrator]
