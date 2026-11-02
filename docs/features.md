@@ -47,7 +47,8 @@ Support: `crates/fotella-edit/src/sidecar.rs`, `crates/fotella-app/src/edits.rs`
 
 **Effects** (tiles in `crates/fotella-ui/src/gallery.rs:168-242`)
 
-- **Black and white, sepia and tint.**
+- **Black and white, sepia and tint.** Black and white is saturation 0.
+  Support: `crates/fotella-edit/src/render.rs:310` (saturation), `:357` (sepia), `:358` (tint); generic tests `crates/fotella-edit/tests/round11.rs:103`; the README screenshots `edit.png` and `edit-sepia.png` show black and white and sepia applied in the running build.
 - **Filtered black and white.** Test `crates/fotella-edit/tests/round11.rs:165`.
 - **Focal black and white.** Tests `round11.rs:206`; `crates/fotella-ui/src/gallery.rs:7597` `focal_bw_bands_meet_without_a_seam`.
 - **Graduated tint.** Test `round11.rs:358`.
@@ -88,6 +89,7 @@ Support: `crates/fotella-edit/src/sidecar.rs`, `crates/fotella-app/src/edits.rs`
   Support: `crates/fotella-image/src/raw/develop.rs`; tests `crates/fotella-image/tests/raw_worker.rs:166` `real_dng_decodes_with_levels_wb_and_matrix`, `crates/fotella-edit/tests/raw_develop.rs:188`; build report `docs/build-reports/2026-10-21-increment6-float-port.md`.
 - **Open item.** Full colour-managed RAW decode is still open (`docs/TODO.md:130`).
 - **Licence note.** The RAW engine, rawler, is LGPL-2.1. It is linked only into `fotella-raw-worker`, behind the off-by-default `rawler` feature of `fotella-image`; the `fotella` executable does not link it.
+  Support: harness check licence-scope, PASS on Linux (`docs/reviews/2026-11-01-lan-linux-leg.md:110`) and Windows (`docs/reviews/2026-11-01-lan-windows-leg.md:82`); `deny.toml`; `docs/licence-gates.md`.
 
 ### Thumbnails
 
