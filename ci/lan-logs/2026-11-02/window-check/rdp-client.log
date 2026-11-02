@@ -1,0 +1,18 @@
+[11:08:34:062] [11973:6ff5b001] [WARN][com.freerdp.codec.nsc.neon] - [nsc_init_neon_int]: TODO: Implement neon optimized version of this function
+[11:08:34:197] [11973:6ff5b001] [WARN][com.freerdp.core.rdp] - [log_build_warn][0x104dc0d00]: *************************************************
+[11:08:34:197] [11973:6ff5b001] [WARN][com.freerdp.core.rdp] - [log_build_warn][0x104dc0d00]: This build is using [runtime-check] build options:
+[11:08:34:197] [11973:6ff5b001] [WARN][com.freerdp.core.rdp] - [log_build_warn][0x104dc0d00]: * 'WITH_VERBOSE_WINPR_ASSERT=ON'
+[11:08:34:197] [11973:6ff5b001] [WARN][com.freerdp.core.rdp] - [log_build_warn][0x104dc0d00]: *
+[11:08:34:197] [11973:6ff5b001] [WARN][com.freerdp.core.rdp] - [log_build_warn][0x104dc0d00]: [runtime-check] build options might slow down the application
+[11:08:34:197] [11973:6ff5b001] [WARN][com.freerdp.core.rdp] - [log_build_warn][0x104dc0d00]: *************************************************
+[11:08:34:236] [11973:6ff5b001] [WARN][com.freerdp.crypto] - [tls_verify_certificate]: [DANGER] Certificate not checked, /cert:ignore in use.
+[11:08:34:236] [11973:6ff5b001] [WARN][com.freerdp.crypto] - [tls_verify_certificate]: [DANGER] This prevents MITM attacks from being detected!
+[11:08:34:236] [11973:6ff5b001] [WARN][com.freerdp.crypto] - [tls_verify_certificate]: [DANGER] Avoid using this unless in a secure LAN (=no internet) environment
+[11:08:34:245] [11973:6ff5b001] [ERROR][com.freerdp.core] - [nla_recv_pdu]: ERRCONNECT_LOGON_FAILURE [0x00020014]
+[11:08:34:245] [11973:6ff5b001] [ERROR][com.freerdp.core.rdp] - [rdp_recv_callback_int][0x104dc0d00]: CONNECTION_STATE_NLA - nla_recv_pdu() fail
+[11:08:34:245] [11973:6ff5b001] [ERROR][com.freerdp.core.rdp] - [rdp_recv_callback_int][0x104dc0d00]: CONNECTION_STATE_NLA status STATE_RUN_FAILED [-1]
+[11:08:34:245] [11973:6ff5b001] [ERROR][com.freerdp.core.transport] - [transport_check_fds]: transport_check_fds: transport->ReceiveCallback() - STATE_RUN_FAILED [-1]
+[11:08:34:247] [11973:028cff82] [ERROR][com.freerdp.client.SDL] - [handleShow]: ERRCONNECT_LOGON_FAILURE [0x00020014]
+Logon failed.
+[11:08:33:181] [11973:028cff82] [INFO][com.freerdp.client.SDL] - [winpr_LogOutputFunction]: [SDL_LOG_CATEGORY_RENDER] Created renderer: metal
+

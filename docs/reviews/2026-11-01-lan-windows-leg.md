@@ -535,3 +535,107 @@ script needed no change.
 - Everything listed as unproven after r4 (clippy on Windows, raw-worker-budget, the hardware GPU path).
 
 [claude-code 2026-11-02, window check with credentials]
+
+## The Windows window check, RDP attempt: the logon was refused at NLA (added 2026-11-02)
+
+No window has opened on Windows yet. The one bounded RDP attempt reached the VM and was refused at the network
+level authentication step, so no interactive session was created and the app was not started in this round.
+
+**Credentials.** The vault secrets file's `## Sigmagamehostvm` section holds `IP`, `ADMIN_USERNAME` and
+`ADMIN_PASSWORD`. The attempt used `ADMIN_USERNAME` and `ADMIN_PASSWORD`; it connected to the tailnet address
+`100.76.137.28` (the ssh address of every earlier round) rather than `IP`, to stay off sigmamini's LAN egress
+gate. No credential value is in this note, the client log, a script or a commit.
+
+**Pre-reads over ssh** (key auth, account `sigmagamehostvm\josh`, nothing changed):
+
+- `query session`: services (0, Disc), console (1, Conn, no user), Administrator (2, Disc), `rdp-tcp` (65536,
+  Listen).
+- `net localgroup Administrators`: `Administrator`, `josh`. `Remote Desktop Users` is empty, so `josh` may log on
+  over RDP as an administrator.
+- `Get-NetTCPConnection -LocalPort 3389 -State Listen`: listening on `::` and `0.0.0.0`.
+- Binary to launch: `C:\fotella-ci\target\debug\fotella.exe` (56388096 bytes, 11/1/2026 8:32:31 PM, the r4 build
+  with the `%LOCALAPPDATA%` cache fix). Corpus `C:\fotella-ci\lan\corpus\raw` exists.
+- Panic log `C:\Users\josh\AppData\Local\Fotella\Logs\fotella-panic.log`: 65326 bytes, 11/1/2026 8:27:37 PM.
+
+**RDP client.** `sdl-freerdp /version` printed `This is FreeRDP version 3.32.2 (n/a)` (Homebrew
+`/opt/homebrew/bin/sdl-freerdp`). Nothing was installed.
+
+**Staging on the VM.** `launch.ps1`, `shot.ps1` and `tasks.ps1` (in `ci/lan-logs/2026-11-02/window-check/`) were
+sent over ssh stdin to `C:\fotella-ci\lan\window-check\`. `tasks.ps1` registered two scheduled tasks,
+`FotellaWindowCheck` and `FotellaWindowShot`, with principal `josh`, `-LogonType Interactive`, so that once an RDP
+session existed they would run inside it: the first starts `fotella.exe C:\fotella-ci\lan\corpus\raw` with
+`HOME` removed and stdout and stderr to log files, the second saves a screen capture. Both registered as `Ready`.
+Neither was ever started.
+
+**The attempt.** One run, from sigmamini, the password piped from the secrets file on stdin so that it was on no
+command line:
+
+```text
+sed -n '<ADMIN_PASSWORD line>' <secrets file> | timeout 600 sdl-freerdp /v:100.76.137.28 /u:josh /from-stdin /cert:ignore /size:1280x800
+```
+
+It exited with code 134 about one second after it started. The client log (`rdp-client.log`) shows TLS set up and
+then:
+
+```text
+[ERROR][com.freerdp.core] - [nla_recv_pdu]: ERRCONNECT_LOGON_FAILURE [0x00020014]
+[ERROR][com.freerdp.core.rdp] - [rdp_recv_callback_int][...]: CONNECTION_STATE_NLA - nla_recv_pdu() fail
+[ERROR][com.freerdp.client.SDL] - [handleShow]: ERRCONNECT_LOGON_FAILURE [0x00020014]
+Logon failed.
+```
+
+The VM's Security log has the matching event 4625:
+
+```text
+2026-11-02T11:08:34.2415115-07:00 user=-\josh logonType=3 status=0xc000006d sub=0xc000006a auth=NTLM ws=sigmamini ip=100.127.187.17
+```
+
+`0xC000006A` means the account name was valid and the password was not.
+
+**What the evidence says about the cause, not settled:**
+
+- `net user josh` reads `Password last set 11/2/2026 9:43:20 AM`, and the secrets file was last written at
+  `Nov 2 09:45:34 2026`, two minutes later. That fits the password having been changed and then recorded, so the
+  stored value is likely current.
+- The client log has no `Password` prompt in it (`grep -c -i password` returns 0). With `/from-stdin` FreeRDP's
+  command-line clients read a missing password from stdin; the SDL client may use its own dialog instead, in
+  which case it sent no password at all. So the likelier cause is that the password never reached the client, not
+  that the stored value is wrong. This is inference: one failed attempt cannot tell the two apart.
+- The brief allowed one attempt, so there was no second try with the password passed another way (for example
+  `/args-from:stdin` with a `/p:` line, still on no command line).
+
+**Cleanup.** Over ssh: both scheduled tasks unregistered (`tasks_left=0`), `C:\fotella-ci\lan\window-check`
+removed (`folder_exists=False`), no `fotella` process (`fotella_procs=0`). `query session` afterwards listed the
+same four rows as before; the failed attempt created no session. The local `sdl-freerdp` had already exited. The
+VM's configuration was not changed.
+
+**The application.** Not started in an interactive session. Its output in this round: none. The panic log was
+not written. The last Windows output on record is still the headless `Surface::configure` panic over ssh.
+
+**Unproven on Windows after this round:**
+
+- **A window opening** in an interactive desktop, and the `Alt+F4` and `Ctrl+C` quit lines.
+- **Whether the stored `ADMIN_PASSWORD` is the account's current password.** The one RDP logon with it failed with
+  `0xC000006A`; the evidence above points at the client's stdin handling, but that is not proven.
+- **Whether `sdl-freerdp` with `/from-stdin` reads a password from a pipe at all.**
+- **Whether the scheduled-task route starts the app inside the RDP session.** It was staged and removed, never run.
+- Everything listed as unproven after r4 (clippy on Windows, raw-worker-budget, the hardware GPU path).
+
+**Carry-over checks from the previous round (macOS, read only):**
+
+- **Icons note.** `docs/2026-11-02-app-icon.md` already records the master (`assets/icon/fotella-master-1254.png`),
+  that the inbox `Fotella.png` is JPEG (JFIF) content, and `bash scripts/make-icons.sh`. `git ls-files` lists
+  `fotella.icns`, `fotella.ico` and nine `hicolor/<n>x<n>/apps/fotella.png` files. No edit was needed.
+- **One-click edits and the resize fix.** The fix landed as `4d5eb55`. The old line numbers have moved: 3913 is now
+  `iced::exit()` and 4262 is inside `retouch_hover`. Every one-click edit goes through `edit_now`, which clears
+  `lb.drag` before `render()`, so the render is at the settled edge and `stage_fit` leaves the size alone; the
+  test `a_one_click_effect_renders_settled_and_keeps_the_photos_size` pins this. The retouch hover preview does
+  render at `DRAG_EDGE`, but its `edges` tuple carries the settled edge, so `stage_fit` scales it up; no test pins
+  that path.
+- **Untracked strays.** `assets/screenshots/folder-landscapes.png`, `assets/screenshots/grid-small.png` and
+  `scripts/window-id.swift` are referenced by neither `README.md` nor `assets/screenshots/README.md`, only by the
+  public-surface review's list of strays. They are superseded (a duplicate of `library.png`; a default-size grid,
+  not the small-thumbnail frame the provenance note wants; a helper `capture-screenshots.sh` does not call). The
+  `rm` was refused by the local permission layer, so they are still on disk, untracked.
+
+[claude-code 2026-11-02, RDP attempt]
