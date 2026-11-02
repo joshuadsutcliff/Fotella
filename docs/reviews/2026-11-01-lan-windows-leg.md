@@ -10,9 +10,13 @@ that the cross-OS verification of record runs on the homelab hosts over the LAN
 Three Windows rounds ran on the host. The logs for r1 and r2 are in the repository. The logs for r3 exist only on
 the host.
 
-- **r1** ran on 129c276 plus the two Cargo fixes and stopped at its first harness step
-  (`windows/r1/acceptance.utf8.log` ends at `==> build-binaries`).
-- **r2** ran on the same tree (`win-fix1.ps1`), which still lacked the two test fixes:
+- **r1** ran on bare 129c276.
+  - `cargo build --workspace --all-targets` failed with `build_exit=101`
+    (`windows/r1/build.log`): `error[E0433]: cannot find module or crate 'windows_sys'` at
+    `fotella-image\src\peak_rss.rs:59`, as included by `fotella-edit`'s `increment7_budget` test.
+  - Its harness log ends at its first step, `==> build-binaries` (`windows/r1/acceptance.utf8.log`).
+  - `win-fix1.ps1` then loaded the two Cargo fixes, moved r1's logs aside and started r2.
+- **r2** ran on 129c276 plus the two Cargo fixes, still without the two test fixes:
   - `cargo build --workspace --all-targets` exited 0.
   - build-binaries passed.
   - The workspace suite failed only on the two `fotella-image` targets that still asserted Windows is a stub.
@@ -155,7 +159,8 @@ capability=print_spool os=windows status=available outcome=reachable destination
 - **What was observed.**
   - Test: `measure_cost_model` (`crates/fotella-gpu/tests/cost_model.rs`).
   - Host and round: `sigmagamehostvm`, r3.
-  - Log: `C:\fotella-ci\lan\logs\acceptance\workspace-suite.log`. It last wrote at 19:12 local (02:12Z) and its
+  - Log: `C:\fotella-ci\lan\logs\acceptance\workspace-suite.log`. It last wrote at 19:12 local (02:12Z if the
+    host is on MST; its timezone was not read), and its
     tail reads `Running tests\cost_model.rs ... running 1 test / test measure_cost_model has been running for
     over 60 seconds`.
   - Elapsed: about 50 minutes, with a cargo process alive throughout.
