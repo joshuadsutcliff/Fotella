@@ -45,7 +45,18 @@ happens on macOS; Windows and Linux builds are planned but not yet verified.
 
 ## Building and running
 
-Requires a stable Rust toolchain, 1.89 or later (`rust-toolchain.toml` selects stable).
+Requires a stable Rust toolchain, 1.95 or later (`rust-toolchain.toml` selects stable).
+
+### Quick start for testers
+
+- macOS or Linux: run `./run-fotella.sh [folder]` (give the path to the script; it works from any directory).
+- Windows: run `powershell -ExecutionPolicy Bypass -File .\run-fotella.ps1 [folder]`. It needs Git for
+  Windows, because it reuses `scripts/build-app.sh`.
+- With no folder it opens your Pictures folder.
+- Add `--release` (`-Release` on Windows) for an optimised build; the first build is slower.
+- The script checks for Rust 1.95 and tells you how to update (`rustup update stable`) if it is older.
+- To quit, close the window (Cmd+Q on macOS, Alt+F4 on Windows) or press Ctrl+C in the terminal.
+- The index and thumbnails stay in the cache directory; edits write sidecars beside your photos.
 
 ```sh
 scripts/build-app.sh            # debug build
