@@ -278,6 +278,13 @@ Contrast with Windows: the same tree and the same toolchain fail clippy on Windo
 `result_large_err` errors in `fotella-thumb` (see the Windows leg, round r3/r4). Linux does not raise them, so
 that failure is specific to the Windows target.
 
+- **Round 4b, the tree at 1e7c241.** After this round, 1e7c241 changed `crates/fotella-app/src/main.rs` (the
+  Windows cache directory, see the Windows leg). That file was sent to plex over ssh stdin into the round 4
+  tree, where its blob id read `209c876a4215f96948f42d9ecc77ac8297363a18`, equal to 1e7c241's. The same clippy
+  and fmt commands then gave `clippy_exit=0` (`fotella-app` re-checked, `Finished ... in 3.31s` on the warm
+  target) and `fmt_exit=1` with 34 hunks, unchanged (`acceptance-r4/run-r4b.log`, `clippy-r4b.log`,
+  `fmt-check-r4b.log`). **1e7c241's build inputs are clippy-clean on Linux.**
+
 Still unproven on Linux after this round: the full harness on c12b269 (only clippy and fmt ran), and everything
 listed under "Unproven on Linux" above.
 

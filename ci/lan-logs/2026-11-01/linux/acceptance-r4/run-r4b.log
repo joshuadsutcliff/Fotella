@@ -1,0 +1,5 @@
+main_rs_blob=209c876a4215f96948f42d9ecc77ac8297363a18
+clippy_exit=0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.31s
+fmt_exit=1
+fmt_diff_hunks=34
