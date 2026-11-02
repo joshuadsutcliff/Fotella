@@ -107,6 +107,33 @@ const PROXY_MIN_EDGE: u32 = 512;
 /// The largest long edge a preview renders at while a slider is dragged.
 /// Releasing the slider renders again at the stage's full size.
 const DRAG_EDGE: u32 = 768;
+
+/// True when `FOTELLA_STAGE_LOG=1`: each landed render prints the size the
+/// stage shows it at. Read once.
+fn stage_log() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("FOTELLA_STAGE_LOG").is_ok_and(|v| v == "1"))
+}
+
+/// The logical size the stage shows a `frame` at in `room`. `edges` is the
+/// long edge the frame was rendered at and the settled edge: a frame
+/// rendered smaller than settled (a drag frame) is sized as the settled
+/// frame would be, so the photo does not shrink while a slider is held.
+/// The fit itself never scales above 1.0, so a settled frame sizes exactly
+/// as it always has.
+pub(crate) fn stage_fit(room: (f32, f32), frame: (u32, u32), edges: (u32, u32)) -> (f32, f32) {
+    let (rendered, settled) = edges;
+    let up = if rendered > 0 && rendered < settled {
+        settled as f32 / rendered as f32
+    } else {
+        1.0
+    };
+    let (nw, nh) = (frame.0 as f32 * up, frame.1 as f32 * up);
+    let s = (room.0 / (frame.0.max(1) as f32 * up))
+        .min(room.1 / (frame.1.max(1) as f32 * up))
+        .clamp(0.01, 1.0);
+    (nw * s, nh * s)
+}
 /// Rows beyond the viewport, each side, that are prefetched and kept.
 const PREFETCH_ROWS: usize = 3;
 /// Decoded thumbnails held at once. Beyond this, the ones furthest from the
@@ -811,6 +838,10 @@ struct Lightbox {
     serial: u64,
     /// The rendered preview, edits applied.
     image: Option<Result<Thumb, String>>,
+    /// The edges of the render `image` came from: the edge it was made at
+    /// and the settled edge, so the stage shows a drag frame at the settled
+    /// frame's size. `(0, 0)` until a render lands.
+    image_edges: (u32, u32),
     opened: Instant,
     /// The decoded photo before edits, at most [`FULL_EDGE`] on its long side.
     base: Option<Arc<Decoded>>,
@@ -1026,6 +1057,9 @@ struct Render {
     /// A copy of the rendered sRGB stage image before the display transform,
     /// kept only for the headless preview.
     stage: Option<Decoded>,
+    /// The long edge this render was made at and the long edge a settled
+    /// render would be made at; they differ while a slider is held.
+    edges: (u32, u32),
 }
 
 /// What the status bar shows about the current photo, read off the UI thread.
@@ -2797,6 +2831,7 @@ impl Gallery {
                         // stage shows the refusal, the small preview and an
                         // effect tile are left out, and each is reported.
                         let mut refused = Vec::new();
+                        lb.image_edges = r.edges;
                         lb.image = Some(r.shown.map_err(|e| {
                             refused.push(format!("stage: {e}"));
                             format!("display frame refused: {e}")
@@ -2833,6 +2868,11 @@ impl Gallery {
                         }
                     }
                     None => lb.image = Some(Err("preview render thread died".into())),
+                }
+                if stage_log() {
+                    if let Some(line) = self.stage_line() {
+                        eprintln!("{line}");
+                    }
                 }
                 let surface = self.probe_surface();
                 if self.lightbox.as_ref().is_some_and(|lb| lb.dirty) {
@@ -3523,6 +3563,31 @@ impl Gallery {
         edge.min(base.width.max(base.height))
     }
 
+    /// The logical size the stage shows the current frame at, as
+    /// [`stage_fit`] gives it for the current stage room.
+    fn shown_size(&self) -> Option<(f32, f32)> {
+        let lb = self.lightbox.as_ref()?;
+        let t = lb.image.as_ref()?.as_ref().ok()?;
+        Some(stage_fit(
+            self.stage_room(),
+            (t.width, t.height),
+            lb.image_edges,
+        ))
+    }
+
+    /// The `FOTELLA_STAGE_LOG` line for the frame on the stage.
+    fn stage_line(&self) -> Option<String> {
+        let lb = self.lightbox.as_ref()?;
+        let t = lb.image.as_ref()?.as_ref().ok()?;
+        let (w, h) = self.shown_size()?;
+        Some(format!(
+            "stage: frame={} settled={} drag={} shown={w:.1}x{h:.1}",
+            t.width.max(t.height),
+            lb.image_edges.1,
+            u8::from(lb.drag.is_some()),
+        ))
+    }
+
     /// Re-render the lightbox preview from the proxy, the stored stack and
     /// the slider being dragged. At most one render runs; a slider move
     /// during it marks the preview dirty and the next render starts when
@@ -3543,6 +3608,7 @@ impl Gallery {
     fn render_job(&mut self) -> Option<(u64, Box<dyn FnOnce() -> Render + Send>)> {
         let base = self.lightbox.as_ref().and_then(|lb| lb.base.clone())?;
         let mut edge = self.proxy_edge(&base);
+        let settled = edge;
         let lb = self.lightbox.as_mut()?;
         if lb.rendering {
             lb.dirty = true;
@@ -3675,6 +3741,7 @@ impl Gallery {
                                     proxy: built,
                                     nodes: Default::default(),
                                     stage: None,
+                                    edges: (edge, settled),
                                 };
                             }
                         }
@@ -3758,6 +3825,7 @@ impl Gallery {
                     proxy: built,
                     nodes,
                     stage,
+                    edges: (edge, settled),
                 }
             }),
         ))
@@ -5528,6 +5596,7 @@ impl Gallery {
             tab,
             serial,
             image: None,
+            image_edges: (0, 0),
             opened: Instant::now(),
             base: None,
             proxies: Vec::new(),
@@ -9052,6 +9121,129 @@ mod tests {
     }
 
     #[test]
+    fn stage_fit_shows_a_drag_frame_at_the_settled_frames_size() {
+        let room = (1200.0, 800.0);
+        let drag = stage_fit(room, (768, 512), (768, 2304));
+        let settled = stage_fit(room, (2304, 1536), (2304, 2304));
+        assert_eq!(drag, settled);
+        assert_eq!(settled, (1200.0, 800.0));
+    }
+
+    #[test]
+    fn stage_fit_sizes_a_settled_frame_as_before() {
+        // The fit the stage used before drag frames were scaled up.
+        let before = |room: (f32, f32), w: u32, h: u32| {
+            let s = (room.0 / w.max(1) as f32)
+                .min(room.1 / h.max(1) as f32)
+                .clamp(0.01, 1.0);
+            (w as f32 * s, h as f32 * s)
+        };
+        for (room, w, h) in [
+            ((1123.0, 842.0), 2304, 1536),
+            ((900.0, 300.0), 1000, 1700),
+            ((640.0, 480.0), 3, 7),
+        ] {
+            let edge = w.max(h);
+            assert_eq!(stage_fit(room, (w, h), (edge, edge)), before(room, w, h));
+            // A cropped settled frame is smaller than the edge it was
+            // rendered at; it is not scaled either.
+            assert_eq!(
+                stage_fit(room, (w / 2, h), (edge, edge)),
+                before(room, w / 2, h)
+            );
+            // No render yet: the slot thumbnail sizes as before.
+            assert_eq!(stage_fit(room, (w, h), (0, 0)), before(room, w, h));
+        }
+    }
+
+    #[test]
+    fn stage_fit_leaves_a_photo_smaller_than_the_room_unchanged() {
+        assert_eq!(
+            stage_fit((1200.0, 800.0), (300, 200), (300, 300)),
+            (300.0, 200.0)
+        );
+        // A drag frame of that photo shows at the settled size too.
+        assert_eq!(
+            stage_fit((1200.0, 800.0), (150, 100), (150, 300)),
+            (300.0, 200.0)
+        );
+    }
+
+    /// Run the lightbox's render job now and land it, as the render thread
+    /// would; the stage's shown size and the render's edges after it.
+    fn land_render(g: &mut Gallery) -> ((f32, f32), (u32, u32)) {
+        g.lightbox.as_mut().unwrap().rendering = false;
+        let (serial, job) = g.render_job().expect("a render starts");
+        let render = job();
+        let edges = render.edges;
+        let _ = g.update(Message::Rendered(serial, Some(Arc::new(render))));
+        (g.shown_size().expect("a frame on the stage"), edges)
+    }
+
+    /// A two photo gallery open on a large photo on a 2x display, where a
+    /// settled render is larger than [`DRAG_EDGE`].
+    fn open_large() -> Gallery {
+        let mut g = two_ready(Arc::new(Memory(Default::default())), 1);
+        g.window = Size::new(1600.0, 1000.0);
+        g.metrics.scale_factor = 2.0;
+        let _ = g.open(0);
+        let (w, h) = (1800u32, 1200u32);
+        g.lightbox.as_mut().unwrap().base = Some(Arc::new(Decoded {
+            width: w,
+            height: h,
+            rgba: vec![128; 4 * (w * h) as usize],
+            source: None,
+        }));
+        g
+    }
+
+    #[test]
+    fn a_held_slider_does_not_shrink_the_photo() {
+        let mut g = open_large();
+        let (open, edges) = land_render(&mut g);
+        assert_eq!(edges.0, edges.1, "a settled render");
+        assert!(edges.1 > DRAG_EDGE, "the settled edge {edges:?} is above the drag edge");
+
+        let _ = g.update(Message::Slide(OpKind::Exposure, 0.5));
+        let (held, edges) = land_render(&mut g);
+        assert_eq!(edges.0, DRAG_EDGE, "a drag render");
+        assert_eq!(held, open, "held");
+
+        let _ = g.update(Message::Commit);
+        let (released, edges) = land_render(&mut g);
+        assert_eq!(edges.0, edges.1, "a settled render after release");
+        assert_eq!(released, open, "released");
+    }
+
+    #[test]
+    fn a_live_text_edit_does_not_shrink_the_photo() {
+        let mut g = open_large();
+        let (open, _) = land_render(&mut g);
+        let _ = g.update(Message::TextTool(true));
+        let _ = g.update(Message::TextInput("Hi".into()));
+        let (typing, edges) = land_render(&mut g);
+        assert_eq!(edges.0, DRAG_EDGE, "a live text edit renders at the drag edge");
+        assert_eq!(typing, open);
+        let _ = g.update(Message::TextSubmit);
+        let (submitted, _) = land_render(&mut g);
+        assert_eq!(submitted, open);
+    }
+
+    #[test]
+    fn a_one_click_effect_renders_settled_and_keeps_the_photos_size() {
+        let mut g = open_large();
+        let (open, _) = land_render(&mut g);
+        let e = EFFECTS
+            .iter()
+            .position(|(_, effect)| matches!(effect, Effect::Apply(_)))
+            .expect("a one-click effect");
+        let _ = g.update(Message::Effect(e));
+        let (applied, edges) = land_render(&mut g);
+        assert_eq!(edges.0, edges.1, "edit_now renders at the settled edge");
+        assert_eq!(applied, open);
+    }
+
+    #[test]
     fn closing_the_edit_screen_without_an_edit_keeps_the_grid_thumbnail() {
         let mut g = two_ready(Arc::new(Memory(Default::default())), 1);
         let _ = g.open(0);
@@ -9147,6 +9339,7 @@ mod tests {
                 proxy: None,
                 nodes: Default::default(),
                 stage: None,
+                edges: (0, 0),
             })),
         ));
         assert_eq!(width(g.strip_thumb(lb(&g), 0)), Some(7), "the preview");
@@ -9199,6 +9392,7 @@ mod tests {
                 proxy: None,
                 nodes: Default::default(),
                 stage: None,
+                edges: (0, 0),
             })),
         ));
         let lb = g.lightbox.as_ref().unwrap();

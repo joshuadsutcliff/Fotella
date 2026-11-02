@@ -1354,11 +1354,14 @@ impl Gallery {
         let room = self.stage_room();
         let photo: Element<'_, Message> = match (&lb.image, &self.slots[lb.index]) {
             (Some(Ok(t)), _) | (None, Slot::Ready(t)) => {
-                let s = (room.0 / t.width.max(1) as f32)
-                    .min(room.1 / t.height.max(1) as f32)
-                    .clamp(0.01, 1.0);
-                let (w, h) = (t.width as f32 * s, t.height as f32 * s);
-                let img = image(t.handle.clone()).width(w).height(h);
+                // A drag frame is rendered smaller than the settled one; it
+                // is shown at the settled frame's size, stretched to fill.
+                let edges = if lb.image.is_some() { lb.image_edges } else { (0, 0) };
+                let (w, h) = super::stage_fit(room, (t.width, t.height), edges);
+                let img = image(t.handle.clone())
+                    .width(w)
+                    .height(h)
+                    .content_fit(iced::ContentFit::Fill);
                 let img: Element<'_, Message> = if let Some(r) = lb.crop {
                     mouse_area(stack![img, self.crop_overlay(r, w, h)].width(w).height(h))
                         .interaction(mouse::Interaction::Crosshair)
