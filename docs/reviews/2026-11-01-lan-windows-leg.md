@@ -1,5 +1,9 @@
 # LAN Windows leg: the build is green on sigmagamehostvm, the suite fails only on two stale stub assertions, and the fixed-tree re-run is unfinished
 
+> Later rounds, added below without changing the original text: "Round r3 read back", "`run-fotella.ps1` on
+> Windows" and "Round r4: the fixed tree". In r4 the suite passes on the fixed tree, and clippy is a real
+> Windows-only failure.
+
 Date: 2026-11-01 (the host's UTC timestamps read 2026-11-02). This leg runs under Josh's ruling of 2026-11-01
 that the cross-OS verification of record runs on the homelab hosts over the LAN
 (`docs/decisions/2026-11-01-lan-verification-of-record.md`). Its Linux sibling is
@@ -323,7 +327,8 @@ on the host lists both.
 
 The earlier section "Tester shortcut" said the script had never run on Windows. It has now run four ways, all on
 `sigmagamehostvm`. Logs: `ci/lan-logs/2026-11-01/windows/tester/` (ANSI codes, cargo's per-crate `Compiling` lines
-and backtrace frames removed; nothing else edited).
+and backtrace frames removed; nothing else edited). Stripping the ANSI codes split cargo's `Finished` lines in
+two in the logs; the quotes below rejoin them.
 
 **1. Inside r3, launched by `win-run.ps1`** (`r3/run-fotella.log`, `r3/run-fotella.err.log`). Not a tester run: it
 inherits `RUSTUP_TOOLCHAIN=1.95` and `CARGO_TARGET_DIR`, and it was started hidden through `Start-Process` from a
@@ -429,3 +434,58 @@ script needed no change.
 - **PowerShell 7:** only Windows PowerShell 5.1 (`5.1.20348.5386`) ran it.
 
 [claude-code 2026-11-01, tester script]
+
+## Round r4: the fixed tree (added after the leg closed)
+
+- **Tree.** A fresh extract of `git archive c12b269` into `C:\fotella-ci\lan\src-c12b269`, sent over ssh stdin
+  through Git Bash (9479936 bytes on the host). `git hash-object --no-filters --stdin-paths` against
+  `git ls-tree -r c12b269` printed `extracted_files=420 ls_tree_rows=420` and `INTEGRITY: all 420 blob ids match`,
+  this time saved (`r4/prep-c12b269.log`). `crates/fotella-app/src/main.rs` was then replaced with 1e7c241's
+  version (host blob `209c876`), so r4 ran 1e7c241's build inputs.
+- **Run.** `r4/win-run-r4.ps1`, started detached with `Invoke-CimMethod Win32_Process Create`:
+  `RUSTUP_TOOLCHAIN=1.95`, `CARGO_TARGET_DIR=C:\fotella-ci\target`, and
+  `timeout -k 60 5400 bash scripts/platform-ci-acceptance.sh` in Git Bash, followed by a forced stop of any
+  `cargo` or `rustc`. `--corpus` was left out: the rows passed in r3, and nothing between r3's tree and r4's
+  touches them. `r4/toolchain.log` shows `rustc 1.95.0` with clippy and rustfmt installed. It ran from
+  `2026-11-02T03:27:46Z` to `04:22:45Z`, inside the bound (`r4/run.log`).
+
+| Check (r4) | Result | Line in `r4/acceptance.utf8.log` |
+|---|---|---|
+| build-binaries | PASS, 121 s | 8 |
+| workspace-suite | **PASS**, 3035 s, exit 0. 79 targets, 775 passed, 0 failed, 11 ignored, every `test result:` line ok | 10 |
+| panic-log | PASS | 12 |
+| clippy (`-D warnings`) | FAIL, real: the same 18 `result_large_err` errors in `fotella-thumb` as r3 | 14 |
+| fmt-check | ADVISORY-FAIL, 34 hunks, the same as r3 and Linux | 43 |
+| licences, licence-scope, licence-bans, hyphenation-gpl | PASS | 46-52 |
+| raw-worker-budget | FAIL by design, no Windows test | 53 |
+| capability-probes | PASS | 55 |
+| display-e2e, thumb-bench, raw-corpus | SKIP, not requested | 56-58 |
+
+`ACCEPTANCE: FAIL` (line 91). Its only required failures are clippy and raw-worker-budget.
+
+- **No failing suite targets remain on Windows.** The two stub tests pass again
+  (`r4/acceptance/workspace-suite.log:933, 959`).
+- **The cost-model bound engaged.** `measure_cost_model ... ok`, `finished in 0.52s`
+  (`r4/acceptance/workspace-suite.log:742-747`), against 165.92 s in r3 on the same software adapter. libtest
+  hides a passing test's output, so the early return is shown by the time, not by its printed line.
+
+**Acceptance lines, from r2 to r4:**
+
+| Line | r2 | r4 |
+|---|---|---|
+| workspace-suite | FAIL, the two stub assertions | PASS |
+| clippy | FAIL, environmental (component missing) | FAIL, real, Windows-only `result_large_err` in `fotella-thumb` |
+| fmt-check | ADVISORY-FAIL, environmental | ADVISORY-FAIL, real, 34 hunks, not required |
+| raw-worker-budget | FAIL | FAIL by design: no Windows test is compiled, a coverage gap rather than an environment fault |
+
+**Unproven on Windows after r4:**
+
+- **Clippy-clean on Windows.** It is not. Clearing it needs a product decision on `ThumbError`.
+- **raw-worker-budget:** no Windows test exists.
+- **A window opening, display-e2e and the quit keys:** every run was headless over ssh and ended in the
+  `Surface::configure` panic. This needs a logged-on desktop (the VM's console or RDP, or sigmaGAMING).
+- **The GPU path on a hardware adapter:** the VM's adapter is software, and the cost model now skips it.
+- **The corpus rows on r4's tree:** they passed in r3; not re-run.
+- **The tester script's failure branches, `-Release`, and PowerShell 7** (see the tester section).
+
+[claude-code 2026-11-01, round r4]
