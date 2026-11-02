@@ -5,7 +5,7 @@ and the repository stays private.
 
 ## Proposed GitHub description
 
-Native, offline-first desktop photo manager in Rust with non-destructive sidecar edits; pre-1.0.
+Offline-first desktop photo manager and non-destructive editor in Rust. Pre-1.0 and unreleased; developed on macOS.
 
 ## Homepage
 
@@ -40,7 +40,7 @@ None prepared. `assets/icon/fotella-master-1254.png` exists but is not a
 None of these have been run.
 
 ```
-gh repo edit joshuadsutcliff/fotella --description "Native, offline-first desktop photo manager in Rust with non-destructive sidecar edits; pre-1.0" --add-topic rust --add-topic photo-manager --add-topic photo-editor --add-topic iced --add-topic non-destructive-editing --add-topic raw-photo --add-topic color-management --add-topic sqlite --add-topic desktop-app --add-topic offline-first
+gh repo edit joshuadsutcliff/fotella --description "Offline-first desktop photo manager and non-destructive editor in Rust. Pre-1.0 and unreleased; developed on macOS." --add-topic rust --add-topic photo-manager --add-topic photo-editor --add-topic iced --add-topic non-destructive-editing --add-topic raw-photo --add-topic color-management --add-topic sqlite --add-topic desktop-app --add-topic offline-first
 ```
 
 ```
@@ -62,6 +62,14 @@ gh api -X PUT repos/joshuadsutcliff/fotella/private-vulnerability-reporting
 - [ ] Decide the visibility of the `raw-corpus-2026-10-31` test-data tag. It exists
       and holds the RAW test corpus, which contains Josh's own RAW files licensed
       "for test use" per `ci/raw-corpus/PROVENANCE.md`. It is test data, not a
-      product release.
+      product release. GitHub lists every tag on the repository's Releases and Tags
+      pages, so once public this tag will be visible there. Decide before launch
+      whether to keep it, make the asset private elsewhere, or delete the tag;
+      nothing has been changed here.
+
+## Advice considered and not applied
+
+- Adding a `macos` topic: not applied, because topics should describe the project rather than the only verified platform.
+- Dropping `color-management`: not applied; ICC handling and the managed display are traced in docs/features.md (code and build report).
 
 [claude-code 2026-11-02]

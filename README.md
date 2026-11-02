@@ -3,9 +3,9 @@
 A native, offline-first desktop photo manager written in Rust. It indexes your folders where they already are,
 never moves or copies the originals except when you delete one (on macOS, Delete moves the photo to the system
 Trash and Undo moves it back), keeps every edit non-destructive in per-folder sidecar files, and shows the library
-in a fast thumbnail grid.
+in a thumbnail grid.
 
-Status: pre-1.0 and in active development. Version 0.1.0. No installable release exists yet. macOS is the daily
+Status: pre-1.0 and in active development. The crate version is 0.1.0; it has not been released, and no installable build exists yet. macOS is the daily
 path. Linux: the test suite and clippy pass on a headless VM; the GUI is unverified. Windows: the workspace
 suite passes on the homelab host; the GUI is unverified. Details: [docs/features.md](docs/features.md#platforms).
 
@@ -13,8 +13,10 @@ suite passes on the homelab host; the GUI is unverified. Details: [docs/features
 
 ![The library: folder list and folder-grouped thumbnail grid](assets/screenshots/library.png)
 
-The library: folder list and folder-grouped thumbnail grid, on synthetic sample images. Buttons such as Collage,
-Movie, Share and Sync to Web are placeholders that do nothing yet.
+The library: folder list and folder-grouped thumbnail grid, on synthetic sample images. The per-folder buttons (Play,
+Collage, Movie, Star, Save, Share, Sync to Web) and the empty Albums, People and Places entries are placeholders:
+they are drawn disabled and do nothing yet. Edits save themselves to the sidecar, so there is nothing to save by
+hand.
 
 ![The edit screen with the black and white effect applied](assets/screenshots/edit.png)
 
@@ -37,7 +39,7 @@ The full list, with the source file, test and document that support each claim, 
 [docs/features.md](docs/features.md).
 
 - **Library.** `fotella <folder>` scans a folder tree in place, writes a SQLite index, and opens a library
-  window: a menu bar, a toolbar, a folder list beside a folder-grouped thumbnail grid, a search field and a
+  window: a menu bar, a toolbar, a folder list beside a folder-grouped thumbnail grid, a search field that narrows the grid and a
   status bar. The index is a rebuildable cache; the sidecars hold the source of truth.
 - **Thumbnails.** Generated on worker threads, never on the UI thread, and stored in a packed on-disk cache
   keyed by path, modification time and thumbnail size, so a rescan of unchanged files regenerates nothing.
@@ -77,6 +79,8 @@ Requires a stable Rust toolchain, 1.95 or later (`rust-toolchain.toml` selects s
 
 ### Quick start for testers
 
+- The scripts build and run from source. The window has been seen on macOS only; on Linux and Windows the test
+  suite runs, but no window has been confirmed (see [docs/features.md](docs/features.md#platforms)).
 - macOS or Linux: run `./run-fotella.sh [folder]` (give the path to the script; it works from any directory).
 - Windows: run `powershell -ExecutionPolicy Bypass -File .\run-fotella.ps1 [folder]`. It needs Git for
   Windows, because it reuses `scripts/build-app.sh`.
@@ -114,7 +118,7 @@ lists the other options.
 | `fotella-thumb` | Off-thread thumbnail generation and the packed thumbnail cache. |
 | `fotella-edit` | The non-destructive edit model: operations, undo journal, sidecar storage, rendering. |
 | `fotella-export` | JPEG and PNG export with a metadata policy and an embedded output profile. |
-| `fotella-gpu` | Preview kernels and a display lookup table on wgpu. |
+| `fotella-gpu` | Preview kernels and a display lookup table on wgpu. The application uses only the display lookup table, on a colour-managed display; previews run on the CPU. |
 | `fotella-video` | Video frame format and the frame-capture seam into still editing. |
 | `fotella-legacy` | A read-only reader for a legacy photo catalogue database format. |
 | `fotella-ai-core` | Provider-neutral building blocks for the optional AI layer. |
