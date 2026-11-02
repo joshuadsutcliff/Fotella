@@ -135,7 +135,7 @@ pub fn thumbnail_from_rgba(
         .write_to(&mut std::io::Cursor::new(&mut png), ImageFormat::Png)
         .map_err(|e| ThumbError::Encode {
             path: src_path.to_path_buf(),
-            source: e,
+            source: Box::new(e),
         })?;
 
     Ok(Thumbnail {
@@ -152,7 +152,7 @@ pub fn thumbnail_from_rgba(
 pub fn generate(path: &Path, box_edge: u32) -> Result<Thumbnail> {
     let decoded = fotella_image::decode_file(path).map_err(|e| ThumbError::Decode {
         path: path.to_path_buf(),
-        source: e,
+        source: Box::new(e),
     })?;
     thumbnail_from_rgba(&decoded.rgba, decoded.width, decoded.height, box_edge, path)
 }
