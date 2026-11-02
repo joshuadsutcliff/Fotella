@@ -5,10 +5,36 @@ never moves or copies the originals except when you delete one (on macOS, Delete
 Trash and Undo moves it back), keeps every edit non-destructive in per-folder sidecar files, and shows the library
 in a fast thumbnail grid.
 
-Status: pre-1.0 and in active development. Version 0.1.0. No installable release exists yet. Day-to-day work
-happens on macOS; Windows and Linux builds are planned but not yet verified.
+Status: pre-1.0 and in active development. Version 0.1.0. No installable release exists yet. macOS is the daily
+path. Linux: the test suite and clippy pass on a headless VM; the GUI is unverified. Windows: the workspace
+suite passes on the homelab host; the GUI is unverified. Details: [docs/features.md](docs/features.md#platforms).
+
+## Screenshots
+
+![The library: folder list and folder-grouped thumbnail grid](assets/screenshots/library.png)
+
+The library: folder list and folder-grouped thumbnail grid, on synthetic sample images. Buttons such as Collage,
+Movie, Share and Sync to Web are placeholders that do nothing yet.
+
+![The edit screen with the black and white effect applied](assets/screenshots/edit.png)
+
+The edit screen, black and white effect applied.
+
+![The edit screen with sepia applied to another sample](assets/screenshots/edit-sepia.png)
+
+The edit screen, sepia applied to another sample.
+
+![The File menu](assets/screenshots/file-menu.png)
+
+The File menu, with Export Album and Keep Metadata on Export.
+
+Screenshots are from the running debug build on macOS, rendered by the app on procedurally generated sample
+images; provenance and the commands are in [assets/screenshots/README.md](assets/screenshots/README.md).
 
 ## What works today
+
+The full list, with the source file, test and document that support each claim, is in
+[docs/features.md](docs/features.md).
 
 - **Library.** `fotella <folder>` scans a folder tree in place, writes a SQLite index, and opens a library
   window: a menu bar, a toolbar, a folder list beside a folder-grouped thumbnail grid, a search field and a
@@ -24,10 +50,11 @@ happens on macOS; Windows and Linux builds are planned but not yet verified.
   crop, straighten, rotate, manual red eye, retouch patches, auto contrast, auto colour, exposure, fill light,
   highlights, shadows, colour temperature, a neutral colour picker, and effects including black and white,
   sepia, tint, filtered and focal black and white, graduated tint, soft focus, glow and film grain. Undo and
-  redo survive a restart.
+  redo survive a restart. The photo keeps its size on screen while a slider is held.
 - **Export.** Writes a new JPEG or PNG from the edited photo, with the output profile embedded so it always
-  describes the pixels written. Keeping or stripping EXIF and XMP is a per-photo choice. Export Album writes
-  every photo in one pass and reports each file.
+  describes the pixels written. A File menu toggle, Keep Metadata on Export, is on by default, and a per-photo
+  Mark to Strip Metadata command overrides it; kept metadata carries EXIF, XMP and IPTC together. There is no
+  export dialog. Export Album writes every photo in one pass and reports each file.
 - **Settings.** Decode thread count and the thumbnail cache's memory budget apply without a restart.
 
 ## What it does not do yet
@@ -37,7 +64,8 @@ happens on macOS; Windows and Linux builds are planned but not yet verified.
 - No video playback. The video crate defines the frame format and frame capture only; there is no decoder.
 - No face recognition, maps or places, cloud drives, collages or printing.
 - No device import.
-- The GPU backend exists as a library, but the application runs every operation on the CPU.
+- Edit, preview and thumbnail operations run on the CPU. The application opens a GPU device only for a display
+  lookup table, which is armed on a colour-managed display. User-selectable CPU or GPU execution is planned.
 - The optional AI layer is off by default and runs no model. Its accounting and provenance types, and a
   read-only MCP server with a human-confirmed proposal queue, exist as libraries and are not wired into the
   application.
@@ -101,9 +129,18 @@ lists the other options.
 
 ## Licence
 
-The workspace is licensed MIT OR Apache-2.0, as declared in `Cargo.toml`. The licence texts are not yet
-included in the repository.
+The workspace is licensed MIT OR Apache-2.0, as declared in `Cargo.toml`. The licence texts are in LICENSE-MIT
+and LICENSE-APACHE. Third-party notices are in THIRD-PARTY-NOTICES.md, and the licence gates are described in
+`docs/licence-gates.md`.
 
 The RAW decoder engine, rawler, is LGPL-2.1. It is linked only into the separate `fotella-raw-worker`
 executable, behind the off-by-default `rawler` feature of `fotella-image`; the `fotella` executable does not
 link it.
+
+## Contributing
+
+See CONTRIBUTING.md.
+
+## Security
+
+See SECURITY.md.
