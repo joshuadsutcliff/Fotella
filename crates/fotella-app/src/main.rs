@@ -542,10 +542,18 @@ fn entries_from_index(root: &Path, paths: &[String]) -> Vec<Entry> {
 
 /// The user cache directory. One index and one thumbnail cache per library
 /// root go here; both are rebuildable, so a name collision or a lost file only
-/// costs a rescan.
+/// costs a rescan. On Windows it is `%LOCALAPPDATA%\fotella`, because a
+/// desktop session there has no `HOME`.
 fn cache_dir() -> Result<PathBuf> {
     let cache = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
+        .or_else(|| {
+            if cfg!(windows) {
+                std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+            } else {
+                None
+            }
+        })
         .or_else(|| {
             std::env::var_os("HOME").map(|h| {
                 let h = PathBuf::from(h);
@@ -556,7 +564,7 @@ fn cache_dir() -> Result<PathBuf> {
                 }
             })
         })
-        .context("no HOME or XDG_CACHE_HOME to place the cache in; pass --index and --thumbs")?;
+        .context("no LOCALAPPDATA, HOME or XDG_CACHE_HOME to place the cache in; pass --index and --thumbs")?;
     let dir = cache.join("fotella");
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     Ok(dir)

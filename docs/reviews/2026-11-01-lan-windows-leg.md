@@ -318,3 +318,114 @@ on the host lists both.
   harness has nothing to run. It remains a coverage gap.
 
 [claude-code 2026-11-01, round r3 read back]
+
+## `run-fotella.ps1` on Windows (added after the leg closed)
+
+The earlier section "Tester shortcut" said the script had never run on Windows. It has now run four ways, all on
+`sigmagamehostvm`. Logs: `ci/lan-logs/2026-11-01/windows/tester/` (ANSI codes, cargo's per-crate `Compiling` lines
+and backtrace frames removed; nothing else edited).
+
+**1. Inside r3, launched by `win-run.ps1`** (`r3/run-fotella.log`, `r3/run-fotella.err.log`). Not a tester run: it
+inherits `RUSTUP_TOOLCHAIN=1.95` and `CARGO_TARGET_DIR`, and it was started hidden through `Start-Process` from a
+CIM-created process, with no `HOME` in its environment. It printed:
+
+```text
+Detected OS: Windows
+Rust 1.95 (need 1.95 or later)
+built: C:\fotella-ci\target/debug/fotella.exe
+built: C:\fotella-ci\target/debug/fotella-raw-worker.exe
+Launching: C:\fotella-ci\target\debug\fotella.exe C:\fotella-ci\lan\corpus\raw
+To quit: close the window (Alt+F4), or press Ctrl+C in this terminal.
+panic log: C:\Users\josh\AppData\Local\Fotella\Logs\fotella-panic.log
+```
+
+and on stderr `Error: no HOME or XDG_CACHE_HOME to place the cache in; pass --index and --thumbs`.
+
+**2. As a tester, on c12b269, from a fresh PowerShell** (`tester/run-a-c12b269-ssh-home-set.log`). ssh with a
+pseudo-terminal into the account's default PowerShell 5.1, `Set-Location C:\fotella-ci\lan\src-c12b269`, no
+`RUSTUP_TOOLCHAIN`, no `CARGO_TARGET_DIR`, a cold `target\`, then exactly the README's command:
+`powershell -ExecutionPolicy Bypass -File .\run-fotella.ps1`, and again with `C:\fotella-ci\lan\corpus\raw`.
+`rustup show active-toolchain` printed `stable-x86_64-pc-windows-msvc (overridden by '...\rust-toolchain.toml')`;
+the host's default toolchain is 1.89. Windows OpenSSH sets `HOME=C:\Users\josh`. Run without a folder:
+
+```text
+Detected OS: Windows
+Rust 1.99 (need 1.95 or later)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4m 26s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2m 10s
+built: /c/fotella-ci/lan/src-c12b269/target/debug/fotella.exe
+built: /c/fotella-ci/lan/src-c12b269/target/debug/fotella-raw-worker.exe
+Launching: C:\fotella-ci\lan\src-c12b269\target\debug\fotella.exe C:\Users\josh\Pictures
+To quit: close the window (Alt+F4), or press Ctrl+C in this terminal.
+panic log: C:\Users\josh\AppData\Local\Fotella\Logs\fotella-panic.log
+scanned 0 photos in 1.6 ms; index 0 rows, 0 shown, written and read in 33.0 ms (C:\Users\josh\.cache\fotella\index-78106c2ea8d9f884.sqlite)
+...
+thumbnail cache C:\Users\josh\.cache\fotella\thumbs-78106c2ea8d9f884 opened in 40.2 ms, share 511 MiB of the 4095 MiB pixel budget
+run1_exit=101
+```
+
+With the folder it printed the same up to `Launching: ... C:\fotella-ci\lan\corpus\raw`, then
+`scanned 16 photos in 2.3 ms; index 16 rows, 16 shown`, and `run2_exit=101`. Both exits are the same panic,
+recorded in the panic log:
+
+```text
+panicked at ...\wgpu-27.0.1\src\backend\wgpu_core.rs:3793:18:
+wgpu error: Validation Error
+Caused by:
+  In Surface::configure
+    Invalid surface
+```
+
+This is the Windows form of the Linux leg's headless panic: an ssh session has no interactive desktop, so the
+window's surface cannot be configured.
+
+**3. The same, with `HOME` removed** (`tester/run-b-c12b269-no-home.log`). A Windows desktop session does not set
+`HOME`; only ssh and Git Bash do. With `Remove-Item Env:HOME` first, both runs ended:
+
+```text
+Launching: C:\fotella-ci\lan\src-c12b269\target\debug\fotella.exe C:\fotella-ci\lan\corpus\raw
+To quit: close the window (Alt+F4), or press Ctrl+C in this terminal.
+panic log: C:\Users\josh\AppData\Local\Fotella\Logs\fotella-panic.log
+Error: no HOME or XDG_CACHE_HOME to place the cache in; pass --index and --thumbs
+run_exit=1
+```
+
+So a tester who follows the README from a normal PowerShell window on Windows gets this error and no window. The
+fault is in the app, not the script: `cache_dir()` in `crates/fotella-app/src/main.rs` looked only at
+`XDG_CACHE_HOME` and `HOME`, while the panic log already used `%LOCALAPPDATA%`.
+
+**Fix** (this commit): on Windows `cache_dir()` falls back to `%LOCALAPPDATA%` before `HOME`, so the index and
+thumbnails go to `%LOCALAPPDATA%\fotella`. `XDG_CACHE_HOME` still wins when set. macOS and Linux are unchanged.
+`cargo clippy -p fotella-app --all-targets -- -D warnings` is clean on macOS.
+
+**4. Re-run on the fixed file, `HOME` removed** (`tester/run-c-fixed-no-home.log`). The host's `main.rs` blob id
+is `209c876`, equal to the fixed file. Both runs now get past the cache:
+
+```text
+scanned 16 photos in 2.4 ms; index 16 rows, 16 shown, written and read in 29.5 ms (C:\Users\josh\AppData\Local\fotella\index-2966cf38975713d6.sqlite)
+...
+thumbnail cache C:\Users\josh\AppData\Local\fotella\thumbs-2966cf38975713d6 opened in 29.0 ms, share 511 MiB of the 4095 MiB pixel budget
+run_exit=101
+```
+
+and end at the same headless `Invalid surface` panic as run 2.
+
+**What this proves about the script on Windows:** it detects Windows, reads the Rust version under the repo's
+`rust-toolchain.toml` (stable 1.99 here, not the host's default 1.89), finds Git for Windows bash (the build ran
+through `scripts/build-app.sh`, whose `built:` lines carry Git Bash `/c/...` paths), places both binaries in
+`target\debug`, uses the Pictures folder when no folder is given, and launches the binary with the folder. The
+script needed no change.
+
+**Still unproven about it:**
+
+- **That a window opens.** Every run was in an ssh session with no interactive desktop, so each launch ended in
+  the surface panic. A run from a logged-on desktop (RDP or console on the VM, or sigmaGAMING) is the missing
+  proof, and is also the only place the `Alt+F4` and `Ctrl+C` quit lines can be checked.
+- **The failure branches:** Rust older than 1.95, no `rustc`, no Git for Windows, and a WSL-only `bash` were not
+  exercised.
+- **`-Release`:** not run.
+- **The script's own lookup of bash** is inferred from the build having run, because the script does not print
+  the path it chose.
+- **PowerShell 7:** only Windows PowerShell 5.1 (`5.1.20348.5386`) ran it.
+
+[claude-code 2026-11-01, tester script]
