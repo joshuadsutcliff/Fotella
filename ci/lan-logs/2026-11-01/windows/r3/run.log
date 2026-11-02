@@ -1,0 +1,11 @@
+== cargo-deny install 2026-11-02T02:03:21Z
+cargo-deny 0.20.2
+cargo-deny 0.20.2
+== build 2026-11-02T02:03:22Z
+build_exit=0
+== waiting for corpus 2026-11-02T02:03:43Z
+== acceptance 2026-11-02T02:03:43Z
+acceptance_exit=1
+== tester shortcut 2026-11-02T03:17:46Z
+run_fotella_exit=
+== done 2026-11-02T03:18:07Z

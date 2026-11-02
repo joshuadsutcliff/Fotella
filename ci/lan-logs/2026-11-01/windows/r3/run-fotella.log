@@ -1,0 +1,7 @@
+Detected OS: Windows
+Rust 1.95 (need 1.95 or later)
+built: C:\fotella-ci\target/debug/fotella.exe
+built: C:\fotella-ci\target/debug/fotella-raw-worker.exe
+Launching: C:\fotella-ci\target\debug\fotella.exe C:\fotella-ci\lan\corpus\raw
+To quit: close the window (Alt+F4), or press Ctrl+C in this terminal.
+panic log: C:\Users\josh\AppData\Local\Fotella\Logs\fotella-panic.log

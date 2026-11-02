@@ -258,3 +258,63 @@ Then:
 3. Read `logs\acceptance.log` and `logs\run-fotella.log`.
 
 [claude-code 2026-11-01]
+
+## Round r3 read back (added after the leg closed)
+
+The sections above are left as written, including r2's numbers. This round reads r3, which the earlier session
+could not reach. Logs: `ci/lan-logs/2026-11-01/windows/r3/`, with `acceptance.utf8.log` decoded from the UTF-16
+`acceptance.log`.
+
+- **r3 was not stalled.** It was alive at 20:11 local, on the last corpus row, and printed `== done` at
+  `2026-11-02T03:18:07Z` (`r3/run.log`). `measure_cost_model` finished `ok. 1 passed ... finished in 165.92s`
+  (`r3/acceptance/workspace-suite.log:728-731`), about the same as r2's 167.10 s. What Hermes saw as a stall was
+  the suite still running: the whole `workspace-suite` check took 2932 s, and the log is quiet for long stretches
+  while the 100-megapixel budget tests run. The "stall" in the section above is therefore not reproduced. The
+  cost-model bound in 5d2ad93 stays as a guard, but there is no observed Windows stall behind it.
+- **r3's tree** is c12b269 except `crates/fotella-gpu/tests/cost_model.rs`, which is the pre-bound version
+  (host blob `78ec55f`, HEAD blob `f75ef6f`). `Cargo.lock`, `crates/fotella-edit/Cargo.toml`,
+  `display_transform.rs`, `platform_probes.rs` and `run-fotella.ps1` match HEAD by blob id (read on the host with
+  `git hash-object --no-filters`).
+
+| Check (r3) | Result | Line in `r3/acceptance.utf8.log` |
+|---|---|---|
+| build-binaries | PASS, 25 s | 8 |
+| workspace-suite | PASS, 2932 s, exit 0. 79 targets, 775 passed, 0 failed, 11 ignored, every `test result:` line ok | 10 |
+| panic-log | PASS | 12 |
+| clippy (`-D warnings`) | **FAIL, real**: 18 `result_large_err` errors in `fotella-thumb` | 14 |
+| fmt-check | ADVISORY-FAIL, real: 34 `Diff in` hunks, the same drift as Linux | 43 |
+| licences, licence-scope, licence-bans, hyphenation-gpl | PASS | 46-52 |
+| raw-worker-budget | FAIL by design: the test is compiled for macOS and Linux only | 53 |
+| capability-probes | PASS | 55 |
+| display-e2e, thumb-bench | SKIP, not requested | 56-57 |
+| raw-corpus-manifest | PASS | 59 |
+| corpus row `dng_edit_restart_reopen_v2_editable_and_export` | PASS, 125 s | 61 |
+| corpus row `raf_edit_restart_reopen_v2_editable_and_export` | PASS, 328 s | 63 |
+| corpus row `preview_to_export_pixel_check_dng` | PASS, 218 s | 65 |
+| corpus row `preview_to_export_pixel_check_raf` | PASS, 600 s. First Windows result for this row | 67 |
+| corpus-family-inventory | PASS. First Windows run | 69 |
+
+r3 printed `ACCEPTANCE: FAIL (one or more required checks failed)` (line 107). Its required failures are clippy
+and raw-worker-budget.
+
+**The two stub-assertion fixes pass on Windows.** `an_unsupported_platform_reports_the_srgb_fallback_and_why ... ok`
+and `stub_platforms_are_unsupported_and_name_the_adapters ... ok` (`r3/acceptance/workspace-suite.log:918, 943`).
+
+**Which r2 environmental lines changed.** clippy and rustfmt were installed on the 1.95 MSVC toolchain by
+`win-fix2.ps1` before r3 (`r3/rustup-components.log`); `rustup component list --toolchain 1.95 --installed`
+on the host lists both.
+
+- clippy: from environmental to a **real failure**. Every error is `the Err-variant returned from this function
+  is very large` against `ThumbError` (largest variant at least 128 bytes). The 18 errors point at 16 distinct
+  locations: `fotella-thumb/src/cache.rs` lines 107, 117, 127, 199, 218, 272, 322, 359, 403, 415, 559, 610, 621,
+  632 and `gen.rs` lines 119, 152. The same tree is clippy-clean on Linux (Linux leg, round 4), and the earlier
+  session recorded a clean `cargo clippy --workspace --all-targets -- -D warnings` on macOS, so the lint fires
+  only on the Windows target.
+  The likely cause, not verified, is that `PathBuf` is larger on Windows, which puts `ThumbError::Decode` over
+  clippy's 128-byte threshold there. Not fixed this round: the remedy (box the variant or allow the lint on the
+  crate) is a product decision.
+- fmt-check: from environmental to a real ADVISORY-FAIL, the known 34-hunk drift. Not required.
+- raw-worker-budget: stays FAIL **by design**. It is not an environment artefact: no Windows test exists, so the
+  harness has nothing to run. It remains a coverage gap.
+
+[claude-code 2026-11-01, round r3 read back]

@@ -1,0 +1,9 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.97s
+     Running tests\phase0_integrity_e2e.rs (C:\fotella-ci\target\debug\deps\phase0_integrity_e2e-6794de20f519747d.exe)
+
+running 1 test
+test row_0_4_preview_to_export_pixel_check_raf has been running for over 60 seconds
+test row_0_4_preview_to_export_pixel_check_raf ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 597.30s
+
