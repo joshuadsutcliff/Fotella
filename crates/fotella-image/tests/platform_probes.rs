@@ -37,9 +37,18 @@ fn platform_source_report_is_well_formed() {
     assert_ci_line(&report.ci_line());
 }
 
+/// A Windows build selects the real WCS adapter for "windows" (display.rs
+/// `source_for`), so there only Linux is a stub; the live Windows reader is
+/// proven by the capability probe on a host with a display.
 #[test]
 fn stub_platforms_are_unsupported_and_name_the_adapters() {
-    for os in ["linux", "windows"] {
+    if cfg!(windows) {
+        assert!(source_for("windows").adapter_missing().is_none());
+    }
+    for os in ["linux", "windows"]
+        .into_iter()
+        .filter(|os| !(cfg!(windows) && *os == "windows"))
+    {
         let report = probe_display_icc(source_for(os).as_ref(), DisplayId(0));
         match &report.status {
             CapabilityStatus::Unavailable(u) => {

@@ -453,13 +453,21 @@ fn cpu_transform_patch_set_matches_monitor_profile() {
 /// Each platform without an adapter, selected by the same function the
 /// platform's build uses, falls back to sRGB with a reason that names the
 /// platform and the missing API, and also the surface reason when there is
-/// one, so a stub names everything it lacks.
+/// one, so a stub names everything it lacks. A Windows build selects the real
+/// WCS adapter for "windows" (display.rs `source_for`), so there only Linux is
+/// a stub and the Windows adapter is asserted not to be one.
 #[test]
 fn an_unsupported_platform_reports_the_srgb_fallback_and_why() {
+    if cfg!(windows) {
+        assert!(source_for("windows").adapter_missing().is_none());
+    }
     for (os, platform, api) in [
         ("windows", "Windows", "Windows Color System"),
         ("linux", "Linux", "colord"),
-    ] {
+    ]
+    .into_iter()
+    .filter(|(os, ..)| !(cfg!(windows) && *os == "windows"))
+    {
         let source = source_for(os);
         assert!(source.adapter_missing().is_some(), "{os} is a stub");
         let unread = SurfacePassThrough::Unproven(format!(

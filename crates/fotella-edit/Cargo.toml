@@ -36,3 +36,11 @@ image = { version = "=0.25.10", default-features = false, features = ["jpeg", "p
 # hand. Both are the exact versions fotella-export already pins.
 crc32fast = "=1.5.2"
 flate2 = "=1.1.10"
+
+# windows-sys: tests/increment7_budget.rs includes fotella-image's
+# src/peak_rss.rs by path, and its Windows reader calls K32GetProcessMemoryInfo
+# and GetCurrentProcess through windows-sys. Exact pin and crate already in the
+# graph through fotella-core and fotella-image, so Cargo.lock gains an edge,
+# not a package.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }

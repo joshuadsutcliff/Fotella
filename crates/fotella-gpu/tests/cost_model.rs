@@ -3,10 +3,11 @@
 //! on. Run it in release for figures worth recording:
 //! `cargo test --release -p fotella-gpu --test cost_model -- --nocapture`.
 //! A debug build prints debug-build figures and only checks they are finite
-//! and positive.
+//! and positive. Software and paravirtual adapters are skipped.
 
 use std::time::Instant;
 
+use fotella_core::platform_capability::{AdapterClass, CapabilityStatus};
 use fotella_core::MemoryGovernor;
 use fotella_gpu::GpuContext;
 use fotella_image::accel::{PixelAccelerator, PixelKernel};
@@ -74,6 +75,18 @@ fn measure_cost_model() {
         Err(e) if cfg!(target_os = "macos") => panic!("{e}: a failure on macOS, not a skip"),
         Err(e) => return println!("no GPU: {e}"),
     };
+    // A software or paravirtual adapter can stall this sweep for tens of
+    // minutes (Microsoft Basic Render Driver, about 50), so skip it. [claude-code 2026-11-01]
+    if let CapabilityStatus::Available(adapter) = fotella_gpu::probe_adapter().status {
+        if adapter.class != AdapterClass::Hardware {
+            return println!(
+                "skipping: adapter {} is class {}; the cost model is measured on hardware adapters only, \
+                 so a software or paravirtual adapter is skipped",
+                adapter.name,
+                adapter.class.key()
+            );
+        }
+    }
     let _ = gpu.take_dispatches();
     let tiny = frame(16);
     let big = frame(2048);
