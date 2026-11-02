@@ -248,3 +248,37 @@ inventory pass, and clippy is clean on the committed tree. What remains unproven
 a display or a GPU, and a full harness re-run on the final tree.
 
 [claude-code 2026-11-01]
+
+## Round 4: clippy and fmt on c12b269 (added after the leg closed)
+
+The sections above are left as written. This round runs the clippy re-check that "Round 4, not run" deferred.
+
+- **Tree.** `git archive` of `c12b269bc126d23b5bdb9206376ee7127e503e7d`, 9,479,936 bytes, sent to plex on ssh
+  stdin into `~/fotella-ci/lan/r5/` (the host directory is named r5; the round is the leg's fourth). The host
+  reported 9479936 bytes.
+- **Integrity.** `ls-tree.txt` from `git ls-tree -r c12b269`, then `git hash-object --no-filters --stdin-paths`
+  on the host, printed `extracted_files=420 ls_tree_rows=420` and `INTEGRITY: all 420 blob ids match`. This
+  time the line is saved (`acceptance-r4/run.log:2-3`).
+- **Toolchain.** `rustc 1.95.0 (59807616e 2026-04-14)` with `RUSTUP_TOOLCHAIN=1.95`. clippy and rustfmt were
+  already installed on 1.95 (`acceptance-r4/run.log:5-9`), from round 2.
+- **Commands** (`acceptance-r4/linux-r4.sh`), with a fresh `CARGO_TARGET_DIR=~/fotella-ci/lan/target-r4`:
+  - `nice -n 10 timeout 1500 cargo clippy --workspace --all-targets -- -D warnings`
+  - `timeout 300 cargo fmt --all -- --check`
+
+| Check | Result | Log |
+|---|---|---|
+| clippy (`-D warnings`) on c12b269 | PASS, `clippy_exit=0`, `Finished dev profile ... in 2m 03s` | `acceptance-r4/clippy.log`, `run.log:10-13` |
+| fmt-check on c12b269 | ADVISORY-FAIL (not required), `fmt_exit=1`, 34 `Diff in` hunks, the same count as round 2 | `acceptance-r4/fmt-check.log`, `run.log:14-15` |
+
+**The current tree is clippy-clean on Linux.** c12b269 passes `cargo clippy --workspace --all-targets -- -D
+warnings` on plex with Rust 1.95, and that now includes the cost-model edit. fmt drift is unchanged at 34 hunks
+and stays advisory.
+
+Contrast with Windows: the same tree and the same toolchain fail clippy on Windows with 18
+`result_large_err` errors in `fotella-thumb` (see the Windows leg, round r3/r4). Linux does not raise them, so
+that failure is specific to the Windows target.
+
+Still unproven on Linux after this round: the full harness on c12b269 (only clippy and fmt ran), and everything
+listed under "Unproven on Linux" above.
+
+[claude-code 2026-11-01, round 4]
