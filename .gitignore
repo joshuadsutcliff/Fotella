@@ -3,3 +3,8 @@
 .DS_Store
 
 /book/book
+
+# Build and test scratch: a pinned-toolchain target dir, per-crate test temp dirs, Python bytecode.
+/target-195/
+**/target-test-temp/
+scripts/__pycache__/
