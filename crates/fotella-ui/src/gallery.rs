@@ -348,6 +348,21 @@ fn backend_key(b: ComputeBackend) -> &'static str {
 /// See [`Config::snapshot`].
 pub type Snapshot = fn(&std::path::Path, u32, u32, &[u8]) -> Result<(), String>;
 
+/// The window icon, embedded from the 256 px hicolor form. Windows and X11
+/// show it; Wayland ignores a client-set icon and uses the .desktop file's
+/// icon by app id; macOS ignores it and uses the app bundle's .icns. A decode
+/// failure runs the window with no icon.
+fn window_icon() -> Option<window::Icon> {
+    const PNG: &[u8] = include_bytes!("../../../assets/icon/hicolor/256x256/apps/fotella.png");
+    match window::icon::from_file_data(PNG, None) {
+        Ok(icon) => Some(icon),
+        Err(e) => {
+            eprintln!("fotella: window icon not decoded, running without one: {e}");
+            None
+        }
+    }
+}
+
 /// Open the gallery window. Blocks until it is closed.
 pub fn run(config: Config) -> iced::Result {
     let (size, at) = opening_frame(
@@ -363,9 +378,15 @@ pub fn run(config: Config) -> iced::Result {
     .title(Gallery::window_title)
     .theme(|_: &Gallery| crate::theme::legacy_theme())
     .subscription(Gallery::subscription)
-    .window_size(size)
-    // A close request goes through Exit, which saves the session first.
-    .exit_on_close_request(false);
+    // `window` replaces the whole Settings struct, so size and close
+    // behaviour live inside it; position is set after it below.
+    .window(window::Settings {
+        size,
+        // A close request goes through Exit, which saves the session first.
+        exit_on_close_request: false,
+        icon: window_icon(),
+        ..Default::default()
+    });
     match at {
         Some(p) => app.position(window::Position::Specific(p)).run(),
         None => app.run(),
