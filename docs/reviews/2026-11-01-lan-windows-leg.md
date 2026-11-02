@@ -489,3 +489,14 @@ script needed no change.
 - **The tester script's failure branches, `-Release`, and PowerShell 7** (see the tester section).
 
 [claude-code 2026-11-01, round r4]
+
+## The Windows window check: blocked on a signed-in desktop (added 2026-11-02)
+
+- On sigmagamehostvm, `query session` showed the console session (ID 1) connected with no user signed in, and the administrator session (ID 2) disconnected and idle for a long period.
+- `fDenyTSConnections` under HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server reads `0x0`, so RDP is permitted.
+- Nothing on the host was changed by these reads.
+- Neither the homelab secrets file nor the game-server VM note (System/References/game-server-vm.md in the vault) holds a Windows account password for the VM; they hold only the SSH key used for key-based ssh.
+- So no window has opened on Windows. Every run so far was headless over ssh (see the sections above, which end in the `Surface::configure` panic).
+- The Windows window check is blocked on one of: Josh signing in at the VM console; an account password for one bounded RDP attempt; or a run on the sigmaGAMING bare-metal desktop.
+
+[claude-code 2026-11-02, window check blocked]
