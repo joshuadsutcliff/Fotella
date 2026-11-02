@@ -1,0 +1,3 @@
+    Checking fotella-image v0.1.0 (/home/josh/fotella-ci/lan/src/crates/fotella-image)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.84s
+clippy_exit=0

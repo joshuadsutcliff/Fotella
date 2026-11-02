@@ -1,0 +1,91 @@
+Detected OS: Linux
+Rust 1.95 (need 1.95 or later)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.94s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.72s
+built: /home/josh/fotella-ci/lan/src/target/debug/fotella
+built: /home/josh/fotella-ci/lan/src/target/debug/fotella-raw-worker
+Launching: /home/josh/fotella-ci/lan/src/target/debug/fotella /home/josh/fotella-ci/lan/corpus/raw
+To quit: close the window (the window close control), or press Ctrl+C in this terminal.
+panic log: /home/josh/.local/state/fotella/fotella-panic.log
+scanned 16 photos in 1.3 ms; index 16 rows, 16 shown, written and read in 22.8 ms (/home/josh/.cache/fotella/index-caac9192f032ecc3.sqlite)
+performance settings: /home/josh/.config/fotella/settings.json
+decode workers: 12 (from settings)
+compute backend: requested Auto, thumbnails on Cpu
+GPU device: none (no GPU adapter: No suitable graphics adapter found; noop support not compiled in, vulkan drivers/libraries could not be loaded, metal support not compiled in, dx12 support not compiled in, gl drivers/libraries could not be loaded, webgpu support not compiled in)
+RAW worker: /home/josh/fotella-ci/lan/src/target/debug/fotella-raw-worker
+capability=display_icc os=linux status=unavailable reason=unsupported
+capability=display_bounds os=linux status=unavailable reason=unsupported
+capability=trash os=linux status=available mechanism=gio
+capability=open os=linux status=unavailable reason=unsupported
+capability=reveal os=linux status=available mechanism=dbus-filemanager1
+capability=gpu_adapter os=linux status=unavailable reason=failed
+capability=print_spool os=linux status=unavailable reason=unsupported
+capability=worker_rss os=linux status=available ceiling_bytes=2100297728 measured_bytes=26361856 source=proc_statm
+capability=thumbnail_cache os=linux status=available free_bytes=37476913152
+capability=free_disk os=linux status=available free_bytes=37476913152
+thumbnail cache /home/josh/.cache/fotella/thumbs-caac9192f032ecc3 opened in 3.0 ms, share 250 MiB of the 2001 MiB pixel budget
+=== fotella panic: pid 973807, unix time 1793583207, thread 'main' ===
+panicked at /home/josh/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/iced_winit-0.14.1/src/lib.rs:81:10:
+Create event loop: Os(OsError { line: 765, file: "/home/josh/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/winit-0.30.13/src/platform_impl/linux/mod.rs", error: Misc("neither WAYLAND_DISPLAY nor WAYLAND_SOCKET nor DISPLAY is set.") })
+backtrace:
+   0: fotella_core::panic_log::record
+             at ./crates/fotella-core/src/panic_log.rs:219:9
+   1: fotella_core::panic_log::install::{{closure}}
+             at ./crates/fotella-core/src/panic_log.rs:178:20
+   2: <alloc::boxed::Box<dyn for<'a, 'b> core::ops::function::Fn<(&'a std::panic::PanicHookInfo<'b>,), Output = ()> + core::marker::Sync + core::marker::Send> as core::ops::function::Fn<(&std::panic::PanicHookInfo,)>>::call
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/alloc/src/boxed.rs:2254:9
+   3: std::panicking::panic_with_hook
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/std/src/panicking.rs:833:13
+   4: std::panicking::panic_handler::{closure#0}
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/std/src/panicking.rs:698:13
+   5: std::sys::backtrace::__rust_end_short_backtrace::<std::panicking::panic_handler::{closure#0}, !>
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/std/src/sys/backtrace.rs:182:18
+   6: __rustc::rust_begin_unwind
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/std/src/panicking.rs:689:5
+   7: core::panicking::panic_fmt
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/core/src/panicking.rs:80:14
+   8: core::result::unwrap_failed
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/core/src/result.rs:1867:5
+   9: core::result::Result<T,E>::expect
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/core/src/result.rs:1185:23
+  10: iced_winit::run
+             at /home/josh/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/iced_winit-0.14.1/src/lib.rs:81:10
+  11: iced::application::Application<P>::run
+             at /home/josh/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/iced-0.14.0/src/application.rs:214:12
+  12: fotella_ui::gallery::run
+             at ./crates/fotella-ui/src/gallery.rs:371:21
+  13: fotella::main
+             at ./crates/fotella-app/src/main.rs:284:5
+  14: core::ops::function::FnOnce::call_once
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/core/src/ops/function.rs:250:5
+  15: std::sys::backtrace::__rust_begin_short_backtrace
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/std/src/sys/backtrace.rs:166:18
+  16: std::rt::lang_start::{{closure}}
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/std/src/rt.rs:206:18
+  17: <&dyn core::ops::function::Fn<(), Output = i32> + core::marker::Sync + core::panic::unwind_safe::RefUnwindSafe as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/core/src/ops/function.rs:287:21
+  18: std::panicking::catch_unwind::do_call::<&dyn core::ops::function::Fn<(), Output = i32> + core::marker::Sync + core::panic::unwind_safe::RefUnwindSafe, i32>
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/std/src/panicking.rs:581:40
+  19: std::panicking::catch_unwind::<i32, &dyn core::ops::function::Fn<(), Output = i32> + core::marker::Sync + core::panic::unwind_safe::RefUnwindSafe>
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/std/src/panicking.rs:544:19
+  20: std::panic::catch_unwind::<&dyn core::ops::function::Fn<(), Output = i32> + core::marker::Sync + core::panic::unwind_safe::RefUnwindSafe, i32>
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/std/src/panic.rs:359:14
+  21: std::rt::lang_start_internal::{closure#0}
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/std/src/rt.rs:175:24
+  22: std::panicking::catch_unwind::do_call::<std::rt::lang_start_internal::{closure#0}, isize>
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/std/src/panicking.rs:581:40
+  23: std::panicking::catch_unwind::<isize, std::rt::lang_start_internal::{closure#0}>
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/std/src/panicking.rs:544:19
+  24: std::panic::catch_unwind::<std::rt::lang_start_internal::{closure#0}, isize>
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/std/src/panic.rs:359:14
+  25: std::rt::lang_start_internal
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/std/src/rt.rs:171:5
+  26: std::rt::lang_start
+             at /rustc/59807616e1fa2540724bfbac14d7976d7e4a3860/library/std/src/rt.rs:205:5
+  27: main
+  28: <unknown>
+  29: __libc_start_main
+  30: _start
+
+panic log: /home/josh/.local/state/fotella/fotella-panic.log
+run_fotella_exit=101

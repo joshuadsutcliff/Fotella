@@ -1,0 +1,255 @@
+# LAN Windows leg: the build is green on sigmagamehostvm, the suite fails only on two stale stub assertions, and the fixed-tree re-run is unfinished
+
+Date: 2026-11-01 (the host's UTC timestamps read 2026-11-02). This leg runs under Josh's ruling of 2026-11-01
+that the cross-OS verification of record runs on the homelab hosts over the LAN
+(`docs/decisions/2026-11-01-lan-verification-of-record.md`). Its Linux sibling is
+`docs/reviews/2026-11-01-lan-linux-leg.md`.
+
+## Outcome
+
+Three Windows rounds ran on the host. The logs for r1 and r2 are in the repository. The logs for r3 exist only on
+the host.
+
+- **r1** ran on 129c276 plus the two Cargo fixes and stopped at its first harness step
+  (`windows/r1/acceptance.utf8.log` ends at `==> build-binaries`).
+- **r2** ran on the same tree (`win-fix1.ps1`), which still lacked the two test fixes:
+  - `cargo build --workspace --all-targets` exited 0.
+  - build-binaries passed.
+  - The workspace suite failed only on the two `fotella-image` targets that still asserted Windows is a stub.
+  - Three of the four RAW corpus rows passed. The fourth was cut off when `win-fix2.ps1` stopped the round to
+    load the test fixes.
+- **r3** ran on the tree with all four fixes and with clippy and rustfmt installed (`win-fix2.ps1`). Hermes
+  observed it stalled in `measure_cost_model`. This session could not reach the host to read r3, stop it or
+  re-run it, because every ssh to `100.76.137.28` was refused by the local permission layer and no one was
+  present to approve it. The Windows result for the fixed tree is therefore not proven.
+
+## Host and transport
+
+- **Host:** `sigmagamehostvm` (`100.76.137.28`, tailnet), Windows Server 2022 build 20348, an ESXi VM
+  (Vmid 11).
+  - Display adapter: `Microsoft Basic Render Driver`. There is no GPU passthrough.
+  - Shell for the harness: Git for Windows bash (`GNU bash, version 5.3.15(2)-release (x86_64-pc-cygwin)`,
+    harness header `MINGW64_NT-10.0-20348`).
+- **Transport:**
+  - OpenSSH, key auth, to launch the wrapper scripts.
+  - Tree and fix files pulled by the host with `curl.exe` from an `http.server` on sigmamini: port 8766 at
+    `10.0.0.40` in `win-prep.ps1`, and at `100.127.187.17` over the tailnet in `win-fix1.ps1` and
+    `win-fix2.ps1`. The VM could not reach plex's port 8765 (see the Linux leg).
+- **Detached runs:**
+  - Each round was started with `Invoke-CimMethod Win32_Process Create` running `win-run.ps1`, with output
+    redirected to `C:\fotella-ci\lan\logs\run.log`.
+  - Before starting the next round, each fix script moves the previous round's logs into `logs\r1` or
+    `logs\r2`.
+  - Scripts are in `ci/lan-logs/2026-11-01/scripts/win-*.ps1`.
+- **Toolchain** (`windows/r2/toolchain.log`): `rustc 1.95.0 (59807616e 2026-04-14)`, `host: x86_64-pc-windows-msvc`,
+  `Python 3.12.2`. `RUSTUP_TOOLCHAIN=1.95` and `CARGO_TARGET_DIR=C:\fotella-ci\target`. cargo-deny 0.20.2 was
+  installed (`run.log:1-3`).
+
+## The tree and its integrity
+
+- `win-prep.ps1` fetched `fotella-129c276.tgz` and the `git ls-tree -r HEAD` listing, untarred it into
+  `C:\fotella-ci\lan\src`, and ran `git hash-object --no-filters --stdin-paths` over the paths to compare every
+  blob id with the commit. That step's printed result (`INTEGRITY: ...`) was not saved to a log that came back to
+  sigmamini, so it is recorded here as **unverified**.
+- `win-fix1.ps1` and `win-fix2.ps1` each re-hash the files they replace, with the same blob-id method. Their output
+  was not saved either.
+- The repository evidence that r2 ran on the Cargo fixes is indirect: `cargo build --workspace --all-targets`
+  exited 0, and without the `windows-sys` dev-dependency `fotella-edit`'s `increment7_budget` test target does
+  not compile on Windows.
+
+## Checks (r2, harness `scripts/platform-ci-acceptance.sh --corpus`)
+
+The harness header is `# switches: display_e2e=0 thumb_bench=0 corpus=1`. Rows are quoted from
+`windows/r2/acceptance.utf8.log`, a UTF-8 copy of the UTF-16 `acceptance.log`.
+
+| Check | Result | Log |
+|---|---|---|
+| build (`cargo build --workspace --all-targets`) | PASS, `build_exit=0`, `Finished ... in 2m 39s` | `windows/r2/build.log` |
+| build-binaries (`bash scripts/build-app.sh`) | PASS, 267 s | `r2/acceptance/build-binaries.log` |
+| workspace-suite (`cargo test --workspace --no-fail-fast`) | FAIL, 2303 s, exit 101. Only the two stub-assertion targets failed; see below | `r2/acceptance/workspace-suite.log` |
+| panic-log | PASS, 33 s | `r2/acceptance/panic-log.log` |
+| clippy (`-D warnings`) | FAIL, environmental: `'cargo-clippy.exe' is not installed for the toolchain '1.95-x86_64-pc-windows-msvc'` | `r2/acceptance/clippy.log` |
+| fmt-check | ADVISORY-FAIL, environmental: `'cargo-fmt.exe' is not installed` | `r2/acceptance/fmt-check.log` |
+| licences | PASS, 40 s | `r2/acceptance/licences.log` |
+| licence-scope | PASS, rawler absent from fotella-app normal deps | `r2/acceptance/licence-scope.log` |
+| licence-bans | PASS, `bans ok` | `r2/acceptance/licence-bans.log` |
+| hyphenation-gpl | PASS by absence. The log is `error: package ID specification 'hypher' did not match any packages`, which the harness reads as hypher not being in the graph | `r2/acceptance/hyphenation-gpl.log` |
+| raw-worker-budget | FAIL: `no worker_memory_ceiling_is_enforced test is compiled for MINGW64_NT-10.0-20348 (cfg macos/linux only)` | harness line 205 |
+| capability-probes | PASS, 29 s, 1 passed | `r2/acceptance/capability-probes.log` |
+| display-e2e | SKIP: not requested; it needs a window server and a display | `r2/acceptance.utf8.log` |
+| thumb-bench | SKIP: not requested | `r2/acceptance.utf8.log` |
+| raw-corpus-manifest (`scripts/raw-corpus.py verify`) | PASS: `verified 18 files with C:\fotella-ci\lan\src\ci\raw-corpus\manifest.json` | `r2/acceptance/raw-corpus-manifest.log` |
+| corpus row `dng_edit_restart_reopen_v2_editable_and_export` | PASS, 133 s (`finished in 111.03s`) | `r2/acceptance/corpus-dng_edit_restart_reopen_v2_editable_and_export.log` |
+| corpus row `raf_edit_restart_reopen_v2_editable_and_export` | PASS, 330 s (`finished in 327.43s`) | `r2/acceptance/corpus-raf_edit_restart_reopen_v2_editable_and_export.log` |
+| corpus row `preview_to_export_pixel_check_dng` | PASS, 215 s (`finished in 212.38s`) | `r2/acceptance/corpus-preview_to_export_pixel_check_dng.log` |
+| corpus row `preview_to_export_pixel_check_raf` | NO RESULT: the log ends at `has been running for over 60 seconds`; `win-fix2.ps1` stopped the round | `r2/acceptance/corpus-preview_to_export_pixel_check_raf.log` |
+| corpus-family-inventory | UNRUN: it runs after the raf row (harness line 258) | none |
+
+r2 printed no `ACCEPTANCE:` line, because it was stopped before the end.
+
+`raw-worker-budget` is recorded as a coverage gap, not as a SKIP. The worker memory-ceiling test is compiled only
+for macOS and Linux, so nothing proves on Windows that the RAW worker's ceiling is enforced. The harness reports
+that as a required failure by design, and this leg does not change that.
+
+### The two suite failures and their fix
+
+- `-p fotella-image --test display_transform`, `an_unsupported_platform_reports_the_srgb_fallback_and_why`:
+  `panicked at crates\fotella-image\tests\display_transform.rs:464:9: windows is a stub`.
+- `-p fotella-image --test platform_probes`, `stub_platforms_are_unsupported_and_name_the_adapters`:
+  `panicked at crates\fotella-image\tests\platform_probes.rs:46:17: assertion 'left == right' failed: windows
+  left: Failed right: Unsupported`.
+
+Both tests assumed `source_for("windows")` is a stub. On a Windows build it selects the real Windows Color System
+adapter, so the assertion was stale for the host it ran on, while the product code was right.
+
+The fix guards both tests with `cfg!(windows)`. On Windows they assert the adapter is not missing and check only
+Linux as a stub. Elsewhere they check both platforms as before.
+
+The fix passes on macOS and on Linux (Linux leg, round 3: `ok. 8 passed; 0 failed; 1 ignored` and `ok. 4 passed`).
+It is **not yet proven on Windows**: r3 carries it, and r3's result was not read.
+
+Every other suite target passed in r2. These tests ran past libtest's 60 s notice and completed:
+
+| Test | Binary result |
+|---|---|
+| `a_real_imported_raw_is_decoded_once_for_thumbnail_preview_and_export` | `ok. 47 passed`, 94.13 s |
+| `row_0_4_preview_to_export_pixel_check_cr2` | `ok. 13 passed`, 162.64 s |
+| `measure_cost_model` | `ok. 1 passed`, 167.10 s (`workspace-suite.log:727-730`) |
+| `hundred_megapixel_image_stays_within_budget` | `ok. 10 passed`, 1714.79 s |
+
+## The three Windows capability paths
+
+These are the first printed evidence that the Windows display-profile reader, process-memory reader and
+print-spool path work anywhere. Until this round they existed as type-checked code only.
+
+**On the VM** (`windows/r2/acceptance/capability-probes.log:6-15`), headless over ssh with no physical display:
+
+```text
+capability=display_icc os=windows status=available display=1 profile_bytes=3144 profile_name=sRGB_IEC61966-2.1
+capability=worker_rss os=windows status=available ceiling_bytes=4296015872 measured_bytes=15122432 source=K32GetProcessMemoryInfo
+capability=print_spool os=windows status=available outcome=reachable destinations=2 default=Microsoft_Print_to_PDF endpoint=spooler
+```
+
+**On sigmaGAMING bare metal**, the escalation host, with a real monitor and GPU
+(`ci/lan-logs/2026-11-01/sigmagaming/capability-probe.log:4-13`):
+
+```text
+capability=display_icc os=windows status=available display=1 profile_bytes=2600 profile_name=DELL_S2716DG_Color_Profile,D6500
+capability=worker_rss os=windows status=available ceiling_bytes=4297064448 measured_bytes=87482368 source=K32GetProcessMemoryInfo
+capability=print_spool os=windows status=available outcome=reachable destinations=2 default=AnyDesk_Printer endpoint=spooler
+```
+
+- The VM's display profile is the default sRGB profile of its virtual display.
+- The bare-metal profile is the monitor's own (DELL S2716DG, 2600 bytes). That is the stronger proof that the WCS
+  reader returns a real per-monitor profile.
+- On both hosts the memory reader returned a measured value through `K32GetProcessMemoryInfo`.
+- On both hosts the spooler reported two reachable destinations.
+- Other lines from the VM:
+  - `display_bounds os=windows status=unavailable reason=unsupported`: fotella-ui does not call
+    `EnumDisplayMonitors` yet.
+  - `gpu_adapter os=windows status=available class=software backend=Dx12 vendor=0x1414 device=0x008c name=Microsoft_Basic_Render_Driver`.
+  - `trash`, `open` and `reveal`: available through the shell.
+
+## The `measure_cost_model` stall and its disposition
+
+- **What was observed.**
+  - Test: `measure_cost_model` (`crates/fotella-gpu/tests/cost_model.rs`).
+  - Host and round: `sigmagamehostvm`, r3.
+  - Log: `C:\fotella-ci\lan\logs\acceptance\workspace-suite.log`. It last wrote at 19:12 local (02:12Z) and its
+    tail reads `Running tests\cost_model.rs ... running 1 test / test measure_cost_model has been running for
+    over 60 seconds`.
+  - Elapsed: about 50 minutes, with a cargo process alive throughout.
+  - Hermes observed this and read the host directly. This session could not re-read the host to confirm it.
+- **What the record says against a plain hang.** In r2 the same test, on the same adapter (Microsoft Basic Render
+  Driver, a software rasteriser), passed in 167.10 s. The test runs its sweep of 2048 x 2048 frames through wgpu
+  on that adapter in a debug build, so its work on a software adapter is large. A pass in r2 and a stall in r3 make
+  this either an intermittent stall in the software GPU path or work that is effectively unbounded on that
+  adapter. Which of the two is not established.
+- **Disposition:** bounded, and recorded as a cross-OS defect.
+  - `measure_cost_model` now returns early, printing the adapter name and class, when `fotella_gpu::probe_adapter()`
+    reports any class other than hardware. The test's purpose is to measure figures for real GPUs, so a
+    software or paravirtual adapter's figures are not ones the cost model should be fitted to.
+  - The macOS rule is unchanged: no GPU on macOS is still a failure.
+  - This excludes software adapters from the measurement. It does not explain the stall. The stall is open as a
+    Windows defect in the wgpu path on the Microsoft Basic Render Driver, to be reproduced by running the test
+    alone on the VM under a bound.
+- **Not done this session:** the stuck cargo and test binary on the host were not stopped, because the host
+  could not be reached. If r3 is still alive, it should be stopped before the next round. The command is at
+  the end of this review.
+
+## RAW corpus on Windows
+
+- The corpus is on the host at `C:\fotella-ci\lan\corpus\raw` with the `.done` marker that `win-run.ps1` waits
+  for (`run.log:6-7` shows the wait ended at once).
+- r2's `raw-corpus-manifest` verified all 18 files against `ci/raw-corpus/manifest.json`, so the transfer was
+  complete and correct as of r2.
+- Three rows passed. The raf pixel row was cut off with no result, and the family inventory row did not run.
+- No fresh transfer was started.
+
+## Tester shortcut: `run-fotella.ps1`
+
+`win-run.ps1` runs the tester shortcut only after the harness (`win-run.ps1:28-32`). In both r1 and r2 the round
+was stopped inside the harness. `run.log` for r2 ends at:
+
+```text
+== cargo-deny install 2026-11-02T01:01:05Z
+cargo-deny 0.20.2
+cargo-deny 0.20.2
+== build 2026-11-02T01:01:05Z
+build_exit=0
+== waiting for corpus 2026-11-02T01:03:45Z
+== acceptance 2026-11-02T01:03:45Z
+```
+
+So `run-fotella.ps1` has **not run on Windows**. No `run-fotella.log` exists in r1 or r2. Its toolchain check,
+build and launch on Windows are unproven. Nothing it printed can be reported, and no Windows fix to it is
+justified by evidence yet.
+
+## Windows quirks seen
+
+- **Native stderr becomes an error record.** PowerShell 5.1 wraps a native command's stderr as an error record,
+  so `build.log` shows cargo's `Compiling` lines as
+  `cargo : Compiling fotella-app ... + CategoryInfo : NotSpecified ... RemoteException`. The build still exited 0.
+- **UTF-16 logs.** `*>` redirection writes UTF-16 LE with CRLF line endings, so `acceptance.log`,
+  `toolchain.log` and `build.log` need decoding. The UTF-8 copies are committed beside the originals.
+- **Missing components.** The 1.95 MSVC toolchain was installed without clippy and rustfmt, which is the same
+  environmental gap the Linux leg had. `win-fix2.ps1` added them for r3.
+
+## Left on the host
+
+- `C:\fotella-ci\lan\`:
+  - `src\` and the tarball;
+  - `corpus\raw` (18 files) with `.done`;
+  - `logs\` with `r1\`, `r2\` and the r3 logs at the top level;
+  - the `win-*.ps1` scripts.
+- `C:\fotella-ci\target\`, the shared cargo target directory.
+- cargo-deny 0.20.2, and the clippy and rustfmt components on 1.95.
+- Possibly a live r3 cargo process (see the stall section).
+
+## Unproven on Windows
+
+- **The fixed tree.** The full suite with the two stub fixes and the cost-model bound, and clippy with
+  `-D warnings`, have no Windows result yet.
+- **The `measure_cost_model` stall:** its cause.
+- **The raf pixel row and the family inventory row.**
+- **raw-worker-budget:** no Windows test exists. This is a coverage gap.
+- **`run-fotella.ps1`:** the toolchain check, the build and the launch.
+- **A window opening and display-e2e:** headless over ssh.
+- **The GPU path on a hardware adapter on Windows:** the VM's adapter is software. sigmaGAMING has the RTX 4070
+  Ti SUPER and is the escalation host.
+- **The integrity checks of the transfers:** the printed blob-id results were not saved.
+
+## To finish this leg (commands for an approved session)
+
+```text
+ssh -o BatchMode=yes josh@100.76.137.28 "powershell -NoProfile -Command Get-Process cargo,rustc,cost_model* -ErrorAction SilentlyContinue | Stop-Process -Force"
+```
+
+Then:
+
+1. Send the tree at the commit that carries the cost-model bound.
+2. Re-run `win-run.ps1`, with `cargo test --workspace --no-fail-fast` under a PowerShell-side
+   `Wait-Process -Timeout` and a forced stop.
+3. Read `logs\acceptance.log` and `logs\run-fotella.log`.
+
+[claude-code 2026-11-01]

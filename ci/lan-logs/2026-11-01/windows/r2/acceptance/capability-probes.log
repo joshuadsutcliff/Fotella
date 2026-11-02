@@ -1,0 +1,23 @@
+   Compiling fotella-app v0.1.0 (C:\fotella-ci\lan\src\crates\fotella-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 26.43s
+     Running unittests src\main.rs (C:\fotella-ci\target\debug\deps\fotella-9585b49831948332.exe)
+
+running 1 test
+test capabilities::tests::the_aggregated_set_leaves_nothing_not_probed ... capability=display_icc os=windows status=available display=1 profile_bytes=3144 profile_name=sRGB_IEC61966-2.1
+capability=display_bounds os=windows status=unavailable reason=unsupported
+capability=trash os=windows status=available mechanism=shell
+capability=open os=windows status=available mechanism=shell
+capability=reveal os=windows status=available mechanism=shell
+capability=gpu_adapter os=windows status=available class=software backend=Dx12 vendor=0x1414 device=0x008c name=Microsoft_Basic_Render_Driver
+capability=print_spool os=windows status=available outcome=reachable destinations=2 default=Microsoft_Print_to_PDF endpoint=spooler
+capability=worker_rss os=windows status=available ceiling_bytes=4296015872 measured_bytes=15122432 source=K32GetProcessMemoryInfo
+capability=thumbnail_cache os=windows status=available free_bytes=14199054336
+capability=free_disk os=windows status=available free_bytes=14199054336
+display_icc: available DisplayIcc { display: 1, profile_name: "sRGB IEC61966-2.1", profile_bytes: 3144 }
+display_bounds: unsupported (Windows: display 1 bounds need EnumDisplayMonitors / GetMonitorInfoW, which fotella-ui does not call yet)
+worker_rss: available RssCeiling { ceiling_bytes: 4296015872, measured_bytes: Some(15122432), source: "K32GetProcessMemoryInfo" }
+gpu_adapter: available GpuAdapter { name: "Microsoft Basic Render Driver", vendor: Some(5140), device: Some(140), backend: "Dx12", class: Software }
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 48 filtered out; finished in 0.08s
+
