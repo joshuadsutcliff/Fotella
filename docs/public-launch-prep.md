@@ -59,12 +59,12 @@ gh api -X PUT repos/joshuadsutcliff/fotella/private-vulnerability-reporting
 - [ ] No green hosted CI run yet.
 - [ ] Windows clippy is still failing.
 - [ ] No release has been created, and none should be implied.
-- [ ] Decide the visibility of the `raw-corpus-2026-10-31` test-data tag. It exists
-      and holds the RAW test corpus, which contains Josh's own RAW files licensed
-      "for test use" per `ci/raw-corpus/PROVENANCE.md`. It is test data, not a
-      product release. GitHub lists every tag on the repository's Releases and Tags
-      pages, so once public this tag will be visible there. Decide before launch
-      whether to keep it, make the asset private elsewhere, or delete the tag;
+- [ ] Decide the visibility of the `raw-corpus-2026-10-31` and `raw-corpus-2026-11-03`
+      test-data tags. They hold the RAW test corpus, which contains Josh's own RAW
+      files licensed "for test use" per `ci/raw-corpus/PROVENANCE.md`. They are test
+      data, not product releases. GitHub lists every tag on the repository's Releases
+      and Tags pages, so once public these tags will be visible there. Decide before
+      launch whether to keep them, make the assets private elsewhere, or delete the tags;
       nothing has been changed here.
 
 ## Advice considered and not applied
