@@ -12,6 +12,9 @@
 //! the `CatalogIndex`, reopens it from its file and re-reads every sidecar
 //! from disk through `LosslessIni::parse_bytes`.
 //!
+//! Stars, captions, keywords and hidden are also covered through the app's
+//! own `SidecarMetadata` store (the last test).
+//!
 //! Deferred to the next increment: the two-writer conflict UI, cache rebuild,
 //! partial folder-move recovery, Invert Selection, the albums and virtual
 //! albums surfaces, and the Properties and EXIF surfaces.
@@ -19,6 +22,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use fotella_app::metadata::SidecarMetadata;
 use fotella_app::sidecar::{publish, read_optional, FOTELLA_SIDECAR};
 use fotella_catalog::{
     CatalogError, CatalogIndex, DurableMetadata, HiddenFilter, LosslessIni, PhotoRow, Provenance,
@@ -504,5 +508,165 @@ fn unreadable_sidecar_is_refused_untouched() {
     assert_eq!(std::fs::read(&path).unwrap(), bad);
     assert_eq!(listing(&dir), before);
     assert!(!listing(&dir).iter().any(|n| n.ends_with(".bak")));
+    fx.cleanup();
+}
+
+/// A change that writes exactly one field.
+fn only(f: impl FnOnce(&mut DurableMetadata)) -> DurableMetadata {
+    let mut m = DurableMetadata::default();
+    f(&mut m);
+    m
+}
+
+#[test]
+fn stars_captions_keywords_hidden_through_the_app_store() {
+    let fx = Fixture::new("app-store");
+    let dir = fx.photos.clone();
+    let a = write_file(&dir, "a.jpg", b"photo a bytes");
+    let b = write_file(&dir, "b.jpg", b"photo b bytes");
+    let c = write_file(&dir, "c.jpg", b"photo c bytes");
+    write_file(&dir, LEGACY_FILE, LEGACY.as_bytes());
+    let all = vec![a.clone(), b.clone(), c.clone()];
+    let sidecar = dir.join(FOTELLA_SIDECAR);
+
+    // 1. Courtesy seed of a.jpg through the store.
+    let mut index = CatalogIndex::open(&fx.db).unwrap();
+    scan_into(&mut index, &dir);
+    let store = SidecarMetadata::new(index, Some(LEGACY_FILE.to_string()));
+    let report = store.project_all(&all).unwrap();
+    assert_eq!(report.projected, 3);
+    assert_eq!(report.seeded_folders, 1);
+    assert!(report.refused.is_empty());
+    let row = store.photo(&a).unwrap().unwrap();
+    assert_eq!(row.star, Some(true));
+    assert_eq!(row.caption.as_deref(), Some("Harbour at dusk"));
+    assert_eq!(row.keywords, vec!["boat", "sea"]);
+    assert_eq!(row.hidden, Some(true));
+    assert_legacy_untouched(&dir);
+
+    // 2. Restart: seeding is once, the sidecar is not rewritten.
+    let index = store.into_index();
+    drop(index);
+    let index = CatalogIndex::open(&fx.db).unwrap();
+    let store = SidecarMetadata::new(index, Some(LEGACY_FILE.to_string()));
+    let before = std::fs::read(&sidecar).unwrap();
+    let report = store.project_all(&all).unwrap();
+    assert_eq!(report.seeded_folders, 0);
+    assert_eq!(std::fs::read(&sidecar).unwrap(), before);
+    let row = store.photo(&a).unwrap().unwrap();
+    assert_eq!(row.star, Some(true));
+    assert_eq!(row.caption.as_deref(), Some("Harbour at dusk"));
+    assert_eq!(row.keywords, vec!["boat", "sea"]);
+    assert_eq!(row.hidden, Some(true));
+
+    // 3. One write per key, the legacy INI checked after every one.
+    store.write(&b, &only(|m| m.star = Some(true))).unwrap();
+    assert_legacy_untouched(&dir);
+    assert_eq!(store.read(&b).unwrap().star, Some(true));
+    assert_eq!(store.photo(&b).unwrap().unwrap().star, Some(true));
+
+    store.write(&a, &only(|m| m.star = Some(false))).unwrap();
+    assert_legacy_untouched(&dir);
+    assert_eq!(store.read(&a).unwrap().star, Some(false));
+    assert_eq!(store.photo(&a).unwrap().unwrap().star, Some(false));
+
+    let tide = "Low tide\nover the pier";
+    store
+        .write(&a, &only(|m| m.caption = Some(tide.to_string())))
+        .unwrap();
+    assert_legacy_untouched(&dir);
+    assert_eq!(store.read(&a).unwrap().caption.as_deref(), Some(tide));
+    assert_eq!(
+        store.photo(&a).unwrap().unwrap().caption.as_deref(),
+        Some(tide)
+    );
+
+    store
+        .write(&b, &only(|m| m.caption = Some("to be cleared".to_string())))
+        .unwrap();
+    store
+        .write(&b, &only(|m| m.caption = Some(String::new())))
+        .unwrap();
+    assert_legacy_untouched(&dir);
+    assert_eq!(store.read(&b).unwrap().caption.as_deref(), Some(""));
+    assert_eq!(store.photo(&b).unwrap().unwrap().caption.as_deref(), Some(""));
+
+    let words = vec!["gull".to_string(), "pier".to_string()];
+    store
+        .write(&a, &only(|m| m.keywords = Some(words.clone())))
+        .unwrap();
+    assert_legacy_untouched(&dir);
+    assert_eq!(store.read(&a).unwrap().keywords, Some(words.clone()));
+    assert_eq!(store.photo(&a).unwrap().unwrap().keywords, words);
+
+    store.write(&a, &only(|m| m.hidden = Some(false))).unwrap();
+    assert_legacy_untouched(&dir);
+    assert_eq!(store.read(&a).unwrap().hidden, Some(false));
+    assert_eq!(store.photo(&a).unwrap().unwrap().hidden, Some(false));
+
+    store.write(&c, &only(|m| m.hidden = Some(true))).unwrap();
+    assert_legacy_untouched(&dir);
+    assert_eq!(store.read(&c).unwrap().hidden, Some(true));
+    assert_eq!(store.photo(&c).unwrap().unwrap().hidden, Some(true));
+
+    // 4. Search.
+    let q = Query {
+        text: Some("TIDE".to_string()),
+        hidden: HiddenFilter::Include,
+        ..Query::default()
+    };
+    assert_eq!(names(&store.query(&q).unwrap()), vec!["a.jpg"]);
+    let q = Query {
+        keyword: Some("PIER".to_string()),
+        ..Query::default()
+    };
+    assert_eq!(names(&store.query(&q).unwrap()), vec!["a.jpg"]);
+
+    // 5. Star and hidden filters.
+    let q = Query {
+        starred_only: true,
+        hidden: HiddenFilter::Include,
+        ..Query::default()
+    };
+    assert_eq!(names(&store.query(&q).unwrap()), vec!["b.jpg"]);
+    let q = Query {
+        hidden: HiddenFilter::Only,
+        ..Query::default()
+    };
+    assert_eq!(names(&store.query(&q).unwrap()), vec!["c.jpg"]);
+    assert_eq!(
+        names(&store.query(&Query::default()).unwrap()),
+        vec!["a.jpg", "b.jpg"]
+    );
+    let q = Query {
+        hidden: HiddenFilter::Include,
+        ..Query::default()
+    };
+    assert_eq!(
+        names(&store.query(&q).unwrap()),
+        vec!["a.jpg", "b.jpg", "c.jpg"]
+    );
+
+    // 6. Reopen: identical without reprojecting, and again after it.
+    let rows: Vec<Option<PhotoRow>> = all.iter().map(|p| store.photo(p).unwrap()).collect();
+    let metas: Vec<DurableMetadata> = all.iter().map(|p| store.read(p).unwrap()).collect();
+    drop(store);
+    let index = CatalogIndex::open(&fx.db).unwrap();
+    let store = SidecarMetadata::new(index, Some(LEGACY_FILE.to_string()));
+    let reopened: Vec<Option<PhotoRow>> = all.iter().map(|p| store.photo(p).unwrap()).collect();
+    assert_eq!(reopened, rows);
+    let report = store.project_all(&all).unwrap();
+    assert_eq!(report.seeded_folders, 0);
+    let reprojected: Vec<Option<PhotoRow>> =
+        all.iter().map(|p| store.photo(p).unwrap()).collect();
+    assert_eq!(reprojected, rows);
+    let again: Vec<DurableMetadata> = all.iter().map(|p| store.read(p).unwrap()).collect();
+    assert_eq!(again, metas);
+    assert_legacy_untouched(&dir);
+    assert_eq!(
+        listing(&dir),
+        vec![".fotella.ini", ".legacy.ini", "a.jpg", "b.jpg", "c.jpg"]
+    );
+    drop(store);
     fx.cleanup();
 }

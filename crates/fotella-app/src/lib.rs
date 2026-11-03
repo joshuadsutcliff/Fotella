@@ -26,3 +26,6 @@ pub mod sidecar;
 #[cfg(not(any(test, doctest)))]
 #[doc(hidden)]
 pub mod thumbs;
+#[cfg(not(any(test, doctest)))]
+#[doc(hidden)]
+pub mod metadata;

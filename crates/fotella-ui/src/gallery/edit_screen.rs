@@ -148,7 +148,10 @@ impl Gallery {
             name: "Redo",
             why: redo.err(),
         });
-        c.push(off("Make a caption!", "Captions are not stored yet"));
+        c.push(Control {
+            name: "Make a caption!",
+            why: None,
+        });
         c
     }
 
@@ -1423,20 +1426,54 @@ impl Gallery {
     /// Per `edit-caption.png`: the caption field across the stage.
     fn caption_row(&self) -> Element<'_, Message> {
         let m = self.m();
+        let field = |t: &iced::Theme, s: text_input::Status| {
+            let mut st = text_input::default(t, s);
+            st.background = theme::CAPTION_FIELD.into();
+            st
+        };
+        let caption = self.hint(
+            text_input("Make a caption!", &self.caption_draft)
+                .on_input(Message::CaptionInput)
+                .on_submit(Message::CaptionSubmit)
+                .size(m.text.body)
+                .padding([m.pad * 0.5, m.pad])
+                .width(Length::FillPortion(3))
+                .style(field),
+            "Make a caption!: Enter saves it, and so does moving to another photo",
+            Position::Top,
+        );
+        // The photo's keywords as chips, each removed by its own button.
+        let chips = self
+            .open_keywords()
+            .iter()
+            .enumerate()
+            .map(|(k, word)| {
+                self.hint(
+                    button(text(format!("{word} \u{d7}")).size(m.text.small))
+                        .padding([m.pad * 0.25, m.pad * 0.5])
+                        .style(theme::raised)
+                        .on_press(Message::KeywordRemove(k)),
+                    format!("Remove the keyword \"{word}\""),
+                    Position::Top,
+                )
+            });
+        let add = self.hint(
+            text_input("Add keyword", &self.keyword_draft)
+                .on_input(Message::KeywordInput)
+                .on_submit(Message::KeywordAdd)
+                .size(m.text.body)
+                .padding([m.pad * 0.5, m.pad])
+                .width(Length::FillPortion(1))
+                .style(field),
+            "Add keyword: Enter adds it; separate several with commas",
+            Position::Top,
+        );
         container(
-            self.hint(
-                text_input("Make a caption!", "")
-                    .size(m.text.body)
-                    .padding([m.pad * 0.5, m.pad])
-                    .width(Length::Fill)
-                    .style(|t, s| {
-                        let mut st = text_input::default(t, s);
-                        st.background = theme::CAPTION_FIELD.into();
-                        st
-                    }),
-                "Make a caption!: captions are not stored yet",
-                Position::Top,
-            ),
+            row![caption]
+                .extend(chips)
+                .push(add)
+                .spacing(m.pad)
+                .align_y(Alignment::Center),
         )
         .padding([m.pad * 0.5, m.gutter])
         .height(m.caption_h)

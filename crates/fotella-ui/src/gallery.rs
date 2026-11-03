@@ -71,6 +71,7 @@ use crate::edit::{
 use crate::grid::{GridSpec, Sections};
 use crate::icons::Glyph;
 use crate::loader::{Decoded, Loaded, Loader, PhotoInfo, Pipeline};
+use crate::metadata::{MetaFilter, MetadataStore, PhotoMeta};
 use crate::metrics::{Metrics, DEFAULT_WINDOW};
 use crate::photo_grid::{CellSource, HeaderAction, Press, SectionHeader, Thumb, Tile, Visible};
 use crate::prefs::Presentation;
@@ -78,6 +79,7 @@ use crate::prefs::Presentation;
 mod commands;
 mod desk;
 mod edit_screen;
+mod meta;
 mod settings_panel;
 mod shell;
 
@@ -305,6 +307,9 @@ pub struct Config {
     /// the platform profile adapter. `None` shows the version 1 sRGB bytes as
     /// rendered and reports that no display adapter is configured.
     pub display: Option<crate::display::DisplayConfig>,
+    /// Where the library reads and writes each photo's star, caption,
+    /// keywords and hidden state, and asks which photos a filter admits.
+    pub metadata: Arc<dyn MetadataStore>,
 }
 
 /// The performance settings as loaded, for [`Config::performance`].
@@ -1266,6 +1271,26 @@ enum Message {
     Facts(usize, Arc<Facts>),
     /// Clear the selection.
     Deselect,
+    /// Star the selection, or the open photo; unstar it if every one is starred.
+    ToggleStar,
+    /// Hide the selection, or the open photo; unhide it if every one is hidden.
+    ToggleHidden,
+    /// View > Show Starred Only.
+    StarredOnly(bool),
+    /// View > Show Hidden Photos.
+    ShowHidden(bool),
+    /// Edit > Select Starred: the starred photos among those shown.
+    SelectStarred,
+    /// The Edit screen's caption field changed.
+    CaptionInput(String),
+    /// The caption field was submitted: save the caption.
+    CaptionSubmit,
+    /// The Add keyword field changed.
+    KeywordInput(String),
+    /// The Add keyword field was submitted: add its keywords.
+    KeywordAdd,
+    /// Remove the open photo's keyword at this index.
+    KeywordRemove(usize),
     /// Select every photo the grid shows.
     SelectAll,
     /// A right press on a folder's row in the left rail.
@@ -1388,6 +1413,20 @@ struct Gallery {
     picked: Option<Result<EditStack, String>>,
     /// What the last library action did, shown in the status line.
     status: String,
+    /// Each photo's star, caption, keywords and hidden state, by entry
+    /// index, once read from the metadata store. `None` is not read yet.
+    meta: Vec<Option<PhotoMeta>>,
+    /// The library's star and hidden filter.
+    meta_filter: MetaFilter,
+    /// Per photo: admitted by `meta_filter` as last asked. The grid shows
+    /// only admitted photos.
+    admitted: Vec<bool>,
+    /// The Edit screen photo whose caption and keywords are being edited.
+    meta_open: Option<usize>,
+    /// The caption field's text, saved on Enter or on leaving the photo.
+    caption_draft: String,
+    /// The Add keyword field's text.
+    keyword_draft: String,
     /// Every size the bands draw with, from the window and the display.
     metrics: Metrics,
     /// Button labels and file-name captions.
@@ -1564,6 +1603,12 @@ impl Gallery {
             perf_default: PerformanceSettings::default(),
             panel: None,
             status: perf_note.clone(),
+            meta: vec![None; n],
+            meta_filter: MetaFilter::default(),
+            admitted: vec![true; n],
+            meta_open: None,
+            caption_draft: String::new(),
+            keyword_draft: String::new(),
             perf_note,
             await_resize: false,
             settle: 0,
@@ -1579,6 +1624,7 @@ impl Gallery {
             exit_issued: false,
         };
         g.refilter();
+        let _ = g.apply_meta_filter();
         let restored = match session {
             Some(s) => g.restore(&s),
             None => Task::none(),
@@ -2196,6 +2242,7 @@ impl Gallery {
             .filter(|&i| {
                 let e = &self.config.entries[i];
                 !self.trashed[i]
+                    && self.admitted[i]
                     && (q.is_empty()
                         || e.caption.to_lowercase().contains(&q)
                         || file_name(&e.path).to_lowercase().contains(&q))
@@ -2960,6 +3007,40 @@ impl Gallery {
                 Task::none()
             }
             Message::FocusSearch => operation::focus(SEARCH_ID),
+            Message::ToggleStar => self.toggle_star(),
+            Message::ToggleHidden => self.toggle_hidden(),
+            Message::StarredOnly(on) => {
+                self.meta_filter.starred_only = on;
+                self.apply_meta_filter()
+            }
+            Message::ShowHidden(on) => {
+                self.meta_filter.show_hidden = on;
+                self.apply_meta_filter()
+            }
+            Message::SelectStarred => {
+                self.select_starred();
+                Task::none()
+            }
+            Message::CaptionInput(t) => {
+                self.caption_draft = t;
+                Task::none()
+            }
+            Message::CaptionSubmit => {
+                self.save_caption();
+                Task::none()
+            }
+            Message::KeywordInput(t) => {
+                self.keyword_draft = t;
+                Task::none()
+            }
+            Message::KeywordAdd => {
+                self.add_keywords();
+                Task::none()
+            }
+            Message::KeywordRemove(k) => {
+                self.remove_keyword(k);
+                Task::none()
+            }
             Message::Search(q) => {
                 self.search = q;
                 self.filter_changed()
@@ -3326,6 +3407,7 @@ impl Gallery {
     /// and read its stack for the library's undo, redo and rotate.
     fn focus(&mut self, i: usize) {
         self.selected = Some(i);
+        self.ensure_meta(i);
         let stack = self.config.edits.load(&self.config.entries[i].path);
         if let Ok(s) = &stack {
             self.learn_turns(i, s);
@@ -5500,6 +5582,7 @@ impl Gallery {
     /// lightbox for `index`, its serial, and the path to load.
     fn open_lightbox(&mut self, index: usize) -> (u64, PathBuf) {
         self.commit();
+        self.meta_enter(index);
         // Stepping on from an edited photo: its grid thumbnail is stale too.
         if let Some(prev) = self.lightbox.as_ref().filter(|lb| lb.edited) {
             let i = prev.index;
@@ -5653,6 +5736,7 @@ impl Gallery {
         if self.blocked_by_unsaved() {
             return Task::none();
         }
+        self.meta_leave();
         let Some(lb) = self.lightbox.take() else {
             return Task::none();
         };
@@ -6858,6 +6942,7 @@ mod tests {
             window: None,
             snapshot: None,
             display: None,
+            metadata: Arc::new(crate::metadata::NoMetadata),
         })
         .0
     }
@@ -6972,6 +7057,7 @@ mod tests {
                 source: Arc::new(TwoDisplays),
                 gpu: Err(NO_TEST_GPU.into()),
             }),
+            metadata: Arc::new(crate::metadata::NoMetadata),
         });
         let g = &mut config.0;
         let rows = g.display_rows();
@@ -7079,6 +7165,7 @@ mod tests {
             window: None,
             snapshot: None,
             display: None,
+            metadata: Arc::new(crate::metadata::NoMetadata),
         });
         g.visible = Visible {
             width: 900.0,
@@ -7177,6 +7264,7 @@ mod tests {
             window: None,
             snapshot: None,
             display: None,
+            metadata: Arc::new(crate::metadata::NoMetadata),
         });
         let named = |n| Key::Named(n);
         let _ = g.update(press(Key::Character(",".into()), true));
@@ -7365,6 +7453,7 @@ mod tests {
             window: None,
             snapshot: None,
             display: None,
+            metadata: Arc::new(crate::metadata::NoMetadata),
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -7446,6 +7535,7 @@ mod tests {
             window: None,
             snapshot: None,
             display: None,
+            metadata: Arc::new(crate::metadata::NoMetadata),
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -7658,6 +7748,7 @@ mod tests {
             window: None,
             snapshot: None,
             display: None,
+            metadata: Arc::new(crate::metadata::NoMetadata),
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -7697,6 +7788,7 @@ mod tests {
             window: None,
             snapshot: None,
             display: None,
+            metadata: Arc::new(crate::metadata::NoMetadata),
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -8007,6 +8099,7 @@ mod tests {
             window: None,
             snapshot: None,
             display: None,
+            metadata: Arc::new(crate::metadata::NoMetadata),
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -8048,6 +8141,7 @@ mod tests {
             window: None,
             snapshot: None,
             display: None,
+            metadata: Arc::new(crate::metadata::NoMetadata),
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -8581,6 +8675,7 @@ mod tests {
             window: None,
             snapshot: None,
             display: None,
+            metadata: Arc::new(crate::metadata::NoMetadata),
         });
         let mut lines = Vec::new();
         for size in [Size::new(1280.0, 800.0), Size::new(2560.0, 1440.0)] {
@@ -8623,6 +8718,7 @@ mod tests {
             window: None,
             snapshot: None,
             display: None,
+            metadata: Arc::new(crate::metadata::NoMetadata),
         })
         .0
     }
@@ -8731,6 +8827,7 @@ mod tests {
             window: None,
             snapshot: None,
             display: None,
+            metadata: Arc::new(crate::metadata::NoMetadata),
         }
     }
 
@@ -9102,6 +9199,7 @@ mod tests {
             window: None,
             snapshot: None,
             display: None,
+            metadata: Arc::new(crate::metadata::NoMetadata),
         });
         g.visible = Visible {
             width: 900.0,
@@ -9690,6 +9788,7 @@ mod tests {
             window: None,
             snapshot: None,
             display: None,
+            metadata: Arc::new(crate::metadata::NoMetadata),
         })
         .0
     }
@@ -11252,5 +11351,246 @@ mod tests {
         let _ = g.update(press(Key::Named(Named::Escape), false));
         assert!(!g.about);
         assert!(g.lightbox.is_some());
+    }
+
+    /// An in-memory metadata store: its index is the map itself. With
+    /// `fail` set every save is refused.
+    #[derive(Default)]
+    struct MemMeta {
+        map: std::sync::Mutex<std::collections::HashMap<PathBuf, PhotoMeta>>,
+        saves: std::sync::Mutex<Vec<(PathBuf, crate::metadata::MetaField)>>,
+        fail: std::sync::atomic::AtomicBool,
+    }
+
+    impl MemMeta {
+        fn get(&self, p: &str) -> PhotoMeta {
+            self.map.lock().unwrap().get(&PathBuf::from(p)).cloned().unwrap_or_default()
+        }
+
+        fn put(&self, p: &str, m: PhotoMeta) {
+            self.map.lock().unwrap().insert(PathBuf::from(p), m);
+        }
+    }
+
+    impl MetadataStore for MemMeta {
+        fn load(&self, photo: &std::path::Path) -> Result<PhotoMeta, String> {
+            Ok(self.map.lock().unwrap().get(photo).cloned().unwrap_or_default())
+        }
+
+        fn save(
+            &self,
+            photo: &std::path::Path,
+            field: crate::metadata::MetaField,
+            meta: &PhotoMeta,
+        ) -> Result<(), String> {
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("the disk is full".into());
+            }
+            self.saves.lock().unwrap().push((photo.to_path_buf(), field));
+            self.map.lock().unwrap().insert(photo.to_path_buf(), meta.clone());
+            Ok(())
+        }
+
+        fn matching(&self, filter: MetaFilter) -> Result<Option<Vec<PathBuf>>, String> {
+            // The index knows every photo, stored or not.
+            let map = self.map.lock().unwrap();
+            Ok(Some(
+                ["/lib/A/a1.jpg", "/lib/A/a2.jpg", "/lib/B/b1.jpg", "/lib/B/b2.jpg"]
+                    .iter()
+                    .map(PathBuf::from)
+                    .filter(|p| filter.admits(&map.get(p).cloned().unwrap_or_default()))
+                    .collect(),
+            ))
+        }
+    }
+
+    /// Two folders of two photos each over `store`.
+    fn meta_gallery(store: Arc<MemMeta>) -> Gallery {
+        let mut entries = Vec::new();
+        let mut folders = Vec::new();
+        for name in ["A", "B"] {
+            let start = entries.len();
+            for n in 1..=2 {
+                entries.push(Entry {
+                    path: PathBuf::from(format!("/lib/{name}/{}{n}.jpg", name.to_lowercase())),
+                    caption: String::new(),
+                });
+            }
+            folders.push(Folder {
+                name: name.into(),
+                path: PathBuf::from(format!("/lib/{name}")),
+                date: None,
+                range: start..entries.len(),
+            });
+        }
+        let mut config = three_photos(Arc::new(NoEdits));
+        config.entries = entries;
+        config.folders = folders;
+        config.metadata = store;
+        Gallery::new(config).0
+    }
+
+    /// The status line the user sees now.
+    fn seen_status(g: &Gallery) -> String {
+        g.lightbox
+            .as_ref()
+            .map_or(g.status.clone(), |lb| lb.status.clone())
+    }
+
+    #[test]
+    fn the_star_toggles_on_the_selection_and_saves_each_way() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store.clone());
+        g.focus(0);
+        g.selection = vec![0, 1];
+        let _ = g.update(Message::ToggleStar);
+        assert!(store.get("/lib/A/a1.jpg").star);
+        assert!(store.get("/lib/A/a2.jpg").star);
+        assert!(g.star_on(), "the star reads as on");
+        let _ = g.update(Message::ToggleStar);
+        assert!(!store.get("/lib/A/a1.jpg").star);
+        assert!(!store.get("/lib/A/a2.jpg").star);
+        assert!(!g.star_on());
+        let saves = store.saves.lock().unwrap();
+        assert_eq!(saves.len(), 4);
+        assert!(saves.iter().all(|(_, f)| *f == crate::metadata::MetaField::Star));
+    }
+
+    #[test]
+    fn show_starred_only_narrows_the_grid_and_keeps_folders_grouped() {
+        let store = Arc::new(MemMeta::default());
+        store.put("/lib/A/a2.jpg", PhotoMeta { star: true, ..Default::default() });
+        store.put("/lib/B/b1.jpg", PhotoMeta { star: true, ..Default::default() });
+        let mut g = meta_gallery(store);
+        assert_eq!(g.shown, vec![0, 1, 2, 3]);
+        let _ = g.update(Message::StarredOnly(true));
+        assert_eq!(g.shown, vec![1, 2]);
+        assert_eq!(g.sections, vec![(0, 1), (1, 1)], "one photo under each folder");
+        let _ = g.update(Message::SelectStarred);
+        assert_eq!(g.selected_set(), vec![1, 2]);
+        let _ = g.update(Message::StarredOnly(false));
+        assert_eq!(g.shown, vec![0, 1, 2, 3]);
+        assert_eq!(g.sections, vec![(0, 2), (1, 2)]);
+    }
+
+    #[test]
+    fn a_hidden_photo_is_left_out_until_show_hidden_photos() {
+        let store = Arc::new(MemMeta::default());
+        store.put("/lib/B/b2.jpg", PhotoMeta { hidden: true, ..Default::default() });
+        let mut g = meta_gallery(store.clone());
+        assert_eq!(g.shown, vec![0, 1, 2], "hidden photos are out by default");
+        let _ = g.update(Message::ShowHidden(true));
+        assert_eq!(g.shown, vec![0, 1, 2, 3]);
+        let _ = g.update(Message::ShowHidden(false));
+        // Hiding the selection takes it out of the grid.
+        g.focus(0);
+        let _ = g.update(Message::ToggleHidden);
+        assert!(store.get("/lib/A/a1.jpg").hidden);
+        assert_eq!(g.shown, vec![1, 2]);
+        assert_eq!(g.sections, vec![(0, 1), (1, 1)]);
+    }
+
+    #[test]
+    fn the_filter_without_an_index_reads_the_loaded_metadata() {
+        struct NoIndex(MemMeta);
+        impl MetadataStore for NoIndex {
+            fn load(&self, p: &std::path::Path) -> Result<PhotoMeta, String> {
+                self.0.load(p)
+            }
+            fn save(
+                &self,
+                p: &std::path::Path,
+                f: crate::metadata::MetaField,
+                m: &PhotoMeta,
+            ) -> Result<(), String> {
+                self.0.save(p, f, m)
+            }
+            fn matching(&self, _: MetaFilter) -> Result<Option<Vec<PathBuf>>, String> {
+                Ok(None)
+            }
+        }
+        let mut config = three_photos(Arc::new(NoEdits));
+        config.metadata = Arc::new(NoIndex(MemMeta::default()));
+        let (mut g, _) = Gallery::new(config);
+        g.focus(1);
+        let _ = g.update(Message::ToggleStar);
+        let _ = g.update(Message::StarredOnly(true));
+        assert_eq!(g.shown, vec![1], "only the loaded star is admitted");
+    }
+
+    #[test]
+    fn a_caption_saves_on_enter_and_a_changed_draft_on_moving_on() {
+        let store = Arc::new(MemMeta::default());
+        store.put("/lib/A/a1.jpg", PhotoMeta { caption: "old".into(), ..Default::default() });
+        let mut g = meta_gallery(store.clone());
+        let _ = g.open(0);
+        assert_eq!(g.caption_draft, "old", "the field shows the stored caption");
+        let _ = g.update(Message::CaptionInput("Beach day".into()));
+        let _ = g.update(Message::CaptionSubmit);
+        assert_eq!(store.get("/lib/A/a1.jpg").caption, "Beach day");
+        let _ = g.update(Message::CaptionInput("Sunset".into()));
+        let _ = g.open(1);
+        assert_eq!(store.get("/lib/A/a1.jpg").caption, "Sunset", "moving on saves the draft");
+        assert_eq!(g.caption_draft, "", "the next photo's caption shows");
+        let _ = g.update(Message::CaptionInput("Waves".into()));
+        let _ = g.update(Message::Close);
+        assert_eq!(store.get("/lib/A/a2.jpg").caption, "Waves", "closing saves the draft");
+        let _ = g.open(0);
+        let _ = g.update(Message::CaptionInput(String::new()));
+        let _ = g.update(Message::CaptionSubmit);
+        assert_eq!(store.get("/lib/A/a1.jpg").caption, "", "an empty caption clears it");
+    }
+
+    #[test]
+    fn keywords_add_split_and_dedupe_and_remove_each_in_one_save() {
+        let store = Arc::new(MemMeta::default());
+        store.put(
+            "/lib/A/a1.jpg",
+            PhotoMeta { keywords: vec!["Beach".into()], ..Default::default() },
+        );
+        let mut g = meta_gallery(store.clone());
+        let _ = g.open(0);
+        let _ = g.update(Message::KeywordInput(" sea, beach ,, Sun, sea ".into()));
+        let _ = g.update(Message::KeywordAdd);
+        assert_eq!(store.get("/lib/A/a1.jpg").keywords, ["Beach", "sea", "Sun"]);
+        assert_eq!(g.keyword_draft, "");
+        assert_eq!(store.saves.lock().unwrap().len(), 1);
+        let _ = g.update(Message::KeywordRemove(0));
+        assert_eq!(store.get("/lib/A/a1.jpg").keywords, ["sea", "Sun"]);
+        assert_eq!(g.open_keywords(), ["sea", "Sun"]);
+        let saves = store.saves.lock().unwrap();
+        assert_eq!(saves.len(), 2);
+        assert!(saves.iter().all(|(_, f)| *f == crate::metadata::MetaField::Keywords));
+    }
+
+    #[test]
+    fn a_refused_metadata_save_keeps_the_stored_value_and_says_why() {
+        let store = Arc::new(MemMeta::default());
+        store.put("/lib/A/a1.jpg", PhotoMeta { caption: "kept".into(), ..Default::default() });
+        let mut g = meta_gallery(store.clone());
+        store.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        g.focus(0);
+        let _ = g.update(Message::ToggleStar);
+        assert!(!store.get("/lib/A/a1.jpg").star);
+        assert!(!g.star_on(), "the held star is read back");
+        assert!(seen_status(&g).contains("the disk is full"), "{}", seen_status(&g));
+        let _ = g.open(0);
+        let _ = g.update(Message::CaptionInput("lost".into()));
+        let _ = g.update(Message::CaptionSubmit);
+        assert_eq!(store.get("/lib/A/a1.jpg").caption, "kept");
+        assert_eq!(g.caption_draft, "kept", "the field shows the stored caption again");
+        assert!(seen_status(&g).contains("Could not save the caption"), "{}", seen_status(&g));
+        let _ = g.update(Message::KeywordInput("x".into()));
+        let _ = g.update(Message::KeywordAdd);
+        assert!(g.open_keywords().is_empty());
+    }
+
+    #[test]
+    fn no_metadata_loads_defaults_and_refuses_saves() {
+        let s = crate::metadata::NoMetadata;
+        let p = std::path::Path::new("/x.jpg");
+        assert_eq!(s.load(p), Ok(PhotoMeta::default()));
+        assert!(s.save(p, crate::metadata::MetaField::Star, &PhotoMeta::default()).is_err());
+        assert_eq!(s.matching(MetaFilter::default()), Ok(None));
     }
 }

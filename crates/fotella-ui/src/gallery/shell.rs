@@ -38,7 +38,6 @@ const TRAY_SHARE: f32 = 0.3;
 
 pub(super) const NO_ALBUMS: &str = "Albums have no model yet";
 pub(super) const NO_WEB: &str = "fotella has no web services";
-const NO_STARS: &str = "Stars have no model yet";
 const NO_PEOPLE: &str = "No face recognition yet";
 const NO_PLACES: &str = "No places yet; geotags are not read";
 pub(super) const NO_TAGS: &str = "Tags have no model yet";
@@ -446,11 +445,15 @@ impl Gallery {
                 item("Copy All Effects", None, "Copying edits between photos is not built yet"),
                 item("Paste All Effects", None, "Copying edits between photos is not built yet"),
                 sep(),
-                item("Copy Text", None, "Captions are not stored yet"),
-                item("Paste Text", None, "Captions are not stored yet"),
+                item("Copy Text", None, "Copying and pasting captions between photos is not built yet"),
+                item("Paste Text", None, "Copying and pasting captions between photos is not built yet"),
                 sep(),
                 cmd(Cmd::SelectAll),
-                item("Select Starred", None, NO_STARS),
+                item(
+                    "Select Starred",
+                    (!in_edit && !self.shown.is_empty()).then_some(Message::SelectStarred),
+                    if in_edit { "Go back to the library first" } else { "No photos are shown" },
+                ),
                 cmd(Cmd::InvertSelection),
                 item(
                     "Clear Selection",
@@ -481,7 +484,16 @@ impl Gallery {
                 sep(),
                 item("Search Options", None, "Search matches file names and captions only"),
                 item("Small Pictures", None, "No small-picture filter yet"),
-                item("Hidden Pictures", None, "Hiding photos is not built yet"),
+                item(
+                    &format!("{}Show Starred Only", check(self.meta_filter.starred_only)),
+                    Some(Message::StarredOnly(!self.meta_filter.starred_only)),
+                    "",
+                ),
+                item(
+                    &format!("{}Show Hidden Photos", check(self.meta_filter.show_hidden)),
+                    Some(Message::ShowHidden(!self.meta_filter.show_hidden)),
+                    "",
+                ),
                 sep(),
                 item("Use Color Management", None, "No display colour management yet"),
                 item(
@@ -523,7 +535,16 @@ impl Gallery {
                 item("Rotate Counter-Clockwise", rotate(RotateDir::Left), rotate_why),
                 sep(),
                 item("Batch Edit", None, "No batch editor yet"),
-                item("Star", None, NO_STARS),
+                item(
+                    &format!("{}Star", check(self.star_on())),
+                    current.map(|_| Message::ToggleStar),
+                    no_pick,
+                ),
+                item(
+                    if self.hidden_on() { "Unhide" } else { "Hide" },
+                    current.map(|_| Message::ToggleHidden),
+                    no_pick,
+                ),
                 item("Picture Properties...", None, NO_INFO),
             ],
             MenuId::Create => vec![
@@ -653,7 +674,12 @@ impl Gallery {
         let filters = column![
             text("Filters").size(m.text.small).color(theme::FAINT),
             row![
-                self.icon_button(Glyph::Star, None, NO_STARS),
+                self.toggle_icon(
+                    Glyph::Star,
+                    self.meta_filter.starred_only,
+                    Message::StarredOnly(!self.meta_filter.starred_only),
+                    "Show starred photos only",
+                ),
                 self.text_tool("\u{2191}", "Uploaded", None, NO_WEB),
                 self.icon_button(Glyph::People, None, NO_PEOPLE),
                 self.text_tool("\u{25a4}", "Movies", None, "Movies are not supported yet"),
@@ -1113,7 +1139,15 @@ impl Gallery {
         );
         let actions = column![
             row![
-                self.icon_button(Glyph::Star, None, NO_STARS),
+                match self.current() {
+                    Some(_) => self.toggle_icon(
+                        Glyph::Star,
+                        self.star_on(),
+                        Message::ToggleStar,
+                        "Star or unstar the selected photos",
+                    ),
+                    None => self.icon_button(Glyph::Star, None, "Select a photo to star it"),
+                },
                 self.icon_button(
                     Glyph::RotateLeft,
                     can_rotate.then_some(Message::Rotate(RotateDir::Left)),
@@ -1292,6 +1326,23 @@ impl Gallery {
             format!("{}: {why}", g.name())
         };
         self.hint(b, tip, Position::Bottom)
+    }
+
+    /// An icon button that toggles, drawn pressed while `on`.
+    fn toggle_icon<'a>(
+        &self,
+        g: Glyph,
+        on: bool,
+        msg: Message,
+        tip: &'a str,
+    ) -> Element<'a, Message> {
+        let m = self.m();
+        let b = button(self.glyph_label(g, false))
+            .padding(m.pad * 0.5)
+            .style(if on { theme::tool_on } else { theme::tool })
+            .on_press(msg);
+        let state = if on { "on" } else { "off" };
+        self.hint(b, format!("{}: {tip} ({state})", g.name()), Position::Bottom)
     }
 
     /// An icon button shown pressed: the one folder view there is.

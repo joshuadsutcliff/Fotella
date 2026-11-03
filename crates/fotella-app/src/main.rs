@@ -30,6 +30,7 @@ mod capabilities;
 mod edits;
 #[cfg(test)]
 mod fixtures;
+mod metadata;
 mod raw;
 mod sidecar;
 #[cfg(test)]
@@ -281,6 +282,25 @@ fn main() -> Result<()> {
     let edits = Arc::new(
         SidecarEdits::with_governor(memory_governor.clone()).with_raw(raw_sources.clone()),
     );
+    // Reopen the catalog index for the metadata store. The legacy courtesy
+    // file name is a constructor argument and none is configured here.
+    let t = Instant::now();
+    let meta_index = CatalogIndex::open(&index_path)
+        .with_context(|| format!("cannot open index {}", index_path.display()))?;
+    let meta_store = Arc::new(metadata::SidecarMetadata::new(meta_index, None));
+    let meta_paths: Vec<PathBuf> = entries.iter().map(|e| e.path.clone()).collect();
+    let projection = meta_store
+        .project_all(&meta_paths)
+        .map_err(|e| anyhow::anyhow!("metadata projection failed: {e}"))?;
+    println!(
+        "metadata projected {} photos, {} folders refused ({:.1} ms)",
+        projection.projected,
+        projection.refused.len(),
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    for (path, reason) in &projection.refused {
+        println!("metadata refused {}: {reason}", path.display());
+    }
     gallery::run(gallery::Config {
         // The gallery appends the live library count to this.
         title: format!("fotella: {}", root.display()),
@@ -289,6 +309,7 @@ fn main() -> Result<()> {
         loader: loader.clone(),
         edits: edits.clone(),
         workers,
+        metadata: meta_store.clone(),
         smoke: args.smoke,
         root: Some(root.clone()),
         edit_script: args.edit_script,

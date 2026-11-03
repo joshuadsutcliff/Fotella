@@ -17,6 +17,8 @@
 //! reads what the live window's presentation surface declares to the
 //! compositor, which decides whether the display path is managed; [`display`]
 //! holds the managed display state and encodes the lightbox for the monitor.
+//! [`metadata`] is the [`metadata::MetadataStore`] seam the library reads and
+//! writes stars, captions, keywords and the hidden state through.
 //!
 //! See the ratified design in the vault at
 //! `Areas/Work/Projects/Fotella/Design/2026-10-15-Ratified-Design-and-Build-Plan.md`.
@@ -28,6 +30,7 @@ pub mod gallery;
 pub mod grid;
 pub mod icons;
 pub mod loader;
+pub mod metadata;
 pub mod metrics;
 pub mod photo_grid;
 pub mod prefs;

@@ -320,6 +320,7 @@ fn config_for(
         loader,
         edits,
         workers: 1,
+        metadata: Arc::new(fotella_ui::metadata::NoMetadata),
         smoke: false,
         root: None,
         edit_script: Vec::new(),
