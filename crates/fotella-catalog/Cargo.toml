@@ -25,3 +25,7 @@ fotella-image = { path = "../fotella-image" }
 # "pure" avoids the C and assembly backends; its speed effect is unmeasured.
 # Pinned.
 blake3 = { version = "=1.8.7", default-features = false, features = ["pure"] }
+# fotella-core owns the no-overwrite rename primitive (rename_no_replace) the
+# Phase 3 import publish step uses; it is already in the graph, so this adds an
+# edge, not a crate.
+fotella-core = { path = "../fotella-core" }

@@ -12,15 +12,23 @@
 //!    unknown keys, comments, blank lines or ordering, because generic INI
 //!    crates discard exactly that information.
 //!
+//! Phase 3 adds the typed form of the import contract
+//! (`docs/2026-11-03-phase-3-import-journal-and-importstate-contract.md`):
+//! [`import`] (ImportState, journal framing, erase eligibility), [`library`]
+//! (root identity) and [`watch`] (watcher events).
+//!
 //! Core crates carry no UI dependency (design section 2); this crate holds none.
 
 pub mod authority;
 pub mod error;
 pub mod hash;
+pub mod import;
 pub mod index;
 pub mod ini;
+pub mod library;
 pub mod scan;
 pub mod timestamp;
+pub mod watch;
 
 pub use authority::{
     classify, decode_bool, decode_gps, decode_list, decode_text, encode_bool, encode_gps,
@@ -29,16 +37,24 @@ pub use authority::{
 };
 pub use error::{CatalogError, Result};
 pub use hash::{hash_bytes, hash_file, hash_reader, ContentHash};
+pub use import::{
+    decode_journal, encode_frame, encode_header, is_staging_name, read_journal,
+    shoot_erase_eligible, staging_name, Decoded, FailReason, ImportState, JournalError,
+    MtimeGranularity, Record, ShootId, ShootView, SourceIdentity, SourceMatch, StateDetail,
+    TornTail, JOURNAL_MAGIC, JOURNAL_VERSION, MAX_PAYLOAD,
+};
 pub use index::{
     CatalogIndex, HiddenFilter, MediaFacts, PendingHash, PhotoRow, Query, RelinkReport, SortKey,
     Step, SCHEMA_VERSION,
 };
 pub use ini::{LosslessIni, Section};
+pub use library::{RootId, ROOT_MARKER_NAME};
 pub use scan::{is_export_directory, ScanOptions, ScannedPhoto, Scanner};
 pub use timestamp::{
     capture_date_from_unix, normalise_capture_date, CAPTURE_SOURCE_EXIF, CAPTURE_SOURCE_FOTELLA,
     CAPTURE_SOURCE_MTIME,
 };
+pub use watch::{is_watch_ignored, WatchEvent, WatchKind};
 
 /// File extensions fotella treats as photos during an in-place scan.
 ///

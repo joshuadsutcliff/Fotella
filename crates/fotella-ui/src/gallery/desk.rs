@@ -11,87 +11,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn restore_no_replace(from: &Path, to: &Path) -> Result<(), String> {
-    restore_no_replace_with(from, to, || Ok(()))
+    fotella_core::rename_no_replace(from, to).map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
 fn restore_no_replace_with(
     from: &Path,
     to: &Path,
     before_move: impl FnOnce() -> std::io::Result<()>,
 ) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::ffi::CString;
-        use std::os::unix::ffi::OsStrExt;
-
-        let from = CString::new(from.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-        let to = CString::new(to.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-        before_move().map_err(|e| e.to_string())?;
-        #[cfg(target_os = "macos")]
-        let result = unsafe { renamex_np(from.as_ptr(), to.as_ptr(), 0x0000_0004) };
-        #[cfg(target_os = "linux")]
-        let result = unsafe { renameat2(-100, from.as_ptr(), -100, to.as_ptr(), 0x0000_0001) };
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let result = {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "exclusive restore rename is unsupported on this Unix target",
-            )
-            .to_string());
-        };
-        if result == 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error().to_string())
-        }
-    }
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-
-        let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
-        let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
-        before_move().map_err(|e| e.to_string())?;
-        let result = unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) };
-        if result != 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error().to_string())
-        }
-    }
-
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (from, to, before_move);
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "exclusive restore rename is unsupported on this target",
-        )
-        .to_string())
-    }
-}
-
-#[cfg(target_os = "macos")]
-unsafe extern "C" {
-    fn renamex_np(from: *const std::ffi::c_char, to: *const std::ffi::c_char, flags: u32) -> i32;
-}
-
-#[cfg(target_os = "linux")]
-unsafe extern "C" {
-    fn renameat2(
-        olddirfd: i32,
-        oldpath: *const std::ffi::c_char,
-        newdirfd: i32,
-        newpath: *const std::ffi::c_char,
-        flags: u32,
-    ) -> i32;
-}
-
-#[cfg(windows)]
-unsafe extern "system" {
-    #[link_name = "MoveFileW"]
-    fn MoveFileW(from: *const u16, to: *const u16) -> i32;
+    fotella_core::rename_no_replace_with(from, to, before_move).map_err(|e| e.to_string())
 }
 
 /// The desktop operations the gallery uses.

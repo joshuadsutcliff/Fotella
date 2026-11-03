@@ -1767,6 +1767,7 @@ name = "fotella-catalog"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "fotella-core",
  "fotella-image",
  "rusqlite",
  "thiserror 1.0.69",
