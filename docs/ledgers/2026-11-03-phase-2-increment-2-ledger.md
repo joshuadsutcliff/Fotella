@@ -4,7 +4,7 @@ Phase 2 increment 2 ran on 2026-11-03. It closes the package rows stars and filt
 
 ## Seat override
 
-The Codex seat is barred until the weekly reset at 2026-11-04 00:19 MST (plan `:16`). Claude Code carried both halves and took the Codex-owned paths `crates/fotella-ui/src/**`, `crates/fotella-app/src/{main,lib,raw,metadata}.rs`, `crates/fotella-app/tests/catalog_metadata_roundtrip.rs` and `crates/fotella-app/tests/phase0_integrity_e2e.rs` (one `Config` field). Each file had one worker writer. The app half was built in a separate worktree, so the two halves never compiled each other mid-edit.
+The Codex seat is barred until the weekly reset at 2026-11-04 00:19 MST (plan `:16`). Claude Code carried both halves and took the Codex-owned paths `crates/fotella-ui/src/**`, `crates/fotella-app/src/{main,lib,raw,metadata}.rs`, `crates/fotella-app/tests/catalog_metadata_roundtrip.rs` and `crates/fotella-app/tests/phase0_integrity_e2e.rs` (one `Config` field). Claude Code was the only writer on every file; where a second worker touched a file (the acceptance test, the app metadata module and shell.rs), it ran after the first had finished, never concurrently. The app half was built in a separate worktree, so the two halves never compiled each other mid-edit.
 
 ## What landed
 
