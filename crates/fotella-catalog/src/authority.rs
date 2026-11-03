@@ -199,7 +199,8 @@ pub const AUTHORITY_TABLE: [FieldRule; 9] = [
         field: Field::CaptureDate,
         authority: Authority::DerivedWithOverride,
         sidecar_key: Some(KEY_CAPTURE_DATE),
-        index_projection: "photos.capture_date TEXT + photos.capture_date_source TEXT (exif, fotella, mtime)",
+        index_projection:
+            "photos.capture_date TEXT + photos.capture_date_source TEXT (exif, fotella, mtime)",
         backup: "EXIF in the photo; override in sidecar",
         recovery: "re-read EXIF (or mtime fallback), apply override",
         on_disagreement: "override wins; else re-derive from file",
@@ -217,10 +218,12 @@ pub const AUTHORITY_TABLE: [FieldRule; 9] = [
         field: Field::ContentHash,
         authority: Authority::Derived,
         sidecar_key: None,
-        index_projection: "photos.content_hash TEXT (blake3 hex) + hash_size INTEGER + hash_mtime_unix INTEGER",
+        index_projection:
+            "photos.content_hash TEXT (blake3 hex) + hash_size INTEGER + hash_mtime_unix INTEGER",
         backup: "none needed (rebuildable from bytes)",
         recovery: "rehash file",
-        on_disagreement: "index value discarded when size or mtime differ from observed identity; rehash",
+        on_disagreement:
+            "index value discarded when size or mtime differ from observed identity; rehash",
     },
     FieldRule {
         field: Field::EditStack,
@@ -454,7 +457,15 @@ mod tests {
 
     #[test]
     fn text_round_trips_backslashes_and_newlines() {
-        for s in ["", "plain", "a\\b", "line1\nline2", "cr\r\nlf", "trail\\", "a,b"] {
+        for s in [
+            "",
+            "plain",
+            "a\\b",
+            "line1\nline2",
+            "cr\r\nlf",
+            "trail\\",
+            "a,b",
+        ] {
             assert_eq!(decode_text(&encode_text(s)), s);
         }
         assert_eq!(encode_text("a\\b\nc\r"), "a\\\\b\\nc\\r");
@@ -527,8 +538,14 @@ mod tests {
 
     #[test]
     fn classify_without_seed() {
-        assert_eq!(classify(KEY_STAR, None, None, Some("yes")), Provenance::Unset);
-        assert_eq!(classify(KEY_STAR, Some("yes"), None, None), Provenance::Fotella);
+        assert_eq!(
+            classify(KEY_STAR, None, None, Some("yes")),
+            Provenance::Unset
+        );
+        assert_eq!(
+            classify(KEY_STAR, Some("yes"), None, None),
+            Provenance::Fotella
+        );
     }
 
     #[test]
@@ -536,20 +553,32 @@ mod tests {
         let k = KEY_KEYWORDS;
         let seed = "a, b";
         let seeded = seed_as_fotella(k, seed);
-        assert_eq!(classify(k, Some(&seeded), Some(seed), Some(" a, b ")), Provenance::Seeded);
-        assert_eq!(classify(k, Some("c"), Some(seed), Some(seed)), Provenance::FotellaSinceSeed);
+        assert_eq!(
+            classify(k, Some(&seeded), Some(seed), Some(" a, b ")),
+            Provenance::Seeded
+        );
+        assert_eq!(
+            classify(k, Some("c"), Some(seed), Some(seed)),
+            Provenance::FotellaSinceSeed
+        );
         assert_eq!(
             classify(k, Some(&seeded), Some(seed), Some("a")),
             Provenance::LegacyChangedSinceSeed
         );
-        assert_eq!(classify(k, Some("c"), Some(seed), Some("a")), Provenance::Conflict);
+        assert_eq!(
+            classify(k, Some("c"), Some(seed), Some("a")),
+            Provenance::Conflict
+        );
         // Legacy key removed since the seed counts as a legacy change.
         assert_eq!(
             classify(k, Some(&seeded), Some(seed), None),
             Provenance::LegacyChangedSinceSeed
         );
         // Fotella key removed since the seed counts as a Fotella change.
-        assert_eq!(classify(k, None, Some(seed), Some(seed)), Provenance::FotellaSinceSeed);
+        assert_eq!(
+            classify(k, None, Some(seed), Some(seed)),
+            Provenance::FotellaSinceSeed
+        );
     }
 
     #[test]
@@ -568,7 +597,10 @@ mod tests {
         for f in fields {
             assert_eq!(rule(f).field, f);
         }
-        let keyed: Vec<&str> = AUTHORITY_TABLE.iter().filter_map(|r| r.sidecar_key).collect();
+        let keyed: Vec<&str> = AUTHORITY_TABLE
+            .iter()
+            .filter_map(|r| r.sidecar_key)
+            .collect();
         assert_eq!(keyed, OWNED_META_KEYS.to_vec());
         assert_eq!(rule(Field::ContentHash).authority, Authority::Derived);
         assert_eq!(rule(Field::Gps).authority, Authority::DerivedWithOverride);

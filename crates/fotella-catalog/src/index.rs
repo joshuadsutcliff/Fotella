@@ -495,7 +495,9 @@ impl CatalogIndex {
                     || r.caption
                         .as_deref()
                         .is_some_and(|c| c.to_lowercase().contains(&needle))
-                    || r.keywords.iter().any(|k| k.to_lowercase().contains(&needle))
+                    || r.keywords
+                        .iter()
+                        .any(|k| k.to_lowercase().contains(&needle))
             });
         }
         Ok(rows)
@@ -509,13 +511,17 @@ impl CatalogIndex {
         let new = new.as_ref().to_string_lossy().into_owned();
         let tx = self.conn.transaction()?;
         let old_id: Option<i64> = tx
-            .query_row("SELECT id FROM photos WHERE path = ?1", [&old], |r| r.get(0))
+            .query_row("SELECT id FROM photos WHERE path = ?1", [&old], |r| {
+                r.get(0)
+            })
             .optional()?;
         let Some(id) = old_id else {
             return Ok(false);
         };
         let taken: Option<i64> = tx
-            .query_row("SELECT id FROM photos WHERE path = ?1", [&new], |r| r.get(0))
+            .query_row("SELECT id FROM photos WHERE path = ?1", [&new], |r| {
+                r.get(0)
+            })
             .optional()?;
         if taken.is_some() {
             return Err(CatalogError::PathAlreadyIndexed { path: new });
@@ -734,8 +740,8 @@ fn probe_existing(path: &Path) -> Result<()> {
     let unusable = |e: rusqlite::Error| CatalogError::SchemaUnusable {
         reason: format!("cannot read as a SQLite index: {e}"),
     };
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(unusable)?;
+    let conn =
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(unusable)?;
     let version: i32 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(unusable)?;
@@ -1140,7 +1146,9 @@ mod tests {
 
     fn columns(path: &Path) -> Vec<String> {
         let c = Connection::open(path).unwrap();
-        let mut s = c.prepare("SELECT name FROM pragma_table_info('photos')").unwrap();
+        let mut s = c
+            .prepare("SELECT name FROM pragma_table_info('photos')")
+            .unwrap();
         let rows = s.query_map([], |r| r.get::<_, String>(0)).unwrap();
         rows.map(|r| r.unwrap()).collect()
     }
@@ -1182,11 +1190,20 @@ mod tests {
         // A zero-byte file is fresh too.
         let empty = dir.0.join("empty.sqlite");
         std::fs::write(&empty, b"").unwrap();
-        assert_eq!(CatalogIndex::open(&empty).unwrap().schema_version().unwrap(), 2);
+        assert_eq!(
+            CatalogIndex::open(&empty)
+                .unwrap()
+                .schema_version()
+                .unwrap(),
+            2
+        );
         let mem = CatalogIndex::open_in_memory().unwrap();
         assert_eq!(mem.schema_version().unwrap(), SCHEMA_VERSION);
         // Reopening a current file changes nothing.
-        assert_eq!(CatalogIndex::open(&db).unwrap().schema_version().unwrap(), 2);
+        assert_eq!(
+            CatalogIndex::open(&db).unwrap().schema_version().unwrap(),
+            2
+        );
     }
 
     #[test]
@@ -1208,9 +1225,11 @@ mod tests {
         assert_eq!(idx.id_for("/lib/trip/a.jpg").unwrap(), Some(7));
         let (name, folder): (String, String) = idx
             .conn
-            .query_row("SELECT file_name, folder FROM photos WHERE id = 7", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+            .query_row(
+                "SELECT file_name, folder FROM photos WHERE id = 7",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
         assert_eq!((name.as_str(), folder.as_str()), ("a.jpg", "/lib/trip"));
         let row = idx.photo("/lib/trip/a.jpg").unwrap().unwrap();
@@ -1238,7 +1257,13 @@ mod tests {
         assert_eq!(facts.decode_capability.as_deref(), Some("contract"));
         drop(idx);
         let cols = columns(&db);
-        for c in ["media_kind", "duration_ms", "file_name", "content_hash", "star"] {
+        for c in [
+            "media_kind",
+            "duration_ms",
+            "file_name",
+            "content_hash",
+            "star",
+        ] {
             assert!(cols.iter().any(|x| x == c), "missing {c}");
         }
     }
@@ -1254,7 +1279,13 @@ mod tests {
         }
         let before = std::fs::read(&db).unwrap();
         let err = CatalogIndex::open(&db).err().unwrap();
-        assert!(matches!(err, CatalogError::SchemaTooNew { found: 99, supported: 2 }));
+        assert!(matches!(
+            err,
+            CatalogError::SchemaTooNew {
+                found: 99,
+                supported: 2
+            }
+        ));
         assert!(err.to_string().contains("left untouched"));
         assert_eq!(std::fs::read(&db).unwrap(), before);
     }
@@ -1328,13 +1359,30 @@ mod tests {
         assert!(!idx.record_hash(id, &h, 11, Some(100)).unwrap());
         assert!(!idx.record_hash(id, &h, 10, Some(101)).unwrap());
         assert!(idx.record_hash(id, &h, 10, Some(100)).unwrap());
-        assert_eq!(idx.photo("/a/x.jpg").unwrap().unwrap().content_hash.as_deref(), Some(h.as_str()));
+        assert_eq!(
+            idx.photo("/a/x.jpg")
+                .unwrap()
+                .unwrap()
+                .content_hash
+                .as_deref(),
+            Some(h.as_str())
+        );
         assert!(idx.pending_hashes(10).unwrap().is_empty());
         // Same stat keeps the hash; a changed size drops it.
         idx.upsert(&fake("/a/x.jpg", 10, 100)).unwrap();
-        assert!(idx.photo("/a/x.jpg").unwrap().unwrap().content_hash.is_some());
+        assert!(idx
+            .photo("/a/x.jpg")
+            .unwrap()
+            .unwrap()
+            .content_hash
+            .is_some());
         idx.upsert(&fake("/a/x.jpg", 12, 100)).unwrap();
-        assert!(idx.photo("/a/x.jpg").unwrap().unwrap().content_hash.is_none());
+        assert!(idx
+            .photo("/a/x.jpg")
+            .unwrap()
+            .unwrap()
+            .content_hash
+            .is_none());
         assert_eq!(idx.pending_hashes(10).unwrap().len(), 1);
     }
 
@@ -1352,7 +1400,10 @@ mod tests {
         assert_eq!(idx.pending_hashes(2).unwrap().len(), 2);
         assert_eq!(idx.hash_pending(10).unwrap(), 3);
         let groups = idx.exact_duplicates().unwrap();
-        let want = vec![a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned()];
+        let want = vec![
+            a.to_string_lossy().into_owned(),
+            b.to_string_lossy().into_owned(),
+        ];
         assert_eq!(groups, vec![want]);
         assert_ne!(idx.id_for(&a).unwrap(), idx.id_for(&b).unwrap());
     }
@@ -1378,7 +1429,10 @@ mod tests {
         assert_eq!(report.relinked.len(), 1);
         assert_eq!(idx.id_for(&new).unwrap(), Some(id));
         assert_eq!(idx.id_for(&gone).unwrap(), None);
-        assert_eq!(idx.photo(&new).unwrap().unwrap().content_hash.as_deref(), Some(h.as_str()));
+        assert_eq!(
+            idx.photo(&new).unwrap().unwrap().content_hash.as_deref(),
+            Some(h.as_str())
+        );
     }
 
     #[test]
@@ -1430,10 +1484,15 @@ mod tests {
             keywords: Some(vec!["k".to_owned()]),
             ..Default::default()
         };
-        assert!(idx.project_metadata("/a/one.jpg", &meta, None, None, true).unwrap());
+        assert!(idx
+            .project_metadata("/a/one.jpg", &meta, None, None, true)
+            .unwrap());
         assert!(idx.move_path("/a/one.jpg", "/b/renamed.jpg").unwrap());
         let row = idx.photo("/b/renamed.jpg").unwrap().unwrap();
-        assert_eq!((row.id, row.star, row.keywords.clone(), row.has_edits), (id, Some(true), vec!["k".to_owned()], true));
+        assert_eq!(
+            (row.id, row.star, row.keywords.clone(), row.has_edits),
+            (id, Some(true), vec!["k".to_owned()], true)
+        );
         assert!(!idx.move_path("/a/missing.jpg", "/b/x.jpg").unwrap());
         assert!(matches!(
             idx.move_path("/b/renamed.jpg", "/a/two.jpg"),
@@ -1462,12 +1521,30 @@ mod tests {
             capture_date: Some(s("2020-01-01T00:00:00")),
             ..Default::default()
         };
-        idx.project_metadata("/l/a_beach.jpg", &a, Some(("2021-05-05T10:00:00", "exif")), None, false)
-            .unwrap();
-        idx.project_metadata("/l/b.jpg", &b, Some(("2019-01-01T00:00:00", "exif")), Some((1.0, 2.0)), false)
-            .unwrap();
-        idx.project_metadata("/l/c.jpg", &c, Some(("1999-01-01T00:00:00", "exif")), None, false)
-            .unwrap();
+        idx.project_metadata(
+            "/l/a_beach.jpg",
+            &a,
+            Some(("2021-05-05T10:00:00", "exif")),
+            None,
+            false,
+        )
+        .unwrap();
+        idx.project_metadata(
+            "/l/b.jpg",
+            &b,
+            Some(("2019-01-01T00:00:00", "exif")),
+            Some((1.0, 2.0)),
+            false,
+        )
+        .unwrap();
+        idx.project_metadata(
+            "/l/c.jpg",
+            &c,
+            Some(("1999-01-01T00:00:00", "exif")),
+            None,
+            false,
+        )
+        .unwrap();
         idx
     }
 
@@ -1480,19 +1557,40 @@ mod tests {
         let idx = query_fixture();
         let all = idx.query(&Query::default()).unwrap();
         assert_eq!(paths(&all), ["/l/a_beach.jpg", "/l/b.jpg", "/l/d.jpg"]);
-        let inc = Query { hidden: HiddenFilter::Include, ..Default::default() };
+        let inc = Query {
+            hidden: HiddenFilter::Include,
+            ..Default::default()
+        };
         assert_eq!(idx.query(&inc).unwrap().len(), 4);
-        let only = Query { hidden: HiddenFilter::Only, ..Default::default() };
+        let only = Query {
+            hidden: HiddenFilter::Only,
+            ..Default::default()
+        };
         assert_eq!(paths(&idx.query(&only).unwrap()), ["/l/c.jpg"]);
-        let text = |t: &str| Query { text: Some(t.to_owned()), ..Default::default() };
-        assert_eq!(paths(&idx.query(&text("BEACH")).unwrap()), ["/l/a_beach.jpg"]);
+        let text = |t: &str| Query {
+            text: Some(t.to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(
+            paths(&idx.query(&text("BEACH")).unwrap()),
+            ["/l/a_beach.jpg"]
+        );
         assert_eq!(paths(&idx.query(&text("pier")).unwrap()), ["/l/b.jpg"]);
         assert_eq!(paths(&idx.query(&text("fam")).unwrap()), ["/l/b.jpg"]);
-        let star = Query { starred_only: true, ..Default::default() };
+        let star = Query {
+            starred_only: true,
+            ..Default::default()
+        };
         assert_eq!(paths(&idx.query(&star).unwrap()), ["/l/a_beach.jpg"]);
-        let album = Query { album: Some("trip".to_owned()), ..Default::default() };
+        let album = Query {
+            album: Some("trip".to_owned()),
+            ..Default::default()
+        };
         assert_eq!(paths(&idx.query(&album).unwrap()), ["/l/a_beach.jpg"]);
-        let kw = Query { keyword: Some("FAMILY".to_owned()), ..Default::default() };
+        let kw = Query {
+            keyword: Some("FAMILY".to_owned()),
+            ..Default::default()
+        };
         assert_eq!(paths(&idx.query(&kw).unwrap()), ["/l/b.jpg"]);
         let by_date = Query {
             sort: SortKey::CaptureDate,
@@ -1514,13 +1612,19 @@ mod tests {
         let b = idx.photo("/l/b.jpg").unwrap().unwrap();
         assert_eq!(b.gps, Some((1.0, 2.0)));
         assert_eq!(b.keywords, ["Family", "dog"]);
-        let over = DurableMetadata { gps: Some((3.0, 4.0)), ..Default::default() };
-        idx.project_metadata("/l/b.jpg", &over, None, Some((1.0, 2.0)), false).unwrap();
+        let over = DurableMetadata {
+            gps: Some((3.0, 4.0)),
+            ..Default::default()
+        };
+        idx.project_metadata("/l/b.jpg", &over, None, Some((1.0, 2.0)), false)
+            .unwrap();
         let b = idx.photo("/l/b.jpg").unwrap().unwrap();
         assert_eq!(b.gps, Some((3.0, 4.0)));
         assert!(b.keywords.is_empty());
         assert_eq!(b.caption, None);
-        assert!(!idx.project_metadata("/l/none.jpg", &over, None, None, false).unwrap());
+        assert!(!idx
+            .project_metadata("/l/none.jpg", &over, None, None, false)
+            .unwrap());
     }
 
     #[test]

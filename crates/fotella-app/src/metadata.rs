@@ -13,11 +13,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use fotella_catalog::{
-    CatalogIndex, DurableMetadata, HiddenFilter, LosslessIni, PhotoRow, Query,
-};
-use fotella_ui::metadata::{MetaField, MetaFilter, MetadataStore, PhotoMeta};
+use fotella_catalog::{CatalogIndex, DurableMetadata, HiddenFilter, LosslessIni, PhotoRow, Query};
 use fotella_edit::{edit_section, read_metadata, seed_metadata_from_legacy, write_metadata};
+use fotella_ui::metadata::{MetaField, MetaFilter, MetadataStore, PhotoMeta};
 
 use crate::sidecar::{publish, read_optional, FOTELLA_SIDECAR};
 
@@ -93,8 +91,8 @@ impl SidecarMetadata {
         legacy: Option<&LosslessIni>,
         name: &str,
     ) -> Result<bool, String> {
-        let read = read_metadata(ini, legacy, name)
-            .map_err(|e| format!("{}: {e}", photo.display()))?;
+        let read =
+            read_metadata(ini, legacy, name).map_err(|e| format!("{}: {e}", photo.display()))?;
         let has_edits = ini.section(&edit_section(name)).is_some();
         self.lock()
             .project_metadata(photo, &read.metadata, None, None, has_edits)
@@ -222,6 +220,8 @@ impl MetadataStore for SidecarMetadata {
             },
             ..Query::default()
         })?;
-        Ok(Some(rows.into_iter().map(|r| PathBuf::from(r.path)).collect()))
+        Ok(Some(
+            rows.into_iter().map(|r| PathBuf::from(r.path)).collect(),
+        ))
     }
 }

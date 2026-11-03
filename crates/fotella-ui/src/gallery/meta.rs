@@ -55,7 +55,10 @@ impl Gallery {
             Err(e) => {
                 let name = file_name(&path);
                 self.meta[i] = self.config.metadata.load(&path).ok();
-                self.set_status(format!("Could not save the {} of {name}: {e}", field.name()));
+                self.set_status(format!(
+                    "Could not save the {} of {name}: {e}",
+                    field.name()
+                ));
                 false
             }
         }
@@ -79,7 +82,9 @@ impl Gallery {
     /// Whether every target is hidden, so the hide control reads Unhide.
     pub(super) fn hidden_on(&self) -> bool {
         let t = self.meta_targets();
-        !t.is_empty() && t.iter().all(|&i| self.meta_held(i).is_some_and(|m| m.hidden))
+        !t.is_empty()
+            && t.iter()
+                .all(|&i| self.meta_held(i).is_some_and(|m| m.hidden))
     }
 
     /// Set one boolean field on every target: off if every target has it
@@ -222,7 +227,10 @@ impl Gallery {
         }
         m.caption = self.caption_draft.clone();
         if !self.save_meta(i, MetaField::Caption, m) {
-            self.caption_draft = self.meta_held(i).map(|m| m.caption.clone()).unwrap_or_default();
+            self.caption_draft = self
+                .meta_held(i)
+                .map(|m| m.caption.clone())
+                .unwrap_or_default();
         }
     }
 
@@ -236,7 +244,12 @@ impl Gallery {
         let mut m = self.ensure_meta(i);
         let before = m.keywords.len();
         for k in self.keyword_draft.split(',').map(str::trim) {
-            if !k.is_empty() && !m.keywords.iter().any(|h| h.to_lowercase() == k.to_lowercase()) {
+            if !k.is_empty()
+                && !m
+                    .keywords
+                    .iter()
+                    .any(|h| h.to_lowercase() == k.to_lowercase())
+            {
                 m.keywords.push(k.to_owned());
             }
         }

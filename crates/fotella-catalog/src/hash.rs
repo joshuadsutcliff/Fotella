@@ -81,7 +81,10 @@ mod tests {
         let h = hash_bytes(b"abc");
         assert_eq!(h, hash_reader(&b"abc"[..]).unwrap());
         assert_eq!(h.as_str().len(), 64);
-        assert!(h.as_str().chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(h
+            .as_str()
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
     }
 
     #[test]

@@ -48,10 +48,7 @@ fn tempdir(name: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or_default();
-    let d = std::env::temp_dir().join(format!(
-        "fotella-p2-{}-{name}-{nanos}",
-        std::process::id()
-    ));
+    let d = std::env::temp_dir().join(format!("fotella-p2-{}-{name}-{nanos}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d.canonicalize().unwrap()
@@ -121,7 +118,11 @@ fn project(dir: &Path, index: &mut CatalogIndex, filename: &str) -> MetadataRead
 
 fn assert_legacy_untouched(dir: &Path) {
     let now = std::fs::read(dir.join(LEGACY_FILE)).unwrap();
-    assert_eq!(now, LEGACY.as_bytes(), "the legacy INI must stay byte-identical");
+    assert_eq!(
+        now,
+        LEGACY.as_bytes(),
+        "the legacy INI must stay byte-identical"
+    );
 }
 
 fn names(rows: &[PhotoRow]) -> Vec<String> {
@@ -364,7 +365,9 @@ fn future_schema_refused_without_mutation() {
     drop(index);
     let wal = fx.db.with_extension("sqlite-wal");
     assert!(
-        std::fs::metadata(&wal).map(|m| m.len() == 0).unwrap_or(true),
+        std::fs::metadata(&wal)
+            .map(|m| m.len() == 0)
+            .unwrap_or(true),
         "a clean close checkpoints the WAL into the main file"
     );
     let mut bytes = std::fs::read(&fx.db).unwrap();
@@ -385,7 +388,11 @@ fn future_schema_refused_without_mutation() {
         Err(e) => panic!("expected SchemaTooNew, got {e}"),
         Ok(_) => panic!("a newer schema must be refused"),
     }
-    assert_eq!(std::fs::read(&fx.db).unwrap(), bytes, "refused file is untouched");
+    assert_eq!(
+        std::fs::read(&fx.db).unwrap(),
+        bytes,
+        "refused file is untouched"
+    );
     fx.cleanup();
 }
 
@@ -589,7 +596,10 @@ fn stars_captions_keywords_hidden_through_the_app_store() {
         .unwrap();
     assert_legacy_untouched(&dir);
     assert_eq!(store.read(&b).unwrap().caption.as_deref(), Some(""));
-    assert_eq!(store.photo(&b).unwrap().unwrap().caption.as_deref(), Some(""));
+    assert_eq!(
+        store.photo(&b).unwrap().unwrap().caption.as_deref(),
+        Some("")
+    );
 
     let words = vec!["gull".to_string(), "pier".to_string()];
     store
@@ -657,8 +667,7 @@ fn stars_captions_keywords_hidden_through_the_app_store() {
     assert_eq!(reopened, rows);
     let report = store.project_all(&all).unwrap();
     assert_eq!(report.seeded_folders, 0);
-    let reprojected: Vec<Option<PhotoRow>> =
-        all.iter().map(|p| store.photo(p).unwrap()).collect();
+    let reprojected: Vec<Option<PhotoRow>> = all.iter().map(|p| store.photo(p).unwrap()).collect();
     assert_eq!(reprojected, rows);
     let again: Vec<DurableMetadata> = all.iter().map(|p| store.read(p).unwrap()).collect();
     assert_eq!(again, metas);

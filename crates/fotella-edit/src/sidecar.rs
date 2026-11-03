@@ -55,8 +55,8 @@ use fotella_catalog::authority::{
     classify, decode_bool, decode_gps, decode_list, decode_text, encode_bool, encode_gps,
     encode_list, encode_text, meta_section, seed_as_fotella, DurableMetadata, Provenance,
     KEY_ALBUMS, KEY_CAPTION, KEY_CAPTURE_DATE, KEY_GPS, KEY_HIDDEN, KEY_KEYWORDS, KEY_STAR,
-    LEGACY_KEY_ALBUMS, LEGACY_KEY_CAPTION, LEGACY_KEY_HIDDEN, LEGACY_KEY_KEYWORDS,
-    LEGACY_KEY_STAR, META_SECTION_PREFIX, SEEDABLE_KEYS, SEED_SUFFIX,
+    LEGACY_KEY_ALBUMS, LEGACY_KEY_CAPTION, LEGACY_KEY_HIDDEN, LEGACY_KEY_KEYWORDS, LEGACY_KEY_STAR,
+    META_SECTION_PREFIX, SEEDABLE_KEYS, SEED_SUFFIX,
 };
 use fotella_catalog::LosslessIni;
 use fotella_image::RawDevelopRecipe;

@@ -1342,7 +1342,11 @@ impl Gallery {
             .style(if on { theme::tool_on } else { theme::tool })
             .on_press(msg);
         let state = if on { "on" } else { "off" };
-        self.hint(b, format!("{}: {tip} ({state})", g.name()), Position::Bottom)
+        self.hint(
+            b,
+            format!("{}: {tip} ({state})", g.name()),
+            Position::Bottom,
+        )
     }
 
     /// An icon button shown pressed: the one folder view there is.

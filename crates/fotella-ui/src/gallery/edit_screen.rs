@@ -1359,7 +1359,11 @@ impl Gallery {
             (Some(Ok(t)), _) | (None, Slot::Ready(t)) => {
                 // A drag frame is rendered smaller than the settled one; it
                 // is shown at the settled frame's size, stretched to fill.
-                let edges = if lb.image.is_some() { lb.image_edges } else { (0, 0) };
+                let edges = if lb.image.is_some() {
+                    lb.image_edges
+                } else {
+                    (0, 0)
+                };
                 let (w, h) = super::stage_fit(room, (t.width, t.height), edges);
                 let img = image(t.handle.clone())
                     .width(w)
@@ -1443,20 +1447,16 @@ impl Gallery {
             Position::Top,
         );
         // The photo's keywords as chips, each removed by its own button.
-        let chips = self
-            .open_keywords()
-            .iter()
-            .enumerate()
-            .map(|(k, word)| {
-                self.hint(
-                    button(text(format!("{word} \u{d7}")).size(m.text.small))
-                        .padding([m.pad * 0.25, m.pad * 0.5])
-                        .style(theme::raised)
-                        .on_press(Message::KeywordRemove(k)),
-                    format!("Remove the keyword \"{word}\""),
-                    Position::Top,
-                )
-            });
+        let chips = self.open_keywords().iter().enumerate().map(|(k, word)| {
+            self.hint(
+                button(text(format!("{word} \u{d7}")).size(m.text.small))
+                    .padding([m.pad * 0.25, m.pad * 0.5])
+                    .style(theme::raised)
+                    .on_press(Message::KeywordRemove(k)),
+                format!("Remove the keyword \"{word}\""),
+                Position::Top,
+            )
+        });
         let add = self.hint(
             text_input("Add keyword", &self.keyword_draft)
                 .on_input(Message::KeywordInput)

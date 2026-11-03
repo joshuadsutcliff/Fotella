@@ -9300,7 +9300,10 @@ mod tests {
         let mut g = open_large();
         let (open, edges) = land_render(&mut g);
         assert_eq!(edges.0, edges.1, "a settled render");
-        assert!(edges.1 > DRAG_EDGE, "the settled edge {edges:?} is above the drag edge");
+        assert!(
+            edges.1 > DRAG_EDGE,
+            "the settled edge {edges:?} is above the drag edge"
+        );
 
         let _ = g.update(Message::Slide(OpKind::Exposure, 0.5));
         let (held, edges) = land_render(&mut g);
@@ -9320,7 +9323,10 @@ mod tests {
         let _ = g.update(Message::TextTool(true));
         let _ = g.update(Message::TextInput("Hi".into()));
         let (typing, edges) = land_render(&mut g);
-        assert_eq!(edges.0, DRAG_EDGE, "a live text edit renders at the drag edge");
+        assert_eq!(
+            edges.0, DRAG_EDGE,
+            "a live text edit renders at the drag edge"
+        );
         assert_eq!(typing, open);
         let _ = g.update(Message::TextSubmit);
         let (submitted, _) = land_render(&mut g);
@@ -11364,7 +11370,12 @@ mod tests {
 
     impl MemMeta {
         fn get(&self, p: &str) -> PhotoMeta {
-            self.map.lock().unwrap().get(&PathBuf::from(p)).cloned().unwrap_or_default()
+            self.map
+                .lock()
+                .unwrap()
+                .get(&PathBuf::from(p))
+                .cloned()
+                .unwrap_or_default()
         }
 
         fn put(&self, p: &str, m: PhotoMeta) {
@@ -11374,7 +11385,13 @@ mod tests {
 
     impl MetadataStore for MemMeta {
         fn load(&self, photo: &std::path::Path) -> Result<PhotoMeta, String> {
-            Ok(self.map.lock().unwrap().get(photo).cloned().unwrap_or_default())
+            Ok(self
+                .map
+                .lock()
+                .unwrap()
+                .get(photo)
+                .cloned()
+                .unwrap_or_default())
         }
 
         fn save(
@@ -11386,8 +11403,14 @@ mod tests {
             if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("the disk is full".into());
             }
-            self.saves.lock().unwrap().push((photo.to_path_buf(), field));
-            self.map.lock().unwrap().insert(photo.to_path_buf(), meta.clone());
+            self.saves
+                .lock()
+                .unwrap()
+                .push((photo.to_path_buf(), field));
+            self.map
+                .lock()
+                .unwrap()
+                .insert(photo.to_path_buf(), meta.clone());
             Ok(())
         }
 
@@ -11395,11 +11418,16 @@ mod tests {
             // The index knows every photo, stored or not.
             let map = self.map.lock().unwrap();
             Ok(Some(
-                ["/lib/A/a1.jpg", "/lib/A/a2.jpg", "/lib/B/b1.jpg", "/lib/B/b2.jpg"]
-                    .iter()
-                    .map(PathBuf::from)
-                    .filter(|p| filter.admits(&map.get(p).cloned().unwrap_or_default()))
-                    .collect(),
+                [
+                    "/lib/A/a1.jpg",
+                    "/lib/A/a2.jpg",
+                    "/lib/B/b1.jpg",
+                    "/lib/B/b2.jpg",
+                ]
+                .iter()
+                .map(PathBuf::from)
+                .filter(|p| filter.admits(&map.get(p).cloned().unwrap_or_default()))
+                .collect(),
             ))
         }
     }
@@ -11453,19 +11481,37 @@ mod tests {
         assert!(!g.star_on());
         let saves = store.saves.lock().unwrap();
         assert_eq!(saves.len(), 4);
-        assert!(saves.iter().all(|(_, f)| *f == crate::metadata::MetaField::Star));
+        assert!(saves
+            .iter()
+            .all(|(_, f)| *f == crate::metadata::MetaField::Star));
     }
 
     #[test]
     fn show_starred_only_narrows_the_grid_and_keeps_folders_grouped() {
         let store = Arc::new(MemMeta::default());
-        store.put("/lib/A/a2.jpg", PhotoMeta { star: true, ..Default::default() });
-        store.put("/lib/B/b1.jpg", PhotoMeta { star: true, ..Default::default() });
+        store.put(
+            "/lib/A/a2.jpg",
+            PhotoMeta {
+                star: true,
+                ..Default::default()
+            },
+        );
+        store.put(
+            "/lib/B/b1.jpg",
+            PhotoMeta {
+                star: true,
+                ..Default::default()
+            },
+        );
         let mut g = meta_gallery(store);
         assert_eq!(g.shown, vec![0, 1, 2, 3]);
         let _ = g.update(Message::StarredOnly(true));
         assert_eq!(g.shown, vec![1, 2]);
-        assert_eq!(g.sections, vec![(0, 1), (1, 1)], "one photo under each folder");
+        assert_eq!(
+            g.sections,
+            vec![(0, 1), (1, 1)],
+            "one photo under each folder"
+        );
         let _ = g.update(Message::SelectStarred);
         assert_eq!(g.selected_set(), vec![1, 2]);
         let _ = g.update(Message::StarredOnly(false));
@@ -11476,7 +11522,13 @@ mod tests {
     #[test]
     fn a_hidden_photo_is_left_out_until_show_hidden_photos() {
         let store = Arc::new(MemMeta::default());
-        store.put("/lib/B/b2.jpg", PhotoMeta { hidden: true, ..Default::default() });
+        store.put(
+            "/lib/B/b2.jpg",
+            PhotoMeta {
+                hidden: true,
+                ..Default::default()
+            },
+        );
         let mut g = meta_gallery(store.clone());
         assert_eq!(g.shown, vec![0, 1, 2], "hidden photos are out by default");
         let _ = g.update(Message::ShowHidden(true));
@@ -11521,7 +11573,13 @@ mod tests {
     #[test]
     fn a_caption_saves_on_enter_and_a_changed_draft_on_moving_on() {
         let store = Arc::new(MemMeta::default());
-        store.put("/lib/A/a1.jpg", PhotoMeta { caption: "old".into(), ..Default::default() });
+        store.put(
+            "/lib/A/a1.jpg",
+            PhotoMeta {
+                caption: "old".into(),
+                ..Default::default()
+            },
+        );
         let mut g = meta_gallery(store.clone());
         let _ = g.open(0);
         assert_eq!(g.caption_draft, "old", "the field shows the stored caption");
@@ -11530,15 +11588,27 @@ mod tests {
         assert_eq!(store.get("/lib/A/a1.jpg").caption, "Beach day");
         let _ = g.update(Message::CaptionInput("Sunset".into()));
         let _ = g.open(1);
-        assert_eq!(store.get("/lib/A/a1.jpg").caption, "Sunset", "moving on saves the draft");
+        assert_eq!(
+            store.get("/lib/A/a1.jpg").caption,
+            "Sunset",
+            "moving on saves the draft"
+        );
         assert_eq!(g.caption_draft, "", "the next photo's caption shows");
         let _ = g.update(Message::CaptionInput("Waves".into()));
         let _ = g.update(Message::Close);
-        assert_eq!(store.get("/lib/A/a2.jpg").caption, "Waves", "closing saves the draft");
+        assert_eq!(
+            store.get("/lib/A/a2.jpg").caption,
+            "Waves",
+            "closing saves the draft"
+        );
         let _ = g.open(0);
         let _ = g.update(Message::CaptionInput(String::new()));
         let _ = g.update(Message::CaptionSubmit);
-        assert_eq!(store.get("/lib/A/a1.jpg").caption, "", "an empty caption clears it");
+        assert_eq!(
+            store.get("/lib/A/a1.jpg").caption,
+            "",
+            "an empty caption clears it"
+        );
     }
 
     #[test]
@@ -11546,7 +11616,10 @@ mod tests {
         let store = Arc::new(MemMeta::default());
         store.put(
             "/lib/A/a1.jpg",
-            PhotoMeta { keywords: vec!["Beach".into()], ..Default::default() },
+            PhotoMeta {
+                keywords: vec!["Beach".into()],
+                ..Default::default()
+            },
         );
         let mut g = meta_gallery(store.clone());
         let _ = g.open(0);
@@ -11560,26 +11633,45 @@ mod tests {
         assert_eq!(g.open_keywords(), ["sea", "Sun"]);
         let saves = store.saves.lock().unwrap();
         assert_eq!(saves.len(), 2);
-        assert!(saves.iter().all(|(_, f)| *f == crate::metadata::MetaField::Keywords));
+        assert!(saves
+            .iter()
+            .all(|(_, f)| *f == crate::metadata::MetaField::Keywords));
     }
 
     #[test]
     fn a_refused_metadata_save_keeps_the_stored_value_and_says_why() {
         let store = Arc::new(MemMeta::default());
-        store.put("/lib/A/a1.jpg", PhotoMeta { caption: "kept".into(), ..Default::default() });
+        store.put(
+            "/lib/A/a1.jpg",
+            PhotoMeta {
+                caption: "kept".into(),
+                ..Default::default()
+            },
+        );
         let mut g = meta_gallery(store.clone());
         store.fail.store(true, std::sync::atomic::Ordering::SeqCst);
         g.focus(0);
         let _ = g.update(Message::ToggleStar);
         assert!(!store.get("/lib/A/a1.jpg").star);
         assert!(!g.star_on(), "the held star is read back");
-        assert!(seen_status(&g).contains("the disk is full"), "{}", seen_status(&g));
+        assert!(
+            seen_status(&g).contains("the disk is full"),
+            "{}",
+            seen_status(&g)
+        );
         let _ = g.open(0);
         let _ = g.update(Message::CaptionInput("lost".into()));
         let _ = g.update(Message::CaptionSubmit);
         assert_eq!(store.get("/lib/A/a1.jpg").caption, "kept");
-        assert_eq!(g.caption_draft, "kept", "the field shows the stored caption again");
-        assert!(seen_status(&g).contains("Could not save the caption"), "{}", seen_status(&g));
+        assert_eq!(
+            g.caption_draft, "kept",
+            "the field shows the stored caption again"
+        );
+        assert!(
+            seen_status(&g).contains("Could not save the caption"),
+            "{}",
+            seen_status(&g)
+        );
         let _ = g.update(Message::KeywordInput("x".into()));
         let _ = g.update(Message::KeywordAdd);
         assert!(g.open_keywords().is_empty());
@@ -11590,7 +11682,9 @@ mod tests {
         let s = crate::metadata::NoMetadata;
         let p = std::path::Path::new("/x.jpg");
         assert_eq!(s.load(p), Ok(PhotoMeta::default()));
-        assert!(s.save(p, crate::metadata::MetaField::Star, &PhotoMeta::default()).is_err());
+        assert!(s
+            .save(p, crate::metadata::MetaField::Star, &PhotoMeta::default())
+            .is_err());
         assert_eq!(s.matching(MetaFilter::default()), Ok(None));
     }
 }
