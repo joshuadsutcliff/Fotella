@@ -60,3 +60,32 @@ The authority table names the capture date "authoritative only when the Fotella 
 | Projection (`project_metadata`) | Never writes. | Mirrors the sidecar: a `None` field is NULL or empty; an absent capture override takes the derived date. |
 
 Both paths agree because the projection is always computed from the sidecar after the write, never from the change that was asked for.
+
+## 4. The album record
+
+Added 2026-11-03 in Phase 2 increment 4. Sections 1 to 3 are unchanged. Album membership was already frozen as a per-photo field (authority table row `albums`: the sidecar key `albums` holds an escaped comma list of opaque tokens, projected to `album_members(photo_id, album)`, sidecar wins). What this section freezes is where a Fotella-created album's own title and description live. The record is not a per-photo field, so it is not a row of `AUTHORITY_TABLE` and that table keeps nine rows.
+
+| Item | Rule |
+|---|---|
+| Location | One file per library, `fotella-albums.ini`, beside the catalog database (`index_path.with_file_name("fotella-albums.ini")` in `crates/fotella-app/src/main.rs`). Not in a folder sidecar, because an album spans folders and a per-folder copy would fork the title. |
+| Format | The lossless INI the folder sidecar uses. One section per album, `[fotella.album:<token>]`, with keys `title` and `description`, each encoded with the sidecar's text escaping (`encode_text` and `decode_text`). Unknown sections and keys ride through byte-exact. |
+| Key | The token. A Fotella token is `fa-` plus 16 lowercase hex characters from a blake3 hash over the title, the description, the time, the process id and a counter, regenerated on collision with a book token or an indexed token. Tokens are opaque and are never derived from the title, so a rename never touches a photo. |
+| Authority | The book is authoritative for title and description. The sidecar stays authoritative for membership. A title is trimmed and must be non-empty; an empty title is refused with zero writes. |
+| Index projection | None, and no schema change (`SCHEMA_VERSION` stays 2). The app reads the book fresh on every call and resolves a title match to tokens before the query (`Query.text_albums`). |
+| Write path | The same durable publish as the folder sidecar (`crate::sidecar::publish`). Membership changes go through the partial update of section 3 with the full new `albums` list, then the row is reprojected. Adding a present token or removing an absent one writes nothing. The legacy INI is never opened for write. |
+| Backup path | The application data directory that holds the catalog database. There is no in-folder copy. |
+| Recovery path | Membership never depends on the book: it is rebuilt from the sidecars like every other authoritative field. A lost or absent book means every indexed token still lists as an album, with the token as its title and an empty description, until it is titled again (`describe_album` on an untitled indexed token creates its record). An unreadable book is refused untouched: every album read and write returns the reason naming the file. |
+| Legacy | The legacy app's album sections (`[.album:<token>]` with `name=`, and `[album]`) are never read and never written. A legacy token seeded into `albums` lists under its token until Fotella titles it. |
+
+### Seam additions in this increment
+
+Additive only; every existing row of section 1 holds. Each method below has a default body, so a store without albums still compiles.
+
+| Item | Rule |
+|---|---|
+| `AlbumInfo { token, title, description, members }` | `title` is the record title or the token; `members` is the indexed member count. |
+| `SearchQuery { text, album, filter }` and `search(query)` | One search over caption, keywords, file name and album title, narrowed to one album's members when `album` is set and by the star and hidden filter. `None` means no index; the gallery then falls back to its own file-name match. |
+| `albums()`, `create_album`, `describe_album`, `add_to_album`, `remove_from_album` | The app owns every write and refuses with the reason; the UI holds only what the store returns. |
+| `capture_order()` | Every indexed photo in capture-date order. After a successful Adjust Date or its revert, the gallery re-sorts the open grid within each folder to this order through a per-entry display rank; per-photo state follows the photo, and folders keep their order and bounds. `None` or a refusal keeps the order. |
+
+Still open: folders sort by their newest file modified time, not by capture date. That is a separate defect and is not changed here.
