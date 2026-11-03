@@ -44,6 +44,6 @@ Run on sigmamini on 2026-11-03 by the conductor, sequential, against the committ
 ## Left open
 
 - Duplicate detection (intent to duplicate, staged to duplicate) is deferred. The engine never emits duplicate.
-- The Windows and Linux branches of `durable.rs` were never compiled here. `cargo check -p fotella-core --target x86_64-pc-windows-msvc` finished, but `fotella-catalog` for that target stopped at the `libsqlite3-sys` C build on this Mac. Cross-OS runs wait for phase close.
+- The Linux branches of `durable.rs` were never compiled here. The Windows branches only type-check: the conductor re-ran `cargo check -p fotella-core --target x86_64-pc-windows-msvc` and it finished with exit 0, but `fotella-catalog` for that target stopped at the `libsqlite3-sys` C build on this Mac, and nothing Windows ran. Cross-OS runs wait for phase close.
 - Recovery paths other than convergence are untested until the P3-I2 fault matrix. The torn-header repair in the store cannot be reached through the API and has no test.
 - A public index accessor on `SidecarMetadata` would retire the second connection.
