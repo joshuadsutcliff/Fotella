@@ -13,9 +13,19 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use fotella_catalog::{CatalogIndex, DurableMetadata, HiddenFilter, LosslessIni, PhotoRow, Query};
-use fotella_edit::{edit_section, read_metadata, seed_metadata_from_legacy, write_metadata};
-use fotella_ui::metadata::{MetaField, MetaFilter, MetadataStore, PhotoMeta};
+use fotella_catalog::authority::{
+    KEY_CAPTION, KEY_CAPTURE_DATE, KEY_HIDDEN, KEY_KEYWORDS, KEY_STAR,
+};
+use fotella_catalog::{
+    normalise_capture_date, CatalogIndex, DurableMetadata, HiddenFilter, LosslessIni, PhotoRow,
+    Query, SortKey,
+};
+use fotella_edit::{
+    clear_metadata, edit_section, read_metadata, seed_metadata_from_legacy, write_metadata,
+};
+use fotella_ui::metadata::{
+    CaptureDate, CaptureSource, MetaField, MetaFilter, MetadataStore, PhotoMeta,
+};
 
 use crate::sidecar::{publish, read_optional, FOTELLA_SIDECAR};
 
@@ -94,8 +104,10 @@ impl SidecarMetadata {
         let read =
             read_metadata(ini, legacy, name).map_err(|e| format!("{}: {e}", photo.display()))?;
         let has_edits = ini.section(&edit_section(name)).is_some();
+        let derived = crate::capture::derive(photo);
+        let derived = derived.as_ref().map(|(v, s)| (v.as_str(), *s));
         self.lock()
-            .project_metadata(photo, &read.metadata, None, None, has_edits)
+            .project_metadata(photo, &read.metadata, derived, None, has_edits)
             .map_err(|e| format!("{}: {e}", photo.display()))
     }
 
@@ -165,11 +177,38 @@ impl SidecarMetadata {
     pub fn write(&self, photo: &Path, change: &DurableMetadata) -> Result<(), String> {
         let (folder, name) = folder_and_name(photo)?;
         let mut ini = load_sidecar(folder)?;
-        write_metadata(&mut ini, name, change);
+        write_metadata(&mut ini, name, change)
+            .map_err(|e| format!("{}: refused, nothing written: {e}", photo.display()))?;
         publish(&folder.join(FOTELLA_SIDECAR), &ini.to_string_lossless())?;
         let legacy = self.load_legacy(folder);
         self.project_one(photo, &ini, legacy.as_ref(), name)?;
         Ok(())
+    }
+
+    /// Remove `keys` from the photo's sidecar section, then reproject the row.
+    /// When none of the keys is present nothing is published (contract
+    /// section 3).
+    pub fn clear(&self, photo: &Path, keys: &[&str]) -> Result<(), String> {
+        let (folder, name) = folder_and_name(photo)?;
+        let mut ini = load_sidecar(folder)?;
+        if clear_metadata(&mut ini, name, keys).is_empty() {
+            return Ok(());
+        }
+        publish(&folder.join(FOTELLA_SIDECAR), &ini.to_string_lossless())?;
+        let legacy = self.load_legacy(folder);
+        self.project_one(photo, &ini, legacy.as_ref(), name)?;
+        Ok(())
+    }
+
+    /// Every indexed photo, hidden included, by capture date ascending,
+    /// undated last, then by path.
+    pub fn capture_order(&self) -> Result<Vec<PathBuf>, String> {
+        let rows = self.query(&Query {
+            sort: SortKey::CaptureDate,
+            hidden: HiddenFilter::Include,
+            ..Query::default()
+        })?;
+        Ok(rows.into_iter().map(|r| PathBuf::from(r.path)).collect())
     }
 
     /// Rows matching `q`.
@@ -180,7 +219,6 @@ impl SidecarMetadata {
     }
 
     /// The projected row for `photo`, if indexed.
-    #[allow(dead_code)] // used by the library test seam, not the binary
     pub fn photo(&self, photo: &Path) -> Result<Option<PhotoRow>, String> {
         self.lock()
             .photo(photo)
@@ -196,6 +234,12 @@ impl MetadataStore for SidecarMetadata {
             caption: m.caption.unwrap_or_default(),
             keywords: m.keywords.unwrap_or_default(),
             hidden: m.hidden.unwrap_or(false),
+            capture: self.photo(photo)?.and_then(|row| {
+                Some(CaptureDate {
+                    source: CaptureSource::from_name(row.capture_date_source.as_deref()?)?,
+                    value: row.capture_date?,
+                })
+            }),
         })
     }
 
@@ -206,6 +250,12 @@ impl MetadataStore for SidecarMetadata {
             MetaField::Caption => change.caption = Some(meta.caption.clone()),
             MetaField::Keywords => change.keywords = Some(meta.keywords.clone()),
             MetaField::Hidden => change.hidden = Some(meta.hidden),
+            MetaField::CaptureDate => {
+                return Err(format!(
+                    "{}: the capture date is not saved this way; use set_capture_date",
+                    photo.display()
+                ))
+            }
         }
         self.write(photo, &change)
     }
@@ -223,5 +273,40 @@ impl MetadataStore for SidecarMetadata {
         Ok(Some(
             rows.into_iter().map(|r| PathBuf::from(r.path)).collect(),
         ))
+    }
+
+    fn set_capture_date(&self, photo: &Path, text: &str) -> Result<CaptureDate, String> {
+        let Some(value) = normalise_capture_date(text) else {
+            return Err(format!(
+                "{}: \"{text}\" is not a date; use YYYY-MM-DD HH:MM:SS",
+                photo.display()
+            ));
+        };
+        self.write(
+            photo,
+            &DurableMetadata {
+                capture_date: Some(value),
+                ..DurableMetadata::default()
+            },
+        )?;
+        match self.load(photo)?.capture {
+            Some(c) if c.source == CaptureSource::Fotella => Ok(c),
+            other => Err(format!(
+                "{}: the capture date was written but the index reads back {other:?}",
+                photo.display()
+            )),
+        }
+    }
+
+    fn clear(&self, photo: &Path, field: MetaField) -> Result<PhotoMeta, String> {
+        let key = match field {
+            MetaField::Star => KEY_STAR,
+            MetaField::Caption => KEY_CAPTION,
+            MetaField::Keywords => KEY_KEYWORDS,
+            MetaField::Hidden => KEY_HIDDEN,
+            MetaField::CaptureDate => KEY_CAPTURE_DATE,
+        };
+        SidecarMetadata::clear(self, photo, &[key])?;
+        self.load(photo)
     }
 }

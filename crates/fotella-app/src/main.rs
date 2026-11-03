@@ -27,6 +27,7 @@
 //! are used. `--workers` overrides the file's thread count for one run.
 
 mod capabilities;
+mod capture;
 mod edits;
 #[cfg(test)]
 mod fixtures;
@@ -183,7 +184,34 @@ fn main() -> Result<()> {
         None => cache_dir()?.join(format!("thumbs-{tag}")),
     };
 
-    let (entries, folders) = library(&root, scan_and_index(&root, &index_path)?);
+    let scanned = scan_and_index(&root, &index_path)?;
+    // Reopen the catalog index for the metadata store and project every
+    // photo before the library is grouped, so the library can be ordered by
+    // capture date. The legacy courtesy file name stays None: the real name
+    // is a retired spelling the records cannot confirm (contract section 3 of
+    // docs/2026-11-01-phase-2-authority-and-migration.md).
+    let t = Instant::now();
+    let meta_index = CatalogIndex::open(&index_path)
+        .with_context(|| format!("cannot open index {}", index_path.display()))?;
+    let meta_store = Arc::new(metadata::SidecarMetadata::new(meta_index, None));
+    let meta_paths: Vec<PathBuf> = scanned.iter().map(|e| e.path.clone()).collect();
+    let projection = meta_store
+        .project_all(&meta_paths)
+        .map_err(|e| anyhow::anyhow!("metadata projection failed: {e}"))?;
+    println!(
+        "metadata projected {} photos, {} folders refused ({:.1} ms)",
+        projection.projected,
+        projection.refused.len(),
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    for (path, reason) in &projection.refused {
+        println!("metadata refused {}: {reason}", path.display());
+    }
+    let order = meta_store.capture_order().unwrap_or_else(|reason| {
+        eprintln!("capture date order unavailable ({reason}); using file name order");
+        Vec::new()
+    });
+    let (entries, folders) = library_ordered(&root, scanned, &order);
     let settings_path = args.settings.unwrap_or_else(fotella_core::default_path);
     let settings_path_for_prefs = settings_path.clone();
     let (settings, settings_error) = read_settings(&settings_path);
@@ -282,25 +310,6 @@ fn main() -> Result<()> {
     let edits = Arc::new(
         SidecarEdits::with_governor(memory_governor.clone()).with_raw(raw_sources.clone()),
     );
-    // Reopen the catalog index for the metadata store. The legacy courtesy
-    // file name is a constructor argument and none is configured here.
-    let t = Instant::now();
-    let meta_index = CatalogIndex::open(&index_path)
-        .with_context(|| format!("cannot open index {}", index_path.display()))?;
-    let meta_store = Arc::new(metadata::SidecarMetadata::new(meta_index, None));
-    let meta_paths: Vec<PathBuf> = entries.iter().map(|e| e.path.clone()).collect();
-    let projection = meta_store
-        .project_all(&meta_paths)
-        .map_err(|e| anyhow::anyhow!("metadata projection failed: {e}"))?;
-    println!(
-        "metadata projected {} photos, {} folders refused ({:.1} ms)",
-        projection.projected,
-        projection.refused.len(),
-        t.elapsed().as_secs_f64() * 1e3
-    );
-    for (path, reason) in &projection.refused {
-        println!("metadata refused {}: {reason}", path.display());
-    }
     gallery::run(gallery::Config {
         // The gallery appends the live library count to this.
         title: format!("fotella: {}", root.display()),
@@ -391,11 +400,29 @@ fn scan_and_index(root: &Path, index_path: &Path) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
-/// Group the photos folder by folder for the gallery: the newest folder
-/// first, then by path, and each folder's photos in file name order. A
-/// folder's date is its newest photo's modification time, since fotella
-/// reads no capture dates yet; a folder with no readable time sorts last.
+/// [`library_ordered`] with no capture order: each folder in file name order.
+#[cfg(test)]
 fn library(root: &Path, entries: Vec<Entry>) -> (Vec<Entry>, Vec<Folder>) {
+    library_ordered(root, entries, &[])
+}
+
+/// Group the photos folder by folder for the gallery: the newest folder
+/// first, then by path. Within a folder the photos follow `order`, the
+/// index's capture-date order (capture date ascending, undated last, then
+/// path); a photo missing from `order` follows, in file name order. A
+/// folder's date is its newest photo's modification time: capture dates are
+/// canonical strings and only the catalog's normaliser handles them, so the
+/// folder order stays on mtime. A folder with no readable time sorts last.
+fn library_ordered(
+    root: &Path,
+    entries: Vec<Entry>,
+    order: &[PathBuf],
+) -> (Vec<Entry>, Vec<Folder>) {
+    let rank: std::collections::HashMap<&Path, usize> = order
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.as_path(), i))
+        .collect();
     let mut dirs: BTreeMap<PathBuf, (Option<SystemTime>, Vec<Entry>)> = BTreeMap::new();
     for e in entries {
         let dir = e.path.parent().unwrap_or(root).to_path_buf();
@@ -407,7 +434,9 @@ fn library(root: &Path, entries: Vec<Entry>) -> (Vec<Entry>, Vec<Folder>) {
     let mut dirs: Vec<_> = dirs.into_iter().collect();
     dirs.sort_by(|(a, (da, _)), (b, (db, _))| db.cmp(da).then_with(|| a.cmp(b)));
     let (mut entries, mut folders) = (Vec::new(), Vec::new());
-    for (path, (date, photos)) in dirs {
+    for (path, (date, mut photos)) in dirs {
+        // Stable, so unranked photos keep the incoming file name order.
+        photos.sort_by_key(|e| rank.get(e.path.as_path()).copied().unwrap_or(usize::MAX));
         let name = path.file_name().map_or_else(
             || path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
@@ -817,6 +846,36 @@ mod tests {
                 ("old", 4..5, Some(at(500)))
             ]
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn photos_within_a_folder_follow_the_capture_order() {
+        let root = tempdir("capture-order");
+        // File name order is a, b, c, d; capture order is c, a, b, then d,
+        // which is dated by mtime but sorts by its (latest) date.
+        for (f, taken) in [
+            ("a.jpg", &b"2020:01:01 00:00:00"[..]),
+            ("b.jpg", b"2021:01:01 00:00:00"),
+            ("c.jpg", b"2019:01:01 00:00:00"),
+        ] {
+            crate::fixtures::write_photo_taken(&root, f, taken).unwrap();
+        }
+        write_png(&root.join("d.png"), 2, 2);
+        let index = root.join("index.sqlite");
+        let scanned = scan_and_index(&root, &index).unwrap();
+        let store = metadata::SidecarMetadata::new(CatalogIndex::open(&index).unwrap(), None);
+        let paths: Vec<PathBuf> = scanned.iter().map(|e| e.path.clone()).collect();
+        assert_eq!(store.project_all(&paths).unwrap().projected, 4);
+        let order = store.capture_order().unwrap();
+        let (entries, folders) = library_ordered(&root, scanned, &order);
+        let names: Vec<_> = entries.iter().map(|e| e.caption.as_str()).collect();
+        assert_eq!(names, ["c.jpg", "a.jpg", "b.jpg", "d.png"]);
+        assert_eq!(folders.len(), 1);
+        // With no order the folder falls back to file name order.
+        let (entries, _) = library_ordered(&root, scan_and_index(&root, &index).unwrap(), &[]);
+        let names: Vec<_> = entries.iter().map(|e| e.caption.as_str()).collect();
+        assert_eq!(names, ["a.jpg", "b.jpg", "c.jpg", "d.png"]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

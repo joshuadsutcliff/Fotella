@@ -56,9 +56,9 @@ use fotella_catalog::authority::{
     encode_list, encode_text, meta_section, seed_as_fotella, DurableMetadata, Provenance,
     KEY_ALBUMS, KEY_CAPTION, KEY_CAPTURE_DATE, KEY_GPS, KEY_HIDDEN, KEY_KEYWORDS, KEY_STAR,
     LEGACY_KEY_ALBUMS, LEGACY_KEY_CAPTION, LEGACY_KEY_HIDDEN, LEGACY_KEY_KEYWORDS, LEGACY_KEY_STAR,
-    META_SECTION_PREFIX, SEEDABLE_KEYS, SEED_SUFFIX,
+    META_SECTION_PREFIX, OWNED_META_KEYS, SEEDABLE_KEYS, SEED_SUFFIX,
 };
-use fotella_catalog::LosslessIni;
+use fotella_catalog::{normalise_capture_date, LosslessIni};
 use fotella_image::RawDevelopRecipe;
 
 use crate::error::{EditError, Result};
@@ -687,9 +687,10 @@ pub fn read_metadata(
         metadata.albums = Some(decode_list(v));
     }
     if let Some(v) = raw_of(&section, KEY_CAPTURE_DATE) {
-        let v = v.trim();
-        if !v.is_empty() {
-            metadata.capture_date = Some(v.to_string());
+        // Contract section 2: empty reads absent, a non-empty value is
+        // repaired to canonical in memory, a rejected value is a parse error.
+        if !v.trim().is_empty() {
+            metadata.capture_date = Some(normalise_capture_date(v).ok_or_else(|| bad(v))?);
         }
     }
     if let Some(v) = raw_of(&section, KEY_GPS) {
@@ -771,7 +772,18 @@ pub fn seed_metadata_from_legacy(
 /// the explicit owned-key table of row B3 (`:84`; lightcraft
 /// `crates/engine/src/sidecar.rs:424`, `:448`); both are behaviour references
 /// only, no code is taken from either.
-pub fn write_metadata(ini: &mut LosslessIni, filename: &str, meta: &DurableMetadata) {
+///
+/// The capture date is validated first, before any key is set: a value that
+/// does not normalise is [`EditError::Parse`] and the document is untouched.
+/// A valid one is stored in the canonical `YYYY-MM-DDTHH:MM:SS` form (contract
+/// `docs/2026-11-03-phase-2-seam-and-timestamp-contract.md` section 2).
+pub fn write_metadata(ini: &mut LosslessIni, filename: &str, meta: &DurableMetadata) -> Result<()> {
+    let date = match &meta.capture_date {
+        Some(raw) => {
+            Some(normalise_capture_date(raw).ok_or_else(|| EditError::Parse(raw.to_string()))?)
+        }
+        None => None,
+    };
     let name = meta_section(filename);
     if let Some(star) = meta.star {
         ini.set(&name, KEY_STAR, encode_bool(star));
@@ -788,12 +800,34 @@ pub fn write_metadata(ini: &mut LosslessIni, filename: &str, meta: &DurableMetad
     if let Some(albums) = &meta.albums {
         ini.set(&name, KEY_ALBUMS, &encode_list(albums));
     }
-    if let Some(date) = &meta.capture_date {
+    if let Some(date) = &date {
         ini.set(&name, KEY_CAPTURE_DATE, date);
     }
     if let Some(gps) = meta.gps {
         ini.set(&name, KEY_GPS, &encode_gps(gps));
     }
+    Ok(())
+}
+
+/// Remove the named owned keys from `[fotella.meta:<filename>]`.
+///
+/// Only keys in `OWNED_META_KEYS` are touched; a key outside that set, and any
+/// `.seed` key, is ignored. Every `<key>.seed` sibling stays, so a seeded value
+/// never comes back. Returns the keys actually removed; when none were present
+/// the document is unchanged. Contract section 3: clear removes the key, it
+/// does not write an empty value.
+pub fn clear_metadata(ini: &mut LosslessIni, filename: &str, keys: &[&str]) -> Vec<&'static str> {
+    let name = meta_section(filename);
+    let mut removed = Vec::new();
+    for key in keys {
+        let Some(owned) = OWNED_META_KEYS.iter().find(|k| **k == *key) else {
+            continue;
+        };
+        if !removed.contains(owned) && ini.remove(&name, owned) {
+            removed.push(*owned);
+        }
+    }
+    removed
 }
 
 /// Section kinds a move carries: the current prefix and, where one exists, the
@@ -930,7 +964,7 @@ mod tests {
     #[test]
     fn metadata_round_trips_every_field() {
         let mut ini = LosslessIni::parse("");
-        write_metadata(&mut ini, F, &full_meta());
+        write_metadata(&mut ini, F, &full_meta()).unwrap();
         let text = ini.to_string_lossless();
         let back = read_metadata(&LosslessIni::parse(&text), None, F).unwrap();
         assert_eq!(back.metadata, full_meta());
@@ -944,7 +978,7 @@ mod tests {
             star: Some(true),
             ..DurableMetadata::default()
         };
-        write_metadata(&mut ini, F, &meta);
+        write_metadata(&mut ini, F, &meta).unwrap();
         let expected =
             "; c\n[fotella.meta:a.jpg]\ncaption=Hi\nmystery=1\nstar=yes\n\n[other]\nx=1\n";
         assert_eq!(ini.to_string_lossless(), expected);
@@ -955,7 +989,109 @@ mod tests {
         let input = "; hi\n[fotella.meta:a.jpg]\nstar=yes\nmystery=1\ncaption=Hi\nstar.seed=yes\n\n[other]\nx=1\n";
         let mut ini = LosslessIni::parse(input);
         let read = read_metadata(&ini, None, F).unwrap();
-        write_metadata(&mut ini, F, &read.metadata);
+        write_metadata(&mut ini, F, &read.metadata).unwrap();
+        assert_eq!(ini.to_string_lossless(), input);
+    }
+
+    #[test]
+    fn read_repairs_an_exif_form_capture_date() {
+        let ini = LosslessIni::parse("[fotella.meta:a.jpg]\ncapture_date=2019:05:05 10:00:00\n");
+        let read = read_metadata(&ini, None, F).unwrap();
+        assert_eq!(
+            read.metadata.capture_date.as_deref(),
+            Some("2019-05-05T10:00:00")
+        );
+        // Repaired in memory only: the bytes are not rewritten.
+        assert!(ini.to_string_lossless().contains("2019:05:05 10:00:00"));
+    }
+
+    #[test]
+    fn read_refuses_an_unparseable_capture_date() {
+        let ini = LosslessIni::parse("[fotella.meta:a.jpg]\ncapture_date=not a date\n");
+        assert!(matches!(
+            read_metadata(&ini, None, F),
+            Err(EditError::Parse(v)) if v == "not a date"
+        ));
+    }
+
+    #[test]
+    fn read_treats_an_empty_capture_date_as_absent() {
+        for text in [
+            "[fotella.meta:a.jpg]\ncapture_date=\n",
+            "[fotella.meta:a.jpg]\ncapture_date=   \n",
+        ] {
+            let read = read_metadata(&LosslessIni::parse(text), None, F).unwrap();
+            assert_eq!(read.metadata.capture_date, None);
+        }
+    }
+
+    #[test]
+    fn write_refuses_a_bad_capture_date_with_no_change() {
+        let input = "[fotella.meta:a.jpg]\ncaption=Hi\n\n[other]\nx=1\n";
+        let mut ini = LosslessIni::parse(input);
+        let before = ini.to_string_lossless();
+        let meta = DurableMetadata {
+            star: Some(true),
+            capture_date: Some("2023-02-29".to_string()),
+            ..DurableMetadata::default()
+        };
+        assert!(matches!(
+            write_metadata(&mut ini, F, &meta),
+            Err(EditError::Parse(v)) if v == "2023-02-29"
+        ));
+        assert_eq!(ini.to_string_lossless(), before);
+        assert_eq!(before, input);
+    }
+
+    #[test]
+    fn write_stores_the_canonical_capture_date() {
+        let mut ini = LosslessIni::parse("[fotella.meta:a.jpg]\nstar=yes\n");
+        let meta = DurableMetadata {
+            capture_date: Some("2019:05:05 10:00:00".to_string()),
+            ..DurableMetadata::default()
+        };
+        write_metadata(&mut ini, F, &meta).unwrap();
+        assert_eq!(
+            ini.to_string_lossless(),
+            "[fotella.meta:a.jpg]\nstar=yes\ncapture_date=2019-05-05T10:00:00\n"
+        );
+    }
+
+    #[test]
+    fn clear_removes_only_the_named_key_and_keeps_the_seed_sibling() {
+        let input = "; hi\n[fotella.meta:a.jpg]\nstar=yes\ncapture_date=2019-05-05T10:00:00\nmystery=1\nstar.seed=yes\n\n[other]\nx=1\n";
+        let mut ini = LosslessIni::parse(input);
+        let removed = clear_metadata(&mut ini, F, &[KEY_CAPTURE_DATE]);
+        assert_eq!(removed, vec![KEY_CAPTURE_DATE]);
+        assert_eq!(
+            ini.to_string_lossless(),
+            "; hi\n[fotella.meta:a.jpg]\nstar=yes\nmystery=1\nstar.seed=yes\n\n[other]\nx=1\n"
+        );
+        // Clearing a seeded key leaves its .seed sibling in place.
+        let removed = clear_metadata(&mut ini, F, &[KEY_STAR]);
+        assert_eq!(removed, vec![KEY_STAR]);
+        assert_eq!(
+            ini.to_string_lossless(),
+            "; hi\n[fotella.meta:a.jpg]\nmystery=1\nstar.seed=yes\n\n[other]\nx=1\n"
+        );
+    }
+
+    #[test]
+    fn clearing_an_absent_key_changes_nothing() {
+        let input = "[fotella.meta:a.jpg]\nstar=yes\n\n[other]\nx=1\n";
+        let mut ini = LosslessIni::parse(input);
+        assert!(clear_metadata(&mut ini, F, &[KEY_CAPTION, KEY_CAPTURE_DATE]).is_empty());
+        assert_eq!(ini.to_string_lossless(), input);
+        let mut empty = LosslessIni::parse("");
+        assert!(clear_metadata(&mut empty, F, &[KEY_STAR]).is_empty());
+        assert_eq!(empty.to_string_lossless(), "");
+    }
+
+    #[test]
+    fn clearing_a_non_owned_or_seed_key_is_ignored() {
+        let input = "[fotella.meta:a.jpg]\nstar=yes\nmystery=1\nstar.seed=yes\n";
+        let mut ini = LosslessIni::parse(input);
+        assert!(clear_metadata(&mut ini, F, &["mystery", "star.seed"]).is_empty());
         assert_eq!(ini.to_string_lossless(), input);
     }
 
@@ -1050,7 +1186,7 @@ mod tests {
         assert_eq!(legacy.to_string_lossless(), before);
         seed_metadata_from_legacy(&mut ini, &legacy, F);
         assert_eq!(legacy.to_string_lossless(), before);
-        write_metadata(&mut ini, F, &full_meta());
+        write_metadata(&mut ini, F, &full_meta()).unwrap();
         let _ = read_metadata(&ini, Some(&legacy), F).unwrap();
         assert_eq!(legacy.to_string_lossless(), before);
     }

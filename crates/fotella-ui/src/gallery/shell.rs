@@ -41,7 +41,6 @@ pub(super) const NO_WEB: &str = "fotella has no web services";
 const NO_PEOPLE: &str = "No face recognition yet";
 const NO_PLACES: &str = "No places yet; geotags are not read";
 pub(super) const NO_TAGS: &str = "Tags have no model yet";
-const NO_INFO: &str = "The properties panel is not built yet";
 
 /// One row of a menu: an item, enabled with what it does or disabled with
 /// the reason shown on hover, with the shortcut the command table gives it,
@@ -137,6 +136,9 @@ impl Gallery {
                 )
                 .on_press(Message::About(false)),
             ));
+        }
+        if let Some(p) = &self.props {
+            layers = layers.push(self.properties_panel(p));
         }
         if self.shortcuts {
             layers = layers.push(self.shortcuts_window());
@@ -473,7 +475,7 @@ impl Gallery {
                 ),
                 cmd(Cmd::EditView),
                 sep(),
-                item("Properties", None, NO_INFO),
+                item("Properties", current.map(|_| Message::Properties(true)), no_pick),
                 cmd(Cmd::Tags),
                 item("People", None, NO_PEOPLE),
                 item("Places", None, NO_PLACES),
@@ -545,7 +547,11 @@ impl Gallery {
                     current.map(|_| Message::ToggleHidden),
                     no_pick,
                 ),
-                item("Picture Properties...", None, NO_INFO),
+                item(
+                    "Picture Properties...",
+                    current.map(|_| Message::Properties(true)),
+                    no_pick,
+                ),
             ],
             MenuId::Create => vec![
                 item("Make a Gift CD...", None, "No disc writer yet"),
@@ -565,7 +571,11 @@ impl Gallery {
                 sep(),
                 item("Back Up Pictures...", None, "No backup engine yet"),
                 item("Batch Upload...", None, NO_WEB),
-                item("Adjust Date and Time...", None, "Photo dates are not read yet"),
+                item(
+                    "Adjust Date and Time...",
+                    current.map(|_| Message::AdjustDate),
+                    no_pick,
+                ),
                 item("Download Name Tags from Web Albums", None, NO_WEB),
                 sep(),
                 item("Upload", None, NO_WEB),
@@ -1217,7 +1227,11 @@ impl Gallery {
             .push(self.icon_button(Glyph::People, None, NO_PEOPLE))
             .push(self.icon_button(Glyph::Places, None, NO_PLACES))
             .push(self.icon_button(Glyph::Tags, None, NO_TAGS))
-            .push(self.icon_button(Glyph::Info, None, NO_INFO));
+            .push(self.icon_button(
+                Glyph::Info,
+                self.current().map(|_| Message::Properties(true)),
+                "Select a photo first",
+            ));
 
         let tray_row = row![
             tray_box,

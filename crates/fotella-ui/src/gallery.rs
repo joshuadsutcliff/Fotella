@@ -80,6 +80,7 @@ mod commands;
 mod desk;
 mod edit_screen;
 mod meta;
+mod properties;
 mod settings_panel;
 mod shell;
 
@@ -1230,6 +1231,16 @@ enum Message {
     About(bool),
     /// Open (true) or close (false) the Keyboard Shortcuts window.
     Shortcuts(bool),
+    /// Open (true) the Properties panel on the focused photo, or close it.
+    Properties(bool),
+    /// Tools > Adjust Date and Time: the Properties panel with its date editor.
+    AdjustDate,
+    /// The Adjust Date field's text changed.
+    DateDraft(String),
+    /// Set the capture date from the Adjust Date field.
+    SetDate,
+    /// Revert the capture date to the one derived from the file.
+    RevertDate,
     /// Put the keyboard focus in the library's search field.
     FocusSearch,
     Search(String),
@@ -1391,6 +1402,8 @@ struct Gallery {
     /// A scripted `wait=` is running: the script holds until it ends.
     script_wait: bool,
     about: bool,
+    /// The Properties panel, open on the photo it describes.
+    props: Option<properties::Props>,
     /// The Keyboard Shortcuts window is open.
     shortcuts: bool,
     fullscreen: bool,
@@ -1587,6 +1600,7 @@ impl Gallery {
             menu_cursor: None,
             script_wait: false,
             about: false,
+            props: None,
             shortcuts: false,
             fullscreen: false,
             held: Vec::new(),
@@ -2436,6 +2450,12 @@ impl Gallery {
                         self.confirm_trash = None;
                     }
                     Task::none()
+                } else if self.props.is_some() && self.menu.is_none() {
+                    // The Properties panel is modal: Escape closes it.
+                    if key == Key::Named(Named::Escape) {
+                        self.close_properties();
+                    }
+                    Task::none()
                 } else if self.shortcuts && self.menu.is_none() {
                     // The shortcuts window is modal: Escape closes it.
                     if key == Key::Named(Named::Escape) {
@@ -3004,6 +3024,26 @@ impl Gallery {
             }
             Message::Shortcuts(on) => {
                 self.shortcuts = on;
+                Task::none()
+            }
+            Message::Properties(true) => self.open_properties(false),
+            Message::Properties(false) => {
+                self.close_properties();
+                Task::none()
+            }
+            Message::AdjustDate => self.open_properties(true),
+            Message::DateDraft(t) => {
+                if let Some(p) = self.props.as_mut() {
+                    p.date_draft = t;
+                }
+                Task::none()
+            }
+            Message::SetDate => {
+                self.set_date();
+                Task::none()
+            }
+            Message::RevertDate => {
+                self.revert_date();
                 Task::none()
             }
             Message::FocusSearch => operation::focus(SEARCH_ID),
@@ -11366,6 +11406,8 @@ mod tests {
         map: std::sync::Mutex<std::collections::HashMap<PathBuf, PhotoMeta>>,
         saves: std::sync::Mutex<Vec<(PathBuf, crate::metadata::MetaField)>>,
         fail: std::sync::atomic::AtomicBool,
+        /// The date each photo's file gives, which Revert falls back to.
+        derived: std::sync::Mutex<std::collections::HashMap<PathBuf, crate::metadata::CaptureDate>>,
     }
 
     impl MemMeta {
@@ -11430,6 +11472,269 @@ mod tests {
                 .collect(),
             ))
         }
+
+        fn set_capture_date(
+            &self,
+            photo: &std::path::Path,
+            text: &str,
+        ) -> Result<crate::metadata::CaptureDate, String> {
+            // A fake: only the canonical shape is taken; the app normalises.
+            if text.len() != 19 || text.as_bytes()[10] != b'T' {
+                return Err(format!("\"{text}\" is not a date"));
+            }
+            let c = crate::metadata::CaptureDate {
+                value: text.to_owned(),
+                source: crate::metadata::CaptureSource::Fotella,
+            };
+            self.map
+                .lock()
+                .unwrap()
+                .entry(photo.to_path_buf())
+                .or_default()
+                .capture = Some(c.clone());
+            Ok(c)
+        }
+
+        fn clear(
+            &self,
+            photo: &std::path::Path,
+            field: crate::metadata::MetaField,
+        ) -> Result<PhotoMeta, String> {
+            let derived = self.derived.lock().unwrap().get(photo).cloned();
+            let mut map = self.map.lock().unwrap();
+            let m = map.entry(photo.to_path_buf()).or_default();
+            match field {
+                crate::metadata::MetaField::Star => m.star = false,
+                crate::metadata::MetaField::Caption => m.caption.clear(),
+                crate::metadata::MetaField::Keywords => m.keywords.clear(),
+                crate::metadata::MetaField::Hidden => m.hidden = false,
+                crate::metadata::MetaField::CaptureDate => m.capture = derived,
+            }
+            Ok(m.clone())
+        }
+    }
+
+    /// A capture date from `source`.
+    fn dated(value: &str, source: crate::metadata::CaptureSource) -> crate::metadata::CaptureDate {
+        crate::metadata::CaptureDate {
+            value: value.into(),
+            source,
+        }
+    }
+
+    /// The menu item labelled `label`: its message and why it is off.
+    fn menu_item(g: &Gallery, menu: MenuId, label: &str) -> (Option<Message>, &'static str) {
+        g.menu_entries(menu)
+            .into_iter()
+            .find_map(|e| match e {
+                shell::MenuEntry::Item(l, on, why, _) if l == label => Some((on, why)),
+                _ => None,
+            })
+            .expect("the item is listed")
+    }
+
+    #[test]
+    fn properties_opens_for_the_focused_photo_and_closes() {
+        let store = Arc::new(MemMeta::default());
+        store.put(
+            "/lib/A/a2.jpg",
+            PhotoMeta {
+                capture: Some(dated(
+                    "2019-05-05T10:00:00",
+                    crate::metadata::CaptureSource::Exif,
+                )),
+                ..Default::default()
+            },
+        );
+        let mut g = meta_gallery(store);
+        g.focus(1);
+        let (on, _) = menu_item(&g, MenuId::View, "Properties");
+        let _ = g.update(on.expect("Properties is on with a photo picked"));
+        let p = g.props.as_ref().expect("the panel opened");
+        assert_eq!(p.index, 1);
+        assert!(!p.adjusting);
+        assert_eq!(
+            Gallery::capture_line(&p.meta),
+            "2019-05-05T10:00:00 (camera (EXIF))"
+        );
+        let _ = g.update(Message::Properties(false));
+        assert!(g.props.is_none(), "Close closes it");
+
+        let (on, _) = menu_item(&g, MenuId::Picture, "Picture Properties...");
+        let _ = g.update(on.expect("Picture Properties is on"));
+        assert!(g.props.is_some());
+        let _ = g.update(press(Key::Named(Named::Escape), false));
+        assert!(g.props.is_none(), "Escape closes it");
+
+        g.focus(0);
+        let _ = g.update(Message::Properties(true));
+        let p = g.props.as_ref().expect("opened again");
+        assert_eq!(p.index, 0);
+        assert_eq!(Gallery::capture_line(&p.meta), "No capture date");
+    }
+
+    #[test]
+    fn the_properties_items_are_off_with_nothing_picked() {
+        let g = meta_gallery(Arc::new(MemMeta::default()));
+        assert_eq!(g.current(), None);
+        for (menu, label) in [
+            (MenuId::View, "Properties"),
+            (MenuId::Picture, "Picture Properties..."),
+            (MenuId::Tools, "Adjust Date and Time..."),
+        ] {
+            let (on, why) = menu_item(&g, menu, label);
+            assert!(on.is_none(), "{label} is off");
+            assert_eq!(why, "Select a photo first");
+        }
+    }
+
+    #[test]
+    fn set_date_goes_through_the_store_and_updates_the_panel() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store.clone());
+        g.focus(2);
+        let (on, _) = menu_item(&g, MenuId::Tools, "Adjust Date and Time...");
+        let _ = g.update(on.expect("Adjust Date is on"));
+        assert!(g.props.as_ref().is_some_and(|p| p.adjusting));
+        let _ = g.update(Message::DateDraft("2020-01-02T03:04:05".into()));
+        let _ = g.update(Message::SetDate);
+        let want = dated(
+            "2020-01-02T03:04:05",
+            crate::metadata::CaptureSource::Fotella,
+        );
+        assert_eq!(store.get("/lib/B/b1.jpg").capture, Some(want.clone()));
+        assert_eq!(g.props.as_ref().unwrap().meta.capture, Some(want));
+        assert_eq!(seen_status(&g), "Capture date set to 2020-01-02T03:04:05");
+        assert_eq!(store.get("/lib/A/a1.jpg").capture, None, "one photo only");
+    }
+
+    #[test]
+    fn an_unparseable_date_is_refused_and_nothing_changes() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store.clone());
+        g.focus(0);
+        let _ = g.update(Message::AdjustDate);
+        let _ = g.update(Message::DateDraft("yesterday".into()));
+        let _ = g.update(Message::SetDate);
+        assert_eq!(seen_status(&g), "\"yesterday\" is not a date");
+        assert_eq!(store.get("/lib/A/a1.jpg"), PhotoMeta::default());
+        assert_eq!(g.props.as_ref().unwrap().meta.capture, None);
+    }
+
+    #[test]
+    fn revert_is_off_unless_the_date_is_an_override() {
+        let store = Arc::new(MemMeta::default());
+        store.put(
+            "/lib/A/a1.jpg",
+            PhotoMeta {
+                capture: Some(dated(
+                    "2019-05-05T10:00:00",
+                    crate::metadata::CaptureSource::Exif,
+                )),
+                ..Default::default()
+            },
+        );
+        store.put(
+            "/lib/A/a2.jpg",
+            PhotoMeta {
+                capture: Some(dated(
+                    "2019-05-05T10:00:00",
+                    crate::metadata::CaptureSource::Mtime,
+                )),
+                ..Default::default()
+            },
+        );
+        let mut g = meta_gallery(store.clone());
+        for i in [0, 1, 2] {
+            g.focus(i);
+            let _ = g.update(Message::AdjustDate);
+            assert!(!g.can_revert_date(), "photo {i} has no override");
+            let _ = g.update(Message::RevertDate);
+            assert!(store.get("/lib/A/a1.jpg").capture.is_some());
+            let _ = g.update(Message::Properties(false));
+        }
+        g.focus(0);
+        let _ = g.update(Message::AdjustDate);
+        let _ = g.update(Message::DateDraft("2021-06-07T08:09:10".into()));
+        let _ = g.update(Message::SetDate);
+        assert!(g.can_revert_date(), "an override can be reverted");
+    }
+
+    #[test]
+    fn revert_clears_the_override_and_shows_the_file_date() {
+        let store = Arc::new(MemMeta::default());
+        let exif = dated("2019-05-05T10:00:00", crate::metadata::CaptureSource::Exif);
+        store
+            .derived
+            .lock()
+            .unwrap()
+            .insert(PathBuf::from("/lib/A/a1.jpg"), exif.clone());
+        store.put(
+            "/lib/A/a1.jpg",
+            PhotoMeta {
+                capture: Some(dated(
+                    "2001-01-01T00:00:00",
+                    crate::metadata::CaptureSource::Fotella,
+                )),
+                ..Default::default()
+            },
+        );
+        store.put(
+            "/lib/A/a2.jpg",
+            PhotoMeta {
+                capture: Some(dated(
+                    "2001-01-01T00:00:00",
+                    crate::metadata::CaptureSource::Fotella,
+                )),
+                ..Default::default()
+            },
+        );
+        let mut g = meta_gallery(store.clone());
+        g.focus(0);
+        let _ = g.update(Message::AdjustDate);
+        let _ = g.update(Message::RevertDate);
+        assert_eq!(store.get("/lib/A/a1.jpg").capture, Some(exif.clone()));
+        assert_eq!(g.props.as_ref().unwrap().meta.capture, Some(exif));
+        assert_eq!(
+            seen_status(&g),
+            "Capture date reverted to 2019-05-05T10:00:00 (camera (EXIF))"
+        );
+        assert!(!g.can_revert_date());
+
+        // No date derivable: the panel says so.
+        let _ = g.update(Message::Properties(false));
+        g.focus(1);
+        let _ = g.update(Message::AdjustDate);
+        let _ = g.update(Message::RevertDate);
+        assert_eq!(g.props.as_ref().unwrap().meta.capture, None);
+        assert_eq!(
+            seen_status(&g),
+            "Capture date reverted; no date could be derived"
+        );
+    }
+
+    #[test]
+    fn no_metadata_refuses_set_and_clear_and_the_panel_holds() {
+        let mut g = meta_gallery(Arc::new(MemMeta::default()));
+        g.config.metadata = Arc::new(crate::metadata::NoMetadata);
+        g.focus(0);
+        let _ = g.update(Message::AdjustDate);
+        let _ = g.update(Message::DateDraft("2020-01-02T03:04:05".into()));
+        let _ = g.update(Message::SetDate);
+        assert_eq!(seen_status(&g), "metadata is not stored in this session");
+        let p = g.props.as_ref().unwrap();
+        assert_eq!(p.meta, PhotoMeta::default());
+        assert_eq!(p.date_draft, "2020-01-02T03:04:05");
+        g.status.clear();
+        // An override shown in the panel: the store still refuses the clear.
+        let shown = dated(
+            "2001-01-01T00:00:00",
+            crate::metadata::CaptureSource::Fotella,
+        );
+        g.props.as_mut().unwrap().meta.capture = Some(shown.clone());
+        let _ = g.update(Message::RevertDate);
+        assert_eq!(seen_status(&g), "metadata is not stored in this session");
+        assert_eq!(g.props.as_ref().unwrap().meta.capture, Some(shown));
     }
 
     /// Two folders of two photos each over `store`.

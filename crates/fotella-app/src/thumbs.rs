@@ -349,9 +349,15 @@ pub fn photo_info(path: &Path) -> PhotoInfo {
         SHOWN
             .iter()
             .filter_map(|&(tag, label)| {
-                let f = e.get_field(tag, exif::In::PRIMARY)?;
-                let v = f.display_value().with_unit(&e).to_string();
-                let v = v.trim_matches('"').trim().to_owned();
+                // The capture date shows only in the canonical form (contract
+                // section 2); a value that does not normalise shows no row.
+                let v = if tag == exif::Tag::DateTimeOriginal {
+                    crate::capture::exif_taken(&e)?
+                } else {
+                    let f = e.get_field(tag, exif::In::PRIMARY)?;
+                    let v = f.display_value().with_unit(&e).to_string();
+                    v.trim_matches('"').trim().to_owned()
+                };
                 (!v.is_empty()).then(|| (label.to_owned(), v))
             })
             .collect()
@@ -688,6 +694,14 @@ mod tests {
             camera.contains(&("Make".to_owned(), "FotellaCam".to_owned())),
             "{camera:?}"
         );
+        let taken =
+            |c: &[(String, String)]| c.iter().find(|(l, _)| l == "Taken").map(|(_, v)| v.clone());
+        assert_eq!(taken(&camera), None, "the fixture has no DateTimeOriginal");
+        let t = crate::fixtures::write_photo_taken(&dir, "t.jpg", b"2019:05:05 10:00:00").unwrap();
+        let camera = photo_info(&t).camera.expect("EXIF");
+        assert_eq!(taken(&camera).as_deref(), Some("2019-05-05T10:00:00"));
+        let z = crate::fixtures::write_photo_taken(&dir, "z.jpg", b"0000:00:00 00:00:00").unwrap();
+        assert_eq!(taken(&photo_info(&z).camera.expect("EXIF")), None);
         // A plain PNG has no EXIF block at all, which the camera box reports.
         let plain = dir.join("plain.png");
         image::RgbaImage::new(5, 3).save(&plain).unwrap();

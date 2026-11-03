@@ -11,12 +11,18 @@
 //! Their in-file tests already run in the binary's test target, and some of
 //! them reach items only main.rs defines (raw.rs's tests call
 //! `crate::scan_and_index`), so compiling them here would fail and would run
-//! every unit test twice. `fixtures` is not declared: only `#[cfg(test)]` code
-//! uses it.
+//! every unit test twice. `fixtures` is declared the same way so the
+//! integration tests can write the same fixture photos the unit tests use.
 
 #[cfg(not(any(test, doctest)))]
 #[doc(hidden)]
+pub mod capture;
+#[cfg(not(any(test, doctest)))]
+#[doc(hidden)]
 pub mod edits;
+#[cfg(not(any(test, doctest)))]
+#[doc(hidden)]
+pub mod fixtures;
 #[cfg(not(any(test, doctest)))]
 #[doc(hidden)]
 pub mod metadata;

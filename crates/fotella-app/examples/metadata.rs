@@ -7,6 +7,7 @@
 //! and the camera and date if the EXIF has them.
 
 #[path = "../src/fixtures.rs"]
+#[allow(dead_code)] // write_photo_taken serves the tests, not this example
 mod fixtures;
 
 use std::path::Path;

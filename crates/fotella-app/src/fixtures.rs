@@ -50,6 +50,49 @@ pub fn write_photo(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Write `dir/name`, a JPEG whose EXIF holds `taken` (without its NUL) as
+/// `DateTimeOriginal` (0x9003) in the Exif sub-IFD that IFD0's 0x8769 points
+/// at.
+pub fn write_photo_taken(dir: &Path, name: &str, taken: &[u8]) -> std::io::Result<PathBuf> {
+    let (w, h) = (16, 12);
+    let rgb = vec![128u8; (w * h * 3) as usize];
+    let value: Vec<u8> = [taken, b"\0"].concat();
+    // Header 8, IFD0 at 8 (18 bytes), sub-IFD at 26 (18 bytes), data at 44.
+    let (sub_at, data_at) = (26u32, 44u32);
+    let mut e = b"II".to_vec();
+    e.extend_from_slice(&42u16.to_le_bytes());
+    e.extend_from_slice(&8u32.to_le_bytes());
+    e.extend_from_slice(&1u16.to_le_bytes());
+    e.extend_from_slice(&0x8769u16.to_le_bytes());
+    e.extend_from_slice(&4u16.to_le_bytes());
+    e.extend_from_slice(&1u32.to_le_bytes());
+    e.extend_from_slice(&sub_at.to_le_bytes());
+    e.extend_from_slice(&0u32.to_le_bytes());
+    e.extend_from_slice(&1u16.to_le_bytes());
+    e.extend_from_slice(&0x9003u16.to_le_bytes());
+    e.extend_from_slice(&2u16.to_le_bytes());
+    e.extend_from_slice(&(value.len() as u32).to_le_bytes());
+    if value.len() <= 4 {
+        let mut inline = value.clone();
+        inline.resize(4, 0);
+        e.extend_from_slice(&inline);
+    } else {
+        e.extend_from_slice(&data_at.to_le_bytes());
+    }
+    e.extend_from_slice(&0u32.to_le_bytes());
+    if value.len() > 4 {
+        e.extend_from_slice(&value);
+    }
+    let mut bytes = Vec::new();
+    let mut enc = JpegEncoder::new_with_quality(&mut bytes, 90);
+    enc.set_exif_metadata(e).map_err(err)?;
+    enc.encode(&rgb, w, h, ExtendedColorType::Rgb8)
+        .map_err(err)?;
+    let path = dir.join(name);
+    std::fs::File::create_new(&path)?.write_all(&bytes)?;
+    Ok(path)
+}
+
 fn err(e: impl std::fmt::Display) -> std::io::Error {
     std::io::Error::other(e.to_string())
 }

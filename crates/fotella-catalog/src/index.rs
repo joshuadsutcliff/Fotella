@@ -403,7 +403,10 @@ impl CatalogIndex {
             return Ok(false);
         };
         let (capture, capture_source) = match (&meta.capture_date, derived_capture) {
-            (Some(d), _) => (Some(d.as_str()), Some("fotella")),
+            (Some(d), _) => (
+                Some(d.as_str()),
+                Some(crate::timestamp::CAPTURE_SOURCE_FOTELLA),
+            ),
             (None, Some((v, s))) => (Some(v), Some(s)),
             (None, None) => (None, None),
         };

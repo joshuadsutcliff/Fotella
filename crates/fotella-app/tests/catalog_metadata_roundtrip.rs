@@ -13,7 +13,8 @@
 //! from disk through `LosslessIni::parse_bytes`.
 //!
 //! Stars, captions, keywords and hidden are also covered through the app's
-//! own `SidecarMetadata` store (the last test).
+//! own `SidecarMetadata` store, and the capture date (derive, adjust, clear,
+//! sort) through the same store's `MetadataStore` seam (the last two tests).
 //!
 //! Deferred to the next increment: the two-writer conflict UI, cache rebuild,
 //! partial folder-move recovery, Invert Selection, the albums and virtual
@@ -25,12 +26,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use fotella_app::metadata::SidecarMetadata;
 use fotella_app::sidecar::{publish, read_optional, FOTELLA_SIDECAR};
 use fotella_catalog::{
-    CatalogError, CatalogIndex, DurableMetadata, HiddenFilter, LosslessIni, PhotoRow, Provenance,
-    Query, Scanner, SortKey, Step, SCHEMA_VERSION, SEEDABLE_KEYS,
+    capture_date_from_unix, CatalogError, CatalogIndex, DurableMetadata, HiddenFilter, LosslessIni,
+    PhotoRow, Provenance, Query, Scanner, SortKey, Step, SCHEMA_VERSION, SEEDABLE_KEYS,
 };
 use fotella_edit::{
     move_records, read_metadata, seed_metadata_from_legacy, write_metadata, MetadataRead,
 };
+use fotella_ui::metadata::{CaptureSource, MetaField, MetadataStore};
 
 /// The legacy fixture's file name. A placeholder for the legacy app's own
 /// per-folder INI (vault inventory
@@ -182,7 +184,8 @@ fn courtesy_import_restart_edit_search_move_reopen() {
             capture_date: Some("2019-05-05T10:00:00".to_string()),
             ..DurableMetadata::default()
         },
-    );
+    )
+    .unwrap();
     save_sidecar(&dir, &ini);
     assert_legacy_untouched(&dir);
 
@@ -241,7 +244,7 @@ fn courtesy_import_restart_edit_search_move_reopen() {
     ];
     for edit in &edits {
         let mut ini = load_sidecar(&dir);
-        write_metadata(&mut ini, "a.jpg", edit);
+        write_metadata(&mut ini, "a.jpg", edit).unwrap();
         save_sidecar(&dir, &ini);
         assert_legacy_untouched(&dir);
         project(&dir, &mut index, "a.jpg");
@@ -432,7 +435,8 @@ fn sidecar_wins_over_stale_index() {
             caption: Some("old caption".to_string()),
             ..DurableMetadata::default()
         },
-    );
+    )
+    .unwrap();
     save_sidecar(&dir, &ini);
     project(&dir, &mut index, "a.jpg");
 
@@ -444,7 +448,8 @@ fn sidecar_wins_over_stale_index() {
             caption: Some("new caption".to_string()),
             ..DurableMetadata::default()
         },
-    );
+    )
+    .unwrap();
     save_sidecar(&dir, &ini);
     let stale = index.photo(dir.join("a.jpg")).unwrap().unwrap();
     assert_eq!(stale.caption.as_deref(), Some("old caption"));
@@ -477,7 +482,8 @@ fn equal_bytes_distinct_identities() {
                 caption: Some(caption.to_string()),
                 ..DurableMetadata::default()
             },
-        );
+        )
+        .unwrap();
     }
     save_sidecar(&dir, &ini);
     project(&dir, &mut index, "a.jpg");
@@ -676,6 +682,153 @@ fn stars_captions_keywords_hidden_through_the_app_store() {
         listing(&dir),
         vec![".fotella.ini", ".legacy.ini", "a.jpg", "b.jpg", "c.jpg"]
     );
+    drop(store);
+    fx.cleanup();
+}
+
+/// The row's capture value and source for `p`.
+fn capture_row(store: &SidecarMetadata, p: &Path) -> (Option<String>, Option<String>) {
+    let row = store.photo(p).unwrap().unwrap();
+    (row.capture_date, row.capture_date_source)
+}
+
+fn some2(v: &str, s: &str) -> (Option<String>, Option<String>) {
+    (Some(v.to_string()), Some(s.to_string()))
+}
+
+#[test]
+fn adjust_date_through_the_app_store() {
+    let fx = Fixture::new("adjust-date");
+    let dir = fx.photos.clone();
+    let e =
+        fotella_app::fixtures::write_photo_taken(&dir, "e.jpg", b"2019:05:05 10:00:00").unwrap();
+    let m = write_file(&dir, "m.jpg", b"photo m bytes, no EXIF");
+    // 2020-01-01T00:00:00 UTC: after e's EXIF date, before e's override.
+    let known: i64 = 1_577_836_800;
+    std::fs::File::options()
+        .write(true)
+        .open(&m)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(known as u64))
+        .unwrap();
+    let m_date = capture_date_from_unix(known).unwrap();
+    assert_eq!(m_date, "2020-01-01T00:00:00");
+    write_file(&dir, LEGACY_FILE, LEGACY.as_bytes());
+    let all = vec![e.clone(), m.clone()];
+    let sidecar = dir.join(FOTELLA_SIDECAR);
+    let open = || {
+        let mut index = CatalogIndex::open(&fx.db).unwrap();
+        scan_into(&mut index, &dir);
+        let store = SidecarMetadata::new(index, Some(LEGACY_FILE.to_string()));
+        assert_eq!(store.project_all(&all).unwrap().projected, 2);
+        store
+    };
+    let has_key = |name: &str| {
+        load_sidecar(&dir)
+            .section(&format!("fotella.meta:{name}"))
+            .and_then(|s| s.get("capture_date").map(str::to_owned))
+    };
+
+    // a. Derived dates and their sources; load agrees with the row.
+    let store = open();
+    assert_eq!(
+        capture_row(&store, &e),
+        some2("2019-05-05T10:00:00", "exif")
+    );
+    assert_eq!(capture_row(&store, &m), some2(&m_date, "mtime"));
+    let c = MetadataStore::load(&store, &e).unwrap().capture.unwrap();
+    assert_eq!(
+        (c.value.as_str(), c.source),
+        ("2019-05-05T10:00:00", CaptureSource::Exif)
+    );
+    let c = MetadataStore::load(&store, &m).unwrap().capture.unwrap();
+    assert_eq!(
+        (c.value.as_str(), c.source),
+        (m_date.as_str(), CaptureSource::Mtime)
+    );
+    assert_legacy_untouched(&dir);
+    // e. EXIF order: e (2019) before m (2020).
+    assert_eq!(store.capture_order().unwrap(), vec![e.clone(), m.clone()]);
+
+    // b. The override beats EXIF.
+    let c = store.set_capture_date(&e, "2021-07-04 18:30").unwrap();
+    assert_eq!(
+        (c.value.as_str(), c.source),
+        ("2021-07-04T18:30:00", CaptureSource::Fotella)
+    );
+    assert_legacy_untouched(&dir);
+    assert_eq!(
+        capture_row(&store, &e),
+        some2("2021-07-04T18:30:00", "fotella")
+    );
+    assert_eq!(has_key("e.jpg").as_deref(), Some("2021-07-04T18:30:00"));
+    assert!(String::from_utf8(std::fs::read(&sidecar).unwrap())
+        .unwrap()
+        .contains("capture_date=2021-07-04T18:30:00"));
+
+    // c. An impossible date is refused with zero writes.
+    let before = std::fs::read(&sidecar).unwrap();
+    let row = store.photo(&e).unwrap();
+    let err = store.set_capture_date(&e, "2021-02-30").unwrap_err();
+    assert!(err.contains("2021-02-30") && err.contains("e.jpg"), "{err}");
+    assert_eq!(std::fs::read(&sidecar).unwrap(), before);
+    assert_eq!(store.photo(&e).unwrap(), row);
+    assert_legacy_untouched(&dir);
+
+    // d. Restart: the override survives a fresh projection.
+    drop(store.into_index());
+    let store = open();
+    assert_eq!(
+        capture_row(&store, &e),
+        some2("2021-07-04T18:30:00", "fotella")
+    );
+    assert_eq!(capture_row(&store, &m), some2(&m_date, "mtime"));
+    assert_legacy_untouched(&dir);
+
+    // e. Override order: m (2020) before e (2021).
+    assert_eq!(store.capture_order().unwrap(), vec![m.clone(), e.clone()]);
+
+    // f. Clear removes the key and the date reverts to EXIF.
+    let meta = MetadataStore::clear(&store, &e, MetaField::CaptureDate).unwrap();
+    let c = meta.capture.unwrap();
+    assert_eq!(
+        (c.value.as_str(), c.source),
+        ("2019-05-05T10:00:00", CaptureSource::Exif)
+    );
+    assert_legacy_untouched(&dir);
+    assert_eq!(has_key("e.jpg"), None);
+    assert!(!String::from_utf8(std::fs::read(&sidecar).unwrap())
+        .unwrap()
+        .contains("capture_date="));
+    assert_eq!(
+        capture_row(&store, &e),
+        some2("2019-05-05T10:00:00", "exif")
+    );
+    assert_eq!(store.capture_order().unwrap(), vec![e.clone(), m.clone()]);
+
+    let c = store.set_capture_date(&m, "2018-01-01").unwrap();
+    assert_eq!(
+        (c.value.as_str(), c.source),
+        ("2018-01-01T00:00:00", CaptureSource::Fotella)
+    );
+    assert_legacy_untouched(&dir);
+    let meta = MetadataStore::clear(&store, &m, MetaField::CaptureDate).unwrap();
+    let c = meta.capture.unwrap();
+    assert_eq!(
+        (c.value.as_str(), c.source),
+        (m_date.as_str(), CaptureSource::Mtime)
+    );
+    assert_legacy_untouched(&dir);
+    assert_eq!(capture_row(&store, &m), some2(&m_date, "mtime"));
+    assert_eq!(has_key("m.jpg"), None);
+
+    // g. Clearing an absent override writes nothing.
+    let before = std::fs::read(&sidecar).unwrap();
+    let meta = MetadataStore::clear(&store, &e, MetaField::CaptureDate).unwrap();
+    assert_eq!(meta.capture.unwrap().source, CaptureSource::Exif);
+    assert_eq!(std::fs::read(&sidecar).unwrap(), before);
+    assert_legacy_untouched(&dir);
+
     drop(store);
     fx.cleanup();
 }

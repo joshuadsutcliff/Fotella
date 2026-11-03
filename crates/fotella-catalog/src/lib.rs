@@ -20,6 +20,7 @@ pub mod hash;
 pub mod index;
 pub mod ini;
 pub mod scan;
+pub mod timestamp;
 
 pub use authority::{
     classify, decode_bool, decode_gps, decode_list, decode_text, encode_bool, encode_gps,
@@ -34,6 +35,10 @@ pub use index::{
 };
 pub use ini::{LosslessIni, Section};
 pub use scan::{is_export_directory, ScanOptions, ScannedPhoto, Scanner};
+pub use timestamp::{
+    capture_date_from_unix, normalise_capture_date, CAPTURE_SOURCE_EXIF, CAPTURE_SOURCE_FOTELLA,
+    CAPTURE_SOURCE_MTIME,
+};
 
 /// File extensions fotella treats as photos during an in-place scan.
 ///
