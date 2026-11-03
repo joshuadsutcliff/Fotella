@@ -1,0 +1,295 @@
+# Phase 3 contract: the import journal and ImportState
+
+Status: frozen at Phase 3 increment 0 (P3-I0), 2026-11-03. Authority: ruling 6 of `Areas/Work/Projects/Fotella/Prep/2026-11-03-Phase-2-and-3-Increment-Plan.md`, the Phase 3 work package (`2026-10-31-Phase-3-Work-Package.md`, Acceptance and settled advisor questions) and section 3 of the Argon plan review. P3-I1 to P3-I5 consume this document. A change to a row here and to its typed form in `crates/fotella-catalog/src/{import,library,watch}.rs` lands in the same commit or not at all. Every table row below has a typed counterpart named in section 15.
+
+Settled inputs this contract does not reopen: one journal row per file inside a shoot-level manifest; every state transition is durable; the catalog photo id is identity, platform file ids are rename hints, and equal hashes never merge two photos; mounted-volume DCIM discovery is the 1.0 camera path and PTP/MTP returns an explicit unsupported result.
+
+## 1. ImportState values
+
+The serialized form is the code byte in the journal (section 5). The token is the stable text form for logs, tests and this document. Codes are never reused or renumbered.
+
+| Code | Token | Meaning: what is durably true when this state is the entry's latest record | Terminal | Erase-eligible |
+|---|---|---|---|---|
+| 1 | `intent` | The source identity (section 7) and the destination path are recorded. No byte of the destination or the staging file is promised to exist. | no | no |
+| 2 | `staged` | The staging file (section 11) holds the full copy and was flushed with `sync_all`. The record carries the byte length and BLAKE3 computed while streaming from the source. | no | no |
+| 3 | `published` | The staging file was renamed onto the destination with the no-overwrite primitive (section 13), and the destination's parent directory was synced where the platform supports it. The record carries the destination's file key. | no | no |
+| 4 | `verified` | An uncached read of the destination (section 14, R2) matched the staged length and BLAKE3, and a re-stat of the source matched its recorded identity. | no | no |
+| 5 | `cataloged` | The destination's sidecar is published, its index row and content hash are committed, and its library membership is committed. | no | yes |
+| 6 | `erased` | The source file was unlinked. Only ever reached from `cataloged` on an eligible shoot with erase requested. | yes | yes |
+| 7 | `duplicate` | The source's length and BLAKE3 equal an already cataloged photo whose bytes were re-verified through the uncached path. No destination was written. The record carries that photo's catalog id. The two photos are not merged. | yes | yes |
+| 8 | `failed` | The entry stopped. The record carries a reason code (section 6). The source is untouched. | yes | no |
+| 9 | `cancelled` | The user cancelled before this entry reached a terminal state. The source is untouched. | yes | no |
+
+`cataloged` is not terminal because `erased` may follow it.
+
+## 2. Transitions
+
+Each append happens only after the filesystem work in the "Work before the append" column is durable. A transition not in this table is illegal and refused with no write.
+
+| From | To | Work before the append | Meaning |
+|---|---|---|---|
+| none | `intent` | none; the journal append and its sync come before the first byte is copied | the import of this entry is promised |
+| `intent` | `staged` | create the staging file with `create_new`, stream the source into it while hashing, `sync_all` the file | the copy exists and is flushed |
+| `intent` | `duplicate` | hash the source; find a cataloged photo with equal length and BLAKE3; re-verify that photo uncached | the bytes are already in the library, found before any copy |
+| `staged` | `duplicate` | the streamed BLAKE3 equals a cataloged photo re-verified uncached; remove the staging file | the bytes are already in the library, found in the one read of the source |
+| `staged` | `published` | `rename_no_replace(staging, destination)`, then sync the destination's parent directory | the destination is visible and its name is durable |
+| `published` | `verified` | uncached read of the destination matches length and BLAKE3; source re-stat matches identity | the destination bytes are on the device |
+| `verified` | `cataloged` | publish the sidecar, commit the index upsert and `record_hash`, commit library membership | the photo is in the library |
+| `cataloged` | `erased` | `shoot_erase_eligible` holds, erase was requested, unlink the source, sync the source's parent | the card copy is gone |
+| `intent`, `staged`, `published`, `verified` | `failed` | for `verify_mismatch`, remove the destination if and only if its file key equals the published key | the entry stopped, the source is intact |
+| `intent`, `staged`, `published`, `verified` | `cancelled` | remove this entry's staging file if present | the user stopped the shoot |
+
+A `cataloged` entry is in the library and can only move to `erased`; a failed erase unlink leaves it `cataloged` and is reported, never recorded as `failed`. Repeating an entry's current state with an identical record is a no-op and succeeds (idempotent); repeating it with a different detail is illegal. The journal API absorbs the identical repeat before it consults the transition table, so `ImportState::can_advance_to(s, s)` is `false` for every `s`.
+
+## 3. Recovery from each latest state
+
+`recover` reads the journal, and for each entry acts on its latest state. A second `recover` run over the result appends no record and changes no file (two-pass convergence, ruling 8). Recovery never deletes a file it cannot prove is its own: a staging file is provably ours by its derived name, a destination only by a file key equal to the one recorded at `published`.
+
+| Latest state | Filesystem found | Recovery action |
+|---|---|---|
+| `intent` | staging file present | remove it, then rerun the entry from `intent` |
+| `intent` | destination present | `failed(destination_collision)`; the destination is not ours, because `staged` precedes any rename; it is left untouched |
+| `intent` | neither | rerun from `intent` |
+| `staged` | staging file present, uncached length and BLAKE3 match the record | continue to `published` |
+| `staged` | staging file present, mismatch | remove it, recopy; an identical result re-appends the same `staged` (no-op), a different one is `failed(source_changed)` |
+| `staged` | staging absent, destination present, uncached match | the rename happened before the append: sync the parent, append `published` with the destination's file key |
+| `staged` | staging absent, destination present, mismatch | `failed(destination_collision)`; destination untouched |
+| `staged` | neither | recopy, same rule as the mismatch row |
+| `published` | destination present | sync the parent again, continue to `verified` |
+| `published` | destination absent | `failed(io)` |
+| `verified` | any | continue to `cataloged`; the sidecar partial update and the index upsert are idempotent |
+| `cataloged` | source present | nothing, unless erase was requested and the shoot is eligible |
+| `cataloged` | source absent | append `erased` only if erase was requested and the shoot is eligible; otherwise report `source_missing` and append nothing |
+| terminal | any | nothing |
+
+## 4. Journal API
+
+P3-I1 implements this API on the store. "Allowed" is the set of latest states the call accepts. Every write appends one or more framed records and then `sync_data`s the journal file; creating a shoot file also syncs the journal directory.
+
+| Call | Allowed | Effect | Idempotent |
+|---|---|---|---|
+| `ImportJournal::open(dir)` | any | Reads every shoot file. Never writes. Refuses an unknown future version with `VersionTooNew` and a corrupt file with `Corrupt`, both without mutation. Reports each torn tail. | yes |
+| `begin_shoot(dest_root, erase_requested)` | none | New shoot id, new shoot file, `ShootOpened` record. | no, each call is a new shoot |
+| `add_intent(shoot, entry, source, destination)` | entry absent, or `intent` with the same payload | `Intent` record. Refused after `seal`. | yes, same payload; a different payload is refused |
+| `seal(shoot, file_count)` | shoot open, not sealed | `Sealed` record. The manifest is complete. Refused if `file_count` differs from the intents present. | yes, same count |
+| `advance(shoot, entry, state)` | per section 2 | `State` record. | yes, same state and detail |
+| `fail(shoot, entry, reason)` | `intent`, `staged`, `published`, `verified` | `State(failed)` record. | yes, same reason |
+| `cancel(shoot)` | any | `State(cancelled)` for every entry in `intent`, `staged`, `published` or `verified`; `cataloged` entries stay `cataloged`. | yes |
+| `view(shoot)` | any | Read-only `ShootView`: shoot record, sealed count, latest state per entry. | yes |
+| `erase_eligible(shoot)` | any | `shoot_erase_eligible(&view(shoot))`. | yes |
+| `recover()` | any | Section 3. | yes, two-pass convergence |
+| `retire(shoot)` | every entry terminal | Deletes the shoot file and syncs the directory. An absent file succeeds. | yes |
+
+Before its first append in a session, the writer truncates a torn tail to the last complete record and syncs. That is the only truncation the journal ever performs, and the reader never performs it.
+
+## 5. On-disk framing
+
+The journal lives outside the catalog index, one file per shoot, `<journal dir>/<shoot id>.fjournal`, under the application data directory that holds the catalog database. Its version is independent of the SQLite `SCHEMA_VERSION` (`crates/fotella-catalog/src/index.rs`), and neither moves the other.
+
+| Offset | Size | Field | Rule |
+|---|---|---|---|
+| 0 | 8 | magic | bytes `46 4F 54 4A 52 4E 4C 00`, ASCII `FOTJRNL` then NUL |
+| 8 | 2 | version | u16 little-endian; this contract is version `1` |
+| 10 | 2 | flags | u16, must be 0 in version 1 |
+| 12 | 4 | reserved | u32, must be 0 in version 1 |
+| 16 | n | frames | zero or more frames, back to back |
+
+| Frame part | Size | Rule |
+|---|---|---|
+| length | 4 | u32 little-endian payload length, 1 to 1 048 576 inclusive |
+| payload | length | one record, section 6 |
+| check | 16 | the first 16 bytes of BLAKE3 over the 4 length bytes followed by the payload |
+
+| Condition when reading | Result | Mutation |
+|---|---|---|
+| empty file | zero records, `valid_len` 0, no torn tail | none |
+| 1 to 15 bytes that are a prefix of a valid version 1 header | torn header: zero records, `valid_len` 0, the torn byte count | none |
+| first 8 bytes are not the magic, or a short file that is not a header prefix | `NotAJournal` | none |
+| version greater than 1 | `VersionTooNew { found, supported: 1 }` | none |
+| version 0, or flags or reserved non-zero | `Corrupt { offset }` | none |
+| final frame has 1 to 3 length bytes, or declares more bytes than remain, or fails its check with nothing after it | torn tail: records before it, `valid_len` at its start, the torn byte count | none |
+| a frame fails its check and bytes follow it, a length of 0 or over the maximum with bytes following, or a payload that does not decode | `Corrupt { offset }` | none |
+
+A torn record never happened. Because every append follows its filesystem work (section 2), the work it described is redone or adopted by recovery (section 3).
+
+## 6. Record kinds and fields
+
+A payload is one kind byte followed by fields as a one-byte tag, a u32 little-endian length, then the bytes. Tags appear in ascending order, each at most once. An unknown kind or tag, a missing required tag or a wrong length in version 1 is `Corrupt`; a new kind or field needs version 2.
+
+| Kind | Code | Required tags |
+|---|---|---|
+| `ShootOpened` | 1 | 1 shoot id, 4 root, 5 created, 6 erase requested |
+| `Intent` | 2 | 1, 2 entry, 7 to 12 source identity, 13 destination |
+| `State` | 3 | 1, 2, 3 state, plus the detail tags for that state below |
+| `Sealed` | 4 | 1, 20 file count |
+
+| Tag | Name | Encoding |
+|---|---|---|
+| 1 | shoot id | 8 bytes; rendered as 16 lowercase hex; generated by the P3-I1 store, the typed form only converts it |
+| 2 | entry | u32 LE, 0-based index within the shoot |
+| 3 | state | u8, a code from section 1 |
+| 4 | root | UTF-8 `RootId` token (section 8) |
+| 5 | created | i64 LE Unix seconds |
+| 6 | erase requested | u8, 0 or 1 |
+| 7 | source path | path encoding, below |
+| 8 | source length | u64 LE |
+| 9 | source mtime seconds | i64 LE Unix seconds |
+| 10 | source mtime nanoseconds | u32 LE, below 1 000 000 000 |
+| 11 | mtime granularity | u8, section 7 |
+| 12 | source device | u64 LE volume or device id |
+| 13 | destination path | path encoding |
+| 14 | length | u64 LE, detail of `staged` |
+| 15 | BLAKE3 | 32 bytes, detail of `staged` |
+| 16 | file key | 16 bytes, detail of `published` |
+| 17 | photo id | i64 LE catalog id, detail of `cataloged` and `duplicate` |
+| 18 | reason code | u16 LE, detail of `failed` |
+| 19 | reason text | UTF-8, optional detail of `failed` |
+| 20 | file count | u32 LE |
+
+Path encoding: one form byte then the bytes. Form 1 is Unix raw `OsStr` bytes, form 2 is Windows UTF-16LE code units. A reader on the other family refuses the record as `Corrupt` rather than guess.
+
+| Reason code | Token | Raised when |
+|---|---|---|
+| 1 | `source_changed` | a re-stat or a recopy no longer matches the recorded source identity or staged hash |
+| 2 | `verify_mismatch` | the uncached read differs from the staged length or BLAKE3 |
+| 3 | `destination_collision` | the destination exists and is not provably this entry's |
+| 4 | `disk_full` | a write returned no space |
+| 5 | `io` | any other I/O failure, with the error in the reason text |
+| 6 | `source_missing` | the source is gone before `verified` |
+
+## 7. Source identity
+
+| Field | Meaning |
+|---|---|
+| `path` | the source path as discovered on the mounted volume, made absolute, not resolved through symlinks |
+| `len` | byte length from the stat |
+| `mtime_secs`, `mtime_nanos` | the mtime as the stat reports it, Unix seconds and the nanosecond remainder (tags 9 and 10) |
+| `granularity` | the mtime resolution of the source volume's filesystem |
+| `device` | the volume or device id from the stat (`st_dev`, or the Windows volume serial number) |
+
+| Granularity | Code | Filesystems | Same-mtime rule |
+|---|---|---|---|
+| `Fine` | 1 | anything not listed below, and anything not identified | equal seconds and nanoseconds |
+| `TwoSecond` | 2 | FAT12, FAT16, FAT32, exFAT (macOS `msdos`, `exfat`; Linux `vfat`, `msdos`, `exfat`; Windows `FAT`, `FAT32`, `exFAT`) | seconds differ by at most 2, nanoseconds ignored |
+
+Two sources are the same source when path, length and device are equal and the mtimes are equal under the recorded granularity. On a `TwoSecond` volume an mtime that differs by a whole number of hours, within 2 seconds, is a local-time shift across a remount, not proof of change: the result is `NeedsContentCheck`, and the source is the same only if its BLAKE3 equals the staged hash. Any other difference is `Changed`. Filesystem detection is P3-I1 platform work; the tuple only records the answer.
+
+## 8. Root identity
+
+A library root is a directory Fotella indexes in place. A root is recognised by a marker, never by its mount path, because mount paths change across a remount (`/Volumes/Card` against `/Volumes/Card 1`, a new drive letter).
+
+| Item | Rule |
+|---|---|
+| Marker | a file `.fotella-root` at the root, contents `fotella-root v1\n<token>\n` |
+| Token | `fr-` then 16 lowercase hex characters, opaque, generated once when the root is added |
+| Same root | a mounted directory whose marker token equals a persisted root's token; the root's path is updated, its rows rebase in P3-I3 |
+| Marker absent or unreadable | the root is unavailable; nothing under it is pruned (`CatalogError::RootUnavailable`) |
+| Two paths, one token | a cloned disk: both are unavailable until the user picks one |
+| Import source volumes | not roots; a card is identified per file by section 7 |
+
+## 9. Watcher events
+
+The watcher (P3-I4, behind `notify` per section 16) emits `WatchEvent { root: RootId, kind: WatchKind }`, where `WatchKind` is one of the rows below and nothing else. Paths are absolute and under the event's root. Ordering holds within one root, never across roots.
+
+| Event | Consumer action |
+|---|---|
+| `Created { path }` | stat, and upsert if `Scanner` would accept it |
+| `Modified { path }` | stat; a changed length or mtime queues a rehash |
+| `Removed { path }` | mark the row missing; never prune while the root is unavailable |
+| `Renamed { from, to }` | `CatalogIndex::move_path(from, to)` |
+| `RenamedFrom { path }` | an unpaired half: treat as `Removed`; a later scan relinks by content hash |
+| `RenamedTo { path }` | an unpaired half: treat as `Created` |
+| `Overflow` | events were lost: rescan the whole root with the bounded scan of P3-I3 |
+| `RootLost` | the root became unavailable |
+| `RootFound { path }` | the marker reappeared, possibly at a new path: section 8, then rescan |
+
+Never emitted: staging files (section 11), sidecar temporaries `.fotella.ini.<pid>-<n>.tmp`, the root marker `.fotella-root`, and any path inside an excluded or export directory. The single predicate is `is_watch_ignored(name)`.
+
+## 10. ScanOptions and ScannedPhoto
+
+Frozen as they stand in `crates/fotella-catalog/src/scan.rs`. `ScannedPhoto` is built by struct literal in other crates, so a new field would edit those consumers; Phase 3 carries its new per-file facts (file key, source identity) in the types of sections 7 and 13, not on `ScannedPhoto`.
+
+| Type | Field | Meaning |
+|---|---|---|
+| `ScanOptions` | `excluded_dir_names: Vec<String>` | directory names skipped case-insensitively; default the legacy scratch names plus `.git`, `.svn` |
+| `ScanOptions` | `follow_symlinks: bool` | default `false` |
+| `ScanOptions` | `skip_hidden_dirs: bool` | default `false`; prunes dot-directories only, never files |
+| `ScannedPhoto` | `path: PathBuf` | as the walk produced it |
+| `ScannedPhoto` | `size: u64` | byte length |
+| `ScannedPhoto` | `modified: Option<SystemTime>` | mtime |
+| `ScannedPhoto` | `extension: String` | lower-case extension that matched `PHOTO_EXTENSIONS` |
+
+P3-I3 adds exactly two `ScanOptions` fields, both defaulting to off so every `ScanOptions::default()` caller is unaffected: `cancel: Option<CancelToken>`, checked once per walked entry, a set token ending the scan with a cancelled result and no partial upsert; and `max_entries: Option<u64>`, a bound on walked entries, reaching it ending the scan with a truncated result that names the count.
+
+## 11. Staging file name
+
+| Item | Rule |
+|---|---|
+| Form | `.fotella-import-<shoot id>-<entry>.part`, shoot id as 16 lowercase hex, entry in decimal zero-padded to at least 8 digits; `is_staging_name` accepts exactly what `staging_name` produces |
+| Place | the destination's own directory, so the publish rename stays on one volume |
+| Derivation | `staging_name(shoot, entry)`, from the journal alone, so recovery finds it without listing a directory |
+| Scanner | ignored with no scanner change: `part` is not in `PHOTO_EXTENSIONS` |
+| Watcher | ignored by `is_watch_ignored` |
+| Sidecar cleanup | no collision: the sidecar sweep touches only `.fotella.ini.<pid>-<n>.tmp` |
+
+## 12. Shoot-level erase eligibility
+
+One function decides it: `shoot_erase_eligible(view: &ShootView) -> bool`. Eligibility is not the decision to erase; erase also needs `erase requested` on the shoot.
+
+| Condition | Eligible |
+|---|---|
+| shoot not sealed | no |
+| sealed, zero entries | no |
+| sealed, entry count differs from the sealed file count | no |
+| any entry's latest state is `intent`, `staged`, `published`, `verified`, `failed` or `cancelled` | no |
+| sealed, counts match, every entry's latest state is `cataloged`, `erased` or `duplicate` | yes |
+
+Batch progress never makes erase safe: one entry short of `cataloged` blocks the whole shoot (Argon falsification 2).
+
+## 13. The no-overwrite rename primitive
+
+`fotella_core::rename_no_replace(from, to)` and its test seam `rename_no_replace_with(from, to, before_move)`, hoisted at this increment from `crates/fotella-ui/src/gallery/desk.rs`, which now delegates to it. `fotella-catalog` depends on `fotella-core` to reach it.
+
+| Platform | Call | Existing destination |
+|---|---|---|
+| macOS | `renamex_np` with `RENAME_EXCL` | fails, both files unchanged |
+| Linux | `renameat2` with `RENAME_NOREPLACE` | fails, both files unchanged |
+| Windows | `MoveFileW` without `MOVEFILE_REPLACE_EXISTING` | fails, both files unchanged |
+| other targets | none | `Unsupported` |
+
+It never falls back to a copy. A cross-volume rename fails; the staging rule of section 11 keeps the publish on one volume.
+
+## 14. Requirements the later increments must meet
+
+| Id | Problem found at HEAD | Requirement | Falsified by |
+|---|---|---|---|
+| R1 | `CatalogIndex::move_path` (`crates/fotella-catalog/src/index.rs`) commits the SQLite row without syncing the file's parent directory, and no `sync_all`, `sync_data` or `fsync` appears in `crates/fotella-catalog/src/` | P3-I1 syncs the staging file, then after the publish rename syncs the destination's parent directory, before the journal advances to `published`; the source's parent is synced after an erase unlink | a fault at the checkpoint after the rename and before the parent sync, recovered per section 3 |
+| R2 | a size plus BLAKE3 read straight after a flush is answered from the page cache, so it cannot see the device | P3-I1 verification reads through its own uncached path behind a `VerifyRead` seam: macOS `F_FULLFSYNC` on the writer and `F_NOCACHE` on a fresh reader, Linux `POSIX_FADV_DONTNEED` on a fresh reader after `sync_all`, Windows `FILE_FLAG_NO_BUFFERING` with sector-aligned reads | a one-byte on-disk mutation of the destination after publish: verification must fail with `verify_mismatch`, the corrupt destination must be removed by file key, the source must survive, and erase must stay blocked |
+
+## 15. Typed form
+
+| Contract row | Rust item in `fotella-catalog` |
+|---|---|
+| section 1 | `import::ImportState` (`code`, `token`, `from_code`, `is_terminal`, `is_erase_eligible`) |
+| section 2 | `ImportState::can_advance_to` |
+| sections 5 and 6 | `import::{JOURNAL_MAGIC, JOURNAL_VERSION, MAX_PAYLOAD, Record, encode_header, encode_frame, decode_journal, read_journal, Decoded, TornTail, JournalError, FailReason}` |
+| section 7 | `import::{SourceIdentity, MtimeGranularity, SourceMatch}` |
+| section 8 | `library::{RootId, ROOT_MARKER_NAME}` |
+| section 9 | `watch::{WatchEvent, WatchKind, is_watch_ignored}` |
+| section 10 | `scan::{ScanOptions, ScannedPhoto}`, unchanged |
+| section 11 | `import::{ShootId, staging_name, is_staging_name}` |
+| section 12 | `import::{ShootView, shoot_erase_eligible}` |
+| section 13 | `fotella_core::{rename_no_replace, rename_no_replace_with}` |
+
+The journal store, `recover`, the platform filesystem detection and `VerifyRead` are P3-I1. The typed form here encodes, decodes and decides; it opens no file for write.
+
+## 16. Licence sign-offs
+
+Read 2026-11-03 from the crate sources in the local cargo registry and the crates.io API. Neither crate is added to any `Cargo.toml` at this increment.
+
+| Crate | Version read | Licence | Verdict | Reason |
+|---|---|---|---|---|
+| `notify` | 8.2.0 (local), 8.2.1 latest stable | `CC0-1.0`, file `LICENSE-CC0` | approved for P3-I4 at 8.2.x | A public-domain dedication with no copyleft or notice obligation, compatible with the workspace's `MIT OR Apache-2.0`. CC0 section 4a grants no patent licence; recorded, not blocking for a filesystem watcher. Direct dependencies are permissive (MIT, Apache-2.0, ISC for `inotify`, Zlib OR Apache-2.0 OR MIT for the `objc2` crates, Unlicense OR MIT for `walkdir`). The 5.x and 6.0 lines were `CC0-1.0 OR Artistic-2.0`; pin the 8.x line. |
+| `rfd` | 0.17.2 latest stable | `MIT`, file `LICENSE` | approved for P3-I5 at 0.17.x with default features only | MIT is compatible and needs its notice in the third-party notices. The default Linux backend is `xdg-portal` through `pollster`, with no GTK. The `gtk3` feature links the system GTK3 (LGPL) and is not approved; enabling it needs its own review. Direct dependencies are MIT, Apache-2.0 OR MIT, or Zlib OR Apache-2.0 OR MIT. |
+
+Verify: `grep -m1 '^license' ~/.cargo/registry/src/*/notify-8.2.0/Cargo.toml ~/.cargo/registry/src/*/rfd-0.17.2/Cargo.toml`.
