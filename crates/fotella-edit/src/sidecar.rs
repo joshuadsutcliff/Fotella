@@ -89,6 +89,9 @@ pub const REDO_SECTION_PREFIX: &str = "fotella.redo:";
 /// every write removes them once the data has moved under the current prefix. A
 /// reader that knew only the new names would report every pre-rename photo as
 /// unedited, which loses the user's work.
+///
+/// Pinned by the Kiro ruling of 2026-11-03: read-only, migrated forward on
+/// write, and retained by that ruling.
 const LEGACY_EDIT_SECTION_PREFIX: &str = "grainfold.edit:";
 const LEGACY_UNDO_SECTION_PREFIX: &str = "grainfold.undo:";
 const LEGACY_REDO_SECTION_PREFIX: &str = "grainfold.redo:";
