@@ -501,9 +501,11 @@ fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The RAW input for `family`: the committed CR2 fixture, or the smallest
-/// file of that extension in the directory named by FOTELLA_RAW_CORPUS.
-/// Panics if the variable is unset or the file is missing; there is no
+/// The RAW input for `family`: the committed CR2 fixture, or the corpus file
+/// the records cite for that family (`iphone6s-16bit.dng` for dng,
+/// `xt3-14bit-compressed.RAF` for raf), found by exact file name anywhere under
+/// the directory named by FOTELLA_RAW_CORPUS, so nested and flat corpora both
+/// work. Panics if the variable is unset or the file is missing; there is no
 /// machine-specific fallback.
 fn raw_input(family: &str) -> PathBuf {
     if family == "cr2" {
@@ -511,24 +513,29 @@ fn raw_input(family: &str) -> PathBuf {
         assert!(p.is_file(), "the CR2 fixture is missing: {}", p.display());
         return p;
     }
-    let corpus = std::env::var_os("FOTELLA_RAW_CORPUS").map(PathBuf::from).unwrap_or_else(|| {
-        panic!("FOTELLA_RAW_CORPUS is not set; it must point to a corpus directory holding .dng and .raf files")
-    });
+    let name = match family {
+        "dng" => "iphone6s-16bit.dng",
+        "raf" => "xt3-14bit-compressed.RAF",
+        other => panic!("no pinned RAW corpus file for family {other}"),
+    };
+    let corpus = std::env::var_os("FOTELLA_RAW_CORPUS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            panic!(
+                "FOTELLA_RAW_CORPUS is not set; it must point to a corpus directory holding {name}"
+            )
+        });
     assert!(
         corpus.is_dir(),
-        "the RAW corpus {} is not a directory; set FOTELLA_RAW_CORPUS to the corpus holding .dng and .raf files",
+        "the RAW corpus {} is not a directory; set FOTELLA_RAW_CORPUS to the corpus holding {name}",
         corpus.display()
     );
     let mut all = Vec::new();
     files_under(&corpus, &mut all);
     let pick = all
         .into_iter()
-        .filter(|p| {
-            p.extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case(family))
-        })
-        .min_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(u64::MAX))
-        .unwrap_or_else(|| panic!("the RAW corpus {} has no .{family} file", corpus.display()));
+        .find(|p| p.file_name().is_some_and(|n| n == name))
+        .unwrap_or_else(|| panic!("the RAW corpus {} has no {name}", corpus.display()));
     println!(
         "{family}: {} ({} bytes)",
         pick.display(),

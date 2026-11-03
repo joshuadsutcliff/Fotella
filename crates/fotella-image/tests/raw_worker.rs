@@ -215,6 +215,66 @@ fn real_dng_decodes_with_levels_wb_and_matrix() {
     assert_eq!(accounting.active_leases, 0);
 }
 
+/// The committed CC0 CR3 (see tests/fixtures/raw/PROVENANCE.md).
+fn cr3_fixture() -> PathBuf {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/raw/canon-eos-r5-mark-ii-7884.cr3");
+    assert!(
+        fixture.is_file(),
+        "the CR3 fixture is missing: {}",
+        fixture.display()
+    );
+    fixture
+}
+
+/// This proves the worker binary's plain `decode` subcommand only. It bypasses
+/// the parent's admission, which refuses CR3 today, so it does not show that
+/// the app can open this file.
+#[test]
+fn committed_cr3_fixture_decodes_at_the_worker_boundary() {
+    let fixture = cr3_fixture();
+    let out = Temp::new("cr3-frame.out", b"");
+    let status = std::process::Command::new(WORKER)
+        .arg("decode")
+        .arg(&fixture)
+        .arg(&out.0)
+        .arg("2000000000")
+        .status()
+        .unwrap();
+    assert!(status.success(), "the worker failed: {status:?}");
+    let mut file = std::fs::File::open(&out.0).unwrap();
+    let frame = read_frame(&mut file, 2_000_000_000).unwrap();
+    assert!(frame.width > 0 && frame.height > 0);
+    let samples = match &frame.pixels {
+        RawPixels::U16(values) => values.len() as u64,
+        RawPixels::F32(values) => values.len() as u64,
+    };
+    assert!(samples > 0);
+    assert_eq!(
+        samples,
+        u64::from(frame.width) * u64::from(frame.height) * u64::from(frame.channels)
+    );
+    assert_eq!(
+        (frame.make.as_str(), frame.model.as_str()),
+        ("Canon", "Canon EOS R5m2")
+    );
+}
+
+/// This pins a known gap, not a desired behaviour. CR3 product support belongs
+/// to P3-I6 of the format support plan, and the increment that adds a measured
+/// CR3 reservation must flip this test deliberately.
+#[test]
+fn committed_cr3_fixture_is_refused_by_managed_admission() {
+    let result = decoder(WorkerLimits::default()).decode_leased_with_report(&cr3_fixture());
+    match result {
+        Err(RawDecodeError::Admission { message, .. }) => assert!(
+            message.contains("no measured RAW reservation"),
+            "another admission refusal: {message}"
+        ),
+        other => panic!("expected an admission refusal, got {other:?}"),
+    }
+}
+
 #[test]
 fn incomplete_dng_is_a_decode_error_not_a_crash() {
     let Some(dng) = real_dng() else {

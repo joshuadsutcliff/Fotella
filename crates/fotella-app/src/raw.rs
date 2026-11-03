@@ -379,7 +379,7 @@ mod tests {
     /// decode, or an export that decodes again, moves the counter twice and
     /// carries a different run, so it fails here.
     /// The corpus-wide family inventory: every one of the corpus's RAW files
-    /// (16 on the build machine) maps to the isolated worker, and the CR2, DNG
+    /// (46 in the merged corpus) maps to the isolated worker, and the CR2, DNG
     /// and RAF families are all present. Needs the corpus, so it is ignored by
     /// default and shows in the ignored count; run it with
     /// `FOTELLA_RAW_CORPUS=/Users/josh/Fotella-Corpus/raw cargo test -p fotella-app
@@ -424,6 +424,103 @@ mod tests {
                 "the corpus has no {f}: {families:?}"
             );
         }
+    }
+
+    /// One vendor's exact manifest paths exist under the corpus and map to the
+    /// isolated worker. Needs the corpus, so the rows that call it are ignored by
+    /// default; run them with `--include-ignored raw::tests::corpus_vendor_`.
+    fn assert_corpus_vendor_files_map_to_the_worker(vendor: &str, paths: &[&str]) {
+        let corpus = std::env::var_os(CORPUS_VAR)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                panic!("{vendor}: {CORPUS_VAR} is not set. This row needs the RAW corpus")
+            });
+        for path in paths {
+            let file = corpus.join(path);
+            assert!(file.is_file(), "{vendor}: {} is missing", file.display());
+            assert!(is_raw(&file), "{vendor}: {path} is not a worker RAW");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs FOTELLA_RAW_CORPUS; run with --include-ignored"]
+    fn corpus_vendor_nikon_maps_to_the_isolated_worker() {
+        assert_corpus_vendor_files_map_to_the_worker(
+            "nikon",
+            &["cc0/nikon-d850-1835.nef", "cc0/nikon-z-6-3587.nef"],
+        );
+    }
+
+    #[test]
+    #[ignore = "needs FOTELLA_RAW_CORPUS; run with --include-ignored"]
+    fn corpus_vendor_sony_maps_to_the_isolated_worker() {
+        assert_corpus_vendor_files_map_to_the_worker(
+            "sony",
+            &["cc0/sony-ilce-7m3-2415.arw", "cc0/sony-ilce-7m4-6936.arw"],
+        );
+    }
+
+    #[test]
+    #[ignore = "needs FOTELLA_RAW_CORPUS; run with --include-ignored"]
+    fn corpus_vendor_fujifilm_maps_to_the_isolated_worker() {
+        assert_corpus_vendor_files_map_to_the_worker(
+            "fujifilm",
+            &["cc0/fujifilm-x-s10-4190.raf", "cc0/fujifilm-x-t4-3918.raf"],
+        );
+    }
+
+    #[test]
+    #[ignore = "needs FOTELLA_RAW_CORPUS; run with --include-ignored"]
+    fn corpus_vendor_panasonic_maps_to_the_isolated_worker() {
+        assert_corpus_vendor_files_map_to_the_worker(
+            "panasonic",
+            &[
+                "cc0/panasonic-dc-gh5-1516.rw2",
+                "cc0/panasonic-dc-gx9-2447.rw2",
+            ],
+        );
+    }
+
+    #[test]
+    #[ignore = "needs FOTELLA_RAW_CORPUS; run with --include-ignored"]
+    fn corpus_vendor_olympus_maps_to_the_isolated_worker() {
+        assert_corpus_vendor_files_map_to_the_worker(
+            "olympus",
+            &["cc0/olympus-e-m10-mark-iv-4132.orf"],
+        );
+    }
+
+    #[test]
+    #[ignore = "needs FOTELLA_RAW_CORPUS; run with --include-ignored"]
+    fn corpus_vendor_om_system_maps_to_the_isolated_worker() {
+        assert_corpus_vendor_files_map_to_the_worker("om_system", &["cc0/om-system-om-1-5283.orf"]);
+    }
+
+    #[test]
+    #[ignore = "needs FOTELLA_RAW_CORPUS; run with --include-ignored"]
+    fn corpus_vendor_pentax_maps_to_the_isolated_worker() {
+        assert_corpus_vendor_files_map_to_the_worker(
+            "pentax",
+            &[
+                "cc0/pentax-k-1-mark-ii-7133.pef",
+                "cc0/pentax-k-70-1141.pef",
+            ],
+        );
+    }
+
+    #[test]
+    #[ignore = "needs FOTELLA_RAW_CORPUS; run with --include-ignored"]
+    fn corpus_vendor_google_maps_to_the_isolated_worker() {
+        assert_corpus_vendor_files_map_to_the_worker(
+            "google",
+            &["cc0/google-pixel-7-pro-6168.dng"],
+        );
+    }
+
+    #[test]
+    #[ignore = "needs FOTELLA_RAW_CORPUS; run with --include-ignored"]
+    fn corpus_vendor_sigma_maps_to_the_isolated_worker() {
+        assert_corpus_vendor_files_map_to_the_worker("sigma", &["cc0/sigma-fp-7280.dng"]);
     }
 
     /// The worker's decode run counter is process-wide, so the tests that
