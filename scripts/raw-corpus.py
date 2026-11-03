@@ -14,9 +14,9 @@ import tarfile
 from typing import BinaryIO, Iterable
 
 
-CORPUS_TAG = "raw-corpus-2026-10-31"
-ASSET_NAME = "fotella-raw-corpus-2026-10-31.tar"
-CREATED = "2026-10-31"
+CORPUS_TAG = "raw-corpus-2026-11-03"
+ASSET_NAME = "fotella-raw-corpus-2026-11-03.tar"
+CREATED = "2026-11-03"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MANIFEST = REPO_ROOT / "ci" / "raw-corpus" / "manifest.json"
 SETS = {

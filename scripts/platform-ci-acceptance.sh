@@ -106,6 +106,26 @@ run_one_test() {
     fi
 }
 
+# run_n_tests NAME N COMMAND...  run_one_test for a group: PASS only if exit 0
+# AND the log shows exactly "N passed".
+run_n_tests() {
+    local name="$1" want="$2"; shift 2
+    local log="$log_dir/$name.log" t0=$SECONDS st
+    echo "==> $name: $*"
+    "$@" > "$log" 2>&1
+    st=$?
+    local dt=$((SECONDS - t0))
+    if [ "$st" -eq 0 ] && grep -q "test result: ok. $want passed" "$log"; then
+        record PASS "$name" "$dt" "exit 0, $want passed ($log)"
+    elif [ "$st" -eq 0 ]; then
+        record FAIL "$name" "$dt" "exit 0 but not exactly $want tests ran and passed ($log)"
+        show_tail "$log"
+    else
+        record FAIL "$name" "$dt" "exit $st ($log)"
+        show_tail "$log"
+    fi
+}
+
 echo "# fotella platform acceptance, $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "# host $(uname -srm), repo $root"
 echo "# $(cargo --version 2>&1), $(rustc --version 2>&1)"
@@ -257,6 +277,10 @@ if [ "$want_corpus" = 1 ]; then
         done
         run_one_test corpus-family-inventory cargo test -p fotella-app --bin fotella --no-fail-fast -- \
             --exact --include-ignored raw::tests::corpus_raw_families_map_to_the_isolated_worker
+        run_n_tests corpus-cr3-bodies 16 cargo test -p fotella-image --test raw_corpus_rows \
+            --no-fail-fast -- --test-threads=1 --include-ignored
+        run_n_tests corpus-vendor-inventory 9 cargo test -p fotella-app --bin fotella --no-fail-fast -- \
+            --include-ignored raw::tests::corpus_vendor_
     fi
 else
     record SKIP raw-corpus 0 "not requested (--corpus, FOTELLA_ACCEPT_CORPUS=1 or FOTELLA_RAW_CORPUS); corpus rows are NOT proven by this run"

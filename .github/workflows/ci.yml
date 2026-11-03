@@ -115,8 +115,8 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RAW_TAG: raw-corpus-2026-10-31
-          RAW_ASSET: fotella-raw-corpus-2026-10-31.tar
+          RAW_TAG: raw-corpus-2026-11-03
+          RAW_ASSET: fotella-raw-corpus-2026-11-03.tar
           RAW_MANIFEST: ci/raw-corpus/manifest.json
         run: |
           mkdir -p raw-corpus-download
@@ -132,8 +132,8 @@ jobs:
       - name: Verify and extract hosted RAW corpus
         shell: bash
         env:
-          RAW_TAG: raw-corpus-2026-10-31
-          RAW_ASSET: fotella-raw-corpus-2026-10-31.tar
+          RAW_TAG: raw-corpus-2026-11-03
+          RAW_ASSET: fotella-raw-corpus-2026-11-03.tar
           RAW_MANIFEST: ci/raw-corpus/manifest.json
         run: |
           PY=""
@@ -156,7 +156,11 @@ jobs:
           archive_path = Path("raw-corpus-download") / asset
           try:
               manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-              digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+              digest_state = hashlib.sha256()
+              with archive_path.open("rb") as source:
+                  for block in iter(lambda: source.read(1024 * 1024), b""):
+                      digest_state.update(block)
+              digest = digest_state.hexdigest()
               if digest != manifest["asset_sha256"]:
                   raise ValueError(
                       f"digest differs for {tag}/{asset}; expected manifest {manifest_path}"
@@ -238,5 +242,29 @@ jobs:
           cargo test -p fotella-app --bin fotella --no-fail-fast -- --exact --include-ignored raw::tests::corpus_raw_families_map_to_the_isolated_worker 2>&1 | tee row-inventory.log
           if ! grep -q "test result: ok. 1 passed" row-inventory.log; then
             echo "::error::the corpus family inventory row did not run and pass"
+            exit 1
+          fi
+
+      - name: Run CR3 body rows
+        shell: bash
+        env:
+          FOTELLA_RAW_CORPUS: ${{ github.workspace }}/raw-corpus
+        run: |
+          set -o pipefail
+          cargo test -p fotella-image --test raw_corpus_rows --no-fail-fast -- --test-threads=1 --include-ignored 2>&1 | tee row-cr3-bodies.log
+          if ! grep -q "test result: ok. 16 passed" row-cr3-bodies.log; then
+            echo "::error::the 16 CR3 body rows did not run and pass"
+            exit 1
+          fi
+
+      - name: Run corpus vendor inventory rows
+        shell: bash
+        env:
+          FOTELLA_RAW_CORPUS: ${{ github.workspace }}/raw-corpus
+        run: |
+          set -o pipefail
+          cargo test -p fotella-app --bin fotella --no-fail-fast -- --include-ignored raw::tests::corpus_vendor_ 2>&1 | tee row-vendor-inventory.log
+          if ! grep -q "test result: ok. 9 passed" row-vendor-inventory.log; then
+            echo "::error::the 9 corpus vendor inventory rows did not run and pass"
             exit 1
           fi
