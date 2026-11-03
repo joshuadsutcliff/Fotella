@@ -44,7 +44,7 @@ Run on sigmamini on 2026-11-03, by the conductor in the main loop.
 
 ## Left open
 
-- The production courtesy read still has no legacy file name. Closing it needs a ruling from Josh on whether the retired spelling may appear in the code.
+- The production courtesy read still has no legacy file name. Closing it needs a ruling from Josh on whether the retired spelling may appear in the code. Closed 2026-11-03 by ruling: deferred to 1.x, the production value stays None.
 - No app run. The Properties panel and Adjust Date are verified by unit tests and the roundtrip test only.
 - Adjust Date applies to one photo at a time. There is no batch shift.
 - The library reorders only at launch. Setting a date does not re-sort the open grid.
