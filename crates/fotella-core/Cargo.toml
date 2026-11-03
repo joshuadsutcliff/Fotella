@@ -17,6 +17,10 @@ serde_json = "=1.0.154"
 # system-memory and mach2, while reusing errno/libc/rustc_version; this is much
 # lighter than the process and CPU inventory exposed by sysinfo.
 system-memory = "=0.2.1"
+# blake3: the uncached verification read (durable.rs, contract R2) hashes the
+# destination. Already in the graph through fotella-catalog at this pin and
+# feature set, so this adds an edge, not a crate.
+blake3 = { version = "=1.8.7", default-features = false, features = ["pure"] }
 
 [target.'cfg(unix)'.dependencies]
 # libc: statvfs for the free bytes on the temporary-file filesystem, which the

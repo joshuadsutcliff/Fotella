@@ -25,6 +25,7 @@ pub mod hash;
 pub mod import;
 pub mod index;
 pub mod ini;
+pub mod journal;
 pub mod library;
 pub mod scan;
 pub mod timestamp;
@@ -48,6 +49,7 @@ pub use index::{
     Step, SCHEMA_VERSION,
 };
 pub use ini::{LosslessIni, Section};
+pub use journal::{ImportJournal, StoreError};
 pub use library::{RootId, ROOT_MARKER_NAME};
 pub use scan::{is_export_directory, ScanOptions, ScannedPhoto, Scanner};
 pub use timestamp::{
