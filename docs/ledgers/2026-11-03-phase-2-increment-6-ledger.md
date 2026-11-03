@@ -46,6 +46,8 @@ Run on sigmamini on 2026-11-03 by the conductor, on the committed bytes.
 
 `c3fc907` is the work and `04c82a6` is the contract, each with `[skip ci]` and pushed. After the push, `git log --oneline -4` read `04c82a6`, `c3fc907`, `e6e9ee5`, `fd53885`. `git status --short` was empty, and `git rev-list --left-right --count HEAD...origin/main` read `0 0`. This ledger is committed separately.
 
+Follow-up: `d6f6a95` lists the `recover_move` refusals as shipped in the contract section 6 row. It changes no code.
+
 ## Left open
 
 - A decode already in flight when a photo moves still reads the old path. It can show a failed thumbnail until the photo is requested again.
