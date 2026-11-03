@@ -172,6 +172,22 @@ pub trait MetadataStore: Send + Sync + 'static {
     fn remove_from_album(&self, _photo: &Path, _token: &str) -> Result<(), String> {
         Err("albums are not stored in this session".to_string())
     }
+    /// Move the photo into `folder`, keeping its file name. The store moves
+    /// the file and carries every `fotella.*` section of its folder sidecar
+    /// with it, and keeps its index row. A collision at the destination, the
+    /// photo's own folder, or a move across volumes is refused with the reason
+    /// and zero writes. Returns the photo's new path.
+    fn move_photo(&self, _photo: &Path, _folder: &Path) -> Result<PathBuf, String> {
+        Err("moving photos is not supported in this session".to_string())
+    }
+    /// Copy the photo into `folder` under the same file name. The copy carries
+    /// the photo's metadata and edit sections, not its undo and redo history,
+    /// and gets its own index row. A collision at the destination or the
+    /// photo's own folder is refused with the reason and zero writes. Returns
+    /// the copy's path.
+    fn copy_photo(&self, _photo: &Path, _folder: &Path) -> Result<PathBuf, String> {
+        Err("copying photos is not supported in this session".to_string())
+    }
 }
 
 /// No storage: loads defaults, refuses saves with a reason, and has no index.
@@ -228,5 +244,13 @@ mod tests {
         assert!(NoMetadata.describe_album("tok", "t", "d").is_err());
         assert!(NoMetadata.add_to_album(p, "tok").is_err());
         assert!(NoMetadata.remove_from_album(p, "tok").is_err());
+    }
+
+    #[test]
+    fn no_metadata_refuses_move_and_copy() {
+        let p = Path::new("a.jpg");
+        let folder = Path::new("other");
+        assert!(NoMetadata.move_photo(p, folder).is_err());
+        assert!(NoMetadata.copy_photo(p, folder).is_err());
     }
 }

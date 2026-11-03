@@ -77,6 +77,7 @@ use crate::photo_grid::{CellSource, HeaderAction, Press, SectionHeader, Thumb, T
 use crate::prefs::Presentation;
 
 mod albums;
+mod clipboard;
 mod commands;
 mod desk;
 mod edit_screen;
@@ -1321,6 +1322,15 @@ enum Message {
     KeywordRemove(usize),
     /// Select every photo the grid shows.
     SelectAll,
+    /// Edit > Invert Selection: select every shown photo not selected now.
+    InvertSelection,
+    /// Edit > Cut: hold the targets in the app's clipboard to move on Paste.
+    Cut,
+    /// Edit > Copy: hold the targets in the app's clipboard to copy on Paste.
+    CopyPhotos,
+    /// Edit > Paste: move or copy the clipboard's photos into the focused
+    /// photo's folder.
+    Paste,
     /// A right press on a folder's row in the left rail.
     RailContext(usize),
     /// The left rail scrolled to this offset.
@@ -1446,6 +1456,11 @@ struct Gallery {
     confirm_trash: Option<Vec<usize>>,
     /// Each delete that moved photos, oldest first: entry and Trash path.
     trash_undo: Vec<Vec<(usize, PathBuf)>>,
+    /// Edit > Cut or Copy's photos, held in the app (not the OS clipboard).
+    clipboard: Option<clipboard::Clipboard>,
+    /// Per photo: the thumbnail pipeline cannot load its current path (a
+    /// pasted copy, or a photo moved since launch), so it is never asked to.
+    unloadable: Vec<bool>,
     /// Clockwise quarter turns stored for each photo, drawn on its thumbnail.
     turns: Vec<u8>,
     /// Photos whose rotation this session has read or changed, so the
@@ -1642,6 +1657,8 @@ impl Gallery {
             trashed: vec![false; n],
             confirm_trash: None,
             trash_undo: Vec::new(),
+            clipboard: None,
+            unloadable: vec![false; n],
             turns: vec![0; n],
             turns_known: vec![false; n],
             picked: None,
@@ -1720,7 +1737,7 @@ impl Gallery {
                 .folders
                 .iter()
                 .position(|f| &f.path == saved && !f.path.as_os_str().is_empty() && f.path.is_dir())
-                .filter(|&f| self.library_count(self.folders[f].range.clone()) > 0);
+                .filter(|&f| self.folder_library_count(f) > 0);
             match found {
                 Some(f) => {
                     self.folder = Some(f);
@@ -3292,6 +3309,16 @@ impl Gallery {
                 Task::none()
             }
             Message::SelectAll => self.select_all(),
+            Message::InvertSelection => self.invert_selection(),
+            Message::Cut => {
+                self.clip(clipboard::ClipMode::Cut);
+                Task::none()
+            }
+            Message::CopyPhotos => {
+                self.clip(clipboard::ClipMode::Copy);
+                Task::none()
+            }
+            Message::Paste => self.paste(),
             Message::RailContext(f) => {
                 // iced gives no pointer position here: the menu opens beside
                 // the row, at the rail's right edge.
@@ -5410,7 +5437,8 @@ impl Gallery {
         let folders: Vec<String> = self
             .folders
             .iter()
-            .map(|f| format!("{}:{}:{}", f.name, f.range.len(), date_label(f.date)))
+            .enumerate()
+            .map(|(k, f)| format!("{}:{}:{}", f.name, self.folder_size(k), date_label(f.date)))
             .collect();
         let sections: Vec<String> = self
             .sections
@@ -5942,7 +5970,7 @@ impl Gallery {
         let todo: Vec<usize> = order
             .into_iter()
             .map(|p| self.shown[p])
-            .filter(|&i| matches!(self.slots[i], Slot::Empty))
+            .filter(|&i| matches!(self.slots[i], Slot::Empty) && !self.unloadable[i])
             .collect();
         for &i in &todo {
             self.slots[i] = Slot::Pending;
@@ -5962,7 +5990,7 @@ impl Gallery {
         let todo: Vec<usize> = around
             .clone()
             .map(|q| self.shown[q])
-            .filter(|&i| matches!(self.slots[i], Slot::Empty))
+            .filter(|&i| matches!(self.slots[i], Slot::Empty) && !self.unloadable[i])
             .collect();
         if todo.is_empty() {
             return;
@@ -5993,7 +6021,9 @@ impl Gallery {
         let keep = self.covering(self.wanted());
         let centre = (keep.start + keep.end) / 2;
         let mut far: Vec<usize> = (0..self.slots.len())
-            .filter(|i| !keep.contains(i) && matches!(self.slots[*i], Slot::Ready(_)))
+            .filter(|&i| {
+                !keep.contains(&i) && !self.unloadable[i] && matches!(self.slots[i], Slot::Ready(_))
+            })
             .collect();
         far.sort_by_key(|&i| std::cmp::Reverse(i.abs_diff(centre)));
         for i in far.into_iter().take(self.ready - THUMB_BUDGET) {
@@ -6148,7 +6178,7 @@ impl CellSource for Gallery {
             return SectionHeader::default();
         };
         let folder = &self.folders[f];
-        let total = self.library_count(folder.range.clone());
+        let total = self.folder_library_count(f);
         let count = self.count_of(n, total);
         let action = |label, glyph, why| HeaderAction { label, glyph, why };
         // Collage, Movie and Save have no icon in fotella's set, so they
@@ -10253,8 +10283,8 @@ mod tests {
 
     /// B1 and E2: Select All is bound and live; Cmd+A selects every photo
     /// the grid shows, which a search narrows, and the grid outlines each.
-    /// In the Edit screen it is disabled with its reason. Invert Selection
-    /// stays unbound and disabled with its own reason.
+    /// In the Edit screen it is disabled with its reason.
+    /// Invert Selection is bound too, and off in the Edit screen with its reason.
     #[test]
     fn select_all_selects_every_shown_photo() {
         let mut g = menu_gallery(12);
@@ -10293,8 +10323,8 @@ mod tests {
         assert!(on.is_none());
         assert_eq!(why, "Go back to the library first");
         let (_, on, why) = g.command(commands::Cmd::InvertSelection);
-        assert!(on.is_none() && !commands::command_row(commands::Cmd::InvertSelection).bound);
-        assert_eq!(why, "Inverting the selection is not built yet");
+        assert!(on.is_none() && commands::command_row(commands::Cmd::InvertSelection).bound);
+        assert_eq!(why, "Go back to the library first");
         // Every unbound row is disabled whatever the state.
         for c in commands::COMMANDS.iter().filter(|c| !c.bound) {
             assert!(
@@ -11456,7 +11486,7 @@ mod tests {
             .collect();
         assert_eq!(listed, bound);
         assert!(listed.contains(&"Undo") && listed.contains(&"Select All"));
-        assert!(!listed.contains(&"Invert Selection"));
+        assert!(listed.contains(&"Invert Selection"));
 
         // The window is modal: other shortcuts wait, and Escape closes it.
         let _ = g.update(press(Key::Named(Named::F10), false));
@@ -11507,6 +11537,32 @@ mod tests {
         albums: std::sync::Mutex<Vec<(crate::metadata::AlbumInfo, Vec<PathBuf>)>>,
         /// With this set every album write is refused.
         album_fail: std::sync::atomic::AtomicBool,
+        /// Every move and copy asked, in order: ("move" or "copy", photo, folder).
+        transfers: std::sync::Mutex<Vec<(&'static str, PathBuf, PathBuf)>>,
+        /// A file name every move and copy refuses.
+        refuse: std::sync::Mutex<Option<String>>,
+    }
+
+    impl MemMeta {
+        fn transfer(
+            &self,
+            kind: &'static str,
+            photo: &std::path::Path,
+            folder: &std::path::Path,
+        ) -> Result<PathBuf, String> {
+            let name = photo.file_name().unwrap_or_default().to_owned();
+            if self.refuse.lock().unwrap().as_deref() == Some(name.to_string_lossy().as_ref()) {
+                return Err("a file of that name is already there".into());
+            }
+            if photo.parent() == Some(folder) {
+                return Err("it is already in that folder".into());
+            }
+            self.transfers
+                .lock()
+                .unwrap()
+                .push((kind, photo.to_path_buf(), folder.to_path_buf()));
+            Ok(folder.join(name))
+        }
     }
 
     impl MemMeta {
@@ -11556,8 +11612,17 @@ mod tests {
         }
 
         fn matching(&self, filter: MetaFilter) -> Result<Option<Vec<PathBuf>>, String> {
-            // The index knows every photo, stored or not.
+            // The index knows every photo, stored or not, and every copy
+            // the store made.
             let map = self.map.lock().unwrap();
+            let copies: Vec<PathBuf> = self
+                .transfers
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(kind, _, _)| *kind == "copy")
+                .map(|(_, p, f)| f.join(p.file_name().unwrap_or_default()))
+                .collect();
             Ok(Some(
                 [
                     "/lib/A/a1.jpg",
@@ -11567,6 +11632,7 @@ mod tests {
                 ]
                 .iter()
                 .map(PathBuf::from)
+                .chain(copies)
                 .filter(|p| filter.admits(&map.get(p).cloned().unwrap_or_default()))
                 .collect(),
             ))
@@ -11629,6 +11695,22 @@ mod tests {
                 }
             }
             self.found.lock().unwrap().clone().unwrap_or(Ok(None))
+        }
+
+        fn move_photo(
+            &self,
+            photo: &std::path::Path,
+            folder: &std::path::Path,
+        ) -> Result<PathBuf, String> {
+            self.transfer("move", photo, folder)
+        }
+
+        fn copy_photo(
+            &self,
+            photo: &std::path::Path,
+            folder: &std::path::Path,
+        ) -> Result<PathBuf, String> {
+            self.transfer("copy", photo, folder)
         }
 
         fn capture_order(&self) -> Result<Option<Vec<PathBuf>>, String> {
@@ -11950,6 +12032,213 @@ mod tests {
         g.lightbox
             .as_ref()
             .map_or(g.status.clone(), |lb| lb.status.clone())
+    }
+
+    /// The entries a folder's grid section shows, in display order.
+    fn section_of(g: &Gallery, f: usize) -> Vec<usize> {
+        g.shown
+            .iter()
+            .copied()
+            .filter(|&i| g.folder_of[i] == f)
+            .collect()
+    }
+
+    #[test]
+    fn invert_selection_flips_one_all_and_none() {
+        let mut g = menu_gallery(4);
+        // One selected: every other shown photo.
+        g.select(1);
+        let _ = g.update(Message::InvertSelection);
+        assert_eq!(g.selected_set(), vec![0, 2, 3]);
+        assert_eq!((g.selected, g.anchor), (Some(0), Some(0)));
+        // All selected: nothing.
+        let _ = g.update(Message::SelectAll);
+        let _ = g.update(Message::InvertSelection);
+        assert_eq!((g.selected, g.selection.clone()), (None, Vec::new()));
+        // Nothing selected: every shown photo.
+        let _ = g.update(Message::InvertSelection);
+        assert_eq!(g.selected_set(), vec![0, 1, 2, 3]);
+        assert_eq!(g.selected, Some(0));
+    }
+
+    #[test]
+    fn invert_selection_respects_the_search() {
+        let mut g = menu_gallery(12);
+        let _ = g.update(Message::Search("1".into()));
+        assert_eq!(g.shown, vec![1, 10, 11]);
+        g.select(10);
+        let _ = g.update(Message::InvertSelection);
+        assert_eq!(g.selected_set(), vec![1, 11]);
+        assert_eq!(g.selected, Some(1), "focus is the first in display order");
+    }
+
+    #[test]
+    fn cut_then_paste_moves_the_photo_into_the_folder() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store.clone());
+        g.meta[0] = Some(PhotoMeta {
+            caption: "held".into(),
+            ..Default::default()
+        });
+        g.focus(0);
+        let _ = g.update(chord("x", false));
+        assert_eq!(g.status, "1 photo cut");
+        assert_eq!(section_of(&g, 0), vec![0, 1], "cutting removes nothing");
+        g.focus(2);
+        let _ = g.update(chord("v", false));
+        assert_eq!(
+            store.transfers.lock().unwrap().clone(),
+            vec![(
+                "move",
+                PathBuf::from("/lib/A/a1.jpg"),
+                PathBuf::from("/lib/B")
+            )]
+        );
+        assert_eq!(g.config.entries[0].path, PathBuf::from("/lib/B/a1.jpg"));
+        assert_eq!(section_of(&g, 0), vec![1], "A's group shrinks");
+        assert_eq!(section_of(&g, 1), vec![2, 3, 0], "it sits last in B");
+        assert_eq!(g.sections, vec![(0, 1), (1, 3)]);
+        assert_eq!(g.folder_library_count(1), 3);
+        assert_eq!(g.clipboard, None, "a cut paste clears the clipboard");
+        assert_eq!(g.meta[0].as_ref().unwrap().caption, "held");
+        assert!(g.unloadable[0]);
+        assert_eq!(g.status, "Moved 1 photo to B");
+    }
+
+    #[test]
+    fn copy_then_paste_adds_a_photo_and_keeps_the_clipboard() {
+        let store = Arc::new(MemMeta::default());
+        store.put(
+            "/lib/B/a1.jpg",
+            PhotoMeta {
+                caption: "copied".into(),
+                ..Default::default()
+            },
+        );
+        let mut g = meta_gallery(store.clone());
+        g.focus(0);
+        let _ = g.update(chord("c", false));
+        assert_eq!(g.status, "1 photo copied");
+        g.focus(3);
+        let _ = g.update(chord("v", false));
+        assert_eq!(g.config.entries.len(), 5);
+        assert_eq!(g.config.entries[4].path, PathBuf::from("/lib/B/a1.jpg"));
+        assert_eq!(g.config.entries[0].path, PathBuf::from("/lib/A/a1.jpg"));
+        assert_eq!(section_of(&g, 0), vec![0, 1], "the source stays");
+        assert_eq!(section_of(&g, 1), vec![2, 3, 4]);
+        assert_eq!(g.meta[4].as_ref().unwrap().caption, "copied");
+        assert_eq!(
+            g.clipboard.as_ref().map(|c| c.photos.clone()),
+            Some(vec![PathBuf::from("/lib/A/a1.jpg")]),
+            "a copy paste keeps the clipboard"
+        );
+        assert_eq!(store.transfers.lock().unwrap()[0].0, "copy");
+    }
+
+    #[test]
+    fn paste_stops_at_the_first_refusal() {
+        let store = Arc::new(MemMeta::default());
+        *store.refuse.lock().unwrap() = Some("a2.jpg".into());
+        let mut g = meta_gallery(store.clone());
+        g.focus(0);
+        g.selection = vec![0, 1];
+        let _ = g.update(Message::Cut);
+        assert_eq!(g.status, "2 photos cut");
+        g.focus(2);
+        let _ = g.update(Message::Paste);
+        assert_eq!(g.config.entries[0].path, PathBuf::from("/lib/B/a1.jpg"));
+        assert_eq!(g.config.entries[1].path, PathBuf::from("/lib/A/a2.jpg"));
+        assert_eq!(section_of(&g, 0), vec![1]);
+        assert_eq!(
+            g.status,
+            "Moved 1 of 2; a2.jpg: a file of that name is already there"
+        );
+    }
+
+    #[test]
+    fn paste_into_the_own_folder_shows_the_store_refusal() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store.clone());
+        g.focus(0);
+        let _ = g.update(Message::Cut);
+        g.focus(1);
+        let _ = g.update(Message::Paste);
+        assert_eq!(
+            g.status,
+            "Moved 0 of 1; a1.jpg: it is already in that folder"
+        );
+        assert_eq!(g.config.entries[0].path, PathBuf::from("/lib/A/a1.jpg"));
+    }
+
+    #[test]
+    fn paste_and_the_clipboard_commands_say_why_they_are_off() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store);
+        g.focus(0);
+        let (_, on, why) = g.command(commands::Cmd::Paste);
+        assert!(on.is_none());
+        assert_eq!(why, "Nothing to paste: cut or copy photos first");
+        let _ = g.update(Message::CopyPhotos);
+        let _ = g.update(Message::Deselect);
+        let (_, on, why) = g.command(commands::Cmd::Paste);
+        assert!(on.is_none());
+        assert_eq!(why, "Select a photo in the folder to paste into");
+        let (_, on, why) = g.command(commands::Cmd::Cut);
+        assert!(on.is_none());
+        assert_eq!(why, "Select a photo first");
+        let _ = g.open(0);
+        for c in [
+            commands::Cmd::Cut,
+            commands::Cmd::Copy,
+            commands::Cmd::Paste,
+            commands::Cmd::InvertSelection,
+        ] {
+            let (_, on, why) = g.command(c);
+            assert!(on.is_none(), "{c:?} is off in the Edit screen");
+            assert_eq!(why, "Go back to the library first");
+        }
+    }
+
+    #[test]
+    fn the_edit_menu_lists_the_clipboard_commands_enabled() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store);
+        g.focus(0);
+        g.selection = vec![0, 1];
+        let (on, _) = menu_item(&g, MenuId::Edit, "Cut (2 photos)");
+        assert!(matches!(on, Some(Message::Cut)));
+        let (on, _) = menu_item(&g, MenuId::Edit, "Copy (2 photos)");
+        assert!(matches!(on, Some(Message::CopyPhotos)));
+        let (on, _) = menu_item(&g, MenuId::Edit, "Invert Selection");
+        assert!(matches!(on, Some(Message::InvertSelection)));
+        let _ = g.update(Message::CopyPhotos);
+        let (on, _) = menu_item(&g, MenuId::Edit, "Paste (2 photos)");
+        assert!(matches!(on, Some(Message::Paste)));
+    }
+
+    #[test]
+    fn clipboard_and_invert_shortcuts_dispatch_through_the_key_handler() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store.clone());
+        g.focus(0);
+        let _ = g.update(chord("i", false));
+        assert_eq!(g.selected_set(), vec![1, 2, 3], "Cmd+I inverts");
+        let _ = g.update(chord("c", false));
+        assert_eq!(
+            g.clipboard.as_ref().unwrap().mode,
+            clipboard::ClipMode::Copy
+        );
+        let _ = g.update(chord("x", false));
+        assert_eq!(g.clipboard.as_ref().unwrap().mode, clipboard::ClipMode::Cut);
+        assert_eq!(g.clipboard.as_ref().unwrap().photos.len(), 3);
+        g.select(0);
+        let _ = g.update(chord("v", false));
+        // The store is asked, and refuses a2.jpg, already in A.
+        assert_eq!(
+            g.status,
+            "Moved 0 of 3; a2.jpg: it is already in that folder"
+        );
+        assert_eq!(g.clipboard, None);
     }
 
     #[test]

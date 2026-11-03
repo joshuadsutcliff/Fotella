@@ -16,12 +16,14 @@ use std::sync::Mutex;
 use fotella_catalog::authority::{
     KEY_CAPTION, KEY_CAPTURE_DATE, KEY_HIDDEN, KEY_KEYWORDS, KEY_STAR,
 };
+use fotella_catalog::ScannedPhoto;
 use fotella_catalog::{
     normalise_capture_date, CatalogIndex, DurableMetadata, HiddenFilter, LosslessIni, PhotoRow,
     Query, SortKey,
 };
 use fotella_edit::{
-    clear_metadata, edit_section, read_metadata, seed_metadata_from_legacy, write_metadata,
+    clear_metadata, copy_records, edit_section, move_records, read_metadata,
+    seed_metadata_from_legacy, write_metadata,
 };
 use fotella_ui::metadata::{
     AlbumInfo, CaptureDate, CaptureSource, MetaField, MetaFilter, MetadataStore, PhotoMeta,
@@ -294,6 +296,71 @@ impl SidecarMetadata {
     }
 }
 
+/// What the shared refusal checks of a move or a copy settled on.
+struct Transfer {
+    name: String,
+    src_folder: PathBuf,
+    dest: PathBuf,
+}
+
+/// Canonical form of `p` when it resolves, else `p` as given.
+fn canon(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+}
+
+impl SidecarMetadata {
+    /// Every refusal check shared by a move and a copy, in order, before any
+    /// write. `verb` names the operation in the messages.
+    fn check_transfer(&self, photo: &Path, folder: &Path, verb: &str) -> Result<Transfer, String> {
+        let (src_folder, name) = folder_and_name(photo)?;
+        if canon(src_folder) == canon(folder) {
+            return Err(format!("{name} is already in {}", folder.display()));
+        }
+        if !folder.is_dir() {
+            return Err(format!(
+                "cannot {verb} {name}: {} is not an existing folder",
+                folder.display()
+            ));
+        }
+        if !std::fs::metadata(photo)
+            .map(|m| m.is_file())
+            .unwrap_or(false)
+        {
+            return Err(format!(
+                "cannot {verb} {name}: {} is not an existing file",
+                photo.display()
+            ));
+        }
+        let dest = folder.join(name);
+        if std::fs::symlink_metadata(&dest).is_ok() {
+            return Err(format!(
+                "cannot {verb} {name}: {} already exists",
+                dest.display()
+            ));
+        }
+        Ok(Transfer {
+            name: name.to_string(),
+            src_folder: src_folder.to_path_buf(),
+            dest,
+        })
+    }
+
+    fn require_unindexed(&self, t: &Transfer, verb: &str) -> Result<(), String> {
+        let existing = self
+            .lock()
+            .id_for(&t.dest)
+            .map_err(|e| format!("{}: {e}", t.dest.display()))?;
+        if existing.is_some() {
+            return Err(format!(
+                "cannot {verb} {}: {} already has a row in the library index",
+                t.name,
+                t.dest.display()
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl MetadataStore for SidecarMetadata {
     fn load(&self, photo: &Path) -> Result<PhotoMeta, String> {
         let m = self.read(photo)?;
@@ -485,5 +552,119 @@ impl MetadataStore for SidecarMetadata {
         };
         SidecarMetadata::clear(self, photo, &[key])?;
         self.load(photo)
+    }
+
+    /// Move the photo into `folder`. Four things are touched, in this order:
+    /// the image file (a no-overwrite hard link, then removal of the old
+    /// name), the destination `.fotella.ini` (published first, so a crash
+    /// between the two sidecar writes duplicates the records rather than
+    /// losing them), the source `.fotella.ini` (sections removed), and the
+    /// index row (`move_path` keeps the row id, then the row is reprojected
+    /// from the destination sidecar). Every refusal is checked before any
+    /// write. If removing the old name fails after the link, the new link is
+    /// removed (best effort) and the move is refused. A failure at any later
+    /// step returns `Err` naming the step and leaves what was done in place:
+    /// crash recovery is out of scope here and belongs to Phase 2 increment 6.
+    /// The legacy INI is never opened for write.
+    fn move_photo(&self, photo: &Path, folder: &Path) -> Result<PathBuf, String> {
+        let t = self.check_transfer(photo, folder, "move")?;
+        let mut src_ini = load_sidecar(&t.src_folder)?;
+        let mut dst_ini = load_sidecar(folder)?;
+        let dst_before = dst_ini.to_string_lossless();
+        let mut src_next = src_ini.clone();
+        let mut dst_next = dst_ini.clone();
+        move_records(&mut src_next, &mut dst_next, &t.name, &t.name)
+            .map_err(|e| format!("cannot move {}: {e}", t.name))?;
+        self.require_unindexed(&t, "move")?;
+        let indexed = self.photo(photo)?.is_some();
+        if !indexed {
+            return Err(format!("{} is not in the library index", t.name));
+        }
+        let carried = dst_next.to_string_lossless() != dst_before;
+        src_ini = src_next;
+        dst_ini = dst_next;
+
+        // Step 1: the image file, never overwriting.
+        std::fs::hard_link(photo, &t.dest).map_err(|e| format!("cannot move {}: {e}", t.name))?;
+        if let Err(e) = std::fs::remove_file(photo) {
+            let _ = std::fs::remove_file(&t.dest);
+            return Err(format!(
+                "cannot move {}: removing the old name failed: {e}",
+                t.name
+            ));
+        }
+        // Steps 2 and 3: destination sidecar first, then the source.
+        if carried {
+            publish(&folder.join(FOTELLA_SIDECAR), &dst_ini.to_string_lossless())
+                .map_err(|e| format!("{}: destination sidecar step failed: {e}", t.name))?;
+            if t.src_folder.join(FOTELLA_SIDECAR).exists() {
+                publish(
+                    &t.src_folder.join(FOTELLA_SIDECAR),
+                    &src_ini.to_string_lossless(),
+                )
+                .map_err(|e| format!("{}: source sidecar step failed: {e}", t.name))?;
+            }
+        }
+        // Step 4: the index row.
+        self.lock()
+            .move_path(photo, &t.dest)
+            .map_err(|e| format!("{}: index step failed: {e}", t.name))?;
+        let legacy = self.load_legacy(folder);
+        self.project_one(&t.dest, &dst_ini, legacy.as_ref(), &t.name)
+            .map_err(|e| format!("{}: reprojection step failed: {e}", t.name))?;
+        Ok(t.dest)
+    }
+
+    /// Copy the photo into `folder` under the same name. A copy is a new
+    /// identity: it gets its own index row, and undo and redo history are not
+    /// carried. The source file, sidecar and row are untouched. Order: the
+    /// bytes (create-new, never overwriting, synced), the destination sidecar
+    /// when any section was carried, then the new row and its projection.
+    fn copy_photo(&self, photo: &Path, folder: &Path) -> Result<PathBuf, String> {
+        let t = self.check_transfer(photo, folder, "copy")?;
+        let src_ini = load_sidecar(&t.src_folder)?;
+        let mut dst_ini = load_sidecar(folder)?;
+        let dst_before = dst_ini.to_string_lossless();
+        copy_records(&src_ini, &mut dst_ini, &t.name, &t.name)
+            .map_err(|e| format!("cannot copy {}: {e}", t.name))?;
+        self.require_unindexed(&t, "copy")?;
+        let carried = dst_ini.to_string_lossless() != dst_before;
+
+        let copy_bytes = || -> std::io::Result<()> {
+            let mut from = std::fs::File::open(photo)?;
+            let mut to = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&t.dest)?;
+            std::io::copy(&mut from, &mut to)?;
+            to.sync_all()
+        };
+        if let Err(e) = copy_bytes() {
+            return Err(format!("cannot copy {}: {e}", t.name));
+        }
+        if carried {
+            publish(&folder.join(FOTELLA_SIDECAR), &dst_ini.to_string_lossless())
+                .map_err(|e| format!("{}: destination sidecar step failed: {e}", t.name))?;
+        }
+        let meta = std::fs::metadata(&t.dest)
+            .map_err(|e| format!("{}: index step failed: {e}", t.name))?;
+        let extension = t
+            .dest
+            .extension()
+            .and_then(|x| x.to_str())
+            .unwrap_or_default()
+            .to_lowercase();
+        self.lock()
+            .upsert(&ScannedPhoto {
+                path: t.dest.clone(),
+                size: meta.len(),
+                modified: meta.modified().ok(),
+                extension,
+            })
+            .map_err(|e| format!("{}: index step failed: {e}", t.name))?;
+        let legacy = self.load_legacy(folder);
+        self.project_one(&t.dest, &dst_ini, legacy.as_ref(), &t.name)
+            .map_err(|e| format!("{}: reprojection step failed: {e}", t.name))?;
+        Ok(t.dest)
     }
 }

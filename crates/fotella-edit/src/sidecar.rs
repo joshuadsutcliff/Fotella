@@ -923,6 +923,22 @@ pub fn move_records(
     Ok(())
 }
 
+/// Carry the `fotella.edit:<from>` and `fotella.meta:<from>` sections of `src`
+/// (and the `grainfold.edit:<from>` spelling, written under the current prefix)
+/// into `dst` as `<to>`, keys and values in original order. `src` is left
+/// unchanged. Undo and redo history is not copied: a copy starts a new history.
+///
+/// If any record section for `to` (any kind `move_records` carries, either
+/// spelling) already exists in `dst`, nothing is changed and
+/// [`EditError::RecordsExist`] is returned.
+pub fn copy_records(src: &LosslessIni, dst: &mut LosslessIni, from: &str, to: &str) -> Result<()> {
+    ensure_destination_free(dst, to)?;
+    let mut carried = collect_records(src, from);
+    carried.retain(|(prefix, _)| *prefix == EDIT_SECTION_PREFIX || *prefix == META_SECTION_PREFIX);
+    write_carried(dst, to, carried);
+    Ok(())
+}
+
 /// [`move_records`] within one document (a rename inside a folder). A move onto
 /// the same name is a no-op.
 pub fn move_records_within(ini: &mut LosslessIni, from: &str, to: &str) -> Result<()> {
@@ -1284,6 +1300,62 @@ mod tests {
             Err(EditError::RecordsExist { .. })
         ));
         assert_eq!(ini.to_string_lossless(), both);
+    }
+
+    #[test]
+    fn copy_carries_edit_and_meta_in_order_and_leaves_src_alone() {
+        let src_text = format!("{RECORDS}[grainfold.edit:c.jpg]\nzoom=2\n");
+        let src = LosslessIni::parse(&src_text);
+        let mut dst = LosslessIni::parse("[c.jpg]\nx=1\n");
+        let before = src.to_string_lossless();
+        copy_records(&src, &mut dst, "a.jpg", "b.jpg").unwrap();
+        assert_eq!(src.to_string_lossless(), before);
+        assert_eq!(
+            entries(&dst, "fotella.edit:b.jpg"),
+            vec![
+                ("exposure".to_string(), "0.5".to_string()),
+                ("zed".to_string(), "1".to_string())
+            ]
+        );
+        assert_eq!(
+            entries(&dst, "fotella.meta:b.jpg"),
+            vec![
+                ("star".to_string(), "yes".to_string()),
+                ("mystery".to_string(), "1".to_string()),
+                ("star.seed".to_string(), "yes".to_string())
+            ]
+        );
+        assert!(dst.section("fotella.undo:b.jpg").is_none());
+        assert!(dst.section("fotella.redo:b.jpg").is_none());
+        assert_eq!(
+            entries(&dst, "c.jpg"),
+            vec![("x".to_string(), "1".to_string())]
+        );
+
+        // The legacy spelling is written under the current prefix.
+        copy_records(&src, &mut dst, "c.jpg", "d.jpg").unwrap();
+        assert_eq!(
+            entries(&dst, "fotella.edit:d.jpg"),
+            vec![("zoom".to_string(), "2".to_string())]
+        );
+        assert!(dst.section("grainfold.edit:d.jpg").is_none());
+        assert_eq!(src.to_string_lossless(), before);
+    }
+
+    #[test]
+    fn copy_refuses_when_any_destination_record_exists() {
+        for dst_text in [
+            "[fotella.meta:b.jpg]\nstar=no\n",
+            "[fotella.undo:b.jpg]\nk=1\n",
+            "[grainfold.edit:b.jpg]\nzoom=1\n",
+        ] {
+            let src = LosslessIni::parse(RECORDS);
+            let mut dst = LosslessIni::parse(dst_text);
+            let err = copy_records(&src, &mut dst, "a.jpg", "b.jpg").unwrap_err();
+            assert!(matches!(err, EditError::RecordsExist { .. }), "{dst_text}");
+            assert_eq!(dst.to_string_lossless(), dst_text);
+            assert_eq!(src.to_string_lossless(), RECORDS);
+        }
     }
 
     /// Reachable only from inside the crate: the strip mark on a v2 record.

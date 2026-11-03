@@ -835,7 +835,7 @@ impl Gallery {
         if !self.collapsed[0] {
             for (f, folder) in self.folders.iter().enumerate() {
                 // The count always shows; only the name is cut to make room.
-                let count = format!(" ({})", folder.range.len());
+                let count = format!(" ({})", self.folder_size(f));
                 let full = format!("{}{count}", folder.name);
                 let cut = Metrics::ellipsize(
                     &folder.name,

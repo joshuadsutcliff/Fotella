@@ -30,7 +30,8 @@ use fotella_catalog::{
     PhotoRow, Provenance, Query, Scanner, SortKey, Step, SCHEMA_VERSION, SEEDABLE_KEYS,
 };
 use fotella_edit::{
-    move_records, read_metadata, seed_metadata_from_legacy, write_metadata, MetadataRead,
+    edit_section, move_records, read_metadata, seed_metadata_from_legacy, write_metadata,
+    MetadataRead,
 };
 use fotella_ui::metadata::{CaptureSource, MetaField, MetaFilter, MetadataStore, SearchQuery};
 
@@ -948,22 +949,15 @@ fn album_membership_survives_a_move() {
     assert_eq!(found(&store, "", Some(&album.token)), vec![b.clone()]);
     assert_legacy_untouched(&dir);
 
-    // Move b.jpg with its records, as the existing move test does.
-    let mut index = store.into_index();
+    // Move b.jpg through the store: file, records and index row together.
     let moved = dir.join("moved");
     std::fs::create_dir_all(&moved).unwrap();
-    std::fs::rename(dir.join("b.jpg"), moved.join("b.jpg")).unwrap();
-    let mut src = load_sidecar(&dir);
-    let mut dst = load_sidecar(&moved);
-    move_records(&mut src, &mut dst, "b.jpg", "b.jpg").unwrap();
-    save_sidecar(&dir, &src);
-    save_sidecar(&moved, &dst);
-    assert!(index
-        .move_path(dir.join("b.jpg"), moved.join("b.jpg"))
-        .unwrap());
-    drop(index);
+    let new_b = store.move_photo(&b, &moved).unwrap();
+    assert_eq!(new_b, moved.join("b.jpg"));
+    assert!(!b.exists());
+    assert_eq!(found(&store, "", Some(&album.token)), vec![new_b.clone()]);
+    drop(store.into_index());
 
-    let new_b = moved.join("b.jpg");
     let all = vec![a.clone(), new_b.clone()];
     let store = open_album_store(&fx, &[&dir, &moved], &all);
     assert_eq!(found(&store, "", Some(&album.token)), vec![new_b.clone()]);
@@ -985,6 +979,230 @@ fn album_membership_survives_a_move() {
         0
     );
     assert_legacy_untouched(&dir);
+
+    drop(store);
+    fx.cleanup();
+}
+
+/// Everything the move tests set on `b.jpg`: star, caption, keywords, hidden,
+/// a capture date override, an album, and an edit section in the sidecar.
+fn decorate_b(store: &SidecarMetadata, dir: &Path, b: &Path) -> String {
+    let mut m = store.load(b).unwrap();
+    m.star = true;
+    store.save(b, MetaField::Star, &m).unwrap();
+    m.caption = "Quay at noon".to_string();
+    store.save(b, MetaField::Caption, &m).unwrap();
+    m.keywords = vec!["boat".to_string(), "sea".to_string()];
+    store.save(b, MetaField::Keywords, &m).unwrap();
+    m.hidden = true;
+    store.save(b, MetaField::Hidden, &m).unwrap();
+    store.set_capture_date(b, "2019-05-06 07:08").unwrap();
+    let album = store.create_album("Carried", "").unwrap();
+    store.add_to_album(b, &album.token).unwrap();
+    // Setup, not the operation under test: an edit section for b.jpg.
+    let mut ini = load_sidecar(dir);
+    ini.set(&edit_section("b.jpg"), "exposure", "0.5");
+    ini.set("fotella.undo:b.jpg", "step1", "x");
+    save_sidecar(dir, &ini);
+    album.token
+}
+
+fn bytes_of(p: &Path) -> Option<Vec<u8>> {
+    std::fs::read(p).ok()
+}
+
+#[test]
+fn move_through_the_app_store_keeps_every_value() {
+    let fx = Fixture::new("move-keeps");
+    let dir = fx.photos.clone();
+    let moved = dir.join("moved");
+    std::fs::create_dir_all(&moved).unwrap();
+    let a = write_file(&dir, "a.jpg", b"photo a bytes");
+    let b = write_file(&dir, "b.jpg", b"photo b bytes");
+    write_file(&dir, LEGACY_FILE, LEGACY.as_bytes());
+    write_file(&moved, LEGACY_FILE, LEGACY.as_bytes());
+    let all = vec![a.clone(), b.clone()];
+
+    let store = open_album_store(&fx, &[&dir, &moved], &all);
+    let token = decorate_b(&store, &dir, &b);
+    let before = store.load(&b).unwrap();
+    assert!(before.star && before.hidden);
+    let cap = before.capture.clone().unwrap();
+    assert_eq!(
+        (cap.value.as_str(), cap.source),
+        ("2019-05-06T07:08:00", CaptureSource::Fotella)
+    );
+    let members_before = store
+        .albums()
+        .unwrap()
+        .iter()
+        .find(|i| i.token == token)
+        .unwrap()
+        .members;
+    assert_eq!(found(&store, "Quay", None), vec![b.clone()]);
+    let a_section_before = load_sidecar(&dir)
+        .section("fotella.meta:a.jpg")
+        .map(|s| format!("{:?}", s.entries()));
+    let id_before = store.photo(&b).unwrap().unwrap().id;
+
+    let new_b = store.move_photo(&b, &moved).unwrap();
+    assert_eq!(new_b, moved.join("b.jpg"));
+    assert!(!b.exists() && new_b.exists());
+    assert_eq!(std::fs::read(&new_b).unwrap(), b"photo b bytes");
+    assert_eq!(store.load(&new_b).unwrap(), before);
+    let cap = store.load(&new_b).unwrap().capture.unwrap();
+    assert_eq!(
+        (cap.value.as_str(), cap.source),
+        ("2019-05-06T07:08:00", CaptureSource::Fotella)
+    );
+    assert_eq!(found(&store, "", Some(&token)), vec![new_b.clone()]);
+    assert_eq!(found(&store, "Quay", None), vec![new_b.clone()]);
+    let members_after = store
+        .albums()
+        .unwrap()
+        .iter()
+        .find(|i| i.token == token)
+        .unwrap()
+        .members;
+    assert_eq!(members_after, members_before);
+
+    let dst = load_sidecar(&moved);
+    assert!(dst.section("fotella.meta:b.jpg").is_some());
+    assert!(dst.section("fotella.edit:b.jpg").is_some());
+    assert!(dst.section("fotella.undo:b.jpg").is_some());
+    let src = load_sidecar(&dir);
+    for kind in ["meta", "edit", "undo", "redo"] {
+        assert!(src.section(&format!("fotella.{kind}:b.jpg")).is_none());
+    }
+    assert_eq!(
+        src.section("fotella.meta:a.jpg")
+            .map(|s| format!("{:?}", s.entries())),
+        a_section_before
+    );
+    assert_legacy_untouched(&dir);
+    assert_legacy_untouched(&moved);
+
+    // Same row id through a fresh read of the index.
+    let index = store.into_index();
+    assert_eq!(index.id_for(&new_b).unwrap(), Some(id_before));
+    assert_eq!(index.id_for(&b).unwrap(), None);
+    drop(index);
+
+    // Reopen over both folders.
+    let all = vec![a.clone(), new_b.clone()];
+    let store = open_album_store(&fx, &[&dir, &moved], &all);
+    assert_eq!(store.load(&new_b).unwrap(), before);
+    assert_eq!(found(&store, "", Some(&token)), vec![new_b.clone()]);
+    assert_legacy_untouched(&dir);
+    assert_legacy_untouched(&moved);
+    drop(store);
+    fx.cleanup();
+}
+
+#[test]
+fn move_into_an_occupied_destination_changes_nothing() {
+    let fx = Fixture::new("move-refused");
+    let dir = fx.photos.clone();
+    let moved = dir.join("moved");
+    std::fs::create_dir_all(&moved).unwrap();
+    let a = write_file(&dir, "a.jpg", b"photo a bytes");
+    let b = write_file(&dir, "b.jpg", b"photo b bytes");
+    write_file(&dir, LEGACY_FILE, LEGACY.as_bytes());
+    let all = vec![a.clone(), b.clone()];
+    let store = open_album_store(&fx, &[&dir, &moved], &all);
+    decorate_b(&store, &dir, &b);
+    let new_b = moved.join("b.jpg");
+
+    let src_sidecar = dir.join(FOTELLA_SIDECAR);
+    let dst_sidecar = moved.join(FOTELLA_SIDECAR);
+    let snap = |store: &SidecarMetadata| {
+        (
+            bytes_of(&b),
+            bytes_of(&new_b),
+            bytes_of(&src_sidecar),
+            bytes_of(&dst_sidecar),
+            store.photo(&b).unwrap().map(|r| r.id),
+            store.photo(&new_b).unwrap().map(|r| r.id),
+        )
+    };
+
+    // (1) A file already sits at the destination.
+    write_file(&moved, "b.jpg", b"squatter");
+    let before = snap(&store);
+    assert!(store.move_photo(&b, &moved).is_err());
+    assert_eq!(snap(&store), before);
+    assert!(before.4.is_some() && before.5.is_none());
+    std::fs::remove_file(&new_b).unwrap();
+
+    // (2) The destination sidecar already holds b.jpg's meta section.
+    let mut ini = load_sidecar(&moved);
+    ini.set("fotella.meta:b.jpg", "star", "yes");
+    save_sidecar(&moved, &ini);
+    let before = snap(&store);
+    assert!(before.1.is_none() && before.3.is_some());
+    let err = store.move_photo(&b, &moved).unwrap_err();
+    assert!(err.contains("b.jpg"), "{err}");
+    assert_eq!(snap(&store), before);
+
+    // (3) Moving into the photo's own folder.
+    let before = snap(&store);
+    let err = store.move_photo(&b, &dir).unwrap_err();
+    assert!(err.contains("already in"), "{err}");
+    assert_eq!(snap(&store), before);
+    assert_legacy_untouched(&dir);
+
+    drop(store);
+    fx.cleanup();
+}
+
+#[test]
+fn copy_through_the_app_store_carries_metadata_not_history() {
+    let fx = Fixture::new("copy-carries");
+    let dir = fx.photos.clone();
+    let other = fx.root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let a = write_file(&dir, "a.jpg", b"photo a bytes");
+    let b = write_file(&dir, "b.jpg", b"photo b bytes");
+    write_file(&dir, LEGACY_FILE, LEGACY.as_bytes());
+    write_file(&other, LEGACY_FILE, LEGACY.as_bytes());
+    let all = vec![a.clone(), b.clone()];
+    let store = open_album_store(&fx, &[&dir, &other], &all);
+    let token = decorate_b(&store, &dir, &b);
+    let before = store.load(&b).unwrap();
+    let src_bytes = bytes_of(&dir.join(FOTELLA_SIDECAR));
+    let src_id = store.photo(&b).unwrap().unwrap().id;
+
+    let copy = store.copy_photo(&b, &other).unwrap();
+    assert_eq!(copy, other.join("b.jpg"));
+    assert_eq!(std::fs::read(&copy).unwrap(), b"photo b bytes");
+    let got = store.load(&copy).unwrap();
+    assert_eq!(
+        (got.star, &got.caption, &got.keywords, got.hidden),
+        (
+            before.star,
+            &before.caption,
+            &before.keywords,
+            before.hidden
+        )
+    );
+    assert!(store.read(&copy).unwrap().albums.unwrap().contains(&token));
+    assert_eq!(store.load(&b).unwrap(), before);
+    assert_eq!(bytes_of(&dir.join(FOTELLA_SIDECAR)), src_bytes);
+    assert!(b.exists());
+    let copy_id = store.photo(&copy).unwrap().unwrap().id;
+    assert_ne!(copy_id, src_id);
+    assert_eq!(store.photo(&b).unwrap().unwrap().id, src_id);
+
+    let dst = load_sidecar(&other);
+    assert!(dst.section("fotella.meta:b.jpg").is_some());
+    assert!(dst.section("fotella.edit:b.jpg").is_some());
+    assert!(dst.section("fotella.undo:b.jpg").is_none());
+    assert!(dst.section("fotella.redo:b.jpg").is_none());
+    assert_legacy_untouched(&dir);
+    assert_legacy_untouched(&other);
+
+    // A second copy onto the same name is refused.
+    assert!(store.copy_photo(&b, &other).is_err());
 
     drop(store);
     fx.cleanup();

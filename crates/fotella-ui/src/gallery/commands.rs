@@ -221,15 +221,15 @@ pub(super) const COMMANDS: [Command; 27] = [
     row(Cmd::Quit, "Exit", &[cmd("q")], true, "File"),
     row(Cmd::Undo, "Undo", &[cmd("z")], true, "Edit"),
     row(Cmd::Redo, "Redo", &[cmd_shift("z"), cmd("y")], true, "Edit"),
-    row(Cmd::Cut, "Cut", &[cmd("x")], false, "Edit"),
-    row(Cmd::Copy, "Copy", &[cmd("c")], false, "Edit"),
-    row(Cmd::Paste, "Paste", &[cmd("v")], false, "Edit"),
+    row(Cmd::Cut, "Cut", &[cmd("x")], true, "Edit"),
+    row(Cmd::Copy, "Copy", &[cmd("c")], true, "Edit"),
+    row(Cmd::Paste, "Paste", &[cmd("v")], true, "Edit"),
     row(Cmd::SelectAll, "Select All", &[cmd("a")], true, "Edit"),
     row(
         Cmd::InvertSelection,
         "Invert Selection",
         &[cmd("i")],
-        false,
+        true,
         "Edit",
     ),
     row(
@@ -411,9 +411,45 @@ impl Gallery {
             Cmd::Save => off("Edits save themselves to the sidecar as you make them"),
             Cmd::Print => off("No print engine yet"),
             Cmd::Email => off(NO_WEB),
-            Cmd::Cut => off("Moving photos is not built yet"),
-            Cmd::Copy | Cmd::Paste => off("No clipboard support yet"),
-            Cmd::InvertSelection => off("Inverting the selection is not built yet"),
+            // The in-app clipboard: the targets' paths, nothing moves until
+            // Paste.
+            Cmd::Cut | Cmd::Copy => {
+                let targets = self.targets();
+                let label = counted(label, targets.len());
+                let why = if in_edit {
+                    "Go back to the library first"
+                } else {
+                    no_pick
+                };
+                let on = (!in_edit && !targets.is_empty()).then_some(if id == Cmd::Cut {
+                    Message::Cut
+                } else {
+                    Message::CopyPhotos
+                });
+                (label, on, why)
+            }
+            Cmd::Paste => {
+                let n = self.clipboard.as_ref().map_or(0, |c| c.photos.len());
+                let label = counted(label, n);
+                let why = if in_edit {
+                    "Go back to the library first"
+                } else if n == 0 {
+                    "Nothing to paste: cut or copy photos first"
+                } else {
+                    "Select a photo in the folder to paste into"
+                };
+                let on = (!in_edit && n > 0 && self.selected.is_some()).then_some(Message::Paste);
+                (label, on, why)
+            }
+            Cmd::InvertSelection => (
+                label,
+                (!in_edit && !self.shown.is_empty()).then_some(Message::InvertSelection),
+                if in_edit {
+                    "Go back to the library first"
+                } else {
+                    "No photos are showing"
+                },
+            ),
             Cmd::SelectAll => (
                 label,
                 (!in_edit && !self.shown.is_empty()).then_some(Message::SelectAll),
