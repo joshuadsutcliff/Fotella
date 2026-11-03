@@ -53,4 +53,4 @@ Run on sigmamini on 2026-11-03 by the conductor, on the bytes that were committe
 - No app run. Search, albums and the re-sort are verified by tests only.
 - Moving a photo is not yet done through the app store. The move test uses the increment 1 sequence (`move_records`, then `move_path`), which belongs to P2-I5.
 - The album book has no in-folder copy. Its backup is the application data directory.
-- Carried over from increment 3, still open: the production courtesy read still has no legacy file name, GPS is not derived from EXIF, the provenance-after-move rule is unresolved, and Linux, Windows and hosted CI have not been run.
+- Carried over from increment 3, still open: the production courtesy read still has no legacy file name, GPS is not derived from EXIF, the provenance-after-move rule is unresolved, and Linux, Windows and hosted CI have not been run. Courtesy read closed 2026-11-03 by ruling: deferred to 1.x, the production value stays None.
