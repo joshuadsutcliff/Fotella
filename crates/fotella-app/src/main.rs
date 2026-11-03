@@ -26,6 +26,7 @@
 //! be read is reported, here and in the Performance panel, and the defaults
 //! are used. `--workers` overrides the file's thread count for one run.
 
+mod albums;
 mod capabilities;
 mod capture;
 mod edits;
@@ -193,7 +194,11 @@ fn main() -> Result<()> {
     let t = Instant::now();
     let meta_index = CatalogIndex::open(&index_path)
         .with_context(|| format!("cannot open index {}", index_path.display()))?;
-    let meta_store = Arc::new(metadata::SidecarMetadata::new(meta_index, None));
+    // The album titles live beside the index database, in one file.
+    let meta_store = Arc::new(
+        metadata::SidecarMetadata::new(meta_index, None)
+            .with_album_book(index_path.with_file_name("fotella-albums.ini")),
+    );
     let meta_paths: Vec<PathBuf> = scanned.iter().map(|e| e.path.clone()).collect();
     let projection = meta_store
         .project_all(&meta_paths)

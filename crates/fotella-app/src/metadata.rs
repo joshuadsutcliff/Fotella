@@ -9,7 +9,7 @@
 //!
 //! The store also implements the UI's `MetadataStore` seam.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -24,9 +24,11 @@ use fotella_edit::{
     clear_metadata, edit_section, read_metadata, seed_metadata_from_legacy, write_metadata,
 };
 use fotella_ui::metadata::{
-    CaptureDate, CaptureSource, MetaField, MetaFilter, MetadataStore, PhotoMeta,
+    AlbumInfo, CaptureDate, CaptureSource, MetaField, MetaFilter, MetadataStore, PhotoMeta,
+    SearchQuery,
 };
 
+use crate::albums::{checked_title, AlbumBook};
 use crate::sidecar::{publish, read_optional, FOTELLA_SIDECAR};
 
 /// What [`SidecarMetadata::project_all`] did.
@@ -44,6 +46,7 @@ pub struct ProjectReport {
 pub struct SidecarMetadata {
     index: Mutex<CatalogIndex>,
     legacy_file: Option<String>,
+    albums: Option<AlbumBook>,
 }
 
 fn folder_and_name(photo: &Path) -> Result<(&Path, &str), String> {
@@ -71,7 +74,14 @@ impl SidecarMetadata {
         SidecarMetadata {
             index: Mutex::new(index),
             legacy_file,
+            albums: None,
         }
+    }
+
+    /// Keep album titles and descriptions in the album book at `path`.
+    pub fn with_album_book(mut self, path: PathBuf) -> Self {
+        self.albums = Some(AlbumBook::new(path));
+        self
     }
 
     /// Give the index back, for a restart.
@@ -211,6 +221,64 @@ impl SidecarMetadata {
         Ok(rows.into_iter().map(|r| PathBuf::from(r.path)).collect())
     }
 
+    /// Distinct album tokens carried by any indexed photo, hidden included,
+    /// with how many photos carry each.
+    fn indexed_albums(&self) -> Result<BTreeMap<String, usize>, String> {
+        let rows = self.query(&Query {
+            hidden: HiddenFilter::Include,
+            ..Query::default()
+        })?;
+        let mut counts = BTreeMap::new();
+        for row in rows {
+            for token in row.albums {
+                *counts.entry(token).or_insert(0) += 1;
+            }
+        }
+        Ok(counts)
+    }
+
+    fn book(&self) -> Result<&AlbumBook, String> {
+        self.albums
+            .as_ref()
+            .ok_or_else(|| "albums are not stored in this session".to_string())
+    }
+
+    /// Refuse a token that is in neither the book nor the index.
+    fn require_album(&self, token: &str) -> Result<(), String> {
+        let in_book = match &self.albums {
+            Some(book) => book.record(token)?.is_some(),
+            None => false,
+        };
+        if in_book || self.indexed_albums()?.contains_key(token) {
+            Ok(())
+        } else {
+            Err(format!("no such album {token}"))
+        }
+    }
+
+    /// Set the photo's full album list through the same partial update, durable
+    /// publish and reproject path as a keywords save.
+    fn change_membership(&self, photo: &Path, token: &str, add: bool) -> Result<(), String> {
+        self.require_album(token)?;
+        let mut list = self.read(photo)?.albums.unwrap_or_default();
+        let present = list.iter().any(|t| t == token);
+        if add == present {
+            return Ok(());
+        }
+        if add {
+            list.push(token.to_string());
+        } else {
+            list.retain(|t| t != token);
+        }
+        self.write(
+            photo,
+            &DurableMetadata {
+                albums: Some(list),
+                ..DurableMetadata::default()
+            },
+        )
+    }
+
     /// Rows matching `q`.
     pub fn query(&self, q: &Query) -> Result<Vec<PhotoRow>, String> {
         self.lock()
@@ -273,6 +341,115 @@ impl MetadataStore for SidecarMetadata {
         Ok(Some(
             rows.into_iter().map(|r| PathBuf::from(r.path)).collect(),
         ))
+    }
+
+    fn search(&self, q: &SearchQuery) -> Result<Option<Vec<PathBuf>>, String> {
+        let needle = q.text.trim();
+        let mut text_albums = Vec::new();
+        if !needle.is_empty() {
+            let lowered = needle.to_lowercase();
+            for info in self.albums()? {
+                if info.title.to_lowercase().contains(&lowered) {
+                    text_albums.push(info.token);
+                }
+            }
+        }
+        let rows = self.query(&Query {
+            text: (!needle.is_empty()).then(|| needle.to_string()),
+            text_albums,
+            album: q.album.clone(),
+            starred_only: q.filter.starred_only,
+            hidden: if q.filter.show_hidden {
+                HiddenFilter::Include
+            } else {
+                HiddenFilter::Exclude
+            },
+            sort: SortKey::CaptureDate,
+            ..Query::default()
+        })?;
+        Ok(Some(
+            rows.into_iter().map(|r| PathBuf::from(r.path)).collect(),
+        ))
+    }
+
+    fn capture_order(&self) -> Result<Option<Vec<PathBuf>>, String> {
+        SidecarMetadata::capture_order(self).map(Some)
+    }
+
+    fn albums(&self) -> Result<Vec<AlbumInfo>, String> {
+        let counts = self.indexed_albums()?;
+        let mut by_token: BTreeMap<String, AlbumInfo> = BTreeMap::new();
+        if let Some(book) = &self.albums {
+            for r in book.records()? {
+                by_token.insert(
+                    r.token.clone(),
+                    AlbumInfo {
+                        members: counts.get(&r.token).copied().unwrap_or(0),
+                        token: r.token,
+                        title: r.title,
+                        description: r.description,
+                    },
+                );
+            }
+        }
+        for (token, members) in counts {
+            by_token.entry(token.clone()).or_insert(AlbumInfo {
+                title: token.clone(),
+                token,
+                description: String::new(),
+                members,
+            });
+        }
+        let mut out: Vec<AlbumInfo> = by_token.into_values().collect();
+        out.sort_by(|a, b| {
+            a.title
+                .to_lowercase()
+                .cmp(&b.title.to_lowercase())
+                .then_with(|| a.token.cmp(&b.token))
+        });
+        Ok(out)
+    }
+
+    fn create_album(&self, title: &str, description: &str) -> Result<AlbumInfo, String> {
+        let book = self.book()?;
+        checked_title(title)?;
+        let indexed: BTreeSet<String> = self.indexed_albums()?.into_keys().collect();
+        let r = book.create(title, description, &indexed)?;
+        Ok(AlbumInfo {
+            token: r.token,
+            title: r.title,
+            description: r.description,
+            members: 0,
+        })
+    }
+
+    fn describe_album(
+        &self,
+        token: &str,
+        title: &str,
+        description: &str,
+    ) -> Result<AlbumInfo, String> {
+        let book = self.book()?;
+        checked_title(title)?;
+        let counts = self.indexed_albums()?;
+        if book.record(token)?.is_none() && !counts.contains_key(token) {
+            return Err(format!("no such album {token}"));
+        }
+        let r = book.describe(token, title, description)?;
+        Ok(AlbumInfo {
+            members: counts.get(token).copied().unwrap_or(0),
+            token: r.token,
+            title: r.title,
+            description: r.description,
+        })
+    }
+
+    fn add_to_album(&self, photo: &Path, token: &str) -> Result<(), String> {
+        self.change_membership(photo, token, true)
+    }
+
+    fn remove_from_album(&self, photo: &Path, token: &str) -> Result<(), String> {
+        self.change_membership(photo, token, false)
     }
 
     fn set_capture_date(&self, photo: &Path, text: &str) -> Result<CaptureDate, String> {

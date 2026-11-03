@@ -16,6 +16,9 @@
 
 #[cfg(not(any(test, doctest)))]
 #[doc(hidden)]
+pub mod albums;
+#[cfg(not(any(test, doctest)))]
+#[doc(hidden)]
 pub mod capture;
 #[cfg(not(any(test, doctest)))]
 #[doc(hidden)]

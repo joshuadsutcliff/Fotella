@@ -76,6 +76,7 @@ use crate::metrics::{Metrics, DEFAULT_WINDOW};
 use crate::photo_grid::{CellSource, HeaderAction, Press, SectionHeader, Thumb, Tile, Visible};
 use crate::prefs::Presentation;
 
+mod albums;
 mod commands;
 mod desk;
 mod edit_screen;
@@ -1248,6 +1249,22 @@ enum Message {
     PickFolder(Option<usize>),
     /// Clear the search: show every photo.
     ShowAll,
+    /// Select an album under the rail's Albums header, or none.
+    PickAlbum(Option<String>),
+    /// Open the New Album dialog.
+    NewAlbum,
+    /// Open the Album Title and Description dialog on the selected album.
+    EditAlbum,
+    /// The album dialog's title field changed.
+    AlbumTitle(String),
+    /// The album dialog's description field changed.
+    AlbumDescription(String),
+    /// The album dialog's OK.
+    AlbumSave,
+    /// The album dialog's Cancel.
+    AlbumCancel,
+    /// Add (`true`) or remove the selection for the selected album.
+    AlbumMembership(bool),
     /// Expand or collapse one of the left panel's collections.
     Collapse(usize),
     ResizeStart,
@@ -1382,8 +1399,20 @@ struct Gallery {
     /// grid to it; it never narrows what the grid shows.
     folder: Option<usize>,
     search: String,
-    /// What the grid shows: entry indices, ascending, so a position maps to an
-    /// entry by indexing and back by binary search.
+    /// The album selected under the rail's Albums header, by token.
+    album: Option<String>,
+    /// The albums as the store last listed them.
+    albums: Vec<crate::metadata::AlbumInfo>,
+    /// The store's answer to the search text and album, while one is set
+    /// and the store has an index; `None` matches locally.
+    found: Option<std::collections::HashSet<PathBuf>>,
+    /// The New Album or Album Title and Description dialog, while open.
+    album_dialog: Option<albums::AlbumDialog>,
+    /// Per photo: its display rank, the order the grid shows it in. It
+    /// starts as the entry index and moves only within the photo's folder.
+    rank: Vec<usize>,
+    /// What the grid shows: entry indices in rank order, so a position maps
+    /// to an entry by indexing and back by binary search on the rank.
     shown: Vec<usize>,
     /// The grid's sections, as (folder, photos shown) pairs.
     sections: Vec<(usize, usize)>,
@@ -1589,6 +1618,11 @@ impl Gallery {
             folder_of,
             folder: None,
             search: String::new(),
+            album: None,
+            albums: Vec::new(),
+            found: None,
+            album_dialog: None,
+            rank: (0..n).collect(),
             shown: Vec::new(),
             sections: Vec::new(),
             collapsed: [false; 4],
@@ -1639,6 +1673,7 @@ impl Gallery {
         };
         g.refilter();
         let _ = g.apply_meta_filter();
+        g.load_albums();
         let restored = match session {
             Some(s) => g.restore(&s),
             None => Task::none(),
@@ -2245,37 +2280,46 @@ impl Gallery {
 
     /// The grid position showing entry `i`, if it is shown.
     fn pos_of(&self, i: usize) -> Option<usize> {
-        self.shown.binary_search(&i).ok()
+        let rank = &self.rank;
+        self.shown.binary_search_by_key(&rank[i], |&j| rank[j]).ok()
     }
 
     /// Recompute what the grid shows from the search field. Every folder
     /// stays in the grid; selecting one scrolls to it instead.
     fn refilter(&mut self) {
         let q = self.search.trim().to_lowercase();
-        self.shown = (0..self.config.entries.len())
+        let mut shown: Vec<usize> = (0..self.config.entries.len())
             .filter(|&i| {
                 let e = &self.config.entries[i];
                 !self.trashed[i]
                     && self.admitted[i]
-                    && (q.is_empty()
-                        || e.caption.to_lowercase().contains(&q)
-                        || file_name(&e.path).to_lowercase().contains(&q))
+                    && match &self.found {
+                        // The store's one answer covers caption, keywords,
+                        // file name and album title.
+                        Some(set) => set.contains(&e.path),
+                        None => {
+                            q.is_empty()
+                                || e.caption.to_lowercase().contains(&q)
+                                || file_name(&e.path).to_lowercase().contains(&q)
+                        }
+                    }
             })
             .collect();
+        let rank = &self.rank;
+        shown.sort_by_key(|&i| rank[i]);
+        self.shown = shown;
         // A photo the search hides leaves the range or Select All set, so
         // nothing unseen is held, marked or exported with it.
-        let shown = &self.shown;
-        self.selection.retain(|i| shown.binary_search(i).is_ok());
+        let (shown, rank) = (&self.shown, &self.rank);
+        self.selection
+            .retain(|&i| shown.binary_search_by_key(&rank[i], |&j| rank[j]).is_ok());
         // The one selection rule: the selection is always shown. A focus the
         // search hides moves to the first shown photo left in the selection,
         // or, with none left, nothing is selected. Every path that reads the
         // selection (tray, Hold, Mark Strip, Edit View, Enter, the status
         // line) reads this state, so none can reach a hidden photo.
         if self.lightbox.is_none() {
-            if let Some(f) = self
-                .selected
-                .filter(|&i| self.shown.binary_search(&i).is_err())
-            {
+            if let Some(f) = self.selected.filter(|&i| self.pos_of(i).is_none()) {
                 match self.selection.first().copied() {
                     Some(next) => self.focus(next),
                     None => (self.selected, self.picked) = (None, None),
@@ -2326,6 +2370,10 @@ impl Gallery {
 
     /// Apply a filter change and start the grid from the top.
     fn filter_changed(&mut self) -> Task<Message> {
+        // A refused search keeps the grid as it was.
+        if !self.ask_search() {
+            return Task::none();
+        }
         self.refilter();
         self.request_visible();
         operation::scroll_to(GRID_ID, AbsoluteOffset { x: 0.0, y: 0.0 })
@@ -2448,6 +2496,12 @@ impl Gallery {
                     // other key acts behind it.
                     if key == Key::Named(Named::Escape) {
                         self.confirm_trash = None;
+                    }
+                    Task::none()
+                } else if self.album_dialog.is_some() && self.menu.is_none() {
+                    // The album dialog is modal: Escape closes it unwritten.
+                    if key == Key::Named(Named::Escape) {
+                        self.album_dialog = None;
                     }
                     Task::none()
                 } else if self.props.is_some() && self.menu.is_none() {
@@ -3091,9 +3145,38 @@ impl Gallery {
                 self.scroll_to_folder()
             }
             Message::ShowAll => {
-                // Only a search narrows the grid; the selected folder stays.
+                // Only a search or an album narrows the grid; the selected
+                // folder stays.
                 self.search.clear();
+                self.album = None;
                 self.filter_changed()
+            }
+            Message::PickAlbum(t) => self.pick_album(t),
+            Message::NewAlbum => self.new_album(),
+            Message::EditAlbum => self.edit_album(),
+            Message::AlbumTitle(t) => {
+                if let Some(d) = self.album_dialog.as_mut() {
+                    d.title = t;
+                }
+                Task::none()
+            }
+            Message::AlbumDescription(t) => {
+                if let Some(d) = self.album_dialog.as_mut() {
+                    d.description = t;
+                }
+                Task::none()
+            }
+            Message::AlbumSave => {
+                self.save_album();
+                Task::none()
+            }
+            Message::AlbumCancel => {
+                self.album_dialog = None;
+                Task::none()
+            }
+            Message::AlbumMembership(add) => {
+                self.album_membership(add);
+                Task::none()
             }
             Message::Collapse(c) => {
                 self.collapsed[c] = !self.collapsed[c];
@@ -3466,6 +3549,7 @@ impl Gallery {
         };
         let (lo, hi) = (from.min(to), from.max(to));
         self.selection = self.shown[lo..=hi].to_vec();
+        self.selection.sort_unstable();
         self.focus(entry);
     }
 
@@ -3483,6 +3567,7 @@ impl Gallery {
             .filter(|&i| self.pos_of(i).is_some())
             .unwrap_or(first);
         self.selection = self.shown.clone();
+        self.selection.sort_unstable();
         self.anchor = self.anchor.or(Some(focus));
         self.focus(focus);
         self.read_facts(focus)
@@ -9944,13 +10029,14 @@ mod tests {
         let mut g = menu_gallery(0);
         let _ = g.update(key(Named::F10));
         assert_eq!(g.menu, Some(MenuId::File));
-        // With no photos, File's enabled items are the metadata choice and Exit.
+        // With no photos, File's enabled items are New Album, the metadata
+        // choice and Exit.
         let live = enabled_items(&g, MenuId::File);
         let labels: Vec<&str> = live
             .iter()
             .map(|(_, l)| l.trim_start_matches('\u{2713}').trim())
             .collect();
-        assert_eq!(labels, ["Keep Metadata on Export", "Exit"]);
+        assert_eq!(labels, ["New Album...", "Keep Metadata on Export", "Exit"]);
         assert_eq!(
             g.menu_cursor,
             Some(live[0].0),
@@ -9959,10 +10045,13 @@ mod tests {
         let _ = g.update(key(Named::ArrowDown));
         assert_eq!(g.menu_cursor, Some(live[1].0));
         let _ = g.update(key(Named::ArrowDown));
+        assert_eq!(g.menu_cursor, Some(live[2].0));
+        let _ = g.update(key(Named::ArrowDown));
         assert_eq!(g.menu_cursor, Some(live[0].0), "Down wraps to the top");
         let _ = g.update(key(Named::ArrowUp));
-        assert_eq!(g.menu_cursor, Some(live[1].0), "Up wraps to the bottom");
+        assert_eq!(g.menu_cursor, Some(live[2].0), "Up wraps to the bottom");
         let _ = g.update(key(Named::ArrowUp));
+        assert_eq!(g.menu_cursor, Some(live[1].0));
 
         // Enter picks the highlighted item and closes the menu.
         let before = g.keep_metadata;
@@ -11408,6 +11497,16 @@ mod tests {
         fail: std::sync::atomic::AtomicBool,
         /// The date each photo's file gives, which Revert falls back to.
         derived: std::sync::Mutex<std::collections::HashMap<PathBuf, crate::metadata::CaptureDate>>,
+        /// The text search's answer; `None` answers `Ok(None)`.
+        found: std::sync::Mutex<Option<Result<Option<Vec<PathBuf>>, String>>>,
+        /// Every search asked, in order.
+        queries: std::sync::Mutex<Vec<crate::metadata::SearchQuery>>,
+        /// The capture order; `None` answers `Ok(None)`.
+        order: std::sync::Mutex<Option<Vec<PathBuf>>>,
+        /// The albums and their members.
+        albums: std::sync::Mutex<Vec<(crate::metadata::AlbumInfo, Vec<PathBuf>)>>,
+        /// With this set every album write is refused.
+        album_fail: std::sync::atomic::AtomicBool,
     }
 
     impl MemMeta {
@@ -11511,6 +11610,89 @@ mod tests {
                 crate::metadata::MetaField::CaptureDate => m.capture = derived,
             }
             Ok(m.clone())
+        }
+
+        fn search(
+            &self,
+            query: &crate::metadata::SearchQuery,
+        ) -> Result<Option<Vec<PathBuf>>, String> {
+            self.queries.lock().unwrap().push(query.clone());
+            if let Some(t) = &query.album {
+                if query.text.trim().is_empty() {
+                    return Ok(self
+                        .albums
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .find(|(a, _)| &a.token == t)
+                        .map(|(_, m)| m.clone()));
+                }
+            }
+            self.found.lock().unwrap().clone().unwrap_or(Ok(None))
+        }
+
+        fn capture_order(&self) -> Result<Option<Vec<PathBuf>>, String> {
+            Ok(self.order.lock().unwrap().clone())
+        }
+
+        fn albums(&self) -> Result<Vec<crate::metadata::AlbumInfo>, String> {
+            Ok(self
+                .albums
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(a, m)| crate::metadata::AlbumInfo {
+                    members: m.len(),
+                    ..a.clone()
+                })
+                .collect())
+        }
+
+        fn create_album(
+            &self,
+            title: &str,
+            description: &str,
+        ) -> Result<crate::metadata::AlbumInfo, String> {
+            if self.album_fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("the album index is read-only".into());
+            }
+            let mut albums = self.albums.lock().unwrap();
+            let a = crate::metadata::AlbumInfo {
+                token: format!("t{}", albums.len()),
+                title: title.into(),
+                description: description.into(),
+                members: 0,
+            };
+            albums.push((a.clone(), Vec::new()));
+            Ok(a)
+        }
+
+        fn add_to_album(&self, photo: &std::path::Path, token: &str) -> Result<(), String> {
+            if self.album_fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("the album index is read-only".into());
+            }
+            let mut albums = self.albums.lock().unwrap();
+            let (_, m) = albums
+                .iter_mut()
+                .find(|(a, _)| a.token == token)
+                .ok_or("no such album")?;
+            if !m.iter().any(|p| p == photo) {
+                m.push(photo.to_path_buf());
+            }
+            Ok(())
+        }
+
+        fn remove_from_album(&self, photo: &std::path::Path, token: &str) -> Result<(), String> {
+            if self.album_fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("the album index is read-only".into());
+            }
+            let mut albums = self.albums.lock().unwrap();
+            let (_, m) = albums
+                .iter_mut()
+                .find(|(a, _)| a.token == token)
+                .ok_or("no such album")?;
+            m.retain(|p| p != photo);
+            Ok(())
         }
     }
 
@@ -11991,5 +12173,200 @@ mod tests {
             .save(p, crate::metadata::MetaField::Star, &PhotoMeta::default())
             .is_err());
         assert_eq!(s.matching(MetaFilter::default()), Ok(None));
+    }
+
+    fn paths(v: &[&str]) -> Vec<PathBuf> {
+        v.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn a_store_search_narrows_the_grid_to_its_answer() {
+        let store = Arc::new(MemMeta::default());
+        // A keyword-only match: "sunset" is in no file name.
+        *store.found.lock().unwrap() = Some(Ok(Some(paths(&["/lib/B/b2.jpg"]))));
+        let mut g = meta_gallery(store.clone());
+        let _ = g.update(Message::Search("sunset".into()));
+        assert_eq!(g.shown, vec![3]);
+        let q = store.queries.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(q.text, "sunset");
+        assert_eq!(q.album, None);
+        assert_eq!(q.filter, g.meta_filter);
+        let _ = g.update(Message::Search(String::new()));
+        assert_eq!(g.shown, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn a_store_without_an_index_falls_back_to_the_file_name() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store);
+        let _ = g.update(Message::Search("b1".into()));
+        assert_eq!(g.shown, vec![2]);
+        let _ = g.update(Message::Search("sunset".into()));
+        assert!(g.shown.is_empty(), "the local match misses keywords");
+    }
+
+    #[test]
+    fn a_refused_search_shows_the_reason_and_keeps_the_grid() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store.clone());
+        let _ = g.update(Message::Search("a".into()));
+        let before = g.shown.clone();
+        *store.found.lock().unwrap() = Some(Err("the index is locked".into()));
+        let _ = g.update(Message::Search("b".into()));
+        assert!(seen_status(&g).contains("the index is locked"));
+        assert_eq!(g.shown, before);
+    }
+
+    fn album(token: &str, title: &str) -> crate::metadata::AlbumInfo {
+        crate::metadata::AlbumInfo {
+            token: token.into(),
+            title: title.into(),
+            description: String::new(),
+            members: 0,
+        }
+    }
+
+    #[test]
+    fn albums_list_from_the_store_and_selecting_one_narrows_the_grid() {
+        let store = Arc::new(MemMeta::default());
+        store.albums.lock().unwrap().push((
+            album("t0", "Trip"),
+            paths(&["/lib/A/a2.jpg", "/lib/B/b1.jpg"]),
+        ));
+        let mut g = meta_gallery(store);
+        assert_eq!(g.albums.len(), 1);
+        assert_eq!(
+            (g.albums[0].title.as_str(), g.albums[0].members),
+            ("Trip", 2)
+        );
+        assert!(!g.album_rows().is_empty());
+        let _ = g.update(Message::PickAlbum(Some("t0".into())));
+        assert_eq!(g.shown, vec![1, 2]);
+        let _ = g.update(Message::PickAlbum(Some("t0".into())));
+        assert_eq!(g.album, None, "selecting it again clears it");
+        assert_eq!(g.shown, vec![0, 1, 2, 3]);
+        let _ = g.update(Message::PickAlbum(Some("t0".into())));
+        let _ = g.update(Message::PickAlbum(None));
+        assert_eq!(g.shown, vec![0, 1, 2, 3], "All Photos clears it");
+    }
+
+    #[test]
+    fn album_writes_go_through_the_store_and_a_refusal_changes_nothing() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store.clone());
+        let _ = g.update(Message::NewAlbum);
+        let _ = g.update(Message::AlbumTitle("Trip".into()));
+        let _ = g.update(Message::AlbumSave);
+        assert!(g.album_dialog.is_none());
+        assert_eq!(g.albums.len(), 1);
+        let _ = g.update(Message::PickAlbum(Some("t0".into())));
+        assert!(g.shown.is_empty(), "the new album has no members");
+        let _ = g.update(Message::ShowAll);
+        g.focus(0);
+        g.selection = vec![0, 3];
+        g.album = Some("t0".into());
+        let _ = g.update(Message::AlbumMembership(true));
+        assert_eq!(
+            store.albums.lock().unwrap()[0].1,
+            paths(&["/lib/A/a1.jpg", "/lib/B/b2.jpg"])
+        );
+        assert_eq!(g.albums[0].members, 2);
+        assert_eq!(g.shown, vec![0, 3]);
+        g.focus(3);
+        g.selection.clear();
+        let _ = g.update(Message::AlbumMembership(false));
+        assert_eq!(store.albums.lock().unwrap()[0].1, paths(&["/lib/A/a1.jpg"]));
+        assert_eq!(g.shown, vec![0]);
+
+        store
+            .album_fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let albums = g.albums.clone();
+        let shown = g.shown.clone();
+        g.focus(0);
+        let _ = g.update(Message::AlbumMembership(false));
+        assert_eq!(seen_status(&g), "the album index is read-only");
+        assert_eq!((g.albums.clone(), g.shown.clone()), (albums.clone(), shown));
+        let _ = g.update(Message::NewAlbum);
+        let _ = g.update(Message::AlbumTitle("Other".into()));
+        let _ = g.update(Message::AlbumSave);
+        assert_eq!(seen_status(&g), "the album index is read-only");
+        assert_eq!(g.albums, albums);
+        assert!(g.album_dialog.is_some(), "the dialog stays as typed");
+    }
+
+    #[test]
+    fn a_new_capture_date_reorders_its_folder_and_the_photo_stays_current() {
+        let store = Arc::new(MemMeta::default());
+        *store.order.lock().unwrap() = Some(paths(&["/lib/B/b2.jpg", "/lib/A/a2.jpg"]));
+        let mut g = meta_gallery(store);
+        g.select(3);
+        let _ = g.update(Message::AdjustDate);
+        let _ = g.update(Message::DateDraft("1999-01-01T00:00:00".into()));
+        let _ = g.update(Message::SetDate);
+        assert_eq!(g.shown, vec![1, 0, 3, 2], "within each folder, the order");
+        assert_eq!(g.current(), Some(3), "the same photo stays current");
+        assert_eq!(g.pos_of(3), Some(2));
+        assert_eq!(
+            g.config.entries[g.shown[2]].path,
+            PathBuf::from("/lib/B/b2.jpg")
+        );
+    }
+
+    #[test]
+    fn a_refused_capture_date_keeps_the_order() {
+        let store = Arc::new(MemMeta::default());
+        *store.order.lock().unwrap() = Some(paths(&["/lib/B/b2.jpg"]));
+        let mut g = meta_gallery(store);
+        g.select(3);
+        let _ = g.update(Message::AdjustDate);
+        let _ = g.update(Message::DateDraft("yesterday".into()));
+        let _ = g.update(Message::SetDate);
+        assert_eq!(g.shown, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn new_album_command_opens_the_dialog() {
+        let mut g = meta_gallery(Arc::new(MemMeta::default()));
+        let (_, on, _) = g.command(commands::Cmd::NewAlbum);
+        let _ = g.update(on.expect("New Album is on"));
+        assert!(g.album_dialog.as_ref().is_some_and(|d| d.token.is_none()));
+    }
+
+    #[test]
+    fn add_to_album_needs_an_album_and_then_adds() {
+        let store = Arc::new(MemMeta::default());
+        store
+            .albums
+            .lock()
+            .unwrap()
+            .push((album("t0", "Trip"), Vec::new()));
+        let mut g = meta_gallery(store.clone());
+        assert_eq!(g.album, None);
+        assert_eq!(shell::NO_ALBUM, "Select an album in the Albums list first");
+        let _ = g.update(Message::AlbumMembership(true));
+        assert!(store.albums.lock().unwrap()[0].1.is_empty());
+        let _ = g.update(Message::PickAlbum(Some("t0".into())));
+        let _ = g.update(Message::ShowAll);
+        g.album = Some("t0".into());
+        g.select(1);
+        let _ = g.update(Message::AlbumMembership(true));
+        assert_eq!(store.albums.lock().unwrap()[0].1, paths(&["/lib/A/a2.jpg"]));
+    }
+
+    #[test]
+    fn escape_closes_the_album_dialog_with_no_writes() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store.clone());
+        g.select(0);
+        let _ = g.update(Message::NewAlbum);
+        let _ = g.update(Message::AlbumTitle("Trip".into()));
+        let _ = g.update(press(Key::Named(Named::Delete), false));
+        assert!(g.album_dialog.is_some(), "no library key acts behind it");
+        assert!(g.confirm_trash.is_none());
+        let _ = g.update(press(Key::Named(Named::Escape), false));
+        assert!(g.album_dialog.is_none());
+        assert!(store.albums.lock().unwrap().is_empty());
+        assert!(store.saves.lock().unwrap().is_empty());
     }
 }

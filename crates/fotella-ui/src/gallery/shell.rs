@@ -36,7 +36,7 @@ use crate::theme;
 /// The selection tray's share of the status bar, per `library-photo-tray.png`.
 const TRAY_SHARE: f32 = 0.3;
 
-pub(super) const NO_ALBUMS: &str = "Albums have no model yet";
+pub(super) const NO_ALBUM: &str = "Select an album in the Albums list first";
 pub(super) const NO_WEB: &str = "fotella has no web services";
 const NO_PEOPLE: &str = "No face recognition yet";
 const NO_PLACES: &str = "No places yet; geotags are not read";
@@ -140,6 +140,9 @@ impl Gallery {
         if let Some(p) = &self.props {
             layers = layers.push(self.properties_panel(p));
         }
+        if let Some(d) = &self.album_dialog {
+            layers = layers.push(self.album_panel(d));
+        }
         if self.shortcuts {
             layers = layers.push(self.shortcuts_window());
         }
@@ -240,9 +243,14 @@ impl Gallery {
                 root.map(Message::RevealPath),
                 "fotella was not given the folder's path",
             )
-        } else if !self.search.trim().is_empty() {
+        } else if self.search_active() {
             (
-                format!("No photos match \"{}\"", self.search.trim()),
+                match &self.album {
+                    Some(t) if self.search.trim().is_empty() => {
+                        format!("No photos match the album \"{}\"", self.album_title(t))
+                    }
+                    _ => format!("No photos match \"{}\"", self.search.trim()),
+                },
                 "Clear the Search",
                 Some(Message::ShowAll),
                 "",
@@ -722,7 +730,7 @@ impl Gallery {
             row![
                 self.hint(
                     icon(Glyph::Zoom, m.icon, false),
-                    "Search matches file names and captions. EXIF, keywords and albums are not searched yet",
+                    "Search matches file names, captions, keywords and album titles",
                     Position::Bottom
                 ),
                 text_input("", &self.search)
@@ -741,7 +749,13 @@ impl Gallery {
                 None,
                 "No import engine yet; fotella reads the folder it was opened on"
             ),
-            self.icon_button(Glyph::AddToAlbum, None, NO_ALBUMS),
+            self.icon_button(
+                Glyph::AddToAlbum,
+                self.album
+                    .is_some()
+                    .then_some(Message::AlbumMembership(true)),
+                NO_ALBUM
+            ),
             views,
             self.text_tool("\u{25be}", "View Options", None, "No view options yet"),
             self.icon_button(Glyph::People, None, NO_PEOPLE),
@@ -858,11 +872,21 @@ impl Gallery {
                 });
             }
         }
-        for (name, why) in [
-            ("Albums", NO_ALBUMS),
-            ("People", NO_PEOPLE),
-            ("Places", NO_PLACES),
-        ] {
+        let arrow = if self.collapsed[1] {
+            "\u{25b8}"
+        } else {
+            "\u{25be}"
+        };
+        col = col.push(header(
+            format!("{arrow} Albums ({})", self.albums.len()),
+            Some(Message::Collapse(1)),
+        ));
+        if !self.collapsed[1] {
+            for r in self.album_rows() {
+                col = col.push(r);
+            }
+        }
+        for (name, why) in [("People", NO_PEOPLE), ("Places", NO_PLACES)] {
             col = col.push(
                 self.hint(
                     container(
@@ -1091,7 +1115,11 @@ impl Gallery {
                         (!self.held.is_empty()).then_some(Message::ClearTray),
                         "Nothing is held"
                     ),
-                    self.icon_button(Glyph::Album, None, NO_ALBUMS),
+                    self.icon_button(
+                        Glyph::Album,
+                        self.album.is_some().then_some(Message::EditAlbum),
+                        NO_ALBUM
+                    ),
                 ]
                 .spacing(0)
                 .align_x(Alignment::End),

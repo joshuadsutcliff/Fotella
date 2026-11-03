@@ -12,7 +12,7 @@
 
 use iced::keyboard::{key::Named, Key, Modifiers};
 
-use super::shell::{check, NO_ALBUMS, NO_TAGS, NO_WEB};
+use super::shell::{check, NO_TAGS, NO_WEB};
 use super::{Gallery, Message};
 
 /// The modifier the table's shortcuts use, as it is printed. macOS reads
@@ -167,7 +167,7 @@ const fn row(
 }
 
 pub(super) const COMMANDS: [Command; 27] = [
-    row(Cmd::NewAlbum, "New Album...", &[cmd("n")], false, "File"),
+    row(Cmd::NewAlbum, "New Album...", &[cmd("n")], true, "File"),
     row(
         Cmd::AddFile,
         "Add File to Library...",
@@ -376,7 +376,7 @@ impl Gallery {
         let no_pick = "Select a photo first";
         let off = |why: &'static str| (label.clone(), None, why);
         match id {
-            Cmd::NewAlbum => off(NO_ALBUMS),
+            Cmd::NewAlbum => (label, Some(Message::NewAlbum), ""),
             Cmd::AddFile => off("fotella shows the folder it was opened on"),
             Cmd::ImportFrom => off("No import engine yet"),
             // Every target photo, the count printed when there are several:

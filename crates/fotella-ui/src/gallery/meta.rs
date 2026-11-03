@@ -50,6 +50,10 @@ impl Gallery {
         match self.config.metadata.save(&path, field, &meta) {
             Ok(()) => {
                 self.meta[i] = Some(meta);
+                // A caption or keyword can change what the search finds.
+                if matches!(field, MetaField::Caption | MetaField::Keywords) {
+                    self.requery();
+                }
                 true
             }
             Err(e) => {
@@ -182,6 +186,7 @@ impl Gallery {
         match picked.first().copied() {
             Some(first) => {
                 self.selection = picked;
+                self.selection.sort_unstable();
                 self.anchor = Some(first);
                 self.focus(first);
             }

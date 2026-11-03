@@ -100,6 +100,23 @@ impl MetaFilter {
     }
 }
 
+/// A Fotella album as the seam sees it. `token` is the opaque membership token stored per photo; `title` is the record's title, or the token itself when the album has no record; `members` is the indexed member count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumInfo {
+    pub token: String,
+    pub title: String,
+    pub description: String,
+    pub members: usize,
+}
+
+/// One search over caption, keywords, file name and album title, narrowed to one album's members when `album` is set, and by the star/hidden filter. Empty `text` (after trim) means no text condition.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchQuery {
+    pub text: String,
+    pub album: Option<String>,
+    pub filter: MetaFilter,
+}
+
 /// Where the gallery reads and writes durable metadata. The app implements it over the folder sidecar and the catalog index.
 pub trait MetadataStore: Send + Sync + 'static {
     /// The photo's four fields, read from storage.
@@ -121,6 +138,39 @@ pub trait MetadataStore: Send + Sync + 'static {
     /// Returns the reloaded meta.
     fn clear(&self, _photo: &Path, _field: MetaField) -> Result<PhotoMeta, String> {
         Err("metadata is not stored in this session".into())
+    }
+    /// Paths of photos matching `query`. `None` means the store has no index, and the gallery falls back to its own file-name match.
+    fn search(&self, _query: &SearchQuery) -> Result<Option<Vec<PathBuf>>, String> {
+        Ok(None)
+    }
+    /// Every indexed photo in capture-date order (ascending, undated last, then path). `None` means the store cannot order, and the gallery keeps its order.
+    fn capture_order(&self) -> Result<Option<Vec<PathBuf>>, String> {
+        Ok(None)
+    }
+    /// Every Fotella album the index knows.
+    fn albums(&self) -> Result<Vec<AlbumInfo>, String> {
+        Ok(Vec::new())
+    }
+    /// Create an album with `title` and `description` and return it.
+    fn create_album(&self, _title: &str, _description: &str) -> Result<AlbumInfo, String> {
+        Err("albums are not stored in this session".to_string())
+    }
+    /// Set an album's title and description.
+    fn describe_album(
+        &self,
+        _token: &str,
+        _title: &str,
+        _description: &str,
+    ) -> Result<AlbumInfo, String> {
+        Err("albums are not stored in this session".to_string())
+    }
+    /// Add the photo to the album with `token`.
+    fn add_to_album(&self, _photo: &Path, _token: &str) -> Result<(), String> {
+        Err("albums are not stored in this session".to_string())
+    }
+    /// Remove the photo from the album with `token`.
+    fn remove_from_album(&self, _photo: &Path, _token: &str) -> Result<(), String> {
+        Err("albums are not stored in this session".to_string())
     }
 }
 
@@ -166,5 +216,17 @@ mod tests {
             .set_capture_date(p, "2019-05-05T10:00:00")
             .is_err());
         assert!(NoMetadata.clear(p, MetaField::CaptureDate).is_err());
+    }
+
+    #[test]
+    fn no_metadata_has_no_albums_or_search() {
+        let p = Path::new("a.jpg");
+        assert_eq!(NoMetadata.search(&SearchQuery::default()), Ok(None));
+        assert_eq!(NoMetadata.capture_order(), Ok(None));
+        assert_eq!(NoMetadata.albums(), Ok(Vec::new()));
+        assert!(NoMetadata.create_album("t", "d").is_err());
+        assert!(NoMetadata.describe_album("tok", "t", "d").is_err());
+        assert!(NoMetadata.add_to_album(p, "tok").is_err());
+        assert!(NoMetadata.remove_from_album(p, "tok").is_err());
     }
 }

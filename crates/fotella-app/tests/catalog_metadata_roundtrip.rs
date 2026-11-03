@@ -32,7 +32,7 @@ use fotella_catalog::{
 use fotella_edit::{
     move_records, read_metadata, seed_metadata_from_legacy, write_metadata, MetadataRead,
 };
-use fotella_ui::metadata::{CaptureSource, MetaField, MetadataStore};
+use fotella_ui::metadata::{CaptureSource, MetaField, MetaFilter, MetadataStore, SearchQuery};
 
 /// The legacy fixture's file name. A placeholder for the legacy app's own
 /// per-folder INI (vault inventory
@@ -827,6 +827,221 @@ fn adjust_date_through_the_app_store() {
     let meta = MetadataStore::clear(&store, &e, MetaField::CaptureDate).unwrap();
     assert_eq!(meta.capture.unwrap().source, CaptureSource::Exif);
     assert_eq!(std::fs::read(&sidecar).unwrap(), before);
+    assert_legacy_untouched(&dir);
+
+    drop(store);
+    fx.cleanup();
+}
+
+/// The album book file kept beside the index database.
+fn book_path(fx: &Fixture) -> PathBuf {
+    fx.db.with_file_name("fotella-albums.ini")
+}
+
+/// Open the store over the fixture's index, scanned and projected for `dirs`.
+fn open_album_store(fx: &Fixture, dirs: &[&Path], all: &[PathBuf]) -> SidecarMetadata {
+    let mut index = CatalogIndex::open(&fx.db).unwrap();
+    for dir in dirs {
+        scan_into(&mut index, dir);
+    }
+    let store =
+        SidecarMetadata::new(index, Some(LEGACY_FILE.to_string())).with_album_book(book_path(fx));
+    store.project_all(all).unwrap();
+    store
+}
+
+fn found(store: &SidecarMetadata, text: &str, album: Option<&str>) -> Vec<PathBuf> {
+    let mut paths = store
+        .search(&SearchQuery {
+            text: text.to_string(),
+            album: album.map(str::to_string),
+            filter: MetaFilter {
+                starred_only: false,
+                show_hidden: true,
+            },
+        })
+        .unwrap()
+        .unwrap();
+    paths.sort();
+    paths
+}
+
+#[test]
+fn album_title_survives_restart() {
+    let fx = Fixture::new("album-title");
+    let dir = fx.photos.clone();
+    let a = write_file(&dir, "a.jpg", b"photo a bytes");
+    write_file(&dir, LEGACY_FILE, LEGACY.as_bytes());
+    let all = vec![a.clone()];
+    let book = book_path(&fx);
+
+    let store = open_album_store(&fx, &[&dir], &all);
+    let made = store
+        .create_album("  Lisbon, 2019  ", "Two\nweeks")
+        .unwrap();
+    assert_eq!(made.title, "Lisbon, 2019");
+    assert_eq!(made.members, 0);
+    assert!(made.token.starts_with("fa-"));
+    assert!(store.albums().unwrap().contains(&made));
+
+    drop(store.into_index());
+    let store = open_album_store(&fx, &[&dir], &all);
+    let listed: Vec<_> = store
+        .albums()
+        .unwrap()
+        .into_iter()
+        .filter(|i| i.token == made.token)
+        .collect();
+    assert_eq!(listed, vec![made.clone()]);
+
+    let renamed = store
+        .describe_album(&made.token, "Lisbon trip", "June")
+        .unwrap();
+    assert_eq!(renamed.token, made.token);
+    drop(store.into_index());
+    let store = open_album_store(&fx, &[&dir], &all);
+    let listed = store.albums().unwrap();
+    let got = listed.iter().find(|i| i.token == made.token).unwrap();
+    assert_eq!(
+        (got.title.as_str(), got.description.as_str()),
+        ("Lisbon trip", "June")
+    );
+
+    // An empty title writes nothing, and an unknown token is refused.
+    let before = std::fs::read(&book).unwrap();
+    let sidecar_before = std::fs::read(dir.join(FOTELLA_SIDECAR)).ok();
+    assert!(store.describe_album(&made.token, "  ", "x").is_err());
+    assert!(store.create_album("", "x").is_err());
+    let e = store
+        .describe_album("fa-nosuchalbum0000", "T", "")
+        .unwrap_err();
+    assert!(e.contains("no such album fa-nosuchalbum0000"), "{e}");
+    assert_eq!(std::fs::read(&book).unwrap(), before);
+    assert_eq!(
+        std::fs::read(dir.join(FOTELLA_SIDECAR)).ok(),
+        sidecar_before
+    );
+    assert_legacy_untouched(&dir);
+
+    drop(store);
+    fx.cleanup();
+}
+
+#[test]
+fn album_membership_survives_a_move() {
+    let fx = Fixture::new("album-move");
+    let dir = fx.photos.clone();
+    let a = write_file(&dir, "a.jpg", b"photo a bytes");
+    let b = write_file(&dir, "b.jpg", b"photo b bytes");
+    write_file(&dir, LEGACY_FILE, LEGACY.as_bytes());
+    let all = vec![a.clone(), b.clone()];
+
+    let store = open_album_store(&fx, &[&dir], &all);
+    let album = store.create_album("Moves", "").unwrap();
+    store.add_to_album(&b, &album.token).unwrap();
+    // Adding again writes nothing.
+    let sidecar = dir.join(FOTELLA_SIDECAR);
+    let before = std::fs::read(&sidecar).unwrap();
+    store.add_to_album(&b, &album.token).unwrap();
+    assert_eq!(std::fs::read(&sidecar).unwrap(), before);
+    assert!(store.add_to_album(&b, "fa-nosuchalbum0000").is_err());
+    assert_eq!(found(&store, "", Some(&album.token)), vec![b.clone()]);
+    assert_legacy_untouched(&dir);
+
+    // Move b.jpg with its records, as the existing move test does.
+    let mut index = store.into_index();
+    let moved = dir.join("moved");
+    std::fs::create_dir_all(&moved).unwrap();
+    std::fs::rename(dir.join("b.jpg"), moved.join("b.jpg")).unwrap();
+    let mut src = load_sidecar(&dir);
+    let mut dst = load_sidecar(&moved);
+    move_records(&mut src, &mut dst, "b.jpg", "b.jpg").unwrap();
+    save_sidecar(&dir, &src);
+    save_sidecar(&moved, &dst);
+    assert!(index
+        .move_path(dir.join("b.jpg"), moved.join("b.jpg"))
+        .unwrap());
+    drop(index);
+
+    let new_b = moved.join("b.jpg");
+    let all = vec![a.clone(), new_b.clone()];
+    let store = open_album_store(&fx, &[&dir, &moved], &all);
+    assert_eq!(found(&store, "", Some(&album.token)), vec![new_b.clone()]);
+    let listed = store.albums().unwrap();
+    let got = listed.iter().find(|i| i.token == album.token).unwrap();
+    assert_eq!(got.members, 1);
+    assert_legacy_untouched(&dir);
+
+    // Removing empties the list, as an emptied keyword list does.
+    store.remove_from_album(&new_b, &album.token).unwrap();
+    assert!(found(&store, "", Some(&album.token)).is_empty());
+    let listed = store.albums().unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .find(|i| i.token == album.token)
+            .unwrap()
+            .members,
+        0
+    );
+    assert_legacy_untouched(&dir);
+
+    drop(store);
+    fx.cleanup();
+}
+
+#[test]
+fn search_by_caption_keyword_file_name_and_album() {
+    let fx = Fixture::new("album-search");
+    let dir = fx.photos.clone();
+    let a = write_file(&dir, "a.jpg", b"photo a bytes");
+    let b = write_file(&dir, "b.jpg", b"photo b bytes");
+    let c = write_file(&dir, "c.jpg", b"photo c bytes");
+    let d = write_file(&dir, "d.jpg", b"photo d bytes");
+    write_file(&dir, LEGACY_FILE, LEGACY.as_bytes());
+    let all = vec![a.clone(), b.clone(), c.clone(), d.clone()];
+
+    let store = open_album_store(&fx, &[&dir], &all);
+    let meta = |f: fn(&mut fotella_ui::metadata::PhotoMeta)| {
+        let mut m = fotella_ui::metadata::PhotoMeta::default();
+        f(&mut m);
+        m
+    };
+    store
+        .save(
+            &b,
+            MetaField::Caption,
+            &meta(|m| m.caption = "Sunset over the pier".to_string()),
+        )
+        .unwrap();
+    store
+        .save(
+            &c,
+            MetaField::Keywords,
+            &meta(|m| m.keywords = vec!["lighthouse".to_string()]),
+        )
+        .unwrap();
+    let album = store.create_album("Lisbon holiday", "").unwrap();
+    store.add_to_album(&d, &album.token).unwrap();
+
+    assert_eq!(found(&store, "pier", None), vec![b.clone()]);
+    assert_eq!(found(&store, "LIGHTHOUSE", None), vec![c.clone()]);
+    assert_eq!(found(&store, "lisbon", None), vec![d.clone()]);
+    assert_eq!(found(&store, "c.jp", None), vec![c.clone()]);
+    assert_eq!(found(&store, "", Some(&album.token)), vec![d.clone()]);
+    assert_eq!(
+        found(&store, "pier", Some(&album.token)),
+        Vec::<PathBuf>::new()
+    );
+
+    // The legacy album name "Trip" is never a title: a.jpg is only linked to
+    // it through the legacy [.album:tok1] section.
+    assert_eq!(
+        store.read(&a).unwrap().albums.as_deref(),
+        Some(&["tok1".to_string()][..])
+    );
+    assert_eq!(found(&store, "Trip", None), Vec::<PathBuf>::new());
+    assert!(store.albums().unwrap().iter().all(|i| i.title != "Trip"));
     assert_legacy_untouched(&dir);
 
     drop(store);

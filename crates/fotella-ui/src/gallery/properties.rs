@@ -94,6 +94,7 @@ impl Gallery {
                 let value = c.value.clone();
                 self.hold_capture(index, Some(c));
                 self.set_status(format!("Capture date set to {value}"));
+                self.resort();
             }
             Err(e) => self.set_status(e),
         }
@@ -130,6 +131,7 @@ impl Gallery {
                 }
                 self.meta[index] = Some(meta);
                 self.set_status(s);
+                self.resort();
             }
             Err(e) => self.set_status(e),
         }

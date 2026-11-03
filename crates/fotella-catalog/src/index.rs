@@ -495,6 +495,7 @@ impl CatalogIndex {
                     .map(|n| n.to_string_lossy().to_lowercase())
                     .unwrap_or_default();
                 name.contains(&needle)
+                    || r.albums.iter().any(|a| q.text_albums.contains(a))
                     || r.caption
                         .as_deref()
                         .is_some_and(|c| c.to_lowercase().contains(&needle))
@@ -1036,6 +1037,8 @@ pub enum SortKey {
 pub struct Query {
     /// Case-insensitive substring over file name, caption and keywords.
     pub text: Option<String>,
+    /// Album tokens the caller matched against `text` by title. A row that is a member of any of them also matches `text`. Ignored when `text` is empty.
+    pub text_albums: Vec<String>,
     /// Only starred rows.
     pub starred_only: bool,
     /// Hidden handling.
@@ -1604,6 +1607,35 @@ mod tests {
             paths(&idx.query(&by_date).unwrap()),
             ["/l/b.jpg", "/l/c.jpg", "/l/a_beach.jpg", "/l/d.jpg"]
         );
+    }
+
+    #[test]
+    fn text_albums_widen_the_text_match() {
+        let mut idx = CatalogIndex::open_in_memory().unwrap();
+        idx.upsert(&fake("/l/member.jpg", 1, 1)).unwrap();
+        idx.upsert(&fake("/l/my_trip.jpg", 1, 1)).unwrap();
+        let m = DurableMetadata {
+            caption: Some("Sunset".to_owned()),
+            albums: Some(vec!["tok9".to_owned()]),
+            ..Default::default()
+        };
+        idx.project_metadata("/l/member.jpg", &m, None, None, false)
+            .unwrap();
+        let with = Query {
+            text: Some("trip".into()),
+            text_albums: vec!["tok9".into()],
+            hidden: HiddenFilter::Include,
+            ..Query::default()
+        };
+        assert_eq!(
+            paths(&idx.query(&with).unwrap()),
+            ["/l/member.jpg", "/l/my_trip.jpg"]
+        );
+        let without = Query {
+            text_albums: Vec::new(),
+            ..with
+        };
+        assert_eq!(paths(&idx.query(&without).unwrap()), ["/l/my_trip.jpg"]);
     }
 
     #[test]
