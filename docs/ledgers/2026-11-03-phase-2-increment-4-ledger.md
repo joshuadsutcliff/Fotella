@@ -41,7 +41,7 @@ Run on sigmamini on 2026-11-03 by the conductor, on the bytes that were committe
 - `cargo test --workspace`: 79 result lines, summing to 865 passed, 0 failed and 9 ignored, exit 0. The first attempt was stopped by the background time limit inside the existing `hundred_megapixel_image_stays_within_budget` test, on a loaded host. It did not fail, and the rerun passed.
 - `cargo clippy --workspace --all-targets -- -D warnings`: exit 0 on the first run. The only warning is the existing `block v0.1.6` future-incompatibility notice.
 - `cargo fmt --all -- --check`: exit 0.
-- The one existing test that changed is `the_keyboard_walks_the_menus_and_skips_disabled_items`. It now expects New Album in the enabled File items and checks a three-item wrap. No assertion was removed.
+- The one existing test that changed is `the_keyboard_walks_the_menus_and_skips_disabled_items`. Two assertions were replaced in place: the expected enabled File labels became the three-item list New Album, Keep Metadata on Export and Exit, and the Up-wraps-to-the-bottom cursor moved from the second live item to the third. Two assertions were added for the extra Down and Up steps through the third item. Coverage is intact.
 
 ## Commits
 
