@@ -12,7 +12,7 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 use iced::futures::channel::mpsc::UnboundedSender;
 
@@ -149,7 +149,9 @@ struct Shared {
 /// can be resized while it runs; see [`Pipeline::set_workers`].
 pub struct Pipeline {
     shared: Arc<Shared>,
-    paths: Arc<[PathBuf]>,
+    /// Entry index to the file to decode. A move or a copy updates it, so
+    /// the photo loads from where it is now.
+    paths: Arc<RwLock<Vec<PathBuf>>>,
     loader: Arc<dyn Loader>,
     edits: Option<Arc<dyn EditStore>>,
     max_edge: u32,
@@ -178,7 +180,7 @@ impl Pipeline {
         });
         let p = Pipeline {
             shared,
-            paths,
+            paths: Arc::new(RwLock::new(paths.to_vec())),
             loader,
             edits,
             max_edge,
@@ -231,6 +233,25 @@ impl Pipeline {
         self.shared.wake.notify_all();
     }
 
+    /// Decode entry `index` from `path` from now on: a moved photo's new
+    /// path, or, one past the last entry, a copy's.
+    pub fn set_path(&self, index: usize, path: PathBuf) {
+        let mut paths = self.paths.write().unwrap();
+        match index.cmp(&paths.len()) {
+            std::cmp::Ordering::Less => paths[index] = path,
+            std::cmp::Ordering::Equal => paths.push(path),
+            std::cmp::Ordering::Greater => {
+                paths.resize(index, PathBuf::new());
+                paths.push(path);
+            }
+        }
+    }
+
+    /// The path entry `index` decodes from, if it has one.
+    pub fn path(&self, index: usize) -> Option<PathBuf> {
+        self.paths.read().unwrap().get(index).cloned()
+    }
+
     /// Requests still waiting for a worker.
     pub fn queued(&self) -> usize {
         self.shared.queue.lock().unwrap().stack.len()
@@ -273,7 +294,7 @@ fn render_edits(edits: Option<&dyn EditStore>, path: &Path, d: Decoded) -> Decod
 
 fn work(
     shared: &Shared,
-    paths: &[PathBuf],
+    paths: &RwLock<Vec<PathBuf>>,
     loader: &dyn Loader,
     edits: Option<&dyn EditStore>,
     max_edge: u32,
@@ -297,15 +318,15 @@ fn work(
                 q = shared.wake.wait(q).unwrap();
             }
         };
-        let msg = if relevant {
-            let decoded = loader.load(&paths[index], max_edge);
+        // Read under the lock and decode outside it, so a move never waits
+        // on a decode.
+        let path = paths.read().unwrap().get(index).cloned();
+        let msg = if let (true, Some(path)) = (relevant, path) {
+            let decoded = loader.load(&path, max_edge);
             // A decode can take long enough for the user to scroll past; a
             // render for a photo nobody will see is skipped.
             if shared.queue.lock().unwrap().window.contains(&index) {
-                Loaded::Done(
-                    index,
-                    decoded.map(|d| render_edits(edits, &paths[index], d)),
-                )
+                Loaded::Done(index, decoded.map(|d| render_edits(edits, &path, d)))
             } else {
                 Loaded::Skipped(index)
             }

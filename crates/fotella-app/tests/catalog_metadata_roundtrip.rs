@@ -16,23 +16,32 @@
 //! own `SidecarMetadata` store, and the capture date (derive, adjust, clear,
 //! sort) through the same store's `MetadataStore` seam (the last two tests).
 //!
-//! Deferred to the next increment: the two-writer conflict UI, cache rebuild,
-//! partial folder-move recovery, Invert Selection, the albums and virtual
-//! albums surfaces, and the Properties and EXIF surfaces.
+//! Increment 6 adds, all through the app's own stores: the two-writer
+//! conflict report, undo to an empty stack interleaved with metadata writes,
+//! cache rebuild from the sidecars, sidecar and index disagreement, partial
+//! folder-move recovery (one case per `MoveStep`), the duplicate groups, and
+//! an injected failed save. The interrupted-migration and future-schema cases
+//! stay direct on `CatalogIndex::open` because they happen before a store
+//! exists. Still deferred: the albums and virtual albums surfaces beyond what
+//! is covered above, and the Properties and EXIF surfaces.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fotella_app::metadata::SidecarMetadata;
-use fotella_app::sidecar::{publish, read_optional, FOTELLA_SIDECAR};
+use fotella_app::edits::SidecarEdits;
+use fotella_app::metadata::{MoveStep, SidecarMetadata};
+use fotella_app::sidecar::{publish, read_optional, FaultHook, Stage, FOTELLA_SIDECAR};
 use fotella_catalog::{
     capture_date_from_unix, CatalogError, CatalogIndex, DurableMetadata, HiddenFilter, LosslessIni,
     PhotoRow, Provenance, Query, Scanner, SortKey, Step, SCHEMA_VERSION, SEEDABLE_KEYS,
 };
 use fotella_edit::{
     edit_section, move_records, read_metadata, seed_metadata_from_legacy, write_metadata,
-    MetadataRead,
+    EditStack, MetadataRead, Op,
 };
+use fotella_ui::edit::EditStore;
 use fotella_ui::metadata::{CaptureSource, MetaField, MetaFilter, MetadataStore, SearchQuery};
 
 /// The legacy fixture's file name. A placeholder for the legacy app's own
@@ -1262,6 +1271,496 @@ fn search_by_caption_keyword_file_name_and_album() {
     assert!(store.albums().unwrap().iter().all(|i| i.title != "Trip"));
     assert_legacy_untouched(&dir);
 
+    drop(store);
+    fx.cleanup();
+}
+
+// ---------------------------------------------------------------------------
+// Increment 6: recovery, conflicts, duplicates, rebuild, faults.
+// ---------------------------------------------------------------------------
+
+/// Every indexed row, hidden included, in the default order.
+fn all_rows(store: &SidecarMetadata) -> Vec<PhotoRow> {
+    store
+        .query(&Query {
+            hidden: HiddenFilter::Include,
+            ..Query::default()
+        })
+        .unwrap()
+}
+
+/// Rows with the working id cleared, for comparing across a rebuild.
+fn rows_without_ids(store: &SidecarMetadata) -> Vec<PhotoRow> {
+    all_rows(store)
+        .into_iter()
+        .map(|mut r| {
+            r.id = 0;
+            r
+        })
+        .collect()
+}
+
+fn caption_hits(store: &SidecarMetadata, text: &str) -> Vec<String> {
+    names(
+        &store
+            .query(&Query {
+                text: Some(text.to_string()),
+                hidden: HiddenFilter::Include,
+                ..Query::default()
+            })
+            .unwrap(),
+    )
+}
+
+fn save_caption(store: &SidecarMetadata, p: &Path, caption: &str) {
+    let mut m = store.load(p).unwrap();
+    m.caption = caption.to_string();
+    store.save(p, MetaField::Caption, &m).unwrap();
+}
+
+#[test]
+fn legacy_writer_after_cutover_is_a_conflict() {
+    let fx = Fixture::new("legacy-conflict");
+    let dir = fx.photos.clone();
+    let a = write_file(&dir, "a.jpg", b"photo a bytes");
+    let b = write_file(&dir, "b.jpg", b"photo b bytes");
+    write_file(&dir, LEGACY_FILE, LEGACY.as_bytes());
+    let all = vec![a.clone(), b.clone()];
+    let store = open_album_store(&fx, &[&dir], &all);
+
+    // Seeded from the legacy INI, then changed in Fotella through the store.
+    assert_eq!(store.load(&a).unwrap().caption, "Harbour at dusk");
+    save_caption(&store, &a, "Mine");
+    assert!(store.conflicts(&all).unwrap().is_empty());
+
+    // The legacy app rewrites its own value after the cutover.
+    let rewritten = LEGACY.replace("Harbour at dusk", "Rewritten by the legacy app");
+    assert_ne!(rewritten, LEGACY);
+    std::fs::write(dir.join(LEGACY_FILE), &rewritten).unwrap();
+    let legacy_snapshot = std::fs::read(dir.join(LEGACY_FILE)).unwrap();
+
+    let read = read_metadata(&load_sidecar(&dir), load_legacy(&dir).as_ref(), "a.jpg").unwrap();
+    let caption = read
+        .provenance
+        .iter()
+        .find(|(k, _)| *k == "caption")
+        .unwrap();
+    assert_eq!(caption.1, Provenance::Conflict);
+    assert_eq!(store.conflicts(&all).unwrap(), vec![a.clone()]);
+    // The Fotella value stays authoritative.
+    assert_eq!(store.load(&a).unwrap().caption, "Mine");
+    assert_eq!(store.read(&a).unwrap().caption.as_deref(), Some("Mine"));
+
+    // More store activity never writes the legacy file or resolves the conflict.
+    let mut m = store.load(&a).unwrap();
+    m.star = false;
+    store.save(&a, MetaField::Star, &m).unwrap();
+    store.project_all(&all).unwrap();
+    assert_eq!(store.conflicts(&all).unwrap(), vec![a.clone()]);
+    assert_eq!(store.load(&a).unwrap().caption, "Mine");
+    assert_eq!(
+        std::fs::read(dir.join(LEGACY_FILE)).unwrap(),
+        legacy_snapshot,
+        "the store must not write the legacy INI"
+    );
+    drop(store);
+    fx.cleanup();
+}
+
+#[test]
+fn undo_to_empty_interleaved_with_metadata() {
+    let fx = Fixture::new("undo-interleave");
+    let dir = fx.photos.clone();
+    let a = write_file(&dir, "a.jpg", b"photo a bytes");
+    write_file(&dir, LEGACY_FILE, LEGACY.as_bytes());
+    let all = vec![a.clone()];
+    let store = open_album_store(&fx, &[&dir], &all);
+    let edits = SidecarEdits::with_governor(
+        fotella_core::PerformanceSettings::default()
+            .memory_governor()
+            .unwrap(),
+    );
+
+    let mut stack = EditStack::new();
+    stack.set(Op::Exposure(0.5)).unwrap();
+    edits.save(&a, &stack).unwrap();
+    assert!(load_sidecar(&dir).section(&edit_section("a.jpg")).is_some());
+    save_caption(&store, &a, "between edits");
+    let mut m = store.load(&a).unwrap();
+    m.keywords = vec!["pier".to_string()];
+    store.save(&a, MetaField::Keywords, &m).unwrap();
+    let with_meta = store.load(&a).unwrap();
+    assert_legacy_untouched(&dir);
+
+    // Undo the one edit: the stack is empty again.
+    let mut stack = edits.load(&a).unwrap();
+    assert!(stack.undo().unwrap().is_some());
+    assert!(stack.is_empty());
+    edits.save(&a, &stack).unwrap();
+    let ini = load_sidecar(&dir);
+    assert!(
+        ini.section(&edit_section("a.jpg"))
+            .is_none_or(|s| s.entries().is_empty()),
+        "the edit section is gone or empty after undo to empty"
+    );
+    assert!(edits.load(&a).unwrap().is_empty());
+    assert_eq!(store.load(&a).unwrap(), with_meta, "metadata survives undo");
+    assert_legacy_untouched(&dir);
+
+    // A metadata write after the undo keeps both sides right.
+    let mut m = store.load(&a).unwrap();
+    m.star = true;
+    store.save(&a, MetaField::Star, &m).unwrap();
+    let after = store.load(&a).unwrap();
+    assert!(after.star);
+    assert_eq!(after.caption, "between edits");
+    assert_eq!(after.keywords, vec!["pier".to_string()]);
+    assert!(edits.load(&a).unwrap().is_empty());
+    assert!(!store.photo(&a).unwrap().unwrap().has_edits);
+    assert_legacy_untouched(&dir);
+    drop(store);
+    fx.cleanup();
+}
+
+#[test]
+fn cache_rebuild_from_sidecars_through_the_store() {
+    let fx = Fixture::new("cache-rebuild");
+    let dir = fx.photos.clone();
+    let a = write_file(&dir, "a.jpg", b"photo a bytes");
+    let b = write_file(&dir, "b.jpg", b"photo b bytes");
+    write_file(&dir, LEGACY_FILE, LEGACY.as_bytes());
+    let all = vec![a.clone(), b.clone()];
+
+    let store = open_album_store(&fx, &[&dir], &all);
+    let mut m = store.load(&a).unwrap();
+    m.star = true;
+    store.save(&a, MetaField::Star, &m).unwrap();
+    m.keywords = vec!["boat".to_string(), "quay".to_string()];
+    store.save(&a, MetaField::Keywords, &m).unwrap();
+    store.set_capture_date(&a, "2018-03-04 05:06").unwrap();
+    save_caption(&store, &b, "Second photo");
+    let mut m = store.load(&b).unwrap();
+    m.hidden = true;
+    store.save(&b, MetaField::Hidden, &m).unwrap();
+    let loads = (store.load(&a).unwrap(), store.load(&b).unwrap());
+    let rows = rows_without_ids(&store);
+    assert_eq!(rows.len(), 2);
+    drop(store);
+
+    // The cache is deleted outright, with any journal files beside it.
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut f = fx.db.clone().into_os_string();
+        f.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(f));
+    }
+    assert!(!fx.db.exists());
+
+    let store = open_album_store(&fx, &[&dir], &all);
+    assert_eq!(rows_without_ids(&store), rows);
+    assert_eq!((store.load(&a).unwrap(), store.load(&b).unwrap()), loads);
+    assert_eq!(caption_hits(&store, "Second"), vec!["b.jpg".to_string()]);
+    assert_legacy_untouched(&dir);
+    drop(store);
+    fx.cleanup();
+}
+
+#[test]
+fn sidecar_and_index_disagreement_resolves_to_the_sidecar() {
+    let fx = Fixture::new("store-disagree");
+    let dir = fx.photos.clone();
+    let a = write_file(&dir, "a.jpg", b"photo a bytes");
+    write_file(&dir, LEGACY_FILE, LEGACY.as_bytes());
+    let all = vec![a.clone()];
+    let store = open_album_store(&fx, &[&dir], &all);
+    save_caption(&store, &a, "before the edit");
+    assert_eq!(caption_hits(&store, "before"), vec!["a.jpg".to_string()]);
+
+    // Something else changes the sidecar behind the store.
+    let mut ini = load_sidecar(&dir);
+    write_metadata(
+        &mut ini,
+        "a.jpg",
+        &DurableMetadata {
+            caption: Some("after the edit".to_string()),
+            ..DurableMetadata::default()
+        },
+    )
+    .unwrap();
+    save_sidecar(&dir, &ini);
+
+    // Reads go to the sidecar; the index is stale until reprojected.
+    assert_eq!(store.load(&a).unwrap().caption, "after the edit");
+    assert_eq!(caption_hits(&store, "before"), vec!["a.jpg".to_string()]);
+    assert!(caption_hits(&store, "after").is_empty());
+
+    let report = store.project_all(&all).unwrap();
+    assert_eq!(report.projected, 1);
+    assert!(report.refused.is_empty());
+    assert!(caption_hits(&store, "before").is_empty());
+    assert_eq!(caption_hits(&store, "after"), vec!["a.jpg".to_string()]);
+    assert_eq!(
+        store.photo(&a).unwrap().unwrap().caption.as_deref(),
+        Some("after the edit")
+    );
+    drop(store);
+    fx.cleanup();
+}
+
+/// Everything a recovery test compares between two calls: both sidecars, both
+/// legacy files, the photo at each path, and every index row.
+fn tree_snapshot(
+    store: &SidecarMetadata,
+    dirs: &[&Path],
+    photos: &[&Path],
+) -> (Vec<Option<Vec<u8>>>, Vec<PhotoRow>) {
+    let mut bytes = Vec::new();
+    for dir in dirs {
+        bytes.push(bytes_of(&dir.join(FOTELLA_SIDECAR)));
+        bytes.push(bytes_of(&dir.join(LEGACY_FILE)));
+        bytes.push(Some(listing(dir).join("|").into_bytes()));
+    }
+    for p in photos {
+        bytes.push(bytes_of(p));
+    }
+    (bytes, all_rows(store))
+}
+
+#[test]
+fn partial_folder_move_recovery() {
+    let cases = [
+        (MoveStep::File, "step 1 (image file)"),
+        (MoveStep::DestSidecar, "step 2 (destination sidecar)"),
+        (MoveStep::SrcSidecar, "step 3 (source sidecar)"),
+        // The reprojection follows the row move: stopping here leaves the row
+        // at the new path but not yet reprojected.
+        (MoveStep::IndexRow, "step 4 (index row)"),
+    ];
+    for (stop, label) in cases {
+        let fx = Fixture::new(&format!("partial-move-{stop:?}"));
+        let dir = fx.photos.clone();
+        let moved = dir.join("moved");
+        std::fs::create_dir_all(&moved).unwrap();
+        let a = write_file(&dir, "a.jpg", b"photo a bytes");
+        let b = write_file(&dir, "b.jpg", b"photo b bytes");
+        write_file(&dir, LEGACY_FILE, LEGACY.as_bytes());
+        write_file(&moved, LEGACY_FILE, LEGACY.as_bytes());
+        let all = vec![a.clone(), b.clone()];
+
+        let hook: Arc<fotella_app::metadata::MoveHook> = Arc::new(move |s: MoveStep| {
+            if s == stop {
+                Err("injected".into())
+            } else {
+                Ok(())
+            }
+        });
+        let store = open_album_store(&fx, &[&dir, &moved], &all).with_move_fault(hook);
+        let token = decorate_b(&store, &dir, &b);
+        let before = store.load(&b).unwrap();
+        let id_before = store.photo(&b).unwrap().unwrap().id;
+        let a_section_before = load_sidecar(&dir)
+            .section("fotella.meta:a.jpg")
+            .map(|s| format!("{:?}", s.entries()));
+        let src_before = load_sidecar(&dir);
+
+        let err = store.move_photo(&b, &moved).unwrap_err();
+        assert!(
+            err.contains(&format!("move stopped after {label}: injected")),
+            "{stop:?}: {err}"
+        );
+        // The move really did stop part way.
+        let new_b = moved.join("b.jpg");
+        assert!(new_b.exists() && !b.exists(), "{stop:?}: file moved");
+        let src_has = load_sidecar(&dir).section("fotella.meta:b.jpg").is_some();
+        let dst_has = load_sidecar(&moved).section("fotella.meta:b.jpg").is_some();
+        let row_at_new = store.photo(&new_b).unwrap().is_some();
+        match stop {
+            MoveStep::File => assert!(src_has && !dst_has && !row_at_new),
+            MoveStep::DestSidecar => assert!(src_has && dst_has && !row_at_new),
+            MoveStep::SrcSidecar => assert!(!src_has && dst_has && !row_at_new),
+            MoveStep::IndexRow => assert!(!src_has && dst_has && row_at_new),
+        }
+        assert_legacy_untouched(&dir);
+        assert_legacy_untouched(&moved);
+
+        let recovered = store.recover_move(&b, &moved).unwrap();
+        assert_eq!(recovered, new_b, "{stop:?}");
+        assert!(new_b.exists() && !b.exists());
+        assert_eq!(std::fs::read(&new_b).unwrap(), b"photo b bytes");
+        let dst = load_sidecar(&moved);
+        for kind in ["meta", "edit", "undo"] {
+            assert!(
+                dst.section(&format!("fotella.{kind}:b.jpg")).is_some(),
+                "{stop:?}: destination {kind} section"
+            );
+        }
+        let src = load_sidecar(&dir);
+        for kind in ["meta", "edit", "undo", "redo"] {
+            assert!(
+                src.section(&format!("fotella.{kind}:b.jpg")).is_none(),
+                "{stop:?}: source {kind} section"
+            );
+        }
+        assert_eq!(
+            src.section("fotella.meta:a.jpg")
+                .map(|s| format!("{:?}", s.entries())),
+            a_section_before
+        );
+        assert!(src_before.section("fotella.meta:b.jpg").is_some());
+        assert_eq!(store.photo(&new_b).unwrap().unwrap().id, id_before);
+        assert!(store.photo(&b).unwrap().is_none());
+        assert_eq!(store.load(&new_b).unwrap(), before, "{stop:?}");
+        assert_eq!(found(&store, "", Some(&token)), vec![new_b.clone()]);
+        assert_legacy_untouched(&dir);
+        assert_legacy_untouched(&moved);
+
+        // A second call changes no byte and no row.
+        let snap = tree_snapshot(&store, &[&dir, &moved], &[&b, &new_b]);
+        assert_eq!(store.recover_move(&b, &moved).unwrap(), new_b);
+        assert_eq!(
+            tree_snapshot(&store, &[&dir, &moved], &[&b, &new_b]),
+            snap,
+            "{stop:?}: second recovery changed something"
+        );
+        drop(store);
+        fx.cleanup();
+    }
+}
+
+#[test]
+fn recovery_refuses_what_it_cannot_do_safely() {
+    let fx = Fixture::new("recover-refuses");
+    let dir = fx.photos.clone();
+    let moved = dir.join("moved");
+    std::fs::create_dir_all(&moved).unwrap();
+    let a = write_file(&dir, "a.jpg", b"photo a bytes");
+    let b = write_file(&dir, "b.jpg", b"photo b bytes");
+    write_file(&dir, LEGACY_FILE, LEGACY.as_bytes());
+    let all = vec![a.clone(), b.clone()];
+    let store = open_album_store(&fx, &[&dir, &moved], &all);
+    decorate_b(&store, &dir, &b);
+
+    // The move never started: refused, nothing changed.
+    let snap = tree_snapshot(&store, &[&dir, &moved], &[&b]);
+    let err = store.recover_move(&b, &moved).unwrap_err();
+    assert!(err.contains("has not started"), "{err}");
+    assert_eq!(tree_snapshot(&store, &[&dir, &moved], &[&b]), snap);
+
+    // The file is at neither path.
+    let gone = dir.join("gone.jpg");
+    let err = store.recover_move(&gone, &moved).unwrap_err();
+    assert!(err.contains("neither"), "{err}");
+
+    // Differing records on both sides are never merged.
+    let hook: Arc<fotella_app::metadata::MoveHook> = Arc::new(|s: MoveStep| {
+        if s == MoveStep::File {
+            Err("injected".into())
+        } else {
+            Ok(())
+        }
+    });
+    let store = store.with_move_fault(hook);
+    store.move_photo(&b, &moved).unwrap_err();
+    let mut dst = load_sidecar(&moved);
+    dst.set("fotella.meta:b.jpg", "caption", "someone else");
+    save_sidecar(&moved, &dst);
+    let snap = tree_snapshot(&store, &[&dir, &moved], &[&b, &moved.join("b.jpg")]);
+    let err = store.recover_move(&b, &moved).unwrap_err();
+    assert!(err.contains("never merged"), "{err}");
+    assert_eq!(
+        tree_snapshot(&store, &[&dir, &moved], &[&b, &moved.join("b.jpg")]),
+        snap
+    );
+    assert_legacy_untouched(&dir);
+    drop(store);
+    fx.cleanup();
+}
+
+#[test]
+fn duplicates_group_equal_bytes_with_distinct_identities() {
+    let fx = Fixture::new("store-duplicates");
+    let dir = fx.photos.clone();
+    let a = write_file(&dir, "a.jpg", b"identical payload");
+    let b = write_file(&dir, "b.jpg", b"identical payload");
+    let c = write_file(&dir, "c.jpg", b"a different payload");
+    let mut index = CatalogIndex::open(&fx.db).unwrap();
+    scan_into(&mut index, &dir);
+    assert_eq!(index.hash_pending(10).unwrap(), 3);
+    let store = SidecarMetadata::new(index, Some(LEGACY_FILE.to_string()));
+    let all = vec![a.clone(), b.clone(), c.clone()];
+    store.project_all(&all).unwrap();
+    save_caption(&store, &a, "first");
+    save_caption(&store, &b, "second");
+
+    let groups = store.duplicates().unwrap().unwrap();
+    assert_eq!(groups, vec![vec![a.clone(), b.clone()]]);
+    let (ra, rb) = (
+        store.photo(&a).unwrap().unwrap(),
+        store.photo(&b).unwrap().unwrap(),
+    );
+    assert_ne!(ra.id, rb.id);
+    assert_eq!(ra.content_hash, rb.content_hash);
+    assert_eq!(store.load(&a).unwrap().caption, "first");
+    assert_eq!(store.load(&b).unwrap().caption, "second");
+    assert_eq!(store.load(&c).unwrap().caption, "");
+    drop(store);
+    fx.cleanup();
+}
+
+#[test]
+fn injected_failed_save_preserves_source_and_unrelated_sections() {
+    let fx = Fixture::new("failed-save");
+    let dir = fx.photos.clone();
+    let a = write_file(&dir, "a.jpg", b"photo a bytes");
+    let b = write_file(&dir, "b.jpg", b"photo b bytes");
+    write_file(&dir, LEGACY_FILE, LEGACY.as_bytes());
+    let all = vec![a.clone(), b.clone()];
+
+    let armed = Arc::new(AtomicBool::new(false));
+    let flag = armed.clone();
+    let hook: Arc<FaultHook> = Arc::new(move |s: Stage| {
+        if flag.load(Ordering::SeqCst) && s == Stage::Staged {
+            Err("injected".to_string())
+        } else {
+            Ok(())
+        }
+    });
+    let mut index = CatalogIndex::open(&fx.db).unwrap();
+    scan_into(&mut index, &dir);
+    let store = SidecarMetadata::new(index, Some(LEGACY_FILE.to_string())).with_fault(hook);
+    store.project_all(&all).unwrap();
+    save_caption(&store, &a, "kept");
+    save_caption(&store, &b, "unrelated");
+    let sidecar_before = std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap();
+    let photos_before = (std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
+    let loads_before = (store.load(&a).unwrap(), store.load(&b).unwrap());
+    let rows_before = all_rows(&store);
+
+    armed.store(true, Ordering::SeqCst);
+    let mut m = store.load(&a).unwrap();
+    m.caption = "lost".to_string();
+    let err = store.save(&a, MetaField::Caption, &m).unwrap_err();
+    assert!(err.contains("stopped at Staged: injected"), "{err}");
+    assert_eq!(
+        std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap(),
+        sidecar_before,
+        "nothing is published at Staged"
+    );
+    assert_eq!(
+        (std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap()),
+        photos_before
+    );
+    assert_eq!(
+        (store.load(&a).unwrap(), store.load(&b).unwrap()),
+        loads_before
+    );
+    assert_eq!(all_rows(&store), rows_before, "the index was not touched");
+    assert_legacy_untouched(&dir);
+
+    // Once the fault clears, the same save goes through and b is untouched.
+    armed.store(false, Ordering::SeqCst);
+    store.save(&a, MetaField::Caption, &m).unwrap();
+    assert_eq!(store.load(&a).unwrap().caption, "lost");
+    assert_eq!(store.load(&b).unwrap(), loads_before.1);
     drop(store);
     fx.cleanup();
 }

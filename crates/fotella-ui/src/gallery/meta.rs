@@ -169,6 +169,49 @@ impl Gallery {
         }
     }
 
+    /// Ask the store for its exact-duplicate groups and hold their union.
+    /// No index, or an error, leaves the chip disabled; an error also goes
+    /// on the status line.
+    pub(super) fn load_duplicates(&mut self) {
+        self.dupes = match self.config.metadata.duplicates() {
+            Ok(groups) => groups.map(|g| g.into_iter().flatten().collect()),
+            Err(e) => {
+                self.set_status(format!("Could not find the duplicates: {e}"));
+                None
+            }
+        };
+        if self.dupes.is_none() {
+            self.dupes_only = false;
+        }
+    }
+
+    /// The duplicate chip. Turning it on asks the store afresh, so a photo
+    /// copied since launch counts. It writes nothing.
+    pub(super) fn duplicates_only(&mut self, on: bool) -> Task<Message> {
+        if on {
+            self.load_duplicates();
+        }
+        self.dupes_only = on && self.dupes.is_some();
+        self.filter_changed()
+    }
+
+    /// Ask the store which shown photos are in conflict and hold the count
+    /// as the status bar's conflict line. Called when the shown set changes,
+    /// never per frame. The Fotella values stay authoritative; nothing is
+    /// resolved and nothing blocks.
+    pub(super) fn check_conflicts(&mut self) {
+        let shown: Vec<std::path::PathBuf> = self
+            .shown
+            .iter()
+            .map(|&i| self.config.entries[i].path.clone())
+            .collect();
+        self.conflict_status = match self.config.metadata.conflicts(&shown) {
+            Ok(c) if c.is_empty() => String::new(),
+            Ok(c) => format!("{} in conflict, Fotella values kept", c.len()),
+            Err(e) => format!("Could not check for conflicts: {e}"),
+        };
+    }
+
     /// Edit > Select Starred: select the starred photos the grid shows.
     pub(super) fn select_starred(&mut self) {
         let filter = MetaFilter {

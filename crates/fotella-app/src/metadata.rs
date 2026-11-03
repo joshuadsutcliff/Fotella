@@ -11,11 +11,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use fotella_catalog::authority::{
     KEY_CAPTION, KEY_CAPTURE_DATE, KEY_HIDDEN, KEY_KEYWORDS, KEY_STAR,
 };
+use fotella_catalog::Provenance;
 use fotella_catalog::ScannedPhoto;
 use fotella_catalog::{
     normalise_capture_date, CatalogIndex, DurableMetadata, HiddenFilter, LosslessIni, PhotoRow,
@@ -31,7 +32,7 @@ use fotella_ui::metadata::{
 };
 
 use crate::albums::{checked_title, AlbumBook};
-use crate::sidecar::{publish, read_optional, FOTELLA_SIDECAR};
+use crate::sidecar::{publish_with, read_optional, FaultHook, Stage, FOTELLA_SIDECAR};
 
 /// What [`SidecarMetadata::project_all`] did.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -44,11 +45,43 @@ pub struct ProjectReport {
     pub refused: Vec<(PathBuf, String)>,
 }
 
+/// A step of [`SidecarMetadata::move_photo`], named in the move fault seam.
+/// The numbers are those of the move order in contract section 5.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveStep {
+    /// Step 1: the image file, linked at the destination and removed at the source.
+    File,
+    /// Step 2: the destination `.fotella.ini`.
+    DestSidecar,
+    /// Step 3: the source `.fotella.ini`.
+    SrcSidecar,
+    /// Step 4: the index row moved to the new path (the reprojection follows).
+    IndexRow,
+}
+
+impl MoveStep {
+    fn describe(self) -> &'static str {
+        match self {
+            MoveStep::File => "step 1 (image file)",
+            MoveStep::DestSidecar => "step 2 (destination sidecar)",
+            MoveStep::SrcSidecar => "step 3 (source sidecar)",
+            MoveStep::IndexRow => "step 4 (index row)",
+        }
+    }
+}
+
+/// A hook fired after each move step completes. An `Err` stops the move there.
+pub type MoveHook = dyn Fn(MoveStep) -> Result<(), String> + Send + Sync;
+
 /// The sidecar-backed metadata store over a catalog index.
 pub struct SidecarMetadata {
     index: Mutex<CatalogIndex>,
     legacy_file: Option<String>,
     albums: Option<AlbumBook>,
+    /// Test seam: called at each stage of every sidecar publish.
+    fault: Option<Arc<FaultHook>>,
+    /// Test seam: fired after each completed step of a move.
+    move_fault: Option<Arc<MoveHook>>,
 }
 
 fn folder_and_name(photo: &Path) -> Result<(&Path, &str), String> {
@@ -77,6 +110,50 @@ impl SidecarMetadata {
             index: Mutex::new(index),
             legacy_file,
             albums: None,
+            fault: None,
+            move_fault: None,
+        }
+    }
+
+    /// Test seam: route every sidecar publish through `hook`, called at each
+    /// [`Stage`]. An `Err` stops the publish there as a crash would. The
+    /// production store installs none.
+    // [claude-code 2026-11-03] Only tests call this (through lib.rs), so the
+    // binary target sees it unused.
+    #[allow(dead_code)]
+    #[doc(hidden)]
+    pub fn with_fault(mut self, hook: Arc<FaultHook>) -> Self {
+        self.fault = Some(hook);
+        self
+    }
+
+    /// Test seam: fire `hook` after each completed step of `move_photo`. An
+    /// `Err` stops the move there, as a crash would, and the returned error
+    /// names the step. The production store installs none.
+    // [claude-code 2026-11-03] Only tests call this, as with `with_fault`.
+    #[allow(dead_code)]
+    #[doc(hidden)]
+    pub fn with_move_fault(mut self, hook: Arc<MoveHook>) -> Self {
+        self.move_fault = Some(hook);
+        self
+    }
+
+    /// Publish `text` to `path` durably, through the fault hook if installed.
+    fn publish(&self, path: &Path, text: &str) -> Result<(), String> {
+        let hook = |stage: Stage| match &self.fault {
+            Some(fault) => fault(stage),
+            None => Ok(()),
+        };
+        publish_with(path, text, &hook)
+    }
+
+    /// Fire the move hook for a completed `step`.
+    fn after_step(&self, name: &str, step: MoveStep) -> Result<(), String> {
+        match &self.move_fault {
+            Some(hook) => hook(step).map_err(|reason| {
+                format!("{name}: move stopped after {}: {reason}", step.describe())
+            }),
+            None => Ok(()),
         }
     }
 
@@ -152,7 +229,7 @@ impl SidecarMetadata {
                     }
                 }
                 if seeded {
-                    match publish(&folder.join(FOTELLA_SIDECAR), &ini.to_string_lossless()) {
+                    match self.publish(&folder.join(FOTELLA_SIDECAR), &ini.to_string_lossless()) {
                         Ok(()) => report.seeded_folders += 1,
                         Err(reason) => {
                             report.refused.push((folder.to_path_buf(), reason));
@@ -191,7 +268,7 @@ impl SidecarMetadata {
         let mut ini = load_sidecar(folder)?;
         write_metadata(&mut ini, name, change)
             .map_err(|e| format!("{}: refused, nothing written: {e}", photo.display()))?;
-        publish(&folder.join(FOTELLA_SIDECAR), &ini.to_string_lossless())?;
+        self.publish(&folder.join(FOTELLA_SIDECAR), &ini.to_string_lossless())?;
         let legacy = self.load_legacy(folder);
         self.project_one(photo, &ini, legacy.as_ref(), name)?;
         Ok(())
@@ -206,7 +283,7 @@ impl SidecarMetadata {
         if clear_metadata(&mut ini, name, keys).is_empty() {
             return Ok(());
         }
-        publish(&folder.join(FOTELLA_SIDECAR), &ini.to_string_lossless())?;
+        self.publish(&folder.join(FOTELLA_SIDECAR), &ini.to_string_lossless())?;
         let legacy = self.load_legacy(folder);
         self.project_one(photo, &ini, legacy.as_ref(), name)?;
         Ok(())
@@ -358,6 +435,157 @@ impl SidecarMetadata {
             ));
         }
         Ok(())
+    }
+}
+
+// [claude-code 2026-11-03] No binary caller yet (recovery is caller-invoked and
+// the UI does not offer it in this increment); tests reach it through lib.rs.
+#[allow(dead_code)]
+/// The record sections for `name` in `ini`, normalised to the current prefixes
+/// and read in a fixed order, as one lossless text. Empty when there are none.
+/// `ini` itself is not changed.
+fn records_text(ini: &LosslessIni, name: &str) -> Result<String, String> {
+    let mut from = ini.clone();
+    let mut carried = LosslessIni::parse_bytes(None).map_err(|e| e.to_string())?;
+    move_records(&mut from, &mut carried, name, name).map_err(|e| e.to_string())?;
+    Ok(carried.to_string_lossless())
+}
+
+impl SidecarMetadata {
+    /// Finish a move that stopped part way, given the original move's
+    /// arguments. It inspects the image file, the destination sidecar, the
+    /// source sidecar and the index row, finishes whichever is undone in the
+    /// move's order, and returns the new path.
+    ///
+    /// - File: at the destination only is the expected half-done state. At
+    ///   both, with equal bytes, the old name is removed. At the source only,
+    ///   the move never started and this REFUSES (call `move_photo`); it does
+    ///   not complete a move that was not begun. At neither, or at both with
+    ///   different bytes, it refuses.
+    /// - Sidecars: records in the source and absent from the destination are
+    ///   carried (destination first, then the source is cleared); equal
+    ///   records in both are removed from the source; differing records in
+    ///   both refuse, never merged. A source sidecar that does not exist is
+    ///   never created.
+    /// - Index row: still at the old path is moved with `move_path`, keeping
+    ///   its id; then the destination sidecar is reprojected. A row at both
+    ///   paths, or at neither, refuses.
+    ///
+    /// Idempotent: on a converged tree a second call writes no sidecar and
+    /// moves no row. Nothing is overwritten. The legacy INI is never opened
+    /// for write.
+    #[allow(dead_code)] // no binary caller yet, see records_text
+    pub fn recover_move(&self, photo: &Path, folder: &Path) -> Result<PathBuf, String> {
+        let (src_folder, name) = folder_and_name(photo)?;
+        if canon(src_folder) == canon(folder) {
+            return Err(format!("{name} is already in {}", folder.display()));
+        }
+        let dest = folder.join(name);
+        let is_file = |p: &Path| std::fs::metadata(p).map(|m| m.is_file()).unwrap_or(false);
+        let refuse = |why: String| format!("cannot recover the move of {name}: {why}");
+
+        // Everything is inspected before anything is written.
+        let src_ini = load_sidecar(src_folder)?;
+        let dst_ini = load_sidecar(folder)?;
+        let src_records = records_text(&src_ini, name)?;
+        let dst_records = records_text(&dst_ini, name)?;
+        let mut src_next = src_ini.clone();
+        let mut dst_next = dst_ini.clone();
+        let (publish_dest, publish_src) = if src_records.is_empty() {
+            (false, false)
+        } else if dst_records.is_empty() {
+            move_records(&mut src_next, &mut dst_next, name, name)
+                .map_err(|e| refuse(e.to_string()))?;
+            (true, true)
+        } else if src_records == dst_records {
+            let mut sink = LosslessIni::parse_bytes(None).map_err(|e| e.to_string())?;
+            move_records(&mut src_next, &mut sink, name, name)
+                .map_err(|e| refuse(e.to_string()))?;
+            (false, true)
+        } else {
+            return Err(refuse(format!(
+                "the records for {name} differ between {} and {}; they are never merged",
+                src_folder.display(),
+                folder.display()
+            )));
+        };
+        let (at_src, at_dest) = (is_file(photo), is_file(&dest));
+        match (at_src, at_dest) {
+            (false, false) => {
+                return Err(refuse(format!(
+                    "the file is at neither {} nor {}",
+                    photo.display(),
+                    dest.display()
+                )))
+            }
+            (true, false) => {
+                return Err(refuse(format!(
+                    "the move has not started (the file is still at {}); use move_photo",
+                    photo.display()
+                )))
+            }
+            (true, true) => {
+                let same = std::fs::read(photo).map_err(|e| refuse(e.to_string()))?
+                    == std::fs::read(&dest).map_err(|e| refuse(e.to_string()))?;
+                if !same {
+                    return Err(refuse(format!(
+                        "{} and {} both exist with different bytes",
+                        photo.display(),
+                        dest.display()
+                    )));
+                }
+            }
+            (false, true) => {}
+        }
+        let (old_id, new_id) = {
+            let index = self.lock();
+            (
+                index.id_for(photo).map_err(|e| refuse(e.to_string()))?,
+                index.id_for(&dest).map_err(|e| refuse(e.to_string()))?,
+            )
+        };
+        if old_id.is_some() && new_id.is_some() {
+            return Err(refuse(format!(
+                "the index has a row at both {} and {}",
+                photo.display(),
+                dest.display()
+            )));
+        }
+        if old_id.is_none() && new_id.is_none() {
+            return Err(refuse(format!("{name} has no row in the library index")));
+        }
+
+        // Step 1: the old name, only when the link already exists.
+        if at_src {
+            std::fs::remove_file(photo)
+                .map_err(|e| refuse(format!("removing the old name: {e}")))?;
+        }
+        // Steps 2 and 3.
+        if publish_dest {
+            self.publish(
+                &folder.join(FOTELLA_SIDECAR),
+                &dst_next.to_string_lossless(),
+            )
+            .map_err(|e| format!("{name}: destination sidecar step failed: {e}"))?;
+        }
+        if publish_src {
+            self.publish(
+                &src_folder.join(FOTELLA_SIDECAR),
+                &src_next.to_string_lossless(),
+            )
+            .map_err(|e| format!("{name}: source sidecar step failed: {e}"))?;
+        }
+        // Step 4 and the reprojection. The reprojection is skipped only when
+        // the row was already at the new path and the sidecars needed nothing.
+        if old_id.is_some() {
+            self.lock()
+                .move_path(photo, &dest)
+                .map_err(|e| format!("{name}: index step failed: {e}"))?;
+        }
+        let legacy = self.load_legacy(folder);
+        self.project_one(&dest, &dst_next, legacy.as_ref(), name)
+            .map_err(|e| format!("{name}: reprojection step failed: {e}"))?;
+        Ok(dest)
     }
 }
 
@@ -563,9 +791,11 @@ impl MetadataStore for SidecarMetadata {
     /// from the destination sidecar). Every refusal is checked before any
     /// write. If removing the old name fails after the link, the new link is
     /// removed (best effort) and the move is refused. A failure at any later
-    /// step returns `Err` naming the step and leaves what was done in place:
-    /// crash recovery is out of scope here and belongs to Phase 2 increment 6.
-    /// The legacy INI is never opened for write.
+    /// step returns `Err` naming the step and leaves what was done in place;
+    /// [`SidecarMetadata::recover_move`] finishes such a move. The test seam
+    /// `with_move_fault` fires after each step that ran (steps 2 and 3 are
+    /// skipped, and fire nothing, for a photo with no sections). The legacy
+    /// INI is never opened for write.
     fn move_photo(&self, photo: &Path, folder: &Path) -> Result<PathBuf, String> {
         let t = self.check_transfer(photo, folder, "move")?;
         let mut src_ini = load_sidecar(&t.src_folder)?;
@@ -593,26 +823,65 @@ impl MetadataStore for SidecarMetadata {
                 t.name
             ));
         }
+        self.after_step(&t.name, MoveStep::File)?;
         // Steps 2 and 3: destination sidecar first, then the source.
         if carried {
-            publish(&folder.join(FOTELLA_SIDECAR), &dst_ini.to_string_lossless())
+            self.publish(&folder.join(FOTELLA_SIDECAR), &dst_ini.to_string_lossless())
                 .map_err(|e| format!("{}: destination sidecar step failed: {e}", t.name))?;
+            self.after_step(&t.name, MoveStep::DestSidecar)?;
             if t.src_folder.join(FOTELLA_SIDECAR).exists() {
-                publish(
+                self.publish(
                     &t.src_folder.join(FOTELLA_SIDECAR),
                     &src_ini.to_string_lossless(),
                 )
                 .map_err(|e| format!("{}: source sidecar step failed: {e}", t.name))?;
+                self.after_step(&t.name, MoveStep::SrcSidecar)?;
             }
         }
         // Step 4: the index row.
         self.lock()
             .move_path(photo, &t.dest)
             .map_err(|e| format!("{}: index step failed: {e}", t.name))?;
+        self.after_step(&t.name, MoveStep::IndexRow)?;
         let legacy = self.load_legacy(folder);
         self.project_one(&t.dest, &dst_ini, legacy.as_ref(), &t.name)
             .map_err(|e| format!("{}: reprojection step failed: {e}", t.name))?;
         Ok(t.dest)
+    }
+
+    fn duplicates(&self) -> Result<Option<Vec<Vec<PathBuf>>>, String> {
+        let groups = self
+            .lock()
+            .exact_duplicates()
+            .map_err(|e| format!("duplicate query failed: {e}"))?;
+        Ok(Some(
+            groups
+                .into_iter()
+                .map(|g| g.into_iter().map(PathBuf::from).collect())
+                .collect(),
+        ))
+    }
+
+    /// The photos among `photos` with any key classified as a two-writer
+    /// conflict. Read-only. A photo whose sidecar cannot be read fails the call
+    /// with its path, as `load` would.
+    fn conflicts(&self, photos: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+        let mut out = Vec::new();
+        for photo in photos {
+            let (folder, name) = folder_and_name(photo)?;
+            let ini = load_sidecar(folder)?;
+            let legacy = self.load_legacy(folder);
+            let read = read_metadata(&ini, legacy.as_ref(), name)
+                .map_err(|e| format!("{}: {e}", photo.display()))?;
+            if read
+                .provenance
+                .iter()
+                .any(|(_, p)| *p == Provenance::Conflict)
+            {
+                out.push(photo.clone());
+            }
+        }
+        Ok(out)
     }
 
     /// Copy the photo into `folder` under the same name. A copy is a new
@@ -643,7 +912,7 @@ impl MetadataStore for SidecarMetadata {
             return Err(format!("cannot copy {}: {e}", t.name));
         }
         if carried {
-            publish(&folder.join(FOTELLA_SIDECAR), &dst_ini.to_string_lossless())
+            self.publish(&folder.join(FOTELLA_SIDECAR), &dst_ini.to_string_lossless())
                 .map_err(|e| format!("{}: destination sidecar step failed: {e}", t.name))?;
         }
         let meta = std::fs::metadata(&t.dest)

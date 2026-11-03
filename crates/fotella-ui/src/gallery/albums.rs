@@ -206,15 +206,24 @@ impl Gallery {
                     .enumerate()
                     .map(|(k, p)| (p.as_path(), k))
                     .collect();
+                // Group by the folder each entry is in now, not by the
+                // ranges the grid was built with: a moved photo ranks among
+                // its destination's photos, and a copy ranks too. Each folder
+                // keeps the set of ranks it holds, so folders keep their
+                // order.
                 let mut rank = self.rank.clone();
-                for f in &self.folders {
-                    let mut ids: Vec<usize> = f.range.clone().collect();
+                for f in 0..self.folders.len() {
+                    let mut ids: Vec<usize> = (0..self.folder_of.len())
+                        .filter(|&i| self.folder_of[i] == f)
+                        .collect();
+                    let mut slots: Vec<usize> = ids.iter().map(|&i| self.rank[i]).collect();
+                    slots.sort_unstable();
                     ids.sort_by_key(|&i| {
                         let p = self.config.entries[i].path.as_path();
                         (at.get(p).copied().unwrap_or(usize::MAX), self.rank[i])
                     });
-                    for (k, &i) in ids.iter().enumerate() {
-                        rank[i] = f.range.start + k;
+                    for (&i, &r) in ids.iter().zip(&slots) {
+                        rank[i] = r;
                     }
                 }
                 self.rank = rank;

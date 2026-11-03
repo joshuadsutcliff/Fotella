@@ -188,6 +188,19 @@ pub trait MetadataStore: Send + Sync + 'static {
     fn copy_photo(&self, _photo: &Path, _folder: &Path) -> Result<PathBuf, String> {
         Err("copying photos is not supported in this session".to_string())
     }
+    /// Every indexed photo that shares its exact content hash with at least
+    /// one other indexed photo, grouped by hash. Each group holds two or more
+    /// paths. `None` means the store has no index, so the gallery offers no
+    /// duplicate filter.
+    fn duplicates(&self) -> Result<Option<Vec<Vec<PathBuf>>>, String> {
+        Ok(None)
+    }
+    /// The photos among `photos` whose sidecar classifies as a two-writer
+    /// conflict (`Provenance::Conflict`). Read-only: it reports, it never
+    /// resolves. The Fotella value stays authoritative.
+    fn conflicts(&self, _photos: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+        Ok(Vec::new())
+    }
 }
 
 /// No storage: loads defaults, refuses saves with a reason, and has no index.

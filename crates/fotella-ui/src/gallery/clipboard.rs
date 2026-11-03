@@ -164,8 +164,9 @@ impl Gallery {
     /// or, with that folder not in the gallery, leaves the grid as a deleted
     /// photo does.
     fn moved(&mut self, i: usize, at: PathBuf, dest: Option<usize>) {
+        // The loader decodes from the new path from now on.
+        self.pipeline.set_path(i, at.clone());
         self.config.entries[i].path = at;
-        self.unloadable[i] = true;
         if self.facts.as_ref().is_some_and(|(f, _)| *f == i) {
             self.facts = None;
         }
@@ -188,6 +189,7 @@ impl Gallery {
         let i = self.config.entries.len();
         let caption = source.map_or_else(String::new, |s| self.config.entries[s].caption.clone());
         let meta = self.config.metadata.load(&at).ok();
+        self.pipeline.set_path(i, at.clone());
         self.config.entries.push(Entry { path: at, caption });
         let slot = match source.map(|s| &self.slots[s]) {
             Some(Slot::Ready(t)) => {
@@ -204,7 +206,6 @@ impl Gallery {
             .push(source.is_some_and(|s| self.turns_known[s]));
         self.meta.push(meta);
         self.admitted.push(true);
-        self.unloadable.push(true);
         self.folder_of.push(f);
         self.rank.push(i);
         self.regroup(i);

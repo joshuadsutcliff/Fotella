@@ -698,6 +698,7 @@ impl Gallery {
                     Message::StarredOnly(!self.meta_filter.starred_only),
                     "Show starred photos only",
                 ),
+                self.duplicate_chip(),
                 self.text_tool("\u{2191}", "Uploaded", None, NO_WEB),
                 self.icon_button(Glyph::People, None, NO_PEOPLE),
                 self.text_tool("\u{25a4}", "Movies", None, "Movies are not supported yet"),
@@ -1051,10 +1052,15 @@ impl Gallery {
             .lightbox
             .as_ref()
             .map_or(self.status.as_str(), |lb| lb.status.as_str());
-        let notes: Vec<&str> = [self.album_status.as_str(), action, metadata.as_str()]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect();
+        let notes: Vec<&str> = [
+            self.album_status.as_str(),
+            self.conflict_status.as_str(),
+            action,
+            metadata.as_str(),
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
         let notes = notes.join("  |  ");
         // The facts get the room left of the notes; whichever is too long is
         // cut, and shown whole on hover.
@@ -1389,6 +1395,32 @@ impl Gallery {
             format!("{}: {tip} ({state})", g.name()),
             Position::Bottom,
         )
+    }
+
+    /// The duplicate chip on the Filters column: a toggle while the store
+    /// keeps an index, disabled without one.
+    fn duplicate_chip(&self) -> Element<'_, Message> {
+        let on = self.dupes_only;
+        let tip = if self.dupes.is_none() {
+            "Duplicates: no library index, so no duplicates are known".to_owned()
+        } else {
+            format!(
+                "Duplicates: show exact duplicates only ({})",
+                if on { "on" } else { "off" }
+            )
+        };
+        let m = self.m();
+        let colour = if self.dupes.is_some() {
+            theme::INK
+        } else {
+            theme::DISABLED
+        };
+        let b =
+            button(container(text("\u{29c9}").size(m.text.body).color(colour)).center_x(m.icon))
+                .padding(m.pad * 0.5)
+                .style(if on { theme::tool_on } else { theme::tool })
+                .on_press_maybe(self.dupes.is_some().then_some(Message::DuplicatesOnly(!on)));
+        self.hint(b, tip, Position::Bottom)
     }
 
     /// An icon button shown pressed: the one folder view there is.

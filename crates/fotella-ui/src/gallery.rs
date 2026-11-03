@@ -1306,6 +1306,8 @@ enum Message {
     ToggleHidden,
     /// View > Show Starred Only.
     StarredOnly(bool),
+    /// The duplicate chip: show only the store's exact duplicates.
+    DuplicatesOnly(bool),
     /// View > Show Hidden Photos.
     ShowHidden(bool),
     /// Edit > Select Starred: the starred photos among those shown.
@@ -1458,9 +1460,14 @@ struct Gallery {
     trash_undo: Vec<Vec<(usize, PathBuf)>>,
     /// Edit > Cut or Copy's photos, held in the app (not the OS clipboard).
     clipboard: Option<clipboard::Clipboard>,
-    /// Per photo: the thumbnail pipeline cannot load its current path (a
-    /// pasted copy, or a photo moved since launch), so it is never asked to.
-    unloadable: Vec<bool>,
+    /// The store's exact-duplicate photos, the union of its groups; `None`
+    /// when the store keeps no index, which leaves the chip disabled.
+    dupes: Option<std::collections::HashSet<PathBuf>>,
+    /// The Filters column's duplicate chip: show only `dupes`.
+    dupes_only: bool,
+    /// The persistent conflict line beside the album status, empty when no
+    /// shown photo is in conflict.
+    conflict_status: String,
     /// Clockwise quarter turns stored for each photo, drawn on its thumbnail.
     turns: Vec<u8>,
     /// Photos whose rotation this session has read or changed, so the
@@ -1658,7 +1665,9 @@ impl Gallery {
             confirm_trash: None,
             trash_undo: Vec::new(),
             clipboard: None,
-            unloadable: vec![false; n],
+            dupes: None,
+            dupes_only: false,
+            conflict_status: String::new(),
             turns: vec![0; n],
             turns_known: vec![false; n],
             picked: None,
@@ -1688,6 +1697,7 @@ impl Gallery {
             exit_requested: false,
             exit_issued: false,
         };
+        g.load_duplicates();
         g.refilter();
         let _ = g.apply_meta_filter();
         g.load_albums();
@@ -2310,6 +2320,8 @@ impl Gallery {
                 let e = &self.config.entries[i];
                 !self.trashed[i]
                     && self.admitted[i]
+                    && (!self.dupes_only
+                        || self.dupes.as_ref().is_some_and(|d| d.contains(&e.path)))
                     && match &self.found {
                         // The store's one answer covers caption, keywords,
                         // file name and album title.
@@ -2346,6 +2358,7 @@ impl Gallery {
                 }
             }
         }
+        self.check_conflicts();
         self.sections.clear();
         for &i in &self.shown {
             let f = self.folder_of[i];
@@ -3128,6 +3141,7 @@ impl Gallery {
                 self.meta_filter.show_hidden = on;
                 self.apply_meta_filter()
             }
+            Message::DuplicatesOnly(on) => self.duplicates_only(on),
             Message::SelectStarred => {
                 self.select_starred();
                 Task::none()
@@ -5970,7 +5984,7 @@ impl Gallery {
         let todo: Vec<usize> = order
             .into_iter()
             .map(|p| self.shown[p])
-            .filter(|&i| matches!(self.slots[i], Slot::Empty) && !self.unloadable[i])
+            .filter(|&i| matches!(self.slots[i], Slot::Empty))
             .collect();
         for &i in &todo {
             self.slots[i] = Slot::Pending;
@@ -5990,7 +6004,7 @@ impl Gallery {
         let todo: Vec<usize> = around
             .clone()
             .map(|q| self.shown[q])
-            .filter(|&i| matches!(self.slots[i], Slot::Empty) && !self.unloadable[i])
+            .filter(|&i| matches!(self.slots[i], Slot::Empty))
             .collect();
         if todo.is_empty() {
             return;
@@ -6021,9 +6035,7 @@ impl Gallery {
         let keep = self.covering(self.wanted());
         let centre = (keep.start + keep.end) / 2;
         let mut far: Vec<usize> = (0..self.slots.len())
-            .filter(|&i| {
-                !keep.contains(&i) && !self.unloadable[i] && matches!(self.slots[i], Slot::Ready(_))
-            })
+            .filter(|&i| !keep.contains(&i) && matches!(self.slots[i], Slot::Ready(_)))
             .collect();
         far.sort_by_key(|&i| std::cmp::Reverse(i.abs_diff(centre)));
         for i in far.into_iter().take(self.ready - THUMB_BUDGET) {
@@ -11522,6 +11534,10 @@ mod tests {
     /// `fail` set every save is refused.
     #[derive(Default)]
     struct MemMeta {
+        /// The exact-duplicate groups; `None` answers `Ok(None)`.
+        dups: std::sync::Mutex<Option<Vec<Vec<PathBuf>>>>,
+        /// The photos `conflicts` reports, when asked about them.
+        conflicted: std::sync::Mutex<Vec<PathBuf>>,
         map: std::sync::Mutex<std::collections::HashMap<PathBuf, PhotoMeta>>,
         saves: std::sync::Mutex<Vec<(PathBuf, crate::metadata::MetaField)>>,
         fail: std::sync::atomic::AtomicBool,
@@ -11715,6 +11731,15 @@ mod tests {
 
         fn capture_order(&self) -> Result<Option<Vec<PathBuf>>, String> {
             Ok(self.order.lock().unwrap().clone())
+        }
+
+        fn duplicates(&self) -> Result<Option<Vec<Vec<PathBuf>>>, String> {
+            Ok(self.dups.lock().unwrap().clone())
+        }
+
+        fn conflicts(&self, photos: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+            let c = self.conflicted.lock().unwrap();
+            Ok(photos.iter().filter(|p| c.contains(p)).cloned().collect())
         }
 
         fn albums(&self) -> Result<Vec<crate::metadata::AlbumInfo>, String> {
@@ -12101,7 +12126,15 @@ mod tests {
         assert_eq!(g.folder_library_count(1), 3);
         assert_eq!(g.clipboard, None, "a cut paste clears the clipboard");
         assert_eq!(g.meta[0].as_ref().unwrap().caption, "held");
-        assert!(g.unloadable[0]);
+        // The loader decodes the moved photo from its new path, and the
+        // grid asks for it like any other photo.
+        assert_eq!(g.pipeline.path(0), Some(PathBuf::from("/lib/B/a1.jpg")));
+        g.slots[0] = Slot::Empty;
+        g.request_strip(0);
+        assert!(
+            !matches!(g.slots[0], Slot::Empty),
+            "the moved photo is requested"
+        );
         assert_eq!(g.status, "Moved 1 photo to B");
     }
 
@@ -12127,6 +12160,7 @@ mod tests {
         assert_eq!(section_of(&g, 0), vec![0, 1], "the source stays");
         assert_eq!(section_of(&g, 1), vec![2, 3, 4]);
         assert_eq!(g.meta[4].as_ref().unwrap().caption, "copied");
+        assert_eq!(g.pipeline.path(4), Some(PathBuf::from("/lib/B/a1.jpg")));
         assert_eq!(
             g.clipboard.as_ref().map(|c| c.photos.clone()),
             Some(vec![PathBuf::from("/lib/A/a1.jpg")]),
@@ -12600,6 +12634,75 @@ mod tests {
             g.config.entries[g.shown[2]].path,
             PathBuf::from("/lib/B/b2.jpg")
         );
+    }
+
+    #[test]
+    fn a_resort_ranks_a_moved_photo_within_its_destination_folder() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store.clone());
+        g.focus(0);
+        let _ = g.update(chord("x", false));
+        g.focus(2);
+        let _ = g.update(chord("v", false));
+        assert_eq!(section_of(&g, 1), vec![2, 3, 0], "pasted last in B");
+        // The moved a1 dates between b1 and b2.
+        *store.order.lock().unwrap() =
+            Some(paths(&["/lib/B/b1.jpg", "/lib/B/a1.jpg", "/lib/B/b2.jpg"]));
+        g.resort();
+        assert_eq!(section_of(&g, 0), vec![1], "A keeps only a2");
+        assert_eq!(section_of(&g, 1), vec![2, 0, 3], "ranked inside B");
+        assert_eq!(g.shown, vec![1, 2, 0, 3]);
+    }
+
+    #[test]
+    fn a_resort_ranks_a_pasted_copy() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store.clone());
+        g.focus(0);
+        let _ = g.update(chord("c", false));
+        g.focus(2);
+        let _ = g.update(chord("v", false));
+        assert_eq!(section_of(&g, 1), vec![2, 3, 4]);
+        *store.order.lock().unwrap() =
+            Some(paths(&["/lib/B/a1.jpg", "/lib/B/b2.jpg", "/lib/B/b1.jpg"]));
+        g.resort();
+        assert_eq!(section_of(&g, 0), vec![0, 1]);
+        assert_eq!(section_of(&g, 1), vec![4, 3, 2]);
+    }
+
+    #[test]
+    fn the_duplicate_chip_shows_only_duplicates_and_off_restores() {
+        let store = Arc::new(MemMeta::default());
+        *store.dups.lock().unwrap() = Some(vec![paths(&["/lib/A/a1.jpg", "/lib/B/b2.jpg"])]);
+        let mut g = meta_gallery(store.clone());
+        assert!(g.dupes.is_some(), "the chip is enabled");
+        let _ = g.update(Message::DuplicatesOnly(true));
+        assert_eq!(g.shown, vec![0, 3]);
+        let _ = g.update(Message::DuplicatesOnly(false));
+        assert_eq!(g.shown, vec![0, 1, 2, 3]);
+        assert!(store.saves.lock().unwrap().is_empty(), "it writes nothing");
+    }
+
+    #[test]
+    fn without_an_index_the_duplicate_chip_is_disabled() {
+        let mut g = meta_gallery(Arc::new(MemMeta::default()));
+        assert!(g.dupes.is_none());
+        let _ = g.update(Message::DuplicatesOnly(true));
+        assert!(!g.dupes_only);
+        assert_eq!(g.shown, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn a_conflict_shows_a_status_line_and_none_shows_nothing() {
+        let store = Arc::new(MemMeta::default());
+        let g = meta_gallery(store.clone());
+        assert_eq!(g.conflict_status, "");
+        *store.conflicted.lock().unwrap() = paths(&["/lib/B/b1.jpg"]);
+        let mut g = meta_gallery(store);
+        assert_eq!(g.conflict_status, "1 in conflict, Fotella values kept");
+        // A search that hides the photo clears the line.
+        let _ = g.update(Message::Search("a1".into()));
+        assert_eq!(g.conflict_status, "");
     }
 
     #[test]
