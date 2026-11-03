@@ -77,7 +77,7 @@ P3-I1 implements this API on the store. "Allowed" is the set of latest states th
 | `cancel(shoot)` | any | `State(cancelled)` for every entry in `intent`, `staged`, `published` or `verified`; `cataloged` entries stay `cataloged`. | yes |
 | `view(shoot)` | any | Read-only `ShootView`: shoot record, sealed count, latest state per entry. | yes |
 | `erase_eligible(shoot)` | any | `shoot_erase_eligible(&view(shoot))`. | yes |
-| `recover()` | any | Section 3. | yes, two-pass convergence |
+| `recover()` | any | Section 3. Implemented by the import engine (`fotella-app`, `import::Importer::recover`), not on the store, because its actions copy, rename, sync and commit to the catalog; it drives the store only through the calls above (amended at P3-I1). | yes, two-pass convergence |
 | `retire(shoot)` | every entry terminal | Deletes the shoot file and syncs the directory. An absent file succeeds. | yes |
 
 Before its first append in a session, the writer truncates a torn tail to the last complete record and syncs. That is the only truncation the journal ever performs, and the reader never performs it.
@@ -281,7 +281,7 @@ It never falls back to a copy. A cross-volume rename fails; the staging rule of 
 | section 12 | `import::{ShootView, shoot_erase_eligible}` |
 | section 13 | `fotella_core::{rename_no_replace, rename_no_replace_with}` |
 
-The journal store, `recover`, the platform filesystem detection and `VerifyRead` are P3-I1. The typed form here encodes, decodes and decides; it opens no file for write.
+The journal store, `recover`, the platform filesystem detection and `VerifyRead` are P3-I1. The typed form here encodes, decodes and decides; it opens no file for write. At P3-I1 the store is `fotella_catalog::journal::ImportJournal`, the platform calls (file and directory sync, file key, mtime granularity, `VerifyRead`) are `fotella_core::durable`, and `recover` is `fotella-app`'s `import::Importer::recover` (section 4).
 
 ## 16. Licence sign-offs
 
