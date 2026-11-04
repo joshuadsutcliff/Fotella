@@ -15,12 +15,14 @@
 //! Phase 3 adds the typed form of the import contract
 //! (`docs/2026-11-03-phase-3-import-journal-and-importstate-contract.md`):
 //! [`import`] (ImportState, journal framing, erase eligibility), [`library`]
-//! (root identity, the persisted set of roots and the library scan) and
-//! [`watch`] (watcher events).
+//! (root identity, the persisted set of roots and the library scan), [`watch`]
+//! (the watcher engine and its events) and [`device`] (the device interface and
+//! DCIM discovery).
 //!
 //! Core crates carry no UI dependency (design section 2); this crate holds none.
 
 pub mod authority;
+pub mod device;
 pub mod error;
 pub mod hash;
 pub mod import;
@@ -36,6 +38,10 @@ pub use authority::{
     classify, decode_bool, decode_gps, decode_list, decode_text, encode_bool, encode_gps,
     encode_list, encode_text, meta_section, rule, seed_as_fotella, Authority, DurableMetadata,
     Field, FieldRule, Provenance, AUTHORITY_TABLE, OWNED_META_KEYS, SEEDABLE_KEYS,
+};
+pub use device::{
+    Device, DeviceError, DeviceEvent, DeviceInterface, DeviceMonitor, DirectDevice, DirectProtocol,
+    Discovery, OsVolumes, VolumeSource, DCIM_DIR_NAME, MOUNT_POLL_INTERVAL,
 };
 pub use error::{CatalogError, Result};
 pub use hash::{hash_bytes, hash_file, hash_reader, ContentHash};
@@ -64,7 +70,12 @@ pub use timestamp::{
     capture_date_from_unix, normalise_capture_date, CAPTURE_SOURCE_EXIF, CAPTURE_SOURCE_FOTELLA,
     CAPTURE_SOURCE_MTIME,
 };
-pub use watch::{is_watch_ignored, watch_admits, WatchEvent, WatchKind};
+pub use watch::{
+    apply_rename, is_watch_ignored, is_watch_ignored_path, watch_admits, RenameApplied,
+    RootWatchState, WatchAction, WatchError, WatchEvent, WatchKind, WatchService,
+    DIR_EXPAND_MAX_ENTRIES, ENGINE_TICK, RAW_QUEUE_EVENTS, RENAME_PAIR_WINDOW, ROOT_PROBE_INTERVAL,
+    WATCH_QUEUE_EVENTS,
+};
 
 /// File extensions fotella treats as photos during an in-place scan.
 ///

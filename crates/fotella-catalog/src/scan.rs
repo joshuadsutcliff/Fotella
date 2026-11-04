@@ -234,13 +234,18 @@ impl ScanOptions {
         if !entry.file_type().is_dir() {
             return false;
         }
-        let name = entry.file_name().to_string_lossy();
+        self.is_excluded_dir_name(&entry.file_name().to_string_lossy())
+    }
+
+    /// Whether a directory of this name is pruned. The walk and the watcher's
+    /// path rule (contract section 9) share this.
+    pub(crate) fn is_excluded_dir_name(&self, name: &str) -> bool {
         if self.skip_hidden_dirs && name.starts_with('.') && name != "." && name != ".." {
             return true;
         }
         self.excluded_dir_names
             .iter()
-            .any(|ex| ex.eq_ignore_ascii_case(&name))
+            .any(|ex| ex.eq_ignore_ascii_case(name))
     }
 }
 
@@ -620,7 +625,7 @@ fn walk_error(e: walkdir::Error, root: &Path) -> CatalogError {
 
 /// True when `dir` holds a root marker. Presence alone decides it, whatever the
 /// contents (contract section 17.1); a directory of that name is not a marker.
-fn holds_root_marker(dir: &Path) -> bool {
+pub(crate) fn holds_root_marker(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir.join(ROOT_MARKER_NAME)).is_ok_and(|m| !m.is_dir())
 }
 

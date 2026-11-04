@@ -547,6 +547,47 @@ impl Library {
         run_pass(&self.rows, index, &options, &mut progress)
     }
 
+    /// Run a pass over one root on this thread, the bounded rescan the watcher's
+    /// `Overflow` and `RootFound` call for (contract section 9). Every rule of
+    /// the pass holds: a root that is not `Available` is reported and nothing
+    /// under it is pruned. An unknown token is [`LibraryError::RootNotFound`].
+    pub fn rescan_root<F>(
+        &self,
+        id: &RootId,
+        index: &mut CatalogIndex,
+        options: ScanOptions,
+        mut progress: F,
+    ) -> Result<LibraryScanReport, LibraryError>
+    where
+        F: FnMut(ScanProgress),
+    {
+        let rows = self.rows_of(id)?;
+        let _guard = ActiveGuard::acquire(&self.active, &rows)?;
+        run_pass(&rows, index, &options, &mut progress)
+    }
+
+    /// [`Library::rescan_root`] on its own thread with its own [`CatalogIndex`]
+    /// at `db_path`. If a scan from this `Library` holds the root,
+    /// [`ScanHandle::join`] returns [`LibraryError::ScanActive`].
+    pub fn spawn_rescan_root(
+        &self,
+        id: &RootId,
+        db_path: impl AsRef<Path>,
+        options: ScanOptions,
+    ) -> Result<ScanHandle, LibraryError> {
+        let rows = self.rows_of(id)?;
+        Ok(self.spawn_rows(rows, db_path, options, Box::new(|_| {})))
+    }
+
+    /// The rows of one token. A clone has two, so its status stays `Cloned`.
+    fn rows_of(&self, id: &RootId) -> Result<Vec<LibraryRoot>, LibraryError> {
+        let rows: Vec<LibraryRoot> = self.rows.iter().filter(|r| &r.id == id).cloned().collect();
+        if rows.is_empty() {
+            return Err(LibraryError::RootNotFound);
+        }
+        Ok(rows)
+    }
+
     /// Run a pass on its own thread with its own [`CatalogIndex`] at `db_path`,
     /// from a snapshot of the roots (contract section 17.5). If a scan from this
     /// `Library` is already running, [`ScanHandle::join`] returns
@@ -561,13 +602,22 @@ impl Library {
     pub fn spawn_scan_with_hook(
         &self,
         db_path: impl AsRef<Path>,
+        options: ScanOptions,
+        hook: Box<dyn FnMut(&ScanProgress) + Send>,
+    ) -> ScanHandle {
+        self.spawn_rows(self.rows.clone(), db_path, options, hook)
+    }
+
+    fn spawn_rows(
+        &self,
+        rows: Vec<LibraryRoot>,
+        db_path: impl AsRef<Path>,
         mut options: ScanOptions,
         mut hook: Box<dyn FnMut(&ScanProgress) + Send>,
     ) -> ScanHandle {
         let cancel = options.cancel.get_or_insert_with(CancelToken::new).clone();
         let db_path = db_path.as_ref().to_path_buf();
         let panic_path = db_path.clone();
-        let rows = self.rows.clone();
         // Taken here, not on the thread, so a remove straight after the spawn is
         // refused rather than racing the thread's start.
         let guard = ActiveGuard::acquire(&self.active, &rows);
@@ -671,7 +721,7 @@ fn status_of(rows: &[LibraryRoot], root: &LibraryRoot) -> RootStatus {
 }
 
 /// The token in `dir`'s marker, or `None` when absent, unreadable or malformed.
-fn read_marker(dir: &Path) -> Option<RootId> {
+pub(crate) fn read_marker(dir: &Path) -> Option<RootId> {
     let file = File::open(dir.join(ROOT_MARKER_NAME)).ok()?;
     let mut contents = String::new();
     file.take(MARKER_READ_LIMIT)
