@@ -19,7 +19,7 @@
 //! [`LeasedRawFrame`] unchanged; it enters the working space through
 //! [`crate::raw::plan`] and [`crate::raw::develop`], not through this module.
 //!
-//! Families are enabled one at a time. This build decodes JPEG, PNG and TIFF
+//! Families are enabled one at a time. This build decodes JPEG, PNG, TIFF and WebP
 //! through the contract. `image`'s other codecs can be compiled into a
 //! workspace build by feature unification (`rawler` enables `image`'s default
 //! formats for the worker), so the contract checks the detected format itself
@@ -62,6 +62,8 @@ pub enum SourceFamily {
     Png,
     /// Baseline TIFF through `image`'s `tiff` feature.
     Tiff,
+    /// WebP through `image`'s `webp` feature.
+    WebP,
     /// Camera RAW through the isolated `fotella-raw-worker`.
     Raw,
 }
@@ -73,6 +75,7 @@ impl SourceFamily {
             Self::Jpeg => "JPEG decode",
             Self::Png => "PNG decode",
             Self::Tiff => "TIFF decode",
+            Self::WebP => "WebP decode",
             Self::Raw => "RAW decode",
         }
     }
@@ -739,10 +742,11 @@ fn family_of(format: Option<ImageFormat>, path: &Path) -> Result<SourceFamily> {
         Some(ImageFormat::Jpeg) => Ok(SourceFamily::Jpeg),
         Some(ImageFormat::Png) => Ok(SourceFamily::Png),
         Some(ImageFormat::Tiff) => Ok(SourceFamily::Tiff),
+        Some(ImageFormat::WebP) => Ok(SourceFamily::WebP),
         Some(other) => Err(ImageError::UnsupportedFormat {
             path: path.to_path_buf(),
             format: format!("{other:?}"),
-            reason: "the decoder contract enables JPEG, PNG and TIFF only".into(),
+            reason: "the decoder contract enables JPEG, PNG, TIFF and WebP only".into(),
         }),
         None => Err(ImageError::UnsupportedFormat {
             path: path.to_path_buf(),
@@ -768,7 +772,7 @@ pub fn decode_source_bytes(bytes: &[u8], path: impl Into<PathBuf>) -> Result<Dec
     decode_inner(bytes, path.into(), None)
 }
 
-/// Decode a JPEG, PNG or TIFF file under the shared memory governor.
+/// Decode a JPEG, PNG, TIFF or WebP file under the shared memory governor.
 ///
 /// The header is read first for the dimensions and native layout, and the
 /// decode's buffers are leased before any of them is allocated: the file's
@@ -788,29 +792,29 @@ pub fn decode_source_file_governed(
     if file.bytes_at(0, 4).is_some_and(|h| is_psd(&h)) {
         return Err(psd_refusal(path));
     }
-    let (width, height, native) = {
+    let (family, width, height, native) = {
         let reader = ImageReader::open(path)
             .map_err(|e| ImageError::io(path, e))?
             .with_guessed_format()
             .map_err(|e| ImageError::io(path, e))?;
-        family_of(reader.format(), path)?;
+        let family = family_of(reader.format(), path)?;
         let decoder = reader
             .into_decoder()
             .map_err(|e| ImageError::decode(path, e))?;
         let (w, h) = decoder.dimensions();
-        (w, h, u64::from(decoder.color_type().bytes_per_pixel()))
+        (
+            family,
+            w,
+            h,
+            u64::from(decoder.color_type().bytes_per_pixel()),
+        )
     };
     let refuse = |source| ImageError::Memory {
         path: path.to_path_buf(),
         source,
     };
-    let bound = native
-        .checked_mul(2)
-        .and_then(|per_pixel| (u64::from(width) * u64::from(height)).checked_mul(per_pixel))
-        .and_then(|bytes| bytes.checked_add(file_bytes))
-        .ok_or(refuse(MemoryError::ArithmeticOverflow {
-            context: "source decode lease",
-        }))?;
+    let bound =
+        source_decode_memory_bound(family, width, height, native, file_bytes).map_err(refuse)?;
     let lease = governor
         .try_acquire(MemoryKind::Decode, bound)
         .map_err(refuse)?;
@@ -824,6 +828,39 @@ pub fn decode_source_file_governed(
         }
     }
     Ok(source)
+}
+
+/// Bound the allocations held during native source decode, including the
+/// returned raster. Other families retain the existing output-plus-orientation
+/// estimate. WebP additionally reserves 4 bytes per pixel for decoder frame
+/// scratch and 4 for its possible animation canvas. These terms conservatively
+/// cover opaque lossless decode (3-byte output + 4-byte RGBA scratch), as well
+/// as animation (output + up to 4-byte frame + 4-byte canvas). The base two
+/// native buffers cover decoder output/retained samples and a simultaneous
+/// orientation copy.
+fn source_decode_memory_bound(
+    family: SourceFamily,
+    width: u32,
+    height: u32,
+    native_bytes_per_pixel: u64,
+    file_bytes: u64,
+) -> std::result::Result<u64, MemoryError> {
+    let pixels = u64::from(width) * u64::from(height);
+    let context = "source decode lease";
+    let base_per_pixel = native_bytes_per_pixel
+        .checked_mul(2)
+        .ok_or(MemoryError::ArithmeticOverflow { context })?;
+    let per_pixel = if family == SourceFamily::WebP {
+        base_per_pixel
+            .checked_add(8)
+            .ok_or(MemoryError::ArithmeticOverflow { context })?
+    } else {
+        base_per_pixel
+    };
+    pixels
+        .checked_mul(per_pixel)
+        .and_then(|bytes| bytes.checked_add(file_bytes))
+        .ok_or(MemoryError::ArithmeticOverflow { context })
 }
 
 fn decode_inner(bytes: &[u8], path: PathBuf, lease: Option<MemoryLease>) -> Result<DecodedSource> {
@@ -1050,11 +1087,14 @@ impl DecodeCapability {
 }
 
 /// Extensions the still decoder contract decodes.
-pub const CONTRACT_EXTENSIONS: &[&str] = &["jpg", "jpeg", "jpe", "png", "tif", "tiff"];
+pub const CONTRACT_EXTENSIONS: &[&str] =
+    &["jpg", "jpeg", "jpe", "jfif", "png", "tif", "tiff", "webp"];
 
-/// Video containers recognised for the catalog's media kind. The scanner does
-/// not admit them yet; `fotella-video` has no decoder.
-pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "m4v", "mov", "mkv", "avi", "webm"];
+/// Video containers recognised for the catalog's media kind. `fotella-video`
+/// has no decoder in this build.
+pub const VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4", "m4v", "mov", "mkv", "avi", "webm", "3gp", "m2ts", "mpeg", "mpg", "mts", "wmv",
+];
 
 /// The media kind of an extension (any case, no dot), when it is media.
 pub fn media_kind_for_extension(ext: &str) -> Option<MediaKind> {
@@ -1076,6 +1116,7 @@ pub fn media_kind_for_extension(ext: &str) -> Option<MediaKind> {
 pub fn decode_capability_for_extension(ext: &str) -> Option<DecodeCapability> {
     let lower = ext.to_ascii_lowercase();
     Some(match media_kind_for_extension(&lower)? {
+        MediaKind::Raw if lower == "mos" => DecodeCapability::RecognisedUnsupported,
         MediaKind::Raw => DecodeCapability::RawWorker,
         MediaKind::Video => DecodeCapability::VideoUndecoded,
         MediaKind::Still if CONTRACT_EXTENSIONS.contains(&lower.as_str()) => {
@@ -1089,6 +1130,7 @@ pub fn decode_capability_for_extension(ext: &str) -> Option<DecodeCapability> {
 mod tests {
     use super::*;
     use crate::raw::{CfaPattern, ColorMatrix, RawFrame, RawPixels, SampleLayout};
+    use image::ImageEncoder;
 
     fn frame(orientation: u8, wb: [f32; 4], matrices: usize) -> RawFrame {
         RawFrame {
@@ -1232,19 +1274,108 @@ mod tests {
             ("png", MediaKind::Still, DecodeCapability::Contract),
             ("TIFF", MediaKind::Still, DecodeCapability::Contract),
             ("tif", MediaKind::Still, DecodeCapability::Contract),
+            ("jfif", MediaKind::Still, DecodeCapability::Contract),
             (
                 "psd",
                 MediaKind::Still,
                 DecodeCapability::RecognisedUnsupported,
             ),
+            ("webp", MediaKind::Still, DecodeCapability::Contract),
             (
-                "webp",
+                "heic",
+                MediaKind::Still,
+                DecodeCapability::RecognisedUnsupported,
+            ),
+            (
+                "heif",
+                MediaKind::Still,
+                DecodeCapability::RecognisedUnsupported,
+            ),
+            (
+                "avif",
+                MediaKind::Still,
+                DecodeCapability::RecognisedUnsupported,
+            ),
+            (
+                "jxl",
+                MediaKind::Still,
+                DecodeCapability::RecognisedUnsupported,
+            ),
+            (
+                "psb",
+                MediaKind::Still,
+                DecodeCapability::RecognisedUnsupported,
+            ),
+            (
+                "exr",
+                MediaKind::Still,
+                DecodeCapability::RecognisedUnsupported,
+            ),
+            (
+                "hdr",
+                MediaKind::Still,
+                DecodeCapability::RecognisedUnsupported,
+            ),
+            (
+                "pfm",
+                MediaKind::Still,
+                DecodeCapability::RecognisedUnsupported,
+            ),
+            (
+                "pnm",
+                MediaKind::Still,
+                DecodeCapability::RecognisedUnsupported,
+            ),
+            (
+                "pbm",
+                MediaKind::Still,
+                DecodeCapability::RecognisedUnsupported,
+            ),
+            (
+                "pgm",
+                MediaKind::Still,
+                DecodeCapability::RecognisedUnsupported,
+            ),
+            (
+                "ppm",
+                MediaKind::Still,
+                DecodeCapability::RecognisedUnsupported,
+            ),
+            (
+                "pam",
+                MediaKind::Still,
+                DecodeCapability::RecognisedUnsupported,
+            ),
+            (
+                "qoi",
+                MediaKind::Still,
+                DecodeCapability::RecognisedUnsupported,
+            ),
+            (
+                "pcx",
+                MediaKind::Still,
+                DecodeCapability::RecognisedUnsupported,
+            ),
+            (
+                "ico",
                 MediaKind::Still,
                 DecodeCapability::RecognisedUnsupported,
             ),
             ("dng", MediaKind::Raw, DecodeCapability::RawWorker),
             ("CR3", MediaKind::Raw, DecodeCapability::RawWorker),
+            ("CRW", MediaKind::Raw, DecodeCapability::RawWorker),
+            (
+                "mos",
+                MediaKind::Raw,
+                DecodeCapability::RecognisedUnsupported,
+            ),
             ("mov", MediaKind::Video, DecodeCapability::VideoUndecoded),
+            ("3GP", MediaKind::Video, DecodeCapability::VideoUndecoded),
+            ("m2ts", MediaKind::Video, DecodeCapability::VideoUndecoded),
+            ("mpeg", MediaKind::Video, DecodeCapability::VideoUndecoded),
+            ("mpg", MediaKind::Video, DecodeCapability::VideoUndecoded),
+            ("mts", MediaKind::Video, DecodeCapability::VideoUndecoded),
+            ("wmv", MediaKind::Video, DecodeCapability::VideoUndecoded),
         ];
         for (ext, kind, cap) in cases {
             assert_eq!(media_kind_for_extension(ext), Some(kind), "{ext}");
@@ -1254,5 +1385,93 @@ mod tests {
         for e in CONTRACT_EXTENSIONS {
             assert!(crate::DECODABLE_EXTENSIONS.contains(e), "{e}");
         }
+    }
+
+    #[test]
+    fn every_video_extension_is_catalogued_as_video() {
+        for ext in VIDEO_EXTENSIONS {
+            assert_eq!(
+                media_kind_for_extension(ext),
+                Some(MediaKind::Video),
+                "{ext}"
+            );
+            assert_eq!(
+                decode_capability_for_extension(ext),
+                Some(DecodeCapability::VideoUndecoded),
+                "{ext}"
+            );
+        }
+    }
+
+    #[test]
+    fn webp_is_a_contract_family() {
+        assert_eq!(
+            family_of(Some(ImageFormat::WebP), Path::new("x.webp")).unwrap(),
+            SourceFamily::WebP
+        );
+        assert_eq!(SourceFamily::WebP.decode_node_name(), "WebP decode");
+    }
+
+    #[test]
+    fn governed_webp_source_uses_the_conservative_decoder_peak_bound() {
+        let mut bytes = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
+            .write_image(
+                &[10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120],
+                2,
+                2,
+                image::ExtendedColorType::Rgb8,
+            )
+            .unwrap();
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "fotella-governed-webp-{}-{nonce}.webp",
+            std::process::id()
+        ));
+        std::fs::write(&path, bytes).unwrap();
+        let file_bytes = std::fs::metadata(&path).unwrap().len();
+
+        // WebP reserves two native buffers (decode output/retention and an
+        // orientation copy) plus a 4-byte frame buffer and 4-byte animation
+        // canvas per pixel. Alpha raises native bytes per pixel from 3 to 4.
+        let opaque_bound =
+            source_decode_memory_bound(SourceFamily::WebP, 2, 2, 3, file_bytes).unwrap();
+        assert_eq!(opaque_bound, file_bytes + 2 * 2 * 14);
+        assert_eq!(
+            source_decode_memory_bound(SourceFamily::WebP, 2, 2, 4, file_bytes).unwrap(),
+            file_bytes + 2 * 2 * 16
+        );
+        assert_eq!(
+            source_decode_memory_bound(SourceFamily::Jpeg, 2, 2, 3, file_bytes).unwrap(),
+            file_bytes + 2 * 2 * 6,
+            "non-WebP reservation formula remains unchanged"
+        );
+
+        let too_small = MemoryGovernor::new(opaque_bound - 1).unwrap();
+        assert!(matches!(
+            decode_source_file_governed(&path, &too_small),
+            Err(ImageError::Memory {
+                source: MemoryError::BudgetExceeded {
+                    requested_bytes,
+                    budget_bytes,
+                    ..
+                },
+                ..
+            }) if requested_bytes == opaque_bound && budget_bytes == opaque_bound - 1
+        ));
+
+        let exact = MemoryGovernor::new(opaque_bound).unwrap();
+        let decoded = decode_source_file_governed(&path, &exact).unwrap();
+        assert_eq!(decoded.metadata.family, SourceFamily::WebP);
+        assert_eq!((decoded.metadata.width, decoded.metadata.height), (2, 2));
+        assert_eq!(decoded.metadata.channels, 3);
+        assert_eq!(decoded.leased_bytes(), 12);
+        drop(decoded);
+        assert!(exact.snapshot().is_settled());
+        std::fs::remove_file(path).unwrap();
     }
 }

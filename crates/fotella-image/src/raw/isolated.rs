@@ -592,13 +592,13 @@ impl IsolatedRawDecoder {
                 return Err(RawDecodeError::Decode {
                     path: path.to_path_buf(),
                     message: text,
-                })
+                });
             }
             _ => {
                 return Err(RawDecodeError::WorkerCrashed {
                     path: path.to_path_buf(),
                     status: describe(&status),
-                })
+                });
             }
         }
 

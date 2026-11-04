@@ -1,4 +1,4 @@
-//! JPEG, PNG and TIFF decode to RGBA8 via the `image` crate, for thumbnails
+//! JPEG, PNG, TIFF and WebP decode to RGBA8 via the `image` crate, for thumbnails
 //! and the version 1 byte renderer. The float path reads native depth through
 //! [`crate::source`] instead.
 //!
@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use image::{DynamicImage, ImageDecoder, ImageReader};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 
 use crate::error::{ImageError, Result};
 use crate::ext::DECODABLE_EXTENSIONS;
@@ -74,7 +74,7 @@ fn ext_of(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Decode a JPEG or PNG file from disk into [`DecodedImage`].
+/// Decode a supported raster file from disk into [`DecodedImage`].
 ///
 /// Returns [`ImageError::UnsupportedExtension`] without touching the disk if the
 /// extension is not one we decode today, so a caller scanning a mixed folder can
@@ -150,7 +150,7 @@ pub fn decode_file_governed(
     Ok((decoded, lease))
 }
 
-/// Decode JPEG or PNG bytes already in memory. `path` is used only for error
+/// Decode supported raster bytes already in memory. `path` is used only for error
 /// context. This is the entry point a crash-isolated worker would call with
 /// bytes it read itself.
 ///
@@ -164,6 +164,24 @@ pub fn decode_bytes(bytes: &[u8], path: impl Into<PathBuf>) -> Result<DecodedIma
     let reader = ImageReader::new(cursor)
         .with_guessed_format()
         .map_err(|e| ImageError::io(&path, e))?;
+
+    // Feature unification can compile codecs that this crate has not enabled
+    // for its own contract. Keep this entry point pinned to the four reviewed
+    // raster formats even when another workspace dependency enables more.
+    match reader.format() {
+        Some(ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::Tiff | ImageFormat::WebP) => {}
+        Some(format) => {
+            return Err(ImageError::UnsupportedFormat {
+                path,
+                format: format!("{format:?}"),
+                reason: "the byte decoder enables JPEG, PNG, TIFF and WebP only".into(),
+            });
+        }
+        // Let the decoder classify unknown or malformed bytes as its existing
+        // recoverable Io/Decode error. Known formats outside the contract are
+        // still refused above before decoding.
+        None => {}
+    }
 
     // Decode through an explicit decoder so the EXIF orientation can be read
     // before the pixels are produced. `ImageReader::decode` does not apply
@@ -219,6 +237,7 @@ mod tests {
                 let rgb = dynimg.to_rgb8();
                 rgb.write_to(&mut Cursor::new(&mut buf), format).unwrap();
             }
+            ImageFormat::WebP => dynimg.write_to(&mut Cursor::new(&mut buf), format).unwrap(),
             _ => {
                 dynimg.write_to(&mut Cursor::new(&mut buf), format).unwrap();
             }
@@ -247,6 +266,14 @@ mod tests {
         // JPEG is lossy so we do not assert exact pixels, only that alpha is
         // opaque since the source was opaque.
         assert_eq!(img.rgba[3], 255);
+    }
+
+    #[test]
+    fn decodes_webp_bytes_to_rgba() {
+        let bytes = encode_fixture(16, 10, ImageFormat::WebP);
+        let img = decode_bytes(&bytes, "fixture.webp").unwrap();
+        assert_eq!((img.width, img.height), (16, 10));
+        assert_eq!(img.rgba.len(), 16 * 10 * 4);
     }
 
     #[test]
@@ -279,6 +306,17 @@ mod tests {
         assert!(matches!(
             err,
             ImageError::Io { .. } | ImageError::Decode { .. }
+        ));
+    }
+
+    #[test]
+    fn refuses_feature_unified_formats_outside_the_decode_contract() {
+        // QOI may be linked by another workspace dependency, but is still
+        // recognition-only for this decode entry point.
+        let err = decode_bytes(b"qoif\0\0\0\x01", "outside.qoi").unwrap_err();
+        assert!(matches!(
+            err,
+            ImageError::UnsupportedFormat { format, .. } if format == "Qoi"
         ));
     }
 

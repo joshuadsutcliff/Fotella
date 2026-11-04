@@ -613,7 +613,9 @@ impl DisplayTransform {
                     self.stage.name()
                 ),
             },
-            DisplayTarget::Managed { display, profile, .. } => DisplayReport {
+            DisplayTarget::Managed {
+                display, profile, ..
+            } => DisplayReport {
                 display: format!(
                     "Display: managed ({}, {display})",
                     profile.description.as_deref().unwrap_or("unnamed profile")
@@ -914,14 +916,14 @@ pub fn probe_display_icc(
                 Capability::DisplayIcc,
                 UnavailableReason::Unsupported,
                 format!("{platform}: the {api} adapter is not implemented"),
-            )
+            );
         }
         Err(e) => {
             return CapabilityReport::unavailable(
                 Capability::DisplayIcc,
                 UnavailableReason::Failed,
                 e.to_string(),
-            )
+            );
         }
     };
     match Profile::parse(&bytes) {

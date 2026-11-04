@@ -250,7 +250,7 @@ fn psd_and_disabled_families_are_refused_by_name() {
     bmp.resize(64, 0);
     let err = decode_source_bytes(&bmp, "old.bmp").unwrap_err();
     assert!(
-        matches!(&err, ImageError::UnsupportedFormat { reason, .. } if reason.contains("JPEG, PNG and TIFF only")),
+        matches!(&err, ImageError::UnsupportedFormat { reason, .. } if reason.contains("JPEG, PNG, TIFF and WebP only")),
         "{err}"
     );
 }

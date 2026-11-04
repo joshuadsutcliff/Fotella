@@ -65,8 +65,8 @@ pub use colour::{
 pub use decode::{decode_bytes, decode_file, decode_file_governed, DecodedImage};
 pub use error::{ImageError, Result};
 pub use ext::{
-    is_decodable_extension, is_photo_extension, DECODABLE_EXTENSIONS, PHOTO_EXTENSIONS,
-    RASTER_EXTENSIONS, RAW_EXTENSIONS,
+    detect_kind, is_decodable_extension, is_photo_extension, DetectedKind, DECODABLE_EXTENSIONS,
+    PHOTO_EXTENSIONS, RASTER_EXTENSIONS, RAW_EXTENSIONS,
 };
 pub use linear::{LinearImage, LinearImageError};
 pub use ops::{

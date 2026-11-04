@@ -29,7 +29,8 @@ pub use isolated::{
 pub use memory::{
     decode_reservation, decoder_hint, probe_reservation, DecodeReservation, DecoderIdentity,
     RawPhotometricLayout, RawProbeRecord, RawStorageKind, ReservationError, ReservationEvidence,
-    DNG_LINEAR_3CH_MAX_PIXELS, SAMPLER_OVERSHOOT_BYTES,
+    DNG_LINEAR_3CH_MAX_PIXELS, MEASURED_RAWLER_VERSION, MEASURED_WORKER_SHA256,
+    SAMPLER_OVERSHOOT_BYTES,
 };
 #[cfg(feature = "rawler")]
 pub use rawler_adapter::RawlerDecoder;
