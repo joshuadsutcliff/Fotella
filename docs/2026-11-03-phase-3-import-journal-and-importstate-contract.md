@@ -1,6 +1,6 @@
 # Phase 3 contract: the import journal and ImportState
 
-Status: frozen at Phase 3 increment 0 (P3-I0), 2026-11-03. Authority: ruling 6 of `Areas/Work/Projects/Fotella/Prep/2026-11-03-Phase-2-and-3-Increment-Plan.md`, the Phase 3 work package (`2026-10-31-Phase-3-Work-Package.md`, Acceptance and settled advisor questions) and section 3 of the Argon plan review. P3-I1 to P3-I5 consume this document. A change to a row here and to its typed form in `crates/fotella-catalog/src/{import,library,watch}.rs` lands in the same commit or not at all. Every table row below has a typed counterpart named in section 15.
+Status: frozen at Phase 3 increment 0 (P3-I0), 2026-11-03. Authority: ruling 6 of `Areas/Work/Projects/Fotella/Prep/2026-11-03-Phase-2-and-3-Increment-Plan.md`, the Phase 3 work package (`2026-10-31-Phase-3-Work-Package.md`, Acceptance and settled advisor questions) and section 3 of the Argon plan review. P3-I1 to P3-I5 consume this document. Section 17 was added at P3-I3. A change to a row here and to its typed form in `crates/fotella-catalog/src/{import,library,watch}.rs` lands in the same commit or not at all. Every table row below has a typed counterpart named in section 15.
 
 Settled inputs this contract does not reopen: one journal row per file inside a shoot-level manifest; every state transition is durable; the catalog photo id is identity, platform file ids are rename hints, and equal hashes never merge two photos; mounted-volume DCIM discovery is the 1.0 camera path and PTP/MTP returns an explicit unsupported result.
 
@@ -204,6 +204,8 @@ A library root is a directory Fotella indexes in place. A root is recognised by 
 | Two paths, one token | a cloned disk: both are unavailable until the user picks one |
 | Import source volumes | not roots; a card is identified per file by section 7 |
 
+Persistence, reopen, duplicate and nested roots are section 17 (added at P3-I3).
+
 ## 9. Watcher events
 
 The watcher (P3-I4, behind `notify` per section 16) emits `WatchEvent { root: RootId, kind: WatchKind }`, where `WatchKind` is one of the rows below and nothing else. Paths are absolute and under the event's root. Ordering holds within one root, never across roots.
@@ -237,6 +239,10 @@ Frozen as they stand in `crates/fotella-catalog/src/scan.rs`. `ScannedPhoto` is 
 | `ScannedPhoto` | `extension: String` | lower-case extension that matched `PHOTO_EXTENSIONS` |
 
 P3-I3 adds exactly two `ScanOptions` fields, both defaulting to off so every `ScanOptions::default()` caller is unaffected: `cancel: Option<CancelToken>`, checked once per walked entry, a set token ending the scan with a cancelled result and no partial upsert; and `max_entries: Option<u64>`, a bound on walked entries, reaching it ending the scan with a truncated result that names the count.
+
+Read at P3-I3 with section 17, which keeps that paragraph's meaning and adds to it. Both fields landed as written and no third was added. "No partial upsert" is a guarantee of the scan primitive: `Scanner::scan` returns `CatalogError::ScanStopped` on a cancelled or truncated walk and never a partial `Vec`, and a batch is never half-committed. It does not mean the index is untouched: the library scan commits whole batches as it goes and a cancelled pass keeps them (section 17.3). `ScanOptions::default()` stays unbounded, as frozen; the library scan uses `ScanOptions::library_default()`.
+
+One amendment to what this section froze. The nested root boundary of section 17.1 applies to every walk, so plain `Scanner::scan` with default options, the path `main.rs` still uses, now skips a directory below its start that holds a `.fotella-root` file. A caller of `Scanner::scan` receives no report of what was skipped, because that call returns only the photos; `ScanEnd::nested_roots` reaches the callers of `Scanner::scan_each` and the library scan.
 
 ## 11. Staging file name
 
@@ -299,6 +305,7 @@ It never falls back to a copy. A cross-volume rename fails; the staging rule of 
 | section 11 | `import::{ShootId, staging_name, is_staging_name}` |
 | section 12 | `import::{ShootView, shoot_erase_eligible}` |
 | section 13 | `fotella_core::{rename_no_replace, rename_no_replace_with}` |
+| section 17 | `scan::{CancelToken, ScanStop, ScanEnd, Scanner::scan_each, LIBRARY_SCAN_MAX_ENTRIES}`, `library::{Library, LibraryRoot, RootStatus, AddOutcome, LibraryError, ScanProgress, ScanPhase, ScanHandle, RootScanResult, RootScanReport, LibraryScanReport, LIBRARY_FILE_NAME, SCAN_BATCH_PHOTOS, SCAN_PROGRESS_ENTRIES}`, `CatalogIndex::{rebase_root, delete_under_root}`; the application seam is `fotella-app`'s `library::AppLibrary` |
 
 The journal store, `recover`, the platform filesystem detection and `VerifyRead` are P3-I1. The typed form here encodes, decodes and decides; it opens no file for write. At P3-I1 the store is `fotella_catalog::journal::ImportJournal`, the platform calls (file and directory sync, file key, mtime granularity, `VerifyRead`) are `fotella_core::durable`, and `recover` is `fotella-app`'s `import::Importer::recover` (section 4).
 
@@ -316,3 +323,139 @@ Read 2026-11-03 from the crate sources in the local cargo registry and the crate
 | `rfd` | 0.17.2 latest stable | `MIT`, file `LICENSE` | approved for P3-I5 at 0.17.x with default features only | MIT is compatible and needs its notice in the third-party notices. The default Linux backend is `xdg-portal` through `pollster`, with no GTK. The `gtk3` feature links the system GTK3 (LGPL) and is not approved; enabling it needs its own review. Direct dependencies are MIT, Apache-2.0 OR MIT, or Zlib OR Apache-2.0 OR MIT. |
 
 Verify: `grep -m1 '^license' ~/.cargo/registry/src/*/notify-8.2.0/Cargo.toml ~/.cargo/registry/src/*/rfd-0.17.2/Cargo.toml`.
+
+## 17. Bounded scan, cancellation and the persisted library
+
+Added at P3-I3, 2026-11-04. Every row has a typed counterpart in section 15.
+
+### 17.1 The bound
+
+| Item | Rule |
+|---|---|
+| Walked entry | one entry the walk yields past the exclusion filter, of any type, at depth 1 or deeper. The root itself is not counted. A pruned directory counts nothing and its contents are never read |
+| `max_entries: Some(n)` | the scan ends `Truncated` with `walked == n` once the n-th entry has been handled, whether or not another entry exists. A tree of exactly n entries is `Truncated`: the bound is reached, and the scan does not read past it to find out |
+| `max_entries: Some(0)` | the scan ends `Truncated` with `walked == 0` before the root is opened, so no entry is read. A token already set wins, as in 17.2. A library pass with this bound commits nothing and does no reconcile |
+| `max_entries: None` | no bound; `ScanOptions::default()` |
+| Library bound | `LIBRARY_SCAN_MAX_ENTRIES`, 10 000 000 per root, set by `ScanOptions::library_default()`. It is a guard on a pathological tree, not a measured capacity, and a library tree above it never completes a pass, which is reported, never hidden |
+| Symlinks | not followed by default (section 10), so a bound is a bound on one tree |
+| Nested root boundary | a directory below the walk's start holding a file named `.fotella-root` is not entered. It is named in `ScanEnd::nested_roots`, so what it hides is reported. A marker is honoured by presence, whatever its contents. This holds for every walk, including plain `Scanner::scan` (section 10) |
+
+### 17.2 Cancellation
+
+`CancelToken` is checked before each walked entry and before each row of the end-of-pass reconcile. Cancel wins over truncation at the same entry. A scan blocked inside one directory read or one bounded head read cannot be interrupted, so the boundary is the next entry, not a wall-clock promise. A token already set before the scan starts ends it at `walked == 0`.
+
+### 17.3 What a cancelled pass leaves
+
+A pass commits one transaction per batch, of up to `SCAN_BATCH_PHOTOS` (256) photos.
+
+| A pass that ends | Whole committed batches | The batch in hand | Deferred paths | Relink | Prune |
+|---|---|---|---|---|---|
+| `Complete` | kept | committed | resolved | yes | yes |
+| `Cancelled` | kept | discarded | discarded | no | no |
+| `Truncated` | kept | committed | discarded | no | no |
+| error | kept | discarded | discarded | no | no |
+
+A later pass owes everything the stopped pass did not commit. A row's id, hash and projections survive any number of passes over an unchanged file. After a stopped pass, one complete pass brings the index to the state an uninterrupted pass would have, and a further complete pass changes no row. Rows for files deleted since the last complete pass stay until a complete pass; the gallery already hides a row whose file is gone.
+
+### 17.4 The end of a complete pass
+
+Paths walked this pass are held in a temporary table on the scan's own connection, with no schema change.
+
+1. A path new to the index whose `(file_name, size)` equals a row under this root is deferred during the batches instead of upserted. No stat is taken for this.
+2. Relink runs over the deferred list under the rules of `relink_scanned`, with vanished rows limited to this root: a row under this root, not walked, whose file is absent. Limiting it stops a new path taking a row from a root that is offline. Hashing happens outside the write transaction. Inside the relink transaction the marker is read again, before any row is written; if it no longer holds this root's token nothing is relinked or upserted and the root reports `RootUnavailable`. Then the deferred paths are upserted.
+3. Prune stats only the rows under this root that were not walked. A row whose file exists is kept, whatever the walk saw. Inside the delete transaction the marker is read again; if it no longer holds this root's token nothing is deleted and the root reports `RootUnavailable`.
+
+`RootUnavailable` at either step reaches the caller as `RootScanResult::Failed` carrying its text, and later roots still run.
+
+Absence means not found and nothing else. A row's file is absent only when its stat fails with `NotFound` or `NotADirectory`. Any other failure, permission denied for one, counts as the file existing, so the row is neither relinked away nor pruned.
+
+"Under this root" is `Path::starts_with` on path components, never a string prefix. Root paths are stored canonical. Rows in a directory that became excluded after they were indexed are kept, because their files exist.
+
+### 17.5 The yield seam
+
+`Library::spawn_scan(db_path, options) -> ScanHandle` runs the pass on its own thread with its own `CatalogIndex`.
+
+| `ScanHandle` call | Effect |
+|---|---|
+| `try_progress() -> Option<ScanProgress>` | never blocks; the next undelivered report |
+| `cancel()` | sets the token and returns at once |
+| `is_finished() -> bool` | never blocks |
+| `join() -> Result<LibraryScanReport, LibraryError>` | blocks until the thread ends |
+
+`ScanProgress { root, phase, walked, photos, committed }` is sent after every batch commit, at least every `SCAN_PROGRESS_ENTRIES` (1 024) walked entries so a tree without photos still reports, and every `SCAN_PROGRESS_ENTRIES` rows in the reconcile (`ScanPhase::{Walking, Reconciling}`). A row a report counts as committed is visible to any other connection.
+
+The call sequence for a window: open the window first; spawn the scan; on the UI tick drain `try_progress` and read new rows through the store; on close call `cancel` and then `join`. The window wiring is not part of P3-I3: `crates/fotella-app/src/main.rs` still scans before the window opens, and that change belongs to the seat owning `crates/fotella-app/src/**`.
+
+The application seam is `fotella-app`'s `library::AppLibrary`, declared in `lib.rs` only and not yet called by the binary. It pairs one `Library` with the application store, `SidecarMetadata`, and every method delegates. A mutation and `AppLibrary::scan` use the store's one connection, and `scan` holds that connection's lock for the whole pass, so its progress callback must not call the store; a caller that reads rows during a pass uses `AppLibrary::spawn_scan`, which opens its own connection. The acceptance cases of P3-I3 drive every mutation and every row query through this seam.
+
+### 17.6 The persisted set
+
+The set of roots lives in `fotella-library.roots` (`LIBRARY_FILE_NAME`) beside the catalog database, not in the database, because the index is rebuildable and the set of folders a user chose is not. `SCHEMA_VERSION` does not move.
+
+| Item | Rule |
+|---|---|
+| Format | UTF-8 lines. `fotella-library v1`; then one `root <token> <hex>` per row, `<hex>` being the section 6 path encoding in lowercase hex; then `check <hex>`, the BLAKE3 of every byte before that line |
+| Write | temporary file in the same directory, `sync_all`, rename over the old file, sync the directory |
+| Absent file | an empty library. `open` never writes |
+| Newer version | `VersionTooNew`, no mutation |
+| Damaged file or failed check | `Corrupt`, no mutation. It is never read as an empty library, which would drop every root |
+| Order | row order is add order and is preserved |
+
+### 17.7 Adding, moving and removing
+
+`Library::add_root(path, index)` canonicalizes `path`, then takes the first matching row:
+
+| Case | Result | Writes |
+|---|---|---|
+| not a directory, or cannot canonicalize | `NotADirectory` | none |
+| same directory as a row, by canonical path or by device and file id | duplicate: `AlreadyPresent` | none |
+| strictly inside a persisted root, or strictly containing one | nested: `NestedRoot { inner, outer }` | none |
+| marker file exists but does not parse | `MarkerMalformed`; never overwritten | none |
+| marker token is a persisted root's, and that root's path no longer bears the token | moved: `Relocated { from }` | rows rebased, then the file |
+| marker token is a persisted root's, and that root's path still bears the token | cloned: `Cloned { other }`, both rows kept | the file |
+| marker token unknown to this library | a root re-added or carried over: `Added`, its token kept | the file |
+| no marker | `Added`, a new token | marker with `create_new`, synced, then the file |
+
+Duplicate: one row per directory, so adding it again is a success that changes nothing. Nested: one owner per photo. A nested add is refused in either direction, before any marker is written and before the moved-token branch, so a root moved inside another root is refused like any other nested add and reports `Absent` until the user resolves it. The outer root's scan does not enter it (17.1), so its photos do not gain second rows with new ids.
+
+`CatalogIndex::rebase_root(old, new)` rewrites every row under `old` in one transaction, keeping ids, hashes and projections and updating `file_name` and `folder`. A destination path already indexed is `PathAlreadyIndexed` and rolls the whole rebase back. The rows move first and the file second, so a crash between them leaves the root `Absent` and a repeat of the add finds no row to move and finishes.
+
+`Library::remove_root(id, index)` deletes the rows under the root's path in one transaction, then rewrites the file, so a crash between them leaves a present root with no rows, which a scan repairs. It touches no photo, no sidecar and no marker, and works on an offline root. Re-adding the directory reuses the token; the rows are new, so photo ids are new, and durable metadata returns from the sidecars.
+
+`Library::pick_root(id, keep_path, index)` keeps the row of `id` at `keep_path` and drops that token's other rows. Each dropped path's index rows are rebased onto the kept path, so their ids survive. If a destination path is already indexed, the rebase rolls back whole (`PathAlreadyIndexed`) and all of that dropped path's rows are deleted, including any that could have moved; a later scan gives those files new ids, and durable metadata returns from the sidecars. Any other index error returns with the file unwritten. The rows move first and the file second, so a crash between them leaves two rows and a repeat of the pick finishes. It touches no photo, no sidecar and no marker.
+
+`remove_root`, a relocation and `pick_root` return `ScanActive` while a scan from this `Library` is running. Cancel and join first.
+
+### 17.8 Reopen
+
+`Library::status(root)` is computed from the disk on each call, and no status removes a row.
+
+| Status | Condition | Scan |
+|---|---|---|
+| `Available` | the path is a directory whose marker holds this token | yes |
+| `Absent` | the path is missing or not a directory | no |
+| `MarkerMissing` | a directory with no marker | no |
+| `MarkerUnreadable` | the marker exists but cannot be read or does not parse | no |
+| `TokenMismatch { found }` | another root's marker; a different disk at this mount point | no |
+| `Cloned { paths }` | two rows share this token (section 8) | no, until `pick_root(id, path)` keeps one row |
+
+A non-`Available` root is reported in `RootScanResult::Unavailable`, and nothing under it is pruned. Reopen cannot search disks, so a moved root reports `Absent` until `add_root` is given its new path, or `RootFound` at P3-I4.
+
+### 17.9 A scan during an import
+
+A scan may run while an import is in flight against the same root. They use separate connections in WAL mode and share no state; the journal stays the only authority on import state.
+
+| Point | Rule |
+|---|---|
+| Staging files | invisible to `admit` (section 11) |
+| A destination published, not yet `cataloged` | a scan may index it. The row implies nothing: `cataloged` and erase eligibility read the journal alone |
+| The importer's upsert over a scan's row | keeps the id; its `record_hash` fills the hash |
+| A scan's upsert over the importer's row | keeps the id and the hash, because size and mtime are unchanged |
+| `verify_mismatch` removes a destination a scan indexed | the row stays until the next complete pass prunes it; the file is gone, so the gallery hides it |
+| An import commits a file after the walk passed its folder | the file exists, so 17.4's prune keeps the row. The next pass walks it |
+| Write contention | batch transactions stay short and take the 5 second busy wait. A `SQLITE_BUSY` at the importer's `commit_row` is a `failed(io)` today; a retry belongs to the seat owning `import.rs` |
+
+Obligations left on the seat owning `crates/fotella-app/src/**`, which this contract records and P3-I3 does not implement:
+
+- `Importer` should not run against a root that is `Relocated` or removed while its shoot is open. A rebase leaves journal destinations under the old path, so recovery ends such an entry `failed(io)` and its source survives.
+- `MembershipWrite` remains a read check (row present, under the plan's root directory, hash recorded). It should grow to check that the plan's root is `Available` in the library and the destination is under that root's current path.
