@@ -17,9 +17,12 @@
 //!   the index row being present for the destination, its path under the
 //!   plan's root directory, and its content hash recorded. Recovery has no
 //!   plan, so it checks the row and the hash only.
-//! - The observer passed to [`Importer::with_observer`] is an observation
-//!   seam. It returns `()` and cannot inject a fault; crash injection and the
-//!   fault matrix are P3-I2.
+//!
+//! P3-I2 adds the fault hook: every step the engine takes is fronted by its
+//! own [`Checkpoint`], at which a [`FaultHook`] can observe, crash, inject an
+//! I/O error or raise the cancel flag. A checkpoint fires before its step, so
+//! a crash there means the step did not happen. A crash returns through `?`
+//! as [`ImportError::Crashed`] with no further write and no cleanup.
 //!
 //! The engine owns two connections to the catalog database, as `main.rs`
 //! does: a [`CatalogIndex`] for the upsert and `record_hash`, and the
@@ -28,13 +31,18 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fotella_catalog::import::{
     staging_name, FailReason, ImportState, MtimeGranularity, ShootId, SourceIdentity, SourceMatch,
     StateDetail,
 };
-use fotella_catalog::{hash_file, hash_reader, CatalogIndex, ImportJournal, RootId, ScannedPhoto};
+use fotella_catalog::{
+    hash_file, hash_reader, CatalogError, CatalogIndex, ImportJournal, RootId, ScannedPhoto,
+    StoreError,
+};
 use fotella_catalog::{ContentHash, DurableMetadata};
 use fotella_core::durable::{self, SourceStat, UncachedRead, VerifyRead};
 use fotella_core::fs_ops::rename_no_replace;
@@ -56,97 +64,515 @@ pub struct ImportPlan {
     pub erase_requested: bool,
 }
 
-/// One observable step of the engine, emitted after the work it names is
-/// done. A `...Durable` step is emitted after the journal append that records
-/// it was synced.
+/// One step of the engine. A checkpoint fires before the step it fronts, so a
+/// crash at it means the step did not happen. Each call site has its own
+/// variant.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Step {
-    /// The entry's `Intent` record is durable.
-    IntentDurable {
-        /// The entry.
-        entry: u32,
-    },
-    /// The `Sealed` record is durable.
-    Sealed,
-    /// The staging file was flushed with `flush_file` and then the `staged`
-    /// record was appended and synced (emitted after both).
-    StagingFlushed {
-        /// The entry.
-        entry: u32,
-    },
-    /// `rename_no_replace(staging, destination)` succeeded.
-    Renamed {
-        /// The entry.
-        entry: u32,
-    },
-    /// The destination's parent directory was synced.
-    ParentSynced {
-        /// The entry.
-        entry: u32,
-    },
-    /// The `published` record is durable.
-    PublishedDurable {
-        /// The entry.
-        entry: u32,
-    },
-    /// The verification read through the [`VerifyRead`] seam returned.
-    VerifyRead {
-        /// The entry.
-        entry: u32,
-    },
-    /// The `verified` record is durable.
-    VerifiedDurable {
-        /// The entry.
-        entry: u32,
-    },
-    /// The destination folder's sidecar was published.
-    SidecarPublished {
-        /// The entry.
-        entry: u32,
-    },
-    /// The index row and its content hash were committed and projected.
-    IndexCommitted {
-        /// The entry.
-        entry: u32,
-    },
-    /// Library membership was checked as committed.
-    MembershipCommitted {
-        /// The entry.
-        entry: u32,
-    },
-    /// The `cataloged` record is durable.
-    CatalogedDurable {
-        /// The entry.
-        entry: u32,
-    },
-    /// The source file was unlinked.
-    SourceUnlinked {
-        /// The entry.
-        entry: u32,
-    },
-    /// The source's parent directory was synced after the unlink.
-    SourceParentSynced {
-        /// The entry.
-        entry: u32,
-    },
-    /// The `erased` record is durable.
-    ErasedDurable {
-        /// The entry.
-        entry: u32,
-    },
-    /// A destination proven ours by its file key was removed and its parent
-    /// synced.
-    DestinationRemoved {
-        /// The entry.
-        entry: u32,
-    },
-    /// The `failed` record is durable.
-    FailedDurable {
-        /// The entry.
-        entry: u32,
-        /// Why.
-        reason: FailReason,
-    },
+pub enum Checkpoint {
+    /// `begin_shoot`: the shoot file and its `ShootOpened` record.
+    ShootOpenAppend,
+    /// `stat_source` that builds an entry's intent.
+    SourceStatForIntent { entry: u32 },
+    /// `add_intent`.
+    IntentAppend { entry: u32 },
+    /// `seal`.
+    SealAppend,
+    /// Recovery of `intent`: removal of a leftover staging file.
+    StaleStagingRemove { entry: u32 },
+    /// Recovery of `staged`: uncached read of the staging file.
+    StagingRecheck { entry: u32 },
+    /// Recovery of `staged`: uncached read of the destination.
+    DestinationRecheck { entry: u32 },
+    /// Recovery of `staged`: removal of a mismatched staging file.
+    MismatchStagingRemove { entry: u32 },
+    /// `stat_source` before the source is opened for the copy.
+    SourceStatBeforeCopy { entry: u32 },
+    /// `File::open` of the source.
+    SourceOpen { entry: u32 },
+    /// `create_new` of the staging file.
+    StagingCreate { entry: u32 },
+    /// The stream of the source into the staging file.
+    StagingWrite { entry: u32 },
+    /// `flush_file` of the staging file.
+    StagingFlush { entry: u32 },
+    /// Removal of the staging file after a failed write or flush.
+    StagingDiscardAfterCopyFailure { entry: u32 },
+    /// Removal of the staging file after the copy differed from what was recorded.
+    StagingDiscardAfterChange { entry: u32 },
+    /// `advance(staged)`.
+    StagedAppend { entry: u32 },
+    /// `rename_no_replace` of the staging file onto the destination.
+    Rename { entry: u32 },
+    /// Removal of the staging file after a failed rename.
+    StagingDiscardAfterRenameFailure { entry: u32 },
+    /// `sync_parent` of the destination before `published`.
+    DestParentSync { entry: u32 },
+    /// `file_key` of the destination for the `published` record.
+    DestFileKey { entry: u32 },
+    /// `advance(published)`.
+    PublishedAppend { entry: u32 },
+    /// Recovery of `published`: `sync_parent` of the destination.
+    RecoveryParentSync { entry: u32 },
+    /// The uncached read of the destination through the seam.
+    VerifyRead { entry: u32 },
+    /// `file_key` of a mismatched destination.
+    MismatchKeyRead { entry: u32 },
+    /// Removal of a mismatched destination proven ours.
+    MismatchDestRemove { entry: u32 },
+    /// `sync_parent` after a mismatched destination was removed.
+    MismatchParentSync { entry: u32 },
+    /// `stat_source` of the verify step.
+    SourceRestat { entry: u32 },
+    /// `hash_file` of the source on `NeedsContentCheck` at the verify step.
+    SourceContentCheck { entry: u32 },
+    /// `advance(verified)`.
+    VerifiedAppend { entry: u32 },
+    /// `SidecarMetadata::write`.
+    SidecarWrite { entry: u32 },
+    /// `CatalogIndex::upsert`.
+    IndexUpsert { entry: u32 },
+    /// `hash_file` of the destination.
+    Rehash { entry: u32 },
+    /// `CatalogIndex::record_hash`.
+    RecordHash { entry: u32 },
+    /// `SidecarMetadata::project_all`.
+    Projection { entry: u32 },
+    /// The library membership step.
+    MembershipWrite { entry: u32 },
+    /// `advance(cataloged)`.
+    CatalogedAppend { entry: u32 },
+    /// Settled: after the cataloged append; fronts nothing in this entry.
+    EntryCataloged { entry: u32 },
+    /// `fail`.
+    FailedAppend { entry: u32 },
+    /// Cancel: removal of an entry's staging file, only when one is present.
+    CancelStagingRemove { entry: u32 },
+    /// `cancel`.
+    CancelAppend,
+    /// Erase: `remove_file` of the source.
+    SourceUnlink { entry: u32 },
+    /// Erase: `sync_parent` of the source.
+    SourceParentSync { entry: u32 },
+    /// `advance(erased)`.
+    ErasedAppend { entry: u32 },
+    /// Settled: after the erased append; fronts nothing in this entry.
+    EntryErased { entry: u32 },
+    /// Recovery: `retire` of a shoot file with zero complete records.
+    ZeroRecordRetire,
+}
+
+/// The fieldless kind of a [`Checkpoint`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
+pub enum CheckpointKind {
+    /// See [`Checkpoint::ShootOpenAppend`].
+    ShootOpenAppend,
+    /// See [`Checkpoint::SourceStatForIntent`].
+    SourceStatForIntent,
+    /// See [`Checkpoint::IntentAppend`].
+    IntentAppend,
+    /// See [`Checkpoint::SealAppend`].
+    SealAppend,
+    /// See [`Checkpoint::StaleStagingRemove`].
+    StaleStagingRemove,
+    /// See [`Checkpoint::StagingRecheck`].
+    StagingRecheck,
+    /// See [`Checkpoint::DestinationRecheck`].
+    DestinationRecheck,
+    /// See [`Checkpoint::MismatchStagingRemove`].
+    MismatchStagingRemove,
+    /// See [`Checkpoint::SourceStatBeforeCopy`].
+    SourceStatBeforeCopy,
+    /// See [`Checkpoint::SourceOpen`].
+    SourceOpen,
+    /// See [`Checkpoint::StagingCreate`].
+    StagingCreate,
+    /// See [`Checkpoint::StagingWrite`].
+    StagingWrite,
+    /// See [`Checkpoint::StagingFlush`].
+    StagingFlush,
+    /// See [`Checkpoint::StagingDiscardAfterCopyFailure`].
+    StagingDiscardAfterCopyFailure,
+    /// See [`Checkpoint::StagingDiscardAfterChange`].
+    StagingDiscardAfterChange,
+    /// See [`Checkpoint::StagedAppend`].
+    StagedAppend,
+    /// See [`Checkpoint::Rename`].
+    Rename,
+    /// See [`Checkpoint::StagingDiscardAfterRenameFailure`].
+    StagingDiscardAfterRenameFailure,
+    /// See [`Checkpoint::DestParentSync`].
+    DestParentSync,
+    /// See [`Checkpoint::DestFileKey`].
+    DestFileKey,
+    /// See [`Checkpoint::PublishedAppend`].
+    PublishedAppend,
+    /// See [`Checkpoint::RecoveryParentSync`].
+    RecoveryParentSync,
+    /// See [`Checkpoint::VerifyRead`].
+    VerifyRead,
+    /// See [`Checkpoint::MismatchKeyRead`].
+    MismatchKeyRead,
+    /// See [`Checkpoint::MismatchDestRemove`].
+    MismatchDestRemove,
+    /// See [`Checkpoint::MismatchParentSync`].
+    MismatchParentSync,
+    /// See [`Checkpoint::SourceRestat`].
+    SourceRestat,
+    /// See [`Checkpoint::SourceContentCheck`].
+    SourceContentCheck,
+    /// See [`Checkpoint::VerifiedAppend`].
+    VerifiedAppend,
+    /// See [`Checkpoint::SidecarWrite`].
+    SidecarWrite,
+    /// See [`Checkpoint::IndexUpsert`].
+    IndexUpsert,
+    /// See [`Checkpoint::Rehash`].
+    Rehash,
+    /// See [`Checkpoint::RecordHash`].
+    RecordHash,
+    /// See [`Checkpoint::Projection`].
+    Projection,
+    /// See [`Checkpoint::MembershipWrite`].
+    MembershipWrite,
+    /// See [`Checkpoint::CatalogedAppend`].
+    CatalogedAppend,
+    /// See [`Checkpoint::EntryCataloged`].
+    EntryCataloged,
+    /// See [`Checkpoint::FailedAppend`].
+    FailedAppend,
+    /// See [`Checkpoint::CancelStagingRemove`].
+    CancelStagingRemove,
+    /// See [`Checkpoint::CancelAppend`].
+    CancelAppend,
+    /// See [`Checkpoint::SourceUnlink`].
+    SourceUnlink,
+    /// See [`Checkpoint::SourceParentSync`].
+    SourceParentSync,
+    /// See [`Checkpoint::ErasedAppend`].
+    ErasedAppend,
+    /// See [`Checkpoint::EntryErased`].
+    EntryErased,
+    /// See [`Checkpoint::ZeroRecordRetire`].
+    ZeroRecordRetire,
+}
+
+impl CheckpointKind {
+    /// Every kind.
+    pub const ALL: &'static [CheckpointKind] = &[
+        CheckpointKind::ShootOpenAppend,
+        CheckpointKind::SourceStatForIntent,
+        CheckpointKind::IntentAppend,
+        CheckpointKind::SealAppend,
+        CheckpointKind::StaleStagingRemove,
+        CheckpointKind::StagingRecheck,
+        CheckpointKind::DestinationRecheck,
+        CheckpointKind::MismatchStagingRemove,
+        CheckpointKind::SourceStatBeforeCopy,
+        CheckpointKind::SourceOpen,
+        CheckpointKind::StagingCreate,
+        CheckpointKind::StagingWrite,
+        CheckpointKind::StagingFlush,
+        CheckpointKind::StagingDiscardAfterCopyFailure,
+        CheckpointKind::StagingDiscardAfterChange,
+        CheckpointKind::StagedAppend,
+        CheckpointKind::Rename,
+        CheckpointKind::StagingDiscardAfterRenameFailure,
+        CheckpointKind::DestParentSync,
+        CheckpointKind::DestFileKey,
+        CheckpointKind::PublishedAppend,
+        CheckpointKind::RecoveryParentSync,
+        CheckpointKind::VerifyRead,
+        CheckpointKind::MismatchKeyRead,
+        CheckpointKind::MismatchDestRemove,
+        CheckpointKind::MismatchParentSync,
+        CheckpointKind::SourceRestat,
+        CheckpointKind::SourceContentCheck,
+        CheckpointKind::VerifiedAppend,
+        CheckpointKind::SidecarWrite,
+        CheckpointKind::IndexUpsert,
+        CheckpointKind::Rehash,
+        CheckpointKind::RecordHash,
+        CheckpointKind::Projection,
+        CheckpointKind::MembershipWrite,
+        CheckpointKind::CatalogedAppend,
+        CheckpointKind::EntryCataloged,
+        CheckpointKind::FailedAppend,
+        CheckpointKind::CancelStagingRemove,
+        CheckpointKind::CancelAppend,
+        CheckpointKind::SourceUnlink,
+        CheckpointKind::SourceParentSync,
+        CheckpointKind::ErasedAppend,
+        CheckpointKind::EntryErased,
+        CheckpointKind::ZeroRecordRetire,
+    ];
+}
+
+impl Checkpoint {
+    /// This checkpoint's kind.
+    pub fn kind(&self) -> CheckpointKind {
+        match self {
+            Checkpoint::ShootOpenAppend => CheckpointKind::ShootOpenAppend,
+            Checkpoint::SourceStatForIntent { .. } => CheckpointKind::SourceStatForIntent,
+            Checkpoint::IntentAppend { .. } => CheckpointKind::IntentAppend,
+            Checkpoint::SealAppend => CheckpointKind::SealAppend,
+            Checkpoint::StaleStagingRemove { .. } => CheckpointKind::StaleStagingRemove,
+            Checkpoint::StagingRecheck { .. } => CheckpointKind::StagingRecheck,
+            Checkpoint::DestinationRecheck { .. } => CheckpointKind::DestinationRecheck,
+            Checkpoint::MismatchStagingRemove { .. } => CheckpointKind::MismatchStagingRemove,
+            Checkpoint::SourceStatBeforeCopy { .. } => CheckpointKind::SourceStatBeforeCopy,
+            Checkpoint::SourceOpen { .. } => CheckpointKind::SourceOpen,
+            Checkpoint::StagingCreate { .. } => CheckpointKind::StagingCreate,
+            Checkpoint::StagingWrite { .. } => CheckpointKind::StagingWrite,
+            Checkpoint::StagingFlush { .. } => CheckpointKind::StagingFlush,
+            Checkpoint::StagingDiscardAfterCopyFailure { .. } => {
+                CheckpointKind::StagingDiscardAfterCopyFailure
+            }
+            Checkpoint::StagingDiscardAfterChange { .. } => {
+                CheckpointKind::StagingDiscardAfterChange
+            }
+            Checkpoint::StagedAppend { .. } => CheckpointKind::StagedAppend,
+            Checkpoint::Rename { .. } => CheckpointKind::Rename,
+            Checkpoint::StagingDiscardAfterRenameFailure { .. } => {
+                CheckpointKind::StagingDiscardAfterRenameFailure
+            }
+            Checkpoint::DestParentSync { .. } => CheckpointKind::DestParentSync,
+            Checkpoint::DestFileKey { .. } => CheckpointKind::DestFileKey,
+            Checkpoint::PublishedAppend { .. } => CheckpointKind::PublishedAppend,
+            Checkpoint::RecoveryParentSync { .. } => CheckpointKind::RecoveryParentSync,
+            Checkpoint::VerifyRead { .. } => CheckpointKind::VerifyRead,
+            Checkpoint::MismatchKeyRead { .. } => CheckpointKind::MismatchKeyRead,
+            Checkpoint::MismatchDestRemove { .. } => CheckpointKind::MismatchDestRemove,
+            Checkpoint::MismatchParentSync { .. } => CheckpointKind::MismatchParentSync,
+            Checkpoint::SourceRestat { .. } => CheckpointKind::SourceRestat,
+            Checkpoint::SourceContentCheck { .. } => CheckpointKind::SourceContentCheck,
+            Checkpoint::VerifiedAppend { .. } => CheckpointKind::VerifiedAppend,
+            Checkpoint::SidecarWrite { .. } => CheckpointKind::SidecarWrite,
+            Checkpoint::IndexUpsert { .. } => CheckpointKind::IndexUpsert,
+            Checkpoint::Rehash { .. } => CheckpointKind::Rehash,
+            Checkpoint::RecordHash { .. } => CheckpointKind::RecordHash,
+            Checkpoint::Projection { .. } => CheckpointKind::Projection,
+            Checkpoint::MembershipWrite { .. } => CheckpointKind::MembershipWrite,
+            Checkpoint::CatalogedAppend { .. } => CheckpointKind::CatalogedAppend,
+            Checkpoint::EntryCataloged { .. } => CheckpointKind::EntryCataloged,
+            Checkpoint::FailedAppend { .. } => CheckpointKind::FailedAppend,
+            Checkpoint::CancelStagingRemove { .. } => CheckpointKind::CancelStagingRemove,
+            Checkpoint::CancelAppend => CheckpointKind::CancelAppend,
+            Checkpoint::SourceUnlink { .. } => CheckpointKind::SourceUnlink,
+            Checkpoint::SourceParentSync { .. } => CheckpointKind::SourceParentSync,
+            Checkpoint::ErasedAppend { .. } => CheckpointKind::ErasedAppend,
+            Checkpoint::EntryErased { .. } => CheckpointKind::EntryErased,
+            Checkpoint::ZeroRecordRetire => CheckpointKind::ZeroRecordRetire,
+        }
+    }
+
+    /// The entry this checkpoint fronts, or `None` for a shoot-level one.
+    pub fn entry(&self) -> Option<u32> {
+        match self {
+            Checkpoint::ShootOpenAppend
+            | Checkpoint::SealAppend
+            | Checkpoint::CancelAppend
+            | Checkpoint::ZeroRecordRetire => None,
+            Checkpoint::SourceStatForIntent { entry }
+            | Checkpoint::IntentAppend { entry }
+            | Checkpoint::StaleStagingRemove { entry }
+            | Checkpoint::StagingRecheck { entry }
+            | Checkpoint::DestinationRecheck { entry }
+            | Checkpoint::MismatchStagingRemove { entry }
+            | Checkpoint::SourceStatBeforeCopy { entry }
+            | Checkpoint::SourceOpen { entry }
+            | Checkpoint::StagingCreate { entry }
+            | Checkpoint::StagingWrite { entry }
+            | Checkpoint::StagingFlush { entry }
+            | Checkpoint::StagingDiscardAfterCopyFailure { entry }
+            | Checkpoint::StagingDiscardAfterChange { entry }
+            | Checkpoint::StagedAppend { entry }
+            | Checkpoint::Rename { entry }
+            | Checkpoint::StagingDiscardAfterRenameFailure { entry }
+            | Checkpoint::DestParentSync { entry }
+            | Checkpoint::DestFileKey { entry }
+            | Checkpoint::PublishedAppend { entry }
+            | Checkpoint::RecoveryParentSync { entry }
+            | Checkpoint::VerifyRead { entry }
+            | Checkpoint::MismatchKeyRead { entry }
+            | Checkpoint::MismatchDestRemove { entry }
+            | Checkpoint::MismatchParentSync { entry }
+            | Checkpoint::SourceRestat { entry }
+            | Checkpoint::SourceContentCheck { entry }
+            | Checkpoint::VerifiedAppend { entry }
+            | Checkpoint::SidecarWrite { entry }
+            | Checkpoint::IndexUpsert { entry }
+            | Checkpoint::Rehash { entry }
+            | Checkpoint::RecordHash { entry }
+            | Checkpoint::Projection { entry }
+            | Checkpoint::MembershipWrite { entry }
+            | Checkpoint::CatalogedAppend { entry }
+            | Checkpoint::EntryCataloged { entry }
+            | Checkpoint::FailedAppend { entry }
+            | Checkpoint::CancelStagingRemove { entry }
+            | Checkpoint::SourceUnlink { entry }
+            | Checkpoint::SourceParentSync { entry }
+            | Checkpoint::ErasedAppend { entry }
+            | Checkpoint::EntryErased { entry } => Some(*entry),
+        }
+    }
+}
+
+/// What a [`FaultHook`] does at a checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// The process dies here: the step does not happen and nothing runs after.
+    Crash,
+    /// The step returns this error instead of doing its work.
+    Io(io::ErrorKind),
+    /// Honored only at [`Checkpoint::StagingWrite`]: half of the source is
+    /// written and then the write returns this error. Ignored elsewhere.
+    PartialWrite(io::ErrorKind),
+    /// Raise [`Importer::cancel_flag`]; the step then runs normally.
+    Cancel,
+}
+
+/// Whether a simulated process is alive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookState {
+    /// No crash has fired.
+    Running,
+    /// A crash fired; every later hit crashes again and observes nothing.
+    Crashed,
+}
+
+enum Trigger {
+    At(Checkpoint),
+    Nth(usize),
+}
+
+struct Arm {
+    trigger: Trigger,
+    fault: Option<Fault>,
+}
+
+/// The observer type of [`FaultHook::observe`].
+pub type HitObserver = Box<dyn FnMut(&Checkpoint) + Send>;
+
+/// The fault script of one [`Importer`].
+///
+/// When two arms match the same hit, the one armed first fires and the other
+/// stays armed: an [`FaultHook::arm`] can fire at a later match, while an
+/// [`FaultHook::arm_nth`] that lost its one hit never fires.
+pub struct FaultHook {
+    state: HookState,
+    arms: Vec<Arm>,
+    hits: usize,
+    observers: Vec<HitObserver>,
+    trace: Arc<Mutex<Vec<Checkpoint>>>,
+}
+
+impl Default for FaultHook {
+    fn default() -> Self {
+        FaultHook::new()
+    }
+}
+
+impl FaultHook {
+    /// A hook with nothing armed.
+    pub fn new() -> FaultHook {
+        FaultHook {
+            state: HookState::Running,
+            arms: Vec::new(),
+            hits: 0,
+            observers: Vec::new(),
+            trace: Arc::default(),
+        }
+    }
+
+    /// Fire `fault` once, at the first hit equal to `at`.
+    pub fn arm(mut self, at: Checkpoint, fault: Fault) -> FaultHook {
+        self.arms.push(Arm {
+            trigger: Trigger::At(at),
+            fault: Some(fault),
+        });
+        self
+    }
+
+    /// Fire `fault` once, at the `n`th hit (0-based) across all checkpoints.
+    pub fn arm_nth(mut self, n: usize, fault: Fault) -> FaultHook {
+        self.arms.push(Arm {
+            trigger: Trigger::Nth(n),
+            fault: Some(fault),
+        });
+        self
+    }
+
+    /// Call `f` on every hit, before any armed fault is evaluated.
+    pub fn observe(mut self, f: HitObserver) -> FaultHook {
+        self.observers.push(f);
+        self
+    }
+
+    /// Every checkpoint hit while running, in order, shared with the holder.
+    pub fn trace(&self) -> Arc<Mutex<Vec<Checkpoint>>> {
+        self.trace.clone()
+    }
+
+    /// The hook's state.
+    pub fn state(&self) -> HookState {
+        self.state
+    }
+
+    fn hit(&mut self, cp: &Checkpoint) -> Option<Fault> {
+        if self.state == HookState::Crashed {
+            return Some(Fault::Crash);
+        }
+        self.trace
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(cp.clone());
+        for f in &mut self.observers {
+            f(cp);
+        }
+        let n = self.hits;
+        self.hits += 1;
+        let fired = self
+            .arms
+            .iter_mut()
+            .find(|a| {
+                a.fault.is_some()
+                    && match &a.trigger {
+                        Trigger::At(at) => at == cp,
+                        Trigger::Nth(k) => *k == n,
+                    }
+            })
+            .and_then(|a| a.fault.take());
+        if fired == Some(Fault::Crash) {
+            self.state = HookState::Crashed;
+        }
+        fired
+    }
+}
+
+/// Why an engine call returned early.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportError {
+    /// A simulated process death at this checkpoint. Nothing ran after it.
+    Crashed(Checkpoint),
+    /// A journal store failure, or a run that could not start.
+    Store(String),
+}
+
+impl std::fmt::Display for ImportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ImportError::Crashed(cp) => write!(f, "crashed at {cp:?}"),
+            ImportError::Store(e) => f.write_str(e),
+        }
+    }
+}
+
+impl std::error::Error for ImportError {}
+
+impl From<StoreError> for ImportError {
+    fn from(e: StoreError) -> Self {
+        ImportError::Store(e.to_string())
+    }
 }
 
 /// What [`Importer::erase`] did.
@@ -172,9 +598,12 @@ pub struct RecoverReport {
     pub source_missing: Vec<(ShootId, u32)>,
     /// Erase reports for shoots recovery erased.
     pub erased: Vec<(ShootId, EraseReport)>,
+    /// Shoots with zero complete records: they never opened, and recovery
+    /// retired their files.
+    pub retired: Vec<ShootId>,
+    /// Shoots recovery cancelled because the cancel flag was set.
+    pub cancelled: Vec<ShootId>,
 }
-
-type Observer = Box<dyn FnMut(Step) + Send>;
 
 /// The import engine.
 pub struct Importer {
@@ -182,7 +611,8 @@ pub struct Importer {
     metadata: SidecarMetadata,
     index: CatalogIndex,
     verify: Box<dyn VerifyRead>,
-    observer: Option<Observer>,
+    hook: Option<FaultHook>,
+    cancel: Arc<AtomicBool>,
 }
 
 /// A reader that copies everything it reads into `dst` and counts it.
@@ -216,6 +646,20 @@ fn classify(e: &io::Error) -> FailReason {
         return FailReason::DiskFull;
     }
     FailReason::Io
+}
+
+/// Map an index error onto a failure reason (contract section 6). The app has
+/// no `rusqlite` dependency to name `ErrorCode::DiskFull` with, so the primary
+/// result code is compared: the low byte of the extended code, 13 being
+/// `SQLITE_FULL`.
+fn classify_catalog(e: &CatalogError) -> FailReason {
+    match e {
+        CatalogError::Io { source, .. } | CatalogError::IoBare(source) => classify(source),
+        CatalogError::Sqlite(e) if e.sqlite_error().map(|f| f.extended_code & 0xff) == Some(13) => {
+            FailReason::DiskFull
+        }
+        _ => FailReason::Io,
+    }
 }
 
 fn hex32(bytes: &[u8; 32]) -> String {
@@ -262,7 +706,7 @@ fn exists(p: &Path) -> bool {
 
 /// The outcome of one engine step: proceed to the next, or the entry stopped
 /// (failed, or left for a later call).
-type Flow = Result<bool, String>;
+type Flow = Result<bool, ImportError>;
 
 impl Importer {
     /// An engine over `journal`, the sidecar store `metadata` and a second
@@ -274,7 +718,8 @@ impl Importer {
             metadata,
             index,
             verify: Box::new(UncachedRead),
-            observer: None,
+            hook: None,
+            cancel: Arc::default(),
         }
     }
 
@@ -284,10 +729,18 @@ impl Importer {
         self
     }
 
-    /// Observe every [`Step`]. Observation only: the callback returns `()`.
-    pub fn with_observer(mut self, f: Box<dyn FnMut(Step) + Send>) -> Self {
-        self.observer = Some(f);
+    /// Run under a fault script.
+    pub fn with_fault_hook(mut self, hook: FaultHook) -> Self {
+        self.hook = Some(hook);
         self
+    }
+
+    /// The one cancel path. Setting the flag cancels the shoot at the next
+    /// boundary: before an entry, or before `stage`, `publish`, `verify_entry`
+    /// or `catalog`. An entry whose `catalog` has begun finishes to
+    /// `cataloged`, and an erase runs to its end.
+    pub fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.cancel.clone()
     }
 
     /// The journal store.
@@ -300,10 +753,51 @@ impl Importer {
         &self.metadata
     }
 
-    fn emit(&mut self, step: Step) {
-        if let Some(f) = self.observer.as_mut() {
-            f(step);
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    /// Fire a checkpoint. A crash leaves through `Err`; a cancel raises the
+    /// flag and the step runs. Anything else is handed to the call site.
+    fn hit(&mut self, cp: Checkpoint) -> Result<Option<Fault>, ImportError> {
+        let Some(hook) = self.hook.as_mut() else {
+            return Ok(None);
+        };
+        match hook.hit(&cp) {
+            Some(Fault::Crash) => Err(ImportError::Crashed(cp)),
+            Some(Fault::Cancel) => {
+                self.cancel.store(true, Ordering::SeqCst);
+                Ok(None)
+            }
+            other => Ok(other),
         }
+    }
+
+    /// Fire a checkpoint, returning the error an `Io` fault asks the step to
+    /// return in place of its work.
+    fn io_at(&mut self, cp: Checkpoint) -> Result<Option<io::Error>, ImportError> {
+        Ok(match self.hit(cp)? {
+            Some(Fault::Io(kind)) => Some(io::Error::from(kind)),
+            _ => None,
+        })
+    }
+
+    /// Fire the checkpoint of a journal call: an `Io` fault is a store
+    /// failure, as a real failed append would be.
+    fn store_step(&mut self, cp: Checkpoint) -> Result<(), ImportError> {
+        match self.io_at(cp.clone())? {
+            Some(e) => Err(ImportError::Store(format!("{cp:?}: {e}"))),
+            None => Ok(()),
+        }
+    }
+
+    /// Best-effort removal of a staging file while the entry is failing. The
+    /// entry's failure is what gets recorded, so a failed removal is ignored.
+    fn discard_staging(&mut self, cp: Checkpoint, staging: &Path) -> Result<(), ImportError> {
+        if self.io_at(cp)?.is_none() {
+            let _ = fs::remove_file(staging);
+        }
+        Ok(())
     }
 
     fn fail(
@@ -313,10 +807,8 @@ impl Importer {
         reason: FailReason,
         text: Option<String>,
     ) -> Flow {
-        self.journal
-            .fail(shoot, entry, reason, text)
-            .map_err(|e| e.to_string())?;
-        self.emit(Step::FailedDurable { entry, reason });
+        self.store_step(Checkpoint::FailedAppend { entry })?;
+        self.journal.fail(shoot, entry, reason, text)?;
         Ok(false)
     }
 
@@ -325,23 +817,25 @@ impl Importer {
         self.fail(shoot, entry, reason, Some(format!("{what}: {e}")))
     }
 
-    fn intent_of(&self, shoot: ShootId, entry: u32) -> Result<(SourceIdentity, PathBuf), String> {
+    fn intent_of(
+        &self,
+        shoot: ShootId,
+        entry: u32,
+    ) -> Result<(SourceIdentity, PathBuf), ImportError> {
         self.journal
-            .intent(shoot, entry)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("shoot {shoot} entry {entry} has no intent"))
+            .intent(shoot, entry)?
+            .ok_or_else(|| ImportError::Store(format!("shoot {shoot} entry {entry} has no intent")))
     }
 
-    fn latest(&self, shoot: ShootId, entry: u32) -> Result<StateDetail, String> {
+    fn latest(&self, shoot: ShootId, entry: u32) -> Result<StateDetail, ImportError> {
         self.journal
-            .latest_detail(shoot, entry)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("shoot {shoot} entry {entry} is absent"))
+            .latest_detail(shoot, entry)?
+            .ok_or_else(|| ImportError::Store(format!("shoot {shoot} entry {entry} is absent")))
     }
 
     /// The `staged` detail of an entry, the last one recorded.
-    fn staged_of(&self, shoot: ShootId, entry: u32) -> Result<(u64, [u8; 32]), String> {
-        let records = self.journal.records(shoot).map_err(|e| e.to_string())?;
+    fn staged_of(&self, shoot: ShootId, entry: u32) -> Result<(u64, [u8; 32]), ImportError> {
+        let records = self.journal.records(shoot)?;
         records
             .iter()
             .rev()
@@ -353,65 +847,118 @@ impl Importer {
                 } if *e == entry => Some((*len, *blake3)),
                 _ => None,
             })
-            .ok_or_else(|| format!("shoot {shoot} entry {entry} was never staged"))
+            .ok_or_else(|| {
+                ImportError::Store(format!("shoot {shoot} entry {entry} was never staged"))
+            })
     }
 
-    fn staging_path(&self, shoot: ShootId, entry: u32) -> Result<PathBuf, String> {
+    fn staging_path(&self, shoot: ShootId, entry: u32) -> Result<PathBuf, ImportError> {
         let (_, dest) = self.intent_of(shoot, entry)?;
         let dir = dest
             .parent()
-            .ok_or_else(|| format!("{} has no folder", dest.display()))?;
+            .ok_or_else(|| ImportError::Store(format!("{} has no folder", dest.display())))?;
         Ok(dir.join(staging_name(shoot, entry)))
     }
 
-    /// Import every source of `plan` (contract section 2).
-    pub fn run(&mut self, plan: &ImportPlan) -> Result<ShootId, String> {
+    /// Import every source of `plan` (contract section 2). With the cancel
+    /// flag set, the shoot is cancelled at the next boundary and this still
+    /// returns `Ok(shoot)`.
+    pub fn run(&mut self, plan: &ImportPlan) -> Result<ShootId, ImportError> {
         if !plan.dest_dir.starts_with(&plan.root_dir) {
-            return Err(format!(
+            return Err(ImportError::Store(format!(
                 "{} is not under the library root {}",
                 plan.dest_dir.display(),
                 plan.root_dir.display()
-            ));
+            )));
         }
+        self.store_step(Checkpoint::ShootOpenAppend)?;
         let shoot = self
             .journal
-            .begin_shoot(plan.root.clone(), plan.erase_requested)
-            .map_err(|e| e.to_string())?;
+            .begin_shoot(plan.root.clone(), plan.erase_requested)?;
         // Every intent is durable before the first byte of any entry.
         for (i, source) in plan.sources.iter().enumerate() {
             let entry = i as u32;
-            let st = durable::stat_source(source)
-                .map_err(|e| format!("cannot stat {}: {e}", source.display()))?;
-            let name = source
-                .file_name()
-                .ok_or_else(|| format!("{} has no file name", source.display()))?;
+            let st = self
+                .io_at(Checkpoint::SourceStatForIntent { entry })?
+                .map_or_else(|| durable::stat_source(source), Err)
+                .map_err(|e| {
+                    ImportError::Store(format!("cannot stat {}: {e}", source.display()))
+                })?;
+            let name = source.file_name().ok_or_else(|| {
+                ImportError::Store(format!("{} has no file name", source.display()))
+            })?;
             let destination = plan.dest_dir.join(name);
+            self.store_step(Checkpoint::IntentAppend { entry })?;
             self.journal
-                .add_intent(shoot, entry, identity(&st), destination)
-                .map_err(|e| e.to_string())?;
-            self.emit(Step::IntentDurable { entry });
+                .add_intent(shoot, entry, identity(&st), destination)?;
         }
-        self.journal
-            .seal(shoot, plan.sources.len() as u32)
-            .map_err(|e| e.to_string())?;
-        self.emit(Step::Sealed);
+        self.store_step(Checkpoint::SealAppend)?;
+        self.journal.seal(shoot, plan.sources.len() as u32)?;
         for i in 0..plan.sources.len() {
+            if self.cancelled() {
+                self.cancel(shoot)?;
+                return Ok(shoot);
+            }
             self.drive(shoot, i as u32, Some(&plan.root_dir))?;
+        }
+        if self.cancelled() {
+            self.cancel(shoot)?;
         }
         Ok(shoot)
     }
 
+    /// Cancel a shoot (contract section 2): remove the staging file of every
+    /// entry in `intent`, `staged`, `published` or `verified`, then record
+    /// `cancelled` for them. A published destination stays. A staging file
+    /// that cannot be removed is a store error with nothing recorded, because
+    /// a `cancelled` entry is terminal and nothing would clean it up later.
+    pub fn cancel(&mut self, shoot: ShootId) -> Result<(), ImportError> {
+        let view = self.journal.view(shoot)?;
+        for (i, state) in view.entries.iter().enumerate() {
+            let entry = i as u32;
+            if !matches!(
+                state,
+                ImportState::Intent
+                    | ImportState::Staged
+                    | ImportState::Published
+                    | ImportState::Verified
+            ) {
+                continue;
+            }
+            let staging = self.staging_path(shoot, entry)?;
+            if exists(&staging) {
+                self.io_at(Checkpoint::CancelStagingRemove { entry })?
+                    .map_or_else(|| fs::remove_file(&staging), Err)
+                    .map_err(|e| {
+                        ImportError::Store(format!("cannot remove {}: {e}", staging.display()))
+                    })?;
+            }
+        }
+        self.store_step(Checkpoint::CancelAppend)?;
+        self.journal.cancel(shoot)?;
+        Ok(())
+    }
+
     /// Drive one entry forward from its latest state (contract sections 2
-    /// and 3). An `Err` is a journal store failure; filesystem failures are
-    /// recorded as `failed` and return `Ok`.
-    fn drive(&mut self, shoot: ShootId, entry: u32, root_dir: Option<&Path>) -> Result<(), String> {
+    /// and 3). An `Err` is a crash or a journal store failure; filesystem
+    /// failures are recorded as `failed` and return `Ok`. A raised cancel flag
+    /// stops at the next boundary with nothing more done; the caller cancels.
+    fn drive(
+        &mut self,
+        shoot: ShootId,
+        entry: u32,
+        root_dir: Option<&Path>,
+    ) -> Result<(), ImportError> {
         let (_, dest) = self.intent_of(shoot, entry)?;
         let staging = self.staging_path(shoot, entry)?;
         let proceed = match self.latest(shoot, entry)? {
             StateDetail::Intent => {
                 if exists(&staging) {
                     // Provably ours by its derived name.
-                    if let Err(e) = fs::remove_file(&staging) {
+                    let removed = self
+                        .io_at(Checkpoint::StaleStagingRemove { entry })?
+                        .map_or_else(|| fs::remove_file(&staging), Err);
+                    if let Err(e) = removed {
                         self.fail_io(shoot, entry, "cannot remove staging file", &e)?;
                         return Ok(());
                     }
@@ -421,16 +968,25 @@ impl Importer {
                     self.fail(shoot, entry, FailReason::DestinationCollision, None)?;
                     return Ok(());
                 }
-                self.stage(shoot, entry, None)? && self.publish(shoot, entry)?
+                self.stage_then_publish(shoot, entry, None)?
             }
             StateDetail::Staged { len, blake3 } => {
-                let staging_ok = exists(&staging)
-                    && matches!(self.verify.len_and_blake3(&staging), Ok(r) if r == (len, blake3));
+                let staging_ok = exists(&staging) && {
+                    let read = self
+                        .io_at(Checkpoint::StagingRecheck { entry })?
+                        .map_or_else(|| self.verify.len_and_blake3(&staging), Err);
+                    matches!(read, Ok(r) if r == (len, blake3))
+                };
                 if staging_ok {
-                    self.publish(shoot, entry)?
+                    !self.cancelled() && self.publish(shoot, entry)?
                 } else if !exists(&staging) && exists(&dest) {
-                    match self.verify.len_and_blake3(&dest) {
-                        Ok(r) if r == (len, blake3) => self.adopt_published(shoot, entry)?,
+                    let read = self
+                        .io_at(Checkpoint::DestinationRecheck { entry })?
+                        .map_or_else(|| self.verify.len_and_blake3(&dest), Err);
+                    match read {
+                        Ok(r) if r == (len, blake3) => {
+                            !self.cancelled() && self.adopt_published(shoot, entry)?
+                        }
                         _ => {
                             self.fail(shoot, entry, FailReason::DestinationCollision, None)?;
                             false
@@ -438,17 +994,23 @@ impl Importer {
                     }
                 } else {
                     if exists(&staging) {
-                        if let Err(e) = fs::remove_file(&staging) {
+                        let removed = self
+                            .io_at(Checkpoint::MismatchStagingRemove { entry })?
+                            .map_or_else(|| fs::remove_file(&staging), Err);
+                        if let Err(e) = removed {
                             self.fail_io(shoot, entry, "cannot remove staging file", &e)?;
                             return Ok(());
                         }
                     }
-                    self.stage(shoot, entry, Some((len, blake3)))? && self.publish(shoot, entry)?
+                    self.stage_then_publish(shoot, entry, Some((len, blake3)))?
                 }
             }
             StateDetail::Published { .. } => {
                 if exists(&dest) {
-                    match durable::sync_parent(&dest) {
+                    let synced = self
+                        .io_at(Checkpoint::RecoveryParentSync { entry })?
+                        .map_or_else(|| durable::sync_parent(&dest), Err);
+                    match synced {
                         Ok(()) => true,
                         Err(e) => {
                             self.fail_io(shoot, entry, "cannot sync destination folder", &e)?
@@ -464,69 +1026,125 @@ impl Importer {
                 }
             }
             StateDetail::Verified => {
-                self.catalog(shoot, entry, root_dir)?;
+                if !self.cancelled() {
+                    self.catalog(shoot, entry, root_dir)?;
+                }
                 return Ok(());
             }
             _ => return Ok(()),
         };
-        if proceed && self.verify_entry(shoot, entry)? {
+        if proceed && !self.cancelled() && self.verify_entry(shoot, entry)? && !self.cancelled() {
             self.catalog(shoot, entry, root_dir)?;
         }
         Ok(())
     }
 
-    /// Copy the source into the staging file while hashing it, flush it, and
-    /// append `staged`. With `expected`, a result that differs from it is
+    /// The `stage` and `publish` steps with their cancel boundaries.
+    fn stage_then_publish(
+        &mut self,
+        shoot: ShootId,
+        entry: u32,
+        expected: Option<(u64, [u8; 32])>,
+    ) -> Flow {
+        Ok(!self.cancelled()
+            && self.stage(shoot, entry, expected)?
+            && !self.cancelled()
+            && self.publish(shoot, entry)?)
+    }
+
+    /// Check the source against its recorded identity, copy it into the
+    /// staging file while hashing it, flush it, and append `staged`. A source
+    /// that already differs is `failed(source_changed)` with no staging file.
+    /// With `expected`, a result that differs from it is
     /// `failed(source_changed)` (contract section 3, recopy rule).
     fn stage(&mut self, shoot: ShootId, entry: u32, expected: Option<(u64, [u8; 32])>) -> Flow {
         let (source, _) = self.intent_of(shoot, entry)?;
         let staging = self.staging_path(shoot, entry)?;
-        let src = match File::open(&source.path) {
+        let st = self
+            .io_at(Checkpoint::SourceStatBeforeCopy { entry })?
+            .map_or_else(|| durable::stat_source(&source.path), Err);
+        let st = match st {
+            Ok(st) => st,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return self.fail(shoot, entry, FailReason::SourceMissing, None);
+            }
+            Err(e) => return self.fail_io(shoot, entry, "cannot stat source", &e),
+        };
+        // `NeedsContentCheck` proceeds: the staged hash and the verify step
+        // settle it.
+        if source.compare(&identity(&st)) == SourceMatch::Changed {
+            return self.fail(shoot, entry, FailReason::SourceChanged, None);
+        }
+        let opened = self
+            .io_at(Checkpoint::SourceOpen { entry })?
+            .map_or_else(|| File::open(&source.path), Err);
+        let mut src = match opened {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return self.fail(shoot, entry, FailReason::SourceMissing, None);
             }
             Err(e) => return self.fail_io(shoot, entry, "cannot open source", &e),
         };
-        let mut out = match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&staging)
-        {
+        let created = self
+            .io_at(Checkpoint::StagingCreate { entry })?
+            .map_or_else(
+                || {
+                    OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&staging)
+                },
+                Err,
+            );
+        let mut out = match created {
             Ok(f) => f,
             Err(e) => return self.fail_io(shoot, entry, "cannot create staging file", &e),
         };
-        let copied = {
-            let mut tee = Tee {
-                src,
-                dst: &mut out,
-                n: 0,
-            };
-            hash_reader(&mut tee).map(|h| (tee.n, h))
+        let copied = match self.hit(Checkpoint::StagingWrite { entry })? {
+            Some(Fault::Io(kind)) => Err(io::Error::from(kind)),
+            Some(Fault::PartialWrite(kind)) => {
+                let half = source.len / 2;
+                io::copy(&mut (&mut src).take(half), &mut out)
+                    .and_then(|_| Err(io::Error::from(kind)))
+            }
+            _ => {
+                let mut tee = Tee {
+                    src,
+                    dst: &mut out,
+                    n: 0,
+                };
+                hash_reader(&mut tee).map(|h| (tee.n, h))
+            }
         };
-        let flushed = copied.and_then(|r| durable::flush_file(&out).map(|()| r));
+        let flushed = match copied {
+            Ok(r) => self
+                .io_at(Checkpoint::StagingFlush { entry })?
+                .map_or_else(|| durable::flush_file(&out), Err)
+                .map(|()| r),
+            Err(e) => Err(e),
+        };
         drop(out);
         let (len, hash) = match flushed {
             Ok(r) => r,
             Err(e) => {
-                let _ = fs::remove_file(&staging);
+                let discard = Checkpoint::StagingDiscardAfterCopyFailure { entry };
+                self.discard_staging(discard, &staging)?;
                 return self.fail_io(shoot, entry, "cannot copy to staging file", &e);
             }
         };
-        let Some(blake3) = parse_hex32(hash.as_str()) else {
-            let _ = fs::remove_file(&staging);
-            return self.fail(shoot, entry, FailReason::Io, Some("bad hash text".into()));
-        };
+        // A ContentHash is always 64 hex characters.
+        let blake3 = parse_hex32(hash.as_str())
+            .ok_or_else(|| ImportError::Store(format!("bad hash text {}", hash.as_str())))?;
         let changed = len != source.len || expected.is_some_and(|x| x != (len, blake3));
         if changed {
-            let _ = fs::remove_file(&staging);
+            let discard = Checkpoint::StagingDiscardAfterChange { entry };
+            self.discard_staging(discard, &staging)?;
             return self.fail(shoot, entry, FailReason::SourceChanged, None);
         }
-        // The flush above precedes this append; StagingFlushed follows both.
+        // The flush above precedes this append.
+        self.store_step(Checkpoint::StagedAppend { entry })?;
         self.journal
-            .advance(shoot, entry, StateDetail::Staged { len, blake3 })
-            .map_err(|e| e.to_string())?;
-        self.emit(Step::StagingFlushed { entry });
+            .advance(shoot, entry, StateDetail::Staged { len, blake3 })?;
         Ok(true)
     }
 
@@ -536,32 +1154,39 @@ impl Importer {
     fn publish(&mut self, shoot: ShootId, entry: u32) -> Flow {
         let (_, dest) = self.intent_of(shoot, entry)?;
         let staging = self.staging_path(shoot, entry)?;
-        if let Err(e) = rename_no_replace(&staging, &dest) {
-            let _ = fs::remove_file(&staging);
+        let renamed = self
+            .io_at(Checkpoint::Rename { entry })?
+            .map_or_else(|| rename_no_replace(&staging, &dest), Err);
+        if let Err(e) = renamed {
+            let discard = Checkpoint::StagingDiscardAfterRenameFailure { entry };
+            self.discard_staging(discard, &staging)?;
             if e.kind() == io::ErrorKind::AlreadyExists {
                 return self.fail(shoot, entry, FailReason::DestinationCollision, None);
             }
             return self.fail_io(shoot, entry, "cannot publish", &e);
         }
-        self.emit(Step::Renamed { entry });
         self.adopt_published(shoot, entry)
     }
 
     /// Sync the destination's parent and append `published` with its file key.
     fn adopt_published(&mut self, shoot: ShootId, entry: u32) -> Flow {
         let (_, dest) = self.intent_of(shoot, entry)?;
-        if let Err(e) = durable::sync_parent(&dest) {
+        let synced = self
+            .io_at(Checkpoint::DestParentSync { entry })?
+            .map_or_else(|| durable::sync_parent(&dest), Err);
+        if let Err(e) = synced {
             return self.fail_io(shoot, entry, "cannot sync destination folder", &e);
         }
-        self.emit(Step::ParentSynced { entry });
-        let file_key = match durable::file_key(&dest) {
+        let key = self
+            .io_at(Checkpoint::DestFileKey { entry })?
+            .map_or_else(|| durable::file_key(&dest), Err);
+        let file_key = match key {
             Ok(k) => k,
             Err(e) => return self.fail_io(shoot, entry, "cannot read file key", &e),
         };
+        self.store_step(Checkpoint::PublishedAppend { entry })?;
         self.journal
-            .advance(shoot, entry, StateDetail::Published { file_key })
-            .map_err(|e| e.to_string())?;
-        self.emit(Step::PublishedDurable { entry });
+            .advance(shoot, entry, StateDetail::Published { file_key })?;
         Ok(true)
     }
 
@@ -571,25 +1196,41 @@ impl Importer {
         let (source, dest) = self.intent_of(shoot, entry)?;
         let (len, blake3) = self.staged_of(shoot, entry)?;
         let StateDetail::Published { file_key } = self.latest(shoot, entry)? else {
-            return Err(format!("shoot {shoot} entry {entry} is not published"));
+            return Err(ImportError::Store(format!(
+                "shoot {shoot} entry {entry} is not published"
+            )));
         };
-        let read = self.verify.len_and_blake3(&dest);
-        self.emit(Step::VerifyRead { entry });
+        let read = self
+            .io_at(Checkpoint::VerifyRead { entry })?
+            .map_or_else(|| self.verify.len_and_blake3(&dest), Err);
         let read = match read {
             Ok(r) => r,
             Err(e) => return self.fail_io(shoot, entry, "cannot verify destination", &e),
         };
         if read != (len, blake3) {
-            // Remove the destination only when it is provably ours.
-            if matches!(durable::file_key(&dest), Ok(k) if k == file_key)
-                && fs::remove_file(&dest).is_ok()
-            {
-                let _ = durable::sync_parent(&dest);
-                self.emit(Step::DestinationRemoved { entry });
+            // Remove the destination only when it is provably ours. The
+            // recorded reason stays `verify_mismatch` if any of this fails.
+            let key = self
+                .io_at(Checkpoint::MismatchKeyRead { entry })?
+                .map_or_else(|| durable::file_key(&dest), Err);
+            if matches!(key, Ok(k) if k == file_key) {
+                let removed = self
+                    .io_at(Checkpoint::MismatchDestRemove { entry })?
+                    .map_or_else(|| fs::remove_file(&dest), Err);
+                if removed.is_ok()
+                    && self
+                        .io_at(Checkpoint::MismatchParentSync { entry })?
+                        .is_none()
+                {
+                    let _ = durable::sync_parent(&dest);
+                }
             }
             return self.fail(shoot, entry, FailReason::VerifyMismatch, None);
         }
-        let st = match durable::stat_source(&source.path) {
+        let st = self
+            .io_at(Checkpoint::SourceRestat { entry })?
+            .map_or_else(|| durable::stat_source(&source.path), Err);
+        let st = match st {
             Ok(st) => st,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return self.fail(shoot, entry, FailReason::SourceMissing, None);
@@ -600,16 +1241,18 @@ impl Importer {
             SourceMatch::Same => true,
             SourceMatch::Changed => false,
             SourceMatch::NeedsContentCheck => {
-                matches!(hash_file(&source.path), Ok(h) if h.as_str() == hex32(&blake3))
+                let hashed = match self.io_at(Checkpoint::SourceContentCheck { entry })? {
+                    Some(e) => Err(e.to_string()),
+                    None => hash_file(&source.path).map_err(|e| e.to_string()),
+                };
+                matches!(hashed, Ok(h) if h.as_str() == hex32(&blake3))
             }
         };
         if !same {
             return self.fail(shoot, entry, FailReason::SourceChanged, None);
         }
-        self.journal
-            .advance(shoot, entry, StateDetail::Verified)
-            .map_err(|e| e.to_string())?;
-        self.emit(Step::VerifiedDurable { entry });
+        self.store_step(Checkpoint::VerifiedAppend { entry })?;
+        self.journal.advance(shoot, entry, StateDetail::Verified)?;
         Ok(true)
     }
 
@@ -626,28 +1269,43 @@ impl Importer {
     fn catalog(&mut self, shoot: ShootId, entry: u32, root_dir: Option<&Path>) -> Flow {
         let (_, dest) = self.intent_of(shoot, entry)?;
         let (len, blake3) = self.staged_of(shoot, entry)?;
-        if let Err(e) = self.metadata.write(&dest, &DurableMetadata::default()) {
-            return self.fail(shoot, entry, FailReason::Io, Some(e));
-        }
-        self.emit(Step::SidecarPublished { entry });
-
-        let committed = self.commit_row(&dest, len, &blake3);
-        let id = match committed {
-            Ok(id) => id,
-            Err(e) => return self.fail(shoot, entry, FailReason::Io, Some(e)),
+        let sidecar = match self.io_at(Checkpoint::SidecarWrite { entry })? {
+            Some(e) => Err((classify(&e), e.to_string())),
+            None => self
+                .metadata
+                .write(&dest, &DurableMetadata::default())
+                .map_err(|e| (FailReason::Io, e)),
         };
-        match self.metadata.project_all(std::slice::from_ref(&dest)) {
+        if let Err((reason, text)) = sidecar {
+            return self.fail(shoot, entry, reason, Some(text));
+        }
+
+        let id = match self.commit_row(entry, &dest, len, &blake3)? {
+            Ok(id) => id,
+            Err((reason, text)) => return self.fail(shoot, entry, reason, Some(text)),
+        };
+        let projected = match self.io_at(Checkpoint::Projection { entry })? {
+            Some(e) => Err((classify(&e), e.to_string())),
+            None => self
+                .metadata
+                .project_all(std::slice::from_ref(&dest))
+                .map_err(|e| (FailReason::Io, e)),
+        };
+        match projected {
             Ok(r) if r.refused.is_empty() => {}
             Ok(r) => {
                 let text = format!("projection refused: {:?}", r.refused);
                 return self.fail(shoot, entry, FailReason::Io, Some(text));
             }
-            Err(e) => return self.fail(shoot, entry, FailReason::Io, Some(e)),
+            Err((reason, text)) => return self.fail(shoot, entry, reason, Some(text)),
         }
-        self.emit(Step::IndexCommitted { entry });
 
         // Membership (P3-I1 decision): the row is present, under the root,
         // with its content hash recorded.
+        if let Some(e) = self.io_at(Checkpoint::MembershipWrite { entry })? {
+            let what = "library membership is not committed";
+            return self.fail_io(shoot, entry, what, &e);
+        }
         let member = self.index.id_for(&dest).ok().flatten() == Some(id)
             && root_dir.is_none_or(|r| dest.starts_with(r))
             && matches!(
@@ -658,68 +1316,101 @@ impl Importer {
             let text = "library membership is not committed".to_string();
             return self.fail(shoot, entry, FailReason::Io, Some(text));
         }
-        self.emit(Step::MembershipCommitted { entry });
+        self.store_step(Checkpoint::CatalogedAppend { entry })?;
         self.journal
-            .advance(shoot, entry, StateDetail::Cataloged { photo_id: id })
-            .map_err(|e| e.to_string())?;
-        self.emit(Step::CatalogedDurable { entry });
+            .advance(shoot, entry, StateDetail::Cataloged { photo_id: id })?;
+        // Settled: this fronts nothing, so an `Io` fault here has nothing to
+        // replace.
+        self.io_at(Checkpoint::EntryCataloged { entry })?;
         Ok(true)
     }
 
     /// Upsert the destination's row and record its content hash, returning
     /// the row id. The hash is the module's own [`ContentHash`] of the
-    /// destination, required to equal the staged BLAKE3.
-    fn commit_row(&mut self, dest: &Path, len: u64, blake3: &[u8; 32]) -> Result<i64, String> {
-        let meta = fs::metadata(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    /// destination, required to equal the staged BLAKE3. The outer error is a
+    /// crash; the inner one is a failure of the step, with the reason and text
+    /// for the entry to record.
+    fn commit_row(
+        &mut self,
+        entry: u32,
+        dest: &Path,
+        len: u64,
+        blake3: &[u8; 32],
+    ) -> Result<Result<i64, (FailReason, String)>, ImportError> {
+        let meta = match fs::metadata(dest) {
+            Ok(m) => m,
+            Err(e) => return Ok(Err((FailReason::Io, format!("{}: {e}", dest.display())))),
+        };
         let modified = meta.modified().ok();
         let extension = dest
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        self.index
-            .upsert(&ScannedPhoto {
-                path: dest.to_path_buf(),
-                size: meta.len(),
-                modified,
-                extension,
-            })
-            .map_err(|e| e.to_string())?;
-        let id = self
-            .index
-            .id_for(dest)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("{} has no row after the upsert", dest.display()))?;
-        let hash: ContentHash = hash_file(dest).map_err(|e| e.to_string())?;
-        if hash.as_str() != hex32(blake3) {
-            return Err(format!("{} no longer hashes as staged", dest.display()));
+        if let Some(e) = self.io_at(Checkpoint::IndexUpsert { entry })? {
+            return Ok(Err((classify(&e), e.to_string())));
         }
-        let wrote = self
+        let upserted = self.index.upsert(&ScannedPhoto {
+            path: dest.to_path_buf(),
+            size: meta.len(),
+            modified,
+            extension,
+        });
+        if let Err(e) = upserted {
+            return Ok(Err((classify_catalog(&e), e.to_string())));
+        }
+        let id = match self.index.id_for(dest) {
+            Ok(Some(id)) => id,
+            Ok(None) => {
+                return Ok(Err((
+                    FailReason::Io,
+                    format!("{} has no row after the upsert", dest.display()),
+                )))
+            }
+            Err(e) => return Ok(Err((classify_catalog(&e), e.to_string()))),
+        };
+        // A read, so never `disk_full`.
+        if let Some(e) = self.io_at(Checkpoint::Rehash { entry })? {
+            return Ok(Err((FailReason::Io, e.to_string())));
+        }
+        let hash: ContentHash = match hash_file(dest) {
+            Ok(h) => h,
+            Err(e) => return Ok(Err((FailReason::Io, e.to_string()))),
+        };
+        if hash.as_str() != hex32(blake3) {
+            return Ok(Err((
+                FailReason::Io,
+                format!("{} no longer hashes as staged", dest.display()),
+            )));
+        }
+        if let Some(e) = self.io_at(Checkpoint::RecordHash { entry })? {
+            return Ok(Err((classify(&e), e.to_string())));
+        }
+        match self
             .index
             .record_hash(id, &hash, len, modified.and_then(unix_secs))
-            .map_err(|e| e.to_string())?;
-        if !wrote {
-            return Err(format!("{}: the hash was not recorded", dest.display()));
+        {
+            Ok(true) => Ok(Ok(id)),
+            Ok(false) => Ok(Err((
+                FailReason::Io,
+                format!("{}: the hash was not recorded", dest.display()),
+            ))),
+            Err(e) => Ok(Err((classify_catalog(&e), e.to_string()))),
         }
-        Ok(id)
     }
 
     /// Erase the sources of a finished shoot (contract sections 2 and 12).
     /// Refused, with nothing appended or unlinked, unless erase was requested
     /// and the shoot is eligible. A source already gone counts as unlinked.
     /// A failed unlink or parent sync leaves the entry `cataloged`.
-    pub fn erase(&mut self, shoot: ShootId) -> Result<EraseReport, String> {
-        let view = self.journal.view(shoot).map_err(|e| e.to_string())?;
+    pub fn erase(&mut self, shoot: ShootId) -> Result<EraseReport, ImportError> {
+        let view = self.journal.view(shoot)?;
         let mut report = EraseReport::default();
         if !view.erase_requested {
             report.blocked = Some("erase was not requested for this shoot".into());
             return Ok(report);
         }
-        if !self
-            .journal
-            .erase_eligible(shoot)
-            .map_err(|e| e.to_string())?
-        {
+        if !self.journal.erase_eligible(shoot)? {
             report.blocked = Some("the shoot is not erase-eligible".into());
             return Ok(report);
         }
@@ -729,7 +1420,10 @@ impl Importer {
                 continue;
             }
             let (source, _) = self.intent_of(shoot, entry)?;
-            match fs::remove_file(&source.path) {
+            let unlinked = self
+                .io_at(Checkpoint::SourceUnlink { entry })?
+                .map_or_else(|| fs::remove_file(&source.path), Err);
+            match unlinked {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => {
@@ -737,18 +1431,20 @@ impl Importer {
                     continue;
                 }
             }
-            self.emit(Step::SourceUnlinked { entry });
-            if let Err(e) = durable::sync_parent(&source.path) {
+            let synced = self
+                .io_at(Checkpoint::SourceParentSync { entry })?
+                .map_or_else(|| durable::sync_parent(&source.path), Err);
+            if let Err(e) = synced {
                 report
                     .failed
                     .push((entry, format!("cannot sync source folder: {e}")));
                 continue;
             }
-            self.emit(Step::SourceParentSynced { entry });
-            self.journal
-                .advance(shoot, entry, StateDetail::Erased)
-                .map_err(|e| e.to_string())?;
-            self.emit(Step::ErasedDurable { entry });
+            self.store_step(Checkpoint::ErasedAppend { entry })?;
+            self.journal.advance(shoot, entry, StateDetail::Erased)?;
+            // Settled: this fronts nothing, so an `Io` fault here has nothing
+            // to replace.
+            self.io_at(Checkpoint::EntryErased { entry })?;
             report.erased.push(entry);
         }
         Ok(report)
@@ -756,10 +1452,21 @@ impl Importer {
 
     /// Recover every shoot in the journal (contract section 3). Converges: a
     /// second call over its own result appends nothing and changes no file.
-    pub fn recover(&mut self) -> Result<RecoverReport, String> {
+    ///
+    /// A shoot file with zero complete records never opened, so it is retired.
+    /// With the cancel flag set, each shoot with an unsettled entry is
+    /// cancelled and the flag stays set, and no erase is started.
+    pub fn recover(&mut self) -> Result<RecoverReport, ImportError> {
         let mut report = RecoverReport::default();
         for shoot in self.journal.shoots() {
-            let view = self.journal.view(shoot).map_err(|e| e.to_string())?;
+            if self.journal.records(shoot)?.is_empty() {
+                self.store_step(Checkpoint::ZeroRecordRetire)?;
+                self.journal.retire(shoot)?;
+                report.retired.push(shoot);
+                continue;
+            }
+            let view = self.journal.view(shoot)?;
+            let mut cancelled = false;
             for (i, state) in view.entries.iter().enumerate() {
                 let entry = i as u32;
                 if matches!(
@@ -769,16 +1476,32 @@ impl Importer {
                         | ImportState::Published
                         | ImportState::Verified
                 ) {
+                    if self.cancelled() {
+                        cancelled = true;
+                        break;
+                    }
                     self.drive(shoot, entry, None)?;
                     report.resumed.push((shoot, entry));
                 }
             }
-            let view = self.journal.view(shoot).map_err(|e| e.to_string())?;
-            let may_erase = view.erase_requested
-                && self
-                    .journal
-                    .erase_eligible(shoot)
-                    .map_err(|e| e.to_string())?;
+            // A boundary inside the last `drive` may have stopped its entry.
+            let pending = self.journal.view(shoot)?.entries.iter().any(|s| {
+                matches!(
+                    s,
+                    ImportState::Intent
+                        | ImportState::Staged
+                        | ImportState::Published
+                        | ImportState::Verified
+                )
+            });
+            if cancelled || (self.cancelled() && pending) {
+                self.cancel(shoot)?;
+                report.cancelled.push(shoot);
+                continue;
+            }
+            let view = self.journal.view(shoot)?;
+            let may_erase =
+                view.erase_requested && !self.cancelled() && self.journal.erase_eligible(shoot)?;
             let any_cataloged = view.entries.contains(&ImportState::Cataloged);
             if may_erase && any_cataloged {
                 let r = self.erase(shoot)?;

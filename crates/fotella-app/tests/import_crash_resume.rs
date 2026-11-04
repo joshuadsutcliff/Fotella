@@ -2,26 +2,31 @@
 //! `docs/2026-11-03-phase-3-import-journal-and-importstate-contract.md`,
 //! sections 2, 3, 12 and 14).
 //!
-//! This increment (P3-I1) carries the roundtrip section: commit order, the
-//! finished shoot and its erase, two-pass recovery convergence, the R2
-//! falsification through the real uncached read, the verify seam and one
-//! destination collision. Crash injection and the fault matrix arrive in
-//! P3-I2.
+//! The roundtrip section covers commit order, the finished shoot and its erase,
+//! two-pass recovery convergence, the R2 falsification through the real
+//! uncached read, the verify seam and one destination collision. The crash
+//! section (P3-I2) crashes at every checkpoint and every hit of a full run, and
+//! the matrix sections name each fault row and each row of section 3.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::time::Duration;
 
 use fotella_app::fixtures;
-use fotella_app::import::{ImportPlan, Importer, Step};
+use fotella_app::import::{
+    Checkpoint, CheckpointKind, Fault, FaultHook, ImportError, ImportPlan, Importer,
+};
 use fotella_app::metadata::SidecarMetadata;
 use fotella_app::sidecar::FOTELLA_SIDECAR;
 use fotella_catalog::import::{
-    read_journal, shoot_erase_eligible, FailReason, ImportState, Record, ShootId, ShootView,
-    StateDetail,
+    encode_frame, encode_header, read_journal, shoot_erase_eligible, FailReason, ImportState,
+    JournalError, MtimeGranularity, Record, ShootId, ShootView, SourceIdentity, StateDetail,
+    TornTail,
 };
-use fotella_catalog::{hash_bytes, CatalogIndex, ImportJournal, RootId};
-use fotella_core::durable::{UncachedRead, VerifyRead};
+use fotella_catalog::{hash_bytes, CatalogIndex, ImportJournal, PhotoRow, RootId, StoreError};
+use fotella_core::durable::{self, UncachedRead, VerifyRead};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -70,6 +75,7 @@ impl Fx {
             .collect()
     }
 
+    /// A plan that requests erase.
     fn plan(&self, sources: Vec<PathBuf>) -> ImportPlan {
         ImportPlan {
             sources,
@@ -147,19 +153,46 @@ fn no_staging_left(dest: &Path) -> bool {
     })
 }
 
-fn entry_chain(entry: u32) -> Vec<Step> {
+fn entry_chain(entry: u32) -> Vec<Checkpoint> {
     vec![
-        Step::StagingFlushed { entry },
-        Step::Renamed { entry },
-        Step::ParentSynced { entry },
-        Step::PublishedDurable { entry },
-        Step::VerifyRead { entry },
-        Step::VerifiedDurable { entry },
-        Step::SidecarPublished { entry },
-        Step::IndexCommitted { entry },
-        Step::MembershipCommitted { entry },
-        Step::CatalogedDurable { entry },
+        Checkpoint::SourceStatBeforeCopy { entry },
+        Checkpoint::SourceOpen { entry },
+        Checkpoint::StagingCreate { entry },
+        Checkpoint::StagingWrite { entry },
+        Checkpoint::StagingFlush { entry },
+        Checkpoint::StagedAppend { entry },
+        Checkpoint::Rename { entry },
+        Checkpoint::DestParentSync { entry },
+        Checkpoint::DestFileKey { entry },
+        Checkpoint::PublishedAppend { entry },
+        Checkpoint::VerifyRead { entry },
+        Checkpoint::SourceRestat { entry },
+        Checkpoint::VerifiedAppend { entry },
+        Checkpoint::SidecarWrite { entry },
+        Checkpoint::IndexUpsert { entry },
+        Checkpoint::Rehash { entry },
+        Checkpoint::RecordHash { entry },
+        Checkpoint::Projection { entry },
+        Checkpoint::MembershipWrite { entry },
+        Checkpoint::CatalogedAppend { entry },
+        Checkpoint::EntryCataloged { entry },
     ]
+}
+
+/// Flip one byte in place: no truncate, same inode.
+fn flip_byte(path: &Path, at: u64) {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut f = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    let mut b = [0u8; 1];
+    f.seek(SeekFrom::Start(at)).unwrap();
+    f.read_exact(&mut b).unwrap();
+    f.seek(SeekFrom::Start(at)).unwrap();
+    f.write_all(&[b[0] ^ 0xff]).unwrap();
+    durable::flush_file(&f).unwrap();
 }
 
 /// A verify read that delegates to the real uncached read and counts calls.
@@ -190,56 +223,58 @@ fn import_commit_order_is_durable_step_by_step() {
     let fx = Fx::new("order");
     let sources = fx.sources(&["a.jpg", "b.jpg", "c.jpg"]);
     let n = sources.len() as u32;
-    let steps: Arc<Mutex<Vec<Step>>> = Arc::default();
     let checks = Arc::new(AtomicUsize::new(0));
-    let (log, ck) = (steps.clone(), checks.clone());
+    let ck = checks.clone();
     let (journal, dest, db) = (fx.journal.clone(), fx.dest.clone(), fx.db.clone());
     let source_bytes: Vec<Vec<u8>> = sources.iter().map(|s| std::fs::read(s).unwrap()).collect();
     let dests: Vec<PathBuf> = ["a.jpg", "b.jpg", "c.jpg"]
         .iter()
         .map(|x| fx.dest.join(x))
         .collect();
-    let observer = move |step: Step| {
-        match &step {
-            Step::IntentDurable { entry } if *entry == n - 1 => {
-                // Every intent durable on disk before the first byte.
-                let intents = disk_records(&journal)
-                    .iter()
-                    .filter(|r| matches!(r, Record::Intent { .. }))
-                    .count();
-                assert_eq!(intents, n as usize);
-                assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
-                ck.fetch_add(1, Ordering::SeqCst);
-            }
-            Step::MembershipCommitted { entry } => {
-                let e = *entry as usize;
-                assert!(dest.join(FOTELLA_SIDECAR).is_file());
-                let index = CatalogIndex::open(&db).unwrap();
-                let row = index.photo(&dests[e]).unwrap().expect("index row");
-                assert_eq!(
-                    row.content_hash.as_deref(),
-                    Some(hash_bytes(&source_bytes[e]).as_str())
-                );
-                ck.fetch_add(1, Ordering::SeqCst);
-            }
-            Step::CatalogedDurable { entry } => {
-                let view = ShootView::from_records(&disk_records(&journal)).unwrap();
-                assert_eq!(shoot_erase_eligible(&view), *entry == n - 1);
-                ck.fetch_add(1, Ordering::SeqCst);
-            }
-            _ => {}
+    let observer = move |step: &Checkpoint| match step {
+        Checkpoint::SealAppend => {
+            // Every intent durable on disk before the first byte.
+            let intents = disk_records(&journal)
+                .iter()
+                .filter(|r| matches!(r, Record::Intent { .. }))
+                .count();
+            assert_eq!(intents, n as usize);
+            assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
+            ck.fetch_add(1, Ordering::SeqCst);
         }
-        log.lock().unwrap().push(step);
+        Checkpoint::CatalogedAppend { entry } => {
+            let e = *entry as usize;
+            assert!(dest.join(FOTELLA_SIDECAR).is_file());
+            let index = CatalogIndex::open(&db).unwrap();
+            let row = index.photo(&dests[e]).unwrap().expect("index row");
+            assert_eq!(
+                row.content_hash.as_deref(),
+                Some(hash_bytes(&source_bytes[e]).as_str())
+            );
+            ck.fetch_add(1, Ordering::SeqCst);
+        }
+        Checkpoint::EntryCataloged { entry } => {
+            let view = ShootView::from_records(&disk_records(&journal)).unwrap();
+            assert_eq!(shoot_erase_eligible(&view), *entry == n - 1);
+            ck.fetch_add(1, Ordering::SeqCst);
+        }
+        _ => {}
     };
-    let mut imp = fx.importer().with_observer(Box::new(observer));
+    let hook = FaultHook::new().observe(Box::new(observer));
+    let trace = hook.trace();
+    let mut imp = fx.importer().with_fault_hook(hook);
     imp.run(&fx.plan(sources)).unwrap();
 
-    let mut want: Vec<Step> = (0..n).map(|entry| Step::IntentDurable { entry }).collect();
-    want.push(Step::Sealed);
+    let mut want = vec![Checkpoint::ShootOpenAppend];
+    for entry in 0..n {
+        want.push(Checkpoint::SourceStatForIntent { entry });
+        want.push(Checkpoint::IntentAppend { entry });
+    }
+    want.push(Checkpoint::SealAppend);
     for entry in 0..n {
         want.extend(entry_chain(entry));
     }
-    assert_eq!(*steps.lock().unwrap(), want);
+    assert_eq!(*trace.lock().unwrap(), want);
     assert_eq!(checks.load(Ordering::SeqCst), 1 + 2 * n as usize);
     drop(imp);
     fx.cleanup();
@@ -300,28 +335,14 @@ fn import_on_disk_mutation_after_publish_fails_verify_and_blocks_erase() {
     let sources = fx.sources(&["a.jpg", "b.jpg", "c.jpg"]);
     let original0 = std::fs::read(&sources[0]).unwrap();
     let target = fx.dest.join("a.jpg");
-    let steps: Arc<Mutex<Vec<Step>>> = Arc::default();
-    let log = steps.clone();
-    let observer = move |step: Step| {
-        if step == (Step::PublishedDurable { entry: 0 }) {
-            use std::io::{Seek, SeekFrom, Write};
-            // In place: no truncate, same inode.
-            let mut f = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&target)
-                .unwrap();
-            let mut b = [0u8; 1];
-            use std::io::Read;
-            f.seek(SeekFrom::Start(100)).unwrap();
-            f.read_exact(&mut b).unwrap();
-            f.seek(SeekFrom::Start(100)).unwrap();
-            f.write_all(&[b[0] ^ 0xff]).unwrap();
-            fotella_core::durable::flush_file(&f).unwrap();
+    let observer = move |step: &Checkpoint| {
+        if *step == (Checkpoint::VerifyRead { entry: 0 }) {
+            flip_byte(&target, 100);
         }
-        log.lock().unwrap().push(step);
     };
-    let mut imp = fx.importer().with_observer(Box::new(observer));
+    let hook = FaultHook::new().observe(Box::new(observer));
+    let trace = hook.trace();
+    let mut imp = fx.importer().with_fault_hook(hook);
     let shoot = imp.run(&fx.plan(sources.clone())).unwrap();
 
     assert_eq!(
@@ -331,20 +352,19 @@ fn import_on_disk_mutation_after_publish_fails_verify_and_blocks_erase() {
             text: None
         }
     );
-    let steps = steps.lock().unwrap().clone();
+    let steps = trace.lock().unwrap().clone();
     let at = steps
         .iter()
-        .position(|s| *s == Step::VerifyRead { entry: 0 })
+        .position(|s| *s == Checkpoint::VerifyRead { entry: 0 })
         .unwrap();
     assert_eq!(
-        steps[at..at + 3],
+        steps[at..at + 5],
         [
-            Step::VerifyRead { entry: 0 },
-            Step::DestinationRemoved { entry: 0 },
-            Step::FailedDurable {
-                entry: 0,
-                reason: FailReason::VerifyMismatch
-            },
+            Checkpoint::VerifyRead { entry: 0 },
+            Checkpoint::MismatchKeyRead { entry: 0 },
+            Checkpoint::MismatchDestRemove { entry: 0 },
+            Checkpoint::MismatchParentSync { entry: 0 },
+            Checkpoint::FailedAppend { entry: 0 },
         ]
     );
     assert!(!fx.dest.join("a.jpg").exists());
@@ -409,4 +429,1775 @@ fn import_destination_collision_leaves_the_existing_file() {
     assert!(!imp.journal().erase_eligible(shoot).unwrap());
     drop(imp);
     fx.cleanup();
+}
+
+// --- crash section helpers ---
+
+const NAMES: [&str; 3] = ["a.jpg", "b.jpg", "c.jpg"];
+const FOREIGN: &[u8] = b"not ours, not a photo, already here";
+
+/// The whole durable state of a fixture, read from disk.
+#[derive(Debug, PartialEq)]
+struct Snapshot {
+    journal: Vec<(PathBuf, Vec<u8>)>,
+    dest: Vec<(PathBuf, String)>,
+    source: Vec<(PathBuf, String)>,
+    rows: Vec<PhotoRow>,
+}
+
+fn hashed_tree(dir: &Path) -> Vec<(PathBuf, String)> {
+    tree(dir)
+        .into_iter()
+        .map(|(p, b)| (p, hash_bytes(&b).as_str().to_string()))
+        .collect()
+}
+
+fn snapshot(fx: &Fx) -> Snapshot {
+    let index = CatalogIndex::open(&fx.db).unwrap();
+    let rows = index
+        .all_paths()
+        .unwrap()
+        .into_iter()
+        .map(|p| index.photo(&p).unwrap().unwrap())
+        .collect();
+    let journal = if fx.journal.is_dir() {
+        journal_bytes(&fx.journal)
+    } else {
+        Vec::new()
+    };
+    Snapshot {
+        journal,
+        dest: hashed_tree(&fx.dest),
+        source: hashed_tree(&fx.card),
+        rows,
+    }
+}
+
+fn assert_same(a: &Snapshot, b: &Snapshot, pass: &str) {
+    assert_eq!(a.journal, b.journal, "journal differs on {pass}");
+    assert_eq!(a.dest, b.dest, "destination differs on {pass}");
+    assert_eq!(a.source, b.source, "source differs on {pass}");
+    assert_eq!(a.rows, b.rows, "rows differ on {pass}");
+}
+
+/// Reopen from disk and recover three times, on the same importer and then a
+/// fresh one. The second and third pass must change nothing. `expect` runs
+/// over the first result.
+fn converge(fx: &Fx, expect: impl FnOnce(&Importer, &Snapshot)) {
+    let mut imp = fx.importer();
+    imp.recover().unwrap();
+    let s1 = snapshot(fx);
+    imp.recover().unwrap();
+    assert_same(&s1, &snapshot(fx), "the second recover");
+    expect(&imp, &s1);
+    drop(imp);
+    let mut fresh = fx.importer();
+    fresh.recover().unwrap();
+    assert_same(&s1, &snapshot(fx), "the third recover");
+}
+
+/// A three-source shoot in a fresh fixture.
+struct Scene {
+    fx: Fx,
+    sources: Vec<PathBuf>,
+    originals: Vec<Vec<u8>>,
+    erase: bool,
+}
+
+impl Scene {
+    fn new(name: &str, erase: bool) -> Scene {
+        let fx = Fx::new(name);
+        let sources = fx.sources(&NAMES);
+        let originals = sources.iter().map(|s| fs::read(s).unwrap()).collect();
+        Scene {
+            fx,
+            sources,
+            originals,
+            erase,
+        }
+    }
+
+    fn plan(&self) -> ImportPlan {
+        ImportPlan {
+            erase_requested: self.erase,
+            ..self.fx.plan(self.sources.clone())
+        }
+    }
+
+    fn dest(&self, entry: usize) -> PathBuf {
+        self.fx.dest.join(NAMES[entry])
+    }
+
+    /// The only shoot on disk, if any.
+    fn shoot(&self) -> Option<ShootId> {
+        ImportJournal::open(&self.fx.journal)
+            .unwrap()
+            .shoots()
+            .first()
+            .copied()
+    }
+
+    fn staging(&self, entry: u32) -> PathBuf {
+        let shoot = self.shoot().unwrap();
+        self.fx
+            .dest
+            .join(fotella_catalog::staging_name(shoot, entry))
+    }
+
+    fn run(&self, hook: FaultHook) -> Result<ShootId, ImportError> {
+        let mut imp = self.fx.importer().with_fault_hook(hook);
+        imp.run(&self.plan())
+    }
+
+    fn recover(&self, hook: FaultHook) -> Result<(), ImportError> {
+        let mut imp = self.fx.importer().with_fault_hook(hook);
+        imp.recover().map(|_| ())
+    }
+
+    /// A run that must crash at `at`.
+    fn crash_run(&self, at: Checkpoint) {
+        let hook = FaultHook::new().arm(at.clone(), Fault::Crash);
+        assert_eq!(self.run(hook), Err(ImportError::Crashed(at)));
+    }
+
+    /// A run with no fault, ending with every entry settled.
+    fn finish(&self) -> ShootId {
+        self.run(FaultHook::new()).unwrap()
+    }
+
+    /// A shoot through the public store with `change` applied to each
+    /// recorded identity, sealed, with nothing copied.
+    fn manual(&self, change: impl Fn(u32, &mut SourceIdentity)) -> ShootId {
+        let mut journal = ImportJournal::open(&self.fx.journal).unwrap();
+        let root = RootId::parse("fr-0123456789abcdef").unwrap();
+        let shoot = journal.begin_shoot(root, self.erase).unwrap();
+        for (i, s) in self.sources.iter().enumerate() {
+            let st = durable::stat_source(s).unwrap();
+            let mut id = SourceIdentity {
+                path: st.path,
+                len: st.len,
+                mtime_secs: st.mtime_secs,
+                mtime_nanos: st.mtime_nanos,
+                granularity: MtimeGranularity::Fine,
+                device: st.device,
+            };
+            change(i as u32, &mut id);
+            journal
+                .add_intent(shoot, i as u32, id, self.dest(i))
+                .unwrap();
+        }
+        journal.seal(shoot, 3).unwrap();
+        shoot
+    }
+
+    /// Fresh from disk.
+    fn states(&self) -> Vec<Option<ImportState>> {
+        let journal = ImportJournal::open(&self.fx.journal).unwrap();
+        let Some(shoot) = journal.shoots().first().copied() else {
+            return vec![None; 3];
+        };
+        (0..3)
+            .map(|e| journal.latest_detail(shoot, e).unwrap().map(|d| d.state()))
+            .collect()
+    }
+
+    fn detail(&self, entry: u32) -> StateDetail {
+        let journal = ImportJournal::open(&self.fx.journal).unwrap();
+        let shoot = journal.shoots()[0];
+        journal.latest_detail(shoot, entry).unwrap().unwrap()
+    }
+
+    fn eligible(&self) -> bool {
+        let journal = ImportJournal::open(&self.fx.journal).unwrap();
+        journal.erase_eligible(journal.shoots()[0]).unwrap()
+    }
+
+    fn row(&self, entry: usize) -> Option<PhotoRow> {
+        CatalogIndex::open(&self.fx.db)
+            .unwrap()
+            .photo(self.dest(entry))
+            .unwrap()
+    }
+
+    fn assert_entry_in_library(&self, entry: usize) {
+        assert_eq!(fs::read(self.dest(entry)).unwrap(), self.originals[entry]);
+        let row = self.row(entry).expect("index row");
+        assert_eq!(
+            row.content_hash.as_deref(),
+            Some(hash_bytes(&self.originals[entry]).as_str())
+        );
+    }
+
+    fn reason(&self, entry: u32) -> FailReason {
+        match self.detail(entry) {
+            StateDetail::Failed { reason, .. } => reason,
+            other => panic!("entry {entry} is {other:?}, not failed"),
+        }
+    }
+
+    /// Entries 0 and 2 cataloged, entry 1 failed for `reason` with no row,
+    /// erase blocked, all sources present, no staging.
+    fn assert_entry1_failed(&self, reason: FailReason) {
+        use ImportState as S;
+        assert_eq!(self.reason(1), reason);
+        let st = self.states();
+        assert_eq!((st[0], st[2]), (Some(S::Cataloged), Some(S::Cataloged)));
+        self.assert_entry_in_library(0);
+        self.assert_entry_in_library(2);
+        assert!(self.row(1).is_none());
+        assert!(!self.eligible());
+        assert!(self.sources.iter().all(|s| s.exists()));
+        assert_eq!(fs::read(&self.sources[0]).unwrap(), self.originals[0]);
+        assert_eq!(fs::read(&self.sources[2]).unwrap(), self.originals[2]);
+        assert!(no_staging_left(&self.fx.dest));
+    }
+
+    fn check(&self, post: &Post) {
+        use ImportState as S;
+        assert!(no_staging_left(&self.fx.dest));
+        match post {
+            Post::NoShoot => {
+                assert!(self.shoot().is_none());
+                for (s, o) in self.sources.iter().zip(&self.originals) {
+                    assert_eq!(&fs::read(s).unwrap(), o);
+                }
+                assert!(CatalogIndex::open(&self.fx.db)
+                    .unwrap()
+                    .all_paths()
+                    .unwrap()
+                    .is_empty());
+            }
+            Post::Done => {
+                let want = if self.erase { S::Erased } else { S::Cataloged };
+                assert_eq!(self.states(), vec![Some(want); 3]);
+                assert!(self.eligible());
+                for i in 0..3 {
+                    self.assert_entry_in_library(i);
+                    if self.erase {
+                        assert!(!self.sources[i].exists());
+                    } else {
+                        assert_eq!(fs::read(&self.sources[i]).unwrap(), self.originals[i]);
+                    }
+                }
+            }
+            Post::Unsealed(n) => {
+                let j = ImportJournal::open(&self.fx.journal).unwrap();
+                assert_eq!(j.view(j.shoots()[0]).unwrap().sealed, None);
+                assert!(!self.eligible());
+                let st = self.states();
+                for (i, state) in st.iter().enumerate() {
+                    assert_eq!(fs::read(&self.sources[i]).unwrap(), self.originals[i]);
+                    if i < *n {
+                        assert_eq!(*state, Some(S::Cataloged));
+                        self.assert_entry_in_library(i);
+                    } else {
+                        assert_eq!(*state, None);
+                        assert!(!self.dest(i).exists());
+                        assert!(self.row(i).is_none());
+                    }
+                }
+            }
+            Post::Failed1(reason) => {
+                self.assert_entry1_failed(*reason);
+                if *reason == FailReason::DestinationCollision {
+                    assert_eq!(fs::read(self.dest(1)).unwrap(), FOREIGN);
+                } else {
+                    assert!(!self.dest(1).exists());
+                }
+            }
+        }
+    }
+
+    fn cleanup(self) {
+        self.fx.cleanup();
+    }
+}
+
+/// The expected state after recovery, from contract sections 2, 3 and 12.
+#[derive(Debug)]
+enum Post {
+    /// No shoot file remains and nothing was imported.
+    NoShoot,
+    /// Every entry `erased` with the source gone when erase was requested,
+    /// otherwise every entry `cataloged` with the source present.
+    Done,
+    /// The manifest never sealed: the first n entries `cataloged`, no erase.
+    Unsealed(usize),
+    /// Entry 1 `failed` for this reason; entries 0 and 2 `cataloged`.
+    Failed1(FailReason),
+}
+
+/// How a case reaches its checkpoint.
+enum Act {
+    /// `run` with this script added to the crash.
+    Run(fn(&Scene, FaultHook) -> FaultHook),
+    /// A clean `run`, then `erase` crashes. Erase-requested only.
+    Erase,
+    /// This preparation, then `recover` crashes.
+    Recover(fn(&Scene)),
+}
+
+/// The state read fresh from disk after the crash, for entry 1's paths.
+struct Pre {
+    states: [Option<ImportState>; 3],
+    staging: bool,
+    dest: bool,
+    source: bool,
+}
+
+struct Case {
+    at: Checkpoint,
+    act: Act,
+    pre: Pre,
+    /// The section 3 row recovery lands on, for the failure message.
+    row: &'static str,
+    post: Post,
+}
+
+fn none(_: &Scene, h: FaultHook) -> FaultHook {
+    h
+}
+
+fn run_case(name: &str, case: fn() -> Case) {
+    for erase in [true, false] {
+        let c = case();
+        if matches!(c.act, Act::Erase) && !erase {
+            continue;
+        }
+        let sc = Scene::new(name, erase);
+        let crash = FaultHook::new();
+        let got = match c.act {
+            Act::Run(script) => {
+                let hook = script(&sc, crash).arm(c.at.clone(), Fault::Crash);
+                sc.run(hook).map(|_| ())
+            }
+            Act::Erase => {
+                let shoot = sc.finish();
+                let hook = crash.arm(c.at.clone(), Fault::Crash);
+                let mut imp = sc.fx.importer().with_fault_hook(hook);
+                imp.erase(shoot).map(|_| ())
+            }
+            Act::Recover(prep) => {
+                prep(&sc);
+                sc.recover(crash.arm(c.at.clone(), Fault::Crash))
+            }
+        };
+        assert_eq!(got, Err(ImportError::Crashed(c.at.clone())), "{name}");
+        let ctx = format!("{name}, erase {erase}, row {}", c.row);
+        assert_eq!(sc.states(), c.pre.states.to_vec(), "PRE states: {ctx}");
+        let staging_there = sc.shoot().is_some_and(|_| {
+            !sc.states().iter().all(Option::is_none) && exists_quiet(&sc.staging(1))
+        });
+        assert_eq!(staging_there, c.pre.staging, "PRE staging: {ctx}");
+        assert_eq!(sc.dest(1).exists(), c.pre.dest, "PRE destination: {ctx}");
+        assert_eq!(sc.sources[1].exists(), c.pre.source, "PRE source: {ctx}");
+        let source1 = fs::read(&sc.sources[1]).ok();
+        converge(&sc.fx, |_, _| {});
+        sc.check(&c.post);
+        if let Post::Failed1(_) | Post::Unsealed(_) = c.post {
+            assert_eq!(fs::read(&sc.sources[1]).ok(), source1, "POST source: {ctx}");
+        }
+        sc.cleanup();
+    }
+}
+
+fn exists_quiet(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok()
+}
+
+macro_rules! crash_cases {
+    ($($name:ident, $kind:ident => $case:expr;)*) => {
+        $(#[test]
+        fn $name() {
+            run_case(stringify!($name), || $case);
+        })*
+        /// One kind per named test above.
+        const NAMED_KINDS: &[CheckpointKind] = &[$(CheckpointKind::$kind),*];
+    };
+}
+
+use ImportState::{
+    Cataloged as C, Erased as Er, Intent as I, Published as P, Staged as St, Verified as V,
+};
+
+/// `[cataloged, this, intent]`: entry 0 finished, entry 2 not started.
+fn at_entry1(state: ImportState, staging: bool, dest: bool) -> Pre {
+    Pre {
+        states: [Some(C), Some(state), Some(I)],
+        staging,
+        dest,
+        source: true,
+    }
+}
+
+fn run_case_at(at: Checkpoint, pre: Pre, row: &'static str, post: Post) -> Case {
+    Case {
+        at,
+        act: Act::Run(none),
+        pre,
+        row,
+        post,
+    }
+}
+
+fn scripted(
+    at: Checkpoint,
+    script: fn(&Scene, FaultHook) -> FaultHook,
+    pre: Pre,
+    row: &'static str,
+    post: Post,
+) -> Case {
+    Case {
+        at,
+        act: Act::Run(script),
+        pre,
+        row,
+        post,
+    }
+}
+
+fn recovering(at: Checkpoint, prep: fn(&Scene), pre: Pre, row: &'static str, post: Post) -> Case {
+    Case {
+        at,
+        act: Act::Recover(prep),
+        pre,
+        row,
+        post,
+    }
+}
+
+fn erasing(at: Checkpoint, states: [ImportState; 3], source: bool) -> Case {
+    Case {
+        at,
+        act: Act::Erase,
+        pre: Pre {
+            states: states.map(Some),
+            staging: false,
+            dest: true,
+            source,
+        },
+        row: "cataloged, erase requested, eligible",
+        post: Post::Done,
+    }
+}
+
+fn tamper_at_verify(sc: &Scene, h: FaultHook) -> FaultHook {
+    let dest = sc.dest(1);
+    h.observe(Box::new(move |cp| {
+        if *cp == (Checkpoint::VerifyRead { entry: 1 }) {
+            flip_byte(&dest, 100);
+        }
+    }))
+}
+
+fn partial_full(_: &Scene, h: FaultHook) -> FaultHook {
+    h.arm(
+        Checkpoint::StagingWrite { entry: 1 },
+        Fault::PartialWrite(std::io::ErrorKind::StorageFull),
+    )
+}
+
+fn grow_at_open(sc: &Scene, h: FaultHook) -> FaultHook {
+    let source = sc.sources[1].clone();
+    h.observe(Box::new(move |cp| {
+        if *cp == (Checkpoint::SourceOpen { entry: 1 }) {
+            let mut b = fs::read(&source).unwrap();
+            b.extend_from_slice(b"grown");
+            fs::write(&source, b).unwrap();
+        }
+    }))
+}
+
+fn plant_at_rename(sc: &Scene, h: FaultHook) -> FaultHook {
+    let dest = sc.dest(1);
+    h.observe(Box::new(move |cp| {
+        if *cp == (Checkpoint::Rename { entry: 1 }) && !dest.exists() {
+            fs::write(&dest, FOREIGN).unwrap();
+        }
+    }))
+}
+
+fn cancel_at_staged(_: &Scene, h: FaultHook) -> FaultHook {
+    h.arm(Checkpoint::StagedAppend { entry: 1 }, Fault::Cancel)
+}
+
+fn two_second_hour_shift(entry: u32, id: &mut SourceIdentity) {
+    if entry == 1 {
+        id.granularity = MtimeGranularity::TwoSecond;
+        id.mtime_secs += 3600;
+    }
+}
+
+const ROW_INTENT_NEITHER: &str = "intent, neither: rerun";
+const ROW_INTENT_STAGING: &str = "intent, staging present: remove and rerun";
+const ROW_STAGED_MATCH: &str = "staged, staging match: continue";
+const ROW_STAGED_ADOPT: &str = "staged, staging absent, destination match: adopt";
+const ROW_STAGED_NEITHER: &str = "staged, neither: recopy";
+const ROW_PUBLISHED: &str = "published, destination present: continue";
+const ROW_VERIFIED: &str = "verified: continue to cataloged";
+
+crash_cases! {
+    crash_at_shoot_open_append, ShootOpenAppend => run_case_at(
+        Checkpoint::ShootOpenAppend,
+        Pre { states: [None; 3], staging: false, dest: false, source: true },
+        "no shoot file: nothing to recover", Post::NoShoot);
+    crash_at_source_stat_for_intent, SourceStatForIntent => run_case_at(
+        Checkpoint::SourceStatForIntent { entry: 1 },
+        Pre { states: [Some(I), None, None], staging: false, dest: false, source: true },
+        "unsealed: drive recorded intents, never erase", Post::Unsealed(1));
+    crash_at_intent_append, IntentAppend => run_case_at(
+        Checkpoint::IntentAppend { entry: 1 },
+        Pre { states: [Some(I), None, None], staging: false, dest: false, source: true },
+        "unsealed: drive recorded intents, never erase", Post::Unsealed(1));
+    crash_at_seal_append, SealAppend => run_case_at(
+        Checkpoint::SealAppend,
+        Pre { states: [Some(I); 3], staging: false, dest: false, source: true },
+        "unsealed: drive recorded intents, never erase", Post::Unsealed(3));
+    crash_at_stale_staging_remove, StaleStagingRemove => recovering(
+        Checkpoint::StaleStagingRemove { entry: 1 },
+        |sc| sc.crash_run(Checkpoint::StagingFlush { entry: 1 }),
+        at_entry1(I, true, false), ROW_INTENT_STAGING, Post::Done);
+    crash_at_staging_recheck, StagingRecheck => recovering(
+        Checkpoint::StagingRecheck { entry: 1 },
+        |sc| sc.crash_run(Checkpoint::Rename { entry: 1 }),
+        at_entry1(St, true, false), ROW_STAGED_MATCH, Post::Done);
+    crash_at_destination_recheck, DestinationRecheck => recovering(
+        Checkpoint::DestinationRecheck { entry: 1 },
+        |sc| sc.crash_run(Checkpoint::DestFileKey { entry: 1 }),
+        at_entry1(St, false, true), ROW_STAGED_ADOPT, Post::Done);
+    crash_at_mismatch_staging_remove, MismatchStagingRemove => recovering(
+        Checkpoint::MismatchStagingRemove { entry: 1 },
+        |sc| {
+            sc.crash_run(Checkpoint::Rename { entry: 1 });
+            flip_byte(&sc.staging(1), 100);
+        },
+        at_entry1(St, true, false), "staged, staging mismatch: remove, identical recopy",
+        Post::Done);
+    crash_at_source_stat_before_copy, SourceStatBeforeCopy => run_case_at(
+        Checkpoint::SourceStatBeforeCopy { entry: 1 },
+        at_entry1(I, false, false), ROW_INTENT_NEITHER, Post::Done);
+    crash_at_source_open, SourceOpen => run_case_at(
+        Checkpoint::SourceOpen { entry: 1 },
+        at_entry1(I, false, false), ROW_INTENT_NEITHER, Post::Done);
+    crash_at_staging_create, StagingCreate => run_case_at(
+        Checkpoint::StagingCreate { entry: 1 },
+        at_entry1(I, false, false), ROW_INTENT_NEITHER, Post::Done);
+    crash_at_staging_write, StagingWrite => run_case_at(
+        Checkpoint::StagingWrite { entry: 1 },
+        at_entry1(I, true, false), ROW_INTENT_STAGING, Post::Done);
+    crash_at_staging_flush, StagingFlush => run_case_at(
+        Checkpoint::StagingFlush { entry: 1 },
+        at_entry1(I, true, false), ROW_INTENT_STAGING, Post::Done);
+    crash_at_staging_discard_after_copy_failure, StagingDiscardAfterCopyFailure => scripted(
+        Checkpoint::StagingDiscardAfterCopyFailure { entry: 1 }, partial_full,
+        at_entry1(I, true, false), ROW_INTENT_STAGING, Post::Done);
+    crash_at_staging_discard_after_change, StagingDiscardAfterChange => scripted(
+        Checkpoint::StagingDiscardAfterChange { entry: 1 }, grow_at_open,
+        at_entry1(I, true, false), "intent, staging present: rerun, the re-stat refuses",
+        Post::Failed1(FailReason::SourceChanged));
+    crash_at_staged_append, StagedAppend => run_case_at(
+        Checkpoint::StagedAppend { entry: 1 },
+        at_entry1(I, true, false), ROW_INTENT_STAGING, Post::Done);
+    crash_at_rename, Rename => run_case_at(
+        Checkpoint::Rename { entry: 1 },
+        at_entry1(St, true, false), ROW_STAGED_MATCH, Post::Done);
+    crash_at_staging_discard_after_rename_failure, StagingDiscardAfterRenameFailure => scripted(
+        Checkpoint::StagingDiscardAfterRenameFailure { entry: 1 }, plant_at_rename,
+        at_entry1(St, true, true), "staged, staging match: the rename refuses",
+        Post::Failed1(FailReason::DestinationCollision));
+    crash_at_dest_parent_sync, DestParentSync => run_case_at(
+        Checkpoint::DestParentSync { entry: 1 },
+        at_entry1(St, false, true), ROW_STAGED_ADOPT, Post::Done);
+    crash_at_dest_file_key, DestFileKey => run_case_at(
+        Checkpoint::DestFileKey { entry: 1 },
+        at_entry1(St, false, true), ROW_STAGED_ADOPT, Post::Done);
+    crash_at_published_append, PublishedAppend => run_case_at(
+        Checkpoint::PublishedAppend { entry: 1 },
+        at_entry1(St, false, true), ROW_STAGED_ADOPT, Post::Done);
+    crash_at_recovery_parent_sync, RecoveryParentSync => recovering(
+        Checkpoint::RecoveryParentSync { entry: 1 },
+        |sc| sc.crash_run(Checkpoint::VerifyRead { entry: 1 }),
+        at_entry1(P, false, true), ROW_PUBLISHED, Post::Done);
+    crash_at_verify_read, VerifyRead => run_case_at(
+        Checkpoint::VerifyRead { entry: 1 },
+        at_entry1(P, false, true), ROW_PUBLISHED, Post::Done);
+    crash_at_mismatch_key_read, MismatchKeyRead => scripted(
+        Checkpoint::MismatchKeyRead { entry: 1 }, tamper_at_verify,
+        at_entry1(P, false, true), "published, destination present: re-verify mismatches",
+        Post::Failed1(FailReason::VerifyMismatch));
+    crash_at_mismatch_dest_remove, MismatchDestRemove => scripted(
+        Checkpoint::MismatchDestRemove { entry: 1 }, tamper_at_verify,
+        at_entry1(P, false, true), "published, destination present: re-verify mismatches",
+        Post::Failed1(FailReason::VerifyMismatch));
+    crash_at_mismatch_parent_sync, MismatchParentSync => scripted(
+        Checkpoint::MismatchParentSync { entry: 1 }, tamper_at_verify,
+        at_entry1(P, false, false), "published, destination absent: failed(io)",
+        Post::Failed1(FailReason::Io));
+    crash_at_source_restat, SourceRestat => run_case_at(
+        Checkpoint::SourceRestat { entry: 1 },
+        at_entry1(P, false, true), ROW_PUBLISHED, Post::Done);
+    crash_at_source_content_check, SourceContentCheck => recovering(
+        Checkpoint::SourceContentCheck { entry: 1 },
+        |sc| {
+            sc.manual(two_second_hour_shift);
+        },
+        at_entry1(P, false, true), ROW_PUBLISHED, Post::Done);
+    crash_at_verified_append, VerifiedAppend => run_case_at(
+        Checkpoint::VerifiedAppend { entry: 1 },
+        at_entry1(P, false, true), ROW_PUBLISHED, Post::Done);
+    crash_at_sidecar_write, SidecarWrite => run_case_at(
+        Checkpoint::SidecarWrite { entry: 1 },
+        at_entry1(V, false, true), ROW_VERIFIED, Post::Done);
+    crash_at_index_upsert, IndexUpsert => run_case_at(
+        Checkpoint::IndexUpsert { entry: 1 },
+        at_entry1(V, false, true), ROW_VERIFIED, Post::Done);
+    crash_at_rehash, Rehash => run_case_at(
+        Checkpoint::Rehash { entry: 1 },
+        at_entry1(V, false, true), ROW_VERIFIED, Post::Done);
+    crash_at_record_hash, RecordHash => run_case_at(
+        Checkpoint::RecordHash { entry: 1 },
+        at_entry1(V, false, true), ROW_VERIFIED, Post::Done);
+    crash_at_projection, Projection => run_case_at(
+        Checkpoint::Projection { entry: 1 },
+        at_entry1(V, false, true), ROW_VERIFIED, Post::Done);
+    crash_at_membership_write, MembershipWrite => run_case_at(
+        Checkpoint::MembershipWrite { entry: 1 },
+        at_entry1(V, false, true), ROW_VERIFIED, Post::Done);
+    crash_at_cataloged_append, CatalogedAppend => run_case_at(
+        Checkpoint::CatalogedAppend { entry: 1 },
+        at_entry1(V, false, true), ROW_VERIFIED, Post::Done);
+    crash_at_entry_cataloged, EntryCataloged => run_case_at(
+        Checkpoint::EntryCataloged { entry: 1 },
+        at_entry1(C, false, true), "cataloged: nothing, unless erase is due", Post::Done);
+    crash_at_failed_append, FailedAppend => scripted(
+        Checkpoint::FailedAppend { entry: 1 }, partial_full,
+        at_entry1(I, false, false), ROW_INTENT_NEITHER, Post::Done);
+    crash_at_cancel_staging_remove, CancelStagingRemove => scripted(
+        Checkpoint::CancelStagingRemove { entry: 1 }, cancel_at_staged,
+        at_entry1(St, true, false), ROW_STAGED_MATCH, Post::Done);
+    crash_at_cancel_append, CancelAppend => scripted(
+        Checkpoint::CancelAppend, cancel_at_staged,
+        at_entry1(St, false, false), ROW_STAGED_NEITHER, Post::Done);
+    crash_at_source_unlink, SourceUnlink => erasing(
+        Checkpoint::SourceUnlink { entry: 1 }, [Er, C, C], true);
+    crash_at_source_parent_sync, SourceParentSync => erasing(
+        Checkpoint::SourceParentSync { entry: 1 }, [Er, C, C], false);
+    crash_at_erased_append, ErasedAppend => erasing(
+        Checkpoint::ErasedAppend { entry: 1 }, [Er, C, C], false);
+    crash_at_entry_erased, EntryErased => erasing(
+        Checkpoint::EntryErased { entry: 1 }, [Er, Er, C], false);
+    crash_at_zero_record_retire, ZeroRecordRetire => recovering(
+        Checkpoint::ZeroRecordRetire,
+        |sc| {
+            fs::create_dir_all(&sc.fx.journal).unwrap();
+            let path = sc.fx.journal.join("00112233445566ff.fjournal");
+            fs::write(path, &encode_header()[..10]).unwrap();
+        },
+        Pre { states: [None; 3], staging: false, dest: false, source: true },
+        "zero records: never opened, retire", Post::NoShoot);
+}
+
+#[test]
+fn every_checkpoint_kind_has_a_named_case() {
+    use std::collections::BTreeSet;
+    let named: BTreeSet<_> = NAMED_KINDS.iter().copied().collect();
+    let all: BTreeSet<_> = CheckpointKind::ALL.iter().copied().collect();
+    assert_eq!(named, all);
+    assert_eq!(NAMED_KINDS.len(), CheckpointKind::ALL.len());
+}
+
+/// The kinds a clean run plus erase must visit.
+fn happy_kinds() -> std::collections::BTreeSet<CheckpointKind> {
+    use CheckpointKind as K;
+    let off_the_happy_path = [
+        K::StaleStagingRemove,
+        K::StagingRecheck,
+        K::DestinationRecheck,
+        K::MismatchStagingRemove,
+        K::StagingDiscardAfterCopyFailure,
+        K::StagingDiscardAfterChange,
+        K::StagingDiscardAfterRenameFailure,
+        K::RecoveryParentSync,
+        K::MismatchKeyRead,
+        K::MismatchDestRemove,
+        K::MismatchParentSync,
+        K::SourceContentCheck,
+        K::FailedAppend,
+        K::CancelStagingRemove,
+        K::CancelAppend,
+        K::ZeroRecordRetire,
+    ];
+    K::ALL
+        .iter()
+        .copied()
+        .filter(|k| !off_the_happy_path.contains(k))
+        .collect()
+}
+
+/// One run plus erase on one importer, so `arm_nth` counts across both.
+fn run_and_erase(sc: &Scene, hook: FaultHook) -> Result<(), ImportError> {
+    let mut imp = sc.fx.importer().with_fault_hook(hook);
+    let shoot = imp.run(&sc.plan())?;
+    imp.erase(shoot).map(|_| ())
+}
+
+fn happy_trace(name: &str) -> Vec<Checkpoint> {
+    let sc = Scene::new(name, true);
+    let hook = FaultHook::new();
+    let trace = hook.trace();
+    run_and_erase(&sc, hook).unwrap();
+    let t = trace.lock().unwrap().clone();
+    sc.cleanup();
+    t
+}
+
+#[test]
+fn crash_at_every_hit_in_a_full_run_converges() {
+    let hits = happy_trace("sweep-trace");
+    let seen: std::collections::BTreeSet<_> = hits.iter().map(Checkpoint::kind).collect();
+    assert_eq!(seen, happy_kinds());
+    for (n, cp) in hits.iter().enumerate() {
+        let sc = Scene::new("sweep", true);
+        let hook = FaultHook::new().arm_nth(n, Fault::Crash);
+        assert_eq!(
+            run_and_erase(&sc, hook),
+            Err(ImportError::Crashed(cp.clone())),
+            "hit {n}"
+        );
+        converge(&sc.fx, |_, _| {});
+        let post = match sc.shoot() {
+            None => Post::NoShoot,
+            Some(shoot) => {
+                let j = ImportJournal::open(&sc.fx.journal).unwrap();
+                let view = j.view(shoot).unwrap();
+                match view.sealed {
+                    Some(_) => Post::Done,
+                    None => Post::Unsealed(view.entries.len()),
+                }
+            }
+        };
+        // Which of the three the crash point must lead to, independently of
+        // what recovery produced.
+        let want_sealed = hits[..n].contains(&Checkpoint::SealAppend);
+        assert_eq!(matches!(post, Post::Done), want_sealed, "hit {n} {cp:?}");
+        sc.check(&post);
+        sc.cleanup();
+    }
+}
+
+// --- full disk ---
+
+const FULL: std::io::ErrorKind = std::io::ErrorKind::StorageFull;
+
+fn full_disk_case(name: &str, at: Checkpoint, fault: Fault) {
+    let sc = Scene::new(name, true);
+    let hook = FaultHook::new().arm(at, fault);
+    let mut imp = sc.fx.importer().with_fault_hook(hook);
+    let shoot = imp.run(&sc.plan()).unwrap();
+    assert_eq!(sc.reason(1), FailReason::DiskFull);
+    assert!(no_staging_left(&sc.fx.dest));
+    assert!(imp.erase(shoot).unwrap().blocked.is_some());
+    drop(imp);
+    converge(&sc.fx, |_, _| {});
+    sc.assert_entry1_failed(FailReason::DiskFull);
+    assert_eq!(fs::read(&sc.sources[1]).unwrap(), sc.originals[1]);
+    assert!(!sc.dest(1).exists());
+    sc.cleanup();
+}
+
+#[test]
+fn full_disk_at_staging_write_fails_disk_full_and_removes_staging() {
+    full_disk_case(
+        "full-write",
+        Checkpoint::StagingWrite { entry: 1 },
+        Fault::PartialWrite(FULL),
+    );
+}
+
+#[test]
+fn full_disk_at_staging_flush_fails_disk_full_and_removes_staging() {
+    full_disk_case(
+        "full-flush",
+        Checkpoint::StagingFlush { entry: 1 },
+        Fault::Io(FULL),
+    );
+}
+
+#[test]
+fn full_disk_on_journal_append_stops_then_recovers() {
+    let sc = Scene::new("full-append", true);
+    let hook = FaultHook::new().arm(Checkpoint::StagedAppend { entry: 1 }, Fault::Io(FULL));
+    let got = sc.run(hook);
+    assert!(matches!(got, Err(ImportError::Store(_))), "{got:?}");
+    assert_eq!(sc.states()[1], Some(I));
+    assert_eq!(sc.states()[2], Some(I));
+    converge(&sc.fx, |_, _| {});
+    sc.check(&Post::Done);
+    sc.cleanup();
+}
+
+#[test]
+fn full_disk_at_every_checkpoint_converges() {
+    let hits = happy_trace("full-trace");
+    let mut seen = std::collections::BTreeSet::new();
+    let mut kinds = Vec::new();
+    // The entry-1 instance of each kind, or its only instance.
+    for cp in hits
+        .iter()
+        .filter(|c| !matches!(c.entry(), Some(0) | Some(2)))
+    {
+        if seen.insert(cp.kind()) {
+            kinds.push(cp.clone());
+        }
+    }
+    assert_eq!(seen, happy_kinds());
+    for at in kinds {
+        let sc = Scene::new("full-sweep", true);
+        let hook = FaultHook::new().arm(at.clone(), Fault::Io(FULL));
+        match run_and_erase(&sc, hook) {
+            Ok(()) | Err(ImportError::Store(_)) => {}
+            Err(e) => panic!("{at:?}: {e}"),
+        }
+        converge(&sc.fx, |_, _| {});
+        assert!(no_staging_left(&sc.fx.dest), "{at:?}");
+        let states = sc.states();
+        for (i, state) in states.iter().enumerate() {
+            match *state {
+                Some(Er) => {
+                    assert!(!sc.sources[i].exists(), "{at:?}");
+                    sc.assert_entry_in_library(i);
+                }
+                _ => assert_eq!(
+                    fs::read(&sc.sources[i]).unwrap(),
+                    sc.originals[i],
+                    "{at:?} entry {i} lost its source"
+                ),
+            }
+            if *state == Some(C) {
+                sc.assert_entry_in_library(i);
+            }
+        }
+        sc.cleanup();
+    }
+}
+
+#[test]
+fn full_disk_during_catalog_steps_records_disk_full() {
+    let entry = 1;
+    let steps = [
+        Checkpoint::SidecarWrite { entry },
+        Checkpoint::IndexUpsert { entry },
+        Checkpoint::RecordHash { entry },
+        Checkpoint::Projection { entry },
+        Checkpoint::MembershipWrite { entry },
+    ];
+    for at in steps {
+        let sc = Scene::new("full-catalog", true);
+        let hook = FaultHook::new().arm(at.clone(), Fault::Io(FULL));
+        let mut imp = sc.fx.importer().with_fault_hook(hook);
+        let shoot = imp.run(&sc.plan()).unwrap();
+        // The destination is already published here, and a later step also
+        // leaves the row, so `assert_entry1_failed` does not apply.
+        let settled = |sc: &Scene| {
+            assert_eq!(sc.reason(1), FailReason::DiskFull, "{at:?}");
+            let st = sc.states();
+            assert_eq!(st[0], Some(C), "{at:?}");
+            assert_eq!(st[2], Some(C), "{at:?}");
+            assert!(!sc.eligible(), "{at:?}");
+            for (s, o) in sc.sources.iter().zip(&sc.originals) {
+                assert_eq!(&fs::read(s).unwrap(), o, "{at:?}");
+            }
+            assert!(no_staging_left(&sc.fx.dest), "{at:?}");
+        };
+        settled(&sc);
+        let report = imp.erase(shoot).unwrap();
+        assert!(report.blocked.is_some(), "{at:?}");
+        assert!(report.erased.is_empty(), "{at:?}");
+        drop(imp);
+        converge(&sc.fx, |_, _| {});
+        settled(&sc);
+        sc.cleanup();
+    }
+}
+
+// --- changed source ---
+
+fn assert_changed_refused(sc: &Scene, mutated: &[u8]) {
+    sc.assert_entry1_failed(FailReason::SourceChanged);
+    assert!(!sc.dest(1).exists());
+    assert_eq!(fs::read(&sc.sources[1]).unwrap(), mutated);
+}
+
+fn mutate_before_copy(sc: &Scene, change: fn(&Path)) -> Vec<u8> {
+    let source = sc.sources[1].clone();
+    let hook = FaultHook::new().observe(Box::new(move |cp| {
+        if *cp == (Checkpoint::SourceStatBeforeCopy { entry: 1 }) {
+            change(&source);
+        }
+    }));
+    let trace = hook.trace();
+    sc.run(hook).unwrap();
+    assert!(!trace
+        .lock()
+        .unwrap()
+        .contains(&Checkpoint::StagingCreate { entry: 1 }));
+    fs::read(&sc.sources[1]).unwrap()
+}
+
+fn shift_mtime(path: &Path, by: Duration) {
+    let f = fs::OpenOptions::new().write(true).open(path).unwrap();
+    let t = f.metadata().unwrap().modified().unwrap();
+    f.set_modified(t + by).unwrap();
+}
+
+#[test]
+fn changed_source_size_refused() {
+    let sc = Scene::new("changed-size", true);
+    let mutated = mutate_before_copy(&sc, |p| {
+        let mut b = fs::read(p).unwrap();
+        b.push(7);
+        fs::write(p, b).unwrap();
+    });
+    assert_eq!(mutated.len(), sc.originals[1].len() + 1);
+    assert_changed_refused(&sc, &mutated);
+    // Refused by the pre-copy stat, not by the length check after a copy.
+    let records = read_journal(only_journal_file(&sc.fx)).unwrap().records;
+    assert!(!records.iter().any(|r| matches!(
+        r,
+        Record::State {
+            entry: 1,
+            detail: StateDetail::Staged { .. },
+            ..
+        }
+    )));
+    converge(&sc.fx, |_, _| {});
+    assert_changed_refused(&sc, &mutated);
+    sc.cleanup();
+}
+
+#[test]
+fn changed_source_mtime_refused() {
+    let sc = Scene::new("changed-mtime", true);
+    let mutated = mutate_before_copy(&sc, |p| shift_mtime(p, Duration::from_secs(10)));
+    assert_eq!(mutated, sc.originals[1]);
+    assert_changed_refused(&sc, &mutated);
+    converge(&sc.fx, |_, _| {});
+    assert_changed_refused(&sc, &mutated);
+    sc.cleanup();
+}
+
+#[test]
+fn changed_source_identity_refused() {
+    let sc = Scene::new("changed-identity", true);
+    sc.manual(|entry, id| {
+        if entry == 1 {
+            id.device += 1;
+        }
+    });
+    converge(&sc.fx, |_, _| {});
+    assert_changed_refused(&sc, &sc.originals[1]);
+    sc.cleanup();
+}
+
+#[test]
+fn changed_source_after_copy_before_verify_refused() {
+    let sc = Scene::new("changed-late", true);
+    let source = sc.sources[1].clone();
+    let hook = FaultHook::new().observe(Box::new(move |cp| {
+        if *cp == (Checkpoint::SourceRestat { entry: 1 }) {
+            shift_mtime(&source, Duration::from_secs(10));
+        }
+    }));
+    let mut imp = sc.fx.importer().with_fault_hook(hook);
+    let shoot = imp.run(&sc.plan()).unwrap();
+    assert!(imp.erase(shoot).unwrap().blocked.is_some());
+    drop(imp);
+    converge(&sc.fx, |_, _| {});
+    sc.assert_entry1_failed(FailReason::SourceChanged);
+    // Section 2 removes the destination only on `verify_mismatch`.
+    assert_eq!(fs::read(sc.dest(1)).unwrap(), sc.originals[1]);
+    sc.cleanup();
+}
+
+#[test]
+fn changed_content_same_stat_on_recopy_is_source_changed() {
+    let sc = Scene::new("changed-recopy", true);
+    sc.crash_run(Checkpoint::Rename { entry: 1 });
+    flip_byte(&sc.staging(1), 100);
+    let t = fs::metadata(&sc.sources[1]).unwrap().modified().unwrap();
+    flip_byte(&sc.sources[1], 100);
+    let f = fs::OpenOptions::new()
+        .write(true)
+        .open(&sc.sources[1])
+        .unwrap();
+    f.set_modified(t).unwrap();
+    drop(f);
+    let hook = FaultHook::new();
+    let trace = hook.trace();
+    sc.recover(hook).unwrap();
+    assert!(trace
+        .lock()
+        .unwrap()
+        .contains(&Checkpoint::StagingDiscardAfterChange { entry: 1 }));
+    let mutated = fs::read(&sc.sources[1]).unwrap();
+    assert_ne!(mutated, sc.originals[1]);
+    converge(&sc.fx, |_, _| {});
+    assert_changed_refused(&sc, &mutated);
+    sc.cleanup();
+}
+
+#[test]
+fn two_second_hour_shift_same_bytes_proceeds() {
+    let sc = Scene::new("hour-same", false);
+    sc.manual(two_second_hour_shift);
+    converge(&sc.fx, |_, _| {});
+    sc.check(&Post::Done);
+    sc.cleanup();
+}
+
+#[test]
+fn two_second_hour_shift_different_bytes_refused() {
+    // Through the recorded staged hash: the recopy differs from it.
+    let sc = Scene::new("hour-diff", true);
+    let shoot = sc.manual(two_second_hour_shift);
+    let mut j = ImportJournal::open(&sc.fx.journal).unwrap();
+    let staged = StateDetail::Staged {
+        len: sc.originals[1].len() as u64,
+        blake3: raw_blake3(&sc.originals[1]),
+    };
+    j.advance(shoot, 1, staged).unwrap();
+    drop(j);
+    flip_byte(&sc.sources[1], 100);
+    let mutated = fs::read(&sc.sources[1]).unwrap();
+    converge(&sc.fx, |_, _| {});
+    assert_changed_refused(&sc, &mutated);
+    sc.cleanup();
+
+    // Through the verify step: same length, new bytes after the staged hash.
+    let sc = Scene::new("hour-diff-verify", true);
+    sc.manual(two_second_hour_shift);
+    let source = sc.sources[1].clone();
+    let hook = FaultHook::new().observe(Box::new(move |cp| {
+        if *cp == (Checkpoint::SourceContentCheck { entry: 1 }) {
+            flip_byte(&source, 100);
+        }
+    }));
+    sc.recover(hook).unwrap();
+    let mutated = fs::read(&sc.sources[1]).unwrap();
+    converge(&sc.fx, |_, _| {});
+    sc.assert_entry1_failed(FailReason::SourceChanged);
+    assert_eq!(fs::read(&sc.sources[1]).unwrap(), mutated);
+    sc.cleanup();
+}
+
+/// The BLAKE3 of `bytes` as the 32 raw bytes a `staged` record carries.
+fn raw_blake3(bytes: &[u8]) -> [u8; 32] {
+    let text = hash_bytes(bytes);
+    let text = text.as_str();
+    let mut out = [0u8; 32];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).unwrap();
+    }
+    out
+}
+
+// --- destination collision ---
+
+#[test]
+fn collision_appears_before_rename() {
+    let sc = Scene::new("collide-rename", true);
+    let hook = plant_at_rename(&sc, FaultHook::new());
+    sc.run(hook).unwrap();
+    converge(&sc.fx, |_, _| {});
+    sc.check(&Post::Failed1(FailReason::DestinationCollision));
+    sc.cleanup();
+}
+
+#[test]
+fn collision_on_intent_recovery() {
+    let sc = Scene::new("collide-intent", true);
+    sc.crash_run(Checkpoint::StagingCreate { entry: 1 });
+    fs::write(sc.dest(1), FOREIGN).unwrap();
+    converge(&sc.fx, |_, _| {});
+    sc.check(&Post::Failed1(FailReason::DestinationCollision));
+    sc.cleanup();
+}
+
+/// Reaches `staged` with the staging file gone and a foreign destination.
+fn staged_with_foreign_destination(sc: &Scene) {
+    sc.crash_run(Checkpoint::Rename { entry: 1 });
+    fs::remove_file(sc.staging(1)).unwrap();
+    fs::write(sc.dest(1), FOREIGN).unwrap();
+}
+
+#[test]
+fn collision_on_staged_recovery_mismatch() {
+    let sc = Scene::new("collide-staged", true);
+    staged_with_foreign_destination(&sc);
+    converge(&sc.fx, |_, _| {});
+    sc.check(&Post::Failed1(FailReason::DestinationCollision));
+    sc.cleanup();
+}
+
+#[test]
+fn foreign_destination_after_publish_not_removed() {
+    let sc = Scene::new("collide-foreign", true);
+    let (dest, tmp) = (sc.dest(1), sc.fx.dest.join("foreign.tmp"));
+    let hook = FaultHook::new().observe(Box::new(move |cp| {
+        if *cp == (Checkpoint::VerifyRead { entry: 1 }) {
+            // A new inode, guaranteed: both files exist at once.
+            fs::write(&tmp, FOREIGN).unwrap();
+            fs::rename(&tmp, &dest).unwrap();
+        }
+    }));
+    sc.run(hook).unwrap();
+    converge(&sc.fx, |_, _| {});
+    sc.assert_entry1_failed(FailReason::VerifyMismatch);
+    assert_eq!(fs::read(sc.dest(1)).unwrap(), FOREIGN);
+    sc.cleanup();
+}
+
+// --- torn journal ---
+
+fn only_journal_file(fx: &Fx) -> PathBuf {
+    let mut files = journal_bytes(&fx.journal);
+    assert_eq!(files.len(), 1);
+    files.remove(0).0
+}
+
+/// Cut the last frame in half. Returns the torn tail the reader must report.
+fn tear_last_frame(fx: &Fx) -> TornTail {
+    let path = only_journal_file(fx);
+    let decoded = read_journal(&path).unwrap();
+    let last = decoded.records.last().unwrap();
+    let frame = encode_frame(last).len() as u64;
+    let len = fs::metadata(&path).unwrap().len();
+    let keep = len - frame / 2;
+    let f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    f.set_len(keep).unwrap();
+    f.sync_all().unwrap();
+    TornTail {
+        offset: len - frame,
+        bytes: keep - (len - frame),
+    }
+}
+
+fn torn_case(append: CheckpointKind, next: Checkpoint, post: Post) {
+    let sc = Scene::new("torn", true);
+    let hook = FaultHook::new().arm(next.clone(), Fault::Crash);
+    let hook_trace = hook.trace();
+    let got = run_and_erase(&sc, hook);
+    assert_eq!(got, Err(ImportError::Crashed(next)));
+    assert!(
+        hook_trace
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.kind() == append),
+        "{append:?} never ran"
+    );
+    let shoot = sc.shoot().unwrap();
+    let before = read_journal(only_journal_file(&sc.fx)).unwrap().records;
+    let torn = tear_last_frame(&sc.fx);
+    {
+        let j = ImportJournal::open(&sc.fx.journal).unwrap();
+        assert_eq!(j.torn_tails(), vec![(shoot, torn)], "{append:?}");
+        assert_eq!(j.records(shoot).unwrap(), &before[..before.len() - 1]);
+    }
+    converge(&sc.fx, |_, _| {});
+    let after = read_journal(only_journal_file(&sc.fx)).unwrap();
+    assert_eq!(after.torn, None, "{append:?}: the first append repairs");
+    assert_eq!(
+        after.records[..before.len() - 1],
+        before[..before.len() - 1]
+    );
+    sc.check(&post);
+    sc.cleanup();
+}
+
+#[test]
+fn torn_tail_after_every_append_recovers() {
+    use CheckpointKind as K;
+    let cases = [
+        (
+            K::IntentAppend,
+            Checkpoint::IntentAppend { entry: 2 },
+            Post::Unsealed(1),
+        ),
+        (
+            K::SealAppend,
+            Checkpoint::SourceStatBeforeCopy { entry: 0 },
+            Post::Unsealed(3),
+        ),
+        (K::StagedAppend, Checkpoint::Rename { entry: 1 }, Post::Done),
+        (
+            K::PublishedAppend,
+            Checkpoint::VerifyRead { entry: 1 },
+            Post::Done,
+        ),
+        (
+            K::VerifiedAppend,
+            Checkpoint::SidecarWrite { entry: 1 },
+            Post::Done,
+        ),
+        (
+            K::CatalogedAppend,
+            Checkpoint::EntryCataloged { entry: 1 },
+            Post::Done,
+        ),
+        (
+            K::ErasedAppend,
+            Checkpoint::EntryErased { entry: 1 },
+            Post::Done,
+        ),
+    ];
+    for (append, next, post) in cases {
+        torn_case(append, next, post);
+    }
+    // ShootOpenAppend: its torn frame leaves zero records.
+    let sc = Scene::new("torn-open", true);
+    sc.crash_run(Checkpoint::SourceStatForIntent { entry: 0 });
+    tear_last_frame(&sc.fx);
+    converge(&sc.fx, |_, _| {});
+    sc.check(&Post::NoShoot);
+    sc.cleanup();
+}
+
+#[test]
+fn torn_published_is_adopted() {
+    let sc = Scene::new("torn-published", false);
+    sc.crash_run(Checkpoint::VerifyRead { entry: 1 });
+    let key = durable::file_key(&sc.dest(1)).unwrap();
+    tear_last_frame(&sc.fx);
+    assert_eq!(sc.states()[1], Some(St));
+    converge(&sc.fx, |_, _| {});
+    sc.check(&Post::Done);
+    let published: Vec<_> = read_journal(only_journal_file(&sc.fx))
+        .unwrap()
+        .records
+        .into_iter()
+        .filter(|r| {
+            matches!(
+                r,
+                Record::State {
+                    entry: 1,
+                    detail: StateDetail::Published { .. },
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(published.len(), 1);
+    match &published[0] {
+        Record::State {
+            detail: StateDetail::Published { file_key },
+            ..
+        } => assert_eq!(*file_key, key),
+        other => panic!("{other:?}"),
+    }
+    sc.cleanup();
+}
+
+#[test]
+fn mid_file_corruption_is_refused_without_mutation() {
+    let sc = Scene::new("corrupt", true);
+    sc.finish();
+    let path = only_journal_file(&sc.fx);
+    // Inside the first frame's payload; more frames follow it.
+    flip_byte(&path, 24);
+    let before = fs::read(&path).unwrap();
+    let got = ImportJournal::open(&sc.fx.journal);
+    assert!(matches!(
+        got,
+        Err(StoreError::Journal(JournalError::Corrupt { .. }))
+    ));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    sc.cleanup();
+}
+
+// --- torn header ---
+
+const TORN_ID: &str = "00112233445566ff";
+
+fn torn_header_case(name: &str, bytes: &[u8], want: Option<TornTail>) {
+    let sc = Scene::new(name, true);
+    fs::create_dir_all(&sc.fx.journal).unwrap();
+    let path = sc.fx.journal.join(format!("{TORN_ID}.fjournal"));
+    fs::write(&path, bytes).unwrap();
+    let shoot = ShootId::parse_hex(TORN_ID).unwrap();
+    let j = ImportJournal::open(&sc.fx.journal).unwrap();
+    assert!(j.records(shoot).unwrap().is_empty());
+    let torn = j.torn_tails();
+    assert_eq!(
+        torn,
+        want.map(|t| (shoot, t)).into_iter().collect::<Vec<_>>()
+    );
+    drop(j);
+    let mut imp = sc.fx.importer();
+    let report = imp.recover().unwrap();
+    assert_eq!(report.retired, vec![shoot]);
+    drop(imp);
+    assert!(!path.exists());
+    converge(&sc.fx, |imp, _| assert!(imp.journal().shoots().is_empty()));
+    sc.check(&Post::NoShoot);
+    sc.cleanup();
+}
+
+fn opened_frame() -> Vec<u8> {
+    encode_frame(&Record::ShootOpened {
+        shoot: ShootId::parse_hex(TORN_ID).unwrap(),
+        root: RootId::parse("fr-0123456789abcdef").unwrap(),
+        created: 1,
+        erase_requested: true,
+    })
+}
+
+#[test]
+fn torn_header_prefix_is_retired_by_recover() {
+    torn_header_case(
+        "torn-prefix",
+        &encode_header()[..10],
+        Some(TornTail {
+            offset: 0,
+            bytes: 10,
+        }),
+    );
+}
+
+#[test]
+fn torn_first_frame_is_retired_by_recover() {
+    let frame = opened_frame();
+    let keep = frame.len() / 2;
+    let mut bytes = encode_header().to_vec();
+    bytes.extend_from_slice(&frame[..keep]);
+    torn_header_case(
+        "torn-first",
+        &bytes,
+        Some(TornTail {
+            offset: 16,
+            bytes: keep as u64,
+        }),
+    );
+}
+
+#[test]
+fn empty_shoot_file_is_retired_by_recover() {
+    torn_header_case("torn-empty", &[], None);
+}
+
+/// Every public mutator but `retire` refuses a zero-record shoot, so the
+/// store's torn-header repair in `append` cannot run through the API.
+#[test]
+fn torn_header_repair_is_unreachable_through_the_public_store() {
+    let sc = Scene::new("torn-api", true);
+    fs::create_dir_all(&sc.fx.journal).unwrap();
+    let path = sc.fx.journal.join(format!("{TORN_ID}.fjournal"));
+    let prefix = &encode_header()[..10];
+    fs::write(&path, prefix).unwrap();
+    let shoot = ShootId::parse_hex(TORN_ID).unwrap();
+    let mut j = ImportJournal::open(&sc.fx.journal).unwrap();
+    let st = durable::stat_source(&sc.sources[0]).unwrap();
+    let id = SourceIdentity {
+        path: st.path,
+        len: st.len,
+        mtime_secs: st.mtime_secs,
+        mtime_nanos: st.mtime_nanos,
+        granularity: MtimeGranularity::Fine,
+        device: st.device,
+    };
+    assert!(j.add_intent(shoot, 0, id, sc.dest(0)).is_err());
+    assert!(j.seal(shoot, 0).is_err());
+    assert!(j.advance(shoot, 0, StateDetail::Verified).is_err());
+    assert!(j.fail(shoot, 0, FailReason::Io, None).is_err());
+    assert!(j.cancel(shoot).is_err());
+    assert_eq!(fs::read(&path).unwrap(), prefix);
+    sc.cleanup();
+}
+
+// --- cancellation ---
+
+fn cancel_scene(name: &str, at: Checkpoint) -> (Scene, ShootId) {
+    let sc = Scene::new(name, true);
+    let shoot = sc.run(FaultHook::new().arm(at, Fault::Cancel)).unwrap();
+    (sc, shoot)
+}
+
+/// Any cancelled entry blocks erase; sources stay and no staging remains.
+fn assert_cancelled_shoot(sc: &Scene, shoot: ShootId) {
+    let mut imp = sc.fx.importer();
+    assert!(imp.erase(shoot).unwrap().blocked.is_some());
+    drop(imp);
+    converge(&sc.fx, |_, _| {});
+    assert!(!sc.eligible());
+    assert!(no_staging_left(&sc.fx.dest));
+    for (s, o) in sc.sources.iter().zip(&sc.originals) {
+        assert_eq!(&fs::read(s).unwrap(), o);
+    }
+}
+
+use ImportState::Cancelled as X;
+
+#[test]
+fn cancel_before_first_entry() {
+    let sc = Scene::new("cancel-first", true);
+    let mut imp = sc.fx.importer();
+    imp.cancel_flag().store(true, Ordering::SeqCst);
+    let shoot = imp.run(&sc.plan()).unwrap();
+    drop(imp);
+    assert_eq!(sc.states(), vec![Some(X); 3]);
+    assert_cancelled_shoot(&sc, shoot);
+    assert_eq!(sc.states(), vec![Some(X); 3]);
+    assert!(!sc.dest(0).exists());
+    sc.cleanup();
+}
+
+#[test]
+fn cancel_mid_shoot_keeps_cataloged() {
+    let (sc, shoot) = cancel_scene("cancel-mid", Checkpoint::EntryCataloged { entry: 0 });
+    assert_cancelled_shoot(&sc, shoot);
+    assert_eq!(sc.states(), vec![Some(C), Some(X), Some(X)]);
+    sc.assert_entry_in_library(0);
+    assert!(sc.row(1).is_none());
+    sc.cleanup();
+}
+
+#[test]
+fn cancel_at_staged_removes_staging() {
+    let (sc, shoot) = cancel_scene("cancel-staged", Checkpoint::StagedAppend { entry: 1 });
+    assert!(no_staging_left(&sc.fx.dest));
+    assert_cancelled_shoot(&sc, shoot);
+    assert_eq!(sc.states(), vec![Some(C), Some(X), Some(X)]);
+    assert!(!sc.dest(1).exists());
+    sc.cleanup();
+}
+
+#[test]
+fn cancel_at_published_keeps_destination() {
+    let (sc, shoot) = cancel_scene("cancel-pub", Checkpoint::PublishedAppend { entry: 1 });
+    assert_cancelled_shoot(&sc, shoot);
+    assert_eq!(sc.states(), vec![Some(C), Some(X), Some(X)]);
+    assert_eq!(fs::read(sc.dest(1)).unwrap(), sc.originals[1]);
+    assert!(sc.row(1).is_none());
+    sc.cleanup();
+}
+
+#[test]
+fn cancel_during_catalog_finishes_the_entry() {
+    let (sc, shoot) = cancel_scene("cancel-cat", Checkpoint::SidecarWrite { entry: 1 });
+    assert_cancelled_shoot(&sc, shoot);
+    assert_eq!(sc.states(), vec![Some(C), Some(C), Some(X)]);
+    sc.assert_entry_in_library(1);
+    sc.cleanup();
+}
+
+#[test]
+fn cancel_is_idempotent_and_recover_leaves_it() {
+    let (sc, shoot) = cancel_scene("cancel-idem", Checkpoint::StagedAppend { entry: 1 });
+    let before = snapshot(&sc.fx);
+    let mut imp = sc.fx.importer();
+    imp.cancel(shoot).unwrap();
+    assert_same(&before, &snapshot(&sc.fx), "a repeated cancel");
+    let report = imp.recover().unwrap();
+    assert!(report.resumed.is_empty());
+    assert_same(&before, &snapshot(&sc.fx), "recover over a cancel");
+    drop(imp);
+    converge(&sc.fx, |_, s| assert_same(&before, s, "converge"));
+    sc.cleanup();
+}
+
+#[test]
+fn cancel_flag_during_recover_cancels_each_shoot_and_stays_set() {
+    let sc = Scene::new("cancel-recover", true);
+    sc.crash_run(Checkpoint::Rename { entry: 1 });
+    sc.manual(|_, _| {});
+    let mut imp = sc.fx.importer();
+    let flag = imp.cancel_flag();
+    flag.store(true, Ordering::SeqCst);
+    let report = imp.recover().unwrap();
+    assert_eq!(report.cancelled.len(), 2);
+    assert!(flag.load(Ordering::SeqCst));
+    assert!(no_staging_left(&sc.fx.dest));
+    for shoot in imp.journal().shoots() {
+        assert!(!imp.journal().erase_eligible(shoot).unwrap());
+    }
+    sc.cleanup();
+}
+
+// --- section 3, row by row ---
+
+fn recovered(sc: &Scene, post: Post) {
+    converge(&sc.fx, |_, _| {});
+    sc.check(&post);
+}
+
+#[test]
+fn recover_intent_staging_present() {
+    let sc = Scene::new("r-intent-staging", false);
+    sc.crash_run(Checkpoint::StagingFlush { entry: 1 });
+    assert!(exists_quiet(&sc.staging(1)));
+    recovered(&sc, Post::Done);
+    sc.cleanup();
+}
+
+#[test]
+fn recover_intent_destination_present() {
+    let sc = Scene::new("r-intent-dest", false);
+    sc.crash_run(Checkpoint::SourceOpen { entry: 1 });
+    fs::write(sc.dest(1), FOREIGN).unwrap();
+    recovered(&sc, Post::Failed1(FailReason::DestinationCollision));
+    sc.cleanup();
+}
+
+#[test]
+fn recover_intent_neither() {
+    let sc = Scene::new("r-intent-neither", false);
+    sc.crash_run(Checkpoint::SourceOpen { entry: 1 });
+    recovered(&sc, Post::Done);
+    sc.cleanup();
+}
+
+#[test]
+fn recover_staged_staging_match() {
+    let sc = Scene::new("r-staged-match", false);
+    sc.crash_run(Checkpoint::Rename { entry: 1 });
+    recovered(&sc, Post::Done);
+    sc.cleanup();
+}
+
+fn staged_records(sc: &Scene, entry: u32) -> usize {
+    read_journal(only_journal_file(&sc.fx))
+        .unwrap()
+        .records
+        .iter()
+        .filter(|r| {
+            matches!(r, Record::State { entry: e, detail: StateDetail::Staged { .. }, .. }
+                if *e == entry)
+        })
+        .count()
+}
+
+#[test]
+fn recover_staged_staging_mismatch_identical_recopy() {
+    let sc = Scene::new("r-staged-recopy", false);
+    sc.crash_run(Checkpoint::Rename { entry: 1 });
+    flip_byte(&sc.staging(1), 100);
+    // Stop just after the recopy: latest stays `staged`, nothing appended.
+    let at = Checkpoint::Rename { entry: 1 };
+    assert_eq!(
+        sc.recover(FaultHook::new().arm(at.clone(), Fault::Crash)),
+        Err(ImportError::Crashed(at))
+    );
+    assert_eq!(sc.states()[1], Some(St));
+    assert_eq!(staged_records(&sc, 1), 1);
+    recovered(&sc, Post::Done);
+    assert_eq!(staged_records(&sc, 1), 1);
+    sc.cleanup();
+}
+
+#[test]
+fn recover_staged_staging_mismatch_different_is_source_changed() {
+    let sc = Scene::new("r-staged-diff", false);
+    sc.crash_run(Checkpoint::Rename { entry: 1 });
+    flip_byte(&sc.staging(1), 100);
+    let t = fs::metadata(&sc.sources[1]).unwrap().modified().unwrap();
+    flip_byte(&sc.sources[1], 200);
+    let f = fs::OpenOptions::new()
+        .write(true)
+        .open(&sc.sources[1])
+        .unwrap();
+    f.set_modified(t).unwrap();
+    drop(f);
+    recovered(&sc, Post::Failed1(FailReason::SourceChanged));
+    sc.cleanup();
+}
+
+#[test]
+fn recover_staged_absent_dest_match_adopts() {
+    let sc = Scene::new("r-staged-adopt", false);
+    sc.crash_run(Checkpoint::DestParentSync { entry: 1 });
+    let key = durable::file_key(&sc.dest(1)).unwrap();
+    recovered(&sc, Post::Done);
+    assert_eq!(durable::file_key(&sc.dest(1)).unwrap(), key);
+    sc.cleanup();
+}
+
+#[test]
+fn recover_staged_absent_dest_mismatch_collides() {
+    let sc = Scene::new("r-staged-collide", false);
+    staged_with_foreign_destination(&sc);
+    recovered(&sc, Post::Failed1(FailReason::DestinationCollision));
+    sc.cleanup();
+}
+
+#[test]
+fn recover_staged_neither_recopies() {
+    let sc = Scene::new("r-staged-neither", false);
+    sc.crash_run(Checkpoint::Rename { entry: 1 });
+    fs::remove_file(sc.staging(1)).unwrap();
+    recovered(&sc, Post::Done);
+    assert_eq!(staged_records(&sc, 1), 1);
+    sc.cleanup();
+}
+
+#[test]
+fn recover_published_dest_present() {
+    let sc = Scene::new("r-pub-present", false);
+    sc.crash_run(Checkpoint::VerifyRead { entry: 1 });
+    recovered(&sc, Post::Done);
+    sc.cleanup();
+}
+
+#[test]
+fn recover_published_dest_absent_is_failed_io() {
+    let sc = Scene::new("r-pub-absent", false);
+    sc.crash_run(Checkpoint::VerifyRead { entry: 1 });
+    fs::remove_file(sc.dest(1)).unwrap();
+    recovered(&sc, Post::Failed1(FailReason::Io));
+    sc.cleanup();
+}
+
+#[test]
+fn recover_verified_catalogs() {
+    let sc = Scene::new("r-verified", false);
+    sc.crash_run(Checkpoint::SidecarWrite { entry: 1 });
+    recovered(&sc, Post::Done);
+    sc.cleanup();
+}
+
+#[test]
+fn recover_cataloged_source_present_no_erase() {
+    let sc = Scene::new("r-cat-present", false);
+    sc.finish();
+    let before = snapshot(&sc.fx);
+    converge(&sc.fx, |_, s| assert_same(&before, s, "recover"));
+    sc.check(&Post::Done);
+    sc.cleanup();
+}
+
+#[test]
+fn recover_cataloged_source_absent_reports_source_missing() {
+    let sc = Scene::new("r-cat-absent", false);
+    let shoot = sc.finish();
+    fs::remove_file(&sc.sources[1]).unwrap();
+    let before = snapshot(&sc.fx);
+    let mut imp = sc.fx.importer();
+    let report = imp.recover().unwrap();
+    assert_eq!(report.source_missing, vec![(shoot, 1)]);
+    assert!(report.erased.is_empty());
+    drop(imp);
+    converge(&sc.fx, |_, s| assert_same(&before, s, "recover"));
+    assert_eq!(sc.states(), vec![Some(C); 3]);
+    sc.cleanup();
+}
+
+#[test]
+fn recover_cataloged_source_absent_erase_eligible_appends_erased() {
+    let sc = Scene::new("r-cat-absent-erase", true);
+    sc.finish();
+    fs::remove_file(&sc.sources[1]).unwrap();
+    recovered(&sc, Post::Done);
+    sc.cleanup();
+}
+
+#[test]
+fn recover_terminal_is_untouched() {
+    let sc = Scene::new("r-terminal", true);
+    let shoot = sc.finish();
+    sc.fx.importer().erase(shoot).unwrap();
+    let before = snapshot(&sc.fx);
+    let mut imp = sc.fx.importer();
+    let report = imp.recover().unwrap();
+    assert!(report.resumed.is_empty() && report.erased.iter().all(|(_, r)| r.erased.is_empty()));
+    drop(imp);
+    converge(&sc.fx, |_, s| assert_same(&before, s, "recover"));
+    sc.cleanup();
+}
+
+#[test]
+fn recover_stale_staging_remove_failure() {
+    let sc = Scene::new("r-stale-fail", false);
+    sc.crash_run(Checkpoint::StagingFlush { entry: 1 });
+    let hook = FaultHook::new().arm(
+        Checkpoint::StaleStagingRemove { entry: 1 },
+        Fault::Io(std::io::ErrorKind::PermissionDenied),
+    );
+    sc.recover(hook).unwrap();
+    assert_eq!(sc.reason(1), FailReason::Io);
+    // A terminal entry is left alone, so this staging file stays: reported.
+    assert!(exists_quiet(&sc.staging(1)));
+    let before = snapshot(&sc.fx);
+    converge(&sc.fx, |_, s| assert_same(&before, s, "recover"));
+    sc.cleanup();
+}
+
+#[test]
+fn recover_failed_unlink_leaves_cataloged() {
+    let sc = Scene::new("r-unlink-fail", true);
+    let shoot = sc.finish();
+    let hook = FaultHook::new().arm(
+        Checkpoint::SourceUnlink { entry: 1 },
+        Fault::Io(std::io::ErrorKind::PermissionDenied),
+    );
+    let mut imp = sc.fx.importer().with_fault_hook(hook);
+    let report = imp.erase(shoot).unwrap();
+    assert_eq!(report.erased, vec![0, 2]);
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].0, 1);
+    drop(imp);
+    assert_eq!(sc.states(), vec![Some(Er), Some(C), Some(Er)]);
+    assert_eq!(fs::read(&sc.sources[1]).unwrap(), sc.originals[1]);
+    recovered(&sc, Post::Done);
+    sc.cleanup();
+}
+
+#[test]
+fn recover_intent_source_missing() {
+    let sc = Scene::new("r-intent-missing", false);
+    sc.crash_run(Checkpoint::SourceOpen { entry: 1 });
+    fs::remove_file(&sc.sources[1]).unwrap();
+    converge(&sc.fx, |_, _| {});
+    assert_eq!(sc.reason(1), FailReason::SourceMissing);
+    assert!(!sc.dest(1).exists());
+    assert!(sc.row(1).is_none());
+    assert!(no_staging_left(&sc.fx.dest));
+    assert!(!sc.eligible());
+    sc.assert_entry_in_library(0);
+    sc.assert_entry_in_library(2);
+    sc.cleanup();
+}
+
+/// The pre-copy stat precedes the open, so only a fault reaches this branch.
+#[test]
+fn source_open_not_found_is_source_missing() {
+    let sc = Scene::new("open-missing", true);
+    let hook = FaultHook::new().arm(
+        Checkpoint::SourceOpen { entry: 1 },
+        Fault::Io(std::io::ErrorKind::NotFound),
+    );
+    sc.run(hook).unwrap();
+    converge(&sc.fx, |_, _| {});
+    sc.assert_entry1_failed(FailReason::SourceMissing);
+    assert!(!sc.dest(1).exists());
+    sc.cleanup();
+}
+
+#[test]
+fn source_gone_before_verify_is_source_missing() {
+    let sc = Scene::new("verify-missing", false);
+    let source = sc.sources[1].clone();
+    let hook = FaultHook::new().observe(Box::new(move |cp| {
+        if *cp == (Checkpoint::SourceRestat { entry: 1 }) {
+            fs::remove_file(&source).unwrap();
+        }
+    }));
+    sc.run(hook).unwrap();
+    converge(&sc.fx, |_, _| {});
+    assert_eq!(sc.reason(1), FailReason::SourceMissing);
+    // Section 2 removes the destination only on `verify_mismatch`.
+    assert_eq!(fs::read(sc.dest(1)).unwrap(), sc.originals[1]);
+    assert!(sc.row(1).is_none());
+    assert!(!sc.eligible());
+    sc.assert_entry_in_library(0);
+    sc.assert_entry_in_library(2);
+    sc.cleanup();
 }
