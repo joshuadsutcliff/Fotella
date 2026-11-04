@@ -2468,3 +2468,36 @@ fn crash_at_failed_append_on_erase_refusal() {
     assert_refused_entry1(&sc, REPLACEMENT);
     sc.cleanup();
 }
+
+/// Crash `erase` at `at` (entry 1), then put a replacement in place and recover.
+fn crash_then_replace(name: &str, at: Checkpoint, unlinked: bool) {
+    let sc = Scene::new(name, true);
+    let shoot = sc.finish();
+    let hook = FaultHook::new().arm(at.clone(), Fault::Crash);
+    let got = sc.fx.importer().with_fault_hook(hook).erase(shoot);
+    assert_eq!(got, Err(ImportError::Crashed(at)));
+    assert_eq!(sc.states(), vec![Some(Er), Some(C), Some(C)]);
+    assert_eq!(!sc.sources[1].exists(), unlinked);
+    fs::write(&sc.sources[1], REPLACEMENT).unwrap();
+    converge(&sc.fx, |_, _| {});
+    assert_refused_entry1(&sc, REPLACEMENT);
+    sc.cleanup();
+}
+
+#[test]
+fn replacement_after_a_crash_at_the_unlink_is_refused_on_recovery() {
+    crash_then_replace(
+        "erase-crash-replace-unlink",
+        Checkpoint::SourceUnlink { entry: 1 },
+        false,
+    );
+}
+
+#[test]
+fn replacement_after_a_crash_at_the_parent_sync_is_refused_on_recovery() {
+    crash_then_replace(
+        "erase-crash-replace-sync",
+        Checkpoint::SourceParentSync { entry: 1 },
+        true,
+    );
+}
