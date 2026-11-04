@@ -8,9 +8,7 @@ Decoder identities CR3, NEF, ARW, RW2, ORF and PEF with `MeasuredAdmissionCap`, 
 
 ## The cap defect: option 2 for CR3, with one deviation
 
-Measurement was possible, so I measured instead of extrapolating. Six CC0 full-frame samples from raw.pixls.us were fetched, each digest matched the site's index, and each ran five times on the same worker binary as the original 130 runs (hash re-checked before the run).
-
-The measurement corrected the brief's geometry. 8192 x 5464 is the published active area. The worker reports 8352 x 5586 for the R5 and 8480 x 5650 for the R5 Mark II, and admission uses the worker's figure. A cap raised to 44,761,088 would still have refused both.
+Measurement was possible, so I measured instead of extrapolating. Six CC0 full-frame samples from raw.pixls.us were fetched, each digest matched the site's index, and each ran five times on the same worker binary as the original 130 runs (hash re-checked before the run). The measurement corrected the brief's geometry. 8192 x 5464 is the published active area. The worker reports 8352 x 5586 for the R5 and 8480 x 5650 for the R5 Mark II, and admission uses the worker's figure. A cap raised to 44,761,088 would still have refused both.
 
 CR3 key before: 349,470,720 B, 33,729,696 pixels, 31,581,690 source bytes. After: 556,754,535 B, 47,912,000 pixels, 73,484,232 source bytes. Set by `canon-eos-r5-4693.cr3` (peak 461,815,808 B) and `canon-eos-r5-mark-ii-7881.cr3` (geometry).
 
@@ -24,9 +22,7 @@ CR3 key before: 349,470,720 B, 33,729,696 pixels, 31,581,690 source bytes. After
 
 Deviation from "leave the hard cap": the CR3 pixel cap is hard, the CR3 source-byte cap is not. File size on one body follows ISO and detail, so a hard cap at the largest sample would refuse the next, busier frame from the same R5. Above the source cap each extra byte reserves 1.20 B and the grade becomes `ProvisionalExtrapolation`. Evidence: at each CR3 geometry the peak rose at most about 1.0 B per source byte from smallest to largest file, and a test asserts it stays within 1.20. If the rate is wrong, the sampler kills the worker and the user gets a refusal, not an out of memory.
 
-Option 1 was not chosen for the other five: both RW2 samples share one geometry and the others have two each, so a slope would be invented. They keep hard caps.
-
-Cost: every CR3, however small, now reserves 556,754,535 B, up 59%. This fixes the requirement and lowers CR3 concurrency under the governor.
+Option 1 was not chosen for the other five: both RW2 samples share one geometry and the others have two each, so a slope would be invented. They keep hard caps. Cost: every CR3, however small, now reserves 556,754,535 B, up 59%. This fixes the requirement and lowers CR3 concurrency under the governor.
 
 ## Falsifiability
 
