@@ -17,10 +17,10 @@ The serialized form is the code byte in the journal (section 5). The token is th
 | 5 | `cataloged` | The destination's sidecar is published, its index row and content hash are committed, and its library membership is committed. | no | yes |
 | 6 | `erased` | The source file was unlinked. Only ever reached from `cataloged` on an eligible shoot with erase requested. | yes | yes |
 | 7 | `duplicate` | The source's length and BLAKE3 equal an already cataloged photo whose bytes were re-verified through the uncached path. No destination was written. The record carries that photo's catalog id. The two photos are not merged. | yes | yes |
-| 8 | `failed` | The entry stopped. The record carries a reason code (section 6). The source is untouched. | yes | no |
+| 8 | `failed` | The entry stopped. The record carries a reason code (section 6). The source is untouched. When the reason is `erase_source_changed` the entry was `cataloged` first, so the photo remains in the library and it is the file now at the source path that is untouched. | yes | no |
 | 9 | `cancelled` | The user cancelled before this entry reached a terminal state. The source is untouched. | yes | no |
 
-`cataloged` is not terminal because `erased` may follow it.
+`cataloged` is not terminal because `erased`, or `failed` with reason `erase_source_changed`, may follow it.
 
 ## 2. Transitions
 
@@ -35,11 +35,12 @@ Each append happens only after the filesystem work in the "Work before the appen
 | `staged` | `published` | `rename_no_replace(staging, destination)`, then sync the destination's parent directory | the destination is visible and its name is durable |
 | `published` | `verified` | uncached read of the destination matches length and BLAKE3; source re-stat matches identity | the destination bytes are on the device |
 | `verified` | `cataloged` | publish the sidecar, commit the index upsert and `record_hash`, commit library membership | the photo is in the library |
-| `cataloged` | `erased` | `shoot_erase_eligible` holds, erase was requested, unlink the source, sync the source's parent | the card copy is gone |
+| `cataloged` | `erased` | `shoot_erase_eligible` holds, erase was requested, re-stat the source and compare it to its recorded identity under section 7 immediately before the unlink; on `Same`, or `NeedsContentCheck` with BLAKE3 equal to the staged hash, unlink the source and sync the source's parent; a source already absent counts as unlinked | the card copy is gone |
+| `cataloged` | `failed` | the same re-stat returned `Changed`, or `NeedsContentCheck` with a different BLAKE3; nothing is unlinked; reason `erase_source_changed` only | the path holds a file this shoot did not catalog; that file is untouched, the catalogued photo stays in the library |
 | `intent`, `staged`, `published`, `verified` | `failed` | for `verify_mismatch`, remove the destination if and only if its file key equals the published key | the entry stopped, the source is intact |
 | `intent`, `staged`, `published`, `verified` | `cancelled` | remove this entry's staging file if present | the user stopped the shoot |
 
-A `cataloged` entry is in the library and can only move to `erased`; a failed erase unlink leaves it `cataloged` and is reported, never recorded as `failed`. Repeating an entry's current state with an identical record is a no-op and succeeds (idempotent); repeating it with a different detail is illegal. The journal API absorbs the identical repeat before it consults the transition table, so `ImportState::can_advance_to(s, s)` is `false` for every `s`.
+A `cataloged` entry is in the library. A failed erase unlink or parent sync leaves it `cataloged` and is reported, never recorded as `failed`. The one exception is the identity change above, recorded as `failed(erase_source_changed)`; a failed re-stat or content read also leaves the entry `cataloged` and reported. Repeating an entry's current state with an identical record is a no-op and succeeds (idempotent); repeating it with a different detail is illegal. The journal API absorbs the identical repeat before it consults the transition table, so `ImportState::can_advance_to(s, s)` is `false` for every `s`.
 
 ## 3. Recovery from each latest state
 
@@ -58,9 +59,11 @@ A `cataloged` entry is in the library and can only move to `erased`; a failed er
 | `published` | destination present | sync the parent again, continue to `verified` |
 | `published` | destination absent | `failed(io)` |
 | `verified` | any | continue to `cataloged`; the sidecar partial update and the index upsert are idempotent |
-| `cataloged` | source present | nothing, unless erase was requested and the shoot is eligible |
+| `cataloged` | source present | nothing, unless erase was requested and the shoot is eligible; then erase by section 2, including the re-check |
 | `cataloged` | source absent | append `erased` only if erase was requested and the shoot is eligible; otherwise report `source_missing` and append nothing |
 | terminal | any | nothing |
+
+A deferred erase run through recovery re-checks like any other, and a shoot holding a `failed(erase_source_changed)` entry is ineligible.
 
 Added at P3-I2:
 
@@ -83,7 +86,7 @@ P3-I1 implements this API on the store. "Allowed" is the set of latest states th
 | `add_intent(shoot, entry, source, destination)` | entry absent, or `intent` with the same payload | `Intent` record. Refused after `seal`. | yes, same payload; a different payload is refused |
 | `seal(shoot, file_count)` | shoot open, not sealed | `Sealed` record. The manifest is complete. Refused if `file_count` differs from the intents present. | yes, same count |
 | `advance(shoot, entry, state)` | per section 2 | `State` record. | yes, same state and detail |
-| `fail(shoot, entry, reason)` | `intent`, `staged`, `published`, `verified` | `State(failed)` record. | yes, same reason |
+| `fail(shoot, entry, reason)` | `intent`, `staged`, `published`, `verified`; `cataloged` with reason `erase_source_changed` only | `State(failed)` record. | yes, same reason |
 | `cancel(shoot)` | any | `State(cancelled)` for every entry in `intent`, `staged`, `published` or `verified`; `cataloged` entries stay `cataloged`. | yes |
 | `view(shoot)` | any | Read-only `ShootView`: shoot record, sealed count, latest state per entry. | yes |
 | `erase_eligible(shoot)` | any | `shoot_erase_eligible(&view(shoot))`. | yes |
@@ -167,6 +170,9 @@ Path encoding: one form byte then the bytes. Form 1 is Unix raw `OsStr` bytes, f
 | 4 | `disk_full` | a write returned no space |
 | 5 | `io` | any other I/O failure, with the error in the reason text |
 | 6 | `source_missing` | the source is gone before `verified` |
+| 7 | `erase_source_changed` | the re-stat or content check immediately before an erase unlink no longer matches the recorded source identity; the source is not unlinked |
+
+Adding a reason code does not move the journal version: a new reason value is neither a new record kind nor a new tag.
 
 ## 7. Source identity
 
@@ -257,6 +263,8 @@ One function decides it: `shoot_erase_eligible(view: &ShootView) -> bool`. Eligi
 
 Batch progress never makes erase safe: one entry short of `cataloged` blocks the whole shoot (Argon falsification 2).
 
+As a chosen fail-safe, eligibility is evaluated once at the start of an erase pass, and the pass continues over the other entries after a refusal. A later pass finds a recorded `failed` entry and the shoot ineligible, so any entry still `cataloged` at that point (because of a crash or a transient failure during the pass) keeps its source and is never auto-erased; there is no re-request path in 1.0.
+
 ## 13. The no-overwrite rename primitive
 
 `fotella_core::rename_no_replace(from, to)` and its test seam `rename_no_replace_with(from, to, before_move)`, hoisted at this increment from `crates/fotella-ui/src/gallery/desk.rs`, which now delegates to it. `fotella-catalog` depends on `fotella-core` to reach it.
@@ -295,6 +303,8 @@ It never falls back to a copy. A cross-volume rename fails; the staging rule of 
 The journal store, `recover`, the platform filesystem detection and `VerifyRead` are P3-I1. The typed form here encodes, decodes and decides; it opens no file for write. At P3-I1 the store is `fotella_catalog::journal::ImportJournal`, the platform calls (file and directory sync, file key, mtime granularity, `VerifyRead`) are `fotella_core::durable`, and `recover` is `fotella-app`'s `import::Importer::recover` (section 4).
 
 At P3-I2 the fault seam is `fotella-app`'s `import::{Checkpoint, CheckpointKind, Fault, FaultHook, HookState, ImportError}`, reached through `Importer::with_fault_hook`, replacing `with_observer`. A checkpoint fires before the step it fronts, one per step at its own call site, so a crash there means the step did not happen. The cancel path is `Importer::cancel_flag` and `Importer::cancel`. Amended at P3-I2: section 2 `intent` to `staged` row, the section 3 additions, the section 4 `Importer::cancel` row and this paragraph. No code, token or framing byte changed. The contract is committed apart from its code at P3-I2, as at P3-I1, by the increment brief.
+
+Amended at P3-I2b: the checkpoint kinds `EraseSourceRestat` and `EraseContentCheck`, the re-check of a source against its recorded identity immediately before an erase unlink, the reason `FailReason::EraseSourceChanged` (code 7, `erase_source_changed`), and the transition `cataloged` to `failed`, which `ImportState::can_advance_to` allows and the journal store limits to that reason. The journal version did not change.
 
 ## 16. Licence sign-offs
 
