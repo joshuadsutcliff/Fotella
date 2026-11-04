@@ -145,7 +145,7 @@ Each item carries its line in `docs/TODO.md`.
 - User-selectable CPU or GPU execution, and an honest report of which operations ran where (`docs/TODO.md:103`, `:106`).
 - Cancellable operations, and a responsive window during the initial scan (`docs/TODO.md:87-88`).
 
-## Planned for 1.0.1
+## Planned for 1.1
 
 Required by Josh on 2026-11-03: iOS Live Photos, presented as a short video, a stream of frames, or both.
 
@@ -168,6 +168,6 @@ So the pair is not half-working today. Neither half displays, and nothing groups
 
 **The minimum that could ship at 1.0.1** is the still displayed and the pair recognised and grouped, with the motion indicated and not playable. That is reachable once item 1 lands. The full goal needs item 2, which is the phase 6B video stack.
 
-**Scheduling note.** The 1.0.1 release is currently the packaging release only: Developer ID signing, notarisation, Authenticode and Flatpak, all of which are low risk because they add no runtime surface. Live Photos makes it a media increment and makes it depend on Phase 6B, which the plan scopes to 1.1. Either Live Photos moves to 1.1 and 1.0.1 stays packaging-only, or the video decoder is pulled forward into 1.0.1. This is recorded as an open scheduling decision rather than assumed.
+**Scheduling note.** Josh placed Live Photos at 1.1 on 2026-11-04. The 1.0.1 release is the packaging release only, holding Developer ID signing, notarisation, Authenticode and Flatpak. Live Photos is not part of 1.0.1 because all three presentations need the paired movie decoded, which would have made 1.0.1 depend on the Phase 6B video stack.
 
-[claude-code 2026-11-03]
+[claude-code 2026-11-04]
