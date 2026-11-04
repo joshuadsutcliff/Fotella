@@ -57,3 +57,52 @@ Option 1 was not chosen for the other five: both RW2 samples share one geometry 
 - The six full-frame files are not in a corpus release, since `ci/` is outside this lane, so CI cannot run their ignored test. Compression modes are not all sampled, and five runs per file sample jitter rather than bodies.
 
 [claude-code 2026-11-03]
+
+## Five-format width follow-up, 2026-11-04
+
+Eight additional CC0 files from raw.pixls.us were measured with the unchanged committed driver. Each file ran five times in a fresh release worker process. The high water remained the larger of peak RSS and peak physical footprint, with `guarded = max + (max - min)` and `required = ceil(1.20 * guarded)`. The worker was the original pinned artifact, SHA-256 beginning `d4061268`, preserved in the completed P3-I6 worktree. A rebuild from the current checkout had a different digest and was rejected by the driver, so none of its output entered the evidence.
+
+| File | Body and mode | Licence | Source |
+|---|---|---|---|
+| `sony-ilce-7rm5-6231.arw` | Sony A7R V, uncompressed | CC0 1.0 | [raw.pixls.us 6231](https://raw.pixls.us/getfile.php/6231/nice/Sony%20-%20ILCE-7RM5%20-%2014bit%2014bit%20uncompressed%20(3:2).ARW) |
+| `sony-ilce-7rm5-6232.arw` | Sony A7R V, lossless compressed large | CC0 1.0 | [raw.pixls.us 6232](https://raw.pixls.us/getfile.php/6232/nice/Sony%20-%20ILCE-7RM5%20-%2014bit%20(4:3).ARW) |
+| `nikon-d850-1842.nef` | Nikon D850, 14-bit uncompressed | CC0 1.0 | [raw.pixls.us 1842](https://raw.pixls.us/getfile.php/1842/nice/Nikon%20-%20D850%20-%2014bit%2014bit%20uncompressed%20(3:2).NEF) |
+| `panasonic-dc-s1r-3652.rw2` | Panasonic S1R, full resolution | CC0 1.0 | [raw.pixls.us 3652](https://raw.pixls.us/getfile.php/3652/nice/Panasonic%20-%20DC-S1R%20-%203:2.RW2) |
+| `panasonic-dc-s5m2-7793.rw2` | Panasonic S5 II, 96 MP high resolution | CC0 1.0 | [raw.pixls.us 7793](https://raw.pixls.us/getfile.php/7793/nice/Panasonic%20-%20DC-S5M2%20-%2014bit%20(3:2).RW2) |
+| `pentax-645z-2404.pef` | Pentax 645Z, full resolution | CC0 1.0 | [raw.pixls.us 2404](https://raw.pixls.us/getfile.php/2404/nice/Pentax%20-%20645Z%20-%2014bit%2014bit%20compressed%20(4:3).PEF) |
+| `pentax-k-1-mark-ii-7127.pef` | Pentax K-1 II, pixel shift | CC0 1.0 | [raw.pixls.us 7127](https://raw.pixls.us/getfile.php/7127/nice/Pentax%20-%20K-1%20Mark%20II%20-%2014bit%20(3:2).PEF) |
+| `om-system-om-1-5285.orf` | OM-1, 80 MP tripod high resolution | CC0 1.0 | [raw.pixls.us 5285](https://raw.pixls.us/getfile.php/5285/nice/OM%20System%20-%20OM-1%20-%2016bit%20(4:3).ORF) |
+
+The repository JSON named every file as Creative Commons Zero and supplied the URL and digest. Each downloaded SHA-256 matched that record. `results.tsv` carries the full digest and all forty run rows.
+
+| Format | Reservation arithmetic from the highest guarded sample | Reservation B | Pixel cap arithmetic | Source cap B |
+|---|---|---:|---|---:|
+| ARW | `ceil(1.20 * (353,730,560 + (353,730,560 - 351,830,016)))` | 426,757,325 | 9,728 x 6,656 = 64,749,568 | 134,701,056 |
+| NEF | `ceil(1.20 * (322,273,280 + (322,273,280 - 322,027,520)))` | 387,022,848 | 8,288 x 5,520 = 45,749,760 | 98,180,608 |
+| RW2 | `ceil(1.20 * (489,324,544 + (489,324,544 - 488,931,328)))` | 587,661,312 | 12,008 x 8,008 = 96,160,064 | 140,763,136 |
+| PEF | `ceil(1.20 * (289,931,264 + (289,931,264 - 289,570,816)))` | 348,350,055 | 8,384 x 6,208 = 52,047,872 | 176,227,099 |
+| ORF | `ceil(1.20 * (334,036,992 + (334,036,992 - 333,725,696)))` | 401,217,946 | 10,400 x 7,792 = 81,036,800 | 65,458,688 |
+
+The worker geometries are larger than the advertised active image in several cases. They admit the bodies named in the follow-up brief: A7R V at 9,504 x 6,336 = 60,217,344 pixels, A1 at 49,766,400, D850 and Z 9 at 45,441,024, S5 II at 24,000,000, S1R at 8,368 x 5,584 = 46,726,912, K-1 II at 7,360 x 4,912 = 36,152,320, 645Z at 51,121,152, and OM-1 high resolution at 10,368 x 7,776 = 80,621,568. Five named unit tests use the recorded full-resolution worker probes and assert admission with `Provisional` evidence.
+
+### Common bodies and modes still refused
+
+The measured width closes the previously listed ARW, NEF and PEF body gaps. No larger common-body case was found for those formats in the current raw.pixls.us index. The measured OM-1 file closes the specific 80 MP ORF gap, while larger source files from other high-resolution bodies remain outside the hard ORF source cap. RW2 still has wider high-resolution modes.
+
+| Format | Body or mode | Pixel arithmetic | Source bytes | Reason refused |
+|---|---|---:|---:|---|
+| RW2 | Panasonic S5 high resolution | 12,096 x 8,018 = 96,985,728 | 173,061,632 | pixels and source |
+| RW2 | Panasonic GH6 high resolution | 11,560 x 8,680 = 100,340,800 | 156,252,672 | pixels and source |
+| RW2 | Panasonic G9 II high resolution | 11,560 x 8,680 = 100,340,800 | 146,310,656 | pixels and source |
+| RW2 | Panasonic S1R II high resolution | 16,296 x 10,856 = 176,909,376 | 200,118,272 | pixels and source |
+| RW2 | Panasonic S5 II X high resolution | 12,008 x 8,008 = 96,160,064 | 144,002,048 | source |
+| ORF | Olympus E-M5 Mark II high resolution | 9,280 x 6,932 = 64,328,960 | 104,427,520 | source |
+| ORF | Olympus PEN-F high resolution | 10,400 x 7,796 = 81,078,400 | 131,226,624 | pixels and source |
+| ORF | Olympus E-M5 Mark III high resolution | 10,400 x 7,792 = 81,036,800 | 67,149,293 | source |
+| ORF | OM-5 high resolution | 10,400 x 7,792 = 81,036,800 | 66,809,677 | source |
+| ORF | OM-1 Mark II high resolution | at most 10,400 x 7,792 = 81,036,800 | 87,294,476 | source |
+| ORF | OM-3 high resolution | at most 10,400 x 7,792 = 81,036,800 | 84,844,611 | source |
+
+The remaining list is based on the current public index and its per-file Exif records. A file from any body can still be refused when its source byte count exceeds the hard cap, even when its geometry fits. Linux, Windows, other rawler versions and unmeasured compression modes remain outside this macOS arm64 evidence.
+
+[codex 2026-11-04]

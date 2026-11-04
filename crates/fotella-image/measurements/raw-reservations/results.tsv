@@ -1,7 +1,9 @@
-# Frozen evidence for the measured RAW reservations in src/raw/memory.rs. Machine generated, do not hand-edit.
+# Frozen evidence for the measured RAW reservations in src/raw/memory.rs. Rows are machine generated.
 # A unit test recomputes every constant from these rows. See measure.py for the method.
 #meta	rawler_version	0.8.0
 #meta	worker_sha256	d4061268fcc8764d5cdefb38bc959c72d8f6df4e5be12dcd3e464853738434b7
+#meta	legacy_worker_sha256	d4061268fcc8764d5cdefb38bc959c72d8f6df4e5be12dcd3e464853738434b7
+#meta	crw_worker_sha256	dbc38b5f51c207bde3e9786cf6a45149a587ebc9f1b2d1d67f23948f85946831
 #meta	platform	macOS 27.0.1 (26A434) arm64
 #meta	corpus	fotella-raw-corpus-2026-11-03.tar	da6f912aa83281c8785e3fdc027e8ccac8827267acbaca1cad6245a8aa6dd76c
 #source	canon-eos-r5-4693.cr3	CC0 1.0	https://raw.pixls.us/getfile.php/4693/nice/Canon%20-%20EOS%20R5%20-%203:2.CR3
@@ -10,6 +12,16 @@
 #source	canon-eos-r5-4698.cr3	CC0 1.0	https://raw.pixls.us/getfile.php/4698/nice/Canon%20-%20EOS%20R5%20-%203:2.CR3
 #source	canon-eos-r5-mark-ii-7881.cr3	CC0 1.0	https://raw.pixls.us/getfile.php/7881/nice/Canon%20-%20EOS%20R5%20Mark%20II%20-%20RAW%20(3:2).CR3
 #source	canon-eos-r5-mark-ii-7882.cr3	CC0 1.0	https://raw.pixls.us/getfile.php/7882/nice/Canon%20-%20EOS%20R5%20Mark%20II%20-%20CRAW%20(3:2).CR3
+#source	nikon-d850-1842.nef	CC0 1.0	https://raw.pixls.us/getfile.php/1842/nice/Nikon%20-%20D850%20-%2014bit%2014bit%20uncompressed%20(3:2).NEF
+#source	om-system-om-1-5285.orf	CC0 1.0	https://raw.pixls.us/getfile.php/5285/nice/OM%20System%20-%20OM-1%20-%2016bit%20(4:3).ORF
+#source	panasonic-dc-s1r-3652.rw2	CC0 1.0	https://raw.pixls.us/getfile.php/3652/nice/Panasonic%20-%20DC-S1R%20-%203:2.RW2
+#source	panasonic-dc-s5m2-7793.rw2	CC0 1.0	https://raw.pixls.us/getfile.php/7793/nice/Panasonic%20-%20DC-S5M2%20-%2014bit%20(3:2).RW2
+#source	pentax-645z-2404.pef	CC0 1.0	https://raw.pixls.us/getfile.php/2404/nice/Pentax%20-%20645Z%20-%2014bit%2014bit%20compressed%20(4:3).PEF
+#source	pentax-k-1-mark-ii-7127.pef	CC0 1.0	https://raw.pixls.us/getfile.php/7127/nice/Pentax%20-%20K-1%20Mark%20II%20-%2014bit%20(3:2).PEF
+#source	sony-ilce-7rm5-6231.arw	CC0 1.0	https://raw.pixls.us/getfile.php/6231/nice/Sony%20-%20ILCE-7RM5%20-%2014bit%2014bit%20uncompressed%20(3:2).ARW
+#source	sony-ilce-7rm5-6232.arw	CC0 1.0	https://raw.pixls.us/getfile.php/6232/nice/Sony%20-%20ILCE-7RM5%20-%2014bit%20(4:3).ARW
+#source	Canon-EOS-D60.CRW	CC0 1.0 (raw.pixls.us id 2010)	https://github.com/tellodaniel/revelraw-sample-raw-files/releases/download/v1/Canon-EOS-D60.CRW
+#source	Canon-PowerShot-Pro1-ARGB.CRW	raw.pixls.us non-CC0 sample; measurement-only; not redistributed	https://raw.pixls.us/data/Canon/PowerShot%20Pro1/RAW_CANON_PRO1_ARGB.CRW
 #columns	file	run	width	height	source_bytes	peak_rss_bytes	peak_footprint_bytes
 #sample	canon-eos-250d-3387.cr3	ed1bd1bb8dbcf31735fbe52eeabdbd3a32236eda9cb20b132e8847cb0d89517f
 canon-eos-250d-3387.cr3	1	6288	4056	26886282	246366208	191185568
@@ -203,3 +215,63 @@ canon-eos-r5-mark-ii-7882.cr3	2	8480	5650	27527840	428834816	372785944
 canon-eos-r5-mark-ii-7882.cr3	3	8480	5650	27527840	428556288	373457664
 canon-eos-r5-mark-ii-7882.cr3	4	8480	5650	27527840	429899776	372343576
 canon-eos-r5-mark-ii-7882.cr3	5	8480	5650	27527840	428883968	372835096
+#sample	nikon-d850-1842.nef	ce1fb927aca4f0ac3a1fa5caded0d7859560988e500f71177287310fd1a3d845
+nikon-d850-1842.nef	1	8288	5520	98180608	322174976	218120888
+nikon-d850-1842.nef	2	8288	5520	98180608	322273280	218219192
+nikon-d850-1842.nef	3	8288	5520	98180608	322207744	218153656
+nikon-d850-1842.nef	4	8288	5520	98180608	322027520	217973432
+nikon-d850-1842.nef	5	8288	5520	98180608	322076672	218022584
+#sample	om-system-om-1-5285.orf	862dda54644400335633578ea3a37912fbe56429f755499fdbcab9e993543874
+om-system-om-1-5285.orf	1	10400	7792	65458688	333725696	262668984
+om-system-om-1-5285.orf	2	10400	7792	65458688	333774848	262701728
+om-system-om-1-5285.orf	3	10400	7792	65458688	333987840	262914720
+om-system-om-1-5285.orf	4	10400	7792	65458688	334036992	262980280
+om-system-om-1-5285.orf	5	10400	7792	65458688	333856768	262783648
+#sample	panasonic-dc-s1r-3652.rw2	8b8a969617705d9997ee0461354c99905b964ae08b820cd24c6d4e440461e24c
+panasonic-dc-s1r-3652.rw2	1	8448	5632	69873664	275415040	199656072
+panasonic-dc-s1r-3652.rw2	2	8448	5632	69873664	275283968	199541408
+panasonic-dc-s1r-3652.rw2	3	8448	5632	69873664	275693568	199951008
+panasonic-dc-s1r-3652.rw2	4	8448	5632	69873664	275447808	199721656
+panasonic-dc-s1r-3652.rw2	5	8448	5632	69873664	275562496	199819936
+#sample	panasonic-dc-s5m2-7793.rw2	a5e9b84e3471a69cdb025c4b1fb5d51001fd494b411dc05d74dd518ba1adf4e9
+panasonic-dc-s5m2-7793.rw2	1	12008	8008	140763136	489029632	342508336
+panasonic-dc-s5m2-7793.rw2	2	12008	8008	140763136	489209856	342688560
+panasonic-dc-s5m2-7793.rw2	3	12008	8008	140763136	489160704	342639408
+panasonic-dc-s5m2-7793.rw2	4	12008	8008	140763136	489324544	342819656
+panasonic-dc-s5m2-7793.rw2	5	12008	8008	140763136	488931328	342393624
+#sample	pentax-645z-2404.pef	7d4e7abd704e0f73452e9fcaaf6728739ac41a12133e0456f492b48edc5c9c2a
+pentax-645z-2404.pef	1	8384	6208	70320551	214843392	138855000
+pentax-645z-2404.pef	2	8384	6208	70320551	214859776	138854976
+pentax-645z-2404.pef	3	8384	6208	70320551	214614016	138625624
+pentax-645z-2404.pef	4	8384	6208	70320551	214532096	138543704
+pentax-645z-2404.pef	5	8384	6208	70320551	214614016	138625624
+#sample	pentax-k-1-mark-ii-7127.pef	3bfcdaf8fe1bb8988ab814cef887b06be9f6ce494c3593a8bf22358d2944ce2f
+pentax-k-1-mark-ii-7127.pef	1	7392	4950	176227099	289669120	107807368
+pentax-k-1-mark-ii-7127.pef	2	7392	4950	176227099	289669120	107807368
+pentax-k-1-mark-ii-7127.pef	3	7392	4950	176227099	289931264	108085920
+pentax-k-1-mark-ii-7127.pef	4	7392	4950	176227099	289570816	107709064
+pentax-k-1-mark-ii-7127.pef	5	7392	4950	176227099	289669120	107823776
+#sample	sony-ilce-7rm5-6231.arw	8918ba274f0919be4f9902f9eebcab4663445ebe441d22fb48f3f328198ac2ee
+sony-ilce-7rm5-6231.arw	1	9600	6376	134701056	310067200	169525944
+sony-ilce-7rm5-6231.arw	2	9600	6376	134701056	310099968	169558712
+sony-ilce-7rm5-6231.arw	3	9600	6376	134701056	310067200	169525944
+sony-ilce-7rm5-6231.arw	4	9600	6376	134701056	310181888	169640632
+sony-ilce-7rm5-6231.arw	5	9600	6376	134701056	310181888	169640632
+#sample	sony-ilce-7rm5-6232.arw	c294c388ad9bccbee169f87b9ceb661001515fb039d63f587dcabba76df5636d
+sony-ilce-7rm5-6232.arw	1	9728	6656	85950464	351879168	260113152
+sony-ilce-7rm5-6232.arw	2	9728	6656	85950464	353730560	261964544
+sony-ilce-7rm5-6232.arw	3	9728	6656	85950464	351830016	260047592
+sony-ilce-7rm5-6232.arw	4	9728	6656	85950464	353419264	261653248
+sony-ilce-7rm5-6232.arw	5	9728	6656	85950464	352223232	260440808
+#sample	Canon-EOS-D60.CRW	2b98659ecff170af1dfe44f89b493139e75e995b2979686f6ff0847cfb56b97f	dbc38b5f51c207bde3e9786cf6a45149a587ebc9f1b2d1d67f23948f85946831
+Canon-EOS-D60.CRW	1	3152	2068	8591234	85852160	71549456
+Canon-EOS-D60.CRW	2	3152	2068	8591234	86982656	72696360
+Canon-EOS-D60.CRW	3	3152	2068	8591234	85786624	71500328
+Canon-EOS-D60.CRW	4	3152	2068	8591234	85704704	71418408
+Canon-EOS-D60.CRW	5	3152	2068	8591234	85688320	71369208
+#sample	Canon-PowerShot-Pro1-ARGB.CRW	d4a11e5b861f93f10c40d16d3faf5a87682b0cd1793290df8cf188d656b71030	dbc38b5f51c207bde3e9786cf6a45149a587ebc9f1b2d1d67f23948f85946831
+Canon-PowerShot-Pro1-ARGB.CRW	1	3344	2484	8163966	89489408	75596280
+Canon-PowerShot-Pro1-ARGB.CRW	2	3344	2484	8163966	89391104	75481568
+Canon-PowerShot-Pro1-ARGB.CRW	3	3344	2484	8163966	89522176	75629048
+Canon-PowerShot-Pro1-ARGB.CRW	4	3344	2484	8163966	89554944	75645408
+Canon-PowerShot-Pro1-ARGB.CRW	5	3344	2484	8163966	89358336	75465208

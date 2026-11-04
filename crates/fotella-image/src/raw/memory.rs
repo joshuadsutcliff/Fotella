@@ -17,24 +17,29 @@ pub const MEASURED_RAWLER_VERSION: &str = "0.8.0";
 /// The release worker build that produced `measurements/raw-reservations/results.tsv`.
 pub const MEASURED_WORKER_SHA256: &str =
     "d4061268fcc8764d5cdefb38bc959c72d8f6df4e5be12dcd3e464853738434b7";
+/// Worker build used for the newly measured CRW rows in `results.tsv`.
+pub const CRW_MEASURED_WORKER_SHA256: &str =
+    "dbc38b5f51c207bde3e9786cf6a45149a587ebc9f1b2d1d67f23948f85946831";
 
 /// `(identity, reservation_bytes, pixel_cap, source_byte_cap)` for the CFA, one
 /// channel, U16 frames of each format. Every number is recomputed by a unit test
 /// from the per-run rows in `measurements/raw-reservations/results.tsv`: the
 /// reservation is the largest `ceil(1.20 * (max + (max - min)))` across a format's
 /// files, and the caps are the largest measured pixel and source byte counts.
-const MEASURED_KEYS: [(DecoderIdentity, u64, u64, u64); 6] = [
-    (DecoderIdentity::Arw, 172_975_719, 24_337_152, 25_631_488),
+const MEASURED_KEYS: [(DecoderIdentity, u64, u64, u64); 7] = [
+    (DecoderIdentity::Arw, 426_757_325, 64_749_568, 134_701_056),
     (DecoderIdentity::Cr3, 556_754_535, 47_912_000, 73_484_232),
-    (DecoderIdentity::Nef, 162_968_372, 25_709_376, 23_073_359),
-    (DecoderIdentity::Orf, 150_916_301, 20_420_640, 21_820_729),
-    (DecoderIdentity::Pef, 145_175_348, 24_709_120, 28_663_115),
-    (DecoderIdentity::Rw2, 156_716_237, 20_550_656, 24_204_288),
+    (DecoderIdentity::Crw, 107_701_863, 8_306_496, 8_591_234),
+    (DecoderIdentity::Nef, 387_022_848, 45_749_760, 98_180_608),
+    (DecoderIdentity::Orf, 401_217_946, 81_036_800, 65_458_688),
+    (DecoderIdentity::Pef, 348_350_055, 52_047_872, 176_227_099),
+    (DecoderIdentity::Rw2, 587_661_312, 96_160_064, 140_763_136),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecoderIdentity {
     Cr2,
+    Crw,
     Cr3,
     Dng,
     Raf,
@@ -50,6 +55,7 @@ impl DecoderIdentity {
     pub const fn wire(self) -> &'static str {
         match self {
             Self::Cr2 => "CR2",
+            Self::Crw => "CRW",
             Self::Cr3 => "CR3",
             Self::Nef => "NEF",
             Self::Arw => "ARW",
@@ -65,6 +71,7 @@ impl DecoderIdentity {
     pub fn from_wire(value: &str) -> Option<Self> {
         Some(match value {
             "CR2" => Self::Cr2,
+            "CRW" => Self::Crw,
             "CR3" => Self::Cr3,
             "NEF" => Self::Nef,
             "ARW" => Self::Arw,
@@ -353,6 +360,7 @@ pub fn probe_reservation(
         DecoderIdentity::Raf => (44_950_829, 2_392_980),
         DecoderIdentity::Unknown
         | DecoderIdentity::Cr3
+        | DecoderIdentity::Crw
         | DecoderIdentity::Nef
         | DecoderIdentity::Arw
         | DecoderIdentity::Rw2
@@ -703,31 +711,31 @@ mod tests {
         recorded_nef_probe_is_admitted,
         "FTRP1\tNEF\t6216\t4136\t1\tCFA\t16\tU16\t25709376\t51418752\t23073359",
         Nef,
-        162_968_372
+        387_022_848
     );
     recorded_probe_admission!(
         recorded_arw_probe_is_admitted,
         "FTRP1\tARW\t6048\t4024\t1\tCFA\t16\tU16\t24337152\t48674304\t25631488",
         Arw,
-        172_975_719
+        426_757_325
     );
     recorded_probe_admission!(
         recorded_rw2_probe_is_admitted,
         "FTRP1\tRW2\t5264\t3904\t1\tCFA\t16\tU16\t20550656\t41101312\t24204288",
         Rw2,
-        156_716_237
+        587_661_312
     );
     recorded_probe_admission!(
         recorded_orf_probe_is_admitted,
         "FTRP1\tORF\t5220\t3912\t1\tCFA\t16\tU16\t20420640\t40841280\t21820729",
         Orf,
-        150_916_301
+        401_217_946
     );
     recorded_probe_admission!(
         recorded_pef_probe_is_admitted,
         "FTRP1\tPEF\t6080\t4064\t1\tCFA\t16\tU16\t24709120\t49418240\t28663115",
         Pef,
-        145_175_348
+        348_350_055
     );
 
     const RESULTS: &str = include_str!("../../measurements/raw-reservations/results.tsv");
@@ -813,25 +821,44 @@ mod tests {
         };
         assert_eq!(meta("rawler_version"), MEASURED_RAWLER_VERSION);
         assert_eq!(meta("worker_sha256"), MEASURED_WORKER_SHA256);
+        assert_eq!(meta("legacy_worker_sha256"), MEASURED_WORKER_SHA256);
+        assert_eq!(meta("crw_worker_sha256"), CRW_MEASURED_WORKER_SHA256);
+        assert!(RESULTS.lines().any(|line| line.starts_with(
+            "#source\tCanon-PowerShot-Pro1-ARGB.CRW\traw.pixls.us non-CC0 sample; measurement-only; not redistributed\t"
+        )));
         assert!(meta("corpus")
             .ends_with("da6f912aa83281c8785e3fdc027e8ccac8827267acbaca1cad6245a8aa6dd76c"));
         assert!(DRIVER.contains(&format!(
-            "PINNED_WORKER_SHA256 = \"{MEASURED_WORKER_SHA256}\""
+            "PINNED_WORKER_SHA256 = \"{CRW_MEASURED_WORKER_SHA256}\""
         )));
         assert!(DRIVER.contains(&format!(
             "PINNED_RAWLER_VERSION = \"{MEASURED_RAWLER_VERSION}\""
         )));
+        assert!(
+            DRIVER.contains("f\"#sample\\t{path.name}\\t{sha256(path)}\\t{PINNED_WORKER_SHA256}\"")
+        );
         for (name, sample) in samples(RESULTS) {
             assert_eq!(sample.high_waters.len(), 5, "{name}");
-            let digest = RESULTS
+            let sample_line = RESULTS
                 .lines()
                 .find_map(|line| line.strip_prefix(&format!("#sample\t{name}\t")))
                 .unwrap_or_else(|| panic!("no digest for {name}"));
+            let fields: Vec<&str> = sample_line.split('\t').collect();
+            let digest = fields[0];
             assert_eq!(digest.len(), 64, "{name}");
             assert!(
                 digest.bytes().all(|byte| byte.is_ascii_hexdigit()),
                 "{name}"
             );
+            if sample.identity == DecoderIdentity::Crw {
+                assert_eq!(fields.get(1), Some(&CRW_MEASURED_WORKER_SHA256), "{name}");
+            } else {
+                assert_eq!(
+                    fields.len(),
+                    1,
+                    "legacy sample unexpectedly names a worker: {name}"
+                );
+            }
         }
     }
 
@@ -887,6 +914,96 @@ mod tests {
             assert_eq!(admitted.evidence, ReservationEvidence::Provisional);
         }
     }
+
+    macro_rules! full_resolution_admission {
+        ($name:ident, $identity:ident, $width:literal, $height:literal, $source:literal, $pixels:literal, $reserve:literal) => {
+            #[test]
+            fn $name() {
+                let probe = RawProbeRecord::checked(
+                    DecoderIdentity::$identity,
+                    $width,
+                    $height,
+                    1,
+                    RawPhotometricLayout::Cfa,
+                    16,
+                    RawStorageKind::U16,
+                    $source,
+                )
+                .unwrap();
+                assert_eq!(probe.sample_count, $pixels);
+                let admitted = decode_reservation(probe).unwrap();
+                assert_eq!(admitted.bytes, $reserve);
+                assert_eq!(admitted.evidence, ReservationEvidence::Provisional);
+            }
+        };
+    }
+
+    // Full-resolution worker probe facts from the new committed rows. These
+    // cases use real body geometries and source sizes rather than feeding the
+    // derived cap constants back into admission.
+    full_resolution_admission!(
+        full_resolution_sony_a7r_v_arw_is_admitted,
+        Arw,
+        9728,
+        6656,
+        85_950_464,
+        64_749_568,
+        426_757_325
+    );
+    full_resolution_admission!(
+        full_resolution_nikon_d850_nef_is_admitted,
+        Nef,
+        8288,
+        5520,
+        98_180_608,
+        45_749_760,
+        387_022_848
+    );
+    full_resolution_admission!(
+        high_resolution_panasonic_s5_ii_rw2_is_admitted,
+        Rw2,
+        12008,
+        8008,
+        140_763_136,
+        96_160_064,
+        587_661_312
+    );
+    full_resolution_admission!(
+        full_resolution_pentax_645z_pef_is_admitted,
+        Pef,
+        8384,
+        6208,
+        70_320_551,
+        52_047_872,
+        348_350_055
+    );
+    full_resolution_admission!(
+        high_resolution_om_1_orf_is_admitted,
+        Orf,
+        10400,
+        7792,
+        65_458_688,
+        81_036_800,
+        401_217_946
+    );
+    full_resolution_admission!(
+        full_resolution_canon_eos_d60_crw_is_admitted,
+        Crw,
+        3152,
+        2068,
+        8_591_234,
+        6_518_336,
+        107_701_863
+    );
+    full_resolution_admission!(
+        full_resolution_canon_powershot_pro1_crw_is_admitted,
+        Crw,
+        3344,
+        2484,
+        8_163_966,
+        8_306_496,
+        107_701_863
+    );
 
     #[test]
     fn a_cr3_above_the_measured_source_size_extrapolates_with_its_grade() {
