@@ -149,6 +149,10 @@ pub enum Checkpoint {
     CancelStagingRemove { entry: u32 },
     /// `cancel`.
     CancelAppend,
+    /// Erase: `stat_source` of the source immediately before its unlink.
+    EraseSourceRestat { entry: u32 },
+    /// Erase: `hash_file` of the source on `NeedsContentCheck`.
+    EraseContentCheck { entry: u32 },
     /// Erase: `remove_file` of the source.
     SourceUnlink { entry: u32 },
     /// Erase: `sync_parent` of the source.
@@ -244,6 +248,10 @@ pub enum CheckpointKind {
     CancelStagingRemove,
     /// See [`Checkpoint::CancelAppend`].
     CancelAppend,
+    /// See [`Checkpoint::EraseSourceRestat`].
+    EraseSourceRestat,
+    /// See [`Checkpoint::EraseContentCheck`].
+    EraseContentCheck,
     /// See [`Checkpoint::SourceUnlink`].
     SourceUnlink,
     /// See [`Checkpoint::SourceParentSync`].
@@ -299,6 +307,8 @@ impl CheckpointKind {
         CheckpointKind::FailedAppend,
         CheckpointKind::CancelStagingRemove,
         CheckpointKind::CancelAppend,
+        CheckpointKind::EraseSourceRestat,
+        CheckpointKind::EraseContentCheck,
         CheckpointKind::SourceUnlink,
         CheckpointKind::SourceParentSync,
         CheckpointKind::ErasedAppend,
@@ -357,6 +367,8 @@ impl Checkpoint {
             Checkpoint::FailedAppend { .. } => CheckpointKind::FailedAppend,
             Checkpoint::CancelStagingRemove { .. } => CheckpointKind::CancelStagingRemove,
             Checkpoint::CancelAppend => CheckpointKind::CancelAppend,
+            Checkpoint::EraseSourceRestat { .. } => CheckpointKind::EraseSourceRestat,
+            Checkpoint::EraseContentCheck { .. } => CheckpointKind::EraseContentCheck,
             Checkpoint::SourceUnlink { .. } => CheckpointKind::SourceUnlink,
             Checkpoint::SourceParentSync { .. } => CheckpointKind::SourceParentSync,
             Checkpoint::ErasedAppend { .. } => CheckpointKind::ErasedAppend,
@@ -409,6 +421,8 @@ impl Checkpoint {
             | Checkpoint::EntryCataloged { entry }
             | Checkpoint::FailedAppend { entry }
             | Checkpoint::CancelStagingRemove { entry }
+            | Checkpoint::EraseSourceRestat { entry }
+            | Checkpoint::EraseContentCheck { entry }
             | Checkpoint::SourceUnlink { entry }
             | Checkpoint::SourceParentSync { entry }
             | Checkpoint::ErasedAppend { entry }
@@ -583,8 +597,12 @@ pub struct EraseReport {
     pub blocked: Option<String>,
     /// Entries recorded `erased` by this call.
     pub erased: Vec<u32>,
-    /// Entries whose unlink or parent sync failed; they stay `cataloged`.
+    /// Entries whose re-stat, content read, unlink or parent sync failed; they
+    /// stay `cataloged`.
     pub failed: Vec<(u32, String)>,
+    /// Entries whose source no longer matches its recorded identity; recorded
+    /// `failed(erase_source_changed)`, not unlinked.
+    pub refused: Vec<u32>,
 }
 
 /// What [`Importer::recover`] did.
@@ -1399,10 +1417,19 @@ impl Importer {
         }
     }
 
-    /// Erase the sources of a finished shoot (contract sections 2 and 12).
+    /// Erase the sources of a finished shoot (contract sections 2, 7 and 12).
     /// Refused, with nothing appended or unlinked, unless erase was requested
-    /// and the shoot is eligible. A source already gone counts as unlinked.
-    /// A failed unlink or parent sync leaves the entry `cataloged`.
+    /// and the shoot is eligible. Eligibility is checked once, here, and the
+    /// pass continues over the other entries after a refusal.
+    ///
+    /// Each `cataloged` source is re-stated and compared with its recorded
+    /// identity immediately before its unlink. A source that no longer matches
+    /// is recorded `failed(erase_source_changed)` and reported in `refused`,
+    /// and is not unlinked. `NeedsContentCheck` unlinks only if the source's
+    /// BLAKE3 equals the staged hash. A source already gone counts as unlinked.
+    /// A failed re-stat, content read, unlink or parent sync leaves the entry
+    /// `cataloged` and reported in `failed`. A gap remains between the
+    /// comparison and the unlink.
     pub fn erase(&mut self, shoot: ShootId) -> Result<EraseReport, ImportError> {
         let view = self.journal.view(shoot)?;
         let mut report = EraseReport::default();
@@ -1420,15 +1447,55 @@ impl Importer {
                 continue;
             }
             let (source, _) = self.intent_of(shoot, entry)?;
-            let unlinked = self
-                .io_at(Checkpoint::SourceUnlink { entry })?
-                .map_or_else(|| fs::remove_file(&source.path), Err);
-            match unlinked {
-                Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            let restat = self
+                .io_at(Checkpoint::EraseSourceRestat { entry })?
+                .map_or_else(|| durable::stat_source(&source.path), Err);
+            let present = match restat {
+                Ok(st) => {
+                    let same = match source.compare(&identity(&st)) {
+                        SourceMatch::Same => true,
+                        SourceMatch::Changed => false,
+                        SourceMatch::NeedsContentCheck => {
+                            match self.erase_content_matches(shoot, entry, &source.path)? {
+                                Ok(same) => same,
+                                Err(text) => {
+                                    report.failed.push((entry, text));
+                                    continue;
+                                }
+                            }
+                        }
+                    };
+                    if !same {
+                        let text = format!(
+                            "{} no longer matches its recorded identity",
+                            source.path.display()
+                        );
+                        let reason = FailReason::EraseSourceChanged;
+                        self.fail(shoot, entry, reason, Some(text))?;
+                        report.refused.push(entry);
+                        continue;
+                    }
+                    true
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
                 Err(e) => {
-                    report.failed.push((entry, format!("cannot unlink: {e}")));
+                    report
+                        .failed
+                        .push((entry, format!("cannot stat source: {e}")));
                     continue;
+                }
+            };
+            if present {
+                let unlinked = self
+                    .io_at(Checkpoint::SourceUnlink { entry })?
+                    .map_or_else(|| fs::remove_file(&source.path), Err);
+                match unlinked {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        report.failed.push((entry, format!("cannot unlink: {e}")));
+                        continue;
+                    }
                 }
             }
             let synced = self
@@ -1448,6 +1515,28 @@ impl Importer {
             report.erased.push(entry);
         }
         Ok(report)
+    }
+
+    /// Whether a source's BLAKE3 equals the entry's staged hash. The outer
+    /// error is a crash; the inner one is an inability to tell, with the text
+    /// to report, and is never treated as a match.
+    fn erase_content_matches(
+        &mut self,
+        shoot: ShootId,
+        entry: u32,
+        path: &Path,
+    ) -> Result<Result<bool, String>, ImportError> {
+        let Ok((_, blake3)) = self.staged_of(shoot, entry) else {
+            return Ok(Err("no staged record to compare the source with".into()));
+        };
+        let hashed = match self.io_at(Checkpoint::EraseContentCheck { entry })? {
+            Some(e) => Err(e.to_string()),
+            None => hash_file(path).map_err(|e| e.to_string()),
+        };
+        Ok(match hashed {
+            Ok(h) => Ok(h.as_str() == hex32(&blake3)),
+            Err(e) => Err(format!("cannot read source: {e}")),
+        })
     }
 
     /// Recover every shoot in the journal (contract section 3). Converges: a

@@ -735,6 +735,9 @@ enum Act {
     Erase,
     /// This preparation, then `recover` crashes.
     Recover(fn(&Scene)),
+    /// This preparation, then `recover` crashes inside its erase. Erase-requested
+    /// only.
+    RecoverErase(fn(&Scene)),
 }
 
 /// The state read fresh from disk after the crash, for entry 1's paths.
@@ -761,7 +764,7 @@ fn none(_: &Scene, h: FaultHook) -> FaultHook {
 fn run_case(name: &str, case: fn() -> Case) {
     for erase in [true, false] {
         let c = case();
-        if matches!(c.act, Act::Erase) && !erase {
+        if matches!(c.act, Act::Erase | Act::RecoverErase(_)) && !erase {
             continue;
         }
         let sc = Scene::new(name, erase);
@@ -777,7 +780,7 @@ fn run_case(name: &str, case: fn() -> Case) {
                 let mut imp = sc.fx.importer().with_fault_hook(hook);
                 imp.erase(shoot).map(|_| ())
             }
-            Act::Recover(prep) => {
+            Act::Recover(prep) | Act::RecoverErase(prep) => {
                 prep(&sc);
                 sc.recover(crash.arm(c.at.clone(), Fault::Crash))
             }
@@ -1078,6 +1081,17 @@ crash_cases! {
     crash_at_cancel_append, CancelAppend => scripted(
         Checkpoint::CancelAppend, cancel_at_staged,
         at_entry1(St, false, false), ROW_STAGED_NEITHER, Post::Done);
+    crash_at_erase_source_restat, EraseSourceRestat => erasing(
+        Checkpoint::EraseSourceRestat { entry: 1 }, [Er, C, C], true);
+    crash_at_erase_content_check, EraseContentCheck => Case {
+        at: Checkpoint::EraseContentCheck { entry: 1 },
+        act: Act::RecoverErase(|sc| {
+            sc.manual(two_second_hour_shift);
+        }),
+        pre: Pre { states: [Some(Er), Some(C), Some(C)], staging: false, dest: true, source: true },
+        row: "cataloged, erase requested, eligible: the hash decides",
+        post: Post::Done,
+    };
     crash_at_source_unlink, SourceUnlink => erasing(
         Checkpoint::SourceUnlink { entry: 1 }, [Er, C, C], true);
     crash_at_source_parent_sync, SourceParentSync => erasing(
@@ -1122,6 +1136,7 @@ fn happy_kinds() -> std::collections::BTreeSet<CheckpointKind> {
         K::MismatchDestRemove,
         K::MismatchParentSync,
         K::SourceContentCheck,
+        K::EraseContentCheck,
         K::FailedAppend,
         K::CancelStagingRemove,
         K::CancelAppend,
@@ -2199,5 +2214,257 @@ fn source_gone_before_verify_is_source_missing() {
     assert!(!sc.eligible());
     sc.assert_entry_in_library(0);
     sc.assert_entry_in_library(2);
+    sc.cleanup();
+}
+
+// --- erase re-check ---
+
+const REPLACEMENT: &[u8] = b"a different file, written after the shoot was cataloged";
+
+fn same_length_replacement(original: &[u8]) -> Vec<u8> {
+    original.iter().map(|b| b ^ 0xff).collect()
+}
+
+/// Write `bytes` over `path` and put the mtime back to `mtime`.
+fn replace_keeping_mtime(path: &Path, bytes: &[u8], mtime: std::time::SystemTime) {
+    fs::write(path, bytes).unwrap();
+    let f = fs::OpenOptions::new().write(true).open(path).unwrap();
+    f.set_modified(mtime).unwrap();
+}
+
+/// Entry 1 refused and its replacement in place; entries 0 and 2 erased; the
+/// library holds all three.
+fn assert_refused_entry1(sc: &Scene, replacement: &[u8]) {
+    assert_eq!(sc.reason(1), FailReason::EraseSourceChanged);
+    assert_eq!(fs::read(&sc.sources[1]).unwrap(), replacement);
+    let st = sc.states();
+    assert_eq!((st[0], st[2]), (Some(Er), Some(Er)));
+    assert!(!sc.sources[0].exists());
+    assert!(!sc.sources[2].exists());
+    for i in 0..3 {
+        sc.assert_entry_in_library(i);
+    }
+    assert!(!sc.eligible());
+}
+
+fn has_failed_record(sc: &Scene) -> bool {
+    read_journal(only_journal_file(&sc.fx))
+        .unwrap()
+        .records
+        .iter()
+        .any(|r| {
+            matches!(
+                r,
+                Record::State {
+                    detail: StateDetail::Failed { .. },
+                    ..
+                }
+            )
+        })
+}
+
+fn erase_refusal_case(name: &str, replace: fn(&Scene) -> Vec<u8>) {
+    let sc = Scene::new(name, true);
+    let shoot = sc.finish();
+    let replacement = replace(&sc);
+    let report = sc.fx.importer().erase(shoot).unwrap();
+    assert_eq!(report.blocked, None);
+    assert_eq!(report.refused, vec![1]);
+    assert_eq!(report.erased, vec![0, 2]);
+    assert!(report.failed.is_empty());
+    assert_refused_entry1(&sc, &replacement);
+    sc.cleanup();
+}
+
+#[test]
+fn erase_refuses_a_replaced_source_and_processes_the_others() {
+    erase_refusal_case("erase-replaced", |sc| {
+        assert_ne!(REPLACEMENT.len(), sc.originals[1].len());
+        fs::write(&sc.sources[1], REPLACEMENT).unwrap();
+        REPLACEMENT.to_vec()
+    });
+}
+
+#[test]
+fn erase_refuses_a_same_length_replacement_with_a_new_mtime() {
+    erase_refusal_case("erase-same-length", |sc| {
+        let recorded = fs::metadata(&sc.sources[1]).unwrap().modified().unwrap();
+        let bytes = same_length_replacement(&sc.originals[1]);
+        replace_keeping_mtime(&sc.sources[1], &bytes, recorded + Duration::from_secs(10));
+        bytes
+    });
+}
+
+#[test]
+fn erase_of_an_unchanged_source_still_erases() {
+    let sc = Scene::new("erase-unchanged", true);
+    let shoot = sc.finish();
+    let report = sc.fx.importer().erase(shoot).unwrap();
+    assert_eq!(report.erased, vec![0, 1, 2]);
+    assert!(report.refused.is_empty());
+    assert!(report.failed.is_empty());
+    sc.check(&Post::Done);
+    sc.cleanup();
+}
+
+#[test]
+fn deferred_erase_through_recovery_keeps_the_replacement() {
+    let sc = Scene::new("erase-deferred", true);
+    sc.finish();
+    fs::write(&sc.sources[1], REPLACEMENT).unwrap();
+    let mut imp = sc.fx.importer();
+    let report = imp.recover().unwrap();
+    assert_eq!(report.erased.len(), 1);
+    assert_eq!(report.erased[0].1.refused, vec![1]);
+    drop(imp);
+    assert_refused_entry1(&sc, REPLACEMENT);
+    let settled = snapshot(&sc.fx);
+    converge(&sc.fx, |_, s| assert_same(&settled, s, "recover"));
+    assert_refused_entry1(&sc, REPLACEMENT);
+    sc.cleanup();
+}
+
+/// `erase` and then `recover` under a recording hook; no entry may be examined.
+fn assert_not_reexamined(sc: &Scene, shoot: ShootId) {
+    let hook = FaultHook::new();
+    let trace = hook.trace();
+    let mut imp = sc.fx.importer().with_fault_hook(hook);
+    imp.erase(shoot).unwrap();
+    imp.recover().unwrap();
+    let steps = trace.lock().unwrap().clone();
+    assert!(
+        !steps.iter().any(|c| matches!(
+            c.kind(),
+            CheckpointKind::EraseSourceRestat | CheckpointKind::SourceUnlink
+        )),
+        "{steps:?}"
+    );
+}
+
+#[test]
+fn erase_does_not_reexamine_an_entry_past_erase() {
+    // An entry already `erased`.
+    let sc = Scene::new("erase-past-erased", true);
+    let shoot = sc.finish();
+    sc.fx.importer().erase(shoot).unwrap();
+    fs::write(&sc.sources[1], REPLACEMENT).unwrap();
+    assert_not_reexamined(&sc, shoot);
+    assert_eq!(fs::read(&sc.sources[1]).unwrap(), REPLACEMENT);
+    assert_eq!(sc.detail(1), StateDetail::Erased);
+    sc.cleanup();
+
+    // An entry already `failed(erase_source_changed)`.
+    let sc = Scene::new("erase-past-failed", true);
+    let shoot = sc.finish();
+    fs::write(&sc.sources[1], REPLACEMENT).unwrap();
+    sc.fx.importer().erase(shoot).unwrap();
+    assert_refused_entry1(&sc, REPLACEMENT);
+    let settled = snapshot(&sc.fx);
+    assert_not_reexamined(&sc, shoot);
+    assert_same(&settled, &snapshot(&sc.fx), "a later pass");
+    sc.cleanup();
+}
+
+/// A hour-shift shoot, cataloged, stopped just before its first erase step.
+fn hour_shifted_cataloged(name: &str) -> Scene {
+    let sc = Scene::new(name, true);
+    sc.manual(two_second_hour_shift);
+    let at = Checkpoint::EraseSourceRestat { entry: 0 };
+    assert_eq!(
+        sc.recover(FaultHook::new().arm(at.clone(), Fault::Crash)),
+        Err(ImportError::Crashed(at))
+    );
+    assert_eq!(sc.states(), vec![Some(C); 3]);
+    sc
+}
+
+#[test]
+fn erase_after_an_hour_shift_with_the_same_content_still_erases() {
+    let sc = hour_shifted_cataloged("erase-hour-same");
+    let hook = FaultHook::new();
+    let trace = hook.trace();
+    sc.recover(hook).unwrap();
+    assert!(trace
+        .lock()
+        .unwrap()
+        .contains(&Checkpoint::EraseContentCheck { entry: 1 }));
+    assert_eq!(sc.states(), vec![Some(Er); 3]);
+    recovered(&sc, Post::Done);
+    sc.cleanup();
+}
+
+#[test]
+fn erase_after_an_hour_shift_with_different_content_refuses() {
+    let sc = hour_shifted_cataloged("erase-hour-diff");
+    let mtime = fs::metadata(&sc.sources[1]).unwrap().modified().unwrap();
+    let bytes = same_length_replacement(&sc.originals[1]);
+    replace_keeping_mtime(&sc.sources[1], &bytes, mtime);
+    let hook = FaultHook::new();
+    let trace = hook.trace();
+    sc.recover(hook).unwrap();
+    assert!(trace
+        .lock()
+        .unwrap()
+        .contains(&Checkpoint::EraseContentCheck { entry: 1 }));
+    assert_refused_entry1(&sc, &bytes);
+    let settled = snapshot(&sc.fx);
+    converge(&sc.fx, |_, s| assert_same(&settled, s, "recover"));
+    sc.cleanup();
+}
+
+#[test]
+fn erase_stat_failure_stays_cataloged() {
+    let sc = Scene::new("erase-stat-fail", true);
+    let shoot = sc.finish();
+    let hook = FaultHook::new().arm(
+        Checkpoint::EraseSourceRestat { entry: 1 },
+        Fault::Io(std::io::ErrorKind::PermissionDenied),
+    );
+    let report = sc.fx.importer().with_fault_hook(hook).erase(shoot).unwrap();
+    assert_eq!(report.erased, vec![0, 2]);
+    assert!(report.refused.is_empty());
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].0, 1);
+    assert!(report.failed[0].1.starts_with("cannot stat source: "));
+    assert_eq!(sc.states(), vec![Some(Er), Some(C), Some(Er)]);
+    assert_eq!(fs::read(&sc.sources[1]).unwrap(), sc.originals[1]);
+    assert!(!has_failed_record(&sc));
+    sc.cleanup();
+}
+
+#[test]
+fn erase_content_read_failure_stays_cataloged() {
+    let sc = hour_shifted_cataloged("erase-read-fail");
+    let hook = FaultHook::new().arm(
+        Checkpoint::EraseContentCheck { entry: 1 },
+        Fault::Io(std::io::ErrorKind::PermissionDenied),
+    );
+    let mut imp = sc.fx.importer().with_fault_hook(hook);
+    let report = imp.recover().unwrap();
+    let (_, erased) = &report.erased[0];
+    assert_eq!(erased.erased, vec![0, 2]);
+    assert!(erased.refused.is_empty());
+    assert_eq!(erased.failed.len(), 1);
+    assert_eq!(erased.failed[0].0, 1);
+    drop(imp);
+    assert_eq!(sc.states(), vec![Some(Er), Some(C), Some(Er)]);
+    assert_eq!(fs::read(&sc.sources[1]).unwrap(), sc.originals[1]);
+    assert!(!has_failed_record(&sc));
+    sc.cleanup();
+}
+
+#[test]
+fn crash_at_failed_append_on_erase_refusal() {
+    let sc = Scene::new("erase-refusal-crash", true);
+    let shoot = sc.finish();
+    fs::write(&sc.sources[1], REPLACEMENT).unwrap();
+    let at = Checkpoint::FailedAppend { entry: 1 };
+    let hook = FaultHook::new().arm(at.clone(), Fault::Crash);
+    let got = sc.fx.importer().with_fault_hook(hook).erase(shoot);
+    assert_eq!(got, Err(ImportError::Crashed(at)));
+    assert_eq!(sc.states(), vec![Some(Er), Some(C), Some(C)]);
+    assert_eq!(fs::read(&sc.sources[1]).unwrap(), REPLACEMENT);
+    converge(&sc.fx, |_, _| {});
+    assert_refused_entry1(&sc, REPLACEMENT);
     sc.cleanup();
 }

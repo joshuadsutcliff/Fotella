@@ -451,6 +451,18 @@ impl ImportJournal {
                 to,
             });
         }
+        // Section 2: a `cataloged` entry fails for one reason only.
+        if from == ImportState::Cataloged
+            && matches!(&detail, StateDetail::Failed { reason, .. }
+                if *reason != FailReason::EraseSourceChanged)
+        {
+            return Err(StoreError::IllegalTransition {
+                shoot,
+                entry,
+                from: Some(from),
+                to,
+            });
+        }
         self.append(
             shoot,
             vec![Record::State {
@@ -462,8 +474,9 @@ impl ImportJournal {
     }
 
     /// Fail an entry (contract section 4): `advance` to `failed`, allowed from
-    /// `intent`, `staged`, `published` or `verified`, idempotent for the same
-    /// reason and text.
+    /// `intent`, `staged`, `published` or `verified`, and from `cataloged` with
+    /// reason `erase_source_changed` only, idempotent for the same reason and
+    /// text.
     pub fn fail(
         &mut self,
         shoot: ShootId,

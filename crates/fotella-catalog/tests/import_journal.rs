@@ -384,13 +384,15 @@ fn fail_reason_codes_and_tokens() {
         (4, "disk_full"),
         (5, "io"),
         (6, "source_missing"),
+        (7, "erase_source_changed"),
     ];
     for (r, (code, token)) in FailReason::ALL.iter().zip(want) {
         assert_eq!((r.code(), r.token()), (code, token));
         assert_eq!(FailReason::from_code(code), Some(*r));
     }
     assert_eq!(FailReason::from_code(0), None);
-    assert_eq!(FailReason::from_code(7), None);
+    assert_eq!(FailReason::from_code(8), None);
+    assert_eq!(FailReason::ALL.len(), 7);
 }
 
 #[test]
@@ -404,7 +406,7 @@ fn can_advance_to_matches_section_2_for_all_81_pairs() {
         [F, F, T, F, F, F, T, T, T], // staged
         [F, F, F, T, F, F, F, T, T], // published
         [F, F, F, F, T, F, F, T, T], // verified
-        [F, F, F, F, F, T, F, F, F], // cataloged
+        [F, F, F, F, F, T, F, T, F], // cataloged
         [F, F, F, F, F, F, F, F, F], // erased
         [F, F, F, F, F, F, F, F, F], // duplicate
         [F, F, F, F, F, F, F, F, F], // failed
@@ -420,7 +422,7 @@ fn can_advance_to_matches_section_2_for_all_81_pairs() {
         }
         assert!(!from.can_advance_to(*from));
     }
-    assert_eq!(allowed, 15);
+    assert_eq!(allowed, 16);
 }
 
 // ---- source identity ----

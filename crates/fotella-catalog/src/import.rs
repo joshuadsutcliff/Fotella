@@ -31,7 +31,8 @@ pub enum ImportState {
     Erased,
     /// Code 7. The bytes were already in the library; no destination written.
     Duplicate,
-    /// Code 8. The entry stopped with a reason; the source is untouched.
+    /// Code 8. The entry stopped with a reason; the file at the source path is
+    /// untouched. From `cataloged` the photo remains in the library.
     Failed,
     /// Code 9. The user cancelled; the source is untouched.
     Cancelled,
@@ -117,7 +118,7 @@ impl ImportState {
             Staged => matches!(next, Duplicate | Published | Failed | Cancelled),
             Published => matches!(next, Verified | Failed | Cancelled),
             Verified => matches!(next, Cataloged | Failed | Cancelled),
-            Cataloged => matches!(next, Erased),
+            Cataloged => matches!(next, Erased | Failed),
             Erased | Duplicate | Failed | Cancelled => false,
         }
     }
@@ -148,20 +149,24 @@ pub enum FailReason {
     Io,
     /// Code 6. The source is gone before `verified`.
     SourceMissing,
+    /// Code 7. The source no longer matches its recorded identity immediately
+    /// before an erase unlink; it is not unlinked.
+    EraseSourceChanged,
 }
 
 impl FailReason {
     /// Every reason in code order (contract section 6).
-    pub const ALL: [FailReason; 6] = [
+    pub const ALL: [FailReason; 7] = [
         FailReason::SourceChanged,
         FailReason::VerifyMismatch,
         FailReason::DestinationCollision,
         FailReason::DiskFull,
         FailReason::Io,
         FailReason::SourceMissing,
+        FailReason::EraseSourceChanged,
     ];
 
-    /// The u16 reason code, 1 to 6 (contract section 6).
+    /// The u16 reason code, 1 to 7 (contract section 6).
     pub fn code(self) -> u16 {
         match self {
             FailReason::SourceChanged => 1,
@@ -170,6 +175,7 @@ impl FailReason {
             FailReason::DiskFull => 4,
             FailReason::Io => 5,
             FailReason::SourceMissing => 6,
+            FailReason::EraseSourceChanged => 7,
         }
     }
 
@@ -182,10 +188,11 @@ impl FailReason {
             FailReason::DiskFull => "disk_full",
             FailReason::Io => "io",
             FailReason::SourceMissing => "source_missing",
+            FailReason::EraseSourceChanged => "erase_source_changed",
         }
     }
 
-    /// The reason for a code, or `None` outside 1 to 6 (contract section 6).
+    /// The reason for a code, or `None` outside 1 to 7 (contract section 6).
     pub fn from_code(code: u16) -> Option<FailReason> {
         FailReason::ALL.into_iter().find(|r| r.code() == code)
     }

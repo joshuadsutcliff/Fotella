@@ -384,3 +384,56 @@ fn begin_shoot_ids_differ() {
     }
     assert_eq!(raw.len(), 100);
 }
+
+#[test]
+fn cataloged_fails_only_with_erase_source_changed() {
+    let sc = Scratch::new("cataloged-fail");
+    let mut j = ImportJournal::open(&sc.journal()).unwrap();
+    let s = sealed_shoot(&mut j, 1);
+    walk_to_cataloged(&mut j, s, 0);
+    let f = file_of(&j, s);
+    let before = fs::read(&f).unwrap();
+    for reason in FailReason::ALL {
+        if reason == FailReason::EraseSourceChanged {
+            continue;
+        }
+        let by_fail = j.fail(s, 0, reason, None);
+        let by_advance = j.advance(s, 0, StateDetail::Failed { reason, text: None });
+        for got in [by_fail, by_advance] {
+            assert!(
+                matches!(
+                    got,
+                    Err(StoreError::IllegalTransition {
+                        from: Some(ImportState::Cataloged),
+                        to: ImportState::Failed,
+                        ..
+                    })
+                ),
+                "{reason:?}: {got:?}"
+            );
+        }
+        assert_eq!(fs::read(&f).unwrap(), before, "{reason:?} wrote");
+    }
+
+    let reason = FailReason::EraseSourceChanged;
+    j.fail(s, 0, reason, Some("replaced".into())).unwrap();
+    let want = StateDetail::Failed {
+        reason,
+        text: Some("replaced".into()),
+    };
+    assert_eq!(j.latest_detail(s, 0).unwrap(), Some(want.clone()));
+    let l = len(&f);
+    j.fail(s, 0, reason, Some("replaced".into())).unwrap();
+    assert_eq!(len(&f), l, "an identical repeat is a no-op");
+    assert!(!j.erase_eligible(s).unwrap());
+    drop(j);
+    let j = ImportJournal::open(&sc.journal()).unwrap();
+    assert_eq!(j.latest_detail(s, 0).unwrap(), Some(want));
+}
+
+#[test]
+fn erase_source_changed_round_trips_as_code_7() {
+    let r = FailReason::EraseSourceChanged;
+    assert_eq!((r.code(), r.token()), (7, "erase_source_changed"));
+    assert_eq!(FailReason::from_code(7), Some(r));
+}
