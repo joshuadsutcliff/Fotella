@@ -212,17 +212,55 @@ The watcher (P3-I4, behind `notify` per section 16) emits `WatchEvent { root: Ro
 
 | Event | Consumer action |
 |---|---|
-| `Created { path }` | stat, and upsert if `Scanner` would accept it |
-| `Modified { path }` | stat; a changed length or mtime queues a rehash |
-| `Removed { path }` | mark the row missing; never prune while the root is unavailable |
-| `Renamed { from, to }` | `CatalogIndex::move_path(from, to)` |
+| `Created { path }` | stat, and upsert. `watch_admits` accepted the file when it was emitted, so a refused name never arrives; the consumer takes the `Admission` again for the extension |
+| `Modified { path }` | stat; a changed length or mtime queues a rehash; a path with no row is handled as `Created` |
+| `Removed { path }` | delete nothing: the row stays, an absent file is hidden on read (section 17.9), and the next complete pass relinks or prunes it (section 17.4). The path may be a directory. Never prune while the root is unavailable |
+| `Renamed { from, to }` | `watch::apply_rename(index, from, to)`: `File` moved one row, `Directory { rows }` moved the rows under it, `NotIndexed` means upsert `to` if it is a file, `CatalogError::PathAlreadyIndexed` means rescan the root |
 | `RenamedFrom { path }` | an unpaired half: treat as `Removed`; a later scan relinks by content hash |
 | `RenamedTo { path }` | an unpaired half: treat as `Created` |
-| `Overflow` | events were lost: rescan the whole root with the bounded scan of P3-I3 |
-| `RootLost` | the root became unavailable |
-| `RootFound { path }` | the marker reappeared, possibly at a new path: section 8, then rescan |
+| `Overflow` | events were lost: `Library::spawn_rescan_root(id, db, ScanOptions::library_default())`, the bounded scan of P3-I3 over this root only, and no patch-up. A rescan refused with `ScanActive` runs again when the running pass ends, because that pass may have walked past the loss |
+| `RootLost` | the root became unavailable: report it, and prune nothing under it |
+| `RootFound { path }` | the marker reappeared, possibly at a new path: `Library::add_root(path)` (section 8), then as for `Overflow`. The watcher is already armed at `path` |
 
-Never emitted: staging files (section 11), sidecar temporaries `.fotella.ini.<pid>-<n>.tmp`, the root marker `.fotella-root`, and any path inside an excluded or export directory. The single predicate is `is_watch_ignored(name)`.
+`WatchKind::action` returns the row above as a typed `WatchAction`, so the rows have one reading.
+
+Never emitted: staging files (section 11), sidecar temporaries `.fotella.ini.<pid>-<n>.tmp`, the root marker `.fotella-root`, the persisted set of roots `fotella-library.roots` and its temporary, a SQLite index and its companions (`*.sqlite`, `*.sqlite-wal`, `*.sqlite-shm`, `*.sqlite-journal`), and any path inside an excluded directory, an export directory or a nested root.
+
+Amended at P3-I4, because the engine found what the rows did not say. The single name predicate is still `is_watch_ignored(name)`; it gained the library file and the SQLite names, because `--index` can place an index under a root (`crates/fotella-app/src/main.rs:55`) and its write-ahead log would otherwise be sniffed on every write. A name cannot say whether a directory holds an export marker, so the path rule is `is_watch_ignored_path(root, path, options)`, which applies `is_watch_ignored` to every component and adds the directory rules. `ScanOptions` reaches it through `WatchService::new`, and they must be the options that root's scans use. The `Created` and `Modified` rows now say the engine admits first; the `Modified` row's no-row clause exists because an empty `.dat` refused at creation is admitted once it is filled. The `Removed` row said "mark the row missing", and the index has no such state: section 17.9 already hides an absent file on read and section 17.4 reconciles it, so the row now says that. `Renamed` gained directories and its fallbacks, because `move_path` returns `false` for a directory.
+
+| Case the vocabulary has no slot for | Rule |
+|---|---|
+| A directory arrives whole (`Create`, or an unpaired rename target) | it reports nothing for its contents, so the engine walks it under the scan rules and emits one `Created` per admitted file. A walk that hits `DIR_EXPAND_MAX_ENTRIES` (65,536, a guard and not a measured capacity) or finds anything unreadable emits `Overflow` instead of a partial answer |
+| A directory renamed inside the root | one `Renamed { from, to }` carrying the directory paths |
+| A directory removed or moved out | `Removed` or `RenamedFrom` with the directory path; its rows stay, as the row above says |
+| A rename to a name a scan refuses, or to a path already gone | `RenamedFrom { from }` |
+| A rename out of an ignored name, such as a publish from staging | `RenamedTo { to }`, once, whichever events reported it |
+| A rename into an ignored name or an excluded directory | `RenamedFrom { from }` |
+| A remove reported for a file that exists, which FSEvents' sticky flags produce | `Modified`, because the disk decides |
+| A create or modify for a path already gone, a symlink, or a directory's own modify | nothing |
+
+### 9.1 The engine's runtime rules
+
+Added at P3-I4. `watch::WatchService` is the engine; `watch::Translator` is its mapping, with no thread and the time passed in, so all three backends' event shapes are tested on any platform.
+
+| Item | Rule |
+|---|---|
+| Start | `WatchService::start(LibraryRoot)` returns at once; the root's thread makes every filesystem call. A token already running is `WatchError::AlreadyWatching`. A cloned root (section 8) is not started until `pick_root` |
+| When a change is covered | only once `state(id)` is `RootWatchState::Watching`. The gap-covering scan starts after that. See the start cost below |
+| Stop | `stop(id)` sets a flag and returns at once, without joining a thread that may be on a hung mount. Nothing more is queued for that root; what is queued stays readable. Dropping the service stops every root |
+| Threads | one thread and one `notify` watcher per root, so a hung marker read or a slow walk stalls only its own root. Ordering holds within a root, never across, as this section already said |
+| Consumer | a bounded channel, `WATCH_QUEUE_EVENTS` (4,096), read with `try_event` or `recv_timeout`. No callback: the engine never runs consumer code. The consumer's filesystem work is the stat and `Admission` in the rows above, which a frozen event cannot carry and which would be stale if it did |
+| What the engine does so the consumer need not | `lstat` to tell a file from a directory, admission, the ignored-path rule and its marker reads, the disk check that classifies an FSEvents rename half, directory walks, and every root marker read |
+| Backpressure | `notify`'s thread never waits: it `try_send`s to a raw queue, `RAW_QUEUE_EVENTS` (16,384) per root. A root's thread waits for room in the consumer channel. So a slow consumer backs up into the raw queue, the one place events can be lost, where the loss is detected. Both sizes are guards, not measured capacities |
+| Overflow, detected | exactly three signals, never inferred from timing or counts: `Event::need_rescan()` (inotify `Q_OVERFLOW`, FSEvents `MUST_SCAN_SUBDIRS`), an `Err` from the `notify` stream with the root still available, and a failed `try_send` to the raw queue. Adjacent undelivered `Overflow`s are one. One already delivered is never merged with, because its rescan may be over |
+| Overflow on Windows, not detected | `notify` 8.2.1 cannot report it. `handle_event` (`notify-8.2.1/src/windows.rs:331`) ignores `_bytes_written`, so a zero-byte completion decodes an empty buffer and emits nothing, and it has no `ERROR_NOTIFY_ENUM_DIR` arm, so that code takes the unknown-error arm, which logs and unwatches the directory. Read from the source, not observed at runtime. This engine cannot detect either case |
+| Rename pairing | a `From`, or an FSEvents `Any` whose path is absent, holds its place in the root's output order for `RENAME_PAIR_WINDOW` (250 ms); a later event waits behind it, so nothing overtakes. With a tracker (inotify) a pair needs equal trackers, and that tracker's `Both` is not a second event. With none (Windows, FSEvents) a pair is a guess, so it is made only for a rename in place or a move that keeps the name; anything else stays two halves, because a wrong pair would give one photo's identity to another. An `Any` whose path exists also holds, because FSEvents gives no order. Past the window a half goes out unpaired |
+| Root loss | the marker is read every `ROOT_PROBE_INTERVAL` (2 s) and at once on an event touching the root or its marker. `RootLost` is emitted once per outage. Marker absent, unreadable or holding another token is a loss, the rule of section 17.8 |
+| Events for an unavailable root | the watcher is dropped, what was held is discarded and every further report is dropped, including `Overflow`. `RootFound` rescans, so nothing is owed |
+| Root return | while lost the thread reads the marker at the last path, its siblings, each mounted volume from `VolumeSource`, and the last 1 to 4 path components on each volume. One holder is the root. Two holders stay lost: a clone, section 8. It does not search disks, which keeps section 17.8's rule |
+| Re-arm order | arm at the new path, then emit `RootFound`, so the consumer's rescan sees everything after it |
+| A watcher that will not start | `RootLost`, state `ArmFailed { reason }`, and a retry each probe. `RootFound` follows a success. An inotify watch limit lands here, with the root `Available` in `Library::status` |
+| Start cost | one `watch()` call took 17 to 23 s from the Rust test binary on the macOS machine this was written on (four calls: 23.2, 17.2, 17.0, 16.9 s), blocked in `FSEventStreamStart` on its `f2d_register_rpc` to `fseventsd`. A Swift probe with the same flags, path and run-loop scheduling started in 0.00 s. The cause is not established and a bundled app is unmeasured. Hence a start that returns at once, a `Starting` state, and the coverage row above |
 
 ## 10. ScanOptions and ScannedPhoto
 
@@ -245,6 +283,8 @@ Read at P3-I3 with section 17, which keeps that paragraph's meaning and adds to 
 One amendment to what this section froze. The nested root boundary of section 17.1 applies to every walk, so plain `Scanner::scan` with default options, the path `main.rs` still uses, now skips a directory below its start that holds a `.fotella-root` file. A caller of `Scanner::scan` receives no report of what was skipped, because that call returns only the photos; `ScanEnd::nested_roots` reaches the callers of `Scanner::scan_each` and the library scan.
 
 Amended at P3-I3b. `Scanner::scan` still fails on an unreadable entry, as it did when this section froze, because it returns only photos and a skipped entry would be a silent gap. The walk now reads past an unreadable descendant (section 17.1), so `scan` makes that check at the end: a walk that completed with anything in `ScanEnd::unreadable` is `CatalogError::Io` at the first path named there, with no partial list. The callers of `Scanner::scan_each` and the library scan get the list instead.
+
+Amended at P3-I4. No field changed. `ScanOptions` is now also the watcher's path rule, through a `pub(crate)` name check the walk shares. `Scanner::scan_each` also serves the engine's directory walk, with `max_entries` set to `DIR_EXPAND_MAX_ENTRIES` whatever the options say. The library scan's per-root entry is `Library::rescan_root` and `Library::spawn_rescan_root`, section 17's pass over one token's rows; `spawn_rescan_root` returns `LibraryError::RootNotFound` for an unknown token before any thread starts.
 
 ## 11. Staging file name
 
@@ -302,12 +342,14 @@ It never falls back to a copy. A cross-volume rename fails; the staging rule of 
 | sections 5 and 6 | `import::{JOURNAL_MAGIC, JOURNAL_VERSION, MAX_PAYLOAD, Record, encode_header, encode_frame, decode_journal, read_journal, Decoded, TornTail, JournalError, FailReason}` |
 | section 7 | `import::{SourceIdentity, MtimeGranularity, SourceMatch}` |
 | section 8 | `library::{RootId, ROOT_MARKER_NAME}` |
-| section 9 | `watch::{WatchEvent, WatchKind, is_watch_ignored}` |
-| section 10 | `scan::{ScanOptions, ScannedPhoto}`, unchanged |
+| section 9 | `watch::{WatchEvent, WatchKind, WatchAction, WatchKind::action, RenameApplied, apply_rename, is_watch_ignored, is_watch_ignored_path, watch_admits, DIR_EXPAND_MAX_ENTRIES}` |
+| section 9.1 | `watch::{WatchService, RootWatchState, WatchError, ENGINE_TICK, RENAME_PAIR_WINDOW, ROOT_PROBE_INTERVAL, RAW_QUEUE_EVENTS, WATCH_QUEUE_EVENTS}`; test seams `#[doc(hidden)]`: `watch::{Translator, RawSink, RawSource, raw_queue}` |
+| section 10 | `scan::{ScanOptions, ScannedPhoto}`, unchanged; the per-root pass is `library::Library::{rescan_root, spawn_rescan_root}` |
 | section 11 | `import::{ShootId, staging_name, is_staging_name}` |
 | section 12 | `import::{ShootView, shoot_erase_eligible}` |
 | section 13 | `fotella_core::{rename_no_replace, rename_no_replace_with}` |
 | section 17 | `scan::{CancelToken, ScanStop, ScanEnd, Scanner::scan_each, LIBRARY_SCAN_MAX_ENTRIES}`, `library::{Library, LibraryRoot, RootStatus, AddOutcome, LibraryError, ScanProgress, ScanPhase, ScanHandle, RootScanResult, RootScanReport, LibraryScanReport, LIBRARY_FILE_NAME, SCAN_BATCH_PHOTOS, SCAN_PROGRESS_ENTRIES}`, `CatalogIndex::{rebase_root, rebase_or_delete_root, delete_under_root}`; the application seam is `fotella-app`'s `library::AppLibrary` |
+| section 18 | `device::{DeviceInterface, Device, DirectDevice, DirectProtocol, Discovery, DeviceError, DeviceEvent, DeviceMonitor, VolumeSource, OsVolumes, DCIM_DIR_NAME, MOUNT_POLL_INTERVAL}` |
 
 The journal store, `recover`, the platform filesystem detection and `VerifyRead` are P3-I1. The typed form here encodes, decodes and decides; it opens no file for write. At P3-I1 the store is `fotella_catalog::journal::ImportJournal`, the platform calls (file and directory sync, file key, mtime granularity, `VerifyRead`) are `fotella_core::durable`, and `recover` is `fotella-app`'s `import::Importer::recover` (section 4).
 
@@ -325,6 +367,8 @@ Read 2026-11-03 from the crate sources in the local cargo registry and the crate
 | `rfd` | 0.17.2 latest stable | `MIT`, file `LICENSE` | approved for P3-I5 at 0.17.x with default features only | MIT is compatible and needs its notice in the third-party notices. The default Linux backend is `xdg-portal` through `pollster`, with no GTK. The `gtk3` feature links the system GTK3 (LGPL) and is not approved; enabling it needs its own review. Direct dependencies are MIT, Apache-2.0 OR MIT, or Zlib OR Apache-2.0 OR MIT. |
 
 Verify: `grep -m1 '^license' ~/.cargo/registry/src/*/notify-8.2.0/Cargo.toml ~/.cargo/registry/src/*/rfd-0.17.2/Cargo.toml`.
+
+Taken up at P3-I4: `notify = "=8.2.1"` in `crates/fotella-catalog/Cargo.toml` and no other manifest. `CC0-1.0` was already on the `deny.toml` allow list.
 
 ## 17. Bounded scan, cancellation and the persisted library
 
@@ -447,7 +491,7 @@ Duplicate: one row per directory, so adding it again is a success that changes n
 | `TokenMismatch { found }` | another root's marker; a different disk at this mount point | no |
 | `Cloned { paths }` | two rows share this token (section 8) | no, until `pick_root(id, path)` keeps one row |
 
-A non-`Available` root is reported in `RootScanResult::Unavailable`, and nothing under it is pruned. Reopen cannot search disks, so a moved root reports `Absent` until `add_root` is given its new path, or `RootFound` at P3-I4.
+A non-`Available` root is reported in `RootScanResult::Unavailable`, and nothing under it is pruned. Reopen cannot search disks, so a moved root reports `Absent` until `add_root` is given its new path, or until the watcher reports `RootFound` (section 9.1), whose consumer calls `add_root`.
 
 ### 17.9 A scan during an import
 
@@ -467,3 +511,23 @@ Obligations left on the seat owning `crates/fotella-app/src/**`, which this cont
 
 - `Importer` should not run against a root that is `Relocated` or removed while its shoot is open. A rebase leaves journal destinations under the old path, so recovery ends such an entry `failed(io)` and its source survives.
 - `MembershipWrite` remains a read check (row present, under the plan's root directory, hash recorded). It should grow to check that the plan's root is `Available` in the library and the destination is under that root's current path.
+
+## 18. The device interface
+
+Added at P3-I4. Mounted-volume DCIM discovery is the 1.0 camera path, and PTP or MTP returns an explicit unsupported result, the settled input at the head of this contract. `device::DeviceInterface` is the single interface. Everything the operating system answers is behind `device::VolumeSource`, the same shape as `VerifyRead`, so no test needs a real mount.
+
+| Item | Rule |
+|---|---|
+| `VolumeSource` | `mounted_volumes() -> io::Result<Vec<PathBuf>>`, `direct_devices() -> io::Result<Vec<DirectDevice>>`, `mount_parents() -> Vec<PathBuf>` |
+| `OsVolumes` | macOS: the directories in `/Volumes`, not the boot volume's symlink. Linux: `/proc/self/mountinfo` entries under `/media`, `/run/media` and `/mnt`. Windows: `D:` to `Z:` where a stat succeeds. Only the macOS arm has been compiled or run. `cargo check --target x86_64-pc-windows-msvc` stops in the bundled SQLite C build on this machine, and no Linux target is installed, so the other two arms have never been type-checked |
+| `Device` | `MountedVolume { path }` or `Direct(DirectDevice { protocol: Ptp \| Mtp, name })` |
+| `DeviceInterface::devices()` | everything attached now, volumes first; a source failure is `DeviceError::List` |
+| `DeviceInterface::discover(&Device)` | `Result<Discovery, DeviceError>` |
+| `Discovery::Dcim { volume, dcim, folders }` | a directory named `DCIM` directly on the volume, any case, not through a symlink. `folders` is its immediate non-hidden subdirectories, sorted. DCF names are not parsed, so a phone's `Camera` is found as `100CANON` is. An empty `DCIM` is still this result |
+| `Discovery::NoDcim { volume }` | a readable volume with none; a file named `DCIM` does not count |
+| `Discovery::Unsupported { device }` | every `Device::Direct`, reading nothing, through an arm with no platform condition, so it is one result on all three platforms. **It is `Ok`, never an error** |
+| `DeviceError` | real failures only: `List`, `VolumeUnavailable { path }`, `Read { path, source }` |
+| `DeviceInterface::monitor()` | a `DeviceMonitor` on its own thread, with `try_event` and `recv_timeout`, stopped by drop without joining. `DeviceEvent::Attached(Device)` and `Detached(Device)`; what is present at start arrives as `Attached` |
+| Mount notification | the mount list is diffed every `MOUNT_POLL_INTERVAL` (2 s), and a `notify` watch on `mount_parents()` wakes that diff early. The diff is the truth, the wake-up only shortens the wait, and Windows has no wake-up. A list that cannot be read reports nothing, never every device detached |
+| Direct enumeration | `OsVolumes::direct_devices` returns an empty list on every platform, because no platform call enumerates PTP or MTP yet. The unsupported result is reachable through `discover` and a `VolumeSource` that reports one, not yet from a real camera |
+| Not an import source of record | a volume is a place to find `DCIM`. A card is identified per file by section 7, and it is not a root (section 8) |
