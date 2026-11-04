@@ -145,4 +145,29 @@ Each item carries its line in `docs/TODO.md`.
 - User-selectable CPU or GPU execution, and an honest report of which operations ran where (`docs/TODO.md:103`, `:106`).
 - Cancellable operations, and a responsive window during the initial scan (`docs/TODO.md:87-88`).
 
-[claude-code 2026-11-02]
+## Planned for 1.0.1
+
+Required by Josh on 2026-11-03: iOS Live Photos, presented as a short video, a stream of frames, or both.
+
+**What a Live Photo is on disk.** A still (HEIC or JPEG) in the camera roll, paired with a QuickTime `.MOV` holding roughly three seconds of motion and sound. The two share a base file name in DCIM and are linked by Apple's content identifier, a UUID written into each file's maker note. The shared name alone is not a reliable link, because names are reused; the identifier is what proves the pair.
+
+**Why a Live Photo shows nothing today.** Both halves are refused for decode, for two different reasons.
+
+- The still is HEIC, which is recognised and not decoded. The HEIC gate in `docs/licence-gates.md` lists the licence as unverified, with `libheif` carrying LGPL terms, and `heic*` is absent from `Cargo.lock`. The owner of that gate is Phase 7.
+- The `.MOV` is video, and `crates/fotella-video/src/lib.rs` states that a decoder, playback, audio, trim, transcoding and export are not in the crate yet. Video is scoped to Phase 6B at 1.1.
+- Capability is keyed to the extension rather than the detected kind, so a recognised-but-undecodable file currently produces no reason a consumer reads.
+
+So the pair is not half-working today. Neither half displays, and nothing groups them.
+
+**Prerequisites, in order.**
+
+1. HEIC decode, with the licence gate in `docs/licence-gates.md` settled. Without it the still does not display and the feature has no anchor image.
+2. A frame and video decoder for the paired `.MOV`. Note that all three presentations Josh named need this: a short video needs playback, and a stream of frames needs frames extracted from the movie. There is no presentation of the motion that avoids decoding it.
+3. Pairing by content identifier, with the base name as a hint only, so a reused name cannot attach the wrong movie to a still.
+4. A presentation decision, and a statement of what a user sees when the pair is incomplete, which is common: a still whose movie was deleted, or a movie whose still was converted.
+
+**The minimum that could ship at 1.0.1** is the still displayed and the pair recognised and grouped, with the motion indicated and not playable. That is reachable once item 1 lands. The full goal needs item 2, which is the phase 6B video stack.
+
+**Scheduling note.** The 1.0.1 release is currently the packaging release only: Developer ID signing, notarisation, Authenticode and Flatpak, all of which are low risk because they add no runtime surface. Live Photos makes it a media increment and makes it depend on Phase 6B, which the plan scopes to 1.1. Either Live Photos moves to 1.1 and 1.0.1 stays packaging-only, or the video decoder is pulled forward into 1.0.1. This is recorded as an open scheduling decision rather than assumed.
+
+[claude-code 2026-11-03]
