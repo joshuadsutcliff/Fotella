@@ -83,6 +83,16 @@ pub enum CatalogError {
         /// The destination path.
         path: String,
     },
+
+    /// A walk ended early, so [`crate::Scanner::scan`] refuses to return a
+    /// partial list (contract section 10).
+    #[error("scan stopped early ({stop:?}) after {walked} entries")]
+    ScanStopped {
+        /// Why the walk ended.
+        stop: crate::scan::ScanStop,
+        /// Entries walked before it ended.
+        walked: u64,
+    },
 }
 
 impl CatalogError {

@@ -16,12 +16,15 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use walkdir::WalkDir;
 
 use crate::error::{CatalogError, Result};
 use crate::import::is_staging_name;
+use crate::library::ROOT_MARKER_NAME;
 use fotella_image::{DecodeCapability, DetectedKind, MediaKind};
 
 /// Name of the marker file that identifies a fotella export directory.
@@ -106,6 +109,64 @@ fn marker_matches(dir: &Path, name: &str, first_line: &str) -> bool {
     }
 }
 
+/// The library scan's bound on walked entries per root (contract section 17.1).
+/// A guard on a pathological tree, not a measured capacity.
+pub const LIBRARY_SCAN_MAX_ENTRIES: u64 = 10_000_000;
+
+/// A shared cancellation flag (contract section 17.2). Clones share one flag.
+#[derive(Debug, Clone, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    /// A token that is not set.
+    pub fn new() -> Self {
+        CancelToken::default()
+    }
+
+    /// Set the token. Returns at once; a scan stops at its next boundary.
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the token has been set.
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Why a walk ended (contract section 17.1 and 17.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanStop {
+    /// The walk visited everything it was allowed to.
+    Complete,
+    /// A [`CancelToken`] was set. Wins over truncation at the same entry.
+    Cancelled,
+    /// `max_entries` was reached, whether or not another entry exists.
+    Truncated,
+}
+
+/// The result of a streaming walk (contract section 17.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanEnd {
+    /// Why the walk ended.
+    pub stop: ScanStop,
+    /// Entries walked: any type, depth 1 or deeper, past the exclusion filter.
+    pub walked: u64,
+    /// Photos handed to the callback.
+    pub photos: u64,
+    /// Directories not entered because they hold a root marker.
+    pub nested_roots: Vec<PathBuf>,
+}
+
+/// One step of a walk, for the library pass, which reports progress on trees
+/// that hold no photos (contract section 17.5).
+pub(crate) enum WalkEvent {
+    /// An entry was counted; `walked` includes it.
+    Entry { walked: u64 },
+    /// The entry just counted is a photo.
+    Photo(ScannedPhoto),
+}
+
 /// Options controlling an in-place scan.
 #[derive(Debug, Clone)]
 pub struct ScanOptions {
@@ -120,6 +181,11 @@ pub struct ScanOptions {
     /// legacy sidecar is a file, not a directory, so this never hides sidecars
     /// from the sidecar reader; it only prunes dot-directories during scan.
     pub skip_hidden_dirs: bool,
+    /// Checked before each walked entry (contract section 17.2). `None` by
+    /// default.
+    pub cancel: Option<CancelToken>,
+    /// Bound on walked entries (contract section 17.1). `None` by default.
+    pub max_entries: Option<u64>,
 }
 
 impl Default for ScanOptions {
@@ -138,11 +204,22 @@ impl Default for ScanOptions {
             ],
             follow_symlinks: false,
             skip_hidden_dirs: false,
+            cancel: None,
+            max_entries: None,
         }
     }
 }
 
 impl ScanOptions {
+    /// The default options bounded by [`LIBRARY_SCAN_MAX_ENTRIES`], used by the
+    /// library scan (contract section 17.1).
+    pub fn library_default() -> Self {
+        ScanOptions {
+            max_entries: Some(LIBRARY_SCAN_MAX_ENTRIES),
+            ..ScanOptions::default()
+        }
+    }
+
     /// Add a directory name to the exclusion list.
     pub fn exclude(mut self, name: impl Into<String>) -> Self {
         self.excluded_dir_names.push(name.into());
@@ -363,11 +440,68 @@ impl Scanner {
     /// `fotella-exports` is still scanned. Unreadable entries surface as an
     /// error rather than being silently skipped, so a permissions problem is a
     /// finding, not a gap.
+    ///
+    /// A cancelled or truncated walk returns [`CatalogError::ScanStopped`] and
+    /// never a partial list (contract section 10).
     pub fn scan(&self, root: impl AsRef<Path>) -> Result<Vec<ScannedPhoto>> {
-        let root = root.as_ref();
         let mut out = Vec::new();
+        let end = self.scan_each(root, |photo| {
+            out.push(photo);
+            Ok(())
+        })?;
+        match end.stop {
+            ScanStop::Complete => Ok(out),
+            stop => Err(CatalogError::ScanStopped {
+                stop,
+                walked: end.walked,
+            }),
+        }
+    }
 
-        let walker = WalkDir::new(root)
+    /// Walk `root`, handing each photo to `on_photo` with no accumulation
+    /// (contract section 17.1 and 17.2). The same pruning as [`Scanner::scan`]
+    /// applies, and a directory below `root` holding a file named
+    /// [`ROOT_MARKER_NAME`] is not entered and is named in
+    /// [`ScanEnd::nested_roots`]. An error from `on_photo` ends the walk with
+    /// that error.
+    pub fn scan_each<F>(&self, root: impl AsRef<Path>, mut on_photo: F) -> Result<ScanEnd>
+    where
+        F: FnMut(ScannedPhoto) -> Result<()>,
+    {
+        self.walk(root.as_ref(), |event| match event {
+            WalkEvent::Entry { .. } => Ok(()),
+            WalkEvent::Photo(photo) => on_photo(photo),
+        })
+    }
+
+    /// The walk behind [`Scanner::scan_each`], which also reports each counted
+    /// entry.
+    pub(crate) fn walk<F>(&self, root: &Path, mut on_event: F) -> Result<ScanEnd>
+    where
+        F: FnMut(WalkEvent) -> Result<()>,
+    {
+        let cancelled = || {
+            self.options
+                .cancel
+                .as_ref()
+                .is_some_and(CancelToken::is_cancelled)
+        };
+        let mut end = ScanEnd {
+            stop: ScanStop::Complete,
+            walked: 0,
+            photos: 0,
+            nested_roots: Vec::new(),
+        };
+        if cancelled() {
+            end.stop = ScanStop::Cancelled;
+            return Ok(end);
+        }
+        if self.options.max_entries == Some(0) {
+            end.stop = ScanStop::Truncated;
+            return Ok(end);
+        }
+
+        let mut walker = WalkDir::new(root)
             .follow_links(self.options.follow_symlinks)
             .into_iter()
             .filter_entry(|e| {
@@ -384,7 +518,14 @@ impl Scanner {
                 true
             });
 
-        for entry in walker {
+        loop {
+            if cancelled() {
+                end.stop = ScanStop::Cancelled;
+                return Ok(end);
+            }
+            let Some(entry) = walker.next() else {
+                return Ok(end);
+            };
             let entry = entry.map_err(|e| {
                 let path = e
                     .path()
@@ -396,28 +537,54 @@ impl Scanner {
                 }
             })?;
 
-            if !entry.file_type().is_file() {
+            // The start of the walk is not a walked entry (contract 17.1). A
+            // file given as the start is still scanned, as it always was.
+            let counted = entry.depth() > 0;
+            if !counted && entry.file_type().is_dir() {
                 continue;
             }
-            let path = entry.path();
-            let admission = match admit(path) {
-                Some(a) => a,
-                None => continue,
-            };
+            if counted && entry.file_type().is_dir() && holds_root_marker(entry.path()) {
+                end.nested_roots.push(entry.path().to_path_buf());
+                walker.skip_current_dir();
+                continue;
+            }
 
-            let meta = entry.metadata().map_err(|e| match e.into_io_error() {
-                Some(io) => CatalogError::io(path, io),
-                None => CatalogError::io(path, std::io::Error::other("metadata error")),
-            })?;
+            if counted {
+                end.walked += 1;
+                on_event(WalkEvent::Entry { walked: end.walked })?;
+            }
+            if entry.file_type().is_file() {
+                let path = entry.path();
+                if let Some(admission) = admit(path) {
+                    let meta = entry.metadata().map_err(|e| match e.into_io_error() {
+                        Some(io) => CatalogError::io(path, io),
+                        None => CatalogError::io(path, std::io::Error::other("metadata error")),
+                    })?;
+                    end.photos += 1;
+                    on_event(WalkEvent::Photo(ScannedPhoto {
+                        path: path.to_path_buf(),
+                        size: meta.len(),
+                        modified: meta.modified().ok(),
+                        extension: admission.extension,
+                    }))?;
+                }
+            }
 
-            out.push(ScannedPhoto {
-                path: path.to_path_buf(),
-                size: meta.len(),
-                modified: meta.modified().ok(),
-                extension: admission.extension,
-            });
+            // Cancel wins over truncation at the same entry (contract 17.2).
+            if cancelled() {
+                end.stop = ScanStop::Cancelled;
+                return Ok(end);
+            }
+            if counted && self.options.max_entries == Some(end.walked) {
+                end.stop = ScanStop::Truncated;
+                return Ok(end);
+            }
         }
-
-        Ok(out)
     }
+}
+
+/// True when `dir` holds a root marker. Presence alone decides it, whatever the
+/// contents (contract section 17.1); a directory of that name is not a marker.
+fn holds_root_marker(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join(ROOT_MARKER_NAME)).is_ok_and(|m| !m.is_dir())
 }

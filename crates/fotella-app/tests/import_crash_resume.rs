@@ -6,7 +6,9 @@
 //! two-pass recovery convergence, the R2 falsification through the real
 //! uncached read, the verify seam and one destination collision. The crash
 //! section (P3-I2) crashes at every checkpoint and every hit of a full run, and
-//! the matrix sections name each fault row and each row of section 3.
+//! the matrix sections name each fault row and each row of section 3. The library
+//! section (P3-I3, contract section 17) drives every mutation and every row
+//! assertion through the application seam, `AppLibrary`, and its store.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -2500,4 +2502,546 @@ fn replacement_after_a_crash_at_the_parent_sync_is_refused_on_recovery() {
         Checkpoint::SourceParentSync { entry: 1 },
         true,
     );
+}
+
+// Library acceptance (contract section 17). Plan ruling 1: every mutation goes
+// through `AppLibrary` and every row assertion goes through its store. A restart
+// drops the `AppLibrary` and opens it again on the same database path.
+
+use fotella_app::library::AppLibrary;
+use fotella_catalog::{
+    AddOutcome, CancelToken, DurableMetadata, HiddenFilter, LibraryError, LibraryRoot,
+    LibraryScanReport, Query, RootScanResult, RootStatus, ScanEnd, ScanOptions, ScanPhase,
+    ScanStop, LIBRARY_FILE_NAME, ROOT_MARKER_NAME, SCAN_BATCH_PHOTOS,
+};
+
+fn lib_open(fx: &Fx) -> AppLibrary {
+    AppLibrary::open(&fx.db).unwrap()
+}
+
+/// `n` distinct photos directly in `dir`.
+fn lib_photos(dir: &Path, prefix: &str, n: usize) -> Vec<PathBuf> {
+    (0..n)
+        .map(|i| fixtures::write_photo(dir, &format!("{prefix}{i:04}.jpg")).unwrap())
+        .collect()
+}
+
+/// Every row through the store, hidden ones too. `Query` has no limit. Sorted by
+/// path, by the query's default sort.
+fn lib_rows(app: &AppLibrary) -> Vec<PhotoRow> {
+    app.store()
+        .query(&Query {
+            hidden: HiddenFilter::Include,
+            ..Query::default()
+        })
+        .unwrap()
+}
+
+fn lib_add(app: &mut AppLibrary, path: &Path) -> LibraryRoot {
+    match app.add_root(path).unwrap() {
+        AddOutcome::Added(root) => root,
+        other => panic!("expected Added, got {other:?}"),
+    }
+}
+
+fn lib_full_scan(app: &AppLibrary) -> LibraryScanReport {
+    app.scan(ScanOptions::library_default(), |_| {}).unwrap()
+}
+
+/// The end, relink count and pruned paths of the report's root at `at`.
+fn lib_scanned(report: &LibraryScanReport, at: usize) -> (&ScanEnd, usize, &[String]) {
+    match &report.roots[at].result {
+        RootScanResult::Scanned {
+            end,
+            relinked,
+            pruned,
+        } => (end, *relinked, pruned),
+        other => panic!("expected Scanned, got {other:?}"),
+    }
+}
+
+/// Star `photo` through the store, so row comparisons cover a real projection.
+fn lib_star(app: &AppLibrary, photo: &Path) {
+    let change = DurableMetadata {
+        star: Some(true),
+        ..DurableMetadata::default()
+    };
+    app.store().write(photo, &change).unwrap();
+    assert_eq!(
+        app.store().photo(photo).unwrap().unwrap().star,
+        Some(true),
+        "the star must reach the row, or the comparisons below prove less"
+    );
+}
+
+fn lib_roots_file(fx: &Fx) -> PathBuf {
+    fx.db.parent().unwrap().join(LIBRARY_FILE_NAME)
+}
+
+#[test]
+fn library_bounded_scan_stops_at_its_bound() {
+    let fx = Fx::new("lib-bound");
+    let photos = lib_photos(&fx.root, "p", 20);
+    let mut app = lib_open(&fx);
+    lib_add(&mut app, &fx.root);
+
+    let bound = 10;
+    let options = ScanOptions {
+        max_entries: Some(bound),
+        ..ScanOptions::default()
+    };
+    let report = app.scan(options, |_| {}).unwrap();
+    let (end, relinked, pruned) = lib_scanned(&report, 0);
+    assert_eq!(end.stop, ScanStop::Truncated);
+    assert_eq!(end.walked, bound);
+    assert_eq!(relinked, 0);
+    assert!(pruned.is_empty());
+    // The marker and the dest subdir may use two of the ten entries.
+    assert!((8..=bound).contains(&end.photos), "{}", end.photos);
+    let bounded = lib_rows(&app);
+    assert_eq!(bounded.len() as u64, end.photos);
+
+    lib_full_scan(&app);
+    let full = lib_rows(&app);
+    assert_eq!(full.len(), photos.len());
+    for row in &bounded {
+        assert!(full.contains(row), "{} changed", row.path);
+    }
+
+    // A bounded pass prunes nothing, even for a file that is gone.
+    fs::remove_file(&photos[0]).unwrap();
+    let options = ScanOptions {
+        max_entries: Some(1),
+        ..ScanOptions::default()
+    };
+    let report = app.scan(options, |_| {}).unwrap();
+    assert!(lib_scanned(&report, 0).2.is_empty());
+    assert!(app.store().photo(&photos[0]).unwrap().is_some());
+    let report = lib_full_scan(&app);
+    assert_eq!(lib_scanned(&report, 0).2.len(), 1);
+    assert!(app.store().photo(&photos[0]).unwrap().is_none());
+    fx.cleanup();
+}
+
+#[test]
+fn library_cancelled_scan_converges_and_a_second_pass_changes_nothing() {
+    let fx = Fx::new("lib-cancel");
+    let total = SCAN_BATCH_PHOTOS * 2 + 44;
+    lib_photos(&fx.root, "p", total);
+    let mut app = lib_open(&fx);
+    lib_add(&mut app, &fx.root);
+
+    // A token set before the pass commits nothing.
+    let early = CancelToken::new();
+    early.cancel();
+    let options = ScanOptions {
+        cancel: Some(early),
+        ..ScanOptions::library_default()
+    };
+    let report = app.scan(options, |_| {}).unwrap();
+    let (end, _, _) = lib_scanned(&report, 0);
+    assert_eq!(end.stop, ScanStop::Cancelled);
+    assert_eq!(end.walked, 0);
+    assert!(lib_rows(&app).is_empty());
+
+    // Cancel from the first report that counts a commit, never on a timer.
+    let token = CancelToken::new();
+    let options = ScanOptions {
+        cancel: Some(token.clone()),
+        ..ScanOptions::library_default()
+    };
+    let report = app
+        .scan(options, |p| {
+            if p.committed > 0 {
+                token.cancel();
+            }
+        })
+        .unwrap();
+    let (end, relinked, pruned) = lib_scanned(&report, 0);
+    assert_eq!(end.stop, ScanStop::Cancelled);
+    assert_eq!(relinked, 0);
+    assert!(pruned.is_empty());
+    let committed = lib_rows(&app);
+    assert_eq!(
+        committed.len(),
+        SCAN_BATCH_PHOTOS,
+        "one whole batch, and no photo beyond it"
+    );
+    let starred = PathBuf::from(&committed[0].path);
+    lib_star(&app, &starred);
+    let committed = lib_rows(&app);
+
+    lib_full_scan(&app);
+    let first = lib_rows(&app);
+    assert_eq!(first.len(), total);
+    for row in &committed {
+        assert!(
+            first.contains(row),
+            "{} changed across a complete pass",
+            row.path
+        );
+    }
+
+    lib_full_scan(&app);
+    assert_eq!(lib_rows(&app), first, "a further pass moved a row");
+    fx.cleanup();
+}
+
+#[test]
+fn library_multi_root_library_survives_a_restart() {
+    let fx = Fx::new("lib-restart");
+    let second = fx.base.join("second");
+    fs::create_dir_all(&second).unwrap();
+    let photos = lib_photos(&fx.root, "a", 3);
+    lib_photos(&second, "b", 2);
+    let mut app = lib_open(&fx);
+    lib_add(&mut app, &fx.root);
+    lib_add(&mut app, &second);
+    lib_full_scan(&app);
+    lib_star(&app, &photos[0]);
+    let roots = app.roots().to_vec();
+    let rows = lib_rows(&app);
+    assert_eq!(rows.len(), 5);
+    drop(app);
+
+    let app = lib_open(&fx);
+    assert_eq!(app.roots(), roots.as_slice());
+    assert_eq!(app.roots()[0].path, fx.root);
+    assert_eq!(app.roots()[1].path, second);
+    for root in app.roots() {
+        assert_eq!(app.status(root), RootStatus::Available);
+    }
+    assert_eq!(lib_rows(&app), rows);
+    fx.cleanup();
+}
+
+#[test]
+fn library_root_absent_on_reopen_is_reported_and_its_rows_kept() {
+    let fx = Fx::new("lib-absent");
+    let second = fx.base.join("second");
+    fs::create_dir_all(&second).unwrap();
+    let gone = lib_photos(&fx.root, "a", 3);
+    lib_photos(&second, "b", 2);
+    let mut app = lib_open(&fx);
+    lib_add(&mut app, &fx.root);
+    lib_add(&mut app, &second);
+    lib_full_scan(&app);
+    let rows = lib_rows(&app);
+    let file = fs::read(lib_roots_file(&fx)).unwrap();
+    drop(app);
+
+    // The absent root comes first, so the other root scanning proves a later
+    // root still runs.
+    fs::rename(&fx.root, fx.base.join("away")).unwrap();
+    let added = lib_photos(&second, "c", 1);
+    let app = lib_open(&fx);
+    assert_eq!(app.status(&app.roots()[0]), RootStatus::Absent);
+    assert_eq!(app.status(&app.roots()[1]), RootStatus::Available);
+
+    let report = lib_full_scan(&app);
+    assert_eq!(
+        report.roots[0].result,
+        RootScanResult::Unavailable(RootStatus::Absent)
+    );
+    let (end, _, pruned) = lib_scanned(&report, 1);
+    assert_eq!(end.stop, ScanStop::Complete);
+    assert!(pruned.is_empty());
+    assert!(app.store().photo(&added[0]).unwrap().is_some());
+    for photo in &gone {
+        assert!(app.store().photo(photo).unwrap().is_some());
+    }
+    let now = lib_rows(&app);
+    assert_eq!(now.len(), rows.len() + 1);
+    for row in &rows {
+        assert!(now.contains(row), "{} changed", row.path);
+    }
+    assert_eq!(fs::read(lib_roots_file(&fx)).unwrap(), file);
+    drop(app);
+    assert_eq!(lib_open(&fx).roots().len(), 2);
+    fx.cleanup();
+}
+
+#[test]
+fn library_duplicate_root_is_already_present_and_writes_nothing() {
+    let fx = Fx::new("lib-duplicate");
+    lib_photos(&fx.root, "a", 3);
+    let mut app = lib_open(&fx);
+    let root = lib_add(&mut app, &fx.root);
+    lib_full_scan(&app);
+    let rows = lib_rows(&app);
+    let file = fs::read(lib_roots_file(&fx)).unwrap();
+    let marker = fs::read(fx.root.join(ROOT_MARKER_NAME)).unwrap();
+
+    assert_eq!(
+        app.add_root(&fx.root).unwrap(),
+        AddOutcome::AlreadyPresent(root)
+    );
+    assert_eq!(fs::read(lib_roots_file(&fx)).unwrap(), file);
+    assert_eq!(fs::read(fx.root.join(ROOT_MARKER_NAME)).unwrap(), marker);
+    assert_eq!(app.roots().len(), 1);
+    assert_eq!(lib_rows(&app), rows);
+    fx.cleanup();
+}
+
+#[test]
+fn library_nested_root_is_refused_both_ways() {
+    let fx = Fx::new("lib-nested");
+    let mut app = lib_open(&fx);
+    lib_add(&mut app, &fx.root);
+    let roots = app.roots().to_vec();
+
+    match app.add_root(&fx.dest) {
+        Err(LibraryError::NestedRoot { inner, outer }) => {
+            assert_eq!(inner, fx.dest);
+            assert_eq!(outer, fx.root);
+        }
+        other => panic!("expected NestedRoot for the child, got {other:?}"),
+    }
+    match app.add_root(&fx.base) {
+        Err(LibraryError::NestedRoot { inner, outer }) => {
+            assert_eq!(inner, fx.root);
+            assert_eq!(outer, fx.base);
+        }
+        other => panic!("expected NestedRoot for the parent, got {other:?}"),
+    }
+    assert!(!fx.dest.join(ROOT_MARKER_NAME).exists());
+    assert!(!fx.base.join(ROOT_MARKER_NAME).exists());
+    assert_eq!(app.roots(), roots.as_slice());
+
+    // A directory marked before the scan is not entered by the outer root.
+    let marked = fx.root.join("marked");
+    fs::create_dir_all(&marked).unwrap();
+    let token = RootId::parse("fr-fedcba9876543210").unwrap();
+    fs::write(marked.join(ROOT_MARKER_NAME), token.marker_contents()).unwrap();
+    let inside = fixtures::write_photo(&marked, "inside.jpg").unwrap();
+    let outside = fixtures::write_photo(&fx.root, "outside.jpg").unwrap();
+
+    let report = lib_full_scan(&app);
+    let (end, _, _) = lib_scanned(&report, 0);
+    assert_eq!(end.stop, ScanStop::Complete);
+    assert_eq!(end.nested_roots, vec![marked.clone()]);
+    assert!(app.store().photo(&inside).unwrap().is_none());
+    assert!(app.store().photo(&outside).unwrap().is_some());
+    assert_eq!(lib_rows(&app).len(), 1);
+    fx.cleanup();
+}
+
+#[test]
+fn library_moved_root_rebases_rows_keeping_ids() {
+    let fx = Fx::new("lib-moved");
+    let photos = lib_photos(&fx.root, "a", 4);
+    // One photo comes in through the importer, so its row has a real content
+    // hash; a plain scan sets none.
+    let imported = {
+        let sources = fx.sources(&["imp.jpg"]);
+        let mut imp = fx.importer();
+        imp.run(&fx.plan(sources)).unwrap();
+        fx.dest.join("imp.jpg")
+    };
+    let mut app = lib_open(&fx);
+    let root = lib_add(&mut app, &fx.root);
+    lib_full_scan(&app);
+    lib_star(&app, &photos[0]);
+    let hash_before = app
+        .store()
+        .photo(&imported)
+        .unwrap()
+        .unwrap()
+        .content_hash
+        .clone();
+    assert!(hash_before.is_some(), "the imported row must carry a hash");
+    let before = lib_rows(&app);
+    assert_eq!(before.len(), photos.len() + 1);
+    drop(app);
+
+    let moved = fx.base.join("moved");
+    fs::rename(&fx.root, &moved).unwrap();
+    let mut app = lib_open(&fx);
+    assert_eq!(app.status(&root), RootStatus::Absent);
+
+    match app.add_root(&moved).unwrap() {
+        AddOutcome::Relocated { root: row, from } => {
+            assert_eq!(from, fx.root);
+            assert_eq!(row.id, root.id);
+            assert_eq!(row.path, moved);
+        }
+        other => panic!("expected Relocated, got {other:?}"),
+    }
+    let row = app.roots()[0].clone();
+    assert_eq!(app.status(&row), RootStatus::Available);
+
+    for old in &before {
+        let old_path = PathBuf::from(&old.path);
+        assert!(
+            app.store().photo(&old_path).unwrap().is_none(),
+            "{} still at the old path",
+            old.path
+        );
+        let new_path = moved.join(old_path.strip_prefix(&fx.root).unwrap());
+        let new = app.store().photo(&new_path).unwrap().unwrap();
+        let expected = PhotoRow {
+            path: new_path.to_string_lossy().into_owned(),
+            ..old.clone()
+        };
+        assert_eq!(new, expected, "id, hash and projections must carry over");
+    }
+    let imported_new = moved.join(imported.strip_prefix(&fx.root).unwrap());
+    let moved_hash = app
+        .store()
+        .photo(&imported_new)
+        .unwrap()
+        .unwrap()
+        .content_hash;
+    assert_eq!(
+        moved_hash, hash_before,
+        "the content hash must survive the move"
+    );
+
+    let after = lib_rows(&app);
+    let report = lib_full_scan(&app);
+    let (end, relinked, pruned) = lib_scanned(&report, 0);
+    assert_eq!(end.stop, ScanStop::Complete);
+    assert_eq!(relinked, 0);
+    assert!(pruned.is_empty());
+    assert_eq!(lib_rows(&app), after, "the following scan moved a row");
+    fx.cleanup();
+}
+
+#[test]
+fn library_spawned_scan_uses_its_own_connection_and_rows_reach_the_store() {
+    let fx = Fx::new("lib-spawn");
+    let photos = lib_photos(&fx.root, "a", 3);
+    let mut app = lib_open(&fx);
+    lib_add(&mut app, &fx.root);
+    let report = app
+        .spawn_scan(ScanOptions::library_default())
+        .join()
+        .unwrap();
+    assert_eq!(lib_scanned(&report, 0).0.stop, ScanStop::Complete);
+    for photo in &photos {
+        assert!(app.store().photo(photo).unwrap().is_some());
+    }
+    fx.cleanup();
+}
+
+#[test]
+fn library_removed_root_forgets_rows_and_keeps_files() {
+    let fx = Fx::new("lib-remove");
+    let photos = lib_photos(&fx.root, "a", 3);
+    let mut app = lib_open(&fx);
+    let root = lib_add(&mut app, &fx.root);
+    lib_full_scan(&app);
+
+    assert_eq!(app.remove_root(&root.id).unwrap().len(), photos.len());
+    assert!(app.roots().is_empty());
+    assert!(lib_rows(&app).is_empty());
+    assert!(photos.iter().all(|p| p.exists()));
+    assert!(fx.root.join(ROOT_MARKER_NAME).exists());
+    drop(app);
+    assert!(lib_open(&fx).roots().is_empty());
+    fx.cleanup();
+}
+
+#[test]
+fn library_cloned_root_is_unavailable_until_a_pick_keeps_one() {
+    let fx = Fx::new("lib-clone");
+    let photos = lib_photos(&fx.root, "a", 3);
+    let mut app = lib_open(&fx);
+    let root = lib_add(&mut app, &fx.root);
+    lib_full_scan(&app);
+    let before = lib_rows(&app);
+
+    let clone = fx.base.join("clone");
+    fs::create_dir_all(&clone).unwrap();
+    fs::copy(fx.root.join(ROOT_MARKER_NAME), clone.join(ROOT_MARKER_NAME)).unwrap();
+    for photo in &photos {
+        fs::copy(photo, clone.join(photo.file_name().unwrap())).unwrap();
+    }
+    match app.add_root(&clone).unwrap() {
+        AddOutcome::Cloned { other, .. } => assert_eq!(other, fx.root),
+        other => panic!("expected Cloned, got {other:?}"),
+    }
+    assert!(matches!(app.status(&root), RootStatus::Cloned { .. }));
+    let report = lib_full_scan(&app);
+    for line in &report.roots {
+        assert!(matches!(
+            line.result,
+            RootScanResult::Unavailable(RootStatus::Cloned { .. })
+        ));
+    }
+    assert_eq!(lib_rows(&app), before);
+
+    let kept = app.pick_root(&root.id, &clone).unwrap();
+    assert_eq!(kept.path, clone);
+    assert_eq!(app.roots().len(), 1);
+    assert_eq!(app.status(&kept), RootStatus::Available);
+    for old in &before {
+        let name = PathBuf::from(&old.path);
+        let new = app
+            .store()
+            .photo(&clone.join(name.file_name().unwrap()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(new.id, old.id);
+        assert!(app.store().photo(&name).unwrap().is_none());
+    }
+    fx.cleanup();
+}
+
+#[test]
+fn library_marker_lost_mid_pass_writes_nothing() {
+    // Moment 1 is before the relink transaction (a rename is owed), moment 2 is
+    // before the delete transaction (a deleted file is owed).
+    for moment in [1, 2] {
+        let fx = Fx::new(&format!("lib-marker-lost-{moment}"));
+        let photos = lib_photos(&fx.root, "a", 2);
+        let mut app = lib_open(&fx);
+        lib_add(&mut app, &fx.root);
+        lib_full_scan(&app);
+        let before = lib_rows(&app);
+        if moment == 1 {
+            let sub = fx.root.join("sub");
+            fs::create_dir_all(&sub).unwrap();
+            fs::rename(&photos[0], sub.join(photos[0].file_name().unwrap())).unwrap();
+        } else {
+            fs::remove_file(&photos[0]).unwrap();
+        }
+        let marker = fx.root.join(ROOT_MARKER_NAME);
+        let mut reconciles = 0;
+        let report = app
+            .scan(ScanOptions::library_default(), |p| {
+                if p.phase == ScanPhase::Reconciling {
+                    reconciles += 1;
+                    if reconciles == moment {
+                        fs::remove_file(&marker).unwrap();
+                    }
+                }
+            })
+            .unwrap();
+        match &report.roots[0].result {
+            RootScanResult::Failed(text) => assert!(text.contains("unavailable"), "{text}"),
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        assert_eq!(lib_rows(&app), before, "moment {moment} wrote rows");
+        fx.cleanup();
+    }
+}
+
+#[test]
+fn library_damaged_roots_file_is_refused_not_read_as_empty() {
+    let fx = Fx::new("lib-damaged");
+    let mut app = lib_open(&fx);
+    lib_add(&mut app, &fx.root);
+    drop(app);
+
+    let mut bad = fs::read(lib_roots_file(&fx)).unwrap();
+    bad[5] ^= 0x01;
+    fs::write(lib_roots_file(&fx), &bad).unwrap();
+    match AppLibrary::open(&fx.db) {
+        Err(LibraryError::Corrupt { .. }) => {}
+        Err(other) => panic!("expected Corrupt, got {other:?}"),
+        Ok(_) => panic!("a damaged roots file was opened"),
+    }
+    assert_eq!(fs::read(lib_roots_file(&fx)).unwrap(), bad);
+    fx.cleanup();
 }

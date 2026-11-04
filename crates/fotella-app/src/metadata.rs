@@ -169,6 +169,12 @@ impl SidecarMetadata {
         self.index.into_inner().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Run `f` on the store's one connection.
+    #[allow(dead_code)] // used by the library test seam, not the binary
+    pub fn with_index<R>(&self, f: impl FnOnce(&mut CatalogIndex) -> R) -> R {
+        f(&mut self.lock())
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, CatalogIndex> {
         self.index.lock().unwrap_or_else(|e| e.into_inner())
     }

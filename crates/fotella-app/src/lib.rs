@@ -31,6 +31,9 @@ pub mod fixtures;
 pub mod import;
 #[cfg(not(any(test, doctest)))]
 #[doc(hidden)]
+pub mod library;
+#[cfg(not(any(test, doctest)))]
+#[doc(hidden)]
 pub mod metadata;
 #[cfg(not(any(test, doctest)))]
 #[doc(hidden)]

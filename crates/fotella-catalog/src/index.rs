@@ -27,12 +27,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::authority::DurableMetadata;
 use crate::error::{CatalogError, Result};
 use crate::hash::{hash_file, ContentHash};
-use crate::scan::ScannedPhoto;
+use crate::scan::{CancelToken, ScannedPhoto};
 
 /// The schema version this build creates and understands.
 pub const SCHEMA_VERSION: i32 = 2;
@@ -559,27 +559,12 @@ impl CatalogIndex {
             .iter()
             .map(|p| p.path.to_string_lossy().into_owned())
             .collect();
-        struct Vanished {
-            id: i64,
-            path: String,
-            file_name: Option<String>,
-            size: i64,
-            hash: Option<String>,
-        }
         let mut indexed = HashSet::new();
         let mut vanished = Vec::new();
         {
             let mut stmt =
                 tx.prepare("SELECT id, path, file_name, size, content_hash FROM photos")?;
-            let rows = stmt.query_map([], |r| {
-                Ok(Vanished {
-                    id: r.get(0)?,
-                    path: r.get(1)?,
-                    file_name: r.get(2)?,
-                    size: r.get(3)?,
-                    hash: r.get(4)?,
-                })
-            })?;
+            let rows = stmt.query_map([], read_candidate)?;
             for row in rows {
                 let row = row?;
                 indexed.insert(row.path.clone());
@@ -588,68 +573,264 @@ impl CatalogIndex {
                 }
             }
         }
-        // (new path, scanned photo, matched row id, hash)
-        let mut plans: Vec<(String, &ScannedPhoto, i64, ContentHash)> = Vec::new();
-        for p in scanned {
-            let new_path = p.path.to_string_lossy().into_owned();
-            if indexed.contains(&new_path) {
-                continue;
-            }
-            let (name, _) = split_path(&new_path);
-            let candidates: Vec<&Vanished> = vanished
-                .iter()
-                .filter(|v| v.file_name == name && v.size == p.size as i64)
-                .collect();
-            if candidates.is_empty() {
-                continue;
-            }
-            let hashed: Vec<&&Vanished> = candidates.iter().filter(|v| v.hash.is_some()).collect();
-            if hashed.is_empty() {
-                report.unconfirmed.push(new_path);
-                continue;
-            }
-            let Ok(h) = hash_file(&p.path) else {
-                report.unconfirmed.push(new_path);
-                continue;
-            };
-            let matches: Vec<i64> = hashed
-                .iter()
-                .filter(|v| v.hash.as_deref() == Some(h.as_str()))
-                .map(|v| v.id)
-                .collect();
-            match matches.len() {
-                0 if hashed.len() < candidates.len() => report.unconfirmed.push(new_path),
-                0 => {}
-                1 => plans.push((new_path, p, matches[0], h)),
-                _ => report.ambiguous.push(new_path),
-            }
-        }
-        let mut claims: HashMap<i64, usize> = HashMap::new();
-        for (_, _, id, _) in &plans {
-            *claims.entry(*id).or_default() += 1;
-        }
-        for (new_path, p, id, _) in plans {
-            if claims[&id] > 1 {
-                report.ambiguous.push(new_path);
-                continue;
-            }
+        let plans = plan_relink(scanned, &indexed, &vanished, None, &mut report)
+            .expect("no cancel token was passed");
+        for plan in plans {
             let old = vanished
                 .iter()
-                .find(|v| v.id == id)
+                .find(|v| v.id == plan.id)
                 .map(|v| v.path.clone())
                 .unwrap_or_default();
-            let (file_name, folder) = split_path(&new_path);
-            let mtime = p.modified.and_then(system_time_to_unix);
-            tx.execute(
-                "UPDATE photos SET path = ?1, file_name = ?2, folder = ?3, mtime_unix = ?4,
-                     hash_size = ?5, hash_mtime_unix = ?4
-                 WHERE id = ?6",
-                rusqlite::params![new_path, file_name, folder, mtime, p.size as i64, id],
-            )?;
-            report.relinked.push((old, new_path));
+            apply_relink(&tx, &plan)?;
+            report.relinked.push((old, plan.new_path));
         }
         tx.commit()?;
         Ok(report)
+    }
+
+    /// Rewrite every row under `old` to the same place under `new`, in one
+    /// transaction, keeping ids, hashes and projections and updating `file_name`
+    /// and `folder` (contract section 17.7). Returns the number of rows moved. A
+    /// destination already indexed is [`CatalogError::PathAlreadyIndexed`] and
+    /// rolls the whole rebase back. "Under" is [`Path::starts_with`] on
+    /// components (contract section 17.4).
+    pub fn rebase_root(&mut self, old: &Path, new: &Path) -> Result<usize> {
+        if old == new {
+            return Ok(0);
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let rows = rows_under(&tx, old)?;
+        let mut moves = Vec::with_capacity(rows.len());
+        {
+            let mut taken = tx.prepare("SELECT 1 FROM photos WHERE path = ?1")?;
+            for (id, path) in &rows {
+                let dest = rebased(path, old, new);
+                // A destination under `old` is itself moving, so it frees up.
+                if !is_under(&dest, old) && taken.exists([&dest])? {
+                    return Err(CatalogError::PathAlreadyIndexed { path: dest });
+                }
+                moves.push((*id, dest));
+            }
+            // Two steps, so a chain of renames inside one tree cannot trip the
+            // UNIQUE constraint on a row that is about to move out of the way.
+            let mut park = tx.prepare("UPDATE photos SET path = ?1 WHERE id = ?2")?;
+            for (id, _) in &moves {
+                park.execute((format!("\0rebase:{id}"), id))?;
+            }
+            let mut place = tx.prepare(
+                "UPDATE photos SET path = ?1, file_name = ?2, folder = ?3 WHERE id = ?4",
+            )?;
+            for (id, dest) in &moves {
+                let (file_name, folder) = split_path(dest);
+                place
+                    .execute((dest, file_name, folder, id))
+                    .map_err(|e| unique_as_taken(e, dest))?;
+            }
+        }
+        tx.commit()?;
+        Ok(moves.len())
+    }
+
+    /// Delete every row under `root` in one transaction and return their paths
+    /// (contract section 17.7). Keywords and albums go with them by cascade. No
+    /// file is touched. Matching is as in [`CatalogIndex::rebase_root`].
+    pub fn delete_under_root(&mut self, root: &Path) -> Result<Vec<String>> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let rows = rows_under(&tx, root)?;
+        {
+            let mut delete = tx.prepare("DELETE FROM photos WHERE id = ?1")?;
+            for (id, _) in &rows {
+                delete.execute([id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(rows.into_iter().map(|(_, path)| path).collect())
+    }
+
+    /// Start a library pass: an empty table of the paths it walks, on this
+    /// connection only, with no schema change (contract section 17.4).
+    pub(crate) fn begin_scan_pass(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS scan_walked(path TEXT PRIMARY KEY);
+             DELETE FROM temp.scan_walked;",
+        )?;
+        Ok(())
+    }
+
+    /// Commit one batch of a pass in one transaction and return the photos
+    /// deferred from it (contract section 17.3 and 17.4 step 1): a path new to
+    /// the index whose `(file_name, size)` equals a row under `root`. Every path
+    /// is recorded as walked, deferred or not.
+    pub(crate) fn commit_scan_batch(
+        &mut self,
+        root: &Path,
+        batch: &[ScannedPhoto],
+    ) -> Result<Vec<ScannedPhoto>> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut deferred = Vec::new();
+        {
+            let mut walked =
+                tx.prepare("INSERT OR IGNORE INTO temp.scan_walked(path) VALUES (?1)")?;
+            let mut known = tx.prepare("SELECT 1 FROM photos WHERE path = ?1")?;
+            let mut twins = tx.prepare(
+                "SELECT path FROM photos WHERE file_name = ?1 AND size = ?2 AND path <> ?3",
+            )?;
+            let mut upsert = tx.prepare(UPSERT_SQL)?;
+            for photo in batch {
+                let path = photo.path.to_string_lossy();
+                walked.execute([path.as_ref()])?;
+                if !known.exists([path.as_ref()])? {
+                    let (name, _) = split_path(&path);
+                    let rows = twins.query_map(
+                        rusqlite::params![name, photo.size as i64, path.as_ref()],
+                        |r| r.get::<_, String>(0),
+                    )?;
+                    let mut collides = false;
+                    for row in rows {
+                        if is_under(&row?, root) {
+                            collides = true;
+                            break;
+                        }
+                    }
+                    if collides {
+                        deferred.push(photo.clone());
+                        continue;
+                    }
+                }
+                execute_upsert(&mut upsert, photo)?;
+            }
+        }
+        tx.commit()?;
+        Ok(deferred)
+    }
+
+    /// The rows under `root` this pass did not walk, read outside any write
+    /// transaction (contract section 17.4 step 3).
+    pub(crate) fn unwalked_rows(&self, root: &Path) -> Result<Vec<RelinkCandidate>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, path, file_name, size, content_hash FROM photos
+             WHERE path NOT IN (SELECT path FROM temp.scan_walked)",
+        )?;
+        let rows = stmt.query_map([], read_candidate)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let row = row?;
+            if is_under(&row.path, root) {
+                out.push(row);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Relink `deferred` against `vanished`, rows of this root that were not
+    /// walked and whose file is absent, then upsert the deferred paths left over
+    /// (contract section 17.4 step 2). Files are hashed before the write
+    /// transaction opens. Returns `None`, with nothing written, when `cancel` is
+    /// set during the hashing. `root_ok` re-reads the marker inside the
+    /// transaction; a changed marker is [`CatalogError::RootUnavailable`].
+    pub(crate) fn relink_deferred(
+        &mut self,
+        root: &Path,
+        deferred: &[ScannedPhoto],
+        vanished: &[RelinkCandidate],
+        cancel: Option<&CancelToken>,
+        root_ok: &dyn Fn() -> bool,
+    ) -> Result<Option<RelinkReport>> {
+        let mut report = RelinkReport::default();
+        let mut indexed = HashSet::new();
+        for photo in deferred {
+            if self.id_for(&photo.path)?.is_some() {
+                indexed.insert(photo.path.to_string_lossy().into_owned());
+            }
+        }
+        let Some(plans) = plan_relink(deferred, &indexed, vanished, cancel, &mut report) else {
+            return Ok(None);
+        };
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Ok(None);
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !root_ok() {
+            return Err(CatalogError::RootUnavailable {
+                root: root.to_path_buf(),
+            });
+        }
+        let mut relinked = HashSet::new();
+        for plan in &plans {
+            let Some(old) = vanished.iter().find(|v| v.id == plan.id) else {
+                continue;
+            };
+            // The plan was made outside this transaction, so confirm it. A row
+            // that moved, a path now taken or a file that came back all leave
+            // the deferred path to the plain upsert below.
+            let current: Option<String> = tx
+                .query_row("SELECT path FROM photos WHERE id = ?1", [plan.id], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            let taken: bool = tx
+                .prepare_cached("SELECT 1 FROM photos WHERE path = ?1")?
+                .exists([&plan.new_path])?;
+            if current.as_deref() != Some(old.path.as_str()) || taken || !file_absent(&old.path) {
+                report.unconfirmed.push(plan.new_path.clone());
+                continue;
+            }
+            apply_relink(&tx, plan)?;
+            relinked.insert(plan.new_path.clone());
+            report
+                .relinked
+                .push((old.path.clone(), plan.new_path.clone()));
+        }
+        {
+            let mut upsert = tx.prepare(UPSERT_SQL)?;
+            for photo in deferred {
+                if !relinked.contains(photo.path.to_string_lossy().as_ref()) {
+                    execute_upsert(&mut upsert, photo)?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(Some(report))
+    }
+
+    /// Delete `doomed` in one transaction, after `root_ok` re-read the marker
+    /// inside it, re-statting each row immediately before its delete so a file
+    /// that reappeared is kept (contract section 17.4 step 3). Returns the paths
+    /// deleted. A changed marker is [`CatalogError::RootUnavailable`] with
+    /// nothing deleted.
+    pub(crate) fn prune_doomed(
+        &mut self,
+        root: &Path,
+        doomed: &[String],
+        root_ok: &dyn Fn() -> bool,
+    ) -> Result<Vec<String>> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !root_ok() {
+            return Err(CatalogError::RootUnavailable {
+                root: root.to_path_buf(),
+            });
+        }
+        let mut pruned = Vec::new();
+        {
+            let mut delete = tx.prepare("DELETE FROM photos WHERE path = ?1")?;
+            for path in doomed {
+                if file_absent(path) && delete.execute([path])? > 0 {
+                    pruned.push(path.clone());
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(pruned)
     }
 
     /// Up to `limit` rows with no cached hash, ordered by id.
@@ -741,6 +922,172 @@ impl CatalogIndex {
         }
         groups.sort();
         Ok(groups)
+    }
+}
+
+/// A row that may be relinked: not walked, or not in the scanned set.
+pub(crate) struct RelinkCandidate {
+    pub(crate) id: i64,
+    pub(crate) path: String,
+    file_name: Option<String>,
+    size: i64,
+    hash: Option<String>,
+}
+
+fn read_candidate(r: &rusqlite::Row<'_>) -> rusqlite::Result<RelinkCandidate> {
+    Ok(RelinkCandidate {
+        id: r.get(0)?,
+        path: r.get(1)?,
+        file_name: r.get(2)?,
+        size: r.get(3)?,
+        hash: r.get(4)?,
+    })
+}
+
+/// One confirmed pairing of a new path with a vanished row.
+struct RelinkPlan<'a> {
+    new_path: String,
+    photo: &'a ScannedPhoto,
+    id: i64,
+}
+
+/// Pair `scanned` with `vanished` under the rules of
+/// [`CatalogIndex::relink_scanned`], hashing as needed. Writes nothing. Returns
+/// `None` when `cancel` is set before a photo is considered.
+fn plan_relink<'a>(
+    scanned: &'a [ScannedPhoto],
+    indexed: &HashSet<String>,
+    vanished: &[RelinkCandidate],
+    cancel: Option<&CancelToken>,
+    report: &mut RelinkReport,
+) -> Option<Vec<RelinkPlan<'a>>> {
+    let mut plans: Vec<RelinkPlan<'a>> = Vec::new();
+    for p in scanned {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return None;
+        }
+        let new_path = p.path.to_string_lossy().into_owned();
+        if indexed.contains(&new_path) {
+            continue;
+        }
+        let (name, _) = split_path(&new_path);
+        let candidates: Vec<&RelinkCandidate> = vanished
+            .iter()
+            .filter(|v| v.file_name == name && v.size == p.size as i64)
+            .collect();
+        if candidates.is_empty() {
+            continue;
+        }
+        let hashed: Vec<&&RelinkCandidate> =
+            candidates.iter().filter(|v| v.hash.is_some()).collect();
+        if hashed.is_empty() {
+            report.unconfirmed.push(new_path);
+            continue;
+        }
+        let Ok(h) = hash_file(&p.path) else {
+            report.unconfirmed.push(new_path);
+            continue;
+        };
+        let matches: Vec<i64> = hashed
+            .iter()
+            .filter(|v| v.hash.as_deref() == Some(h.as_str()))
+            .map(|v| v.id)
+            .collect();
+        match matches.len() {
+            0 if hashed.len() < candidates.len() => report.unconfirmed.push(new_path),
+            0 => {}
+            1 => plans.push(RelinkPlan {
+                new_path,
+                photo: p,
+                id: matches[0],
+            }),
+            _ => report.ambiguous.push(new_path),
+        }
+    }
+    let mut claims: HashMap<i64, usize> = HashMap::new();
+    for plan in &plans {
+        *claims.entry(plan.id).or_default() += 1;
+    }
+    let (plans, contested): (Vec<_>, Vec<_>) = plans.into_iter().partition(|p| claims[&p.id] == 1);
+    report
+        .ambiguous
+        .extend(contested.into_iter().map(|p| p.new_path));
+    Some(plans)
+}
+
+/// Point the planned row at its new path, keeping its id.
+fn apply_relink(tx: &Transaction, plan: &RelinkPlan<'_>) -> Result<()> {
+    let (file_name, folder) = split_path(&plan.new_path);
+    let mtime = plan.photo.modified.and_then(system_time_to_unix);
+    tx.execute(
+        "UPDATE photos SET path = ?1, file_name = ?2, folder = ?3, mtime_unix = ?4,
+             hash_size = ?5, hash_mtime_unix = ?4
+         WHERE id = ?6",
+        rusqlite::params![
+            plan.new_path,
+            file_name,
+            folder,
+            mtime,
+            plan.photo.size as i64,
+            plan.id
+        ],
+    )?;
+    Ok(())
+}
+
+/// Whether stored `path` is under `root`, on components (contract section 17.4).
+/// Stored paths are lossy text, so the root is compared in the same form.
+fn is_under(path: &str, root: &Path) -> bool {
+    Path::new(path).starts_with(Path::new(root.to_string_lossy().as_ref()))
+}
+
+/// Every `(id, path)` under `root`, with the prefix confirmed on components.
+fn rows_under(conn: &Connection, root: &Path) -> Result<Vec<(i64, String)>> {
+    let mut stmt = conn.prepare("SELECT id, path FROM photos")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let row = row?;
+        if is_under(&row.1, root) {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
+/// `path`, known to be under `old`, at the same place under `new`.
+fn rebased(path: &str, old: &Path, new: &Path) -> String {
+    let old = old.to_string_lossy();
+    let rest = Path::new(path)
+        .strip_prefix(Path::new(old.as_ref()))
+        .unwrap_or(Path::new(""));
+    if rest.as_os_str().is_empty() {
+        new.to_string_lossy().into_owned()
+    } else {
+        new.join(rest).to_string_lossy().into_owned()
+    }
+}
+
+/// A UNIQUE failure on `dest` is the same refusal as the pre-check's.
+fn unique_as_taken(e: rusqlite::Error, dest: &str) -> CatalogError {
+    if e.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) {
+        CatalogError::PathAlreadyIndexed {
+            path: dest.to_owned(),
+        }
+    } else {
+        e.into()
+    }
+}
+
+/// True only when the file is really gone. A permission error or a transient
+/// failure is not absence, so its row is kept (contract section 17.4).
+pub(crate) fn file_absent(path: &str) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => false,
+        Err(e) => matches!(
+            e.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ),
     }
 }
 

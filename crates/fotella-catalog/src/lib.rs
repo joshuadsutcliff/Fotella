@@ -15,7 +15,8 @@
 //! Phase 3 adds the typed form of the import contract
 //! (`docs/2026-11-03-phase-3-import-journal-and-importstate-contract.md`):
 //! [`import`] (ImportState, journal framing, erase eligibility), [`library`]
-//! (root identity) and [`watch`] (watcher events).
+//! (root identity, the persisted set of roots and the library scan) and
+//! [`watch`] (watcher events).
 //!
 //! Core crates carry no UI dependency (design section 2); this crate holds none.
 
@@ -50,9 +51,14 @@ pub use index::{
 };
 pub use ini::{LosslessIni, Section};
 pub use journal::{ImportJournal, StoreError};
-pub use library::{RootId, ROOT_MARKER_NAME};
+pub use library::{
+    AddOutcome, Library, LibraryError, LibraryRoot, LibraryScanReport, RootId, RootScanReport,
+    RootScanResult, RootStatus, ScanHandle, ScanPhase, ScanProgress, LIBRARY_FILE_NAME,
+    ROOT_MARKER_NAME, SCAN_BATCH_PHOTOS, SCAN_PROGRESS_ENTRIES,
+};
 pub use scan::{
-    admit, is_export_directory, undecodable_reason, Admission, ScanOptions, ScannedPhoto, Scanner,
+    admit, is_export_directory, undecodable_reason, Admission, CancelToken, ScanEnd, ScanOptions,
+    ScanStop, ScannedPhoto, Scanner, LIBRARY_SCAN_MAX_ENTRIES,
 };
 pub use timestamp::{
     capture_date_from_unix, normalise_capture_date, CAPTURE_SOURCE_EXIF, CAPTURE_SOURCE_FOTELLA,
