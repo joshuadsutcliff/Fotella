@@ -613,24 +613,49 @@ impl CatalogIndex {
                 }
                 moves.push((*id, dest));
             }
-            // Two steps, so a chain of renames inside one tree cannot trip the
-            // UNIQUE constraint on a row that is about to move out of the way.
-            let mut park = tx.prepare("UPDATE photos SET path = ?1 WHERE id = ?2")?;
-            for (id, _) in &moves {
-                park.execute((format!("\0rebase:{id}"), id))?;
-            }
-            let mut place = tx.prepare(
-                "UPDATE photos SET path = ?1, file_name = ?2, folder = ?3 WHERE id = ?4",
-            )?;
-            for (id, dest) in &moves {
-                let (file_name, folder) = split_path(dest);
-                place
-                    .execute((dest, file_name, folder, id))
-                    .map_err(|e| unique_as_taken(e, dest))?;
-            }
         }
+        place_moves(&tx, &moves)?;
         tx.commit()?;
         Ok(moves.len())
+    }
+
+    /// Move the rows under `old` to the same place under `new`, one row at a
+    /// time, in one transaction (contract section 17.7). A row whose destination
+    /// is already indexed is deleted and the row at that destination stands; every
+    /// other row moves as in [`CatalogIndex::rebase_root`], keeping its id, hash
+    /// and child rows. A deleted row's keywords and albums go with it by cascade.
+    /// Returns the number of rows moved and the paths deleted.
+    pub fn rebase_or_delete_root(
+        &mut self,
+        old: &Path,
+        new: &Path,
+    ) -> Result<(usize, Vec<String>)> {
+        if old == new {
+            return Ok((0, Vec::new()));
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let rows = rows_under(&tx, old)?;
+        let mut moves = Vec::with_capacity(rows.len());
+        let mut deleted = Vec::new();
+        {
+            let mut taken = tx.prepare("SELECT 1 FROM photos WHERE path = ?1")?;
+            let mut delete = tx.prepare("DELETE FROM photos WHERE id = ?1")?;
+            for (id, path) in rows {
+                let dest = rebased(&path, old, new);
+                // A destination under `old` is itself moving, so it frees up.
+                if !is_under(&dest, old) && taken.exists([&dest])? {
+                    delete.execute([id])?;
+                    deleted.push(path);
+                } else {
+                    moves.push((id, dest));
+                }
+            }
+        }
+        place_moves(&tx, &moves)?;
+        tx.commit()?;
+        Ok((moves.len(), deleted))
     }
 
     /// Delete every row under `root` in one transaction and return their paths
@@ -1037,7 +1062,7 @@ fn apply_relink(tx: &Transaction, plan: &RelinkPlan<'_>) -> Result<()> {
 
 /// Whether stored `path` is under `root`, on components (contract section 17.4).
 /// Stored paths are lossy text, so the root is compared in the same form.
-fn is_under(path: &str, root: &Path) -> bool {
+pub(crate) fn is_under(path: &str, root: &Path) -> bool {
     Path::new(path).starts_with(Path::new(root.to_string_lossy().as_ref()))
 }
 
@@ -1066,6 +1091,25 @@ fn rebased(path: &str, old: &Path, new: &Path) -> String {
     } else {
         new.join(rest).to_string_lossy().into_owned()
     }
+}
+
+/// Rewrite each `(id, destination)` in two steps, so a chain of renames inside
+/// one tree cannot trip the UNIQUE constraint on a row about to move out of the
+/// way.
+fn place_moves(conn: &Connection, moves: &[(i64, String)]) -> Result<()> {
+    let mut park = conn.prepare("UPDATE photos SET path = ?1 WHERE id = ?2")?;
+    for (id, _) in moves {
+        park.execute((format!("\0rebase:{id}"), id))?;
+    }
+    let mut place =
+        conn.prepare("UPDATE photos SET path = ?1, file_name = ?2, folder = ?3 WHERE id = ?4")?;
+    for (id, dest) in moves {
+        let (file_name, folder) = split_path(dest);
+        place
+            .execute((dest, file_name, folder, id))
+            .map_err(|e| unique_as_taken(e, dest))?;
+    }
+    Ok(())
 }
 
 /// A UNIQUE failure on `dest` is the same refusal as the pre-check's.

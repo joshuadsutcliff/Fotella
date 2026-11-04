@@ -23,7 +23,7 @@ use fotella_core::durable;
 
 use crate::error::CatalogError;
 use crate::import::{decode_path, encode_path};
-use crate::index::{file_absent, CatalogIndex};
+use crate::index::{file_absent, is_under, CatalogIndex};
 use crate::scan::{CancelToken, ScanEnd, ScanOptions, ScanStop, ScannedPhoto, Scanner, WalkEvent};
 
 /// File name of the root marker placed at a library root (contract section 8).
@@ -282,8 +282,10 @@ pub enum RootScanResult {
         /// Paths pruned.
         pruned: Vec<String>,
     },
-    /// An error ended this root's pass, with the error's text. Later roots still
-    /// ran.
+    /// The pass itself failed, with the error's text: the root could not be read
+    /// after passing its status check, its marker was lost or replaced mid-pass,
+    /// or a SQLite transaction failed. An unreadable descendant is not this; it
+    /// is named in [`ScanEnd::unreadable`]. Later roots still ran.
     Failed(String),
     /// A cancel in an earlier root stopped the pass before this one.
     NotStarted,
@@ -493,9 +495,10 @@ impl Library {
     /// [`LibraryError::RootNotFound`].
     ///
     /// Each dropped row's photo rows move under the kept path, keeping their ids.
-    /// If that would land on a path already indexed, the dropped rows are deleted
-    /// instead. Rows first and the file second, so a crash between them leaves
-    /// two file rows and a repeat of the pick finishes.
+    /// A photo row that would land on a path already indexed is deleted and the
+    /// row at that path stands; the others still move. Rows first and the file
+    /// second, so a crash between them leaves two file rows and a repeat of the
+    /// pick finishes.
     pub fn pick_root(
         &mut self,
         id: &RootId,
@@ -516,13 +519,7 @@ impl Library {
             .iter()
             .filter(|r| &r.id == id && r.path != kept.path)
         {
-            match index.rebase_root(&dropped.path, &kept.path) {
-                Ok(_) => {}
-                Err(CatalogError::PathAlreadyIndexed { .. }) => {
-                    index.delete_under_root(&dropped.path)?;
-                }
-                Err(e) => return Err(e.into()),
-            }
+            index.rebase_or_delete_root(&dropped.path, &kept.path)?;
         }
         let rows = self
             .rows
@@ -997,7 +994,10 @@ fn scan_root(
         if cancelled() {
             return stopped(end);
         }
-        if file_absent(&candidate.path) {
+        // A row under a directory the walk could not read is unknown, not gone:
+        // a listable-denied but searchable directory still answers NotFound.
+        let unread = end.unreadable.iter().any(|u| is_under(&candidate.path, u));
+        if !unread && file_absent(&candidate.path) {
             vanished.push(candidate);
         }
         if ((i + 1) as u64).is_multiple_of(SCAN_PROGRESS_ENTRIES) {

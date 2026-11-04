@@ -156,6 +156,10 @@ pub struct ScanEnd {
     pub photos: u64,
     /// Directories not entered because they hold a root marker.
     pub nested_roots: Vec<PathBuf>,
+    /// Descendants the walk could not read and skipped (contract section 17.1).
+    /// A failure with no path of its own names the walk's start, because the
+    /// directory it came from is unknown.
+    pub unreadable: Vec<PathBuf>,
 }
 
 /// One step of a walk, for the library pass, which reports progress on trees
@@ -437,9 +441,11 @@ impl Scanner {
     /// never read. Fotella export directories are also pruned at any depth,
     /// identified by their marker file (see [`is_export_directory`]) rather than
     /// by name, so a user's own folder that merely shares the name
-    /// `fotella-exports` is still scanned. Unreadable entries surface as an
-    /// error rather than being silently skipped, so a permissions problem is a
-    /// finding, not a gap.
+    /// `fotella-exports` is still scanned. This call returns only photos, so it
+    /// has no way to report a skipped entry: a walk that read past an unreadable
+    /// descendant is an error here, naming the first one, so a permissions
+    /// problem is a finding, not a gap. [`Scanner::scan_each`] reports them in
+    /// [`ScanEnd::unreadable`] instead.
     ///
     /// A cancelled or truncated walk returns [`CatalogError::ScanStopped`] and
     /// never a partial list (contract section 10).
@@ -450,7 +456,16 @@ impl Scanner {
             Ok(())
         })?;
         match end.stop {
-            ScanStop::Complete => Ok(out),
+            ScanStop::Complete => match end.unreadable.first() {
+                None => Ok(out),
+                Some(first) => Err(CatalogError::io(
+                    first,
+                    std::io::Error::other(format!(
+                        "the walk could not read {} entries",
+                        end.unreadable.len()
+                    )),
+                )),
+            },
             stop => Err(CatalogError::ScanStopped {
                 stop,
                 walked: end.walked,
@@ -463,7 +478,8 @@ impl Scanner {
     /// applies, and a directory below `root` holding a file named
     /// [`ROOT_MARKER_NAME`] is not entered and is named in
     /// [`ScanEnd::nested_roots`]. An error from `on_photo` ends the walk with
-    /// that error.
+    /// that error, and so does a failure to read `root` itself. A descendant that
+    /// cannot be read is skipped and named in [`ScanEnd::unreadable`].
     pub fn scan_each<F>(&self, root: impl AsRef<Path>, mut on_photo: F) -> Result<ScanEnd>
     where
         F: FnMut(ScannedPhoto) -> Result<()>,
@@ -491,6 +507,7 @@ impl Scanner {
             walked: 0,
             photos: 0,
             nested_roots: Vec::new(),
+            unreadable: Vec::new(),
         };
         if cancelled() {
             end.stop = ScanStop::Cancelled;
@@ -526,47 +543,56 @@ impl Scanner {
             let Some(entry) = walker.next() else {
                 return Ok(end);
             };
-            let entry = entry.map_err(|e| {
-                let path = e
-                    .path()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| root.to_path_buf());
-                match e.into_io_error() {
-                    Some(io) => CatalogError::io(path, io),
-                    None => CatalogError::io(path, std::io::Error::other("walk error")),
+            let entry = match entry {
+                Ok(entry) => Some(entry),
+                Err(e) if e.depth() == 0 => return Err(walk_error(e, root)),
+                Err(e) => {
+                    // Counted, so a tree of unreadable entries still obeys the
+                    // bound. A failed directory's own entry was counted when it
+                    // was yielded, so such a directory counts twice (17.1).
+                    end.walked += 1;
+                    on_event(WalkEvent::Entry { walked: end.walked })?;
+                    end.unreadable.push(e.path().unwrap_or(root).to_path_buf());
+                    None
                 }
-            })?;
+            };
 
             // The start of the walk is not a walked entry (contract 17.1). A
-            // file given as the start is still scanned, as it always was.
-            let counted = entry.depth() > 0;
-            if !counted && entry.file_type().is_dir() {
-                continue;
-            }
-            if counted && entry.file_type().is_dir() && holds_root_marker(entry.path()) {
-                end.nested_roots.push(entry.path().to_path_buf());
-                walker.skip_current_dir();
-                continue;
-            }
+            // file given as the start is still scanned, as it always was. A
+            // failure that reached this point is always a counted one.
+            let mut counted = true;
+            if let Some(entry) = entry {
+                counted = entry.depth() > 0;
+                if !counted && entry.file_type().is_dir() {
+                    continue;
+                }
+                if counted && entry.file_type().is_dir() && holds_root_marker(entry.path()) {
+                    end.nested_roots.push(entry.path().to_path_buf());
+                    walker.skip_current_dir();
+                    continue;
+                }
 
-            if counted {
-                end.walked += 1;
-                on_event(WalkEvent::Entry { walked: end.walked })?;
-            }
-            if entry.file_type().is_file() {
-                let path = entry.path();
-                if let Some(admission) = admit(path) {
-                    let meta = entry.metadata().map_err(|e| match e.into_io_error() {
-                        Some(io) => CatalogError::io(path, io),
-                        None => CatalogError::io(path, std::io::Error::other("metadata error")),
-                    })?;
-                    end.photos += 1;
-                    on_event(WalkEvent::Photo(ScannedPhoto {
-                        path: path.to_path_buf(),
-                        size: meta.len(),
-                        modified: meta.modified().ok(),
-                        extension: admission.extension,
-                    }))?;
+                if counted {
+                    end.walked += 1;
+                    on_event(WalkEvent::Entry { walked: end.walked })?;
+                }
+                if entry.file_type().is_file() {
+                    let path = entry.path();
+                    if let Some(admission) = admit(path) {
+                        match entry.metadata() {
+                            Ok(meta) => {
+                                end.photos += 1;
+                                on_event(WalkEvent::Photo(ScannedPhoto {
+                                    path: path.to_path_buf(),
+                                    size: meta.len(),
+                                    modified: meta.modified().ok(),
+                                    extension: admission.extension,
+                                }))?;
+                            }
+                            Err(_) if counted => end.unreadable.push(path.to_path_buf()),
+                            Err(e) => return Err(walk_error(e, root)),
+                        }
+                    }
                 }
             }
 
@@ -583,8 +609,59 @@ impl Scanner {
     }
 }
 
+/// A walk failure as a catalog error, at its own path or else at the walk's start.
+fn walk_error(e: walkdir::Error, root: &Path) -> CatalogError {
+    let path = e.path().unwrap_or(root).to_path_buf();
+    match e.into_io_error() {
+        Some(io) => CatalogError::io(path, io),
+        None => CatalogError::io(path, std::io::Error::other("walk error")),
+    }
+}
+
 /// True when `dir` holds a root marker. Presence alone decides it, whatever the
 /// contents (contract section 17.1); a directory of that name is not a marker.
 fn holds_root_marker(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir.join(ROOT_MARKER_NAME)).is_ok_and(|m| !m.is_dir())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// `walk` is the only way to set a token during an entry, because the public
+    /// calls only hand over photos.
+    #[test]
+    fn a_cancel_during_an_unreadable_entry_wins_over_the_bound_at_that_entry() {
+        let base = std::env::temp_dir().join(format!("fotella-walk-{}", std::process::id()));
+        let locked = base.join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let binds = std::fs::read_dir(&locked).is_err();
+
+        let token = CancelToken::new();
+        let inner = token.clone();
+        // Two counts for the one directory: its entry, then its read failure.
+        let end = Scanner::new(ScanOptions {
+            cancel: Some(token),
+            max_entries: Some(2),
+            ..ScanOptions::default()
+        })
+        .walk(&base, |event| {
+            if matches!(event, WalkEvent::Entry { walked: 2 }) {
+                inner.cancel();
+            }
+            Ok(())
+        });
+
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
+        // Root can list a mode-000 directory, so nothing is proved there.
+        if binds {
+            let end = end.unwrap();
+            assert_eq!(end.stop, ScanStop::Cancelled);
+            assert_eq!(end.walked, 2);
+            assert_eq!(end.unreadable, vec![locked]);
+        }
+    }
 }
