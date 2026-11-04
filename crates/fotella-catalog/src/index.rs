@@ -175,17 +175,24 @@ impl CatalogIndex {
     /// The media facts recorded for `path`, or `None` when it is not indexed.
     pub fn media_facts(&self, path: impl AsRef<Path>) -> Result<Option<MediaFacts>> {
         let mut stmt = self.conn.prepare(
-            "SELECT media_kind, decode_capability, declared_colour, duration_ms
+            "SELECT media_kind, decode_capability, declared_colour, duration_ms, extension
              FROM photos WHERE path = ?1",
         )?;
         let mut rows = stmt.query([path.as_ref().to_string_lossy().as_ref()])?;
         Ok(match rows.next()? {
-            Some(r) => Some(MediaFacts {
-                media_kind: r.get(0)?,
-                decode_capability: r.get(1)?,
-                declared_colour: r.get(2)?,
-                duration_ms: r.get(3)?,
-            }),
+            Some(r) => {
+                let proved: String = r.get(4)?;
+                Some(MediaFacts {
+                    media_kind: r.get(0)?,
+                    decode_capability: r.get(1)?,
+                    declared_colour: r.get(2)?,
+                    duration_ms: r.get(3)?,
+                    undecodable_reason: crate::scan::undecodable_reason(
+                        &crate::scan::disk_extension(path.as_ref()),
+                        &proved,
+                    ),
+                })
+            }
             None => None,
         })
     }
@@ -918,7 +925,16 @@ const UPSERT_SQL: &str = "INSERT INTO photos
 
 fn execute_upsert(stmt: &mut rusqlite::Statement<'_>, photo: &ScannedPhoto) -> Result<()> {
     let mtime = photo.modified.and_then(system_time_to_unix);
-    let (kind, capability) = media_projection(&photo.extension);
+    // The split: `media_kind` follows the extension the content proves
+    // (`photo.extension`), but `decode_capability` follows what the decoder
+    // will really do, and it gates on the on-disk extension before it sniffs.
+    // A file with no extension holding JPEG is a still that cannot decode yet.
+    let kind = fotella_image::media_kind_for_extension(&photo.extension).map(|k| k.as_str());
+    let capability = crate::scan::decode_capability_for(
+        &crate::scan::disk_extension(&photo.path),
+        &photo.extension,
+    )
+    .map(|c| c.as_str());
     let path = photo.path.to_string_lossy();
     let (file_name, folder) = split_path(&path);
     stmt.execute(rusqlite::params![
@@ -1097,6 +1113,9 @@ pub struct MediaFacts {
     pub declared_colour: Option<String>,
     /// Duration in milliseconds, for timed media once a demuxer reads it.
     pub duration_ms: Option<i64>,
+    /// Why this build cannot decode the file, derived on read from the stored
+    /// extension and the on-disk extension; `None` when it can.
+    pub undecodable_reason: Option<String>,
 }
 
 fn system_time_to_unix(t: SystemTime) -> Option<i64> {

@@ -184,10 +184,16 @@ fn scanner_indexes_photos_in_place_and_honours_exclusions() {
     let root = dir.path();
 
     // Lay out a small tree: two photos, one non-photo, one excluded dir.
-    write_file(&root.join("a.jpg"), b"not really a jpeg");
+    write_file(
+        &root.join("a.jpg"),
+        b"\xff\xd8\xff\xe0 jpeg magic then filler",
+    );
     write_file(&root.join("notes.txt"), b"ignore me");
     fs::create_dir(root.join("sub")).unwrap();
-    write_file(&root.join("sub/b.PNG"), b"png bytes");
+    write_file(
+        &root.join("sub/b.PNG"),
+        b"\x89PNG\r\n\x1a\n png magic then filler",
+    );
     // A legacy app scratch dir that must be pruned.
     fs::create_dir(root.join("#db3")).unwrap();
     write_file(

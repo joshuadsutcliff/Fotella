@@ -3,10 +3,11 @@
 //! The watcher itself is P3-I4. This module freezes the event type it emits
 //! and the single predicate that decides which names it never emits.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::import::is_staging_name;
 use crate::library::{RootId, ROOT_MARKER_NAME};
+use crate::scan::{admit, Admission};
 
 /// Prefix of a sidecar temporary, `.fotella.ini.<pid>-<n>.tmp` (contract
 /// section 9, matching the sidecar sweep form).
@@ -28,8 +29,9 @@ pub struct WatchEvent {
 /// The nine watcher event kinds, and nothing else (contract section 9).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WatchKind {
-    /// A file appeared. The consumer stats it and upserts it if `Scanner`
-    /// would accept it.
+    /// A file appeared. The consumer stats it and upserts it if
+    /// [`watch_admits`] accepts it, which applies the same `admit` rule as
+    /// `Scanner`.
     Created {
         /// The new file.
         path: PathBuf,
@@ -82,4 +84,15 @@ pub fn is_watch_ignored(name: &str) -> bool {
     is_staging_name(name)
         || (name.starts_with(SIDECAR_TEMP_PREFIX) && name.ends_with(SIDECAR_TEMP_SUFFIX))
         || name == ROOT_MARKER_NAME
+}
+
+/// The watcher's admission: `None` for a name the watcher never emits
+/// ([`is_watch_ignored`]), else the shared [`admit`] decision `Scanner` uses.
+/// There is no watcher loop yet (P3-I4), so this is its admission rule.
+pub fn watch_admits(path: &Path) -> Option<Admission> {
+    let name = path.file_name().map(|n| n.to_string_lossy());
+    if name.as_deref().is_some_and(is_watch_ignored) {
+        return None;
+    }
+    admit(path)
 }

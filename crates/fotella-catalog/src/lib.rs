@@ -51,12 +51,14 @@ pub use index::{
 pub use ini::{LosslessIni, Section};
 pub use journal::{ImportJournal, StoreError};
 pub use library::{RootId, ROOT_MARKER_NAME};
-pub use scan::{is_export_directory, ScanOptions, ScannedPhoto, Scanner};
+pub use scan::{
+    admit, is_export_directory, undecodable_reason, Admission, ScanOptions, ScannedPhoto, Scanner,
+};
 pub use timestamp::{
     capture_date_from_unix, normalise_capture_date, CAPTURE_SOURCE_EXIF, CAPTURE_SOURCE_FOTELLA,
     CAPTURE_SOURCE_MTIME,
 };
-pub use watch::{is_watch_ignored, WatchEvent, WatchKind};
+pub use watch::{is_watch_ignored, watch_admits, WatchEvent, WatchKind};
 
 /// File extensions fotella treats as photos during an in-place scan.
 ///

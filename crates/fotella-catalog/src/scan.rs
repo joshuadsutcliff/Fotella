@@ -7,17 +7,22 @@
 //!
 //! The scanner walks a root directory, yields every recognised photo with its
 //! size and mtime, and skips any directory whose name is on the exclusion list.
+//! Whether a file is media is decided by [`admit`]: the extension first, then a
+//! bounded read of the file head, so an extensionless or mislabelled photo is
+//! admitted and a text file named `.jpg` stays admitted by name as before.
 //! The legacy app's own working directories (`#db3`, `#cache`, `#tmp`) are
 //! excluded by default so a migrated library does not index its scratch space
 //! as if it were photos.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use walkdir::WalkDir;
 
 use crate::error::{CatalogError, Result};
-use crate::PHOTO_EXTENSIONS;
+use crate::import::is_staging_name;
+use fotella_image::{DecodeCapability, DetectedKind, MediaKind};
 
 /// Name of the marker file that identifies a fotella export directory.
 ///
@@ -168,8 +173,170 @@ pub struct ScannedPhoto {
     pub size: u64,
     /// Last-modified time, used later as a cheap cache key with the path.
     pub modified: Option<SystemTime>,
-    /// Lower-cased extension that caused this file to be recognised as a photo.
+    /// Lower-cased extension the content proves, as decided by [`admit`]. For
+    /// a correctly named file this is its own extension; for an extensionless
+    /// or mislabelled one it is the canonical extension of the detected kind
+    /// (a `.dat` holding JPEG bytes carries `jpg` here). The on-disk name is
+    /// in `path`. The media kind is derived from this field, see
+    /// [`ScannedPhoto::media_kind`].
     pub extension: String,
+}
+
+impl ScannedPhoto {
+    /// The media kind the proved `extension` maps to.
+    pub fn media_kind(&self) -> Option<MediaKind> {
+        fotella_image::media_kind_for_extension(&self.extension)
+    }
+}
+
+/// Bytes read from a file head to sniff its content kind.
+const SNIFF_HEAD_LEN: u64 = 256;
+
+/// Extension of the thumbnail file a Canon card writes beside each RAW. It
+/// holds JPEG bytes but is the camera's embedded preview, not a photograph, so
+/// admitting it by magic would show a small thumbnail for every photograph and
+/// double what the user sees.
+const CANON_THUMBNAIL_EXTENSION: &str = "thm";
+
+/// Extension families per detected kind; the first entry is the canonical
+/// extension written when a file's own extension disagrees with its content.
+/// This table is `fotella-image`'s natural future home.
+fn family(kind: DetectedKind) -> &'static [&'static str] {
+    match kind {
+        DetectedKind::Jpeg => &["jpg", "jpeg", "jpe", "jfif"],
+        DetectedKind::Png => &["png"],
+        DetectedKind::Jxl => &["jxl"],
+        DetectedKind::Tiff => &["tif", "tiff"],
+        DetectedKind::WebP => &["webp"],
+        DetectedKind::Avif => &["avif"],
+        DetectedKind::Heif => &["heic", "heif"],
+        DetectedKind::Gif => &["gif"],
+        DetectedKind::Qoi => &["qoi"],
+    }
+}
+
+/// What [`admit`] decided about one file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Admission {
+    /// The media kind of the proved extension.
+    pub kind: MediaKind,
+    /// What this build can do with the file, given its on-disk name.
+    pub capability: DecodeCapability,
+    /// The lower-cased extension the content proves.
+    pub extension: String,
+}
+
+/// Lower-cased on-disk extension, empty when absent or not UTF-8.
+pub(crate) fn disk_extension(path: &Path) -> String {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default()
+}
+
+/// Decide whether `path` is media, and what kind. Never returns an error.
+///
+/// Refused before any read: staging files (a staging file holding JPEG bytes
+/// is an import in flight and must stay invisible) and Canon `.THM` previews.
+/// A non-regular file (directory, FIFO) is refused without opening it, since
+/// opening a FIFO from a watcher path would hang. Otherwise the extension and
+/// a bounded head sniff are combined; see the table in the source.
+pub fn admit(path: &Path) -> Option<Admission> {
+    let name = path.file_name().map(|n| n.to_string_lossy());
+    if name.as_deref().is_some_and(is_staging_name) {
+        return None;
+    }
+    let ext = disk_extension(path);
+    if ext == CANON_THUMBNAIL_EXTENSION {
+        return None;
+    }
+    if let Ok(meta) = std::fs::metadata(path) {
+        if !meta.is_file() {
+            return None;
+        }
+    }
+    let proved = if fotella_image::VIDEO_EXTENSIONS.contains(&ext.as_str()) {
+        ext.clone()
+    } else {
+        // Any open or read error counts as no sniff. Deliberate: an
+        // unreadable notes.txt must not abort a whole scan, and an unreadable
+        // .jpg stays admitted by name as it was before content sniffing.
+        let sniffed = sniff_head(path);
+        decide_extension(&ext, sniffed)?
+    };
+    let kind = fotella_image::media_kind_for_extension(&proved)?;
+    let capability =
+        decode_capability_for(&ext, &proved).unwrap_or(DecodeCapability::RecognisedUnsupported);
+    Some(Admission {
+        kind,
+        capability,
+        extension: proved,
+    })
+}
+
+fn sniff_head(path: &Path) -> Option<DetectedKind> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut head = Vec::with_capacity(SNIFF_HEAD_LEN as usize);
+    file.take(SNIFF_HEAD_LEN).read_to_end(&mut head).ok()?;
+    fotella_image::detect_kind(&head)
+}
+
+fn decide_extension(ext: &str, sniffed: Option<DetectedKind>) -> Option<String> {
+    let known = fotella_image::is_photo_extension(ext);
+    match sniffed {
+        Some(k) if known && family(k).contains(&ext) => Some(ext.to_owned()),
+        // TIFF-based RAW (.cr2, .nef, .dng) carries TIFF byte-order magic.
+        Some(DetectedKind::Tiff) | None if fotella_image::RAW_EXTENSIONS.contains(&ext) => {
+            Some(ext.to_owned())
+        }
+        None if known => Some(ext.to_owned()),
+        Some(k) => Some(family(k)[0].to_owned()),
+        None => None,
+    }
+}
+
+/// The capability this build really has for a file named `.disk_ext` whose
+/// content proves `proved_ext`. The decoder gates on the on-disk extension
+/// before it sniffs, so the kind follows the proved extension but the
+/// capability follows what `decode_file` will do.
+pub(crate) fn decode_capability_for(disk_ext: &str, proved_ext: &str) -> Option<DecodeCapability> {
+    use fotella_image::decode_capability_for_extension as cap;
+    if disk_ext == proved_ext {
+        return cap(proved_ext);
+    }
+    if cap(disk_ext) == Some(DecodeCapability::Contract)
+        && cap(proved_ext) == Some(DecodeCapability::Contract)
+    {
+        return Some(DecodeCapability::Contract);
+    }
+    fotella_image::media_kind_for_extension(proved_ext)?;
+    Some(DecodeCapability::RecognisedUnsupported)
+}
+
+/// Why a recognised file cannot be decoded in this build, or `None` when it
+/// can (or is not media). Derived on read, never stored.
+pub fn undecodable_reason(disk_ext: &str, proved_ext: &str) -> Option<String> {
+    let disk = disk_ext.to_ascii_lowercase();
+    match decode_capability_for(&disk, proved_ext)? {
+        DecodeCapability::Contract | DecodeCapability::RawWorker => None,
+        DecodeCapability::VideoUndecoded => {
+            Some("video is recognised, but this build has no video decoder".to_owned())
+        }
+        DecodeCapability::RecognisedUnsupported if disk == proved_ext => Some(format!(
+            "{} is recognised, but this build has no decoder for it",
+            proved_ext.to_ascii_uppercase()
+        )),
+        DecodeCapability::RecognisedUnsupported => {
+            let shown = if disk.is_empty() {
+                "absent".to_owned()
+            } else {
+                format!(".{disk}")
+            };
+            Some(format!(
+                "the content is {proved_ext} but the file extension is {shown}, and the decoder accepts files by extension"
+            ))
+        }
+    }
 }
 
 /// The in-place scanner.
@@ -233,13 +400,10 @@ impl Scanner {
                 continue;
             }
             let path = entry.path();
-            let ext = match path.extension().and_then(|e| e.to_str()) {
-                Some(e) => e.to_ascii_lowercase(),
+            let admission = match admit(path) {
+                Some(a) => a,
                 None => continue,
             };
-            if !PHOTO_EXTENSIONS.contains(&ext.as_str()) {
-                continue;
-            }
 
             let meta = entry.metadata().map_err(|e| match e.into_io_error() {
                 Some(io) => CatalogError::io(path, io),
@@ -250,7 +414,7 @@ impl Scanner {
                 path: path.to_path_buf(),
                 size: meta.len(),
                 modified: meta.modified().ok(),
-                extension: ext,
+                extension: admission.extension,
             });
         }
 
