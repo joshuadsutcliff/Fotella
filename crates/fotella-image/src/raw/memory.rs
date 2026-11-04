@@ -24,12 +24,12 @@ pub const MEASURED_WORKER_SHA256: &str =
 /// reservation is the largest `ceil(1.20 * (max + (max - min)))` across a format's
 /// files, and the caps are the largest measured pixel and source byte counts.
 const MEASURED_KEYS: [(DecoderIdentity, u64, u64, u64); 6] = [
-    (DecoderIdentity::Arw, 172_975_719, 24_337_152, 25_631_488),
+    (DecoderIdentity::Arw, 426_757_325, 64_749_568, 134_701_056),
     (DecoderIdentity::Cr3, 556_754_535, 47_912_000, 73_484_232),
-    (DecoderIdentity::Nef, 162_968_372, 25_709_376, 23_073_359),
-    (DecoderIdentity::Orf, 150_916_301, 20_420_640, 21_820_729),
-    (DecoderIdentity::Pef, 145_175_348, 24_709_120, 28_663_115),
-    (DecoderIdentity::Rw2, 156_716_237, 20_550_656, 24_204_288),
+    (DecoderIdentity::Nef, 387_022_848, 45_749_760, 98_180_608),
+    (DecoderIdentity::Orf, 401_217_946, 81_036_800, 65_458_688),
+    (DecoderIdentity::Pef, 348_350_055, 52_047_872, 176_227_099),
+    (DecoderIdentity::Rw2, 587_661_312, 96_160_064, 140_763_136),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -703,31 +703,31 @@ mod tests {
         recorded_nef_probe_is_admitted,
         "FTRP1\tNEF\t6216\t4136\t1\tCFA\t16\tU16\t25709376\t51418752\t23073359",
         Nef,
-        162_968_372
+        387_022_848
     );
     recorded_probe_admission!(
         recorded_arw_probe_is_admitted,
         "FTRP1\tARW\t6048\t4024\t1\tCFA\t16\tU16\t24337152\t48674304\t25631488",
         Arw,
-        172_975_719
+        426_757_325
     );
     recorded_probe_admission!(
         recorded_rw2_probe_is_admitted,
         "FTRP1\tRW2\t5264\t3904\t1\tCFA\t16\tU16\t20550656\t41101312\t24204288",
         Rw2,
-        156_716_237
+        587_661_312
     );
     recorded_probe_admission!(
         recorded_orf_probe_is_admitted,
         "FTRP1\tORF\t5220\t3912\t1\tCFA\t16\tU16\t20420640\t40841280\t21820729",
         Orf,
-        150_916_301
+        401_217_946
     );
     recorded_probe_admission!(
         recorded_pef_probe_is_admitted,
         "FTRP1\tPEF\t6080\t4064\t1\tCFA\t16\tU16\t24709120\t49418240\t28663115",
         Pef,
-        145_175_348
+        348_350_055
     );
 
     const RESULTS: &str = include_str!("../../measurements/raw-reservations/results.tsv");
@@ -887,6 +887,78 @@ mod tests {
             assert_eq!(admitted.evidence, ReservationEvidence::Provisional);
         }
     }
+
+    macro_rules! full_resolution_admission {
+        ($name:ident, $identity:ident, $width:literal, $height:literal, $source:literal, $pixels:literal, $reserve:literal) => {
+            #[test]
+            fn $name() {
+                let probe = RawProbeRecord::checked(
+                    DecoderIdentity::$identity,
+                    $width,
+                    $height,
+                    1,
+                    RawPhotometricLayout::Cfa,
+                    16,
+                    RawStorageKind::U16,
+                    $source,
+                )
+                .unwrap();
+                assert_eq!(probe.sample_count, $pixels);
+                let admitted = decode_reservation(probe).unwrap();
+                assert_eq!(admitted.bytes, $reserve);
+                assert_eq!(admitted.evidence, ReservationEvidence::Provisional);
+            }
+        };
+    }
+
+    // Full-resolution worker probe facts from the new committed rows. These
+    // cases use real body geometries and source sizes rather than feeding the
+    // derived cap constants back into admission.
+    full_resolution_admission!(
+        full_resolution_sony_a7r_v_arw_is_admitted,
+        Arw,
+        9728,
+        6656,
+        85_950_464,
+        64_749_568,
+        426_757_325
+    );
+    full_resolution_admission!(
+        full_resolution_nikon_d850_nef_is_admitted,
+        Nef,
+        8288,
+        5520,
+        98_180_608,
+        45_749_760,
+        387_022_848
+    );
+    full_resolution_admission!(
+        high_resolution_panasonic_s5_ii_rw2_is_admitted,
+        Rw2,
+        12008,
+        8008,
+        140_763_136,
+        96_160_064,
+        587_661_312
+    );
+    full_resolution_admission!(
+        full_resolution_pentax_645z_pef_is_admitted,
+        Pef,
+        8384,
+        6208,
+        70_320_551,
+        52_047_872,
+        348_350_055
+    );
+    full_resolution_admission!(
+        high_resolution_om_1_orf_is_admitted,
+        Orf,
+        10400,
+        7792,
+        65_458_688,
+        81_036_800,
+        401_217_946
+    );
 
     #[test]
     fn a_cr3_above_the_measured_source_size_extrapolates_with_its_grade() {
