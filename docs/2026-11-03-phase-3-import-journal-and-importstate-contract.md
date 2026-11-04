@@ -29,7 +29,7 @@ Each append happens only after the filesystem work in the "Work before the appen
 | From | To | Work before the append | Meaning |
 |---|---|---|---|
 | none | `intent` | none; the journal append and its sync come before the first byte is copied | the import of this entry is promised |
-| `intent` | `staged` | create the staging file with `create_new`, stream the source into it while hashing, `sync_all` the file | the copy exists and is flushed |
+| `intent` | `staged` | re-stat the source against its recorded identity (section 7), then create the staging file with `create_new`, stream the source into it while hashing, `sync_all` the file; a `Changed` result is `failed(source_changed)` before any staging file exists (added at P3-I2) | the copy exists and is flushed |
 | `intent` | `duplicate` | hash the source; find a cataloged photo with equal length and BLAKE3; re-verify that photo uncached | the bytes are already in the library, found before any copy |
 | `staged` | `duplicate` | the streamed BLAKE3 equals a cataloged photo re-verified uncached; remove the staging file | the bytes are already in the library, found in the one read of the source |
 | `staged` | `published` | `rename_no_replace(staging, destination)`, then sync the destination's parent directory | the destination is visible and its name is durable |
@@ -62,6 +62,16 @@ A `cataloged` entry is in the library and can only move to `erased`; a failed er
 | `cataloged` | source absent | append `erased` only if erase was requested and the shoot is eligible; otherwise report `source_missing` and append nothing |
 | terminal | any | nothing |
 
+Added at P3-I2:
+
+| Shoot found | Recovery action |
+|---|---|
+| no complete record (empty file, torn header, or a whole header and a torn `ShootOpened`) | `retire` the file. No intent was durable and no byte was copied, so nothing was promised. The name and the decoded prefix prove the file is the journal's own. |
+| `ShootOpened` and no intent | nothing. It holds no work, and it stays until a later retirement policy removes it. |
+| not sealed, with intents | drive each recorded entry by the table above. Recovery never seals, so section 12 keeps the shoot ineligible and every source survives. |
+
+Cancellation is durable only at its append. A crash after a staging file was removed and before the `cancelled` records leaves the entry's earlier state, and recovery continues the import by the table above. Once the catalog steps of an entry have begun, a cancel request waits for that entry to reach `cataloged`, so no committed row sits on a `cancelled` entry. A recovery with cancel requested starts no erase.
+
 ## 4. Journal API
 
 P3-I1 implements this API on the store. "Allowed" is the set of latest states the call accepts. Every write appends one or more framed records and then `sync_data`s the journal file; creating a shoot file also syncs the journal directory.
@@ -79,6 +89,7 @@ P3-I1 implements this API on the store. "Allowed" is the set of latest states th
 | `erase_eligible(shoot)` | any | `shoot_erase_eligible(&view(shoot))`. | yes |
 | `recover()` | any | Section 3. Implemented by the import engine (`fotella-app`, `import::Importer::recover`), not on the store, because its actions copy, rename, sync and commit to the catalog; it drives the store only through the calls above (amended at P3-I1). | yes, two-pass convergence |
 | `retire(shoot)` | every entry terminal | Deletes the shoot file and syncs the directory. An absent file succeeds. | yes |
+| `Importer::cancel(shoot)` | any | Engine call, added at P3-I2: removes the staging file of every entry in `intent`, `staged`, `published` or `verified`, then calls `cancel`. A destination is not removed. A failed staging removal returns an error with nothing recorded. | yes |
 
 Before its first append in a session, the writer truncates a torn tail to the last complete record and syncs. That is the only truncation the journal ever performs, and the reader never performs it.
 
@@ -282,6 +293,8 @@ It never falls back to a copy. A cross-volume rename fails; the staging rule of 
 | section 13 | `fotella_core::{rename_no_replace, rename_no_replace_with}` |
 
 The journal store, `recover`, the platform filesystem detection and `VerifyRead` are P3-I1. The typed form here encodes, decodes and decides; it opens no file for write. At P3-I1 the store is `fotella_catalog::journal::ImportJournal`, the platform calls (file and directory sync, file key, mtime granularity, `VerifyRead`) are `fotella_core::durable`, and `recover` is `fotella-app`'s `import::Importer::recover` (section 4).
+
+At P3-I2 the fault seam is `fotella-app`'s `import::{Checkpoint, CheckpointKind, Fault, FaultHook, HookState, ImportError}`, reached through `Importer::with_fault_hook`, replacing `with_observer`. A checkpoint fires before the step it fronts, one per step at its own call site, so a crash there means the step did not happen. The cancel path is `Importer::cancel_flag` and `Importer::cancel`. Amended at P3-I2: section 2 `intent` to `staged` row, the section 3 additions, the section 4 `Importer::cancel` row and this paragraph. No code, token or framing byte changed. The contract is committed apart from its code at P3-I2, as at P3-I1, by the increment brief.
 
 ## 16. Licence sign-offs
 
