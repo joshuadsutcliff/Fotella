@@ -16,7 +16,7 @@ fotella-core = { path = "../fotella-core" }
 # contract (source.rs). It adds no package to Cargo.lock: `tiff` 0.11.3 and
 # its codecs were already locked, because `rawler` enables `image`'s default
 # formats for the worker build.
-image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "tiff"] }
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "tiff", "webp"] }
 # moxcms: the ICC colour engine (colour.rs). Decision, increment 5: the plan
 # named Little CMS 2 through `lcms2`. Both are permissive (lcms2 and lcms2-sys
 # MIT, Little CMS MIT; moxcms BSD-3-Clause OR Apache-2.0). lcms2-sys either
@@ -64,7 +64,7 @@ required-features = ["rawler"]
 [dev-dependencies]
 # image's encoder is used only in tests to synthesise fixtures on disk, so the
 # decode tests do not depend on checked-in binary blobs.
-image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "tiff"] }
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "tiff", "webp"] }
 # Self dev-dependency: lets `cargo test` build the worker bin and the rawler
 # adapter by turning the `rawler` feature on for this crate's own tests.
 fotella-image = { path = ".", features = ["rawler"] }

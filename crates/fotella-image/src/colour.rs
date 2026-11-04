@@ -211,7 +211,7 @@ impl Profile {
             other => {
                 return Err(ColourError::Unsupported {
                     reason: format!("colour space {other:?}; Fotella converts RGB and grey"),
-                })
+                });
             }
         };
         match inner.profile_class {
@@ -222,7 +222,7 @@ impl Profile {
             other => {
                 return Err(ColourError::Unsupported {
                     reason: format!("device class {other:?} does not describe image pixels"),
-                })
+                });
             }
         }
         if !matches!(inner.pcs, DataColorSpace::Xyz | DataColorSpace::Lab) {

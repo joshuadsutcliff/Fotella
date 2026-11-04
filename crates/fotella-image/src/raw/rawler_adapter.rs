@@ -9,6 +9,7 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
+use rawler::decoders::FormatHint;
 use rawler::rawimage::{RawImage, RawImageData, RawPhotometricInterpretation};
 use rawler::rawsource::RawSource;
 use rawler::Orientation;
@@ -45,6 +46,21 @@ impl RawDecoder for RawlerDecoder {
     }
 }
 
+fn decoder_identity(hint: FormatHint) -> DecoderIdentity {
+    match hint {
+        FormatHint::CR2 => DecoderIdentity::Cr2,
+        FormatHint::CR3 => DecoderIdentity::Cr3,
+        FormatHint::DNG => DecoderIdentity::Dng,
+        FormatHint::RAF => DecoderIdentity::Raf,
+        FormatHint::NEF => DecoderIdentity::Nef,
+        FormatHint::ARW => DecoderIdentity::Arw,
+        FormatHint::RW2 => DecoderIdentity::Rw2,
+        FormatHint::ORF => DecoderIdentity::Orf,
+        FormatHint::PEF => DecoderIdentity::Pef,
+        _ => DecoderIdentity::Unknown,
+    }
+}
+
 /// Run rawler's pixel-free path against an already-open source.
 pub fn probe_source(source: &RawSource, path: &Path) -> Result<RawProbeRecord, RawDecodeError> {
     let decode_err = |message: String| RawDecodeError::Decode {
@@ -52,12 +68,7 @@ pub fn probe_source(source: &RawSource, path: &Path) -> Result<RawProbeRecord, R
         message,
     };
     let decoder = rawler::get_decoder(source).map_err(|error| decode_err(error.to_string()))?;
-    let decoder_identity = match format!("{:?}", decoder.format_hint()).as_str() {
-        "CR2" => DecoderIdentity::Cr2,
-        "DNG" => DecoderIdentity::Dng,
-        "RAF" => DecoderIdentity::Raf,
-        _ => DecoderIdentity::Unknown,
-    };
+    let decoder_identity = decoder_identity(decoder.format_hint());
     let image = rawler::decode_dummy(source).map_err(|error| decode_err(error.to_string()))?;
     let layout = match image.photometric {
         RawPhotometricInterpretation::Cfa(_) => RawPhotometricLayout::Cfa,
@@ -160,4 +171,14 @@ fn to_frame(image: RawImage) -> Result<RawFrame, RawDecodeError> {
             RawImageData::Float(v) => RawPixels::F32(v),
         },
     })
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn unmeasured_crw_remains_unknown() {
+        assert_eq!(decoder_identity(FormatHint::CRW), DecoderIdentity::Unknown);
+    }
 }

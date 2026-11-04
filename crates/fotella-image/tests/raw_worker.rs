@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use fotella_core::MemoryGovernor;
 use fotella_image::raw::wire::{read_frame, write_frame};
 use fotella_image::raw::{
-    CfaPattern, ColorMatrix, IsolatedRawDecoder, RawDecodeError, RawDecoder, RawFrame, RawPixels,
-    SampleLayout, WorkerLimits,
+    CfaPattern, ColorMatrix, DecoderIdentity, IsolatedRawDecoder, RawDecodeError, RawDecoder,
+    RawFrame, RawPixels, SampleLayout, WorkerLimits,
 };
 
 const WORKER: &str = env!("CARGO_BIN_EXE_fotella-raw-worker");
@@ -227,9 +227,7 @@ fn cr3_fixture() -> PathBuf {
     fixture
 }
 
-/// This proves the worker binary's plain `decode` subcommand only. It bypasses
-/// the parent's admission, which refuses CR3 today, so it does not show that
-/// the app can open this file.
+/// Verify the worker binary's plain `decode` subcommand on the committed CR3.
 #[test]
 fn committed_cr3_fixture_decodes_at_the_worker_boundary() {
     let fixture = cr3_fixture();
@@ -260,20 +258,105 @@ fn committed_cr3_fixture_decodes_at_the_worker_boundary() {
     );
 }
 
-/// This pins a known gap, not a desired behaviour. CR3 product support belongs
-/// to P3-I6 of the format support plan, and the increment that adds a measured
-/// CR3 reservation must flip this test deliberately.
+/// The same file is admitted by the measured managed path.
 #[test]
-fn committed_cr3_fixture_is_refused_by_managed_admission() {
-    let result = decoder(WorkerLimits::default()).decode_leased_with_report(&cr3_fixture());
-    match result {
-        Err(RawDecodeError::Admission { message, .. }) => assert!(
-            message.contains("no measured RAW reservation"),
-            "another admission refusal: {message}"
-        ),
-        other => panic!("expected an admission refusal, got {other:?}"),
+fn committed_cr3_fixture_is_admitted_by_managed_reservation() {
+    assert_direct_and_managed(&cr3_fixture(), DecoderIdentity::Cr3, 556_754_535);
+}
+
+fn assert_direct_and_managed(path: &Path, identity: DecoderIdentity, reservation: u64) {
+    let out = Temp::new("measured-frame.out", b"");
+    let status = std::process::Command::new(WORKER)
+        .arg("decode")
+        .arg(path)
+        .arg(&out.0)
+        .arg("400000000")
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "direct worker failed for {}: {status}",
+        path.display()
+    );
+    let direct = read_frame(&mut std::fs::File::open(&out.0).unwrap(), 400_000_000).unwrap();
+    let (managed, report) = decoder(WorkerLimits::default())
+        .decode_leased_with_report(path)
+        .unwrap();
+    assert_eq!(report.decoder_identity, Some(identity));
+    assert_eq!(report.decode_reservation_bytes, reservation);
+    assert_eq!(
+        (managed.width, managed.height, managed.channels),
+        (direct.width, direct.height, direct.channels)
+    );
+    assert_eq!(managed.pixels, direct.pixels);
+}
+
+fn corpus_sample(name: &str) -> PathBuf {
+    let root = std::env::var_os("FOTELLA_RAW_CORPUS")
+        .expect("set FOTELLA_RAW_CORPUS to the verified 2026-11-03 corpus");
+    let path = PathBuf::from(root).join("cc0").join(name);
+    assert!(path.is_file(), "missing corpus sample: {}", path.display());
+    path
+}
+
+macro_rules! measured_corpus_admission {
+    ($name:ident, $file:literal, $identity:ident, $bytes:literal) => {
+        #[test]
+        #[ignore = "requires the verified 2026-11-03 RAW corpus"]
+        fn $name() {
+            assert_direct_and_managed(&corpus_sample($file), DecoderIdentity::$identity, $bytes);
+        }
+    };
+}
+
+/// Full-frame CR3 end to end through the managed path. These samples are not yet
+/// in a corpus release: results.tsv records their digests and source addresses.
+#[test]
+#[ignore = "set FOTELLA_RAW_FULLFRAME to a directory holding the full-frame CR3 samples"]
+fn full_frame_cr3_measured_reservation_admits_worker_decode() {
+    let root = PathBuf::from(
+        std::env::var_os("FOTELLA_RAW_FULLFRAME").expect("set FOTELLA_RAW_FULLFRAME"),
+    );
+    for name in [
+        "canon-eos-r5-4693.cr3",
+        "canon-eos-r5-4698.cr3",
+        "canon-eos-r5-mark-ii-7881.cr3",
+        "canon-eos-r5-mark-ii-7882.cr3",
+    ] {
+        assert_direct_and_managed(&root.join(name), DecoderIdentity::Cr3, 556_754_535);
     }
 }
+
+measured_corpus_admission!(
+    nef_measured_reservation_admits_worker_decode,
+    "nikon-d850-1835.nef",
+    Nef,
+    162_968_372
+);
+measured_corpus_admission!(
+    arw_measured_reservation_admits_worker_decode,
+    "sony-ilce-7m3-2415.arw",
+    Arw,
+    172_975_719
+);
+measured_corpus_admission!(
+    rw2_measured_reservation_admits_worker_decode,
+    "panasonic-dc-gh5-1516.rw2",
+    Rw2,
+    156_716_237
+);
+measured_corpus_admission!(
+    orf_measured_reservation_admits_worker_decode,
+    "om-system-om-1-5283.orf",
+    Orf,
+    150_916_301
+);
+measured_corpus_admission!(
+    pef_measured_reservation_admits_worker_decode,
+    "pentax-k-70-1141.pef",
+    Pef,
+    145_175_348
+);
 
 #[test]
 fn incomplete_dng_is_a_decode_error_not_a_crash() {

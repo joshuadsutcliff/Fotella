@@ -9,15 +9,10 @@
 //! The list is split into three tiers so callers can reason about capability
 //! rather than guessing from a flat list:
 //!
-//! * [`DECODABLE_EXTENSIONS`]: formats this crate can actually decode today
-//!   (JPEG, PNG and, since increment 10, TIFF).
-//! * [`RASTER_EXTENSIONS`]: non-RAW raster formats the legacy app's own supported-media
-//!   list recognises (RE dossier section 6). Decode for the ones beyond JPEG and
-//!   PNG lands in later iterations via `image`, `zune-jpeg`, `libheif-rs` and so
-//!   on, per design section 6.
-//! * [`RAW_EXTENSIONS`]: camera RAW containers. RAW decode is the float pipeline
-//!   (`rawler`/`libraw`) deferred to a later iteration; they are recognised as
-//!   photos now so a scan does not drop them.
+//! * [`DECODABLE_EXTENSIONS`]: formats this crate can actually decode today.
+//! * [`RASTER_EXTENSIONS`]: recognised still-image formats, including those
+//!   without an enabled decoder.
+//! * [`RAW_EXTENSIONS`]: camera RAW containers admitted to the photo catalog.
 //!
 //! [`PHOTO_EXTENSIONS`] is the flat union, which is what the scanner consumes.
 //! All entries are lower-case and contain no leading dot.
@@ -34,18 +29,20 @@
 /// RGBA8 like JPEG and PNG, which is right for thumbnails and the version 1
 /// byte renderer; the float path reads it at native depth through
 /// [`crate::source`].
-pub const DECODABLE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "jpe", "png", "tif", "tiff"];
+pub const DECODABLE_EXTENSIONS: &[&str] =
+    &["jpg", "jpeg", "jpe", "jfif", "png", "tif", "tiff", "webp"];
 
-/// Non-RAW raster formats on the legacy app's supported-media list (RE dossier section
-/// 6): JPEG, BMP, GIF, PNG, TGA, TIFF, WEBP, PSD. Decode for the formats beyond
-/// JPEG and PNG is a later iteration; they are recognised now so the catalog
-/// does not silently drop them.
+/// Recognised non-RAW still formats. Some are recognition-only until a decoder
+/// is enabled; excluded editor, cinema, medical and texture formats are not
+/// admitted as photographs.
 pub const RASTER_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "jpe", "bmp", "gif", "png", "tga", "tif", "tiff", "webp", "psd",
+    "jpg", "jpeg", "jpe", "jfif", "bmp", "gif", "png", "tga", "tif", "tiff", "webp", "psd", "psb",
+    "heic", "heif", "avif", "jxl", "exr", "hdr", "pfm", "pnm", "pbm", "pgm", "ppm", "pam", "qoi",
+    "pcx", "ico",
 ];
 
-/// Camera RAW containers recognised as photos. RAW decode is the deferred float
-/// pipeline (design section 6); recognition here only keeps them in the index.
+/// Camera RAW containers admitted as photos. `crw` joins the RAW worker decode
+/// tier; `mos` is recognised but not decoded by this build.
 ///
 /// This is the broad modern set rather than the iteration 1 starter: it covers
 /// the common vendor containers plus the open `dng`. It is deliberately a
@@ -69,7 +66,94 @@ pub const RAW_EXTENSIONS: &[&str] = &[
     "iiq", // Phase One
     "mef", // Mamiya
     "erf", // Epson
+    "crw", // Canon legacy RAW
+    "mos", // Leaf/Aptus RAW, recognition-only
 ];
+
+/// Content kinds recognised by the bounded signature sniff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetectedKind {
+    Jpeg,
+    Png,
+    Jxl,
+    Tiff,
+    WebP,
+    Avif,
+    Heif,
+    Gif,
+    Qoi,
+}
+
+const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+const JPEG_SIGNATURE: &[u8; 3] = b"\xff\xd8\xff";
+const JXL_CODESTREAM_SIGNATURE: &[u8; 2] = b"\xff\x0a";
+const JXL_CONTAINER_SIGNATURE: &[u8; 12] = b"\0\0\0\x0cJXL \r\n\x87\n";
+const TIFF_LE_SIGNATURE: &[u8; 4] = b"II*\0";
+const TIFF_BE_SIGNATURE: &[u8; 4] = b"MM\0*";
+const WEBP_RIFF_SIGNATURE: &[u8; 4] = b"RIFF";
+const WEBP_FORM_SIGNATURE: &[u8; 4] = b"WEBP";
+const GIF87_SIGNATURE: &[u8; 6] = b"GIF87a";
+const GIF89_SIGNATURE: &[u8; 6] = b"GIF89a";
+const QOI_SIGNATURE: &[u8; 4] = b"qoif";
+const ISO_BMFF_FTYP: &[u8; 4] = b"ftyp";
+const AVIF_BRANDS: [&[u8; 4]; 2] = [b"avif", b"avis"];
+const HEIF_BRANDS: [&[u8; 4]; 6] = [b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1"];
+
+/// Detect the supported media kind from a file header, without relying on its
+/// extension. ISO-BMFF brand names may appear as the major brand or a
+/// compatible brand; unknown brands are intentionally not guessed.
+pub fn detect_kind(head: &[u8]) -> Option<DetectedKind> {
+    if head.starts_with(PNG_SIGNATURE) {
+        return Some(DetectedKind::Png);
+    }
+    if head.starts_with(JPEG_SIGNATURE) {
+        return Some(DetectedKind::Jpeg);
+    }
+    if head.starts_with(JXL_CODESTREAM_SIGNATURE) || head.starts_with(JXL_CONTAINER_SIGNATURE) {
+        return Some(DetectedKind::Jxl);
+    }
+    if head.starts_with(TIFF_LE_SIGNATURE) || head.starts_with(TIFF_BE_SIGNATURE) {
+        return Some(DetectedKind::Tiff);
+    }
+    if head.len() >= 12
+        && head.starts_with(WEBP_RIFF_SIGNATURE)
+        && &head[8..12] == WEBP_FORM_SIGNATURE
+    {
+        return Some(DetectedKind::WebP);
+    }
+    if head.starts_with(GIF87_SIGNATURE) || head.starts_with(GIF89_SIGNATURE) {
+        return Some(DetectedKind::Gif);
+    }
+    if head.starts_with(QOI_SIGNATURE) {
+        return Some(DetectedKind::Qoi);
+    }
+    if head.len() >= 16 && &head[4..8] == ISO_BMFF_FTYP {
+        let box_size = u32::from_be_bytes(head[..4].try_into().ok()?) as usize;
+        // This sniff only supports ordinary, bounded ftyp boxes. Size zero
+        // extends to EOF and size one introduces an extended-size field, so
+        // neither can be parsed safely from an arbitrary header prefix.
+        if box_size < 16 || box_size > head.len() || !box_size.is_multiple_of(4) {
+            return None;
+        }
+        let brand = &head[8..12];
+        let (compatible, _) = head[16..box_size].as_chunks::<4>();
+        if AVIF_BRANDS.iter().any(|known| brand == known.as_slice())
+            || compatible
+                .iter()
+                .any(|candidate| AVIF_BRANDS.contains(&candidate))
+        {
+            return Some(DetectedKind::Avif);
+        }
+        if HEIF_BRANDS.iter().any(|known| brand == known.as_slice())
+            || compatible
+                .iter()
+                .any(|candidate| HEIF_BRANDS.contains(&candidate))
+        {
+            return Some(DetectedKind::Heif);
+        }
+    }
+    None
+}
 
 /// The flat union of every extension fotella treats as a photo during a scan.
 ///
@@ -80,9 +164,11 @@ pub const RAW_EXTENSIONS: &[&str] = &[
 pub const PHOTO_EXTENSIONS: &[&str] = &[
     // raster
     "jpg", "jpeg", "jpe", "bmp", "gif", "png", "tga", "tif", "tiff", "webp", "psd",
-    // raw
+    // modern and lightweight stills
+    "jfif", "psb", "heic", "heif", "avif", "jxl", "exr", "hdr", "pfm", "pnm", "pbm", "pgm", "ppm",
+    "pam", "qoi", "pcx", "ico", // raw
     "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "rw2", "orf", "pef", "srw", "dng",
-    "raw", "rwl", "dcr", "kdc", "mrw", "x3f", "3fr", "fff", "iiq", "mef", "erf",
+    "raw", "rwl", "dcr", "kdc", "mrw", "x3f", "3fr", "fff", "iiq", "mef", "erf", "crw", "mos",
 ];
 
 /// Returns true if `ext` (any case, no leading dot) is a recognised photo.
@@ -101,6 +187,19 @@ pub fn is_decodable_extension(ext: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ftyp(major: &[u8; 4], compatible: &[&[u8; 4]]) -> Vec<u8> {
+        let size = (16 + compatible.len() * 4) as u32;
+        let mut bytes = Vec::with_capacity(size as usize);
+        bytes.extend_from_slice(&size.to_be_bytes());
+        bytes.extend_from_slice(b"ftyp");
+        bytes.extend_from_slice(major);
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        for brand in compatible {
+            bytes.extend_from_slice(*brand);
+        }
+        bytes
+    }
 
     #[test]
     fn flat_list_is_the_union_of_tiers() {
@@ -148,9 +247,98 @@ mod tests {
     #[test]
     fn recognition_is_case_insensitive() {
         assert!(is_photo_extension("JPG"));
+        assert!(is_photo_extension("HEIC"));
         assert!(is_photo_extension("Cr2"));
         assert!(!is_photo_extension("txt"));
+        assert!(is_photo_extension("CRW"));
+        for excluded in ["dcm", "dpx", "cin", "fits", "dds", "xpm", "kra", "afphoto"] {
+            assert!(!is_photo_extension(excluded), "{excluded}");
+        }
         assert!(is_decodable_extension("PNG"));
         assert!(!is_decodable_extension("cr2"));
+    }
+
+    #[test]
+    fn signature_sniffer_recognises_all_supported_header_families() {
+        let mut webp = *b"RIFF\0\0\0\0WEBP";
+        webp[4..8].copy_from_slice(&4u32.to_le_bytes());
+        let signatures: &[(&[u8], DetectedKind)] = &[
+            (b"\x89PNG\r\n\x1a\nrest", DetectedKind::Png),
+            (b"\xff\xd8\xff\xe0", DetectedKind::Jpeg),
+            (b"\xff\x0a\x00", DetectedKind::Jxl),
+            (b"\0\0\0\x0cJXL \r\n\x87\n", DetectedKind::Jxl),
+            (b"II*\0", DetectedKind::Tiff),
+            (b"MM\0*", DetectedKind::Tiff),
+            (&webp, DetectedKind::WebP),
+            (b"GIF87a", DetectedKind::Gif),
+            (b"GIF89a", DetectedKind::Gif),
+            (b"qoif\0\0\0\x01", DetectedKind::Qoi),
+        ];
+        for (head, expected) in signatures {
+            assert_eq!(detect_kind(head), Some(*expected), "{head:?}");
+        }
+    }
+
+    #[test]
+    fn iso_bmff_ftyp_discriminates_avif_and_heif_brands() {
+        assert_eq!(detect_kind(&ftyp(b"avif", &[])), Some(DetectedKind::Avif));
+        assert_eq!(
+            detect_kind(&ftyp(b"mif1", &[b"heic"])),
+            Some(DetectedKind::Heif)
+        );
+        assert_eq!(
+            detect_kind(&ftyp(b"mif1", &[b"avis"])),
+            Some(DetectedKind::Avif)
+        );
+        assert_eq!(detect_kind(&ftyp(b"isom", &[])), None);
+    }
+
+    #[test]
+    fn ftyp_compatible_brands_stay_within_a_valid_box() {
+        assert_eq!(
+            detect_kind(&ftyp(b"isom", &[b"avif"])),
+            Some(DetectedKind::Avif)
+        );
+        assert_eq!(
+            detect_kind(&ftyp(b"isom", &[b"heic"])),
+            Some(DetectedKind::Heif)
+        );
+    }
+
+    #[test]
+    fn ftyp_does_not_scan_minor_version_or_following_payload_as_brands() {
+        let mut minor_is_avif = ftyp(b"isom", &[]);
+        minor_is_avif[12..16].copy_from_slice(b"avif");
+        assert_eq!(detect_kind(&minor_is_avif), None);
+
+        let mut trailing_box_payload = ftyp(b"isom", &[]);
+        trailing_box_payload.extend_from_slice(b"avif");
+        assert_eq!(detect_kind(&trailing_box_payload), None);
+    }
+
+    #[test]
+    fn ftyp_rejects_invalid_truncated_and_extended_sizes() {
+        for size in [0u32, 1, 8, 15] {
+            let mut bytes = ftyp(b"avif", &[]);
+            bytes[..4].copy_from_slice(&size.to_be_bytes());
+            assert_eq!(detect_kind(&bytes), None, "size {size}");
+        }
+
+        let mut truncated = ftyp(b"avif", &[]);
+        truncated[..4].copy_from_slice(&20u32.to_be_bytes());
+        assert_eq!(detect_kind(&truncated), None);
+    }
+
+    #[test]
+    fn signature_sniffer_refuses_short_or_unrelated_headers() {
+        for head in [
+            b"".as_slice(),
+            b"RIF",
+            b"RIFF1234WEB",
+            b"\x89PNG",
+            b"text/plain",
+        ] {
+            assert_eq!(detect_kind(head), None, "{head:?}");
+        }
     }
 }
