@@ -17,16 +17,13 @@ Contract `dbe2696`, code `bf9114a`, on top of `80945d9`. Changed: `crates/fotell
 
 ## Watcher runtime rules, contract section 9.1
 
-- **Start:** `start` returns at once and the thread does the filesystem work. A change is only covered once the state is `Watching`.
-- **Stop:** `stop` sets a flag and never joins; queued events stay readable.
-- **Threads:** one thread and one `notify` watcher per root.
-- **Consumer:** one bounded channel of 4,096, with no callback.
+- **Start and stop:** `start` returns at once and the thread does the filesystem work. A change is only covered once the state is `Watching`. `stop` sets a flag and never joins; queued events stay readable.
+- **Threads and consumer:** one thread and one `notify` watcher per root; one bounded channel of 4,096, with no callback.
 - **Unavailable root:** the watcher is dropped and every report discarded. `RootFound` rescans, so nothing is owed.
 - **Overflow, detected:** `need_rescan()`, a `notify` stream `Err` with the root present, or a failed `try_send` to the 16,384 raw queue. Nothing is inferred.
 - **Root:** the marker is read every 2 s and on any event touching it. Re-arm precedes `RootFound`. Two holders of a token stay lost.
 
 ## Device interface
-
 `discover(&Device) -> Result<Discovery, DeviceError>`, with `Discovery::{Dcim { volume, dcim, folders }, NoDcim { volume }, Unsupported { device }}`. `Unsupported` is `Ok`, for every `Device::Direct`, through an arm with no platform condition. OS answers sit behind `VolumeSource`. `monitor()` diffs the mount list every 2 s, and a `notify` watch on the mount parents wakes it early.
 
 ## Planted faults, each reverted
@@ -39,12 +36,9 @@ All in `tests/watch_and_device.rs`, `real_` tests skipped, every run exit 101. S
 | 3, 4 | raw queue loss not recorded; rescan covers every root | 1, 1 |
 | 5, 6, 7 | unpaired source maps to `Created`; `RenamedTo` action a removal; unpaired target emitted as `Modified` | 4, 2, 4 |
 | 8, 9 | untracked halves always pair; inotify `Both` not swallowed | 1, 2 |
-| 10, 11 | predicate drops the sidecar temporary; drops the SQLite names | 2, 2 |
-| 12, 13 | path rule drops excluded parents; drops export and nested parents | 3, 2 |
-| 14, 15 | a lost root still emits; a clone located as its first holder | 1, 1 |
-| 16 | partial directory walk accepted | 2 |
-| 17 | unsupported is an error | 3 |
-| 18 | failed mount read detaches everything | 1 |
+| 10, 11, 12, 13 | predicate drops the sidecar temporary; drops the SQLite names; path rule drops excluded parents; drops export and nested parents | 2, 2, 3, 2 |
+| 14, 15, 16 | a lost root still emits; a clone located as its first holder; partial directory walk accepted | 1, 1, 2 |
+| 17, 18 | unsupported is an error; failed mount read detaches everything | 3, 1 |
 
 ## Verification
 
@@ -61,7 +55,5 @@ Clippy first failed, exit 101, on one `manual_ok` in `RawSource::recv_timeout`. 
 - **Windows overflow is undetectable through `notify` 8.2.1, and may kill the watch silently.** From the source, not observed: a zero-byte completion emits nothing, and `ERROR_NOTIFY_ENUM_DIR` takes the arm that unwatches the directory. The Overflow acceptance behaviour does not hold on Windows until this is answered.
 - **`watch()` took 17 to 23 s per call** from the Rust test binary here, blocked in `FSEventStreamStart`; a Swift probe with the same flags started in 0.00 s. Cause not established, bundled app unmeasured. It is why `watch_and_device` takes about 100 s.
 - **Only macOS has been compiled or run.** The Linux and Windows `OsVolumes` arms have never been type-checked, and the inotify and Windows shapes are tested as constructed events, not from those backends.
-- **No real camera reaches `Unsupported` yet.** `OsVolumes::direct_devices` is empty everywhere.
-- **Mount notification is a diff with a wake-up**, not a native callback; Windows has only the 2 s diff.
-- Ignored-path checks read markers per ancestor per event; the cost under a burst is unmeasured. Queue sizes are guards, not measurements.
-- A removed export marker emits nothing, so that directory's photos wait for the next pass.
+- **No real camera reaches `Unsupported` yet:** `OsVolumes::direct_devices` is empty everywhere. **Mount notification is a diff with a wake-up**, not a native callback; Windows has only the 2 s diff.
+- Ignored-path checks read markers per ancestor per event; the cost under a burst is unmeasured. Queue sizes are guards, not measurements. A removed export marker emits nothing, so that directory's photos wait for the next pass.
