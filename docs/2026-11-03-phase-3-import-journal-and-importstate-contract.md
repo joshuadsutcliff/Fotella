@@ -244,6 +244,8 @@ Read at P3-I3 with section 17, which keeps that paragraph's meaning and adds to 
 
 One amendment to what this section froze. The nested root boundary of section 17.1 applies to every walk, so plain `Scanner::scan` with default options, the path `main.rs` still uses, now skips a directory below its start that holds a `.fotella-root` file. A caller of `Scanner::scan` receives no report of what was skipped, because that call returns only the photos; `ScanEnd::nested_roots` reaches the callers of `Scanner::scan_each` and the library scan.
 
+Amended at P3-I3b. `Scanner::scan` still fails on an unreadable entry, as it did when this section froze, because it returns only photos and a skipped entry would be a silent gap. The walk now reads past an unreadable descendant (section 17.1), so `scan` makes that check at the end: a walk that completed with anything in `ScanEnd::unreadable` is `CatalogError::Io` at the first path named there, with no partial list. The callers of `Scanner::scan_each` and the library scan get the list instead.
+
 ## 11. Staging file name
 
 | Item | Rule |
@@ -305,7 +307,7 @@ It never falls back to a copy. A cross-volume rename fails; the staging rule of 
 | section 11 | `import::{ShootId, staging_name, is_staging_name}` |
 | section 12 | `import::{ShootView, shoot_erase_eligible}` |
 | section 13 | `fotella_core::{rename_no_replace, rename_no_replace_with}` |
-| section 17 | `scan::{CancelToken, ScanStop, ScanEnd, Scanner::scan_each, LIBRARY_SCAN_MAX_ENTRIES}`, `library::{Library, LibraryRoot, RootStatus, AddOutcome, LibraryError, ScanProgress, ScanPhase, ScanHandle, RootScanResult, RootScanReport, LibraryScanReport, LIBRARY_FILE_NAME, SCAN_BATCH_PHOTOS, SCAN_PROGRESS_ENTRIES}`, `CatalogIndex::{rebase_root, delete_under_root}`; the application seam is `fotella-app`'s `library::AppLibrary` |
+| section 17 | `scan::{CancelToken, ScanStop, ScanEnd, Scanner::scan_each, LIBRARY_SCAN_MAX_ENTRIES}`, `library::{Library, LibraryRoot, RootStatus, AddOutcome, LibraryError, ScanProgress, ScanPhase, ScanHandle, RootScanResult, RootScanReport, LibraryScanReport, LIBRARY_FILE_NAME, SCAN_BATCH_PHOTOS, SCAN_PROGRESS_ENTRIES}`, `CatalogIndex::{rebase_root, rebase_or_delete_root, delete_under_root}`; the application seam is `fotella-app`'s `library::AppLibrary` |
 
 The journal store, `recover`, the platform filesystem detection and `VerifyRead` are P3-I1. The typed form here encodes, decodes and decides; it opens no file for write. At P3-I1 the store is `fotella_catalog::journal::ImportJournal`, the platform calls (file and directory sync, file key, mtime granularity, `VerifyRead`) are `fotella_core::durable`, and `recover` is `fotella-app`'s `import::Importer::recover` (section 4).
 
@@ -332,7 +334,9 @@ Added at P3-I3, 2026-11-04. Every row has a typed counterpart in section 15.
 
 | Item | Rule |
 |---|---|
-| Walked entry | one entry the walk yields past the exclusion filter, of any type, at depth 1 or deeper. The root itself is not counted. A pruned directory counts nothing and its contents are never read |
+| Walked entry | one entry the walk yields past the exclusion filter, of any type, at depth 1 or deeper. The root itself is not counted. A pruned directory counts nothing and its contents are never read. A descendant's read failure counts as one more entry, so a directory that cannot be listed counts twice: its own entry, then the failure |
+| Unreadable descendant | a walk error at depth 1 or deeper is not retried and does not end the walk. It is counted, its path goes in `ScanEnd::unreadable`, and the cancel and bound checks run as after any entry. A metadata error on a counted file names that file there and skips the photo. A read failure that carries no path, which walkdir reports for a failed directory iteration, names the walk's start, so a library pass prunes nothing under that root |
+| The walk's start | an error reading the start at depth 0 ends the walk with that error |
 | `max_entries: Some(n)` | the scan ends `Truncated` with `walked == n` once the n-th entry has been handled, whether or not another entry exists. A tree of exactly n entries is `Truncated`: the bound is reached, and the scan does not read past it to find out |
 | `max_entries: Some(0)` | the scan ends `Truncated` with `walked == 0` before the root is opened, so no entry is read. A token already set wins, as in 17.2. A library pass with this bound commits nothing and does no reconcile |
 | `max_entries: None` | no bound; `ScanOptions::default()` |
@@ -353,7 +357,9 @@ A pass commits one transaction per batch, of up to `SCAN_BATCH_PHOTOS` (256) pho
 | `Complete` | kept | committed | resolved | yes | yes |
 | `Cancelled` | kept | discarded | discarded | no | no |
 | `Truncated` | kept | committed | discarded | no | no |
-| error | kept | discarded | discarded | no | no |
+| pass failure (below) | kept | discarded | discarded | no | no |
+
+A pass failure is what `RootScanResult::Failed` reports: the root at depth 0 could not be read after passing its status check, the root marker was lost or replaced mid-pass, or a SQLite transaction failed. An unreadable descendant is none of these. Such a pass ends `Complete`, commits what it read, relinks and prunes, and names what it skipped in `ScanEnd::unreadable`. A failure after the walk ended, at the relink or the prune, keeps what those steps had already committed.
 
 A later pass owes everything the stopped pass did not commit. A row's id, hash and projections survive any number of passes over an unchanged file. After a stopped pass, one complete pass brings the index to the state an uninterrupted pass would have, and a further complete pass changes no row. Rows for files deleted since the last complete pass stay until a complete pass; the gallery already hides a row whose file is gone.
 
@@ -362,12 +368,14 @@ A later pass owes everything the stopped pass did not commit. A row's id, hash a
 Paths walked this pass are held in a temporary table on the scan's own connection, with no schema change.
 
 1. A path new to the index whose `(file_name, size)` equals a row under this root is deferred during the batches instead of upserted. No stat is taken for this.
-2. Relink runs over the deferred list under the rules of `relink_scanned`, with vanished rows limited to this root: a row under this root, not walked, whose file is absent. Limiting it stops a new path taking a row from a root that is offline. Hashing happens outside the write transaction. Inside the relink transaction the marker is read again, before any row is written; if it no longer holds this root's token nothing is relinked or upserted and the root reports `RootUnavailable`. Then the deferred paths are upserted.
-3. Prune stats only the rows under this root that were not walked. A row whose file exists is kept, whatever the walk saw. Inside the delete transaction the marker is read again; if it no longer holds this root's token nothing is deleted and the root reports `RootUnavailable`.
+2. Relink runs over the deferred list under the rules of `relink_scanned`, with vanished rows limited to this root: a row under this root, not walked, not under any path in `ScanEnd::unreadable`, whose file is absent. Limiting it stops a new path taking a row from a root that is offline or from a directory the walk could not read. Hashing happens outside the write transaction. Inside the relink transaction the marker is read again, before any row is written; if it no longer holds this root's token nothing is relinked or upserted and the root reports `RootUnavailable`. Then the deferred paths are upserted.
+3. Prune works from the same vanished rows, so it stats only the rows under this root that were not walked and were not under an unreadable path. A row whose file exists is kept, whatever the walk saw. Inside the delete transaction the marker is read again; if it no longer holds this root's token nothing is deleted and the root reports `RootUnavailable`.
 
-`RootUnavailable` at either step reaches the caller as `RootScanResult::Failed` carrying its text, and later roots still run.
+`RootUnavailable` at either step reaches the caller as `RootScanResult::Failed` carrying its text, and later roots still run. Reading the marker inside the transaction narrows the race with a marker being lost or replaced. It does not close it, because a marker file is not transactional and can change straight after the read.
 
 Absence means not found and nothing else. A row's file is absent only when its stat fails with `NotFound` or `NotADirectory`. Any other failure, permission denied for one, counts as the file existing, so the row is neither relinked away nor pruned.
+
+The rule on unreadable paths is separate from absence and covers what absence cannot. A mode `0000` directory already fails the stat with permission denied. A mode `0111` directory is searchable but not listable, so a file gone from it stats as `NotFound`, and only the unreadable rule keeps its row. A file gone from an unread directory therefore keeps its row until a pass can read that directory. A deferred path whose only twin is under an unread directory is upserted as a new row, since that twin is not a vanished row.
 
 "Under this root" is `Path::starts_with` on path components, never a string prefix. Root paths are stored canonical. Rows in a directory that became excluded after they were indexed are kept, because their files exist.
 
@@ -422,7 +430,7 @@ Duplicate: one row per directory, so adding it again is a success that changes n
 
 `Library::remove_root(id, index)` deletes the rows under the root's path in one transaction, then rewrites the file, so a crash between them leaves a present root with no rows, which a scan repairs. It touches no photo, no sidecar and no marker, and works on an offline root. Re-adding the directory reuses the token; the rows are new, so photo ids are new, and durable metadata returns from the sidecars.
 
-`Library::pick_root(id, keep_path, index)` keeps the row of `id` at `keep_path` and drops that token's other rows. Each dropped path's index rows are rebased onto the kept path, so their ids survive. If a destination path is already indexed, the rebase rolls back whole (`PathAlreadyIndexed`) and all of that dropped path's rows are deleted, including any that could have moved; a later scan gives those files new ids, and durable metadata returns from the sidecars. Any other index error returns with the file unwritten. The rows move first and the file second, so a crash between them leaves two rows and a repeat of the pick finishes. It touches no photo, no sidecar and no marker.
+`Library::pick_root(id, keep_path, index)` keeps the row of `id` at `keep_path` and drops that token's other rows. Each dropped path's index rows go through `CatalogIndex::rebase_or_delete_root(old, new)`, one immediate transaction that decides row by row. A row whose rebased destination is already indexed is deleted and the row at that destination stands, keeping its id, its hash and its child rows; the deleted row's keywords and albums go with it by cascade, and its durable metadata returns from the sidecars. Every other row moves to the kept path keeping its id, hash and child rows. A destination under the dropped path is itself moving, so it does not count as indexed. `rebase_root` stays all-or-nothing for the relocation, where a collision means something is wrong and nothing should move. Any other index error returns with the file unwritten. The rows move first and the file second, so a crash between them leaves two rows and a repeat of the pick finishes. It touches no photo, no sidecar and no marker.
 
 `remove_root`, a relocation and `pick_root` return `ScanActive` while a scan from this `Library` is running. Cancel and join first.
 
