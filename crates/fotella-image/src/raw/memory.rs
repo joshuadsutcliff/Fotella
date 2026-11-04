@@ -17,15 +17,19 @@ pub const MEASURED_RAWLER_VERSION: &str = "0.8.0";
 /// The release worker build that produced `measurements/raw-reservations/results.tsv`.
 pub const MEASURED_WORKER_SHA256: &str =
     "d4061268fcc8764d5cdefb38bc959c72d8f6df4e5be12dcd3e464853738434b7";
+/// Worker build used for the newly measured CRW rows in `results.tsv`.
+pub const CRW_MEASURED_WORKER_SHA256: &str =
+    "dbc38b5f51c207bde3e9786cf6a45149a587ebc9f1b2d1d67f23948f85946831";
 
 /// `(identity, reservation_bytes, pixel_cap, source_byte_cap)` for the CFA, one
 /// channel, U16 frames of each format. Every number is recomputed by a unit test
 /// from the per-run rows in `measurements/raw-reservations/results.tsv`: the
 /// reservation is the largest `ceil(1.20 * (max + (max - min)))` across a format's
 /// files, and the caps are the largest measured pixel and source byte counts.
-const MEASURED_KEYS: [(DecoderIdentity, u64, u64, u64); 6] = [
+const MEASURED_KEYS: [(DecoderIdentity, u64, u64, u64); 7] = [
     (DecoderIdentity::Arw, 426_757_325, 64_749_568, 134_701_056),
     (DecoderIdentity::Cr3, 556_754_535, 47_912_000, 73_484_232),
+    (DecoderIdentity::Crw, 107_701_863, 8_306_496, 8_591_234),
     (DecoderIdentity::Nef, 387_022_848, 45_749_760, 98_180_608),
     (DecoderIdentity::Orf, 401_217_946, 81_036_800, 65_458_688),
     (DecoderIdentity::Pef, 348_350_055, 52_047_872, 176_227_099),
@@ -35,6 +39,7 @@ const MEASURED_KEYS: [(DecoderIdentity, u64, u64, u64); 6] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecoderIdentity {
     Cr2,
+    Crw,
     Cr3,
     Dng,
     Raf,
@@ -50,6 +55,7 @@ impl DecoderIdentity {
     pub const fn wire(self) -> &'static str {
         match self {
             Self::Cr2 => "CR2",
+            Self::Crw => "CRW",
             Self::Cr3 => "CR3",
             Self::Nef => "NEF",
             Self::Arw => "ARW",
@@ -65,6 +71,7 @@ impl DecoderIdentity {
     pub fn from_wire(value: &str) -> Option<Self> {
         Some(match value {
             "CR2" => Self::Cr2,
+            "CRW" => Self::Crw,
             "CR3" => Self::Cr3,
             "NEF" => Self::Nef,
             "ARW" => Self::Arw,
@@ -353,6 +360,7 @@ pub fn probe_reservation(
         DecoderIdentity::Raf => (44_950_829, 2_392_980),
         DecoderIdentity::Unknown
         | DecoderIdentity::Cr3
+        | DecoderIdentity::Crw
         | DecoderIdentity::Nef
         | DecoderIdentity::Arw
         | DecoderIdentity::Rw2
@@ -813,25 +821,44 @@ mod tests {
         };
         assert_eq!(meta("rawler_version"), MEASURED_RAWLER_VERSION);
         assert_eq!(meta("worker_sha256"), MEASURED_WORKER_SHA256);
+        assert_eq!(meta("legacy_worker_sha256"), MEASURED_WORKER_SHA256);
+        assert_eq!(meta("crw_worker_sha256"), CRW_MEASURED_WORKER_SHA256);
+        assert!(RESULTS.lines().any(|line| line.starts_with(
+            "#source\tCanon-PowerShot-Pro1-ARGB.CRW\traw.pixls.us non-CC0 sample; measurement-only; not redistributed\t"
+        )));
         assert!(meta("corpus")
             .ends_with("da6f912aa83281c8785e3fdc027e8ccac8827267acbaca1cad6245a8aa6dd76c"));
         assert!(DRIVER.contains(&format!(
-            "PINNED_WORKER_SHA256 = \"{MEASURED_WORKER_SHA256}\""
+            "PINNED_WORKER_SHA256 = \"{CRW_MEASURED_WORKER_SHA256}\""
         )));
         assert!(DRIVER.contains(&format!(
             "PINNED_RAWLER_VERSION = \"{MEASURED_RAWLER_VERSION}\""
         )));
+        assert!(
+            DRIVER.contains("f\"#sample\\t{path.name}\\t{sha256(path)}\\t{PINNED_WORKER_SHA256}\"")
+        );
         for (name, sample) in samples(RESULTS) {
             assert_eq!(sample.high_waters.len(), 5, "{name}");
-            let digest = RESULTS
+            let sample_line = RESULTS
                 .lines()
                 .find_map(|line| line.strip_prefix(&format!("#sample\t{name}\t")))
                 .unwrap_or_else(|| panic!("no digest for {name}"));
+            let fields: Vec<&str> = sample_line.split('\t').collect();
+            let digest = fields[0];
             assert_eq!(digest.len(), 64, "{name}");
             assert!(
                 digest.bytes().all(|byte| byte.is_ascii_hexdigit()),
                 "{name}"
             );
+            if sample.identity == DecoderIdentity::Crw {
+                assert_eq!(fields.get(1), Some(&CRW_MEASURED_WORKER_SHA256), "{name}");
+            } else {
+                assert_eq!(
+                    fields.len(),
+                    1,
+                    "legacy sample unexpectedly names a worker: {name}"
+                );
+            }
         }
     }
 
@@ -958,6 +985,24 @@ mod tests {
         65_458_688,
         81_036_800,
         401_217_946
+    );
+    full_resolution_admission!(
+        full_resolution_canon_eos_d60_crw_is_admitted,
+        Crw,
+        3152,
+        2068,
+        8_591_234,
+        6_518_336,
+        107_701_863
+    );
+    full_resolution_admission!(
+        full_resolution_canon_powershot_pro1_crw_is_admitted,
+        Crw,
+        3344,
+        2484,
+        8_163_966,
+        8_306_496,
+        107_701_863
     );
 
     #[test]

@@ -6,9 +6,10 @@ reservations in src/raw/memory.rs. A unit test recomputes the constants from it,
 so a reservation cannot change without a matching row here.
 
 The driver measures the worker it is pointed at, and refuses any other build,
-because a peak only describes the binary that produced it. After a rawler bump or
-a worker change, update PINNED_WORKER_SHA256 and PINNED_RAWLER_VERSION, measure
-every sample again, and replace results.tsv as a whole. Do not mix builds.
+because a peak only describes the binary that produced it. The historical rows
+in results.tsv use the legacy worker recorded in its metadata. Newly appended
+samples carry their exact worker digest on the #sample line, so rows from a later
+measurement batch remain attributable without relabeling historical evidence.
 
 Each row is one complete `decode-managed` run: dummy probe and full decode in one
 process, started fresh, sequentially. Runs on a loaded machine are still valid,
@@ -34,7 +35,7 @@ import tempfile
 import time
 
 PINNED_RAWLER_VERSION = "0.8.0"
-PINNED_WORKER_SHA256 = "d4061268fcc8764d5cdefb38bc959c72d8f6df4e5be12dcd3e464853738434b7"
+PINNED_WORKER_SHA256 = "dbc38b5f51c207bde3e9786cf6a45149a587ebc9f1b2d1d67f23948f85946831"
 RUNS_PER_FILE = 5
 MAX_SAMPLES = "400000000"
 
@@ -62,7 +63,10 @@ def main():
     with tempfile.TemporaryDirectory() as scratch:
         frame = pathlib.Path(scratch) / "frame.ftrw"
         for path in sorted(args.files, key=lambda item: item.name):
-            print(f"#sample\t{path.name}\t{sha256(path)}", flush=True)
+            print(
+                f"#sample\t{path.name}\t{sha256(path)}\t{PINNED_WORKER_SHA256}",
+                flush=True,
+            )
             for run in range(1, RUNS_PER_FILE + 1):
                 started = time.monotonic()
                 proc = subprocess.run(

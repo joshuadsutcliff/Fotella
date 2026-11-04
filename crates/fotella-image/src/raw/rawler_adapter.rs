@@ -49,6 +49,7 @@ impl RawDecoder for RawlerDecoder {
 fn decoder_identity(hint: FormatHint) -> DecoderIdentity {
     match hint {
         FormatHint::CR2 => DecoderIdentity::Cr2,
+        FormatHint::CRW => DecoderIdentity::Crw,
         FormatHint::CR3 => DecoderIdentity::Cr3,
         FormatHint::DNG => DecoderIdentity::Dng,
         FormatHint::RAF => DecoderIdentity::Raf,
@@ -161,7 +162,7 @@ fn to_frame(image: RawImage) -> Result<RawFrame, RawDecodeError> {
         layout,
         black_levels: image.blacklevel.as_vec(),
         white_levels: image.whitelevel.0.clone(),
-        wb_coeffs: image.wb_coeffs,
+        wb_coeffs: normalize_absent_white_balance(image.wb_coeffs),
         color_matrices,
         orientation,
         make: image.make.clone(),
@@ -173,12 +174,64 @@ fn to_frame(image: RawImage) -> Result<RawFrame, RawDecodeError> {
     })
 }
 
+// Rawler 0.8.0's `decoders/crw.rs::normalize_wb` derives RGB WB from the green
+// channels. The Pro1 sample's zero green value yields [+inf, +0, +inf, NaN].
+// Legacy CRW files can also supply three positive zeros for absent WB. Represent
+// only these exact absent-WB sentinels as all NaNs; preserve other malformed
+// values so RawFrame validation can reject them.
+fn normalize_absent_white_balance(coeffs: [f32; 4]) -> [f32; 4] {
+    let positive_zero = 0.0f32.to_bits();
+    let absent = coeffs[..3]
+        .iter()
+        .all(|value| value.to_bits() == positive_zero);
+    let pro1_zero_green = coeffs[0].to_bits() == f32::INFINITY.to_bits()
+        && coeffs[1].to_bits() == positive_zero
+        && coeffs[2].to_bits() == f32::INFINITY.to_bits();
+    if absent || pro1_zero_green {
+        [f32::NAN; 4]
+    } else {
+        coeffs
+    }
+}
+
 #[cfg(test)]
 mod identity_tests {
     use super::*;
 
     #[test]
-    fn unmeasured_crw_remains_unknown() {
-        assert_eq!(decoder_identity(FormatHint::CRW), DecoderIdentity::Unknown);
+    fn crw_has_its_own_decoder_identity() {
+        assert_eq!(decoder_identity(FormatHint::CRW), DecoderIdentity::Crw);
+    }
+
+    #[test]
+    fn zero_white_balance_means_absent() {
+        assert!(normalize_absent_white_balance([0.0, 0.0, 0.0, f32::NAN])
+            .iter()
+            .all(|value| value.is_nan()));
+    }
+
+    #[test]
+    fn pro1_zero_green_sentinel_means_absent() {
+        assert!(
+            normalize_absent_white_balance([f32::INFINITY, 0.0, f32::INFINITY, f32::NAN])
+                .iter()
+                .all(|value| value.is_nan())
+        );
+    }
+
+    #[test]
+    fn nonzero_or_partial_white_balance_is_preserved() {
+        let values = [1.0, 0.0, 1.5, 0.0];
+        assert_eq!(normalize_absent_white_balance(values), values);
+        let negative_zero = [-0.0, 0.0, 0.0, 0.0];
+        assert_eq!(
+            normalize_absent_white_balance(negative_zero).map(f32::to_bits),
+            negative_zero.map(f32::to_bits)
+        );
+        let near_miss = [f32::INFINITY, -0.0, f32::INFINITY, f32::NAN];
+        assert_eq!(
+            normalize_absent_white_balance(near_miss).map(f32::to_bits),
+            near_miss.map(f32::to_bits)
+        );
     }
 }

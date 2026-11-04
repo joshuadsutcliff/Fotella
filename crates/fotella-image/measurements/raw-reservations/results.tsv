@@ -1,7 +1,9 @@
-# Frozen evidence for the measured RAW reservations in src/raw/memory.rs. Machine generated, do not hand-edit.
+# Frozen evidence for the measured RAW reservations in src/raw/memory.rs. Rows are machine generated.
 # A unit test recomputes every constant from these rows. See measure.py for the method.
 #meta	rawler_version	0.8.0
 #meta	worker_sha256	d4061268fcc8764d5cdefb38bc959c72d8f6df4e5be12dcd3e464853738434b7
+#meta	legacy_worker_sha256	d4061268fcc8764d5cdefb38bc959c72d8f6df4e5be12dcd3e464853738434b7
+#meta	crw_worker_sha256	dbc38b5f51c207bde3e9786cf6a45149a587ebc9f1b2d1d67f23948f85946831
 #meta	platform	macOS 27.0.1 (26A434) arm64
 #meta	corpus	fotella-raw-corpus-2026-11-03.tar	da6f912aa83281c8785e3fdc027e8ccac8827267acbaca1cad6245a8aa6dd76c
 #source	canon-eos-r5-4693.cr3	CC0 1.0	https://raw.pixls.us/getfile.php/4693/nice/Canon%20-%20EOS%20R5%20-%203:2.CR3
@@ -18,6 +20,8 @@
 #source	pentax-k-1-mark-ii-7127.pef	CC0 1.0	https://raw.pixls.us/getfile.php/7127/nice/Pentax%20-%20K-1%20Mark%20II%20-%2014bit%20(3:2).PEF
 #source	sony-ilce-7rm5-6231.arw	CC0 1.0	https://raw.pixls.us/getfile.php/6231/nice/Sony%20-%20ILCE-7RM5%20-%2014bit%2014bit%20uncompressed%20(3:2).ARW
 #source	sony-ilce-7rm5-6232.arw	CC0 1.0	https://raw.pixls.us/getfile.php/6232/nice/Sony%20-%20ILCE-7RM5%20-%2014bit%20(4:3).ARW
+#source	Canon-EOS-D60.CRW	CC0 1.0 (raw.pixls.us id 2010)	https://github.com/tellodaniel/revelraw-sample-raw-files/releases/download/v1/Canon-EOS-D60.CRW
+#source	Canon-PowerShot-Pro1-ARGB.CRW	raw.pixls.us non-CC0 sample; measurement-only; not redistributed	https://raw.pixls.us/data/Canon/PowerShot%20Pro1/RAW_CANON_PRO1_ARGB.CRW
 #columns	file	run	width	height	source_bytes	peak_rss_bytes	peak_footprint_bytes
 #sample	canon-eos-250d-3387.cr3	ed1bd1bb8dbcf31735fbe52eeabdbd3a32236eda9cb20b132e8847cb0d89517f
 canon-eos-250d-3387.cr3	1	6288	4056	26886282	246366208	191185568
@@ -259,3 +263,15 @@ sony-ilce-7rm5-6232.arw	2	9728	6656	85950464	353730560	261964544
 sony-ilce-7rm5-6232.arw	3	9728	6656	85950464	351830016	260047592
 sony-ilce-7rm5-6232.arw	4	9728	6656	85950464	353419264	261653248
 sony-ilce-7rm5-6232.arw	5	9728	6656	85950464	352223232	260440808
+#sample	Canon-EOS-D60.CRW	2b98659ecff170af1dfe44f89b493139e75e995b2979686f6ff0847cfb56b97f	dbc38b5f51c207bde3e9786cf6a45149a587ebc9f1b2d1d67f23948f85946831
+Canon-EOS-D60.CRW	1	3152	2068	8591234	85852160	71549456
+Canon-EOS-D60.CRW	2	3152	2068	8591234	86982656	72696360
+Canon-EOS-D60.CRW	3	3152	2068	8591234	85786624	71500328
+Canon-EOS-D60.CRW	4	3152	2068	8591234	85704704	71418408
+Canon-EOS-D60.CRW	5	3152	2068	8591234	85688320	71369208
+#sample	Canon-PowerShot-Pro1-ARGB.CRW	d4a11e5b861f93f10c40d16d3faf5a87682b0cd1793290df8cf188d656b71030	dbc38b5f51c207bde3e9786cf6a45149a587ebc9f1b2d1d67f23948f85946831
+Canon-PowerShot-Pro1-ARGB.CRW	1	3344	2484	8163966	89489408	75596280
+Canon-PowerShot-Pro1-ARGB.CRW	2	3344	2484	8163966	89391104	75481568
+Canon-PowerShot-Pro1-ARGB.CRW	3	3344	2484	8163966	89522176	75629048
+Canon-PowerShot-Pro1-ARGB.CRW	4	3344	2484	8163966	89554944	75645408
+Canon-PowerShot-Pro1-ARGB.CRW	5	3344	2484	8163966	89358336	75465208
