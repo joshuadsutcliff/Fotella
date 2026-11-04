@@ -31,12 +31,8 @@ Cost: every CR3, however small, now reserves 556,754,535 B, up 59%. This fixes t
 ## Falsifiability
 
 - Driver and frozen rows: `crates/fotella-image/measurements/raw-reservations/`. `results.tsv` holds 160 runs over 32 files with the worker hash, rawler version, corpus digest, a digest per file and a source address for the six new files. The driver refuses any other worker build. The 130 older rows were converted from `measurements.jsonl` by script.
-- `measured_keys_recompute_from_the_committed_runs`: recomputes guarded, required and both caps from the rows, equal to `MEASURED_KEYS`.
-- `a_changed_run_changes_the_derived_reservation`: stops that test becoming a tautology.
-- `linked_rawler_is_the_measured_version`: `MEASURED_RAWLER_VERSION` against `Cargo.lock`.
-- `evidence_names_its_build_corpus_and_every_sample`: header against constants and driver, five runs per file.
-- `full_frame_cr3_bodies_are_admitted`: the crop fixture can no longer mask the defect.
-- Removed the test that fed the constants back into themselves. The CR3 literal in `recorded_cr3_probe_is_admitted` and the fixture test moved to the new derived value, which is a data change and not a weakened test.
+- Tests: `measured_keys_recompute_from_the_committed_runs` derives guarded, required and both caps from the rows and compares them to `MEASURED_KEYS`; `a_changed_run_changes_the_derived_reservation` stops that becoming a tautology; `linked_rawler_is_the_measured_version` checks the pin against `Cargo.lock`; `evidence_names_its_build_corpus_and_every_sample` checks the header against constants and driver; `full_frame_cr3_bodies_are_admitted` stops the crop fixture masking the defect.
+- Removed the test that fed the constants back into themselves. The CR3 literals in `recorded_cr3_probe_is_admitted` and the fixture test moved to the new derived value, which is a data change and not a weakened test.
 - Mutation checks, each reverted: the old CR3 tuple failed 5 tests, ARW plus one byte failed 3, a pin of 0.8.1 failed 2.
 
 ## Guard formula: the range rule stands
@@ -52,22 +48,16 @@ Cost: every CR3, however small, now reserves 556,754,535 B, up 59%. This fixes t
 1. `cargo test -p fotella-image`: 197 passed, 0 failed, 23 ignored, exit 0.
 2. `cargo clippy -p fotella-image --all-targets -- -D warnings`: exit 0.
 3. `cargo fmt -p fotella-image -- --check`: exit 0.
-
-Also run by hand, ignored in the default suite: the full-frame CR3 test on 4 samples passed, and the five corpus format tests passed.
+4. By hand, ignored by default: the full-frame CR3 test (4 samples) and the five corpus format tests passed.
 
 ## Left open
 
-- **Still refused, NEF:** above 25,709,376 pixels or 23,073,359 B, so full-resolution D850, Z 7, Z 7II, Z 8, Z 9, and any larger file such as an uncompressed Z 6.
-- **Still refused, ARW:** above 24,337,152 pixels or 25,631,488 B, so A7R III, IV and V, A7CR, A1, RX1R III, and uncompressed A7 III.
-- **Still refused, RW2:** above 20,550,656 pixels or 24,204,288 B, so S1R, S1R II, S5 family, GH6, G9 II and high-resolution modes.
-- **Still refused, ORF:** above 20,420,640 pixels or 21,820,729 B, so every high-resolution mode and any larger file.
-- **Still refused, PEF:** above 24,709,120 pixels or 28,663,115 B, so full-resolution K-1, K-1 II, 645D, 645Z.
-- **CR3:** above 47,912,000 pixels refused; the largest CR3 in the site index is the R5 family. CR3 bodies inside the caps but never measured, such as R1, R3, R6 Mark III, are provisional. Any body missing from rawler 0.8.0's tables fails regardless.
-- Not itemised exhaustively: this list names bodies I could check against the caps, and other bodies over those limits are also refused. CC0 samples for most exist in the same index, and these runs take seconds, so this is cheap to close.
-- **Platforms:** measured on macOS arm64 only. Linux and Windows are unmeasured, and the ruling's surfaced caveat for those builds is not done; it belongs outside this crate.
-- **Stale tripwire is half built:** a rawler bump fails a test, but a worker code change does not. Nothing re-measures on a lockfile or worker change.
-- The worker binary predates the identity mappings, so the rows' reported identity reads UNKNOWN and the test keys on file extension. The mappings do not change decoding.
-- The six full-frame files are not in a corpus release, since `ci/` is outside this lane, so CI cannot run their ignored test.
-- Compression modes not sampled, and five runs per file sample jitter rather than bodies.
+- **Still refused at admission:** NEF above 25,709,376 pixels or 23,073,359 B (full-resolution D850, Z 7, Z 7II, Z 8, Z 9, uncompressed Z 6). ARW above 24,337,152 pixels or 25,631,488 B (A7R III, IV, V, A7CR, A1, RX1R III, uncompressed A7 III). RW2 above 20,550,656 pixels or 24,204,288 B (S1R, S1R II, S5 family, GH6, G9 II, high-resolution modes). ORF above 20,420,640 pixels or 21,820,729 B (every high-resolution mode). PEF above 24,709,120 pixels or 28,663,115 B (full-resolution K-1, K-1 II, 645D, 645Z).
+- That list names bodies checked against the caps and is not exhaustive: any other body over a limit is also refused. CC0 samples for most exist in the same index and runs take seconds, so this is cheap to close.
+- **CR3:** above 47,912,000 pixels refused; the largest CR3 in the site index is the R5 family. Bodies inside the caps but never measured, such as R1, R3, R6 Mark III, are provisional. Any body missing from rawler 0.8.0's tables fails regardless.
+- **Platforms:** macOS arm64 only. Linux and Windows are unmeasured, and the ruling's surfaced caveat for those builds is not done; it belongs outside this crate.
+- **Tripwire is half built:** a rawler bump fails a test, a worker code change does not, and nothing re-measures automatically.
+- The worker predates the identity mappings, so the probe identity it printed read UNKNOWN; the rows drop that field and the test keys on file extension. The mappings do not change decoding.
+- The six full-frame files are not in a corpus release, since `ci/` is outside this lane, so CI cannot run their ignored test. Compression modes are not all sampled, and five runs per file sample jitter rather than bodies.
 
 [claude-code 2026-11-03]
