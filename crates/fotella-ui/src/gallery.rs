@@ -54,9 +54,9 @@ use std::time::{Duration, Instant, SystemTime};
 use bytes::Bytes;
 use fotella_core::{ComputeBackend, PerformanceSettings};
 use fotella_edit::{
-    Band, CropRect, EditStack, FilmGrain, FilteredBw, FocalBw, FrameMap, Glow, GraduatedTint,
-    Levels, NeutralBalance, Op, OpKind, Patch, RedEye, RetouchStack, Rotate, SoftFocus, TextAlign,
-    TextBox, Tint,
+    Band, CropRect, EditStack, FilmGrain, FilteredBw, FinalCropStack, FocalBw, FrameMap, Glow,
+    GraduatedTint, Levels, NeutralBalance, Op, OpKind, Patch, RedEye, RetouchStack, Rotate,
+    SoftFocus, TextAlign, TextBox, Tint,
 };
 use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, key::Named, Key};
@@ -683,6 +683,145 @@ impl Harness {
         let _ = self.g.update(Message::Commit);
     }
 
+    /// Drag the Straighten slider to `degrees` and release it.
+    pub fn set_straighten(&mut self, degrees: f32) {
+        let _ = self.g.update(Message::Slide(OpKind::Straighten, degrees));
+        let _ = self.g.update(Message::Commit);
+    }
+
+    /// Apply `rect` through the crop tool's ordinary commit route.
+    pub fn apply_crop(&mut self, rect: CropRect) {
+        let _ = self.g.update(Message::CropTool(true));
+        if let Some(lb) = self.g.lightbox.as_mut() {
+            lb.crop = Some(rect);
+            lb.crop_grab = None;
+        }
+        let _ = self.g.update(Message::CropApply);
+    }
+
+    /// Undo one edit through the same command the Edit menu sends.
+    pub fn undo_edit(&mut self) {
+        let _ = self.g.update(Message::Undo);
+    }
+
+    /// Reset one edit through the same control message as the UI.
+    pub fn reset_edit(&mut self, kind: OpKind) {
+        let _ = self.g.update(Message::Reset(kind));
+    }
+
+    /// Read the record most recently saved for the open photo.
+    pub fn saved_record(&self) -> Result<fotella_edit::StackRecord, String> {
+        let lb = self.g.lightbox.as_ref().ok_or("the lightbox is not open")?;
+        self.g
+            .config
+            .edits
+            .load_record(&self.g.config.entries[lb.index].path)
+    }
+
+    /// Close and reopen the current photo.
+    pub fn reopen(&mut self) {
+        let Some(index) = self.lightbox_index() else {
+            return;
+        };
+        let _ = self.g.close();
+        let _ = self.g.open(index);
+    }
+
+    /// Load the open photo and finish its stage and thumbnail work inline.
+    /// A governed display is required because float previews lease from it.
+    pub fn flush_render(&mut self) -> Result<(), String> {
+        if self.g.display.is_none() {
+            self.g.display = Some(crate::display::DisplayRuntime::new(
+                crate::display::DisplayConfig {
+                    governor: fotella_core::MemoryGovernor::new(64 << 20)
+                        .map_err(|e| e.to_string())?,
+                    source: Arc::new(fotella_image::display::Unsupported {
+                        platform: "headless test display",
+                        api: "none",
+                    }),
+                    gpu: Err("headless test display".into()),
+                },
+            ));
+        }
+        let (index, path, loaded) = self
+            .g
+            .lightbox
+            .as_ref()
+            .map(|lb| {
+                (
+                    lb.index,
+                    self.g.config.entries[lb.index].path.clone(),
+                    lb.base.is_some(),
+                )
+            })
+            .ok_or("the lightbox is not open")?;
+        if !loaded {
+            let base = Arc::new(self.g.config.loader.load(&path, FULL_EDGE)?);
+            self.g.lightbox.as_mut().ok_or("the lightbox closed")?.base = Some(base);
+        }
+        self.g.keep_stage = true;
+        // `update` returns the task that would deliver a render, and the
+        // harness drops it. So a render an earlier message started can never
+        // land, and its `rendering` mark would refuse every later one. `Rendered`
+        // can start the follow-up a dirty preview asked for, dropped the same way.
+        loop {
+            self.g
+                .lightbox
+                .as_mut()
+                .ok_or("the lightbox closed")?
+                .rendering = false;
+            let (serial, job) = self
+                .g
+                .render_job()
+                .ok_or("the lightbox started no render")?;
+            let render = job();
+            if let Err(error) = &render.shown {
+                let error = error.clone();
+                self.g
+                    .lightbox
+                    .as_mut()
+                    .ok_or("the lightbox closed")?
+                    .rendering = false;
+                return Err(error);
+            }
+            let _ = self
+                .g
+                .update(Message::Rendered(serial, Some(Arc::new(render))));
+            let lb = self.g.lightbox.as_ref().ok_or("the lightbox closed")?;
+            if !lb.rendering {
+                break;
+            }
+        }
+        self.drain_thumbnails();
+        let lb = self.g.lightbox.as_ref().ok_or("the lightbox closed")?;
+        if lb.index != index || lb.base.is_none() || lb.image.is_none() {
+            return Err("the stage render did not complete".into());
+        }
+        Ok(())
+    }
+
+    /// Take the thumbnails the workers finish. A worker holding a request is
+    /// not counted by `queued`, so the queue running empty is not the end:
+    /// this waits for a quiet spell, bounded so a stuck worker fails no test
+    /// by hanging it.
+    fn drain_thumbnails(&mut self) {
+        const QUIET: Duration = Duration::from_millis(100);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut last = Instant::now();
+        while Instant::now() < deadline {
+            let loaded: Vec<Loaded> =
+                std::iter::from_fn(|| self.g.results.try_recv().ok()).collect();
+            if !loaded.is_empty() {
+                last = Instant::now();
+                let _ = self.g.on_loaded(loaded);
+            } else if self.g.pipeline.queued() == 0 && last.elapsed() >= QUIET {
+                return;
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
     /// Press a named key, through the keyboard listener's message.
     pub fn key(&mut self, named: Named) {
         let key = Key::Named(named);
@@ -774,7 +913,10 @@ impl Harness {
         let lb = self.g.lightbox.as_ref()?;
         let op = match &lb.stack {
             Ok(s) => s.get(OpKind::Exposure),
-            Err(_) => lb.float()?.get(OpKind::Exposure),
+            Err(_) => lb
+                .float()
+                .and_then(|f| f.get(OpKind::Exposure))
+                .or_else(|| lb.v3().and_then(|f| f.get(OpKind::Exposure))),
         };
         Some(match op {
             Some(Op::Exposure(v)) => v,
@@ -799,6 +941,98 @@ impl Harness {
             .lightbox
             .as_ref()
             .is_some_and(|lb| lb.stack.is_err() && lb.float().is_some() && lb.editable())
+    }
+
+    /// Drag the Straighten slider to `degrees` and hold it, unreleased.
+    pub fn drag_straighten(&mut self, degrees: f32) {
+        let _ = self.g.update(Message::Slide(OpKind::Straighten, degrees));
+    }
+
+    /// Open the crop tool, as its tile does.
+    pub fn open_crop_tool(&mut self) {
+        let _ = self.g.update(Message::CropTool(true));
+    }
+
+    /// The crop tool's working rectangle, while it is open.
+    pub fn crop_rect(&self) -> Option<CropRect> {
+        self.g.lightbox.as_ref().and_then(|lb| lb.crop)
+    }
+
+    /// The library's status line, which grid undo and redo write.
+    pub fn library_status(&self) -> String {
+        self.g.status.clone()
+    }
+
+    /// Select the photo at grid position `position`, as a click does.
+    pub fn select(&mut self, position: usize) {
+        let _ = self.g.update(Message::Press(Press::Select(position)));
+    }
+
+    /// Rotate one quarter turn, through the toolbar's message.
+    pub fn rotate(&mut self, dir: RotateDir) {
+        let _ = self.g.update(Message::Rotate(dir));
+    }
+
+    /// Press every Edit screen tool in turn and name those that opened. Each
+    /// press sends the message the tool's control sends.
+    pub fn tools_that_open(&mut self) -> Vec<&'static str> {
+        type Opened = fn(&Lightbox) -> bool;
+        let tools: [(&'static str, Message, Opened); 6] = [
+            ("crop", Message::CropTool(true), |lb| lb.crop.is_some()),
+            ("straighten", Message::StraightenPanel(true), |lb| {
+                lb.straighten
+            }),
+            ("red-eye", Message::RedEyeTool(true), |lb| lb.red_eye),
+            ("text", Message::TextTool(true), |lb| lb.text_tool),
+            ("retouch", Message::RetouchTool(true), |lb| lb.retouch_tool),
+            ("neutral", Message::NeutralPick(true), |lb| lb.picking),
+        ];
+        let mut opened = Vec::new();
+        for (name, message, is_open) in tools {
+            let _ = self.g.update(message);
+            if self.g.lightbox.as_ref().is_some_and(is_open) {
+                opened.push(name);
+            }
+        }
+        opened
+    }
+
+    /// The hash of the pixels on the stage after `flush_render`, for comparing
+    /// two photos' renders.
+    pub fn stage_hash(&self) -> Option<u64> {
+        self.g
+            .lightbox
+            .as_ref()
+            .filter(|lb| lb.image.as_ref().is_some_and(Result::is_ok))
+            .map(|lb| lb.hash)
+    }
+
+    /// Whether the Edit menu offers (undo, redo) now.
+    pub fn history_offered(&self) -> (bool, bool) {
+        let (undo, redo) = self.g.history_state();
+        (undo.is_ok(), redo.is_ok())
+    }
+
+    /// The open photo's saved record is render version 3 and is editable.
+    pub fn record_is_v3_editable(&self) -> bool {
+        self.g
+            .lightbox
+            .as_ref()
+            .is_some_and(|lb| lb.v3().is_some() && lb.editable())
+    }
+
+    /// `flush_render` has loaded the source image into the lightbox.
+    pub fn base_is_populated(&self) -> bool {
+        self.g.lightbox.as_ref().is_some_and(|lb| lb.base.is_some())
+    }
+
+    /// A completed render has reached the lightbox stage.
+    pub fn stage_rendered(&self) -> bool {
+        self.g
+            .lightbox
+            .as_ref()
+            .and_then(|lb| lb.image.as_ref())
+            .is_some_and(Result::is_ok)
     }
 
     /// The lightbox's status line.
@@ -907,6 +1141,7 @@ enum Batch {
 enum Candidate {
     V1(EditStack),
     V2(fotella_edit::FloatStack),
+    V3(FinalCropStack),
 }
 
 impl Candidate {
@@ -914,6 +1149,7 @@ impl Candidate {
         match self {
             Candidate::V1(s) => s.get(kind),
             Candidate::V2(s) => s.get(kind),
+            Candidate::V3(s) => s.get(kind),
         }
     }
 
@@ -921,23 +1157,26 @@ impl Candidate {
         match self {
             Candidate::V1(s) => s.set(op).map(|_| ()),
             Candidate::V2(s) => s.set(op).map(|_| ()),
+            Candidate::V3(s) => s.set(op).map(|_| ()),
         }
         .map_err(|e| e.to_string())
     }
 
-    /// Undo the latest edit; the kind it touched, or `None` with nothing to undo.
-    fn undo(&mut self) -> Result<Option<OpKind>, String> {
+    /// Undo the latest edit, reporting all operation kinds in canonical order.
+    fn undo(&mut self) -> Result<Option<Vec<OpKind>>, String> {
         match self {
-            Candidate::V1(s) => s.undo().map(|a| a.map(|a| a.op.kind())),
-            Candidate::V2(s) => s.undo().map(|a| a.map(|a| a.op.kind())),
+            Candidate::V1(s) => s.undo().map(|a| a.map(|a| a.kinds())),
+            Candidate::V2(s) => s.undo().map(|a| a.map(|a| a.kinds())),
+            Candidate::V3(s) => s.undo().map(|a| a.map(|a| a.kinds())),
         }
         .map_err(|e| e.to_string())
     }
 
-    fn redo(&mut self) -> Result<Option<OpKind>, String> {
+    fn redo(&mut self) -> Result<Option<Vec<OpKind>>, String> {
         match self {
-            Candidate::V1(s) => s.redo().map(|a| a.map(|a| a.op.kind())),
-            Candidate::V2(s) => s.redo().map(|a| a.map(|a| a.op.kind())),
+            Candidate::V1(s) => s.redo().map(|a| a.map(|a| a.kinds())),
+            Candidate::V2(s) => s.redo().map(|a| a.map(|a| a.kinds())),
+            Candidate::V3(s) => s.redo().map(|a| a.map(|a| a.kinds())),
         }
         .map_err(|e| e.to_string())
     }
@@ -948,7 +1187,30 @@ impl Candidate {
         match self {
             Candidate::V1(s) => edits.save(photo, s),
             Candidate::V2(s) => edits.save_record(photo, &fotella_edit::StackRecord::V2(s.clone())),
+            Candidate::V3(s) => edits.save_record(photo, &fotella_edit::StackRecord::V3(s.clone())),
         }
+    }
+
+    // Retained as the version-neutral candidate adapter for the next UI path
+    // that needs to inspect all operations. No current Phase 4 control calls it.
+    #[allow(dead_code)]
+    fn ops(&self) -> Vec<Op> {
+        match self {
+            Candidate::V1(s) => s.ops(),
+            Candidate::V2(s) => s.ops(),
+            Candidate::V3(s) => s.ops(),
+        }
+    }
+
+    // The edit model supports grouped history; no current UI action creates one.
+    #[allow(dead_code)]
+    fn set_group<I: IntoIterator<Item = Op>>(&mut self, ops: I) -> Result<(), String> {
+        match self {
+            Candidate::V1(s) => s.set_group(ops).map(|_| ()),
+            Candidate::V2(s) => s.set_group(ops).map(|_| ()),
+            Candidate::V3(s) => s.set_group(ops).map(|_| ()),
+        }
+        .map_err(|e| e.to_string())
     }
 }
 
@@ -969,8 +1231,8 @@ struct Unsaved {
 /// tiles, tint and filter swatches and the shape controls) is off for it.
 const V2_EDITING_NOTE: &str =
     "Version 2 record: sliders, undo and redo edit it; other tools are off";
-/// The status line for a version 3 record, which opens for viewing only.
-const V3_READ_ONLY_NOTE: &str = "Version 3 record: read only here; editing and saving are off so its final crop is never rewritten";
+/// The status line for an editable version 3 record.
+const V3_EDITING_NOTE: &str = "Version 3 record: sliders, crop, Straighten, Text and Red-eye edit it; rotate, neutral, auto fixes, Retouch and effect shapes are off";
 
 /// The status line when an edit or a way out is refused for an unsaved edit.
 const UNSAVED_REFUSES: &str = "The last edit is not saved. Retry or Discard it first";
@@ -1099,17 +1361,64 @@ impl Lightbox {
         }
     }
 
-    /// Whether the sliders can edit this photo: a version 1 stack or a
-    /// version 2 record is held.
+    /// The live version 3 record, when the final-crop stack is held.
+    fn v3(&self) -> Option<&FinalCropStack> {
+        match &self.v2 {
+            Some(fotella_edit::StackRecord::V3(f)) => Some(f),
+            _ => None,
+        }
+    }
+
+    fn history_refusal(&self) -> Option<&str> {
+        match &self.v2 {
+            Some(fotella_edit::StackRecord::V2(f)) => f.history_refusal(),
+            Some(fotella_edit::StackRecord::V3(f)) => f.history_refusal(),
+            _ => self
+                .stack
+                .as_ref()
+                .ok()
+                .and_then(EditStack::history_refusal),
+        }
+    }
+
+    /// Whether scalar controls can edit this photo.
     fn editable(&self) -> bool {
-        self.stack.is_ok() || self.float().is_some()
+        self.history_refusal().is_none()
+            && (self.stack.is_ok() || self.float().is_some() || self.v3().is_some())
+    }
+
+    /// Whether the tools of section 8's on list may edit this photo: a version
+    /// 1 stack or a version 3 record, with a readable history. Version 2 keeps
+    /// its sliders only, so it is not here.
+    fn final_frame_editable(&self) -> bool {
+        self.history_refusal().is_none() && (self.stack.is_ok() || self.v3().is_some())
+    }
+
+    /// Whether the version 1 only tools may edit this photo: Rotate, Retouch,
+    /// the neutral picker, the auto fixes and the effect shape controls.
+    fn v1_editable(&self) -> bool {
+        self.history_refusal().is_none() && self.stack.is_ok()
+    }
+
+    /// The shown version 3 record's ops, as a stack only the control-learning
+    /// functions read. A version 3 record can hold no Retouch, so this builds.
+    fn v3_controls(&self) -> Option<EditStack> {
+        let ops = match self.unsaved.as_ref().map(|u| &u.candidate) {
+            Some(Candidate::V3(f)) => f.ops(),
+            _ => self.v3()?.ops(),
+        };
+        EditStack::from_ops(ops).ok()
     }
 
     /// The live stack as a candidate to change, version 1 first.
     fn live_candidate(&self) -> Option<Candidate> {
-        match (&self.stack, self.float()) {
-            (Ok(s), _) => Some(Candidate::V1(s.clone())),
-            (Err(_), Some(f)) => Some(Candidate::V2(f.clone())),
+        if self.history_refusal().is_some() {
+            return None;
+        }
+        match (&self.stack, self.float(), self.v3()) {
+            (Ok(s), _, _) => Some(Candidate::V1(s.clone())),
+            (Err(_), Some(f), _) => Some(Candidate::V2(f.clone())),
+            (Err(_), _, Some(f)) => Some(Candidate::V3(f.clone())),
             _ => None,
         }
     }
@@ -1129,7 +1438,10 @@ impl Lightbox {
             Some(c) => c.get(kind),
             None => match &self.stack {
                 Ok(s) => s.get(kind),
-                Err(_) => self.float().and_then(|f| f.get(kind)),
+                Err(_) => self
+                    .float()
+                    .and_then(|f| f.get(kind))
+                    .or_else(|| self.v3().and_then(|f| f.get(kind))),
             },
         }
     }
@@ -1139,6 +1451,7 @@ impl Lightbox {
         match candidate {
             Candidate::V1(s) => self.stack = Ok(s),
             Candidate::V2(f) => self.v2 = Some(fotella_edit::StackRecord::V2(f)),
+            Candidate::V3(f) => self.v2 = Some(fotella_edit::StackRecord::V3(f)),
         }
         self.edited = true;
         self.unsaved = None;
@@ -3006,7 +3319,7 @@ impl Gallery {
                 self.render()
             }
             Message::FocalShape(field, v) => {
-                if self.lightbox.as_ref().is_none_or(|lb| lb.stack.is_err()) {
+                if self.lightbox.as_ref().is_none_or(|lb| !lb.v1_editable()) {
                     return Task::none();
                 }
                 // Moving a second slider releases the first.
@@ -3044,7 +3357,7 @@ impl Gallery {
                 self.render()
             }
             Message::SoftShape(field, v) => {
-                if self.lightbox.as_ref().is_none_or(|lb| lb.stack.is_err()) {
+                if self.lightbox.as_ref().is_none_or(|lb| !lb.v1_editable()) {
                     return Task::none();
                 }
                 // Moving a second slider releases the first.
@@ -3082,7 +3395,7 @@ impl Gallery {
                 self.render()
             }
             Message::GlowRadius(v) => {
-                if self.lightbox.as_ref().is_none_or(|lb| lb.stack.is_err()) {
+                if self.lightbox.as_ref().is_none_or(|lb| !lb.v1_editable()) {
                     return Task::none();
                 }
                 // Moving a second slider releases the first.
@@ -3110,7 +3423,7 @@ impl Gallery {
                 self.render()
             }
             Message::GradShape(field, v) => {
-                if self.lightbox.as_ref().is_none_or(|lb| lb.stack.is_err()) {
+                if self.lightbox.as_ref().is_none_or(|lb| !lb.v1_editable()) {
                     return Task::none();
                 }
                 // Moving a second slider releases the first.
@@ -3153,7 +3466,7 @@ impl Gallery {
             }
             Message::Reset(kind) => {
                 match self.lightbox.as_ref().and_then(|lb| neutral_op(lb, kind)) {
-                    Some(op) => self.edit_now(op),
+                    Some(op) => self.edit_any_record(op),
                     None => Task::none(),
                 }
             }
@@ -3174,7 +3487,7 @@ impl Gallery {
                 }
             }
             Message::TintColour(c) => {
-                let Some(lb) = self.lightbox.as_mut() else {
+                let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.v1_editable()) else {
                     return Task::none();
                 };
                 lb.tint = c;
@@ -3187,7 +3500,7 @@ impl Gallery {
                 }
             }
             Message::FilterColour(c) => {
-                let Some(lb) = self.lightbox.as_mut() else {
+                let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.v1_editable()) else {
                     return Task::none();
                 };
                 lb.filter = c;
@@ -3200,7 +3513,7 @@ impl Gallery {
                 }
             }
             Message::GradColour(c) => {
-                let Some(lb) = self.lightbox.as_mut() else {
+                let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.v1_editable()) else {
                     return Task::none();
                 };
                 lb.grad_colour = c;
@@ -3221,7 +3534,7 @@ impl Gallery {
             }
             Message::NeutralPick(on) => {
                 let mut was_cropping = false;
-                if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.stack.is_ok()) {
+                if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.v1_editable()) {
                     was_cropping = on && lb.crop.take().is_some();
                     was_cropping |= on && lb.drop_retouch();
                     lb.crop_grab = None;
@@ -3255,7 +3568,11 @@ impl Gallery {
             Message::AutoColor => self.auto_colour(),
             Message::RedEyeTool(on) => {
                 let mut was_cropping = false;
-                if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.stack.is_ok()) {
+                if let Some(lb) = self
+                    .lightbox
+                    .as_mut()
+                    .filter(|lb| lb.final_frame_editable())
+                {
                     was_cropping = on && lb.crop.take().is_some();
                     was_cropping |= on && lb.drop_retouch();
                     lb.crop_grab = None;
@@ -3303,7 +3620,11 @@ impl Gallery {
             Message::StraightenPanel(on) => {
                 self.commit();
                 let mut was_cropping = false;
-                if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.stack.is_ok()) {
+                if let Some(lb) = self
+                    .lightbox
+                    .as_mut()
+                    .filter(|lb| lb.final_frame_editable())
+                {
                     was_cropping = on && lb.crop.take().is_some();
                     was_cropping |= on && lb.drop_retouch();
                     lb.crop_grab = None;
@@ -4322,9 +4643,9 @@ impl Gallery {
             .collect();
         let serial = lb.serial;
         let source_id = lb.source_id;
-        // A version 2 record previews as the live record, else the unsaved
+        // A float record previews as its live record, else the unsaved
         // candidate, with the slider being dragged applied.
-        let v2 = match (&lb.unsaved, &lb.v2) {
+        let record = match (&lb.unsaved, &lb.v2) {
             (
                 Some(Unsaved {
                     candidate: Candidate::V2(c),
@@ -4332,11 +4653,32 @@ impl Gallery {
                 }),
                 Some(_),
             ) => Some(fotella_edit::StackRecord::V2(c.clone())),
+            (
+                Some(Unsaved {
+                    candidate: Candidate::V3(c),
+                    ..
+                }),
+                Some(_),
+            ) => Some(fotella_edit::StackRecord::V3(c.clone())),
             _ => lb.v2.clone(),
         }
         .map(|mut record| {
-            if let (fotella_edit::StackRecord::V2(f), Some(op)) = (&mut record, lb.drag.clone()) {
-                let _ = f.set(op);
+            // The version 3 crop tool draws over the rotated and straightened
+            // frame, the frame a stored rect is a fraction of: no crop, and
+            // Straighten stays applied. No crop tool opens on version 2.
+            if let (true, fotella_edit::StackRecord::V3(f)) = (lb.crop.is_some(), &mut record) {
+                let _ = f.set(Op::Crop(CropRect::FULL));
+            }
+            if let Some(op) = lb.drag.clone() {
+                match &mut record {
+                    fotella_edit::StackRecord::V2(f) => {
+                        let _ = f.set(op);
+                    }
+                    fotella_edit::StackRecord::V3(f) => {
+                        let _ = f.set(op);
+                    }
+                    fotella_edit::StackRecord::V1(_) => {}
+                }
             }
             record
         });
@@ -4373,8 +4715,8 @@ impl Gallery {
                     }
                 };
                 let t = Instant::now();
-                let (width, height, rgba, mut nodes, ms) = match &v2 {
-                    // A version 2 record renders through the instrumented
+                let (width, height, rgba, mut nodes, ms) = match &record {
+                    // Float records render through the instrumented
                     // executor; its record, run identifier and all, is the one
                     // the report shows. The decode the loader ran leads it.
                     Some(record) => {
@@ -4399,7 +4741,7 @@ impl Gallery {
                             }
                             Err(e) => {
                                 return Render {
-                                    shown: Err(format!("version 2 preview not rendered: {e}")),
+                                    shown: Err(format!("float preview not rendered: {e}")),
                                     mean: 0.0,
                                     hash: 0,
                                     ms: t.elapsed().as_secs_f64() * 1e3,
@@ -4527,6 +4869,9 @@ impl Gallery {
         let path = self.config.entries[lb.index].path.clone();
         let kind = op.kind();
         let label = describe(op.clone());
+        let announces_final_crop = matches!(candidate, Candidate::V3(_))
+            && kind == OpKind::Straighten
+            && candidate.get(OpKind::Crop).is_some();
         // The change is made on a clone and the live stack is replaced only
         // when the store has saved it.
         match candidate.set(op) {
@@ -4536,7 +4881,11 @@ impl Gallery {
                     self.config.edits.as_ref(),
                     path,
                     candidate,
-                    format!("Saved {label}"),
+                    if announces_final_crop {
+                        format!("Saved {label}; crop stays in the straightened frame")
+                    } else {
+                        format!("Saved {label}")
+                    },
                     "the edit",
                 );
             }
@@ -4629,6 +4978,24 @@ impl Gallery {
         let Some(lb) = self.lightbox.as_mut() else {
             return;
         };
+        let crop = match lb.shown_get(OpKind::Crop) {
+            Some(Op::Crop(rect)) => rect,
+            _ => CropRect::FULL,
+        };
+        resync_crop(&mut lb.crop, &mut lb.crop_grab, crop);
+        if let Some(stack) = lb.v3_controls() {
+            learn_effects(
+                &mut lb.grain_seed,
+                &mut lb.tint,
+                &mut lb.filter,
+                &mut lb.focal,
+                &mut lb.grad_colour,
+                &mut lb.grad,
+                &stack,
+            );
+            learn_blurs(&mut lb.soft, &mut lb.glow, &stack);
+            return;
+        }
         let Some(stack) = lb.shown_stack().cloned() else {
             return;
         };
@@ -4644,7 +5011,6 @@ impl Gallery {
         learn_blurs(&mut lb.soft, &mut lb.glow, &stack);
         let (i, t) = (lb.index, turns_of(&stack));
         (self.turns[i], self.turns_known[i]) = (t, true);
-        resync_crop(&mut lb.crop, &mut lb.crop_grab, &stack);
     }
 
     /// The Retry and Discard choice, to sit under the status line of the
@@ -4667,9 +5033,28 @@ impl Gallery {
     }
 
     /// Make `op` one undoable edit at once, as a button does, and re-render.
+    /// Version 2 keeps its tools off, so only Reset takes it (Q8), through
+    /// `edit_any_record`.
     fn edit_now(&mut self, op: Op) -> Task<Message> {
+        if self
+            .lightbox
+            .as_ref()
+            .is_some_and(|lb| !lb.final_frame_editable())
+        {
+            self.commit();
+            return Task::none();
+        }
+        self.edit_any_record(op)
+    }
+
+    /// `edit_now` for any record that can take an edit, version 2 included.
+    fn edit_any_record(&mut self, op: Op) -> Task<Message> {
         self.commit();
-        let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.stack.is_ok()) else {
+        let Some(lb) = self
+            .lightbox
+            .as_mut()
+            .filter(|lb| lb.live_candidate().is_some())
+        else {
             return Task::none();
         };
         lb.drag = Some(op);
@@ -4788,13 +5173,17 @@ impl Gallery {
         if on {
             self.commit();
         }
-        let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.stack.is_ok()) else {
+        let Some(lb) = self
+            .lightbox
+            .as_mut()
+            .filter(|lb| lb.final_frame_editable())
+        else {
             return Task::none();
         };
         let was = lb.crop.is_some();
         lb.crop_grab = None;
         if on {
-            let stored = match lb.stack.as_ref().ok().and_then(|s| s.get(OpKind::Crop)) {
+            let stored = match lb.shown_get(OpKind::Crop) {
                 Some(Op::Crop(r)) => r,
                 _ => CropRect::FULL,
             };
@@ -4838,7 +5227,11 @@ impl Gallery {
         if on && self.fonts.is_none() {
             self.fonts = Some(fotella_edit::font_families());
         }
-        let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.stack.is_ok()) else {
+        let Some(lb) = self
+            .lightbox
+            .as_mut()
+            .filter(|lb| lb.final_frame_editable())
+        else {
             return Task::none();
         };
         let mut was_cropping = false;
@@ -4875,7 +5268,7 @@ impl Gallery {
     /// drops a blemish clicked but not yet matched and its preview.
     fn open_retouch(&mut self, on: bool) -> Task<Message> {
         self.commit();
-        let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.stack.is_ok()) else {
+        let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.v1_editable()) else {
             return Task::none();
         };
         let mut redraw = lb.drop_retouch();
@@ -4998,7 +5391,11 @@ impl Gallery {
         now: bool,
         f: impl FnOnce(TextBox) -> fotella_edit::Result<TextBox>,
     ) -> Task<Message> {
-        if self.lightbox.as_ref().is_none_or(|lb| lb.stack.is_err()) {
+        if self
+            .lightbox
+            .as_ref()
+            .is_none_or(|lb| !lb.final_frame_editable())
+        {
             return Task::none();
         }
         // Moving a second slider releases the first.
@@ -5047,10 +5444,10 @@ impl Gallery {
         if w < 0.01 || h < 0.01 {
             return Task::none();
         }
-        let Ok(stack) = &lb.stack else {
+        if !lb.final_frame_editable() {
             return Task::none();
-        };
-        let current = match stack.get(OpKind::RedEye) {
+        }
+        let current = match lb.shown_get(OpKind::RedEye) {
             Some(Op::RedEye(r)) => r,
             _ => RedEye::EMPTY,
         };
@@ -5107,13 +5504,13 @@ impl Gallery {
         match r {
             Ok(None) => lb.status = format!("Nothing to {verb}"),
             Err(e) => lb.status = format!("Could not {verb}: {e}"),
-            Ok(Some(kind)) => {
+            Ok(Some(kinds)) => {
                 let path = self.config.entries[lb.index].path.clone();
                 lb.land(
                     self.config.edits.as_ref(),
                     path,
                     candidate,
-                    format!("{past} {}", kind.key()),
+                    history_status(past, &kinds),
                     &format!("the {verb}"),
                 );
             }
@@ -5142,21 +5539,31 @@ impl Gallery {
         self.status = match r {
             Ok(None) => format!("Nothing to {}", if redo { "redo" } else { "undo" }),
             Err(e) => format!("Could not {}: {e}", if redo { "redo" } else { "undo" }),
-            Ok(Some(a)) => match self.config.edits.save(&self.config.entries[i].path, &stack) {
-                Ok(()) => {
-                    *live = stack;
-                    format!(
-                        "{verb} {} on {}",
-                        a.op.kind().key(),
-                        self.config.entries[i].caption
-                    )
+            Ok(Some(a)) => {
+                let kinds = a.kinds();
+                match self.config.edits.save(&self.config.entries[i].path, &stack) {
+                    Ok(()) => {
+                        *live = stack;
+                        format!(
+                            "{} on {}",
+                            history_status(verb, &kinds),
+                            self.config.entries[i].caption
+                        )
+                    }
+                    Err(e) => match kinds.as_slice() {
+                        [kind] => format!(
+                            "Could not save the {}: {e}. The {} change was not kept",
+                            if redo { "redo" } else { "undo" },
+                            kind.key()
+                        ),
+                        _ => format!(
+                            "Could not save the {}: {e}. The {} edits were not kept",
+                            if redo { "redo" } else { "undo" },
+                            kinds.len()
+                        ),
+                    },
                 }
-                Err(e) => format!(
-                    "Could not save the {}: {e}. The {} change was not kept",
-                    if redo { "redo" } else { "undo" },
-                    a.op.kind().key()
-                ),
-            },
+            }
         };
         let t = turns_of(live);
         (self.turns[i], self.turns_known[i]) = (t, true);
@@ -5170,18 +5577,33 @@ impl Gallery {
         if self.lightbox.is_none() && self.several() {
             return (Err(ONE_AT_A_TIME), Err(ONE_AT_A_TIME));
         }
+        if self
+            .lightbox
+            .as_ref()
+            .is_some_and(|lb| lb.history_refusal().is_some())
+        {
+            return (
+                Err("Editing is off for this photo"),
+                Err("Editing is off for this photo"),
+            );
+        }
         let (undo, redo) = match (&self.lightbox, &self.picked) {
             (Some(lb), _) => match lb.shown_stack() {
                 Some(s) => (
                     !s.journal_is_empty() || lb.drag.is_some(),
                     !s.redo_is_empty() && lb.drag.is_none(),
                 ),
-                // A version 2 record keeps its journal private, so undo is
-                // offered while it holds an op and redo whenever nothing is
-                // being dragged; a step with nothing behind it says so.
                 None if lb.float().is_some() => (
-                    lb.float().is_some_and(|f| !f.is_empty()) || lb.drag.is_some(),
-                    lb.drag.is_none(),
+                    !lb.float()
+                        .is_some_and(fotella_edit::FloatStack::journal_is_empty)
+                        || lb.drag.is_some(),
+                    !lb.float()
+                        .is_some_and(fotella_edit::FloatStack::redo_is_empty)
+                        && lb.drag.is_none(),
+                ),
+                None if lb.v3().is_some() => (
+                    !lb.v3().is_some_and(FinalCropStack::journal_is_empty) || lb.drag.is_some(),
+                    !lb.v3().is_some_and(FinalCropStack::redo_is_empty) && lb.drag.is_none(),
                 ),
                 None => {
                     return (
@@ -5224,6 +5646,9 @@ impl Gallery {
                 return Task::none();
             };
             let i = lb.index;
+            if !lb.v1_editable() {
+                return Task::none();
+            }
             let Ok(stack) = lb.stack.as_mut() else {
                 return Task::none();
             };
@@ -6184,13 +6609,8 @@ impl Gallery {
         self.serial += 1;
         let serial = self.serial;
         let path = self.config.entries[index].path.clone();
-        // The stored record decides the version. A version 2 record is held
-        // as the live editable record (`v2`) and the version 1 `stack` stays
-        // an error, so the version 1 only tools stay off. A version 3 record is
-        // also held in `v2`, but `Lightbox::float()` yields nothing for it, so
-        // the sliders and every save stay off; its preview renders through
-        // the planned path, which accepts version 3. A version 1 record, or
-        // any record the store cannot read, loads as before.
+        // The stored record decides the version. Float records stay in `v2`,
+        // leaving the version 1 stack unavailable to version 1-only tools.
         let (stack, v2) = match self.config.edits.load_record(&path) {
             Ok(fotella_edit::StackRecord::V1(s)) => (Ok(s), None),
             Ok(r @ fotella_edit::StackRecord::V2(_)) => (
@@ -6198,13 +6618,10 @@ impl Gallery {
                 Some(r),
             ),
             Ok(r @ fotella_edit::StackRecord::V3(_)) => (
-                Err(
-                    "render version 3: the version 1 tools and the sliders are off for this record"
-                        .to_string(),
-                ),
+                Err("render version 3: the version 1 tools are off for this record".to_string()),
                 Some(r),
             ),
-            Err(_) => (self.config.edits.load(&path), None),
+            Err(e) => (Err(e), None),
         };
         // Film grain is seeded from the stored record's identity: the
         // path-derived one for version 1 (frozen bytes) and the content-derived
@@ -6214,11 +6631,22 @@ impl Gallery {
             None => fotella_edit::source_fingerprint(&path),
         }
         .unwrap_or(0);
-        let status = match (&stack, &v2) {
-            (Ok(_), _) => String::new(),
-            (Err(_), Some(fotella_edit::StackRecord::V3(_))) => V3_READ_ONLY_NOTE.to_string(),
-            (Err(_), Some(_)) => V2_EDITING_NOTE.to_string(),
-            (Err(e), None) => format!("Editing is off for this photo: {e}"),
+        let history_refusal = match (&stack, &v2) {
+            (Ok(s), _) => s.history_refusal(),
+            (_, Some(fotella_edit::StackRecord::V2(f))) => f.history_refusal(),
+            (_, Some(fotella_edit::StackRecord::V3(f))) => f.history_refusal(),
+            _ => None,
+        };
+        let status = match (history_refusal, &stack, &v2) {
+            (Some(refusal), _, _) => format!(
+                "Editing is off: this photo's undo journal could not be read ({refusal}). Its edits still show"
+            ),
+            (None, Ok(_), _) => String::new(),
+            (None, Err(_), Some(fotella_edit::StackRecord::V3(_))) => V3_EDITING_NOTE.to_string(),
+            (None, Err(_), Some(_)) => V2_EDITING_NOTE.to_string(),
+            (None, Err(e), None) => {
+                format!("Could not read edits: {e}. Showing the unedited photo")
+            }
         };
         if let Ok(s) = &stack {
             self.learn_turns(index, s);
@@ -6254,7 +6682,13 @@ impl Gallery {
             .as_ref()
             .map_or((SoftFocus::DEFAULT, Glow::DEFAULT), |lb| (lb.soft, lb.glow));
         let mut grain_seed = fresh_seed(&path);
-        if let Ok(s) = &stack {
+        // A version 3 amount slider writes the shape these hold, and its shape
+        // controls are off, so they must start from what the record stores.
+        let v3_controls = match &v2 {
+            Some(fotella_edit::StackRecord::V3(f)) => EditStack::from_ops(f.ops()).ok(),
+            _ => None,
+        };
+        if let Some(s) = stack.as_ref().ok().or(v3_controls.as_ref()) {
             learn_effects(
                 &mut grain_seed,
                 &mut tint,
@@ -6813,7 +7247,7 @@ fn scalar_of(op: &Op) -> Option<f32> {
 fn text_of(lb: &Lightbox) -> Option<TextBox> {
     match lb.drag.as_ref().filter(|d| d.kind() == OpKind::Text) {
         Some(Op::Text(t)) => Some(t.clone()),
-        _ => match lb.stack.as_ref().ok()?.get(OpKind::Text) {
+        _ => match lb.shown_get(OpKind::Text) {
             Some(Op::Text(t)) => Some(t),
             _ => None,
         },
@@ -7047,16 +7481,22 @@ fn describe(op: Op) -> String {
     }
 }
 
+/// The status words for an undo or redo step. A one-member step keeps the
+/// existing wording; a group names its edit count rather than one member.
+fn history_status(past: &str, kinds: &[OpKind]) -> String {
+    match kinds {
+        [kind] => format!("{past} {}", kind.key()),
+        _ => format!("{past} {} edits", kinds.len()),
+    }
+}
+
 /// Take the stored Soft Focus shape and Glow radius from `stack`, where it
 /// has them.
 /// After undo or redo with the crop tool open, the working rectangle follows
 /// the stack's crop (the whole photo when there is none) and any grab ends.
-fn resync_crop(crop: &mut Option<CropRect>, grab: &mut Option<CropGrab>, stack: &EditStack) {
+fn resync_crop(crop: &mut Option<CropRect>, grab: &mut Option<CropGrab>, rect: CropRect) {
     if crop.is_some() {
-        *crop = Some(match stack.get(OpKind::Crop) {
-            Some(Op::Crop(r)) => r,
-            _ => CropRect::FULL,
-        });
+        *crop = Some(rect);
         *grab = None;
     }
 }
@@ -9336,6 +9776,7 @@ mod tests {
         v2: bool,
         saved: std::sync::Mutex<EditStack>,
         saved_record: std::sync::Mutex<fotella_edit::FloatStack>,
+        saved_v3: std::sync::Mutex<Option<fotella_edit::FinalCropStack>>,
     }
     impl Flaky {
         fn new(v2: bool) -> Arc<Flaky> {
@@ -9344,6 +9785,7 @@ mod tests {
                 v2,
                 saved: Default::default(),
                 saved_record: Default::default(),
+                saved_v3: Default::default(),
             })
         }
         fn fail(&self, on: bool) {
@@ -9373,6 +9815,9 @@ mod tests {
             }
         }
         fn load_record(&self, p: &std::path::Path) -> Result<fotella_edit::StackRecord, String> {
+            if let Some(f) = self.saved_v3.lock().unwrap().clone() {
+                return Ok(fotella_edit::StackRecord::V3(f));
+            }
             if self.v2 {
                 Ok(fotella_edit::StackRecord::V2(
                     self.saved_record.lock().unwrap().clone(),
@@ -9395,7 +9840,9 @@ mod tests {
             match r {
                 fotella_edit::StackRecord::V2(f) => *self.saved_record.lock().unwrap() = f.clone(),
                 fotella_edit::StackRecord::V1(_) => return Err("a version 1 record".into()),
-                fotella_edit::StackRecord::V3(_) => return Err("a version 3 record".into()),
+                fotella_edit::StackRecord::V3(f) => {
+                    *self.saved_v3.lock().unwrap() = Some(f.clone())
+                }
             }
             Ok(())
         }
@@ -10439,11 +10886,124 @@ mod tests {
         }
     }
 
-    /// A version 3 record opens read only: the lightbox names why, offers no
-    /// editable stack or live candidate, and a slider move and its commit
-    /// reach neither save path.
+    /// A store that holds whichever record it was given, of any render
+    /// version, and saves into it. `failing` makes every save err with "disk
+    /// full". `load` answers as the sidecar does: the version 1 stack, else an
+    /// error. Both save routes are counted.
+    struct HeldRecord {
+        record: std::sync::Mutex<fotella_edit::StackRecord>,
+        failing: std::sync::atomic::AtomicBool,
+        saves: std::sync::atomic::AtomicUsize,
+        record_saves: std::sync::atomic::AtomicUsize,
+    }
+    impl HeldRecord {
+        fn new(record: fotella_edit::StackRecord) -> Arc<HeldRecord> {
+            Arc::new(HeldRecord {
+                record: std::sync::Mutex::new(record),
+                failing: false.into(),
+                saves: Default::default(),
+                record_saves: Default::default(),
+            })
+        }
+        fn fail(&self, on: bool) {
+            self.failing.store(on, std::sync::atomic::Ordering::SeqCst);
+        }
+        fn attempt(&self) -> Result<(), String> {
+            if self.failing.load(std::sync::atomic::Ordering::SeqCst) {
+                Err("disk full".into())
+            } else {
+                Ok(())
+            }
+        }
+        /// Every save attempt of either kind so far.
+        fn all_saves(&self) -> usize {
+            use std::sync::atomic::Ordering::SeqCst;
+            self.saves.load(SeqCst) + self.record_saves.load(SeqCst)
+        }
+        fn held(&self) -> fotella_edit::StackRecord {
+            self.record.lock().unwrap().clone()
+        }
+        fn ops(&self) -> Vec<Op> {
+            match self.held() {
+                fotella_edit::StackRecord::V1(s) => s.ops(),
+                fotella_edit::StackRecord::V2(f) => f.ops(),
+                fotella_edit::StackRecord::V3(f) => f.ops(),
+            }
+        }
+        fn get(&self, kind: OpKind) -> Option<Op> {
+            self.ops().into_iter().find(|o| o.kind() == kind)
+        }
+    }
+    impl EditStore for HeldRecord {
+        fn load(&self, _: &std::path::Path) -> Result<EditStack, String> {
+            match self.held() {
+                fotella_edit::StackRecord::V1(s) => Ok(s),
+                fotella_edit::StackRecord::V2(_) => {
+                    Err("render version 2: no version 1 stack to edit".into())
+                }
+                fotella_edit::StackRecord::V3(_) => {
+                    Err("render version 3: no version 1 stack to edit".into())
+                }
+            }
+        }
+        fn load_record(&self, _: &std::path::Path) -> Result<fotella_edit::StackRecord, String> {
+            Ok(self.held())
+        }
+        fn save(&self, _: &std::path::Path, s: &EditStack) -> Result<(), String> {
+            self.saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.attempt()?;
+            *self.record.lock().unwrap() = fotella_edit::StackRecord::V1(s.clone());
+            Ok(())
+        }
+        fn save_record(
+            &self,
+            _: &std::path::Path,
+            r: &fotella_edit::StackRecord,
+        ) -> Result<(), String> {
+            self.record_saves
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.attempt()?;
+            *self.record.lock().unwrap() = r.clone();
+            Ok(())
+        }
+        fn export(
+            &self,
+            _: &std::path::Path,
+            _: &EditStack,
+            _: MetadataChoice,
+        ) -> Result<PathBuf, String> {
+            Err("no export in this test".into())
+        }
+    }
+
+    /// A decoded 4 by 4 photo, so the guards that need `lb.base` can be told
+    /// apart from the ones that do not.
+    fn tiny_base() -> Option<Arc<Decoded>> {
+        Some(Arc::new(Decoded {
+            width: 4,
+            height: 4,
+            rgba: vec![128; 4 * 4 * 4],
+            source: None,
+        }))
+    }
+
+    /// Whether any Edit screen tool is open on the lightbox.
+    fn any_tool_open(lb: &Lightbox) -> bool {
+        lb.crop.is_some()
+            || lb.straighten
+            || lb.red_eye
+            || lb.text_tool
+            || lb.retouch_tool
+            || lb.picking
+    }
+
+    fn v3_record(ops: impl IntoIterator<Item = Op>) -> fotella_edit::StackRecord {
+        fotella_edit::StackRecord::V3(fotella_edit::FinalCropStack::from_ops(ops).unwrap())
+    }
+
+    /// A version 3 record is editable and persists through save_record.
     #[test]
-    fn a_version_3_record_opens_read_only_and_is_never_saved() {
+    fn a_version_3_record_edits_and_uses_the_record_save_route() {
         use std::sync::atomic::Ordering::SeqCst;
         let store = Arc::new(StoredVersion3 {
             record: fotella_edit::StackRecord::V3(
@@ -10455,22 +11015,326 @@ mod tests {
         let mut g = one_photo(store.clone());
         let _ = g.open(0);
         let lb = g.lightbox.as_ref().expect("the lightbox opens");
-        assert_eq!(lb.status, V3_READ_ONLY_NOTE);
-        assert!(!lb.editable(), "a version 3 record is not editable");
-        assert!(lb.live_candidate().is_none(), "no live candidate to change");
+        assert_eq!(lb.status, V3_EDITING_NOTE);
+        assert!(lb.editable(), "a version 3 record is editable");
+        assert!(
+            lb.live_candidate().is_some(),
+            "has a live candidate to change"
+        );
 
         let _ = g.update(Message::Slide(OpKind::Exposure, 0.8));
         let _ = g.update(Message::Commit);
         let lb = g.lightbox.as_ref().unwrap();
-        assert!(lb.drag.is_none(), "the slider move started no edit");
-        assert_eq!(lb.status, V3_READ_ONLY_NOTE);
+        assert_eq!(
+            lb.unsaved
+                .as_ref()
+                .and_then(|u| u.candidate.get(OpKind::Exposure)),
+            Some(Op::Exposure(0.8))
+        );
+        assert_eq!(
+            lb.status,
+            "Could not save the edit: no save in this test. Retry or Discard it"
+        );
         assert_eq!(store.saves.load(SeqCst), 0, "save was never called");
         assert_eq!(
             store.record_saves.load(SeqCst),
-            0,
-            "save_record was never called"
+            1,
+            "V3 candidate uses save_record"
         );
     }
+
+    /// A version 3 record saves through `save_record` and undoes and resets
+    /// through the same route.
+    #[test]
+    fn a_version_3_record_saves_undoes_and_resets() {
+        let store = HeldRecord::new(v3_record([Op::Exposure(0.5)]));
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        let _ = g.update(Message::Slide(OpKind::Exposure, 0.8));
+        let _ = g.update(Message::Commit);
+        assert_eq!(store.record_saves.load(SeqCst), 1);
+        assert_eq!(store.saves.load(SeqCst), 0);
+        assert_eq!(store.get(OpKind::Exposure), Some(Op::Exposure(0.8)));
+        assert!(g.lightbox.as_ref().unwrap().unsaved.is_none());
+
+        let _ = g.update(Message::Undo);
+        assert_eq!(store.record_saves.load(SeqCst), 2);
+        assert_eq!(store.get(OpKind::Exposure), Some(Op::Exposure(0.5)));
+        assert_eq!(
+            g.lightbox.as_ref().unwrap().status,
+            format!("Undid {}", OpKind::Exposure.key())
+        );
+
+        let _ = g.update(Message::Reset(OpKind::Exposure));
+        assert_eq!(store.record_saves.load(SeqCst), 3);
+        assert_eq!(store.get(OpKind::Exposure), None);
+    }
+
+    use std::sync::atomic::Ordering::SeqCst;
+
+    /// Every message of the version 1 only tools and effect shapes, as a
+    /// fresh list each call. `Message` is not `Clone`.
+    fn v1_only_messages(colour: [u8; 3]) -> Vec<(&'static str, Message)> {
+        vec![
+            ("retouch", Message::RetouchTool(true)),
+            ("neutral", Message::NeutralPick(true)),
+            ("tint colour", Message::TintColour(colour)),
+            ("filter colour", Message::FilterColour(colour)),
+            ("grad colour", Message::GradColour(colour)),
+            ("focal shape", Message::FocalShape(FocalField::Size, 0.5)),
+            ("soft shape", Message::SoftShape(FocalField::CentreX, 0.25)),
+            ("glow radius", Message::GlowRadius(0.8)),
+            ("grad shape", Message::GradShape(GradField::Shade, 0.5)),
+            ("rotate", Message::Rotate(RotateDir::Left)),
+            ("auto contrast", Message::AutoContrast),
+            ("auto color", Message::AutoColor),
+        ]
+    }
+
+    /// Version 2 keeps its sliders and Reset only; every tool message is a
+    /// no-op, with no save and no change.
+    #[test]
+    fn version_2_tools_stay_off_but_reset_works() {
+        let store = HeldRecord::new(fotella_edit::StackRecord::V2(
+            fotella_edit::FloatStack::from_ops([Op::Exposure(0.5)]).unwrap(),
+        ));
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        g.lightbox.as_mut().unwrap().base = tiny_base();
+        let lb = g.lightbox.as_ref().unwrap();
+        assert!(lb.editable() && !lb.final_frame_editable() && !lb.v1_editable());
+        let before = store.ops();
+        let bw = EFFECTS.iter().position(|(n, _)| *n == "B&W").unwrap();
+        let mut messages = vec![
+            ("crop", Message::CropTool(true)),
+            ("straighten", Message::StraightenPanel(true)),
+            ("red-eye", Message::RedEyeTool(true)),
+            ("text", Message::TextTool(true)),
+            ("effect", Message::Effect(bw)),
+        ];
+        messages.extend(v1_only_messages([200, 100, 50]));
+        for (name, m) in messages {
+            let _ = g.update(m);
+            let lb = g.lightbox.as_ref().unwrap();
+            assert!(!any_tool_open(lb), "{name} opened a tool on version 2");
+            assert_eq!(store.all_saves(), 0, "{name} saved on version 2");
+            assert_eq!(store.ops(), before, "{name} changed version 2");
+        }
+        let _ = g.update(Message::Reset(OpKind::Exposure));
+        assert_eq!(store.record_saves.load(SeqCst), 1);
+        assert_eq!(store.get(OpKind::Exposure), None);
+    }
+
+    /// Version 3 keeps Retouch, the neutral picker, the colour swatches, the
+    /// effect shapes, Rotate and the auto fixes off, and the guard that stops
+    /// them is the version 1 one, not a missing photo.
+    #[test]
+    fn version_3_off_list_stays_off() {
+        let store = HeldRecord::new(v3_record([Op::Exposure(0.5)]));
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        g.lightbox.as_mut().unwrap().base = tiny_base();
+        let lb = g.lightbox.as_ref().unwrap();
+        assert!(lb.base.is_some(), "the photo guard is satisfied");
+        assert!(lb.final_frame_editable(), "version 3 takes the on list");
+        assert!(!lb.v1_editable(), "the version 1 guard is what refuses");
+        let before = store.ops();
+        for (name, m) in v1_only_messages([200, 100, 50]) {
+            let _ = g.update(m);
+            let lb = g.lightbox.as_ref().unwrap();
+            assert!(!any_tool_open(lb), "{name} opened a tool on version 3");
+            assert_eq!(store.all_saves(), 0, "{name} saved on version 3");
+            assert_eq!(store.ops(), before, "{name} changed version 3");
+        }
+
+        // The same two tools do open on version 1 with the same base, so the
+        // refusal above is the record version.
+        let v1 = HeldRecord::new(fotella_edit::StackRecord::V1(
+            EditStack::from_ops([Op::Exposure(0.5)]).unwrap(),
+        ));
+        let mut g = one_photo(v1);
+        let _ = g.open(0);
+        g.lightbox.as_mut().unwrap().base = tiny_base();
+        let _ = g.update(Message::RetouchTool(true));
+        assert!(g.lightbox.as_ref().unwrap().retouch_tool);
+        let _ = g.update(Message::NeutralPick(true));
+        assert!(g.lightbox.as_ref().unwrap().picking);
+    }
+
+    /// Version 3 opens Crop, Straighten, Red-eye and Text.
+    #[test]
+    fn version_3_on_list_opens() {
+        type Flag = fn(&Lightbox) -> bool;
+        let tools: [(&str, Message, Flag); 4] = [
+            ("crop", Message::CropTool(true), |lb| lb.crop.is_some()),
+            ("straighten", Message::StraightenPanel(true), |lb| {
+                lb.straighten
+            }),
+            ("red-eye", Message::RedEyeTool(true), |lb| lb.red_eye),
+            ("text", Message::TextTool(true), |lb| lb.text_tool),
+        ];
+        for (name, m, flag) in tools {
+            let store = HeldRecord::new(v3_record([Op::Exposure(0.5)]));
+            let mut g = one_photo(store);
+            let _ = g.open(0);
+            g.lightbox.as_mut().unwrap().base = tiny_base();
+            let _ = g.update(m);
+            assert!(flag(g.lightbox.as_ref().unwrap()), "{name} did not open");
+        }
+    }
+
+    /// The control report: version 3 enables the on list and the sliders and
+    /// keeps the version 1 only controls off; version 2 keeps the tiles, the
+    /// picker and the effect entries off.
+    #[test]
+    fn the_control_report_follows_the_record_version() {
+        let why = |g: &Gallery, name: &str| {
+            let lb = g.lightbox.as_ref().unwrap();
+            g.edit_controls(lb)
+                .into_iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("no control {name}"))
+                .why
+        };
+        let mut g = one_photo(HeldRecord::new(v3_record([Op::Exposure(0.5)])));
+        let _ = g.open(0);
+        g.lightbox.as_mut().unwrap().base = tiny_base();
+        for name in ["Crop", "Straighten", "Redeye", "Text", "Highlights"] {
+            assert_eq!(why(&g, name), None, "{name} is on for version 3");
+        }
+        for name in [
+            "Retouch",
+            "Auto Contrast",
+            "Auto Color",
+            "Neutral Color Picker",
+        ] {
+            assert!(why(&g, name).is_some(), "{name} is off for version 3");
+        }
+
+        let v2 = fotella_edit::StackRecord::V2(
+            fotella_edit::FloatStack::from_ops([Op::Exposure(0.5)]).unwrap(),
+        );
+        let mut g = one_photo(HeldRecord::new(v2));
+        let _ = g.open(0);
+        g.lightbox.as_mut().unwrap().base = tiny_base();
+        let mut off = vec![
+            "Crop",
+            "Straighten",
+            "Redeye",
+            "Text",
+            "Retouch",
+            "Auto Contrast",
+            "Auto Color",
+            "Neutral Color Picker",
+        ];
+        off.extend(EFFECTS.iter().map(|(n, _)| *n));
+        for name in off {
+            assert!(why(&g, name).is_some(), "{name} is off for version 2");
+        }
+    }
+
+    /// A version 3 Soft Focus keeps its stored size, sharpness and centre when
+    /// the amount slider moves, and a Tint keeps its colour.
+    #[test]
+    fn version_3_keeps_the_stored_effect_shape() {
+        let soft = SoftFocus::new(0.4, 0.3, 0.7, 0.2, 0.6).unwrap();
+        let store = HeldRecord::new(v3_record([Op::SoftFocus(soft)]));
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        let _ = g.update(Message::Slide(OpKind::SoftFocus, 0.6));
+        let _ = g.update(Message::Commit);
+        let want = SoftFocus::new(0.6, 0.3, 0.7, 0.2, 0.6).unwrap();
+        assert_eq!(store.get(OpKind::SoftFocus), Some(Op::SoftFocus(want)));
+
+        let tint = Tint::new([200, 100, 50], 0.4).unwrap();
+        let store = HeldRecord::new(v3_record([Op::Tint(tint)]));
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        let _ = g.update(Message::Slide(OpKind::Tint, 0.7));
+        let _ = g.update(Message::Commit);
+        let want = Tint::new([200, 100, 50], 0.7).unwrap();
+        assert_eq!(store.get(OpKind::Tint), Some(Op::Tint(want)));
+    }
+
+    /// After an undo on version 3 the learned shape is the one undone to.
+    #[test]
+    fn version_3_learns_the_shape_after_undo() {
+        let first = SoftFocus::new(0.4, 0.3, 0.7, 0.2, 0.6).unwrap();
+        let second = SoftFocus::new(0.4, 0.5, 0.2, 0.7, 0.3).unwrap();
+        let mut stack = fotella_edit::FinalCropStack::from_ops([Op::SoftFocus(first)]).unwrap();
+        stack.set(Op::SoftFocus(second)).unwrap();
+        let store = HeldRecord::new(fotella_edit::StackRecord::V3(stack));
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        let _ = g.update(Message::Undo);
+        assert_eq!(store.get(OpKind::SoftFocus), Some(Op::SoftFocus(first)));
+        let _ = g.update(Message::Slide(OpKind::SoftFocus, 0.6));
+        let _ = g.update(Message::Commit);
+        let want = SoftFocus::new(0.6, 0.3, 0.7, 0.2, 0.6).unwrap();
+        assert_eq!(store.get(OpKind::SoftFocus), Some(Op::SoftFocus(want)));
+    }
+
+    /// A version 1 stack with a two kind group and a journal to undo it by.
+    fn grouped_v1() -> fotella_edit::StackRecord {
+        let mut s = EditStack::new();
+        s.set_group([Op::Exposure(0.5), Op::Contrast(1.2)]).unwrap();
+        assert!(!s.journal().is_empty());
+        fotella_edit::StackRecord::V1(s)
+    }
+
+    /// A failed undo of a group, in the lightbox and in the library.
+    #[test]
+    fn a_failed_group_undo_names_the_edits() {
+        // Lightbox: the candidate is held, and Retry lands it.
+        let store = HeldRecord::new(grouped_v1());
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        store.fail(true);
+        let _ = g.update(Message::Undo);
+        let lb = g.lightbox.as_ref().unwrap();
+        assert_eq!(
+            lb.status,
+            "Could not save the undo: disk full. Retry or Discard it"
+        );
+        assert!(lb.unsaved.is_some());
+        store.fail(false);
+        let _ = g.update(Message::RetrySave);
+        assert!(g.lightbox.as_ref().unwrap().unsaved.is_none());
+        assert!(store.ops().is_empty(), "the retry landed the undo");
+
+        // Library: no lightbox, one photo selected.
+        let store = HeldRecord::new(grouped_v1());
+        let mut g = one_photo(store.clone());
+        let _ = g.update(Message::Press(Press::Select(0)));
+        store.fail(true);
+        let _ = g.update(Message::Undo);
+        assert_eq!(
+            g.status,
+            "Could not save the undo: disk full. The 2 edits were not kept"
+        );
+        store.fail(false);
+        let _ = g.update(Message::Undo);
+        assert_eq!(g.status, "Undid 2 edits on a.png");
+
+        // A one kind step names its kind.
+        let mut s = EditStack::new();
+        s.set(Op::Exposure(0.5)).unwrap();
+        let store = HeldRecord::new(fotella_edit::StackRecord::V1(s));
+        let mut g = one_photo(store.clone());
+        let _ = g.update(Message::Press(Press::Select(0)));
+        store.fail(true);
+        let _ = g.update(Message::Undo);
+        assert_eq!(
+            g.status,
+            format!(
+                "Could not save the undo: disk full. The {} change was not kept",
+                OpKind::Exposure.key()
+            )
+        );
+    }
+
+    // Item i (a flagged V1 photo) is not written here: `refuse_history` is
+    // `pub(crate)` in fotella-edit, so only a real sidecar can set the flag.
 
     /// Integration row clause 1: the lightbox's version 2 preview runs through
     /// the instrumented executor under the application's governor, and the

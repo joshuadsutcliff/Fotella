@@ -555,7 +555,7 @@ impl Gallery {
         };
         let rotate = |dir| {
             (if in_edit {
-                editable
+                self.lightbox.as_ref().is_some_and(|lb| lb.v1_editable())
             } else {
                 matches!(self.picked, Some(Ok(_))) && !self.several()
             })
@@ -1339,7 +1339,7 @@ impl Gallery {
         .style(theme::fill(theme::TRAY));
 
         let can_rotate = match &self.lightbox {
-            Some(lb) => lb.stack.is_ok(),
+            Some(lb) => lb.v1_editable(),
             None => {
                 self.selected.is_some() && matches!(self.picked, Some(Ok(_))) && !self.several()
             }

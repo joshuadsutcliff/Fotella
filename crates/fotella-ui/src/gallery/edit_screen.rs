@@ -103,7 +103,8 @@ impl Gallery {
             why: (!ok).then_some(why),
         };
         let (undo, redo) = self.history_state();
-        let editable = lb.stack.is_ok();
+        // Version 2 keeps these listed off, as its tiles are.
+        let editable = lb.final_frame_editable();
         let (prev, next) = self.neighbours(lb);
         let mut c = vec![
             on("Back to Library"),
@@ -130,14 +131,27 @@ impl Gallery {
                     | "Auto Contrast"
                     | "Auto Color"
             ) {
-                maybe(n, editable && lb.base.is_some(), why)
+                maybe(
+                    n,
+                    lb.base.is_some()
+                        && if matches!(n, "Retouch" | "Auto Contrast" | "Auto Color") {
+                            lb.v1_editable()
+                        } else {
+                            lb.final_frame_editable()
+                        },
+                    why,
+                )
             } else {
                 off(n, why)
             }
         }));
         c.push(maybe("Fill Light", editable, NO_EDIT));
         c.extend(TUNING.map(|(n, _)| maybe(n, editable, NO_EDIT)));
-        c.push(maybe(PICKER, editable && lb.base.is_some(), NO_PICK));
+        c.push(maybe(
+            PICKER,
+            lb.v1_editable() && lb.base.is_some(),
+            NO_PICK,
+        ));
         c.push(off(AUTO_TUNING.0, AUTO_TUNING.1));
         c.extend(EFFECTS.map(|(n, _)| maybe(n, editable, NO_EDIT)));
         c.push(Control {
@@ -548,7 +562,7 @@ impl Gallery {
                 Position::Top,
             )
         };
-        let reset = (lb.stack.is_ok() && v != b.identity).then_some(Message::Reset(kind));
+        let reset = (lb.editable() && v != b.identity).then_some(Message::Reset(kind));
         column![
             row![
                 text(name).size(m.text.body),
@@ -557,11 +571,7 @@ impl Gallery {
                 self.small_button(
                     "Reset",
                     reset,
-                    if lb.stack.is_ok() {
-                        AT_NEUTRAL
-                    } else {
-                        NO_EDIT
-                    }
+                    if lb.editable() { AT_NEUTRAL } else { NO_EDIT }
                 ),
             ]
             .spacing(m.pad)
@@ -582,7 +592,7 @@ impl Gallery {
         on_move: impl Fn(f32) -> Message + 'a,
     ) -> Element<'a, Message> {
         let m = self.m();
-        let control: Element<'_, Message> = if lb.stack.is_ok() {
+        let control: Element<'_, Message> = if lb.v1_editable() {
             slider(0.0..=1.0, v, on_move)
                 .step(0.01f32)
                 .on_release(Message::Commit)
@@ -617,7 +627,12 @@ impl Gallery {
         let m = self.m();
         let grid = column(BASIC.chunks(3).map(|three| {
             row(three.iter().map(|&(name, why)| {
-                let live = lb.stack.is_ok() && lb.base.is_some();
+                let live = lb.base.is_some()
+                    && if matches!(name, "Retouch" | "Auto Contrast" | "Auto Color") {
+                        lb.v1_editable()
+                    } else {
+                        lb.final_frame_editable()
+                    };
                 let press = match name {
                     "Crop" => Some(Message::CropTool(lb.crop.is_none())),
                     "Straighten" => Some(Message::StraightenPanel(!lb.straighten)),
@@ -672,7 +687,7 @@ impl Gallery {
     fn text_panel<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
         let m = self.m();
         let t = text_of(lb);
-        let editable = lb.stack.is_ok();
+        let editable = lb.final_frame_editable();
         let string = t.as_ref().map_or("", |t| t.text());
         let family = t.as_ref().map_or(TextBox::DEFAULT_FAMILY, |t| t.family());
         let size = t.as_ref().map_or(TextBox::DEFAULT_SIZE, |t| t.size());
@@ -792,7 +807,7 @@ impl Gallery {
     /// opacity, the patches placed so far, and what undo does with them.
     fn retouch_panel<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
         let m = self.m();
-        let editable = lb.stack.is_ok();
+        let editable = lb.v1_editable();
         let list = retouch_list(lb).unwrap_or_default();
         let step = if lb.retouch_target.is_some() {
             "Now click the area to copy from"
@@ -1043,7 +1058,7 @@ impl Gallery {
     fn tuning<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
         let m = self.m();
         let dot = (m.icon * 1.4).round();
-        let editable = lb.stack.is_ok();
+        let editable = lb.v1_editable();
         let balanced = lb
             .stack
             .as_ref()
@@ -1097,7 +1112,7 @@ impl Gallery {
     fn effects<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
         let m = self.m();
         let (_, h) = self.tile_icon();
-        let editable = lb.stack.is_ok();
+        let editable = lb.final_frame_editable();
         let tile = |e: usize| -> Element<'a, Message> {
             let (name, effect) = EFFECTS[e].clone();
             let preview: Element<'_, Message> = match lb.effects.iter().find(|(i, _)| *i == e) {
@@ -1156,7 +1171,11 @@ impl Gallery {
         match effect {
             Effect::Apply(op) => {
                 let kind = op.kind();
-                let on = lb.stack.as_ref().is_ok_and(|s| s.get(kind) == Some(op));
+                let held = match &lb.stack {
+                    Ok(s) => s.get(kind),
+                    Err(_) => lb.v3().and_then(|f| f.get(kind)),
+                };
+                let on = held == Some(op);
                 row![
                     text(if on {
                         format!("{name} is applied")
@@ -1178,7 +1197,7 @@ impl Gallery {
                         button(self.well(c, size, c == lb.tint))
                             .padding(0)
                             .style(|_, _| button::Style::default())
-                            .on_press_maybe(lb.stack.is_ok().then_some(Message::TintColour(c)))
+                            .on_press_maybe(lb.v1_editable().then_some(Message::TintColour(c)))
                             .into()
                     });
                     col = col.push(row(swatches).spacing(m.pad));
@@ -1189,7 +1208,7 @@ impl Gallery {
                         button(self.well(c, size, c == lb.filter))
                             .padding(0)
                             .style(|_, _| button::Style::default())
-                            .on_press_maybe(lb.stack.is_ok().then_some(Message::FilterColour(c)))
+                            .on_press_maybe(lb.v1_editable().then_some(Message::FilterColour(c)))
                             .into()
                     });
                     col = col.push(row(swatches).spacing(m.pad));
@@ -1234,7 +1253,7 @@ impl Gallery {
                         button(self.well(c, size, c == lb.grad_colour))
                             .padding(0)
                             .style(|_, _| button::Style::default())
-                            .on_press_maybe(lb.stack.is_ok().then_some(Message::GradColour(c)))
+                            .on_press_maybe(lb.v1_editable().then_some(Message::GradColour(c)))
                             .into()
                     });
                     col = col.push(row(swatches).spacing(m.pad));
