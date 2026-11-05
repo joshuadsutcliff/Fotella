@@ -46,6 +46,12 @@ fn s(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// A made-up absolute path in the platform's native form, which is the form every
+/// stored path takes (see `rebased` in `index.rs`). `/` is not that form on Windows.
+fn native(path: &str) -> PathBuf {
+    path.replace('/', std::path::MAIN_SEPARATOR_STR).into()
+}
+
 /// A library file and an index in their own directory, and a root directory.
 struct Fx {
     base: TempDir,
@@ -535,7 +541,7 @@ fn a_library_scan_reports_a_nested_marker_directory() {
 fn rebase_matches_on_components_and_rolls_back_on_a_collision() {
     let mut index = CatalogIndex::open_in_memory().unwrap();
     let row = |p: &str| ScannedPhoto {
-        path: p.into(),
+        path: native(p),
         size: 1,
         modified: None,
         extension: "jpg".into(),
@@ -543,20 +549,18 @@ fn rebase_matches_on_components_and_rolls_back_on_a_collision() {
     for p in ["/a/b/x.jpg", "/a/b/sub/y.jpg", "/a/bc/x.jpg", "/z/y.jpg"] {
         index.upsert(&row(p)).unwrap();
     }
-    let id = index.id_for("/a/b/x.jpg").unwrap();
+    let id = index.id_for(native("/a/b/x.jpg")).unwrap();
     assert_eq!(
-        index
-            .rebase_root(Path::new("/a/b"), Path::new("/n"))
-            .unwrap(),
+        index.rebase_root(&native("/a/b"), &native("/n")).unwrap(),
         2
     );
-    assert_eq!(index.id_for("/n/x.jpg").unwrap(), id);
-    assert!(index.id_for("/a/bc/x.jpg").unwrap().is_some());
+    assert_eq!(index.id_for(native("/n/x.jpg")).unwrap(), id);
+    assert!(index.id_for(native("/a/bc/x.jpg")).unwrap().is_some());
 
     index.upsert(&row("/m/sub/y.jpg")).unwrap();
     let before = index.all_paths().unwrap();
     assert!(matches!(
-        index.rebase_root(Path::new("/n"), Path::new("/m")),
+        index.rebase_root(&native("/n"), &native("/m")),
         Err(CatalogError::PathAlreadyIndexed { .. })
     ));
     assert_eq!(index.all_paths().unwrap(), before);
@@ -564,21 +568,19 @@ fn rebase_matches_on_components_and_rolls_back_on_a_collision() {
     // A chain inside one tree does not trip the UNIQUE constraint.
     index.upsert(&row("/n/n/x.jpg")).unwrap();
     assert_eq!(
-        index
-            .rebase_root(Path::new("/n"), Path::new("/n/n"))
-            .unwrap(),
+        index.rebase_root(&native("/n"), &native("/n/n")).unwrap(),
         3
     );
     assert_eq!(
         index
-            .delete_under_root(Path::new("/n"))
+            .delete_under_root(&native("/n"))
             .unwrap()
             .into_iter()
-            .filter(|p| p.starts_with("/n/n/"))
+            .filter(|p| Path::new(p).starts_with(native("/n/n")))
             .count(),
         3
     );
-    assert!(index.id_for("/a/bc/x.jpg").unwrap().is_some());
+    assert!(index.id_for(native("/a/bc/x.jpg")).unwrap().is_some());
 }
 
 // The persisted set (17.6).
@@ -1405,22 +1407,53 @@ fn a_per_row_rebase_inside_its_own_tree_deletes_nothing() {
     for p in ["/n/x.jpg", "/n/n/x.jpg"] {
         index
             .upsert(&ScannedPhoto {
-                path: p.into(),
+                path: native(p),
                 size: 1,
                 modified: None,
                 extension: "jpg".into(),
             })
             .unwrap();
     }
-    let first = index.id_for("/n/x.jpg").unwrap();
-    let second = index.id_for("/n/n/x.jpg").unwrap();
+    let first = index.id_for(native("/n/x.jpg")).unwrap();
+    let second = index.id_for(native("/n/n/x.jpg")).unwrap();
     // /n/x.jpg lands on /n/n/x.jpg, which is itself moving, so it frees up.
     let (moved, deleted) = index
-        .rebase_or_delete_root(Path::new("/n"), Path::new("/n/n"))
+        .rebase_or_delete_root(&native("/n"), &native("/n/n"))
         .unwrap();
     assert_eq!((moved, deleted.len()), (2, 0));
-    assert_eq!(index.id_for("/n/n/x.jpg").unwrap(), first);
-    assert_eq!(index.id_for("/n/n/n/x.jpg").unwrap(), second);
+    assert_eq!(index.id_for(native("/n/n/x.jpg")).unwrap(), first);
+    assert_eq!(index.id_for(native("/n/n/n/x.jpg")).unwrap(), second);
+}
+
+#[test]
+fn a_rebased_row_is_the_row_a_later_scan_finds() {
+    let mut f = Fx::new();
+    let a = f.add("a");
+    let file = a.path.join("sub").join("deep").join("x.jpg");
+    put(&file);
+    f.scan();
+    let id = f.index.id_for(&file).unwrap().unwrap();
+    let moved = f.base.0.join("moved");
+    std::fs::rename(&a.path, &moved).unwrap();
+    f.index.rebase_root(&a.path, &moved).unwrap();
+
+    // The rebased text is exactly what a walk of the new root produces.
+    let walked: Vec<String> = Scanner::new(ScanOptions::library_default())
+        .scan(&moved)
+        .unwrap()
+        .iter()
+        .map(|photo| s(&photo.path))
+        .collect();
+    assert_eq!(f.index.all_paths().unwrap(), walked);
+
+    // So the scan updates that row and adds none.
+    assert!(matches!(
+        f.lib.add_root(&moved, &mut f.index).unwrap(),
+        AddOutcome::Relocated { .. }
+    ));
+    f.scan();
+    assert_eq!(f.index.count().unwrap(), 1);
+    assert_eq!(f.index.id_for(&walked[0]).unwrap(), Some(id));
 }
 
 #[test]

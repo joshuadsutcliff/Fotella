@@ -1081,6 +1081,12 @@ fn rows_under(conn: &Connection, root: &Path) -> Result<Vec<(i64, String)>> {
 }
 
 /// `path`, known to be under `old`, at the same place under `new`.
+///
+/// A stored path is the platform's native text for the real path, which is what
+/// the walk, `canonicalize` and [`Path::join`] produce, and rows are found by
+/// comparing that text exactly. So this builds with `join` and never normalises
+/// separators: a row rewritten to `/` on Windows would miss the row a scan
+/// stores for the same file (`a_rebased_row_is_the_row_a_later_scan_finds`).
 fn rebased(path: &str, old: &Path, new: &Path) -> String {
     let old = old.to_string_lossy();
     let rest = Path::new(path)

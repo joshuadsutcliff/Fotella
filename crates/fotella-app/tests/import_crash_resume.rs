@@ -2308,8 +2308,9 @@ fn rewrite_recorded_device(sc: &Scene, entry: u32) {
         bytes.extend(encode_frame(record));
     }
     fs::write(&path, bytes).unwrap();
+    // Windows refuses a flush on a handle without write access.
     fs::OpenOptions::new()
-        .read(true)
+        .write(true)
         .open(path)
         .unwrap()
         .sync_all()

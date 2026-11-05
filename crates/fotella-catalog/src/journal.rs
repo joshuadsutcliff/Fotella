@@ -149,6 +149,26 @@ pub fn new_shoot_id() -> ShootId {
     ShootId::from_bytes(id)
 }
 
+/// Cut a torn tail back to `valid_len` and sync it, rewriting a torn header
+/// whole, and return the length of what is left. This is the only truncation
+/// the journal performs (contract section 4). It takes its own write handle:
+/// Windows refuses `set_len` on an append-only handle, which lacks
+/// `FILE_WRITE_DATA`, and appends stay on an append handle.
+fn repair_torn(path: &Path, valid_len: u64) -> io::Result<u64> {
+    let mut file = OpenOptions::new().write(true).open(path)?;
+    file.set_len(valid_len)?;
+    let repaired = if valid_len < HEADER_LEN as u64 {
+        // A fresh handle is at offset 0, where the header belongs.
+        file.set_len(0)?;
+        file.write_all(&encode_header())?;
+        HEADER_LEN as u64
+    } else {
+        valid_len
+    };
+    file.sync_data()?;
+    Ok(repaired)
+}
+
 impl ImportJournal {
     /// Read every `*.fjournal` file in `dir` (contract section 4). A missing
     /// directory is an empty journal. Never writes: a file refused as
@@ -304,26 +324,17 @@ impl ImportJournal {
             .get_mut(&shoot)
             .ok_or(StoreError::UnknownShoot(shoot))?;
         let path = sf.path.clone();
-        let mut file = OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .map_err(|e| io_err(&path, e))?;
         if !sf.truncated_this_session {
             if sf.torn.is_some() {
-                // The only truncation the journal performs (contract section 4).
-                file.set_len(sf.valid_len).map_err(|e| io_err(&path, e))?;
-                if sf.valid_len < HEADER_LEN as u64 {
-                    // A torn header: rewrite it whole.
-                    file.set_len(0).map_err(|e| io_err(&path, e))?;
-                    file.write_all(&encode_header())
-                        .map_err(|e| io_err(&path, e))?;
-                    sf.valid_len = HEADER_LEN as u64;
-                }
-                file.sync_data().map_err(|e| io_err(&path, e))?;
+                sf.valid_len = repair_torn(&path, sf.valid_len).map_err(|e| io_err(&path, e))?;
                 sf.torn = None;
             }
             sf.truncated_this_session = true;
         }
+        let mut file = OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .map_err(|e| io_err(&path, e))?;
         file.write_all(&buf).map_err(|e| io_err(&path, e))?;
         file.sync_data().map_err(|e| io_err(&path, e))?;
         sf.valid_len += buf.len() as u64;
@@ -602,4 +613,50 @@ fn checked_frame(record: &Record) -> Result<Vec<u8>, StoreError> {
         return Err(StoreError::PayloadTooLarge(payload.len()));
     }
     Ok(frame_payload(&payload))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "fotella-journal-repair-{}-{name}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir.join("f.fjournal")
+    }
+
+    #[test]
+    fn repair_cuts_a_torn_tail_and_the_next_append_lands_after_it() {
+        let path = scratch("tail");
+        let mut clean = encode_header().to_vec();
+        clean.extend_from_slice(b"whole");
+        let mut torn = clean.clone();
+        torn.extend_from_slice(b"partial");
+        fs::write(&path, &torn).unwrap();
+
+        assert_eq!(
+            repair_torn(&path, clean.len() as u64).unwrap(),
+            clean.len() as u64
+        );
+        assert_eq!(fs::read(&path).unwrap(), clean);
+
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"next").unwrap();
+        clean.extend_from_slice(b"next");
+        assert_eq!(fs::read(&path).unwrap(), clean);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn repair_rewrites_a_torn_header_whole() {
+        let path = scratch("header");
+        fs::write(&path, &encode_header()[..HEADER_LEN / 2]).unwrap();
+
+        assert_eq!(repair_torn(&path, 0).unwrap(), HEADER_LEN as u64);
+        assert_eq!(fs::read(&path).unwrap(), encode_header());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
 }
