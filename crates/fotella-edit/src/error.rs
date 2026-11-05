@@ -38,6 +38,11 @@ pub enum EditError {
     #[error("retouch is invalid: {0}")]
     InvalidRetouch(&'static str),
 
+    /// A group handed to `set_group` was malformed. A malformed group read from
+    /// a sidecar is [`EditError::Parse`] instead, as any bad journal line is.
+    #[error("edit group is invalid: {0}")]
+    InvalidGroup(&'static str),
+
     /// A serialised edit value in a sidecar could not be parsed back into the
     /// typed operation. Carries the raw text so the caller can log it.
     #[error("cannot parse edit value {0:?}")]
@@ -48,14 +53,15 @@ pub enum EditError {
     /// silently rendered with older semantics.
     #[error("unsupported {key} value {value:?}")]
     UnsupportedVersion {
-        /// The sidecar key (`schema_version` or `render_version`).
+        /// The sidecar key: `schema_version` or `render_version` in the edit
+        /// section, `journal_version` in an undo or redo section.
         key: &'static str,
         /// The raw stored value.
         value: String,
     },
 
     /// The two version keys disagree, or only one of them is present. Valid
-    /// pairs are both absent, `1`/`1` and `2`/`2`.
+    /// pairs are both absent, `1`/`1`, `2`/`2` and `3`/`3`.
     #[error("schema_version {schema} does not match render_version {render}")]
     VersionMismatch {
         /// The stored schema version, or `absent`.

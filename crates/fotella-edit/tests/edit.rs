@@ -449,11 +449,13 @@ fn undo_survives_a_persist_drop_reload_cycle() {
     // Undo now works using only the reloaded stack's own durable journal.
     let undone = reloaded.undo().unwrap();
     assert_eq!(
-        undone,
-        Some(fotella_edit::Applied {
-            op: Op::Exposure(0.75),
-            previous: None,
-        })
+        undone.as_ref().map(|entry| entry.applied()),
+        Some(
+            &[fotella_edit::Applied {
+                op: Op::Exposure(0.75),
+                previous: None,
+            }][..]
+        )
     );
     assert_eq!(
         reloaded.get(OpKind::Exposure),
@@ -511,11 +513,13 @@ fn undo_then_redo_restores_the_edit() {
     // Undo removes the edit and parks it on the redo stack.
     let undone = stack.undo().unwrap();
     assert_eq!(
-        undone,
-        Some(fotella_edit::Applied {
-            op: Op::Exposure(1.5),
-            previous: None
-        })
+        undone.as_ref().map(|entry| entry.applied()),
+        Some(
+            &[fotella_edit::Applied {
+                op: Op::Exposure(1.5),
+                previous: None,
+            }][..]
+        )
     );
     assert_eq!(stack.get(OpKind::Exposure), None, "undo removed the edit");
     assert_eq!(
@@ -528,11 +532,13 @@ fn undo_then_redo_restores_the_edit() {
     // Redo re-applies it and moves the record back onto the journal.
     let redone = stack.redo().unwrap();
     assert_eq!(
-        redone,
-        Some(fotella_edit::Applied {
-            op: Op::Exposure(1.5),
-            previous: None
-        })
+        redone.as_ref().map(|entry| entry.applied()),
+        Some(
+            &[fotella_edit::Applied {
+                op: Op::Exposure(1.5),
+                previous: None,
+            }][..]
+        )
     );
     assert_eq!(
         stack.get(OpKind::Exposure),
@@ -660,11 +666,13 @@ fn redo_survives_a_persist_drop_reload_cycle() {
     // Redo now works using only the reloaded stack's own durable redo stack.
     let redone = reloaded.redo().unwrap();
     assert_eq!(
-        redone,
-        Some(fotella_edit::Applied {
-            op: Op::Saturation(1.4),
-            previous: None
-        })
+        redone.as_ref().map(|entry| entry.applied()),
+        Some(
+            &[fotella_edit::Applied {
+                op: Op::Saturation(1.4),
+                previous: None,
+            }][..]
+        )
     );
     assert_eq!(
         reloaded.get(OpKind::Saturation),

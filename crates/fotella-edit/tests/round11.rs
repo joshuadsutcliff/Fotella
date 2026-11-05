@@ -156,7 +156,7 @@ fn undoing_b_leaves_exactly_the_pixels_from_a() {
     let (_, _, with_b) = apply(&combined, width, height, &source, 0);
     assert_ne!(with_b, expected);
 
-    assert_eq!(combined.undo().unwrap().unwrap().op.kind(), OpKind::Sepia);
+    assert_eq!(combined.undo().unwrap().unwrap().kinds(), [OpKind::Sepia]);
     let (_, _, after_undo) = apply(&combined, width, height, &source, 0);
     assert_eq!(after_undo, expected);
 }

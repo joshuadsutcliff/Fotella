@@ -33,6 +33,32 @@
 //! where it left off. The journal lives in the same sidecar as everything else;
 //! legacy sidecar stays the single durability path.
 //!
+//! # Groups and `journal_version`
+//!
+//! One undo step can span several lines. A counted header opens it, and the
+//! numbered keys stay contiguous, so a key counts lines and not steps:
+//!
+//! ```text
+//! [fotella.undo:IMG_0001.JPG]
+//! journal_version=2
+//! 0=straighten:2.5:~
+//! 1=@group:2
+//! 2=rotate:rotate(0):rotate(1)
+//! 3=straighten:0:2.5
+//! ```
+//!
+//! `journal_version` carries the grammar of these two sections, on its own: it
+//! does not move `schema_version` or `render_version`. Absent means 1. It is
+//! written as `2` only while the section holds a group, so a record with no group
+//! writes the bytes it always did.
+//!
+//! The reader refuses what it does not understand, because the writer overwrites
+//! and deletes numbered keys it did not parse, so an ignored entry would be lost
+//! on the next save. A refusal in either section refuses the history and not the
+//! record: the valid ops are returned with both lists empty and
+//! [`EditStack::history_refusal`] set, and a write of that stack leaves both
+//! sections as they are on disk (Phase 4 contract section 3).
+//!
 //! # Durable metadata and the authority split
 //!
 //! A third family of keys lives in `[fotella.meta:<file>]`: star, caption,
@@ -63,9 +89,10 @@ use fotella_image::RawDevelopRecipe;
 
 use crate::error::{EditError, Result};
 use crate::op::{Op, OpKind, TextBox};
-use crate::record::{Applied, EditStack, ExportMetadata};
+use crate::record::{Applied, EditStack, ExportMetadata, JournalEntry};
 use crate::version::{
-    FinalCropStack, FloatStack, RenderVersion, StackRecord, RENDER_VERSION_KEY, SCHEMA_VERSION_KEY,
+    refuse_retouch_in_v3, FinalCropStack, FloatStack, RenderVersion, StackRecord,
+    RENDER_VERSION_KEY, SCHEMA_VERSION_KEY,
 };
 
 /// The section-name prefix fotella writes its edit stack under. The photo's
@@ -120,6 +147,18 @@ const LEGACY_PREFIX: &str = "grainfold.";
 /// The marker used in a serialised journal entry for a `previous` of `None`
 /// (the slot was at its identity before the edit).
 const NO_PREVIOUS: &str = "~";
+
+/// The word opening a group header, the value `@group:<n>` of a numbered key. No
+/// [`OpKind::key`] starts with `@`, so a header can never read as a plain entry.
+pub const GROUP_ENTRY_WORD: &str = "@group";
+
+/// The key, inside an undo or redo section, naming that section's grammar.
+/// Absent means 1, and a section holding no group never writes it.
+pub const JOURNAL_VERSION_KEY: &str = "journal_version";
+
+/// The grammar this build writes for a section holding a group, and the newest
+/// it reads.
+pub const JOURNAL_VERSION: u32 = 2;
 
 /// The key, inside the `[fotella.edit:<file>]` section, under which the
 /// per-photo export metadata choice is persisted (round-7 decision 2). Only the
@@ -191,6 +230,132 @@ fn parse_applied(value: &str) -> Result<Applied> {
     Ok(Applied { op, previous })
 }
 
+/// Serialise one undo step to its lines: one plain entry for one member, or a
+/// `@group:<n>` header and `n` plain entries for several.
+pub fn serialize_entry(entry: &JournalEntry) -> Vec<String> {
+    let members = entry.applied();
+    let mut lines = Vec::with_capacity(members.len() + 1);
+    if members.len() > 1 {
+        lines.push(format!("{GROUP_ENTRY_WORD}:{}", members.len()));
+    }
+    lines.extend(members.iter().map(serialize_applied));
+    lines
+}
+
+/// Read a section's `journal_version`. Absent is 1. Anything but exactly `1` or
+/// `2` is [`EditError::UnsupportedVersion`], `0` and a future version alike, so
+/// no entry of an unknown grammar is ever parsed.
+fn read_journal_version(entries: &[(&str, &str)]) -> Result<u32> {
+    let mut found = None;
+    for (key, value) in entries {
+        if key.trim() != JOURNAL_VERSION_KEY {
+            continue;
+        }
+        let version = match value.trim() {
+            "1" => 1,
+            "2" => JOURNAL_VERSION,
+            other => {
+                return Err(EditError::UnsupportedVersion {
+                    key: JOURNAL_VERSION_KEY,
+                    value: other.to_string(),
+                })
+            }
+        };
+        if found.replace(version).is_some() {
+            return Err(EditError::Parse(format!(
+                "{JOURNAL_VERSION_KEY} appears more than once"
+            )));
+        }
+    }
+    Ok(found.unwrap_or(1))
+}
+
+/// The member count of a `@group:<n>` header. Any other `@` word, or a count that
+/// is not a plainly written integer of at least 2, is [`EditError::Parse`].
+fn parse_group_count(line: &str) -> Result<usize> {
+    let count = line
+        .strip_prefix(GROUP_ENTRY_WORD)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .and_then(|text| text.parse::<usize>().ok().filter(|n| n.to_string() == text))
+        .filter(|n| *n >= 2);
+    count.ok_or_else(|| EditError::Parse(line.to_string()))
+}
+
+/// Parse the entries of an undo or redo section into steps, oldest first.
+///
+/// Numeric keys must be exactly `0..k` as this writer spells them, in any physical
+/// order: a gap, a duplicate or a missing `0` is [`EditError::Parse`]. Without
+/// that, sorting would hand a later unrelated entry to a group whose member was
+/// lost. A group header needs `journal_version=2`, at least two members, enough
+/// following lines, no nested header and no repeated kind. Non-numeric keys are
+/// not this parser's business and are ignored, as the writer preserves them.
+pub fn parse_entries(entries: &[(&str, &str)]) -> Result<Vec<JournalEntry>> {
+    let version = read_journal_version(entries)?;
+
+    let mut indexed: Vec<(usize, &str, &str)> = Vec::new();
+    for (key, value) in entries {
+        let key = key.trim();
+        // A run of digits too long for `usize` is still a numeric key, and the
+        // sequence check below refuses it.
+        let all_digits = !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit());
+        let index = key
+            .parse::<usize>()
+            .ok()
+            .or(all_digits.then_some(usize::MAX));
+        if let Some(i) = index {
+            indexed.push((i, key, value));
+        }
+    }
+    indexed.sort_by_key(|(i, _, _)| *i);
+    for (at, (_, key, _)) in indexed.iter().enumerate() {
+        if *key != at.to_string() {
+            return Err(EditError::Parse(format!(
+                "journal keys are not contiguous from 0: expected {at}, found {key}"
+            )));
+        }
+    }
+
+    let mut steps = Vec::new();
+    let mut at = 0;
+    while at < indexed.len() {
+        let value = indexed[at].2;
+        let line = value.trim();
+        if !line.starts_with('@') {
+            steps.push(JournalEntry::single(parse_applied(value)?));
+            at += 1;
+            continue;
+        }
+        let count = parse_group_count(line)?;
+        if version != JOURNAL_VERSION {
+            return Err(EditError::Parse(format!(
+                "{line} needs {JOURNAL_VERSION_KEY}={JOURNAL_VERSION}"
+            )));
+        }
+        let lines = &indexed[at + 1..];
+        if lines.len() < count {
+            return Err(EditError::Parse(format!(
+                "{line} has only {} following entries",
+                lines.len()
+            )));
+        }
+        let mut members: Vec<Applied> = Vec::with_capacity(count);
+        for (_, _, member) in &lines[..count] {
+            // A nested header fails here too: it is no plain entry.
+            let applied = parse_applied(member)?;
+            if members.iter().any(|m| m.op.kind() == applied.op.kind()) {
+                return Err(EditError::Parse(format!(
+                    "{line} repeats the kind {}",
+                    applied.op.kind().key()
+                )));
+            }
+            members.push(applied);
+        }
+        steps.push(JournalEntry::from_members(members));
+        at += 1 + count;
+    }
+    Ok(steps)
+}
+
 /// Read the edit stack for `filename` out of a parsed sidecar. An absent
 /// section, or one with only unmodelled keys, yields an empty stack. A key
 /// whose value does not parse is a hard error rather than a silent drop, so a
@@ -199,6 +364,10 @@ fn parse_applied(value: &str) -> Result<Applied> {
 /// The returned stack also carries its restored undo journal, read back from
 /// the `fotella.undo:<file>` section, so [`EditStack::undo`] works right
 /// after a reload with no in-memory state carried across the restart.
+///
+/// An undo or redo section that cannot be read refuses the history and not the
+/// record: the ops are returned, both lists are empty and
+/// [`EditStack::history_refusal`] names the section and the error.
 ///
 /// This is the v1 byte path's loader. It checks the version keys first: a v2
 /// record is refused with [`EditError::WrongRenderVersion`], and an unknown or
@@ -220,10 +389,15 @@ pub fn read_stack(ini: &LosslessIni, filename: &str) -> Result<EditStack> {
 
 /// Read the record for `filename` as whichever render version it was saved
 /// under. The version comes only from the stored keys: both absent or `1`/`1`
-/// is [`StackRecord::V1`], `2`/`2` is [`StackRecord::V2`], anything else is an
-/// error. A v2 record is read from the same op keys, export metadata, undo
-/// journal and redo section as v1, and never seeds the legacy app's text
-/// record.
+/// is [`StackRecord::V1`], `2`/`2` is [`StackRecord::V2`], `3`/`3` is
+/// [`StackRecord::V3`], anything else is an error. A v2 or v3 record is read from
+/// the same op keys, export metadata, undo journal and redo section as v1, and
+/// never seeds the legacy app's text record.
+///
+/// A v3 record cannot render a non-identity Retouch. In the edit section that
+/// refuses the record with [`EditError::NotInRenderVersion`]. In an undo or redo
+/// entry it refuses the history only, as any unreadable entry does: see
+/// [`read_stack`].
 pub fn read_record(ini: &LosslessIni, filename: &str) -> Result<StackRecord> {
     match read_version(ini, filename)? {
         RenderVersion::V1 => Ok(StackRecord::V1(read_edit_stack(ini, filename, true)?)),
@@ -233,10 +407,46 @@ pub fn read_record(ini: &LosslessIni, filename: &str) -> Result<StackRecord> {
             Ok(StackRecord::V2(stack))
         }
         RenderVersion::V3 => {
-            let mut stack = FloatStack::from_inner(read_edit_stack(ini, filename, false)?);
+            let mut edits = read_edit_stack(ini, filename, false)?;
+            edits.ops().iter().try_for_each(refuse_retouch_in_v3)?;
+            refuse_retouch_in_v3_history(ini, filename, &mut edits);
+            let mut stack = FloatStack::from_inner(edits);
             stack.set_raw_develop(read_raw_recipe(ini, filename)?);
             Ok(StackRecord::V3(FinalCropStack::from_inner(stack)))
         }
+    }
+}
+
+/// Refuse the history of a v3 record when any member of any step, `op` or
+/// `previous`, is a non-identity Retouch: undo or redo would install it in a
+/// record that cannot render it.
+fn refuse_retouch_in_v3_history(ini: &LosslessIni, filename: &str, edits: &mut EditStack) {
+    let check = |steps: &[JournalEntry]| -> Result<()> {
+        for member in steps.iter().flat_map(JournalEntry::applied) {
+            refuse_retouch_in_v3(&member.op)?;
+            if let Some(previous) = &member.previous {
+                refuse_retouch_in_v3(previous)?;
+            }
+        }
+        Ok(())
+    };
+    let refusal = check(edits.journal())
+        .map_err(|e| history_refusal_text(ini, &undo_section(filename), &e))
+        .and_then(|()| {
+            check(edits.redo_stack())
+                .map_err(|e| history_refusal_text(ini, &redo_section(filename), &e))
+        });
+    if let Err(reason) = refusal {
+        edits.refuse_history(reason);
+    }
+}
+
+/// The text of a history refusal: the section actually read, either spelling, and
+/// the error.
+fn history_refusal_text(ini: &LosslessIni, name: &str, error: &EditError) -> String {
+    match section_or_legacy(ini, name) {
+        Some(section) => format!("[{}]: {error}", section.name()),
+        None => format!("[{name}]: {error}"),
     }
 }
 
@@ -262,8 +472,9 @@ fn read_raw_recipe(ini: &LosslessIni, filename: &str) -> Result<Option<RawDevelo
 
 /// Decide the render version from the two keys in the edit section.
 ///
-/// Both absent is v1 (every sidecar written before the gate). `1`/`1` is v1 and
-/// `2`/`2` is v2. A value that is not exactly `1` or `2` once trimmed is
+/// Both absent is v1 (every sidecar written before the gate). `1`/`1` is v1,
+/// `2`/`2` is v2 and `3`/`3` is v3. A value that is not exactly `1`, `2` or `3`
+/// once trimmed is
 /// [`EditError::UnsupportedVersion`], so a future version is refused rather
 /// than defaulted. Any other combination, including a lone key, is
 /// [`EditError::VersionMismatch`].
@@ -339,12 +550,24 @@ fn read_edit_stack(ini: &LosslessIni, filename: &str, seed_legacy_text: bool) ->
     let mut stack = EditStack::from_ops(ops)?;
     stack.set_export_metadata(export_metadata);
 
-    // Restore the undo journal, entries in index order so chronology is kept.
-    let journal = read_journal(ini, filename)?;
-    stack.set_journal(journal);
-    // Restore the redo stack the same way, so redo survives a restart.
-    let redo = read_indexed_section(ini, &redo_section(filename))?;
-    stack.set_redo(redo);
+    // Restore the undo journal and the redo stack, so both survive a restart.
+    // One refusal refuses both, so neither ever runs on half a history.
+    let undo = undo_section(filename);
+    let redo = redo_section(filename);
+    let history = read_indexed_section(ini, &undo)
+        .map_err(|e| history_refusal_text(ini, &undo, &e))
+        .and_then(|journal| {
+            read_indexed_section(ini, &redo)
+                .map(|redo_steps| (journal, redo_steps))
+                .map_err(|e| history_refusal_text(ini, &redo, &e))
+        });
+    match history {
+        Ok((journal, redo_steps)) => {
+            stack.set_journal(journal);
+            stack.set_redo(redo_steps);
+        }
+        Err(reason) => stack.refuse_history(reason),
+    }
     Ok(stack)
 }
 
@@ -396,32 +619,13 @@ fn retire_legacy_section(ini: &mut LosslessIni, legacy_name: &str) {
     ini.remove_section_if_empty(legacy_name);
 }
 
-/// Read and reconstruct an index-keyed section of [`Applied`] records, oldest
-/// entry first. Entries are keyed by their position; we sort numerically so the
-/// order is stable regardless of the sidecar's physical key order. Shared by
-/// the undo journal and the redo stack, which serialise identically.
-fn read_indexed_section(ini: &LosslessIni, section_name: &str) -> Result<Vec<Applied>> {
-    let section = match section_or_legacy(ini, section_name) {
-        Some(s) => s,
-        None => return Ok(Vec::new()),
-    };
-    let mut indexed: Vec<(usize, &str)> = Vec::new();
-    for (key, value) in section.entries() {
-        if let Ok(i) = key.trim().parse::<usize>() {
-            indexed.push((i, value));
-        }
+/// Read and reconstruct an index-keyed section into steps, oldest first. Shared
+/// by the undo journal and the redo stack, which serialise identically.
+fn read_indexed_section(ini: &LosslessIni, section_name: &str) -> Result<Vec<JournalEntry>> {
+    match section_or_legacy(ini, section_name) {
+        Some(section) => parse_entries(section.entries()),
+        None => Ok(Vec::new()),
     }
-    indexed.sort_by_key(|(i, _)| *i);
-    let mut out = Vec::with_capacity(indexed.len());
-    for (_, value) in indexed {
-        out.push(parse_applied(value)?);
-    }
-    Ok(out)
-}
-
-/// Read and reconstruct the undo journal for `filename`, oldest entry first.
-fn read_journal(ini: &LosslessIni, filename: &str) -> Result<Vec<Applied>> {
-    read_indexed_section(ini, &undo_section(filename))
 }
 
 /// Write `stack` into `ini` for `filename`, replacing fotella's edit keys in
@@ -437,15 +641,31 @@ fn read_journal(ini: &LosslessIni, filename: &str) -> Result<Vec<Applied>> {
 /// The version keys are neither added nor removed here: a v2 record's keys must
 /// survive a v1 writer untouched, because stripping them would silently
 /// downgrade the record. Use [`write_record`] to choose the version explicitly.
+///
+/// A stack whose history was refused writes its edit section and leaves the undo
+/// and redo sections byte-untouched, a pre-rename spelling included. Written the
+/// ordinary way its empty lists would erase the history it could not read.
 pub fn write_stack(ini: &mut LosslessIni, filename: &str, stack: &EditStack) {
     write_parts(
         ini,
         filename,
         &stack.ops(),
         stack.export_metadata(),
-        stack.journal(),
-        stack.redo_stack(),
+        history_of(stack.history_refusal(), stack.journal(), stack.redo_stack()),
     );
+}
+
+/// The history a write should store, or `None` when the stored one was refused
+/// and must stay as it is.
+fn history_of<'a>(
+    refusal: Option<&str>,
+    journal: &'a [JournalEntry],
+    redo: &'a [JournalEntry],
+) -> Option<(&'a [JournalEntry], &'a [JournalEntry])> {
+    match refusal {
+        Some(_) => None,
+        None => Some((journal, redo)),
+    }
 }
 
 /// Write a record under its own render version.
@@ -481,8 +701,7 @@ pub fn write_record(ini: &mut LosslessIni, filename: &str, record: &StackRecord)
                 filename,
                 &stack.ops(),
                 stack.export_metadata(),
-                stack.journal(),
-                stack.redo_stack(),
+                history_of(stack.history_refusal(), stack.journal(), stack.redo_stack()),
             );
             // Recipe keys after write_parts; the version keys above keep the
             // section alive through its empty-section cleanup.
@@ -511,8 +730,7 @@ pub fn write_record(ini: &mut LosslessIni, filename: &str, record: &StackRecord)
                 filename,
                 &stack.ops(),
                 stack.export_metadata(),
-                stack.journal(),
-                stack.redo_stack(),
+                history_of(stack.history_refusal(), stack.journal(), stack.redo_stack()),
             );
             match stack.raw_develop() {
                 Some(recipe) => {
@@ -541,8 +759,7 @@ fn write_parts(
     filename: &str,
     ops: &[Op],
     export_metadata: ExportMetadata,
-    journal: &[Applied],
-    redo: &[Applied],
+    history: Option<(&[JournalEntry], &[JournalEntry])>,
 ) {
     let section_name = edit_section(filename);
 
@@ -573,42 +790,60 @@ fn write_parts(
         }
     }
 
-    write_journal(ini, filename, journal);
     retire_legacy_section(ini, &format!("{LEGACY_EDIT_SECTION_PREFIX}{filename}"));
-    write_redo(ini, filename, redo);
+    if let Some((journal, redo)) = history {
+        write_journal(ini, filename, journal);
+        write_redo(ini, filename, redo);
+    }
 
     // Do not leave an empty fotella header behind when its last key is gone
     // (for example an undo back to no edits, or an exhausted redo stack). This
     // removes only a fotella section whose body is now empty; a section that
     // still holds keys, and every legacy app section, is left untouched.
     ini.remove_section_if_empty(&section_name);
-    ini.remove_section_if_empty(&undo_section(filename));
-    ini.remove_section_if_empty(&redo_section(filename));
+    if history.is_some() {
+        ini.remove_section_if_empty(&undo_section(filename));
+        ini.remove_section_if_empty(&redo_section(filename));
+    }
 }
 
 /// Persist the stack's undo journal to the `fotella.undo:<file>` section.
-fn write_journal(ini: &mut LosslessIni, filename: &str, journal: &[Applied]) {
+fn write_journal(ini: &mut LosslessIni, filename: &str, journal: &[JournalEntry]) {
     write_indexed_section(ini, &undo_section(filename), journal);
     retire_legacy_section(ini, &format!("{LEGACY_UNDO_SECTION_PREFIX}{filename}"));
 }
 
 /// Persist the stack's redo stack to the `fotella.redo:<file>` section, so
 /// redo survives a restart exactly as the undo journal does.
-fn write_redo(ini: &mut LosslessIni, filename: &str, redo: &[Applied]) {
+fn write_redo(ini: &mut LosslessIni, filename: &str, redo: &[JournalEntry]) {
     write_indexed_section(ini, &redo_section(filename), redo);
     retire_legacy_section(ini, &format!("{LEGACY_REDO_SECTION_PREFIX}{filename}"));
 }
 
-/// Persist a slice of [`Applied`] records to `section_name`, one numbered entry
-/// per record. Any stale entries left over from a longer prior list (for
-/// example after an undo or redo shortened it) are removed, so the section
-/// reflects exactly the current state. When the list is empty the section is
-/// emptied of its numbered keys entirely, so an exhausted history leaves no
-/// residue behind. Shared by the undo journal and the redo stack.
-fn write_indexed_section(ini: &mut LosslessIni, section_name: &str, entries: &[Applied]) {
-    // Write the current entries under their chronological index.
-    for (i, applied) in entries.iter().enumerate() {
-        ini.set(section_name, &i.to_string(), &serialize_applied(applied));
+/// Persist a list of steps to `section_name`, one numbered key per line, with the
+/// `journal_version` marker exactly while a group is present. Any stale entries
+/// left over from a longer prior list (for example after an undo or redo shortened
+/// it) are removed, so the section reflects exactly the current state. When the
+/// list is empty the section is emptied of its numbered keys entirely, so an
+/// exhausted history leaves no residue behind. Shared by the undo journal and the
+/// redo stack.
+fn write_indexed_section(ini: &mut LosslessIni, section_name: &str, entries: &[JournalEntry]) {
+    // The marker first, so a fresh section lists it at the top. For a record with
+    // no group this removes nothing, so its bytes do not change.
+    if entries.iter().any(|entry| entry.applied().len() > 1) {
+        ini.set(
+            section_name,
+            JOURNAL_VERSION_KEY,
+            &JOURNAL_VERSION.to_string(),
+        );
+    } else {
+        ini.remove(section_name, JOURNAL_VERSION_KEY);
+    }
+
+    // Write the current lines under their chronological index.
+    let lines: Vec<String> = entries.iter().flat_map(serialize_entry).collect();
+    for (i, line) in lines.iter().enumerate() {
+        ini.set(section_name, &i.to_string(), line);
     }
 
     // Remove any higher-numbered entries a previous, longer list left behind.
@@ -617,7 +852,7 @@ fn write_indexed_section(ini: &mut LosslessIni, section_name: &str, entries: &[A
     if let Some(section) = ini.section(section_name) {
         for (key, _) in section.entries() {
             if let Ok(i) = key.trim().parse::<usize>() {
-                if i >= entries.len() {
+                if i >= lines.len() {
                     stale.push(key.trim().to_string());
                 }
             }
@@ -961,6 +1196,16 @@ pub fn move_records_within(ini: &mut LosslessIni, from: &str, to: &str) -> Resul
 mod tests {
     use super::*;
     use crate::version::{FloatStack, StackRecord};
+
+    /// A build from before the group grammar fails on the header exactly as
+    /// this plain-line parser does, naming the raw value.
+    #[test]
+    fn the_plain_line_parser_refuses_a_group_header() {
+        assert_eq!(
+            parse_applied("@group:2").unwrap_err(),
+            EditError::Parse("@group:2".to_string())
+        );
+    }
 
     // ---- durable metadata ----
 

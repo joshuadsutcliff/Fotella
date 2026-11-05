@@ -59,7 +59,7 @@ pub use op::{
     MAX_RED_EYE_REGIONS, MAX_RETOUCH_PATCHES, MAX_TEXT_BYTES, MIN_LEVELS_SPAN,
     RETOUCH_RENDER_VERSION,
 };
-pub use record::{Applied, EditStack, ExportMetadata};
+pub use record::{Applied, EditStack, ExportMetadata, JournalEntry};
 pub use render::{
     apply, apply_band, apply_retouch, apply_v1_export_governed, intrinsic_source_fingerprint,
     plan_float_work, render, render_linear_diagnostic, render_tiled, retouch_status,
@@ -70,7 +70,8 @@ pub use sidecar::{
     clear_metadata, copy_records, edit_section, move_records, move_records_within, read_metadata,
     read_record, read_stack, redo_section, seed_metadata_from_legacy, undo_section, write_metadata,
     write_record, write_stack, MetadataRead, EDIT_SECTION_PREFIX, EXPORT_METADATA_KEY,
-    RAW_RECIPE_KEY_PREFIX, REDO_SECTION_PREFIX, UNDO_SECTION_PREFIX,
+    GROUP_ENTRY_WORD, JOURNAL_VERSION, JOURNAL_VERSION_KEY, RAW_RECIPE_KEY_PREFIX,
+    REDO_SECTION_PREFIX, UNDO_SECTION_PREFIX,
 };
 pub use text::{font_families, resolve_family, FontResolution};
 pub use version::{

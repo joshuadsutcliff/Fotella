@@ -993,8 +993,10 @@ fn render_float(
     Ok(Rendered::Float(out))
 }
 
-/// Render a version 2 [`StackRecord`] directly over an existing [`LinearImage`].
-/// Refuses a version 1 record with [`EditError::WrongRenderVersion`].
+/// Render a version 2 or 3 [`StackRecord`] directly over an existing
+/// [`LinearImage`]. Version 3 runs in final-crop order and refuses Retouch, as
+/// [`render`] does. Refuses a version 1 record with
+/// [`EditError::WrongRenderVersion`].
 ///
 /// Diagnostic only: the kernels' scratch is allocated outside the governor.
 /// Tests and oracles use it; production work goes through
@@ -1004,17 +1006,7 @@ pub fn render_linear_diagnostic(
     image: LinearImage,
     source_id: u64,
 ) -> Result<LinearImage> {
-    let StackRecord::V2(stack) = record else {
-        return Err(EditError::WrongRenderVersion {
-            expected: RenderVersion::V2.as_u32(),
-            found: record.render_version().as_u32(),
-        });
-    };
-    let ops = stack.ops();
-    ensure_float_kernels(
-        ops.iter()
-            .map(|op| (op.kind().key(), float_kernel_available(op))),
-    )?;
+    let ops = planned_float_ops(record)?;
     render_float_ops(&ops, image, source_id)
 }
 
@@ -1950,6 +1942,26 @@ pub(crate) fn render_contiguous(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Requirement Q4: the reference refuses Retouch on V3, as `render_float_v3`
+    /// does. Only this crate can still build such a record, since Q3 closes every
+    /// public path, so the backstop is tested here.
+    #[test]
+    fn the_linear_reference_refuses_retouch_on_v3() {
+        let patch = crate::op::Patch::new([0.5, 0.5], [0.2, 0.2], 0.05, 0.02, 1.0).unwrap();
+        let retouch = Op::Retouch(crate::op::RetouchStack::from_patches(vec![patch]).unwrap());
+        let record = StackRecord::V3(crate::version::FinalCropStack::from_inner(
+            crate::version::FloatStack::from_ops([retouch]).unwrap(),
+        ));
+        let image = LinearImage::from_srgb8(2, 2, &[255u8; 16]).unwrap();
+        assert_eq!(
+            render_linear_diagnostic(&record, image, 0).unwrap_err(),
+            EditError::NotInRenderVersion {
+                op: "retouch",
+                version: 3,
+            }
+        );
+    }
 
     #[test]
     fn synthetic_unported_v2_op_is_rejected() {

@@ -6,10 +6,16 @@
 //!
 //! # Two kinds of version
 //!
-//! * `schema_version` is the record grammar: which keys exist and how their
-//!   values are spelled.
+//! * `schema_version` is the grammar of the edit section: which keys exist and
+//!   how their values are spelled.
 //! * `render_version` is the render semantics of the whole stack: which kernels
 //!   and which pipeline turn the record into pixels.
+//!
+//! The two are distinct in meaning and coupled in storage: `read_version` accepts
+//! only matched pairs, and [`StackRecord::schema_version`] returns the render
+//! number. The grammar of the undo and redo sections is carried by neither. It
+//! has its own marker, `journal_version` (see the `sidecar` module), which moves
+//! alone.
 //!
 //! Op-level versions such as [`RETOUCH_RENDER_VERSION`](crate::op::RETOUCH_RENDER_VERSION)
 //! cover only the record grammar of that one op. They do not replace the stack
@@ -37,8 +43,8 @@
 //! (`raw.<field>`, see the `sidecar` module) are an additive optional part of
 //! schema 2 with no version bump: no v2 record has shipped yet and v2's grammar
 //! is still being defined, so there is no stored record to protect. The dispatch
-//! rules in `read_version` are unchanged (absent/absent, 1/1, 2/2). A v1 record
-//! never carries a recipe.
+//! rules in `read_version` do not read them (absent/absent, 1/1, 2/2, 3/3). A v1
+//! record never carries a recipe.
 //!
 //! # THE BUMP RULE
 //!
@@ -61,16 +67,16 @@
 //! No bump is needed for UI layout, caches, scheduling, faster code that is
 //! byte-exact with the old code, a GPU preview while the canonical CPU output
 //! stays fixed, or a new op that old stacks cannot contain. (A change to the
-//! record grammar may still need a `schema_version` bump even when the render
-//! version stays put.)
+//! edit section's grammar may need a `schema_version` move even when the render
+//! version stays put. A change to journal entries moves `journal_version` alone.)
 //!
 //! Bug fixes follow the same rule. A fix that changes pixels of saved stacks is
 //! a new render version. A security defect makes the old version a loud
 //! unsupported error plus an explicit migration, never silent new pixels.
 
-use crate::error::Result;
+use crate::error::{EditError, Result};
 use crate::op::{CropRect, Op, OpKind, Rotate};
-use crate::record::{Applied, EditStack, ExportMetadata};
+use crate::record::{Applied, EditStack, ExportMetadata, JournalEntry};
 use fotella_image::RawDevelopRecipe;
 
 /// The sidecar key holding the record grammar version.
@@ -91,6 +97,18 @@ pub enum RenderVersion {
     V3 = 3,
 }
 
+/// Refuse a non-identity Retouch for a v3 record, which cannot render one. An
+/// identity Retouch draws nothing and stands for a cleared slot, so it passes.
+pub(crate) fn refuse_retouch_in_v3(op: &Op) -> Result<()> {
+    if matches!(op, Op::Retouch(_)) && !op.is_identity() {
+        return Err(EditError::NotInRenderVersion {
+            op: OpKind::Retouch.key(),
+            version: RenderVersion::V3.as_u32(),
+        });
+    }
+    Ok(())
+}
+
 /// A v3 float record whose crop is expressed in the straightened frame.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FinalCropStack {
@@ -98,7 +116,11 @@ pub struct FinalCropStack {
 }
 
 impl FinalCropStack {
+    /// Build from ops. A non-identity Retouch is
+    /// [`EditError::NotInRenderVersion`], since this record cannot render it.
     pub fn from_ops<I: IntoIterator<Item = Op>>(ops: I) -> Result<Self> {
+        let ops: Vec<Op> = ops.into_iter().collect();
+        ops.iter().try_for_each(refuse_retouch_in_v3)?;
         Ok(Self {
             inner: FloatStack::from_ops(ops)?,
         })
@@ -112,16 +134,46 @@ impl FinalCropStack {
         self.inner.get(kind)
     }
 
+    /// Set an op, recording the change for undo. A non-identity Retouch is
+    /// [`EditError::NotInRenderVersion`] and the stack is unchanged.
     pub fn set(&mut self, op: Op) -> Result<Applied> {
+        refuse_retouch_in_v3(&op)?;
         self.inner.set(op)
     }
 
-    pub fn undo(&mut self) -> Result<Option<Applied>> {
+    /// Set several ops as one undo step. See [`EditStack::set_group`]. A
+    /// non-identity Retouch among them is [`EditError::NotInRenderVersion`] and
+    /// the stack is unchanged.
+    pub fn set_group<I: IntoIterator<Item = Op>>(
+        &mut self,
+        ops: I,
+    ) -> Result<Option<JournalEntry>> {
+        let ops: Vec<Op> = ops.into_iter().collect();
+        ops.iter().try_for_each(refuse_retouch_in_v3)?;
+        self.inner.set_group(ops)
+    }
+
+    pub fn undo(&mut self) -> Result<Option<JournalEntry>> {
         self.inner.undo()
     }
 
-    pub fn redo(&mut self) -> Result<Option<Applied>> {
+    pub fn redo(&mut self) -> Result<Option<JournalEntry>> {
         self.inner.redo()
+    }
+
+    /// Whether the undo journal is empty (nothing to undo).
+    pub fn journal_is_empty(&self) -> bool {
+        self.inner.journal_is_empty()
+    }
+
+    /// Whether the redo stack is empty (nothing to redo).
+    pub fn redo_is_empty(&self) -> bool {
+        self.inner.redo_is_empty()
+    }
+
+    /// Why the stored history was refused. See [`EditStack::history_refusal`].
+    pub fn history_refusal(&self) -> Option<&str> {
+        self.inner.history_refusal()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -144,11 +196,11 @@ impl FinalCropStack {
         Self { inner }
     }
 
-    pub(crate) fn journal(&self) -> &[Applied] {
+    pub(crate) fn journal(&self) -> &[JournalEntry] {
         self.inner.journal()
     }
 
-    pub(crate) fn redo_stack(&self) -> &[Applied] {
+    pub(crate) fn redo_stack(&self) -> &[JournalEntry] {
         self.inner.redo_stack()
     }
 
@@ -206,14 +258,37 @@ impl FloatStack {
         self.edits.set(op)
     }
 
-    /// Undo the most recent edit.
-    pub fn undo(&mut self) -> Result<Option<Applied>> {
+    /// Set several ops as one undo step. See [`EditStack::set_group`].
+    pub fn set_group<I: IntoIterator<Item = Op>>(
+        &mut self,
+        ops: I,
+    ) -> Result<Option<JournalEntry>> {
+        self.edits.set_group(ops)
+    }
+
+    /// Undo the most recent step.
+    pub fn undo(&mut self) -> Result<Option<JournalEntry>> {
         self.edits.undo()
     }
 
-    /// Redo the most recently undone edit.
-    pub fn redo(&mut self) -> Result<Option<Applied>> {
+    /// Redo the most recently undone step.
+    pub fn redo(&mut self) -> Result<Option<JournalEntry>> {
         self.edits.redo()
+    }
+
+    /// Whether the undo journal is empty (nothing to undo).
+    pub fn journal_is_empty(&self) -> bool {
+        self.edits.journal_is_empty()
+    }
+
+    /// Whether the redo stack is empty (nothing to redo).
+    pub fn redo_is_empty(&self) -> bool {
+        self.edits.redo_is_empty()
+    }
+
+    /// Why the stored history was refused. See [`EditStack::history_refusal`].
+    pub fn history_refusal(&self) -> Option<&str> {
+        self.edits.history_refusal()
     }
 
     /// Whether no op is set.
@@ -246,11 +321,11 @@ impl FloatStack {
         }
     }
 
-    pub(crate) fn journal(&self) -> &[Applied] {
+    pub(crate) fn journal(&self) -> &[JournalEntry] {
         self.edits.journal()
     }
 
-    pub(crate) fn redo_stack(&self) -> &[Applied] {
+    pub(crate) fn redo_stack(&self) -> &[JournalEntry] {
         self.edits.redo_stack()
     }
 
@@ -293,11 +368,17 @@ impl StackRecord {
 
 /// Explicitly migrate a v2 crop into the straightened v3 frame.
 /// Calling this on v3 is an idempotent clone; v1 must first migrate to v2.
+///
+/// A non-identity Retouch is [`EditError::NotInRenderVersion`], since the record
+/// could not render. The result holds no undo or redo steps: stored entries hold
+/// crops in the unstraightened frame, so undoing one would install a wrong-frame
+/// crop. V3 history starts here. A refused history stays refused, so a write of
+/// the result still leaves those sections alone.
 pub fn migrate_final_crop(record: &StackRecord, width: u32, height: u32) -> Result<StackRecord> {
     let StackRecord::V2(stack) = record else {
         return match record {
             StackRecord::V3(_) => Ok(record.clone()),
-            StackRecord::V1(_) => Err(crate::error::EditError::WrongRenderVersion {
+            StackRecord::V1(_) => Err(EditError::WrongRenderVersion {
                 expected: RenderVersion::V2.as_u32(),
                 found: RenderVersion::V1.as_u32(),
             }),
@@ -306,6 +387,7 @@ pub fn migrate_final_crop(record: &StackRecord, width: u32, height: u32) -> Resu
     };
     let mut migrated = stack.clone();
     let ops = stack.ops();
+    ops.iter().try_for_each(refuse_retouch_in_v3)?;
     let crop = ops.iter().find_map(|op| match op {
         Op::Crop(rect) => Some(*rect),
         _ => None,
@@ -328,6 +410,8 @@ pub fn migrate_final_crop(record: &StackRecord, width: u32, height: u32) -> Resu
         };
         migrated.set(Op::Crop(crop_after_straighten(crop, w, h, deg)))?;
     }
+    migrated.edits.set_journal(Vec::new());
+    migrated.edits.set_redo(Vec::new());
     Ok(StackRecord::V3(FinalCropStack::from_inner(migrated)))
 }
 

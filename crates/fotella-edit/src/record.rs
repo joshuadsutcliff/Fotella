@@ -23,8 +23,25 @@
 //! so [`undo`](EditStack::undo) works immediately after the app is reopened.
 //! legacy sidecar stays the single durability path (design sections 6 and 10);
 //! the journal is simply a second section in the same sidecar, not a new file.
+//!
+//! # Steps and members
+//!
+//! One undo step is a [`JournalEntry`]: one [`Applied`] from [`set`](EditStack::set),
+//! or several from [`set_group`](EditStack::set_group), which undo and redo
+//! together. No two members of a step share a kind, so they restore in any order
+//! with the same result.
+//!
+//! # A refused history
+//!
+//! A sidecar whose undo or redo section cannot be read still yields its valid
+//! ops, with both history lists empty and
+//! [`history_refusal`](EditStack::history_refusal) set. Such a stack has no undo
+//! steps and records none, and writing it leaves the stored history alone
+//! (Phase 4 contract section 3, requirement Q17).
 
-use crate::error::Result;
+use std::ops::Deref;
+
+use crate::error::{EditError, Result};
 use crate::op::{Op, OpKind};
 
 /// Whether an export of this photo should carry the original's descriptive
@@ -74,6 +91,62 @@ pub struct Applied {
     pub previous: Option<Op>,
 }
 
+/// One undo step: at least one [`Applied`], with at most one per kind.
+///
+/// A step of several members comes from [`EditStack::set_group`] or from a
+/// `@group` header in the sidecar. Read the members with
+/// [`applied`](Self::applied) and name them with [`kinds`](Self::kinds).
+#[derive(Debug, Clone, PartialEq)]
+pub struct JournalEntry {
+    members: Vec<Applied>,
+}
+
+impl JournalEntry {
+    /// A step of one member.
+    pub fn single(applied: Applied) -> Self {
+        JournalEntry {
+            members: vec![applied],
+        }
+    }
+
+    /// A step holding `members`, as given. The caller guarantees at least one
+    /// member and no repeated kind.
+    pub(crate) fn from_members(members: Vec<Applied>) -> Self {
+        debug_assert!(!members.is_empty(), "a journal entry holds a member");
+        JournalEntry { members }
+    }
+
+    /// The members of this step.
+    pub fn applied(&self) -> &[Applied] {
+        &self.members
+    }
+
+    /// The kinds this step changed, in [`OpKind::ALL`] order.
+    pub fn kinds(&self) -> Vec<OpKind> {
+        OpKind::ALL
+            .into_iter()
+            .filter(|kind| self.members.iter().any(|m| m.op.kind() == *kind))
+            .collect()
+    }
+}
+
+/// Transitional, so the consumers outside this crate keep compiling until
+/// P4-I2 moves them to [`JournalEntry::kinds`]. P4-I2b deletes this impl
+/// (contract section 5). It tells the truth only for a step of one member: on a
+/// group it reaches the last member alone, so a debug build panics.
+impl Deref for JournalEntry {
+    type Target = Applied;
+
+    fn deref(&self) -> &Applied {
+        debug_assert!(
+            self.members.len() == 1,
+            "a dereferenced journal entry holds {} members; use applied() or kinds()",
+            self.members.len()
+        );
+        &self.members[self.members.len() - 1]
+    }
+}
+
 /// The non-destructive edit state for a single photo.
 ///
 /// Invariant: at most one [`Op`] per [`OpKind`], and no identity ops are
@@ -81,17 +154,18 @@ pub struct Applied {
 /// and serialises to nothing.
 ///
 /// The stack also carries a durable undo `journal`: every [`set`](Self::set)
-/// pushes the [`Applied`] record it produced, and [`undo`](Self::undo) pops the
-/// last one and reverses it. The journal is persisted to and restored from the
-/// sidecar (see the module docs), so undo survives an app restart. Two stacks
-/// compare equal when both their ops and their journals match, so a reload
-/// round-trip can be asserted exactly.
+/// pushes a one-member [`JournalEntry`] holding the [`Applied`] record it
+/// produced, and [`undo`](Self::undo) pops the last step and reverses it. The
+/// journal is persisted to and restored from the sidecar (see the module docs),
+/// so undo survives an app restart. Two stacks compare equal when both their ops
+/// and their journals match, so a reload round-trip can be asserted exactly.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EditStack {
     ops: Vec<Op>,
-    journal: Vec<Applied>,
-    redo: Vec<Applied>,
+    journal: Vec<JournalEntry>,
+    redo: Vec<JournalEntry>,
     export_metadata: ExportMetadata,
+    history_refusal: Option<String>,
 }
 
 impl EditStack {
@@ -102,6 +176,7 @@ impl EditStack {
             journal: Vec::new(),
             redo: Vec::new(),
             export_metadata: ExportMetadata::Carry,
+            history_refusal: None,
         }
     }
 
@@ -149,12 +224,79 @@ impl EditStack {
             self.canonicalize();
         }
         let applied = Applied { op, previous };
-        self.journal.push(applied.clone());
+        self.record_step(JournalEntry::single(applied.clone()));
         // A new edit invalidates any undone history: a subsequent redo must not
         // land on top of an unrelated change. This is standard editor
         // behaviour and keeps the redo stack meaningful.
         self.redo.clear();
         Ok(applied)
+    }
+
+    /// Set several operations as one undo step.
+    ///
+    /// Every op is validated first and a repeated kind is
+    /// [`EditError::InvalidGroup`], so on error the stack is unchanged. A member
+    /// equal to the current value is dropped, an identity op over an empty slot
+    /// included. When none remain this returns `Ok(None)` and changes nothing,
+    /// the redo stack included. Otherwise the ops land, one step is journalled
+    /// with its members in [`OpKind::ALL`] order, redo is cleared once, and the
+    /// step is returned. One surviving member makes a plain one-member step.
+    pub fn set_group<I: IntoIterator<Item = Op>>(
+        &mut self,
+        ops: I,
+    ) -> Result<Option<JournalEntry>> {
+        let mut validated: Vec<Op> = Vec::new();
+        for op in ops {
+            let op = op.validate()?;
+            if validated.iter().any(|seen| seen.kind() == op.kind()) {
+                return Err(EditError::InvalidGroup("a group repeats an operation kind"));
+            }
+            validated.push(op);
+        }
+
+        let mut members: Vec<Applied> = Vec::with_capacity(validated.len());
+        for kind in OpKind::ALL {
+            let Some(op) = validated.iter().find(|op| op.kind() == kind) else {
+                continue;
+            };
+            let previous = self.get(kind);
+            let unchanged = match &previous {
+                Some(current) => current == op,
+                None => op.is_identity(),
+            };
+            if !unchanged {
+                members.push(Applied {
+                    op: op.clone(),
+                    previous,
+                });
+            }
+        }
+        if members.is_empty() {
+            return Ok(None);
+        }
+
+        for member in &members {
+            let kind = member.op.kind();
+            self.ops.retain(|o| o.kind() != kind);
+            if !member.op.is_identity() {
+                self.ops.push(member.op.clone());
+            }
+        }
+        self.canonicalize();
+        let entry = JournalEntry::from_members(members);
+        self.record_step(entry.clone());
+        self.redo.clear();
+        Ok(Some(entry))
+    }
+
+    /// Push a step onto the journal, unless this stack's stored history was
+    /// refused. A refused history stays on disk and a write leaves it alone, so
+    /// a step recorded here could never be saved: the edit reaches the edit
+    /// section with no undo step for it (contract section 3).
+    fn record_step(&mut self, entry: JournalEntry) {
+        if self.history_refusal.is_none() {
+            self.journal.push(entry);
+        }
     }
 
     /// Reorder the internal op list into canonical [`OpKind::ALL`] order.
@@ -172,42 +314,57 @@ impl EditStack {
     /// as before. To undo the most recent edit using the stack's own durable
     /// journal (the path that survives a restart), use [`undo`](Self::undo).
     pub fn restore(&mut self, applied: &Applied) -> Result<()> {
-        let kind = applied.op.kind();
-        self.ops.retain(|o| o.kind() != kind);
-        if let Some(prev) = &applied.previous {
-            if !prev.is_identity() {
-                self.ops.push(prev.validate()?);
-                self.canonicalize();
-            }
-        }
+        let installed = match &applied.previous {
+            Some(prev) if !prev.is_identity() => Some(prev.validate()?),
+            _ => None,
+        };
+        self.install(applied.op.kind(), installed);
         Ok(())
     }
 
-    /// Undo the most recent edit using the stack's own durable journal, popping
-    /// its last [`Applied`] record and restoring the prior value. Returns the
-    /// record that was undone, or `None` if the journal is empty (nothing to
-    /// undo).
+    /// Replace the slot of `kind` with an already validated op, or empty it.
+    fn install(&mut self, kind: OpKind, op: Option<Op>) {
+        self.ops.retain(|o| o.kind() != kind);
+        if let Some(op) = op {
+            self.ops.push(op);
+            self.canonicalize();
+        }
+    }
+
+    /// Undo the most recent step using the stack's own durable journal, popping
+    /// its last [`JournalEntry`] and restoring the prior value of every member.
+    /// Returns the step that was undone, or `None` if the journal is empty
+    /// (nothing to undo). Every member is validated before anything changes, so
+    /// on error the stack and both history lists are unchanged.
     ///
     /// This is the durable-undo entry point: because the journal is persisted
     /// to the sidecar and rebuilt on load, `undo` works immediately after the
     /// app is closed and reopened, with no in-memory state carried across the
     /// restart. It is implemented on top of [`restore`](Self::restore) so the
     /// reversal maths is shared and stays lossless.
-    pub fn undo(&mut self) -> Result<Option<Applied>> {
-        match self.journal.pop() {
-            Some(applied) => {
-                self.restore(&applied)?;
-                // Remember the undone edit so it can be re-applied by redo.
-                self.redo.push(applied.clone());
-                Ok(Some(applied))
+    pub fn undo(&mut self) -> Result<Option<JournalEntry>> {
+        let Some(entry) = self.journal.last().cloned() else {
+            return Ok(None);
+        };
+        for member in entry.applied() {
+            if let Some(prev) = &member.previous {
+                prev.validate()?;
             }
-            None => Ok(None),
         }
+        for member in entry.applied() {
+            self.restore(member)?;
+        }
+        self.journal.pop();
+        // Remember the undone step so it can be re-applied by redo.
+        self.redo.push(entry.clone());
+        Ok(Some(entry))
     }
 
-    /// Redo the most recently undone edit, re-applying it and moving it back
-    /// onto the undo journal. Returns the record that was redone, or `None` if
-    /// the redo stack is empty (nothing to redo). Calling [`redo`](Self::redo)
+    /// Redo the most recently undone step, re-applying every member and moving
+    /// it back onto the undo journal. Returns the step that was redone, or
+    /// `None` if the redo stack is empty (nothing to redo). Every member is
+    /// validated before anything changes, so on error the stack and both history
+    /// lists are unchanged. Calling [`redo`](Self::redo)
     /// repeatedly walks back up the undone history in reverse order, so a
     /// three-step undo followed by three redos restores the original sequence
     /// exactly.
@@ -222,15 +379,19 @@ impl EditStack {
     /// Redo is durable in the same way undo is: the redo stack is persisted to
     /// the sidecar and rebuilt on load (see the module docs), so a user who
     /// undoes, closes the app and reopens can still redo.
-    pub fn redo(&mut self) -> Result<Option<Applied>> {
-        match self.redo.pop() {
-            Some(applied) => {
-                self.reapply(&applied)?;
-                self.journal.push(applied.clone());
-                Ok(Some(applied))
-            }
-            None => Ok(None),
+    pub fn redo(&mut self) -> Result<Option<JournalEntry>> {
+        let Some(entry) = self.redo.last().cloned() else {
+            return Ok(None);
+        };
+        for member in entry.applied() {
+            member.op.validate()?;
         }
+        for member in entry.applied() {
+            self.reapply(member)?;
+        }
+        self.redo.pop();
+        self.journal.push(entry.clone());
+        Ok(Some(entry))
     }
 
     /// Re-install the `op` captured in an [`Applied`] record into its slot,
@@ -239,19 +400,19 @@ impl EditStack {
     /// installs `op`. It touches ops only, not the journal or redo stack, so
     /// [`redo`](Self::redo) composes it with the stack bookkeeping.
     fn reapply(&mut self, applied: &Applied) -> Result<()> {
-        let kind = applied.op.kind();
-        self.ops.retain(|o| o.kind() != kind);
-        if !applied.op.is_identity() {
-            self.ops.push(applied.op.validate()?);
-            self.canonicalize();
-        }
+        let installed = if applied.op.is_identity() {
+            None
+        } else {
+            Some(applied.op.validate()?)
+        };
+        self.install(applied.op.kind(), installed);
         Ok(())
     }
 
     /// The redo stack in application order (oldest-undone first, so the last
     /// element is the next edit a [`redo`](Self::redo) will re-apply). This is
     /// what the sidecar persists for redo and what a reload restores.
-    pub fn redo_stack(&self) -> &[Applied] {
+    pub fn redo_stack(&self) -> &[JournalEntry] {
         &self.redo
     }
 
@@ -263,8 +424,24 @@ impl EditStack {
     /// Replace the redo stack wholesale, used by the sidecar reader to
     /// reinstate a persisted redo history on load, so [`redo`](Self::redo)
     /// resumes exactly where it left off before the restart.
-    pub fn set_redo(&mut self, redo: Vec<Applied>) {
+    pub fn set_redo(&mut self, redo: Vec<JournalEntry>) {
         self.redo = redo;
+    }
+
+    /// Why the sidecar's undo or redo section was refused, naming the section
+    /// and the error, or `None` when the history read cleanly. A stack carrying
+    /// this has no undo steps, and writing it leaves both history sections as
+    /// they are on disk. See the module docs.
+    pub fn history_refusal(&self) -> Option<&str> {
+        self.history_refusal.as_deref()
+    }
+
+    /// Mark the stored history refused and empty both lists, so undo and redo
+    /// never run on half a history. The sidecar reader is the only caller.
+    pub(crate) fn refuse_history(&mut self, reason: String) {
+        self.journal.clear();
+        self.redo.clear();
+        self.history_refusal = Some(reason);
     }
 
     /// The photo's export metadata choice: whether an export carries the
@@ -296,9 +473,9 @@ impl EditStack {
     }
 
     /// The durable undo journal in chronological order (oldest first). Each
-    /// entry is an [`Applied`] record produced by a [`set`](Self::set). This is
-    /// what the sidecar persists and what a reload restores.
-    pub fn journal(&self) -> &[Applied] {
+    /// entry is one undo step, so `.len()` counts steps. This is what the
+    /// sidecar persists and what a reload restores.
+    pub fn journal(&self) -> &[JournalEntry] {
         &self.journal
     }
 
@@ -311,7 +488,7 @@ impl EditStack {
     /// reinstate a persisted journal on load. The ops themselves come from the
     /// edit section; this reinstates the history so [`undo`](Self::undo) picks
     /// up exactly where it left off before the restart.
-    pub fn set_journal(&mut self, journal: Vec<Applied>) {
+    pub fn set_journal(&mut self, journal: Vec<JournalEntry>) {
         self.journal = journal;
     }
 
@@ -340,5 +517,53 @@ impl EditStack {
         }
         stack.journal.clear();
         Ok(stack)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exposure_step(previous: Option<Op>, op: Op) -> Applied {
+        Applied { op, previous }
+    }
+
+    /// Requirement Q5, for a group: an invalid member anywhere in the step leaves
+    /// the stack and both lists unchanged, including the valid members before it.
+    #[test]
+    fn a_group_with_one_invalid_member_changes_nothing() {
+        let mut stack = EditStack::from_ops([Op::Contrast(1.2), Op::Exposure(0.5)]).unwrap();
+        stack.set_journal(vec![JournalEntry::from_members(vec![
+            Applied {
+                op: Op::Contrast(1.2),
+                previous: Some(Op::Contrast(1.1)),
+            },
+            exposure_step(Some(Op::Exposure(999.0)), Op::Exposure(0.5)),
+        ])]);
+        let before = stack.clone();
+        assert!(stack.undo().is_err());
+        assert_eq!(stack, before);
+
+        stack.set_journal(Vec::new());
+        stack.set_redo(vec![JournalEntry::from_members(vec![
+            Applied {
+                op: Op::Contrast(1.3),
+                previous: None,
+            },
+            exposure_step(None, Op::Exposure(999.0)),
+        ])]);
+        let before = stack.clone();
+        assert!(stack.redo().is_err());
+        assert_eq!(stack, before);
+    }
+
+    /// `restore` itself no longer empties the slot before it validates.
+    #[test]
+    fn restore_validates_before_it_touches_the_slot() {
+        let mut stack = EditStack::from_ops([Op::Exposure(0.5)]).unwrap();
+        let before = stack.clone();
+        let bad = exposure_step(Some(Op::Exposure(999.0)), Op::Exposure(0.5));
+        assert!(stack.restore(&bad).is_err());
+        assert_eq!(stack, before);
     }
 }
