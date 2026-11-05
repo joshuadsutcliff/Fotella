@@ -80,6 +80,7 @@ Contract section 16 of `docs/2026-11-03-phase-3-import-journal-and-importstate-c
 | Crate | Version | Licence | Use |
 |---|---|---|---|
 | `rfd` | 0.17.2, default features, no `gtk3` | MIT, `Copyright (c) 2022 Bartłomiej Maryńczak`; the permission notice is the one under "Licence text for the elected MIT choice" above | The native file and folder pickers, `crates/fotella-app` |
+| `notify` | 8.2.1 | `CC0-1.0`, file `LICENSE-CC0` in the crate source; a public-domain dedication with no notice obligation, recorded for provenance. CC0 section 4a grants no patent licence | The filesystem watcher, `crates/fotella-catalog` |
 
 ## TOOLS
 
