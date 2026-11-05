@@ -638,6 +638,7 @@ mod tests {
                 edits: edit_store.clone(),
                 workers: 1,
                 metadata: Arc::new(fotella_ui::metadata::NoMetadata),
+                library: None,
                 smoke: false,
                 root: None,
                 edit_script: Vec::new(),

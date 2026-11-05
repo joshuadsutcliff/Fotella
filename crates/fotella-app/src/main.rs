@@ -1,11 +1,12 @@
-//! `fotella <folder>`: scan a folder in place, index it, show it.
+//! `fotella <folder>`: add a folder to the library, open the window, scan.
 //!
-//! The walking skeleton. The folder is scanned through `fotella-catalog`,
-//! written to the rebuildable SQLite index, read back from the index, and
-//! handed to the `fotella-ui` gallery. Thumbnails come from the
-//! `fotella-thumb` packed cache. The index and the thumbnail cache live in
-//! the user cache directory, never inside the photo folder. Edits are the
-//! exception by design: they live in the folder's `.fotella.ini` (src/edits.rs).
+//! The window opens first on what the rebuildable SQLite index already holds.
+//! A spawned scan through `fotella-catalog` then walks every persisted root, and
+//! its committed rows reach the `fotella-ui` gallery as they are found.
+//! Thumbnails come from the `fotella-thumb` packed cache. The index and the thumbnail cache live in
+//! the user cache directory, never inside the photo folder. Two things are the
+//! exception by design: edits live in the folder's `.fotella.ini` (src/edits.rs)
+//! and a library root holds its `.fotella-root` marker.
 //!
 //! The gallery shows the photos grouped folder by folder (see [`library`]),
 //! so `--edit-script`'s `open=<n>` and `mark=<n>` count in that order: the
@@ -32,6 +33,13 @@ mod capture;
 mod edits;
 #[cfg(test)]
 mod fixtures;
+// The window reaches a part of these; the rest is the library test seam's.
+#[allow(dead_code)]
+mod import;
+#[allow(dead_code)]
+mod library;
+#[allow(dead_code)]
+mod library_ui;
 mod metadata;
 mod raw;
 mod sidecar;
@@ -39,15 +47,14 @@ mod sidecar;
 mod thumb_bench;
 mod thumbs;
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
-use fotella_catalog::{CatalogIndex, Scanner};
+use fotella_catalog::CatalogIndex;
 use fotella_ui::edit::{export_album, EditStep, MetadataChoice};
-use fotella_ui::gallery::{self, Entry, Folder};
+use fotella_ui::gallery::{self, Entry, LibrarySurface};
 
 use crate::edits::SidecarEdits;
 use crate::thumbs::ThumbLoader;
@@ -173,25 +180,50 @@ fn main() -> Result<()> {
         bail!("{} is not a folder", root.display());
     }
     let tag = format!("{:016x}", fnv1a(root.to_string_lossy().as_bytes()));
-    let index_path = match args.index {
-        Some(p) => p,
-        None => cache_dir()?.join(format!("index-{tag}.sqlite")),
-    };
     if args.album_check {
+        // The check owns a library of its own, so it walks only this folder.
+        let index_path = match args.index {
+            Some(p) => p,
+            None => {
+                let dir = cache_dir()?.join(format!("album-check-{tag}"));
+                std::fs::create_dir_all(&dir)
+                    .with_context(|| format!("cannot create {}", dir.display()))?;
+                dir.join("index.sqlite")
+            }
+        };
         return run_album_check(&root, &index_path);
     }
+    // One library by default. The set of roots lives beside the database, so a
+    // database per opened folder would share one roots file and index every
+    // root into each of them.
+    let index_path = match args.index {
+        Some(p) => p,
+        None => cache_dir()?.join("library.sqlite"),
+    };
     let thumbs_dir = match args.thumbs {
         Some(p) => p,
         None => cache_dir()?.join(format!("thumbs-{tag}")),
     };
 
-    let scanned = scan_and_index(&root, &index_path)?;
-    // Reopen the catalog index for the metadata store and project every
-    // photo before the library is grouped, so the library can be ordered by
-    // capture date. The legacy courtesy file name stays None: the real name
-    // is a retired spelling the records cannot confirm (contract section 3 of
-    // docs/2026-11-01-phase-2-authority-and-migration.md).
-    let t = Instant::now();
+    // Open the persisted library without walking it: the window opens on what
+    // the index already holds, its first tick spawns the bounded scan, and
+    // committed rows reach the grid as they are found. A library that cannot
+    // be read, or a folder it refuses, is shown in the window rather than
+    // stopping it from opening.
+    let library = Arc::new(library_ui::LibraryController::open(
+        &index_path,
+        index_path.with_file_name("import-journal"),
+    )?);
+    if let Err(reason) = library.add_root_path(&root) {
+        eprintln!("library: cannot add {}: {reason}", root.display());
+    }
+    let initial = library.snapshot();
+    let entries = initial.entries.as_ref().clone();
+    let folders = initial.folders.as_ref().clone();
+
+    // The legacy courtesy file name stays None: the real name is a retired
+    // spelling the records cannot confirm (contract section 3 of the Phase 2
+    // authority and migration document).
     let meta_index = CatalogIndex::open(&index_path)
         .with_context(|| format!("cannot open index {}", index_path.display()))?;
     // The album titles live beside the index database, in one file.
@@ -199,24 +231,6 @@ fn main() -> Result<()> {
         metadata::SidecarMetadata::new(meta_index, None)
             .with_album_book(index_path.with_file_name("fotella-albums.ini")),
     );
-    let meta_paths: Vec<PathBuf> = scanned.iter().map(|e| e.path.clone()).collect();
-    let projection = meta_store
-        .project_all(&meta_paths)
-        .map_err(|e| anyhow::anyhow!("metadata projection failed: {e}"))?;
-    println!(
-        "metadata projected {} photos, {} folders refused ({:.1} ms)",
-        projection.projected,
-        projection.refused.len(),
-        t.elapsed().as_secs_f64() * 1e3
-    );
-    for (path, reason) in &projection.refused {
-        println!("metadata refused {}: {reason}", path.display());
-    }
-    let order = meta_store.capture_order().unwrap_or_else(|reason| {
-        eprintln!("capture date order unavailable ({reason}); using file name order");
-        Vec::new()
-    });
-    let (entries, folders) = library_ordered(&root, scanned, &order);
     let settings_path = args.settings.unwrap_or_else(fotella_core::default_path);
     let settings_path_for_prefs = settings_path.clone();
     let (settings, settings_error) = read_settings(&settings_path);
@@ -324,6 +338,7 @@ fn main() -> Result<()> {
         edits: edits.clone(),
         workers,
         metadata: meta_store.clone(),
+        library: Some(library.clone() as Arc<dyn LibrarySurface>),
         smoke: args.smoke,
         root: Some(root.clone()),
         edit_script: args.edit_script,
@@ -345,6 +360,7 @@ fn main() -> Result<()> {
             gpu: display_gpu,
         }),
     })?;
+    library.shutdown();
 
     println!("sidecar parses: {}", edits.parses());
     let s = loader.finish().context("cannot flush thumbnail cache")?;
@@ -380,82 +396,53 @@ fn read_settings(path: &Path) -> (fotella_core::PerformanceSettings, Option<Stri
     }
 }
 
-/// Scan `root`, upsert into the index at `index_path`, and list the photos
-/// back out of the index, skipping rows whose file has since disappeared.
-fn scan_and_index(root: &Path, index_path: &Path) -> Result<Vec<Entry>> {
+/// Add `root` to the library at `index_path`, run one bounded pass and list the
+/// photos back out of the index, skipping rows whose file has since
+/// disappeared. The count is the photos the walk found.
+fn scan_and_count(root: &Path, index_path: &Path) -> Result<(u64, Vec<Entry>)> {
     let t = Instant::now();
-    let photos = Scanner::with_defaults().scan(root)?;
+    let mut library = library::AppLibrary::open(index_path)?;
+    library.add_root(root)?;
+    let report = library.scan(fotella_catalog::ScanOptions::library_default(), |_| {})?;
+    let photos: u64 = report
+        .roots
+        .iter()
+        .filter_map(|root| match &root.result {
+            fotella_catalog::RootScanResult::Scanned { end, .. } => Some(end.photos),
+            _ => None,
+        })
+        .sum();
     let scan_ms = t.elapsed().as_secs_f64() * 1e3;
 
     let t = Instant::now();
-    let mut index = CatalogIndex::open(index_path)
+    let index = CatalogIndex::open(index_path)
         .with_context(|| format!("cannot open index {}", index_path.display()))?;
-    index.upsert_all(&photos)?;
     let paths = index.all_paths()?;
     let index_ms = t.elapsed().as_secs_f64() * 1e3;
 
     let entries = entries_from_index(root, &paths);
     println!(
-        "scanned {} photos in {scan_ms:.1} ms; index {} rows, {} shown, written and read in {index_ms:.1} ms ({})",
-        photos.len(),
+        "scanned {photos} photos in {scan_ms:.1} ms; index {} rows, {} shown, read in {index_ms:.1} ms ({})",
         paths.len(),
         entries.len(),
         index_path.display()
     );
-    Ok(entries)
+    Ok((photos, entries))
 }
+
+/// [`scan_and_count`] for a caller that only wants the photos.
+#[cfg(test)]
+fn scan_and_index(root: &Path, index_path: &Path) -> Result<Vec<Entry>> {
+    Ok(scan_and_count(root, index_path)?.1)
+}
+
+#[cfg(test)]
+use library_ui::library_ordered;
 
 /// [`library_ordered`] with no capture order: each folder in file name order.
 #[cfg(test)]
-fn library(root: &Path, entries: Vec<Entry>) -> (Vec<Entry>, Vec<Folder>) {
+fn library(root: &Path, entries: Vec<Entry>) -> (Vec<Entry>, Vec<gallery::Folder>) {
     library_ordered(root, entries, &[])
-}
-
-/// Group the photos folder by folder for the gallery: the newest folder
-/// first, then by path. Within a folder the photos follow `order`, the
-/// index's capture-date order (capture date ascending, undated last, then
-/// path); a photo missing from `order` follows, in file name order. A
-/// folder's date is its newest photo's modification time: capture dates are
-/// canonical strings and only the catalog's normaliser handles them, so the
-/// folder order stays on mtime. A folder with no readable time sorts last.
-fn library_ordered(
-    root: &Path,
-    entries: Vec<Entry>,
-    order: &[PathBuf],
-) -> (Vec<Entry>, Vec<Folder>) {
-    let rank: std::collections::HashMap<&Path, usize> = order
-        .iter()
-        .enumerate()
-        .map(|(i, p)| (p.as_path(), i))
-        .collect();
-    let mut dirs: BTreeMap<PathBuf, (Option<SystemTime>, Vec<Entry>)> = BTreeMap::new();
-    for e in entries {
-        let dir = e.path.parent().unwrap_or(root).to_path_buf();
-        let modified = std::fs::metadata(&e.path).and_then(|m| m.modified()).ok();
-        let slot = dirs.entry(dir).or_default();
-        slot.0 = slot.0.max(modified);
-        slot.1.push(e);
-    }
-    let mut dirs: Vec<_> = dirs.into_iter().collect();
-    dirs.sort_by(|(a, (da, _)), (b, (db, _))| db.cmp(da).then_with(|| a.cmp(b)));
-    let (mut entries, mut folders) = (Vec::new(), Vec::new());
-    for (path, (date, mut photos)) in dirs {
-        // Stable, so unranked photos keep the incoming file name order.
-        photos.sort_by_key(|e| rank.get(e.path.as_path()).copied().unwrap_or(usize::MAX));
-        let name = path.file_name().map_or_else(
-            || path.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        );
-        let start = entries.len();
-        entries.extend(photos);
-        folders.push(Folder {
-            name,
-            path,
-            date,
-            range: start..entries.len(),
-        });
-    }
-    (entries, folders)
 }
 
 /// What one pass of the album check saw and wrote.
@@ -484,11 +471,9 @@ fn album_check(root: &Path, index_path: &Path, passes: usize) -> Result<Vec<Albu
     let raw_sources = Arc::new(raw::RawSources::new(raw::worker_path(), governor.clone()));
     let edits = SidecarEdits::with_governor(governor).with_raw(raw_sources);
     for pass in 0..=passes {
-        let photos: Vec<PathBuf> = scan_and_index(root, index_path)?
-            .into_iter()
-            .map(|e| e.path)
-            .collect();
-        let scanned = Scanner::with_defaults().scan(root)?.len();
+        let (scanned, entries) = scan_and_count(root, index_path)?;
+        let scanned = scanned as usize;
+        let photos: Vec<PathBuf> = entries.into_iter().map(|e| e.path).collect();
         let indexed = CatalogIndex::open(index_path)?.count()?;
         let (mut written, mut failed) = (Vec::new(), Vec::new());
         if pass < passes {
@@ -595,9 +580,9 @@ fn entries_from_index(root: &Path, paths: &[String]) -> Vec<Entry> {
         .collect()
 }
 
-/// The user cache directory. One index and one thumbnail cache per library
-/// root go here; both are rebuildable, so a name collision or a lost file only
-/// costs a rescan. On Windows it is `%LOCALAPPDATA%\fotella`, because a
+/// The user cache directory. The library's index, its set of roots, and one
+/// thumbnail cache per opened folder go here; the index and thumbnails are
+/// rebuildable, so a name collision or a lost file only costs a rescan. On Windows it is `%LOCALAPPDATA%\fotella`, because a
 /// desktop session there has no `HOME`.
 fn cache_dir() -> Result<PathBuf> {
     let cache = std::env::var_os("XDG_CACHE_HOME")
@@ -705,11 +690,12 @@ mod tests {
         );
 
         // A rescan does not duplicate, and a deleted file drops out of the list
-        // even though the catalog index keeps its stale row.
+        // and, because the library's complete pass prunes, out of the index
+        // (contract section 17.4).
         std::fs::remove_file(root.join("a.png")).unwrap();
         let second = scan_and_index(&root, &index).unwrap();
         assert_eq!(second.len(), 1);
-        assert_eq!(CatalogIndex::open(&index).unwrap().count().unwrap(), 2);
+        assert_eq!(CatalogIndex::open(&index).unwrap().count().unwrap(), 1);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -750,9 +736,9 @@ mod tests {
         // A nested album gets its own export directory, pruned the same way.
         std::fs::create_dir_all(root.join("sub")).unwrap();
         fixtures::write_photo(&root.join("sub"), "b.png").unwrap();
-        let index =
-            std::env::temp_dir().join(format!("gf-app-album-twice-{}.sqlite", std::process::id()));
-        let _ = std::fs::remove_file(&index);
+        // In a directory of its own: the set of roots lives beside the database.
+        let index_dir = tempdir("album-twice-index");
+        let index = index_dir.join("index.sqlite");
 
         let reports = album_check(&root, &index, 2).unwrap();
         for (n, r) in reports.iter().enumerate() {
@@ -794,19 +780,25 @@ mod tests {
         );
         assert!(exports.join(EXPORT_MARKER_NAME).is_file());
 
-        // On disk: two originals, four exports, two markers. Nothing beside the
-        // originals, nothing exported twice.
+        // On disk: two originals, four exports, two export markers and the root
+        // marker (contract section 8). Nothing else beside the originals,
+        // nothing exported twice.
         let all = files(&root);
         assert!(
             all.iter()
                 .all(|f| !f.to_string_lossy().contains("-fotella-fotella")),
             "{all:?}"
         );
+        let marker = root.join(fotella_catalog::ROOT_MARKER_NAME);
         let beside: Vec<_> = all.iter().filter(|f| f.parent() == Some(&root)).collect();
-        assert_eq!(beside, [&beach], "nothing was written beside the original");
-        assert_eq!(all.len(), 2 + 4 + 2, "{all:?}");
+        assert_eq!(
+            beside,
+            [&marker, &beach],
+            "only the root marker was written beside the original"
+        );
+        assert_eq!(all.len(), 2 + 4 + 2 + 1, "{all:?}");
         std::fs::remove_dir_all(&root).unwrap();
-        let _ = std::fs::remove_file(&index);
+        std::fs::remove_dir_all(&index_dir).unwrap();
     }
 
     #[test]
@@ -819,7 +811,7 @@ mod tests {
         for f in ["a.png", "new/c.png", "new/d.png", "old/e.png", "z.png"] {
             write_png(&root.join(f), 2, 2);
         }
-        let at = |secs| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        let at = |secs| std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
         for (f, t) in [
             ("a.png", 2_000),
             ("z.png", 1_000),

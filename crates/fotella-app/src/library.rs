@@ -4,8 +4,8 @@
 //! It pairs one [`Library`] with the application store, so a gate drives a
 //! mutation and its query through the application rather than through the
 //! catalog. The watcher consumer lives here because its typed actions combine
-//! the catalog library, index and metadata projection. It is not yet called by
-//! the binary, because the window wiring belongs to a later increment.
+//! the catalog library, index and metadata projection. The window reaches this
+//! seam through `library_ui`; it does not start the watcher yet.
 //!
 //! A mutation uses the store's one connection, and [`AppLibrary::scan`] holds
 //! that connection's lock for the whole pass, so its progress callback must not
@@ -17,10 +17,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fotella_catalog::{
-    apply_rename, watch_admits, AddOutcome, CatalogError, CatalogIndex, Device, DeviceError,
-    DeviceInterface, DeviceMonitor, Discovery, HiddenFilter, Library, LibraryError, LibraryRoot,
-    LibraryScanReport, Query, RenameApplied, RootId, RootStatus, RootWatchState, ScanHandle,
-    ScanOptions, ScanProgress, ScannedPhoto, VolumeSource, WatchAction, WatchEvent, WatchService,
+    apply_rename, is_export_directory, watch_admits, AddOutcome, CatalogError, CatalogIndex,
+    Device, DeviceError, DeviceInterface, DeviceMonitor, Discovery, HiddenFilter, Library,
+    LibraryError, LibraryRoot, LibraryScanReport, Query, RenameApplied, RootId, RootStatus,
+    RootWatchState, ScanHandle, ScanOptions, ScanProgress, ScannedPhoto, VolumeSource, WatchAction,
+    WatchEvent, WatchService, ROOT_MARKER_NAME,
 };
 
 use crate::metadata::SidecarMetadata;
@@ -42,8 +43,47 @@ pub struct AppScanHandle {
 }
 
 impl AppScanHandle {
+    /// The next committed progress report, without blocking the window.
+    pub fn try_progress(&self) -> Option<ScanProgress> {
+        self.handle.try_progress()
+    }
+
+    /// Whether the catalog thread has ended. Never blocks.
+    pub fn is_finished(&self) -> bool {
+        self.handle.is_finished()
+    }
+
+    /// Ask the catalog pass to stop at its next entry boundary.
+    pub fn cancel(&self) {
+        self.handle.cancel();
+    }
+
+    /// Stop the catalog pass and wait for its thread, without the projection a
+    /// complete pass earns. A mutation needs this first: a running scan makes
+    /// the library answer `ScanActive` (contract section 17.7).
+    pub fn abandon(self) {
+        self.handle.cancel();
+        let _ = self.handle.join();
+    }
+
     /// Wait for the catalog scan, then rebuild metadata through the app store.
     pub fn join(self) -> Result<LibraryScanReport, LibraryError> {
+        let (report, refused) = self.join_reporting()?;
+        match refused.into_iter().next() {
+            Some((path, reason)) => Err(LibraryError::Io {
+                path,
+                source: std::io::Error::other(reason),
+            }),
+            None => Ok(report),
+        }
+    }
+
+    /// [`AppScanHandle::join`] for a caller that shows what happened: a refused
+    /// sidecar comes back beside the report instead of replacing it, so what
+    /// the scan skipped stays on screen.
+    pub fn join_reporting(
+        self,
+    ) -> Result<(LibraryScanReport, Vec<(PathBuf, String)>), LibraryError> {
         let report = self.handle.join()?;
         let index = CatalogIndex::open(&self.db_path)?;
         let store = SidecarMetadata::new(index, None)
@@ -59,8 +99,13 @@ impl AppScanHandle {
             .map(|row| PathBuf::from(row.path))
             .filter(|path| path.is_file())
             .collect::<Vec<_>>();
-        project_paths(&store, &self.db_path, &paths)?;
-        Ok(report)
+        let projected = store
+            .project_all(&paths)
+            .map_err(|reason| LibraryError::Io {
+                path: self.db_path.clone(),
+                source: std::io::Error::other(reason),
+            })?;
+        Ok((report, projected.refused))
     }
 }
 
@@ -109,6 +154,50 @@ impl AppLibrary {
     pub fn add_root(&mut self, path: impl AsRef<Path>) -> Result<AddOutcome, LibraryError> {
         self.store
             .with_index(|index| self.library.add_root(path, index))
+    }
+
+    /// Add one photo already inside an available persisted root. This is the
+    /// Add File path: it never creates a row outside library membership, and a
+    /// file the library would not keep is refused rather than reported as added.
+    pub fn add_file(&self, path: impl AsRef<Path>) -> Result<(), LibraryError> {
+        let refuse = |path: &Path, why: &str| LibraryError::Io {
+            path: path.to_path_buf(),
+            source: std::io::Error::other(why.to_owned()),
+        };
+        let path = path
+            .as_ref()
+            .canonicalize()
+            .map_err(|source| LibraryError::Io {
+                path: path.as_ref().to_path_buf(),
+                source,
+            })?;
+        let owner = self.library.roots().iter().find(|root| {
+            self.library.status(root) == RootStatus::Available && path.starts_with(&root.path)
+        });
+        let Some(owner) = owner else {
+            return Err(refuse(
+                &path,
+                "it is outside every available library folder; add its folder instead",
+            ));
+        };
+        // The same directories a scan will not enter, so its next complete
+        // pass cannot prune the row this adds.
+        let unkept = path
+            .ancestors()
+            .skip(1)
+            .take_while(|dir| *dir != owner.path)
+            .any(|dir| dir.join(ROOT_MARKER_NAME).exists() || is_export_directory(dir));
+        if unkept {
+            return Err(refuse(
+                &path,
+                "it is in a nested library or an export folder, which a scan does not enter",
+            ));
+        }
+        if !path.is_file() || watch_admits(&path).is_none() {
+            return Err(refuse(&path, "it is not a supported photo"));
+        }
+        self.upsert_watch_path(&path)
+            .map_err(|reason| refuse(&path, &reason))
     }
 
     /// See [`Library::remove_root`].

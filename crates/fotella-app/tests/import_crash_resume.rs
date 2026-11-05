@@ -3470,3 +3470,396 @@ fn library_consumes_watcher_events_and_discovers_devices() {
     assert!(app.store().photo(&after_return).unwrap().is_some());
     fx.cleanup();
 }
+
+// UI section (P3-I5): the Folder Manager and Guided Import, driven through the
+// controller the window itself calls. State-level, as the rest of this phase:
+// what the window would draw, read from the snapshot it draws.
+
+use fotella_app::library_ui::LibraryController;
+use fotella_ui::gallery::{LibraryRootStatus, LibrarySnapshot, LibrarySurface};
+
+fn ui_open(fx: &Fx, volumes: Arc<AcceptanceVolumes>) -> LibraryController {
+    LibraryController::open_with_source(&fx.db, &fx.journal, volumes).unwrap()
+}
+
+/// Poll as the window does until nothing is running.
+fn ui_settled(ui: &LibraryController) -> LibrarySnapshot {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        LibrarySurface::start_scan(ui).unwrap();
+        let snapshot = ui.snapshot();
+        if !snapshot.busy {
+            return snapshot;
+        }
+        assert!(Instant::now() < deadline, "the controller never settled");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn ui_shown(snapshot: &LibrarySnapshot) -> Vec<PathBuf> {
+    snapshot.entries.iter().map(|e| e.path.clone()).collect()
+}
+
+/// A camera card: `<base>/card/DCIM/100CANON` with `n` photos, mounted.
+fn ui_card(fx: &Fx, volumes: &AcceptanceVolumes, n: usize) -> (PathBuf, Vec<PathBuf>) {
+    let folder = fx.card.join("100CANON");
+    fs::create_dir_all(&folder).unwrap();
+    let photos = lib_photos(&folder, "card", n);
+    volumes
+        .mounted
+        .lock()
+        .unwrap()
+        .push(fx.card.parent().unwrap().to_path_buf());
+    (folder, photos)
+}
+
+#[test]
+fn ui_root_added_through_the_folder_manager_reaches_the_index() {
+    let fx = Fx::new("ui-add-root");
+    let photos = lib_photos(&fx.dest, "added", 3);
+    let ui = ui_open(&fx, Arc::default());
+    assert!(ui_settled(&ui).entries.is_empty(), "nothing before the add");
+    ui.add_root_path(&fx.root).unwrap();
+    let snapshot = ui_settled(&ui);
+    assert_eq!(snapshot.roots.len(), 1);
+    assert_eq!(snapshot.roots[0].status, LibraryRootStatus::Available);
+    assert_eq!(snapshot.roots[0].folders, vec![fx.dest.clone()]);
+    let mut shown = ui_shown(&snapshot);
+    shown.sort();
+    assert_eq!(shown, photos);
+    let index = CatalogIndex::open(&fx.db).unwrap();
+    assert_eq!(index.count().unwrap(), 3);
+    fx.cleanup();
+}
+
+#[test]
+fn ui_root_added_while_a_scan_runs_is_scanned_too() {
+    let fx = Fx::new("ui-add-during");
+    let second = fx.base.join("second");
+    fs::create_dir_all(&second).unwrap();
+    let first = lib_photos(&fx.dest, "first", 2);
+    let later = lib_photos(&second, "second", 2);
+    let ui = ui_open(&fx, Arc::default());
+    ui.add_root_path(&fx.root).unwrap();
+    LibrarySurface::start_scan(&ui).unwrap();
+    ui.add_root_path(&second).unwrap();
+    let snapshot = ui_settled(&ui);
+    let shown = ui_shown(&snapshot);
+    for photo in first.iter().chain(&later) {
+        assert!(shown.contains(photo), "{} is missing", photo.display());
+    }
+    fx.cleanup();
+}
+
+#[test]
+fn ui_removed_root_loses_its_rows_and_keeps_its_files() {
+    let fx = Fx::new("ui-remove-root");
+    let photos = lib_photos(&fx.dest, "kept", 2);
+    let ui = ui_open(&fx, Arc::default());
+    ui.add_root_path(&fx.root).unwrap();
+    let id = ui_settled(&ui).roots[0].id.clone();
+    let removed = ui.remove_root_id(&id).unwrap();
+    assert_eq!(removed.len(), 2);
+    let snapshot = ui_settled(&ui);
+    assert!(snapshot.roots.is_empty());
+    assert!(snapshot.entries.is_empty());
+    assert_eq!(CatalogIndex::open(&fx.db).unwrap().count().unwrap(), 0);
+    for photo in &photos {
+        assert!(photo.is_file(), "{} was deleted", photo.display());
+    }
+    assert!(fx.root.join(fotella_catalog::ROOT_MARKER_NAME).is_file());
+    fx.cleanup();
+}
+
+/// A mutation stops the running pass itself, because the library would answer
+/// `ScanActive` otherwise (contract section 17.7), and the scan it stopped is
+/// still owed.
+#[test]
+fn ui_remove_during_a_scan_is_not_refused() {
+    let fx = Fx::new("ui-remove-during");
+    let second = fx.base.join("second");
+    fs::create_dir_all(&second).unwrap();
+    lib_photos(&fx.dest, "gone", 40);
+    let kept = lib_photos(&second, "stay", 2);
+    let ui = ui_open(&fx, Arc::default());
+    ui.add_root_path(&fx.root).unwrap();
+    ui.add_root_path(&second).unwrap();
+    let id = ui.snapshot().roots[0].id.clone();
+    LibrarySurface::start_scan(&ui).unwrap();
+    ui.remove_root_id(&id).unwrap();
+    let snapshot = ui_settled(&ui);
+    assert_eq!(snapshot.roots.len(), 1);
+    let mut shown = ui_shown(&snapshot);
+    shown.sort();
+    assert_eq!(shown, kept);
+    fx.cleanup();
+}
+
+#[test]
+fn ui_add_file_indexes_a_photo_in_a_root_and_refuses_the_rest() {
+    let fx = Fx::new("ui-add-file");
+    let ui = ui_open(&fx, Arc::default());
+    ui.add_root_path(&fx.root).unwrap();
+    ui_settled(&ui);
+    let inside = fixtures::write_photo(&fx.dest, "single.jpg").unwrap();
+    ui.add_file_path(&inside).unwrap();
+    let snapshot = ui_settled(&ui);
+    assert_eq!(ui_shown(&snapshot), vec![inside.clone()]);
+    assert_eq!(CatalogIndex::open(&fx.db).unwrap().count().unwrap(), 1);
+
+    // Outside every root: no row, and the caller is told.
+    let outside = fixtures::write_photo(&fx.base, "outside.jpg").unwrap();
+    let reason = ui.add_file_path(&outside).unwrap_err();
+    assert!(
+        reason.contains("outside every available library folder"),
+        "{reason}"
+    );
+    // Not a photo: the path used to report success having added nothing.
+    let note = fx.dest.join("note.txt");
+    fs::write(&note, b"not a photo").unwrap();
+    let reason = ui.add_file_path(&note).unwrap_err();
+    assert!(reason.contains("not a supported photo"), "{reason}");
+    // Inside a nested library: a scan would prune the row.
+    let nested = fx.root.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join(fotella_catalog::ROOT_MARKER_NAME), b"x").unwrap();
+    let inner = fixtures::write_photo(&nested, "inner.jpg").unwrap();
+    let reason = ui.add_file_path(&inner).unwrap_err();
+    assert!(reason.contains("nested library"), "{reason}");
+    assert_eq!(CatalogIndex::open(&fx.db).unwrap().count().unwrap(), 1);
+    assert_eq!(ui.snapshot().status, reason);
+    fx.cleanup();
+}
+
+#[test]
+fn ui_mounted_volume_import_reaches_the_journal_and_the_index() {
+    let fx = Fx::new("ui-import");
+    let volumes = Arc::new(AcceptanceVolumes::default());
+    let (folder, photos) = ui_card(&fx, &volumes, 3);
+    let ui = ui_open(&fx, volumes);
+    ui.add_root_path(&fx.root).unwrap();
+    ui_settled(&ui);
+    ui.refresh_sources().unwrap();
+    let snapshot = ui.snapshot();
+    assert_eq!(snapshot.sources.len(), 1);
+    assert!(snapshot.sources[0].supported);
+    assert_eq!(snapshot.sources[0].folders, vec![folder.clone()]);
+
+    LibrarySurface::import_folder(&ui, &folder, false).unwrap();
+    let snapshot = ui_settled(&ui);
+    assert_eq!(snapshot.imports.len(), 1);
+    let import = &snapshot.imports[0];
+    assert_eq!((import.completed, import.total), (3, 3));
+    assert_eq!(import.states, vec![("cataloged".to_owned(), 3)]);
+    assert!(!import.erase_offered, "erase was not requested");
+    assert!(import.erase_refusal.is_none());
+
+    let journal = ImportJournal::open(&fx.journal).unwrap();
+    assert_eq!(journal.shoots().len(), 1);
+    let index = CatalogIndex::open(&fx.db).unwrap();
+    let shown = ui_shown(&snapshot);
+    for source in &photos {
+        let dest = fx
+            .root
+            .join("Imported Photos")
+            .join(source.file_name().unwrap());
+        assert!(dest.is_file());
+        assert!(source.is_file(), "an import never moves the card's copy");
+        assert!(index.photo(&dest).unwrap().is_some());
+        assert!(shown.contains(&dest), "{} is not shown", dest.display());
+    }
+    fx.cleanup();
+}
+
+#[test]
+fn ui_direct_device_returns_the_explicit_unsupported_result() {
+    let fx = Fx::new("ui-direct");
+    let volumes = Arc::new(AcceptanceVolumes::default());
+    volumes.direct.lock().unwrap().push(DirectDevice {
+        protocol: DirectProtocol::Ptp,
+        name: "Camera over USB".into(),
+    });
+    let ui = ui_open(&fx, volumes);
+    // A capability result, not an error.
+    ui.refresh_sources().unwrap();
+    let snapshot = ui.snapshot();
+    assert_eq!(snapshot.sources.len(), 1);
+    let source = &snapshot.sources[0];
+    assert_eq!(source.label, "Camera over USB");
+    assert!(!source.supported);
+    assert!(source.folders.is_empty());
+    assert_eq!(source.capability, "direct PTP is unsupported in 1.0");
+    fx.cleanup();
+}
+
+#[test]
+fn ui_erase_refusal_is_visible_to_the_caller() {
+    let fx = Fx::new("ui-erase");
+    let volumes = Arc::new(AcceptanceVolumes::default());
+    let (folder, photos) = ui_card(&fx, &volumes, 2);
+    let ui = ui_open(&fx, volumes);
+    ui.add_root_path(&fx.root).unwrap();
+    ui_settled(&ui);
+
+    // Not requested: the whole shoot is refused, and the reason reaches the
+    // panel. The engine's own notices do not carry this one.
+    let shoot = ui.import_folder_now(&folder, false).unwrap();
+    assert!(!ui_settled(&ui).imports[0].erase_offered);
+    let report = ui.erase_now(shoot).unwrap();
+    assert!(report.blocked.is_some());
+    let snapshot = ui_settled(&ui);
+    assert!(
+        snapshot.imports[0].notices[0].starts_with("Erase refused:"),
+        "{:?}",
+        snapshot.imports[0].notices
+    );
+    assert!(
+        snapshot.status.starts_with("Erase refused:"),
+        "{}",
+        snapshot.status
+    );
+    for photo in &photos {
+        assert!(photo.is_file());
+    }
+    fx.cleanup();
+
+    // Requested, then a source changes on the card: refused entry by entry.
+    let fx = Fx::new("ui-erase-changed");
+    let volumes = Arc::new(AcceptanceVolumes::default());
+    let (folder, photos) = ui_card(&fx, &volumes, 2);
+    let ui = ui_open(&fx, volumes);
+    ui.add_root_path(&fx.root).unwrap();
+    ui_settled(&ui);
+    let shoot = ui.import_folder_now(&folder, true).unwrap();
+    assert!(
+        ui_settled(&ui).imports[0].erase_offered,
+        "eligible and requested"
+    );
+    let mut changed = fs::read(&photos[1]).unwrap();
+    changed.extend_from_slice(b"changed on the card");
+    fs::write(&photos[1], &changed).unwrap();
+    let report = ui.erase_now(shoot).unwrap();
+    assert_eq!(report.refused, vec![1]);
+    assert_eq!(report.erased, vec![0]);
+    let snapshot = ui_settled(&ui);
+    let import = &snapshot.imports[0];
+    assert!(
+        import
+            .notices
+            .iter()
+            .any(|n| n.contains("left on the source")),
+        "{:?}",
+        import.notices
+    );
+    assert!(!import.erase_offered, "a failed entry ends eligibility");
+    assert!(import.erase_refusal.is_some(), "and the panel says why");
+    assert!(photos[1].is_file(), "the changed source stays on the card");
+    assert!(!photos[0].exists(), "the matching source was erased");
+    fx.cleanup();
+}
+
+/// The defect window-first startup closes: the legacy scan failed outright on
+/// an unreadable subdirectory. Now the photos around it arrive and the
+/// directories the walk skipped are on screen.
+#[cfg(unix)]
+#[test]
+fn ui_skipped_directories_are_reported_on_screen() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fx::new("ui-skipped");
+    let photos = lib_photos(&fx.dest, "readable", 2);
+    let locked = fx.root.join("locked");
+    fs::create_dir_all(&locked).unwrap();
+    lib_photos(&locked, "hidden", 1);
+    let nested = fx.root.join("other-library");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join(fotella_catalog::ROOT_MARKER_NAME), b"x").unwrap();
+    lib_photos(&nested, "nested", 1);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let ui = ui_open(&fx, Arc::default());
+    ui.add_root_path(&fx.root).unwrap();
+    let snapshot = ui_settled(&ui);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let root = &snapshot.roots[0];
+    assert_eq!(root.unreadable, vec![locked.clone()]);
+    assert_eq!(root.nested_roots, vec![nested.clone()]);
+    assert!(
+        snapshot.status.contains("2 folders skipped"),
+        "{}",
+        snapshot.status
+    );
+    let mut shown = ui_shown(&snapshot);
+    shown.sort();
+    assert_eq!(shown, photos, "the scan went on around them");
+    fx.cleanup();
+}
+
+/// A refused sidecar used to replace the report, losing what the scan skipped,
+/// and an emptied report asked for the scan again on every tick.
+#[test]
+fn ui_refused_sidecar_keeps_the_report_and_does_not_respawn_the_scan() {
+    let fx = Fx::new("ui-refused");
+    lib_photos(&fx.dest, "photo", 1);
+    fs::write(fx.dest.join(FOTELLA_SIDECAR), [0xff, 0xfe, 0x00, 0xff]).unwrap();
+    let ui = ui_open(&fx, Arc::default());
+    ui.add_root_path(&fx.root).unwrap();
+    let snapshot = ui_settled(&ui);
+    assert_eq!(snapshot.refused_sidecars.len(), 1, "{snapshot:?}");
+    assert!(
+        snapshot.status.contains("1 sidecars refused"),
+        "{}",
+        snapshot.status
+    );
+    assert_eq!(snapshot.entries.len(), 1, "the row stands");
+    // Settled means settled: more polls start nothing and change nothing.
+    for _ in 0..5 {
+        LibrarySurface::start_scan(&ui).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        let again = ui.snapshot();
+        assert!(!again.busy && !again.scanning);
+        assert_eq!(again.revision, snapshot.revision);
+    }
+    fx.cleanup();
+}
+
+#[test]
+fn ui_unreadable_library_opens_and_says_so() {
+    let fx = Fx::new("ui-corrupt");
+    fs::write(
+        fx.db.with_file_name(LIBRARY_FILE_NAME),
+        b"not a library file",
+    )
+    .unwrap();
+    let ui = ui_open(&fx, Arc::default());
+    let snapshot = ui_settled(&ui);
+    assert_eq!(snapshot.roots.len(), 1);
+    assert_eq!(snapshot.roots[0].status, LibraryRootStatus::Corrupt);
+    assert!(
+        ui.add_root_path(&fx.root).is_err(),
+        "no mutation of a damaged file"
+    );
+    assert_eq!(
+        fs::read(fx.db.with_file_name(LIBRARY_FILE_NAME)).unwrap(),
+        b"not a library file"
+    );
+    fx.cleanup();
+}
+
+#[test]
+fn ui_absent_and_marker_missing_roots_show_their_status() {
+    let fx = Fx::new("ui-status");
+    let second = fx.base.join("second");
+    fs::create_dir_all(&second).unwrap();
+    let ui = ui_open(&fx, Arc::default());
+    ui.add_root_path(&fx.root).unwrap();
+    ui.add_root_path(&second).unwrap();
+    ui_settled(&ui);
+    fs::remove_file(fx.root.join(fotella_catalog::ROOT_MARKER_NAME)).unwrap();
+    fs::remove_dir_all(&second).unwrap();
+    LibrarySurface::reread(&ui);
+    let snapshot = ui_settled(&ui);
+    assert_eq!(snapshot.roots[0].status, LibraryRootStatus::MarkerMissing);
+    assert_eq!(snapshot.roots[1].status, LibraryRootStatus::Absent);
+    fx.cleanup();
+}

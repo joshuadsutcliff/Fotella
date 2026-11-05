@@ -49,7 +49,7 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use fotella_core::{ComputeBackend, PerformanceSettings};
@@ -269,6 +269,143 @@ pub struct Folder {
     pub range: Range<usize>,
 }
 
+/// How often the window polls the library while something is running.
+const LIBRARY_POLL_EVERY: Duration = Duration::from_millis(150);
+/// How often a running scan's rows are adopted into the grid.
+const LIBRARY_ADOPT_EVERY: Duration = Duration::from_secs(1);
+
+/// One root status as the Folder Manager presents it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LibraryRootStatus {
+    Available,
+    Absent,
+    MarkerMissing,
+    Unreadable,
+    Relocated { from: PathBuf },
+    Corrupt,
+    VersionTooNew,
+    Cloned,
+}
+
+impl LibraryRootStatus {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::Absent => "absent",
+            Self::MarkerMissing => "marker missing",
+            Self::Unreadable => "unreadable",
+            Self::Relocated { .. } => "relocated",
+            Self::Corrupt => "corrupt",
+            Self::VersionTooNew => "version too new",
+            Self::Cloned => "relocated clone, choose one path",
+        }
+    }
+}
+
+/// One persisted root and the parts of its latest scan that were skipped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryRootView {
+    pub id: String,
+    pub path: PathBuf,
+    pub status: LibraryRootStatus,
+    pub folders: Vec<PathBuf>,
+    pub unreadable: Vec<PathBuf>,
+    pub nested_roots: Vec<PathBuf>,
+}
+
+/// One attached camera source offered by Guided Import.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportSourceView {
+    pub label: String,
+    pub folders: Vec<PathBuf>,
+    pub capability: String,
+    pub supported: bool,
+}
+
+/// Durable progress for one import shoot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportProgressView {
+    pub shoot: String,
+    pub completed: usize,
+    pub total: usize,
+    /// Each journal state held by an entry, with how many hold it.
+    pub states: Vec<(String, usize)>,
+    /// Requested, eligible, and something is left to erase.
+    pub erase_offered: bool,
+    /// Why a requested erase is not offered.
+    pub erase_refusal: Option<String>,
+    /// What the last erase pass refused or could not confirm.
+    pub notices: Vec<String>,
+}
+
+/// A root's photo folders as tree rows: depth below the root and name, each
+/// folder under its parents, with the parents that hold no photo of their own
+/// included so the tree has no gaps.
+pub fn folder_tree(root: &std::path::Path, folders: &[PathBuf]) -> Vec<(usize, String)> {
+    let mut rows = std::collections::BTreeSet::new();
+    for folder in folders {
+        let mut path = PathBuf::new();
+        for part in folder
+            .strip_prefix(root)
+            .into_iter()
+            .flat_map(|rel| rel.iter())
+        {
+            path.push(part);
+            rows.insert(path.clone());
+        }
+    }
+    rows.into_iter()
+        .map(|path| {
+            let name = path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            (path.components().count(), name)
+        })
+        .collect()
+}
+
+/// The complete state the application seam projects into the window.
+#[derive(Debug, Clone, Default)]
+pub struct LibrarySnapshot {
+    pub revision: u64,
+    pub entries: Arc<Vec<Entry>>,
+    pub folders: Arc<Vec<Folder>>,
+    pub roots: Vec<LibraryRootView>,
+    pub sources: Vec<ImportSourceView>,
+    pub imports: Vec<ImportProgressView>,
+    /// Why the import journal could not be read.
+    pub journal_error: Option<String>,
+    /// Sidecars the last scan could not project, one line each.
+    pub refused_sidecars: Vec<String>,
+    pub scanning: bool,
+    pub importing: bool,
+    /// Something will still change this snapshot without a user action, so the
+    /// window keeps polling. When false the window stops asking for frames.
+    pub busy: bool,
+    /// The running scan's latest report, for the Folder Manager.
+    pub progress: String,
+    /// The last milestone or refusal, for the status line.
+    pub status: String,
+}
+
+/// Operations owned by the application. The UI names user intent and renders
+/// the resulting snapshot; catalog and native-dialog types stay out of this
+/// crate.
+pub trait LibrarySurface: Send + Sync {
+    fn snapshot(&self) -> LibrarySnapshot;
+    fn start_scan(&self) -> Result<(), String>;
+    /// Read the roots, the rows and the journal again, because the disk may
+    /// have changed under them.
+    fn reread(&self);
+    fn pick_add_folder(&self) -> Result<(), String>;
+    fn pick_add_file(&self) -> Result<(), String>;
+    fn remove_root(&self, id: &str) -> Result<(), String>;
+    fn pick_root(&self, id: &str) -> Result<(), String>;
+    fn refresh_sources(&self) -> Result<(), String>;
+    fn import_folder(&self, folder: &std::path::Path, erase: bool) -> Result<(), String>;
+    fn erase_shoot(&self, shoot: &str) -> Result<(), String>;
+}
+
 /// Everything the gallery needs to run.
 #[derive(Clone)]
 pub struct Config {
@@ -313,6 +450,8 @@ pub struct Config {
     /// Where the library reads and writes each photo's star, caption,
     /// keywords and hidden state, and asks which photos a filter admits.
     pub metadata: Arc<dyn MetadataStore>,
+    /// The persisted library, background scan and guided import surface.
+    pub library: Option<Arc<dyn LibrarySurface>>,
 }
 
 /// The performance settings as loaded, for [`Config::performance`].
@@ -1116,6 +1255,16 @@ pub(super) enum GradField {
 
 #[derive(Debug, Clone)]
 enum Message {
+    LibraryTick,
+    FolderManager(bool),
+    GuidedImport(bool),
+    LibraryAddFolder,
+    LibraryAddFile,
+    LibraryRemoveRoot(String),
+    LibraryPickRoot(String),
+    LibraryRefreshSources,
+    LibraryImport(PathBuf, bool),
+    LibraryErase(String),
     Visible(Visible),
     Zoom(f32),
     /// A press on a grid position, not an entry index.
@@ -1277,7 +1426,7 @@ enum Message {
     Rotate(RotateDir),
     /// The stored rotation of every photo, read once at startup off the UI
     /// thread so the grid can draw rotated thumbnails.
-    Rotations(Vec<Option<u8>>),
+    Rotations(Vec<(PathBuf, u8)>),
     /// Open the Edit screen on this entry, from the filmstrip or a menu.
     Edit(usize),
     /// Show this tab in the Edit screen's sidebar.
@@ -1361,6 +1510,18 @@ enum Message {
 
 struct Gallery {
     config: Config,
+    library_snapshot: Option<LibrarySnapshot>,
+    library_revision: u64,
+    library_poll_at: Instant,
+    /// The snapshot's rows differ from the grid's and have not been adopted.
+    library_stale: bool,
+    library_adopted_at: Instant,
+    /// A scripted or smoke run, held until the first scan has landed so its
+    /// steps count over the whole library. The real startup, with its order
+    /// made deterministic.
+    held_run: Option<(Option<SmokeStep>, Option<VecDeque<EditStep>>)>,
+    folder_manager: bool,
+    guided_import: bool,
     /// Whether the render job keeps a copy of its stage image. Only
     /// `preview_headless` sets it.
     keep_stage: bool,
@@ -1611,6 +1772,14 @@ impl Gallery {
         });
         config.edits.set_backend(perf.backend);
         let mut g = Gallery {
+            library_snapshot: config.library.as_ref().map(|library| library.snapshot()),
+            library_revision: 0,
+            library_poll_at: Instant::now(),
+            library_stale: false,
+            library_adopted_at: Instant::now(),
+            held_run: None,
+            folder_manager: false,
+            guided_import: false,
             config,
             keep_stage: false,
             slots: vec![Slot::Empty; n],
@@ -1708,28 +1877,240 @@ impl Gallery {
         let scale = window::latest()
             .and_then(window::scale_factor)
             .map(Message::ScaleFactor);
-        let edits = g.config.edits.clone();
-        let (rtx, rrx) = oneshot::channel();
-        std::thread::spawn(move || {
-            let turns = paths
-                .iter()
-                .map(|p| edits.load(p).ok().map(|s| turns_of(&s)))
-                .collect();
-            let _ = rtx.send(turns);
-        });
-        let turns = Task::perform(rrx, |r| Message::Rotations(r.unwrap_or_default()));
-        let task = match g.script.as_ref().map(|s| s.front().cloned()) {
-            Some(Some(EditStep::Open(i))) if i < n => {
-                g.script.as_mut().map(VecDeque::pop_front);
-                g.open(i)
-            }
-            Some(_) if n > 0 => g.open(0),
-            _ => Task::none(),
+        let turns = g.read_rotations(paths.to_vec());
+        let library = if g.config.library.is_some() {
+            Task::done(Message::LibraryTick)
+        } else {
+            Task::none()
+        };
+        let task = if g.config.library.is_some() && (g.smoke.is_some() || g.script.is_some()) {
+            g.held_run = Some((g.smoke.take(), g.script.take()));
+            Task::none()
+        } else {
+            g.start_script()
         };
         // Read what the live surface declares before deciding the display
         // path is managed; until then the display is an sRGB fallback.
         let surface = g.probe_surface();
-        (g, Task::batch([turns, scale, surface, task, restored]))
+        (
+            g,
+            Task::batch([turns, scale, surface, task, restored, library]),
+        )
+    }
+
+    /// A scripted run's first step, once the entries it counts over are known.
+    fn start_script(&mut self) -> Task<Message> {
+        let n = self.config.entries.len();
+        match self.script.as_ref().map(|s| s.front().cloned()) {
+            Some(Some(EditStep::Open(i))) if i < n => {
+                self.script.as_mut().map(VecDeque::pop_front);
+                self.open(i)
+            }
+            Some(_) if n > 0 => self.open(0),
+            _ => Task::none(),
+        }
+    }
+
+    /// Read each photo's stored rotation off the window's thread.
+    fn read_rotations(&self, paths: Vec<PathBuf>) -> Task<Message> {
+        let edits = self.config.edits.clone();
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let turns = paths
+                .into_iter()
+                .filter_map(|p| edits.load(&p).ok().map(|s| turns_of(&s)).map(|t| (p, t)))
+                .collect();
+            let _ = tx.send(turns);
+        });
+        Task::perform(rx, |r| Message::Rotations(r.unwrap_or_default()))
+    }
+
+    /// Whether something open on screen is holding entry indices the user is
+    /// working in. A new projection waits rather than closing it under them.
+    fn library_adoption_blocked(&self) -> bool {
+        self.lightbox.is_some()
+            || self.props.is_some()
+            || self.confirm_trash.is_some()
+            || self.album_dialog.is_some()
+            || self.meta_open.is_some()
+    }
+
+    /// Adopt a new projection from the background library scan. The rows are
+    /// the identity source and every entry-indexed field is rebuilt together;
+    /// what the user sees is carried across by path, so a photo that survives
+    /// keeps its thumbnail, rotation, metadata, selection and tray place.
+    fn replace_library(
+        &mut self,
+        entries: Vec<Entry>,
+        supplied_folders: Vec<Folder>,
+    ) -> Task<Message> {
+        let (tx, rx) = mpsc::unbounded();
+        let paths: Arc<[PathBuf]> = entries.iter().map(|entry| entry.path.clone()).collect();
+        self.pipeline = Pipeline::new(
+            paths,
+            self.config.loader.clone(),
+            Some(self.config.edits.clone()),
+            THUMB_EDGE,
+            self.config.workers,
+            tx,
+        );
+        self.results = rx;
+        let at: std::collections::HashMap<&std::path::Path, usize> = entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| (entry.path.as_path(), i))
+            .collect();
+        let n = entries.len();
+        let moved = |old: usize| {
+            self.config
+                .entries
+                .get(old)
+                .and_then(|entry| at.get(entry.path.as_path()).copied())
+        };
+        let (selected, anchor) = (self.selected.and_then(moved), self.anchor.and_then(moved));
+        let selection: Vec<usize> = self.selection.iter().filter_map(|&i| moved(i)).collect();
+        let held: Vec<usize> = self.held.iter().filter_map(|&i| moved(i)).collect();
+        let folder_path = self
+            .folder
+            .and_then(|f| self.folders.get(f))
+            .map(|folder| folder.path.clone());
+        let (mut slots, mut strip) = (vec![Slot::Empty; n], vec![false; n]);
+        let (mut turns, mut turns_known) = (vec![0; n], vec![false; n]);
+        let mut trashed = vec![false; n];
+        let mut meta = vec![None; n];
+        let mut known = vec![false; n];
+        for (old, entry) in self.config.entries.iter().enumerate() {
+            let Some(&new) = at.get(entry.path.as_path()) else {
+                continue;
+            };
+            known[new] = true;
+            // A loading slot belonged to the pipeline just replaced.
+            if matches!(self.slots[old], Slot::Ready(_) | Slot::Failed) {
+                slots[new] = self.slots[old].clone();
+            }
+            strip[new] = self.strip[old];
+            turns[new] = self.turns[old];
+            turns_known[new] = self.turns_known[old];
+            trashed[new] = self.trashed[old];
+            meta[new] = self.meta[old].take();
+        }
+        let unread: Vec<PathBuf> = entries
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !known[*i])
+            .map(|(_, entry)| entry.path.clone())
+            .collect();
+        self.ready = slots.iter().filter(|s| matches!(s, Slot::Ready(_))).count();
+        self.failed = slots.iter().filter(|s| matches!(s, Slot::Failed)).count();
+        self.slots = slots;
+        self.strip = strip;
+        self.turns = turns;
+        self.turns_known = turns_known;
+        self.trashed = trashed;
+        self.meta = meta;
+        self.selected = selected;
+        self.anchor = anchor;
+        self.selection = selection;
+        self.held = held;
+        self.config.entries = entries;
+        self.config.folders = supplied_folders;
+        self.folders = folders_covering(&self.config.folders, n);
+        self.folder_of = vec![0; n];
+        for (folder_index, folder) in self.folders.iter().enumerate() {
+            for entry in folder.range.clone() {
+                self.folder_of[entry] = folder_index;
+            }
+        }
+        self.folder = folder_path.and_then(|path| self.folders.iter().position(|f| f.path == path));
+        self.pending = 0;
+        self.rank = (0..n).collect();
+        self.admitted = vec![true; n];
+        self.facts = None;
+        self.picked = None;
+        self.reveal = None;
+        // Each undo names an entry index, and a photo in the Trash has no row
+        // in the new projection, so its undo cannot be carried across.
+        if !self.trash_undo.is_empty() {
+            self.trash_undo.clear();
+            self.say("The library updated, so earlier deletes can no longer be undone here".into());
+        }
+        self.load_duplicates();
+        self.refilter();
+        let _ = self.apply_meta_filter();
+        self.request_visible();
+        self.read_rotations(unread)
+    }
+
+    /// One poll of the library: start what is owed, adopt what arrived, and
+    /// release a held scripted run once the first scan has landed.
+    fn library_tick(&mut self) -> Task<Message> {
+        let Some(surface) = self.config.library.clone() else {
+            return Task::none();
+        };
+        if let Err(error) = surface.start_scan() {
+            self.status = error;
+        }
+        let snapshot = surface.snapshot();
+        if snapshot.revision != self.library_revision {
+            self.library_revision = snapshot.revision;
+            self.library_stale = self
+                .config
+                .entries
+                .iter()
+                .map(|entry| &entry.path)
+                .ne(snapshot.entries.iter().map(|entry| &entry.path));
+            let last = self.library_snapshot.as_ref().map(|s| s.status.as_str());
+            if !snapshot.status.is_empty() && last != Some(snapshot.status.as_str()) {
+                self.say(snapshot.status.clone());
+            }
+            self.library_snapshot = Some(snapshot.clone());
+        }
+        let mut tasks = Vec::new();
+        // Rebuilding the grid costs a pipeline, so a running scan is adopted
+        // about once a second and the last of it at once.
+        let due = !snapshot.busy || self.library_adopted_at.elapsed() >= LIBRARY_ADOPT_EVERY;
+        if self.library_stale && due && !self.library_adoption_blocked() {
+            self.library_stale = false;
+            self.library_adopted_at = Instant::now();
+            tasks.push(self.replace_library(
+                snapshot.entries.as_ref().clone(),
+                snapshot.folders.as_ref().clone(),
+            ));
+        }
+        if !snapshot.busy && !self.library_stale {
+            if let Some((smoke, script)) = self.held_run.take() {
+                self.smoke = smoke;
+                self.script = script;
+                tasks.push(self.start_script());
+                tasks.push(self.smoke_progress());
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    /// Run one library operation. A refusal goes to the status line; on success
+    /// the controller's own status says what happened, including nothing at
+    /// all for a cancelled picker.
+    fn library_op(
+        &mut self,
+        op: impl FnOnce(&dyn LibrarySurface) -> Result<(), String>,
+    ) -> Task<Message> {
+        let Some(surface) = self.config.library.clone() else {
+            self.status = "No library is open".into();
+            return Task::none();
+        };
+        if let Err(error) = op(surface.as_ref()) {
+            self.say(error);
+        }
+        self.library_tick()
+    }
+
+    /// Whether the window has to keep polling the library.
+    fn library_polling(&self) -> bool {
+        self.config.library.is_some()
+            && (self.library_stale
+                || self.held_run.is_some()
+                || self.library_snapshot.as_ref().is_none_or(|s| s.busy))
     }
 
     /// Apply a saved session to a freshly built gallery: the thumbnail
@@ -2411,6 +2792,33 @@ impl Gallery {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::LibraryTick => self.library_tick(),
+            Message::FolderManager(open) => {
+                self.folder_manager = open;
+                if open {
+                    if let Some(surface) = &self.config.library {
+                        surface.reread();
+                    }
+                    return self.library_tick();
+                }
+                Task::none()
+            }
+            Message::GuidedImport(open) => {
+                self.guided_import = open;
+                if open {
+                    return self.update(Message::LibraryRefreshSources);
+                }
+                Task::none()
+            }
+            Message::LibraryAddFolder => self.library_op(|surface| surface.pick_add_folder()),
+            Message::LibraryAddFile => self.library_op(|surface| surface.pick_add_file()),
+            Message::LibraryRemoveRoot(id) => self.library_op(|surface| surface.remove_root(&id)),
+            Message::LibraryPickRoot(id) => self.library_op(|surface| surface.pick_root(&id)),
+            Message::LibraryRefreshSources => self.library_op(|surface| surface.refresh_sources()),
+            Message::LibraryImport(folder, erase) => {
+                self.library_op(|surface| surface.import_folder(&folder, erase))
+            }
+            Message::LibraryErase(shoot) => self.library_op(|surface| surface.erase_shoot(&shoot)),
             Message::Visible(v) => {
                 self.visible = v;
                 self.request_visible();
@@ -2466,6 +2874,14 @@ impl Gallery {
                 None => Task::none(),
             },
             Message::Frame => {
+                let library = if self.library_polling()
+                    && self.library_poll_at.elapsed() >= LIBRARY_POLL_EVERY
+                {
+                    self.library_poll_at = Instant::now();
+                    self.library_tick()
+                } else {
+                    Task::none()
+                };
                 let batch: Vec<Loaded> =
                     std::iter::from_fn(|| self.results.try_recv().ok()).collect();
                 let loaded = if batch.is_empty() {
@@ -2474,9 +2890,9 @@ impl Gallery {
                     self.on_loaded(batch)
                 };
                 if self.settle > 0 || self.shot.is_some() {
-                    Task::batch([loaded, self.settle_frame()])
+                    Task::batch([library, loaded, self.settle_frame()])
                 } else {
-                    loaded
+                    Task::batch([library, loaded])
                 }
             }
             Message::Full(serial, r) => {
@@ -3237,9 +3653,18 @@ impl Gallery {
             }
             Message::Rotate(dir) => self.rotate(dir),
             Message::Rotations(turns) => {
-                for (i, t) in turns.into_iter().enumerate().take(self.turns.len()) {
-                    if let (Some(t), false) = (t, self.turns_known[i]) {
-                        self.turns[i] = t;
+                let at: std::collections::HashMap<&std::path::Path, usize> = self
+                    .config
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, entry)| (entry.path.as_path(), i))
+                    .collect();
+                for (path, t) in turns {
+                    if let Some(&i) = at.get(path.as_path()) {
+                        if !self.turns_known[i] {
+                            self.turns[i] = t;
+                        }
                     }
                 }
                 Task::none()
@@ -6136,7 +6561,7 @@ impl Gallery {
                 _ => None,
             }),
         ];
-        if self.pending > 0 || self.settle > 0 || self.shot.is_some() {
+        if self.pending > 0 || self.settle > 0 || self.shot.is_some() || self.library_polling() {
             subs.push(window::frames().map(|_| Message::Frame));
         }
         if self.resizing {
@@ -7110,6 +7535,7 @@ mod tests {
             snapshot: None,
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
+            library: None,
         })
         .0
     }
@@ -7225,6 +7651,7 @@ mod tests {
                 gpu: Err(NO_TEST_GPU.into()),
             }),
             metadata: Arc::new(crate::metadata::NoMetadata),
+            library: None,
         });
         let g = &mut config.0;
         let rows = g.display_rows();
@@ -7333,6 +7760,7 @@ mod tests {
             snapshot: None,
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
+            library: None,
         });
         g.visible = Visible {
             width: 900.0,
@@ -7432,6 +7860,7 @@ mod tests {
             snapshot: None,
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
+            library: None,
         });
         let named = |n| Key::Named(n);
         let _ = g.update(press(Key::Character(",".into()), true));
@@ -7621,6 +8050,7 @@ mod tests {
             snapshot: None,
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
+            library: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -7703,6 +8133,7 @@ mod tests {
             snapshot: None,
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
+            library: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -7916,6 +8347,7 @@ mod tests {
             snapshot: None,
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
+            library: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -7956,6 +8388,7 @@ mod tests {
             snapshot: None,
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
+            library: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -8267,6 +8700,7 @@ mod tests {
             snapshot: None,
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
+            library: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -8309,6 +8743,7 @@ mod tests {
             snapshot: None,
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
+            library: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -8843,6 +9278,7 @@ mod tests {
             snapshot: None,
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
+            library: None,
         });
         let mut lines = Vec::new();
         for size in [Size::new(1280.0, 800.0), Size::new(2560.0, 1440.0)] {
@@ -8886,6 +9322,7 @@ mod tests {
             snapshot: None,
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
+            library: None,
         })
         .0
     }
@@ -8995,7 +9432,242 @@ mod tests {
             snapshot: None,
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
+            library: None,
         }
+    }
+
+    /// A library whose next snapshot a test sets by hand.
+    #[derive(Default)]
+    struct FakeLibrary(std::sync::Mutex<LibrarySnapshot>);
+
+    impl LibrarySurface for FakeLibrary {
+        fn snapshot(&self) -> LibrarySnapshot {
+            self.0.lock().unwrap().clone()
+        }
+        fn start_scan(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn reread(&self) {}
+        fn pick_add_folder(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn pick_add_file(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn remove_root(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn pick_root(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn refresh_sources(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn import_folder(&self, _: &std::path::Path, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn erase_shoot(&self, shoot: &str) -> Result<(), String> {
+            Err(format!("Erase refused: {shoot}"))
+        }
+    }
+
+    impl FakeLibrary {
+        fn set(&self, revision: u64, names: &[&str], busy: bool) {
+            let entries: Vec<Entry> = names
+                .iter()
+                .map(|n| Entry {
+                    path: (*n).into(),
+                    caption: (*n).into(),
+                })
+                .collect();
+            *self.0.lock().unwrap() = LibrarySnapshot {
+                revision,
+                entries: Arc::new(entries),
+                busy,
+                ..LibrarySnapshot::default()
+            };
+        }
+    }
+
+    fn library_gallery(library: &Arc<FakeLibrary>) -> Gallery {
+        let store: Arc<dyn EditStore> = Arc::new(Memory(Default::default()));
+        let mut config = three_photos(store);
+        config.library = Some(library.clone() as Arc<dyn LibrarySurface>);
+        Gallery::new(config).0
+    }
+
+    fn shown_paths(g: &Gallery) -> Vec<PathBuf> {
+        g.config.entries.iter().map(|e| e.path.clone()).collect()
+    }
+
+    #[test]
+    fn a_new_projection_keeps_what_the_user_chose_by_path() {
+        let library = Arc::new(FakeLibrary::default());
+        let mut g = library_gallery(&library);
+        g.selected = Some(2);
+        g.anchor = Some(1);
+        g.selection = vec![1, 2];
+        g.held = vec![2];
+        g.turns[2] = 3;
+        g.turns_known[2] = true;
+        // A folder found earlier in the walk lands in front of them.
+        library.set(5, &["0.png", "a.png", "b.png", "c.png"], false);
+        let _ = g.library_tick();
+        assert_eq!(g.config.entries.len(), 4);
+        assert_eq!(g.selected, Some(3));
+        assert_eq!(g.anchor, Some(2));
+        assert_eq!(g.selection, vec![2, 3]);
+        assert_eq!(g.held, vec![3]);
+        assert_eq!(g.turns[3], 3);
+        assert!(g.turns_known[3] && !g.turns_known[0]);
+        assert_eq!((g.slots.len(), g.strip.len(), g.meta.len()), (4, 4, 4));
+
+        // A selected photo that left the library is dropped, not remapped.
+        library.set(6, &["0.png", "a.png"], false);
+        let _ = g.library_tick();
+        assert_eq!(g.selected, None);
+        assert!(g.selection.is_empty());
+        assert_eq!(g.anchor, None);
+        assert!(g.held.is_empty());
+    }
+
+    #[test]
+    fn a_new_projection_waits_for_the_photo_open_on_screen() {
+        let library = Arc::new(FakeLibrary::default());
+        let mut g = library_gallery(&library);
+        let _ = g.open(1);
+        assert_eq!(g.lightbox.as_ref().map(|lb| lb.index), Some(1));
+        library.set(5, &["0.png", "a.png", "b.png", "c.png"], false);
+        let _ = g.library_tick();
+        assert_eq!(
+            g.lightbox.as_ref().map(|lb| lb.index),
+            Some(1),
+            "still open"
+        );
+        assert_eq!(g.config.entries.len(), 3, "not adopted under it");
+        assert!(g.library_polling(), "and it is still owed");
+        let _ = g.close();
+        let _ = g.library_tick();
+        assert_eq!(g.config.entries.len(), 4);
+        assert!(!g.library_polling());
+    }
+
+    #[test]
+    fn the_window_polls_only_while_the_library_is_busy() {
+        let library = Arc::new(FakeLibrary::default());
+        library.set(1, &["a.png", "b.png", "c.png"], true);
+        let mut g = library_gallery(&library);
+        let _ = g.library_tick();
+        assert!(g.library_polling());
+        library.set(2, &["a.png", "b.png", "c.png"], false);
+        let _ = g.library_tick();
+        assert!(!g.library_polling(), "an idle window asks for no frames");
+    }
+
+    #[test]
+    fn a_running_scan_is_adopted_at_most_once_a_second_and_its_end_at_once() {
+        let library = Arc::new(FakeLibrary::default());
+        let mut g = library_gallery(&library);
+        library.set(5, &["0.png", "a.png", "b.png", "c.png"], true);
+        let _ = g.library_tick();
+        assert_eq!(g.config.entries.len(), 3, "too soon, and still scanning");
+        library.set(6, &["0.png", "1.png", "a.png", "b.png", "c.png"], false);
+        let _ = g.library_tick();
+        assert_eq!(g.config.entries.len(), 5, "the last of it lands at once");
+    }
+
+    #[test]
+    fn a_scripted_run_waits_for_the_first_scan() {
+        let library = Arc::new(FakeLibrary::default());
+        library.set(1, &[], true);
+        let store: Arc<dyn EditStore> = Arc::new(Memory(Default::default()));
+        let mut config = three_photos(store);
+        config.entries = Vec::new();
+        config.library = Some(library.clone() as Arc<dyn LibrarySurface>);
+        config.edit_script = vec![EditStep::Open(1)];
+        let mut g = Gallery::new(config).0;
+        assert!(g.script.is_none() && g.held_run.is_some(), "held");
+        let _ = g.library_tick();
+        assert!(g.held_run.is_some(), "the scan is still running");
+        library.set(2, &["a.png", "b.png", "c.png"], false);
+        let _ = g.library_tick();
+        assert!(g.held_run.is_none());
+        assert_eq!(shown_paths(&g).len(), 3);
+        assert_eq!(g.lightbox.as_ref().map(|lb| lb.index), Some(1), "step ran");
+    }
+
+    #[test]
+    fn a_library_refusal_reaches_the_status_line() {
+        let library = Arc::new(FakeLibrary::default());
+        let mut g = library_gallery(&library);
+        let _ = g.update(Message::LibraryErase("ab".into()));
+        assert_eq!(g.status, "Erase refused: ab");
+    }
+
+    #[test]
+    fn both_library_panels_build_for_every_root_state() {
+        let library = Arc::new(FakeLibrary::default());
+        let statuses = [
+            LibraryRootStatus::Available,
+            LibraryRootStatus::Absent,
+            LibraryRootStatus::MarkerMissing,
+            LibraryRootStatus::Unreadable,
+            LibraryRootStatus::Relocated {
+                from: "/old".into(),
+            },
+            LibraryRootStatus::Corrupt,
+            LibraryRootStatus::VersionTooNew,
+            LibraryRootStatus::Cloned,
+        ];
+        *library.0.lock().unwrap() = LibrarySnapshot {
+            revision: 2,
+            roots: statuses
+                .into_iter()
+                .map(|status| LibraryRootView {
+                    id: "fr-0".into(),
+                    path: "/lib".into(),
+                    status,
+                    folders: vec!["/lib/2026".into()],
+                    unreadable: vec!["/lib/locked".into()],
+                    nested_roots: vec!["/lib/other".into()],
+                })
+                .collect(),
+            sources: vec![ImportSourceView {
+                label: "CARD".into(),
+                folders: vec!["/card/DCIM/100CANON".into()],
+                capability: "mounted-volume DCIM import supported".into(),
+                supported: true,
+            }],
+            imports: vec![ImportProgressView {
+                shoot: "ab".into(),
+                completed: 1,
+                total: 2,
+                states: vec![("cataloged".into(), 1), ("failed".into(), 1)],
+                erase_offered: true,
+                erase_refusal: Some("Erase not offered".into()),
+                notices: vec!["entry 1 was left on the source".into()],
+            }],
+            ..LibrarySnapshot::default()
+        };
+        let mut g = library_gallery(&library);
+        let _ = g.library_tick();
+        g.folder_manager = true;
+        g.guided_import = true;
+        let _ = g.view();
+    }
+
+    #[test]
+    fn the_folder_tree_has_every_parent_in_order() {
+        let root = std::path::Path::new("/lib");
+        let rows = folder_tree(
+            root,
+            &[
+                PathBuf::from("/lib/2026/june"),
+                PathBuf::from("/lib/2026/may/day"),
+            ],
+        );
+        let rows: Vec<(usize, &str)> = rows.iter().map(|(d, n)| (*d, n.as_str())).collect();
+        assert_eq!(rows, [(1, "2026"), (2, "june"), (2, "may"), (3, "day")]);
     }
 
     /// Photo 1 of 3 open, with an exposure edit the failing store refused.
@@ -9367,6 +10039,7 @@ mod tests {
             snapshot: None,
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
+            library: None,
         });
         g.visible = Visible {
             width: 900.0,
@@ -9962,6 +10635,7 @@ mod tests {
             snapshot: None,
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
+            library: None,
         })
         .0
     }

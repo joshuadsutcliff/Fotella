@@ -73,6 +73,14 @@ them to learn behaviour or a failure mode and wrote its own code.
 All paths and line ranges in this section are as given by the inventory
 (per inventory rows B18, B21, C20, D9, not re-read in this round).
 
+## DEPENDENCIES WITH A SIGNED-OFF NOTICE
+
+Contract section 16 of `docs/2026-11-03-phase-3-import-journal-and-importstate-contract.md`.
+
+| Crate | Version | Licence | Use |
+|---|---|---|---|
+| `rfd` | 0.17.2, default features, no `gtk3` | MIT, `Copyright (c) 2022 Bartłomiej Maryńczak`; the permission notice is the one under "Licence text for the elected MIT choice" above | The native file and folder pickers, `crates/fotella-app` |
+
 ## TOOLS
 
 | Tool | Version | Licence | Use |

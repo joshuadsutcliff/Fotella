@@ -321,6 +321,7 @@ fn config_for(
         edits,
         workers: 1,
         metadata: Arc::new(fotella_ui::metadata::NoMetadata),
+        library: None,
         smoke: false,
         root: None,
         edit_script: Vec::new(),

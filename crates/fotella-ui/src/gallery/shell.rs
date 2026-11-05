@@ -149,7 +149,198 @@ impl Gallery {
         if let Some(items) = &self.confirm_trash {
             layers = layers.push(self.trash_dialog(items));
         }
+        if self.folder_manager {
+            layers = layers.push(self.folder_manager_panel());
+        }
+        if self.guided_import {
+            layers = layers.push(self.guided_import_panel());
+        }
         layers.into()
+    }
+
+    fn folder_manager_panel(&self) -> Element<'_, Message> {
+        let m = self.m();
+        let mut roots = column![
+            text("Folder Manager").size(m.text.title + 4.0),
+            text("Library folders and what each scan skipped").size(m.text.small),
+        ]
+        .spacing(m.pad);
+        if let Some(snapshot) = &self.library_snapshot {
+            if !snapshot.progress.is_empty() {
+                roots = roots.push(text(snapshot.progress.clone()).size(m.text.small));
+            }
+            if snapshot.roots.is_empty() {
+                roots = roots.push(text("No folders are in this library.").size(m.text.body));
+            }
+            for root in &snapshot.roots {
+                let id = root.id.clone();
+                let mut actions = row![text(format!(
+                    "{}  [{}]",
+                    root.path.display(),
+                    root.status.label()
+                ))
+                .size(m.text.body)
+                .width(Length::Fill)]
+                .spacing(m.pad);
+                // A library that could not be read has no row to act on.
+                if !id.is_empty() {
+                    actions = actions.push(
+                        button(text("Remove").size(m.text.small))
+                            .style(theme::raised)
+                            .on_press(Message::LibraryRemoveRoot(id.clone())),
+                    );
+                }
+                if matches!(root.status, super::LibraryRootStatus::Cloned) {
+                    actions = actions.push(
+                        button(text("Choose surviving path").size(m.text.small))
+                            .style(theme::raised)
+                            .on_press(Message::LibraryPickRoot(id)),
+                    );
+                }
+                roots = roots.push(actions);
+                if let super::LibraryRootStatus::Relocated { from } = &root.status {
+                    roots = roots.push(
+                        text(format!("    moved from {}", from.display()))
+                            .size(m.text.small)
+                            .color(theme::FAINT),
+                    );
+                }
+                for (depth, name) in super::folder_tree(&root.path, &root.folders) {
+                    roots = roots
+                        .push(text(format!("{}{name}", "    ".repeat(depth))).size(m.text.small));
+                }
+                for skipped in &root.unreadable {
+                    roots = roots.push(
+                        text(format!("    skipped unreadable: {}", skipped.display()))
+                            .size(m.text.small)
+                            .color(theme::FAINT),
+                    );
+                }
+                for skipped in &root.nested_roots {
+                    roots = roots.push(
+                        text(format!("    skipped nested library: {}", skipped.display()))
+                            .size(m.text.small)
+                            .color(theme::FAINT),
+                    );
+                }
+            }
+            for refused in &snapshot.refused_sidecars {
+                roots = roots.push(
+                    text(format!("sidecar refused: {refused}"))
+                        .size(m.text.small)
+                        .color(theme::FAINT),
+                );
+            }
+        }
+        roots = roots.push(
+            row![
+                button(text("Add Folder...").size(m.text.body))
+                    .style(theme::raised)
+                    .on_press(Message::LibraryAddFolder),
+                button(text("Add File...").size(m.text.body))
+                    .style(theme::raised)
+                    .on_press(Message::LibraryAddFile),
+                button(text("Close").size(m.text.body))
+                    .style(theme::raised)
+                    .on_press(Message::FolderManager(false)),
+            ]
+            .spacing(m.pad),
+        );
+        self.library_panel(roots)
+    }
+
+    fn guided_import_panel(&self) -> Element<'_, Message> {
+        let m = self.m();
+        let mut content = column![
+            text("Guided Import").size(m.text.title + 4.0),
+            text("Mounted-volume DCIM folders are supported. Direct PTP and MTP connections are reported as unsupported in 1.0.")
+                .size(m.text.small),
+        ]
+        .spacing(m.pad);
+        if let Some(snapshot) = &self.library_snapshot {
+            for source in &snapshot.sources {
+                content = content.push(
+                    text(format!("{}: {}", source.label, source.capability)).size(m.text.body),
+                );
+                if source.supported {
+                    for folder in &source.folders {
+                        content = content.push(
+                            row![
+                                text(folder.display().to_string())
+                                    .size(m.text.small)
+                                    .width(Length::Fill),
+                                button(text("Import").size(m.text.small))
+                                    .style(theme::raised)
+                                    .on_press(Message::LibraryImport(folder.clone(), false)),
+                                button(text("Import, then offer erase").size(m.text.small))
+                                    .style(theme::raised)
+                                    .on_press(Message::LibraryImport(folder.clone(), true)),
+                            ]
+                            .spacing(m.pad),
+                        );
+                    }
+                }
+            }
+            if let Some(error) = &snapshot.journal_error {
+                content = content.push(text(error.clone()).size(m.text.small));
+            }
+            for import in &snapshot.imports {
+                let states = import
+                    .states
+                    .iter()
+                    .map(|(state, count)| format!("{count} {state}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut line = row![text(format!(
+                    "Shoot {}: {}/{} ({states})",
+                    import.shoot, import.completed, import.total
+                ))
+                .size(m.text.small)
+                .width(Length::Fill)];
+                if import.erase_offered {
+                    line = line.push(
+                        button(text("Erase verified sources").size(m.text.small))
+                            .style(theme::raised)
+                            .on_press(Message::LibraryErase(import.shoot.clone())),
+                    );
+                }
+                content = content.push(line.spacing(m.pad));
+                for notice in import.erase_refusal.iter().chain(&import.notices) {
+                    content = content.push(text(format!("    {notice}")).size(m.text.small));
+                }
+            }
+        }
+        content = content.push(
+            row![
+                button(text("Refresh devices").size(m.text.body))
+                    .style(theme::raised)
+                    .on_press(Message::LibraryRefreshSources),
+                button(text("Close").size(m.text.body))
+                    .style(theme::raised)
+                    .on_press(Message::GuidedImport(false)),
+            ]
+            .spacing(m.pad),
+        );
+        self.library_panel(content)
+    }
+
+    /// The modal frame both library panels sit in.
+    fn library_panel<'a>(
+        &self,
+        content: iced::widget::Column<'a, Message>,
+    ) -> Element<'a, Message> {
+        let m = self.m();
+        opaque(
+            container(
+                container(scrollable(content).height(Length::Fill))
+                    .padding(m.gutter * 2.0)
+                    .style(theme::popup),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(m.gutter * 4.0)
+            .style(|_| container::Style::default().background(theme::SCRIM)),
+        )
     }
 
     /// Edit > Undo Delete: the label, with the count it puts back, and its
@@ -400,7 +591,11 @@ impl Gallery {
             MenuId::File => vec![
                 cmd(Cmd::NewAlbum),
                 sep(),
-                item("Add Folder to Library...", None, "fotella shows the folder it was opened on"),
+                item(
+                    "Add Folder to Library...",
+                    self.config.library.as_ref().map(|_| Message::LibraryAddFolder),
+                    "No persisted library is open",
+                ),
                 cmd(Cmd::AddFile),
                 cmd(Cmd::ImportFrom),
                 item("Import from Web Albums...", None, NO_WEB),
@@ -570,7 +765,11 @@ impl Gallery {
                 item("Screensaver", None, "No screensaver yet"),
             ],
             MenuId::Tools => vec![
-                item("Folder Manager...", None, "fotella shows the folder it was opened on"),
+                item(
+                    "Folder Manager...",
+                    self.config.library.as_ref().map(|_| Message::FolderManager(true)),
+                    "No persisted library is open",
+                ),
                 item("Upload Manager...", None, NO_WEB),
                 item("People Manager...", None, NO_PEOPLE),
                 sep(),

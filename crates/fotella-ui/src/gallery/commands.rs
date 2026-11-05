@@ -377,8 +377,14 @@ impl Gallery {
         let off = |why: &'static str| (label.clone(), None, why);
         match id {
             Cmd::NewAlbum => (label, Some(Message::NewAlbum), ""),
-            Cmd::AddFile => off("fotella shows the folder it was opened on"),
-            Cmd::ImportFrom => off("No import engine yet"),
+            Cmd::AddFile => match &self.config.library {
+                Some(_) => (label, Some(Message::LibraryAddFile), ""),
+                None => off("No persisted library is open"),
+            },
+            Cmd::ImportFrom => match &self.config.library {
+                Some(_) => (label, Some(Message::GuidedImport(true)), ""),
+                None => off("No persisted library is open"),
+            },
             // Every target photo, the count printed when there are several:
             // the selection in the library, the open photo in the Edit screen.
             Cmd::OpenInEditor | Cmd::LocateOnDisk => {

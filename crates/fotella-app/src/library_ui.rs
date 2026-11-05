@@ -1,0 +1,975 @@
+//! Application-owned state for the Folder Manager and Guided Import window.
+//!
+//! The gallery polls [`LibrarySurface::snapshot`] on its frame while something
+//! is running, so a snapshot never walks the library: the projection of the
+//! index, which stats every row, runs on its own thread, and so do the sidecar
+//! projection after a scan, every import and every erase. A snapshot is rebuilt
+//! only when the revision moves.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::SystemTime;
+
+use fotella_catalog::{
+    AddOutcome, CatalogIndex, DirectProtocol, Discovery, ImportJournal, ImportState, LibraryError,
+    LibraryScanReport, RootId, RootScanResult, RootStatus, ScanOptions, ScanProgress, ScanStop,
+    Scanner, ShootId, VolumeSource,
+};
+use fotella_ui::gallery::{
+    Entry, Folder, ImportProgressView, ImportSourceView, LibraryRootStatus, LibraryRootView,
+    LibrarySnapshot, LibrarySurface,
+};
+
+use crate::import::{EraseReport, ImportPlan, Importer};
+use crate::library::{AppLibrary, AppScanHandle};
+use crate::metadata::SidecarMetadata;
+
+/// The destination folder of a guided import, under the library root.
+const IMPORT_FOLDER: &str = "Imported Photos";
+
+/// What a finished background import or erase has to say.
+struct JobOutcome {
+    status: String,
+    /// One shoot's refusals and failures, kept for the Guided Import panel.
+    notices: Option<(String, Vec<String>)>,
+}
+
+type ScanJoin = Result<(LibraryScanReport, Vec<(PathBuf, String)>), LibraryError>;
+
+/// What the index and the journal said when last read.
+#[derive(Default)]
+struct Projection {
+    entries: Arc<Vec<Entry>>,
+    folders: Arc<Vec<Folder>>,
+    imports: Vec<ImportProgressView>,
+    journal_error: Option<String>,
+}
+
+struct State {
+    app: Option<AppLibrary>,
+    /// The catalog pass, while it walks.
+    walking: Option<AppScanHandle>,
+    /// The sidecar projection a finished pass earns.
+    projecting: Option<JoinHandle<ScanJoin>>,
+    /// A scan is owed. Cleared when one spawns, so a failed scan is reported
+    /// once rather than respawned on every tick.
+    scan_wanted: bool,
+    recovery_started: bool,
+    report: Option<LibraryScanReport>,
+    refused: Vec<(PathBuf, String)>,
+    progress: Option<ScanProgress>,
+    relocated: HashMap<String, PathBuf>,
+    sources: Vec<ImportSourceView>,
+    notices: HashMap<String, Vec<String>>,
+    /// The import, erase or recovery running now. One at a time.
+    job: Option<JoinHandle<JobOutcome>>,
+    projection: Projection,
+    /// The rows or the journal may have moved since `projection` was read.
+    stale: bool,
+    reading: Option<JoinHandle<Projection>>,
+    revision: u64,
+    cached: Option<LibrarySnapshot>,
+    status: String,
+    load_failure: Option<LibraryRootStatus>,
+}
+
+impl State {
+    fn new(
+        app: Option<AppLibrary>,
+        status: String,
+        load_failure: Option<LibraryRootStatus>,
+    ) -> State {
+        State {
+            app,
+            walking: None,
+            projecting: None,
+            scan_wanted: load_failure.is_none(),
+            recovery_started: false,
+            report: None,
+            refused: Vec::new(),
+            progress: None,
+            relocated: HashMap::new(),
+            sources: Vec::new(),
+            notices: HashMap::new(),
+            job: None,
+            projection: Projection::default(),
+            stale: false,
+            reading: None,
+            revision: 1,
+            cached: None,
+            status,
+            load_failure,
+        }
+    }
+
+    fn bump(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Stop a running pass so a mutation is not answered `ScanActive`
+    /// (contract section 17.7), and owe the scan it interrupted.
+    fn quiesce(&mut self) {
+        if let Some(scan) = self.walking.take() {
+            scan.abandon();
+            self.progress = None;
+            self.scan_wanted = true;
+        }
+    }
+
+    fn root_paths(&self) -> Vec<PathBuf> {
+        self.app.as_ref().map_or_else(Vec::new, |app| {
+            app.roots().iter().map(|root| root.path.clone()).collect()
+        })
+    }
+}
+
+/// The one application seam used by the live window and the Phase 3 UI
+/// acceptance cases.
+pub struct LibraryController {
+    db_path: PathBuf,
+    journal_dir: PathBuf,
+    state: Mutex<State>,
+}
+
+impl LibraryController {
+    pub fn open(
+        db_path: impl AsRef<Path>,
+        journal_dir: impl AsRef<Path>,
+    ) -> Result<LibraryController, LibraryError> {
+        Self::open_with_source(db_path, journal_dir, Arc::new(fotella_catalog::OsVolumes))
+    }
+
+    #[doc(hidden)]
+    pub fn open_with_source(
+        db_path: impl AsRef<Path>,
+        journal_dir: impl AsRef<Path>,
+        source: Arc<dyn VolumeSource>,
+    ) -> Result<LibraryController, LibraryError> {
+        let db_path = db_path.as_ref().to_path_buf();
+        let journal_dir = journal_dir.as_ref().to_path_buf();
+        let state = match AppLibrary::open_with_source(&db_path, source) {
+            Ok(app) => State::new(Some(app), String::new(), None),
+            Err(error @ LibraryError::Corrupt { .. }) => {
+                State::new(None, error.to_string(), Some(LibraryRootStatus::Corrupt))
+            }
+            Err(error @ LibraryError::VersionTooNew { .. }) => State::new(
+                None,
+                error.to_string(),
+                Some(LibraryRootStatus::VersionTooNew),
+            ),
+            Err(error) => return Err(error),
+        };
+        let controller = LibraryController {
+            db_path,
+            journal_dir,
+            state: Mutex::new(state),
+        };
+        // The index only, read once before the window: this is what the first
+        // frame shows while the spawned scan catches up.
+        {
+            let mut state = controller.lock();
+            let roots = state.root_paths();
+            state.projection = read_projection(
+                &controller.db_path,
+                &controller.journal_dir,
+                &roots,
+                &state.notices,
+            );
+        }
+        Ok(controller)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub fn add_root_path(&self, path: impl AsRef<Path>) -> Result<AddOutcome, String> {
+        let mut state = self.lock();
+        state.quiesce();
+        let unavailable = state.status.clone();
+        let app = state.app.as_mut().ok_or(unavailable)?;
+        let outcome = match app.add_root(path) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let reason = error.to_string();
+                state.status = reason.clone();
+                state.bump();
+                return Err(reason);
+            }
+        };
+        if let AddOutcome::Relocated { root, from } = &outcome {
+            state.relocated.insert(root.id.to_string(), from.clone());
+        }
+        state.status = match &outcome {
+            AddOutcome::Added(root) => format!("Added {}", root.path.display()),
+            AddOutcome::AlreadyPresent(root) => {
+                format!("{} is already in the library", root.path.display())
+            }
+            AddOutcome::Relocated { root, from } => {
+                format!("Relocated {} from {}", root.path.display(), from.display())
+            }
+            AddOutcome::Cloned { root, .. } => {
+                format!(
+                    "{} is a clone; choose the surviving path",
+                    root.path.display()
+                )
+            }
+        };
+        state.scan_wanted = true;
+        state.stale = true;
+        state.bump();
+        Ok(outcome)
+    }
+
+    pub fn add_file_path(&self, path: impl AsRef<Path>) -> Result<(), String> {
+        let path = path.as_ref();
+        let mut state = self.lock();
+        let unavailable = state.status.clone();
+        let app = state.app.as_ref().ok_or(unavailable)?;
+        match app.add_file(path) {
+            Ok(()) => state.status = format!("Added {}", path.display()),
+            Err(error) => {
+                let reason = format!("Cannot add {}: {error}", path.display());
+                state.status = reason.clone();
+                state.bump();
+                return Err(reason);
+            }
+        }
+        state.stale = true;
+        state.bump();
+        Ok(())
+    }
+
+    pub fn remove_root_id(&self, id: &str) -> Result<Vec<String>, String> {
+        let id = RootId::parse(id).ok_or_else(|| "Invalid root id".to_owned())?;
+        let mut state = self.lock();
+        state.quiesce();
+        let unavailable = state.status.clone();
+        let app = state.app.as_mut().ok_or(unavailable)?;
+        let removed = app.remove_root(&id).map_err(|error| error.to_string())?;
+        state.status = format!(
+            "Removed the folder and {} index rows; the files were kept",
+            removed.len()
+        );
+        state.relocated.remove(&id.to_string());
+        state.stale = true;
+        state.bump();
+        Ok(removed)
+    }
+
+    pub fn pick_root_path(&self, id: &str, path: impl AsRef<Path>) -> Result<(), String> {
+        let id = RootId::parse(id).ok_or_else(|| "Invalid root id".to_owned())?;
+        let mut state = self.lock();
+        state.quiesce();
+        let unavailable = state.status.clone();
+        let app = state.app.as_mut().ok_or(unavailable)?;
+        app.pick_root(&id, path)
+            .map_err(|error| error.to_string())?;
+        state.scan_wanted = true;
+        state.stale = true;
+        state.status = "Selected the surviving clone path".into();
+        state.bump();
+        Ok(())
+    }
+
+    /// Spawn the owed scan, and on the first call finish any import a crash
+    /// left open. Never blocks.
+    pub fn start_scan(&self) -> Result<(), String> {
+        let mut state = self.lock();
+        if state.app.is_none() {
+            return Ok(());
+        }
+        if !state.recovery_started {
+            state.recovery_started = true;
+            if state.job.is_none() {
+                let (db, journal) = (self.db_path.clone(), self.journal_dir.clone());
+                state.job = Some(std::thread::spawn(move || run_recovery(&db, &journal)));
+            }
+        }
+        if state.scan_wanted && state.walking.is_none() && state.projecting.is_none() {
+            let app = state.app.as_ref().expect("checked above");
+            let scan = app.spawn_scan(ScanOptions::library_default());
+            state.walking = Some(scan);
+            state.scan_wanted = false;
+            state.status = "Scanning library folders".into();
+            state.bump();
+        }
+        Ok(())
+    }
+
+    /// Stop the running pass as the window closes (contract section 17.5). An
+    /// import in flight is the journal's to finish: the next launch recovers it.
+    pub fn shutdown(&self) {
+        let mut state = self.lock();
+        if let Some(scan) = state.walking.take() {
+            scan.abandon();
+        }
+    }
+
+    /// Synchronous acceptance seam for one mounted-volume folder.
+    pub fn import_folder_now(
+        &self,
+        folder: impl AsRef<Path>,
+        erase_requested: bool,
+    ) -> Result<ShootId, String> {
+        let target = self.import_target()?;
+        let (plan, _) = import_plan(folder.as_ref(), target, erase_requested)?;
+        let shoot = run_import(&self.db_path, &self.journal_dir, plan)?;
+        let mut state = self.lock();
+        state.stale = true;
+        state.bump();
+        Ok(shoot)
+    }
+
+    /// Synchronous acceptance seam for one erase pass.
+    pub fn erase_now(&self, shoot: ShootId) -> Result<EraseReport, String> {
+        let report = run_erase(&self.db_path, &self.journal_dir, shoot)?;
+        let mut state = self.lock();
+        state
+            .notices
+            .insert(shoot.to_string(), erase_notices(&report));
+        state.status = erase_status(&report);
+        state.stale = true;
+        state.bump();
+        Ok(report)
+    }
+
+    fn import_target(&self) -> Result<(RootId, PathBuf), String> {
+        let state = self.lock();
+        let unavailable = state.status.clone();
+        let app = state.app.as_ref().ok_or(unavailable)?;
+        app.roots()
+            .iter()
+            .find(|root| app.status(root) == RootStatus::Available)
+            .map(|root| (root.id.clone(), root.path.clone()))
+            .ok_or_else(|| "Add an available library folder before importing".to_owned())
+    }
+
+    /// Collect what finished since the last call and start the next read.
+    fn refresh(&self, state: &mut State) {
+        if let Some(scan) = state.walking.as_ref() {
+            let mut latest = None;
+            while let Some(progress) = scan.try_progress() {
+                latest = Some(progress);
+            }
+            if latest.is_some() {
+                state.progress = latest;
+                state.stale = true;
+                state.bump();
+            }
+        }
+        if state
+            .walking
+            .as_ref()
+            .is_some_and(AppScanHandle::is_finished)
+        {
+            let scan = state.walking.take().expect("checked above");
+            state.projecting = Some(std::thread::spawn(move || scan.join_reporting()));
+            state.stale = true;
+            state.bump();
+        }
+        if state
+            .projecting
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+        {
+            let joined = state.projecting.take().expect("checked above").join();
+            state.progress = None;
+            match joined {
+                Ok(Ok((report, refused))) => {
+                    state.status = scan_status(&report, &refused);
+                    state.report = Some(report);
+                    state.refused = refused;
+                }
+                Ok(Err(error)) => state.status = format!("Library scan failed: {error}"),
+                Err(_) => state.status = "Library scan thread panicked".into(),
+            }
+            state.stale = true;
+            state.bump();
+        }
+        if state.job.as_ref().is_some_and(JoinHandle::is_finished) {
+            let outcome = state.job.take().expect("checked above").join();
+            match outcome {
+                Ok(outcome) => {
+                    if !outcome.status.is_empty() {
+                        state.status = outcome.status;
+                    }
+                    if let Some((shoot, notices)) = outcome.notices {
+                        state.notices.insert(shoot, notices);
+                    }
+                }
+                Err(_) => state.status = "An import thread panicked".into(),
+            }
+            state.stale = true;
+            state.bump();
+        }
+        if state.reading.as_ref().is_some_and(JoinHandle::is_finished) {
+            if let Ok(projection) = state.reading.take().expect("checked above").join() {
+                state.projection = projection;
+                state.bump();
+            }
+        }
+        // A running import moves only in its journal, so keep reading it.
+        if state.job.is_some() {
+            state.stale = true;
+        }
+        if state.stale && state.reading.is_none() {
+            state.stale = false;
+            let (db, journal) = (self.db_path.clone(), self.journal_dir.clone());
+            let (roots, notices) = (state.root_paths(), state.notices.clone());
+            state.reading = Some(std::thread::spawn(move || {
+                read_projection(&db, &journal, &roots, &notices)
+            }));
+            state.bump();
+        }
+    }
+
+    fn build_snapshot(&self, state: &State) -> LibrarySnapshot {
+        let mut roots = Vec::new();
+        if let Some(app) = &state.app {
+            for root in app.roots() {
+                let (unreadable, nested_roots) = state
+                    .report
+                    .as_ref()
+                    .and_then(|report| report.roots.iter().find(|line| line.id == root.id))
+                    .and_then(|line| match &line.result {
+                        RootScanResult::Scanned { end, .. } => {
+                            Some((end.unreadable.clone(), end.nested_roots.clone()))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let mut folders: Vec<PathBuf> = state
+                    .projection
+                    .folders
+                    .iter()
+                    .filter(|folder| folder.path.starts_with(&root.path))
+                    .map(|folder| folder.path.clone())
+                    .collect();
+                folders.sort();
+                let status = app.status(root);
+                let status = match state.relocated.get(&root.id.to_string()) {
+                    Some(from) if status == RootStatus::Available => {
+                        LibraryRootStatus::Relocated { from: from.clone() }
+                    }
+                    _ => map_status(status),
+                };
+                roots.push(LibraryRootView {
+                    id: root.id.to_string(),
+                    path: root.path.clone(),
+                    status,
+                    folders,
+                    unreadable,
+                    nested_roots,
+                });
+            }
+        } else if let Some(status) = &state.load_failure {
+            roots.push(LibraryRootView {
+                id: String::new(),
+                path: self
+                    .db_path
+                    .with_file_name(fotella_catalog::LIBRARY_FILE_NAME),
+                status: status.clone(),
+                folders: Vec::new(),
+                unreadable: Vec::new(),
+                nested_roots: Vec::new(),
+            });
+        }
+        let scanning = state.walking.is_some() || state.projecting.is_some();
+        let progress = match (&state.progress, state.projecting.is_some()) {
+            (_, true) => "Reading sidecars for the scanned photos".to_owned(),
+            (Some(progress), _) => format!(
+                "Scanning: {} entries walked, {} photos found",
+                progress.walked, progress.photos
+            ),
+            (None, false) if state.walking.is_some() => "Scanning library folders".to_owned(),
+            (None, false) => String::new(),
+        };
+        LibrarySnapshot {
+            revision: state.revision,
+            entries: state.projection.entries.clone(),
+            folders: state.projection.folders.clone(),
+            roots,
+            sources: state.sources.clone(),
+            imports: state.projection.imports.clone(),
+            journal_error: state.projection.journal_error.clone(),
+            refused_sidecars: state
+                .refused
+                .iter()
+                .map(|(path, reason)| format!("{}: {reason}", path.display()))
+                .collect(),
+            scanning,
+            importing: state.job.is_some(),
+            busy: scanning
+                || state.job.is_some()
+                || state.reading.is_some()
+                || state.stale
+                || (state.scan_wanted && state.app.is_some()),
+            progress,
+            status: state.status.clone(),
+        }
+    }
+}
+
+impl LibrarySurface for LibraryController {
+    fn snapshot(&self) -> LibrarySnapshot {
+        let mut state = self.lock();
+        self.refresh(&mut state);
+        if let Some(cached) = state
+            .cached
+            .as_ref()
+            .filter(|c| c.revision == state.revision)
+        {
+            return cached.clone();
+        }
+        let snapshot = self.build_snapshot(&state);
+        state.cached = Some(snapshot.clone());
+        snapshot
+    }
+
+    fn start_scan(&self) -> Result<(), String> {
+        LibraryController::start_scan(self)
+    }
+
+    fn reread(&self) {
+        let mut state = self.lock();
+        state.stale = true;
+        state.bump();
+    }
+
+    fn pick_add_folder(&self) -> Result<(), String> {
+        match rfd::FileDialog::new()
+            .set_title("Add Folder to Library")
+            .pick_folder()
+        {
+            Some(path) => self.add_root_path(path).map(|_| ()),
+            None => Ok(()),
+        }
+    }
+
+    fn pick_add_file(&self) -> Result<(), String> {
+        match rfd::FileDialog::new().set_title("Add Photo").pick_file() {
+            Some(path) => self.add_file_path(path),
+            None => Ok(()),
+        }
+    }
+
+    fn remove_root(&self, id: &str) -> Result<(), String> {
+        self.remove_root_id(id).map(|_| ())
+    }
+
+    fn pick_root(&self, id: &str) -> Result<(), String> {
+        match rfd::FileDialog::new()
+            .set_title("Choose the Surviving Library Folder")
+            .pick_folder()
+        {
+            Some(path) => self.pick_root_path(id, path),
+            None => Ok(()),
+        }
+    }
+
+    fn refresh_sources(&self) -> Result<(), String> {
+        let mut state = self.lock();
+        let unavailable = state.status.clone();
+        let app = state.app.as_ref().ok_or(unavailable)?;
+        let mut sources = Vec::new();
+        for device in app.devices().map_err(|error| error.to_string())? {
+            sources.push(
+                match app.discover(&device).map_err(|error| error.to_string())? {
+                    Discovery::Dcim {
+                        volume, folders, ..
+                    } => ImportSourceView {
+                        label: volume.display().to_string(),
+                        folders,
+                        capability: "mounted-volume DCIM import supported".into(),
+                        supported: true,
+                    },
+                    Discovery::NoDcim { volume } => ImportSourceView {
+                        label: volume.display().to_string(),
+                        folders: Vec::new(),
+                        capability: "mounted volume has no DCIM directory".into(),
+                        supported: false,
+                    },
+                    Discovery::Unsupported { device } => ImportSourceView {
+                        label: device.name,
+                        folders: Vec::new(),
+                        capability: match device.protocol {
+                            DirectProtocol::Ptp => "direct PTP is unsupported in 1.0".into(),
+                            DirectProtocol::Mtp => "direct MTP is unsupported in 1.0".into(),
+                        },
+                        supported: false,
+                    },
+                },
+            );
+        }
+        state.sources = sources;
+        state.bump();
+        Ok(())
+    }
+
+    fn import_folder(&self, folder: &Path, erase: bool) -> Result<(), String> {
+        let target = self.import_target()?;
+        let mut state = self.lock();
+        if state.job.is_some() {
+            return Err("An import or erase is already running".into());
+        }
+        let (db, journal) = (self.db_path.clone(), self.journal_dir.clone());
+        let source = folder.to_path_buf();
+        state.job = Some(std::thread::spawn(move || {
+            import_job(&db, &journal, &source, target, erase)
+        }));
+        state.status = format!("Importing {}", folder.display());
+        state.bump();
+        Ok(())
+    }
+
+    fn erase_shoot(&self, shoot: &str) -> Result<(), String> {
+        let shoot = ShootId::parse_hex(shoot).ok_or_else(|| "Invalid shoot id".to_owned())?;
+        let mut state = self.lock();
+        if state.job.is_some() {
+            return Err("An import or erase is already running".into());
+        }
+        let (db, journal) = (self.db_path.clone(), self.journal_dir.clone());
+        state.job = Some(std::thread::spawn(move || {
+            match run_erase(&db, &journal, shoot) {
+                Ok(report) => JobOutcome {
+                    status: erase_status(&report),
+                    notices: Some((shoot.to_string(), erase_notices(&report))),
+                },
+                Err(reason) => JobOutcome {
+                    status: format!("Erase failed: {reason}"),
+                    notices: Some((shoot.to_string(), vec![format!("Erase failed: {reason}")])),
+                },
+            }
+        }));
+        state.status = format!("Erasing the verified sources of shoot {shoot}");
+        state.bump();
+        Ok(())
+    }
+}
+
+fn importer(db_path: &Path, journal_dir: &Path) -> Result<Importer, String> {
+    let journal = ImportJournal::open(journal_dir).map_err(|error| error.to_string())?;
+    let metadata = SidecarMetadata::new(
+        CatalogIndex::open(db_path).map_err(|error| error.to_string())?,
+        None,
+    )
+    .with_album_book(db_path.with_file_name("fotella-albums.ini"));
+    let index = CatalogIndex::open(db_path).map_err(|error| error.to_string())?;
+    Ok(Importer::new(journal, metadata, index, db_path))
+}
+
+/// Walk one camera folder with the bounded walk. An unreadable descendant is
+/// skipped and returned, so one bad directory on a card does not refuse the
+/// rest of it; a truncated walk is refused, because it would import part of a
+/// card and say nothing.
+fn import_plan(
+    folder: &Path,
+    target: (RootId, PathBuf),
+    erase_requested: bool,
+) -> Result<(ImportPlan, Vec<PathBuf>), String> {
+    let (root, root_dir) = target;
+    let mut sources = Vec::new();
+    let end = Scanner::with_defaults()
+        .scan_each(folder, |photo| {
+            sources.push(photo.path);
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+    if end.stop != ScanStop::Complete {
+        return Err(format!("the walk of {} stopped early", folder.display()));
+    }
+    if sources.is_empty() {
+        return Err(format!("{} contains no supported photos", folder.display()));
+    }
+    let dest_dir = root_dir.join(IMPORT_FOLDER);
+    std::fs::create_dir_all(&dest_dir)
+        .map_err(|error| format!("cannot create {}: {error}", dest_dir.display()))?;
+    let plan = ImportPlan {
+        sources,
+        root_dir,
+        root,
+        dest_dir,
+        erase_requested,
+    };
+    Ok((plan, end.unreadable))
+}
+
+fn run_import(db_path: &Path, journal_dir: &Path, plan: ImportPlan) -> Result<ShootId, String> {
+    importer(db_path, journal_dir)?
+        .run(&plan)
+        .map_err(|error| error.to_string())
+}
+
+fn import_job(
+    db_path: &Path,
+    journal_dir: &Path,
+    folder: &Path,
+    target: (RootId, PathBuf),
+    erase: bool,
+) -> JobOutcome {
+    let imported = import_plan(folder, target, erase)
+        .and_then(|(plan, skipped)| Ok((run_import(db_path, journal_dir, plan)?, skipped)));
+    match imported {
+        Ok((shoot, skipped)) => JobOutcome {
+            status: format!("Import {shoot} reached the durable journal"),
+            notices: (!skipped.is_empty()).then(|| {
+                let lines = skipped
+                    .iter()
+                    .map(|path| format!("skipped unreadable: {}", path.display()))
+                    .collect();
+                (shoot.to_string(), lines)
+            }),
+        },
+        Err(reason) => JobOutcome {
+            status: format!("Import of {} failed: {reason}", folder.display()),
+            notices: None,
+        },
+    }
+}
+
+fn run_erase(db_path: &Path, journal_dir: &Path, shoot: ShootId) -> Result<EraseReport, String> {
+    importer(db_path, journal_dir)?
+        .erase(shoot)
+        .map_err(|error| error.to_string())
+}
+
+/// Finish what a crash left open. A clean journal says nothing.
+fn run_recovery(db_path: &Path, journal_dir: &Path) -> JobOutcome {
+    let recovered = importer(db_path, journal_dir)
+        .and_then(|mut importer| importer.recover().map_err(|error| error.to_string()));
+    JobOutcome {
+        status: match recovered {
+            Ok(report) if report.resumed.is_empty() => String::new(),
+            Ok(report) => format!(
+                "Resumed {} interrupted import entries",
+                report.resumed.len()
+            ),
+            Err(reason) => format!("Import recovery failed: {reason}"),
+        },
+        notices: None,
+    }
+}
+
+/// Every reason a source stayed on the card, the whole-shoot refusal included.
+fn erase_notices(report: &EraseReport) -> Vec<String> {
+    report
+        .blocked
+        .iter()
+        .map(|reason| format!("Erase refused: {reason}"))
+        .chain(report.notices().into_iter().map(|notice| notice.message))
+        .collect()
+}
+
+fn erase_status(report: &EraseReport) -> String {
+    match &report.blocked {
+        Some(reason) => format!("Erase refused: {reason}"),
+        None => format!(
+            "Erased {} sources; {} left on the card",
+            report.erased.len(),
+            report.failed.len() + report.refused.len()
+        ),
+    }
+}
+
+fn scan_status(report: &LibraryScanReport, refused: &[(PathBuf, String)]) -> String {
+    let (mut photos, mut skipped) = (0, 0);
+    for line in &report.roots {
+        if let RootScanResult::Scanned { end, .. } = &line.result {
+            photos += end.photos;
+            skipped += end.unreadable.len() + end.nested_roots.len();
+        }
+    }
+    let mut status = format!("Library scan finished: {photos} photos");
+    if skipped > 0 {
+        status += &format!(", {skipped} folders skipped (see the Folder Manager)");
+    }
+    if !refused.is_empty() {
+        status += &format!(", {} sidecars refused", refused.len());
+    }
+    status
+}
+
+fn map_status(status: RootStatus) -> LibraryRootStatus {
+    match status {
+        RootStatus::Available => LibraryRootStatus::Available,
+        RootStatus::Absent => LibraryRootStatus::Absent,
+        RootStatus::MarkerMissing => LibraryRootStatus::MarkerMissing,
+        RootStatus::MarkerUnreadable | RootStatus::TokenMismatch { .. } => {
+            LibraryRootStatus::Unreadable
+        }
+        RootStatus::Cloned { .. } => LibraryRootStatus::Cloned,
+    }
+}
+
+/// The index and the journal as the window shows them. Stats every row, so it
+/// runs off the window's thread once the window is open.
+fn read_projection(
+    db_path: &Path,
+    journal_dir: &Path,
+    roots: &[PathBuf],
+    notices: &HashMap<String, Vec<String>>,
+) -> Projection {
+    let (entries, folders) = project_index(db_path, roots);
+    let (imports, journal_error) = journal_progress(journal_dir, notices);
+    Projection {
+        entries: Arc::new(entries),
+        folders: Arc::new(folders),
+        imports,
+        journal_error,
+    }
+}
+
+fn project_index(db_path: &Path, roots: &[PathBuf]) -> (Vec<Entry>, Vec<Folder>) {
+    let Some(root) = roots.first() else {
+        return (Vec::new(), Vec::new());
+    };
+    let store = match CatalogIndex::open(db_path) {
+        Ok(index) => SidecarMetadata::new(index, None),
+        Err(error) => {
+            eprintln!("cannot open index {}: {error}", db_path.display());
+            return (Vec::new(), Vec::new());
+        }
+    };
+    let paths = store
+        .with_index(|index| index.all_paths())
+        .unwrap_or_else(|error| {
+            eprintln!("cannot read index {}: {error}", db_path.display());
+            Vec::new()
+        });
+    let order = store.capture_order().unwrap_or_else(|reason| {
+        eprintln!("capture date order unavailable ({reason}); using file name order");
+        Vec::new()
+    });
+    let entries = paths
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|path| roots.iter().any(|root| path.starts_with(root)) && path.is_file())
+        .map(|path| {
+            let caption = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            Entry { path, caption }
+        })
+        .collect();
+    library_ordered(root, entries, &order)
+}
+
+/// Group the photos folder by folder for the gallery: the newest folder
+/// first, then by path. Within a folder the photos follow `order`, the
+/// index's capture-date order (capture date ascending, undated last, then
+/// path); a photo missing from `order` follows, in file name order. A
+/// folder's date is its newest photo's modification time: capture dates are
+/// canonical strings and only the catalog's normaliser handles them, so the
+/// folder order stays on mtime. A folder with no readable time sorts last.
+pub fn library_ordered(
+    root: &Path,
+    entries: Vec<Entry>,
+    order: &[PathBuf],
+) -> (Vec<Entry>, Vec<Folder>) {
+    let rank: HashMap<&Path, usize> = order
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.as_path(), i))
+        .collect();
+    let mut dirs: BTreeMap<PathBuf, (Option<SystemTime>, Vec<Entry>)> = BTreeMap::new();
+    for e in entries {
+        let dir = e.path.parent().unwrap_or(root).to_path_buf();
+        let modified = std::fs::metadata(&e.path).and_then(|m| m.modified()).ok();
+        let slot = dirs.entry(dir).or_default();
+        slot.0 = slot.0.max(modified);
+        slot.1.push(e);
+    }
+    let mut dirs: Vec<_> = dirs.into_iter().collect();
+    dirs.sort_by(|(a, (da, _)), (b, (db, _))| db.cmp(da).then_with(|| a.cmp(b)));
+    let (mut entries, mut folders) = (Vec::new(), Vec::new());
+    for (path, (date, mut photos)) in dirs {
+        // Stable, so unranked photos keep the incoming file name order.
+        photos.sort_by_key(|e| rank.get(e.path.as_path()).copied().unwrap_or(usize::MAX));
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let start = entries.len();
+        entries.extend(photos);
+        folders.push(Folder {
+            name,
+            path,
+            date,
+            range: start..entries.len(),
+        });
+    }
+    (entries, folders)
+}
+
+fn journal_progress(
+    journal_dir: &Path,
+    notices: &HashMap<String, Vec<String>>,
+) -> (Vec<ImportProgressView>, Option<String>) {
+    let journal = match ImportJournal::open(journal_dir) {
+        Ok(journal) => journal,
+        Err(error) => {
+            return (
+                Vec::new(),
+                Some(format!("Import journal unreadable: {error}")),
+            )
+        }
+    };
+    let imports = journal
+        .shoots()
+        .into_iter()
+        .filter_map(|shoot| {
+            let view = journal.view(shoot).ok()?;
+            let total = view.sealed.unwrap_or(view.entries.len() as u32) as usize;
+            let completed = view
+                .entries
+                .iter()
+                .filter(|state| {
+                    matches!(
+                        state,
+                        ImportState::Cataloged
+                            | ImportState::Erased
+                            | ImportState::Duplicate
+                            | ImportState::Failed
+                            | ImportState::Cancelled
+                    )
+                })
+                .count();
+            let mut states = BTreeMap::new();
+            for state in &view.entries {
+                *states.entry(state.token().to_owned()).or_insert(0) += 1;
+            }
+            let eligible = journal.erase_eligible(shoot).unwrap_or(false);
+            let erasable = view.entries.contains(&ImportState::Cataloged);
+            let settled = completed == total && view.sealed.is_some();
+            // Requested and finished but not eligible: say why there is no
+            // button rather than leaving its absence to be noticed.
+            let erase_refusal = (view.erase_requested && settled && !eligible).then(|| {
+                let short = view
+                    .entries
+                    .iter()
+                    .filter(|state| {
+                        !matches!(
+                            state,
+                            ImportState::Cataloged | ImportState::Erased | ImportState::Duplicate
+                        )
+                    })
+                    .count();
+                format!("Erase not offered: {short} of {total} files did not reach the library")
+            });
+            Some(ImportProgressView {
+                shoot: shoot.to_string(),
+                completed,
+                total,
+                states: states.into_iter().collect(),
+                erase_offered: view.erase_requested && eligible && erasable,
+                erase_refusal,
+                notices: notices.get(&shoot.to_string()).cloned().unwrap_or_default(),
+            })
+        })
+        .collect();
+    (imports, None)
+}
