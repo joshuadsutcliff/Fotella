@@ -1,9 +1,11 @@
-//! Test-reachable seam over the catalog library (Phase 3 contract section 17).
+//! Test-reachable seam over the catalog library (Phase 3 contract sections 9,
+//! 17 and 18).
 //!
 //! It pairs one [`Library`] with the application store, so a gate drives a
 //! mutation and its query through the application rather than through the
-//! catalog. No behaviour lives here: every method delegates. It is not yet
-//! called by the binary, because the window wiring belongs to a later increment.
+//! catalog. The watcher consumer lives here because its typed actions combine
+//! the catalog library, index and metadata projection. It is not yet called by
+//! the binary, because the window wiring belongs to a later increment.
 //!
 //! A mutation uses the store's one connection, and [`AppLibrary::scan`] holds
 //! that connection's lock for the whole pass, so its progress callback must not
@@ -11,10 +13,14 @@
 //! (contract section 17.5).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use fotella_catalog::{
-    AddOutcome, CatalogIndex, Library, LibraryError, LibraryRoot, LibraryScanReport, RootId,
-    RootStatus, ScanHandle, ScanOptions, ScanProgress,
+    apply_rename, watch_admits, AddOutcome, CatalogError, CatalogIndex, Device, DeviceError,
+    DeviceInterface, DeviceMonitor, Discovery, HiddenFilter, Library, LibraryError, LibraryRoot,
+    LibraryScanReport, Query, RenameApplied, RootId, RootStatus, RootWatchState, ScanHandle,
+    ScanOptions, ScanProgress, ScannedPhoto, VolumeSource, WatchAction, WatchEvent, WatchService,
 };
 
 use crate::metadata::SidecarMetadata;
@@ -24,19 +30,63 @@ pub struct AppLibrary {
     db_path: PathBuf,
     library: Library,
     store: SidecarMetadata,
+    watcher: WatchService,
+    devices: DeviceInterface,
+}
+
+/// A spawned scan whose completed rows are projected from sidecars before
+/// `join` returns.
+pub struct AppScanHandle {
+    handle: ScanHandle,
+    db_path: PathBuf,
+}
+
+impl AppScanHandle {
+    /// Wait for the catalog scan, then rebuild metadata through the app store.
+    pub fn join(self) -> Result<LibraryScanReport, LibraryError> {
+        let report = self.handle.join()?;
+        let index = CatalogIndex::open(&self.db_path)?;
+        let store = SidecarMetadata::new(index, None)
+            .with_album_book(self.db_path.with_file_name("fotella-albums.ini"));
+        let paths = store
+            .with_index(|index| {
+                index.query(&Query {
+                    hidden: HiddenFilter::Include,
+                    ..Query::default()
+                })
+            })?
+            .into_iter()
+            .map(|row| PathBuf::from(row.path))
+            .filter(|path| path.is_file())
+            .collect::<Vec<_>>();
+        project_paths(&store, &self.db_path, &paths)?;
+        Ok(report)
+    }
 }
 
 impl AppLibrary {
     /// Open the database at `db_path` and the set of roots beside it.
     pub fn open(db_path: impl AsRef<Path>) -> Result<AppLibrary, LibraryError> {
+        Self::open_with_source(db_path, Arc::new(fotella_catalog::OsVolumes))
+    }
+
+    /// Open with one source for device discovery and lost-root relocation.
+    #[doc(hidden)]
+    pub fn open_with_source(
+        db_path: impl AsRef<Path>,
+        source: Arc<dyn VolumeSource>,
+    ) -> Result<AppLibrary, LibraryError> {
         let db_path = db_path.as_ref().to_path_buf();
         let index = CatalogIndex::open(&db_path)?;
         let library = Library::beside(&db_path)?;
-        let store = SidecarMetadata::new(index, None);
+        let store = SidecarMetadata::new(index, None)
+            .with_album_book(db_path.with_file_name("fotella-albums.ini"));
         Ok(AppLibrary {
             db_path,
             library,
             store,
+            watcher: WatchService::with_source(ScanOptions::library_default(), Arc::clone(&source)),
+            devices: DeviceInterface::with_source(source),
         })
     }
 
@@ -77,7 +127,8 @@ impl AppLibrary {
             .with_index(|index| self.library.pick_root(id, path, index))
     }
 
-    /// See [`Library::scan_blocking`]. `progress` must not call the store.
+    /// See [`Library::scan_blocking`]. `progress` must not call the store. Once
+    /// paths are known, project their durable sidecars through the shared store.
     pub fn scan<F>(
         &self,
         options: ScanOptions,
@@ -86,12 +137,180 @@ impl AppLibrary {
     where
         F: FnMut(ScanProgress),
     {
-        self.store
-            .with_index(|index| self.library.scan_blocking(index, options, progress))
+        let report = self
+            .store
+            .with_index(|index| self.library.scan_blocking(index, options, progress))?;
+        self.project_indexed(None)?;
+        Ok(report)
     }
 
     /// See [`Library::spawn_scan`]: the pass gets its own connection.
-    pub fn spawn_scan(&self, options: ScanOptions) -> ScanHandle {
-        self.library.spawn_scan(&self.db_path, options)
+    pub fn spawn_scan(&self, options: ScanOptions) -> AppScanHandle {
+        AppScanHandle {
+            handle: self.library.spawn_scan(&self.db_path, options),
+            db_path: self.db_path.clone(),
+        }
     }
+
+    /// Start the catalog watcher for one persisted root.
+    pub fn start_watch(&mut self, id: &RootId) -> Result<(), String> {
+        let root = self
+            .library
+            .roots()
+            .iter()
+            .find(|root| &root.id == id)
+            .cloned()
+            .ok_or_else(|| LibraryError::RootNotFound.to_string())?;
+        self.watcher.start(root).map_err(|e| e.to_string())
+    }
+
+    /// Stop one watch without waiting for its thread.
+    pub fn stop_watch(&mut self, id: &RootId) -> bool {
+        self.watcher.stop(id)
+    }
+
+    /// The state of one started watch.
+    pub fn watch_state(&self, id: &RootId) -> Option<RootWatchState> {
+        self.watcher.state(id)
+    }
+
+    /// Receive the next watcher event.
+    pub fn receive_watch_event(&self, timeout: Duration) -> Option<WatchEvent> {
+        self.watcher.recv_timeout(timeout)
+    }
+
+    /// Apply one typed watcher event. A returned report is the bounded rescan
+    /// caused by overflow, a rename collision or a found root.
+    pub fn apply_watch_event(
+        &mut self,
+        event: &WatchEvent,
+    ) -> Result<Option<LibraryScanReport>, String> {
+        match event.kind.action() {
+            WatchAction::Upsert { path } | WatchAction::Refresh { path } => {
+                self.upsert_watch_path(&path)?;
+                Ok(None)
+            }
+            WatchAction::MarkMissing { .. } | WatchAction::HoldRoot => Ok(None),
+            WatchAction::Move { from, to } => {
+                let moved = self
+                    .store
+                    .with_index(|index| apply_rename(index, &from, &to));
+                match moved {
+                    Ok(RenameApplied::NotIndexed) => {
+                        self.upsert_watch_path(&to)?;
+                        Ok(None)
+                    }
+                    Ok(RenameApplied::File | RenameApplied::Directory { .. }) => Ok(None),
+                    Err(CatalogError::PathAlreadyIndexed { .. }) => {
+                        self.rescan_watch_root(&event.root).map(Some)
+                    }
+                    Err(e) => Err(e.to_string()),
+                }
+            }
+            WatchAction::RescanRoot => self.rescan_watch_root(&event.root).map(Some),
+            WatchAction::ReidentifyThenRescan { path } => {
+                self.store
+                    .with_index(|index| self.library.add_root(path, index))
+                    .map_err(|e| e.to_string())?;
+                self.rescan_watch_root(&event.root).map(Some)
+            }
+        }
+    }
+
+    /// Everything attached now, through the catalog device interface.
+    pub fn devices(&self) -> Result<Vec<Device>, DeviceError> {
+        self.devices.devices()
+    }
+
+    /// Discover the camera folders, or the explicit direct-device result.
+    pub fn discover(&self, device: &Device) -> Result<Discovery, DeviceError> {
+        self.devices.discover(device)
+    }
+
+    /// Monitor attachment changes through the same device interface.
+    pub fn monitor_devices(&self) -> DeviceMonitor {
+        self.devices.monitor()
+    }
+
+    fn upsert_watch_path(&self, path: &Path) -> Result<(), String> {
+        let Some(admission) = watch_admits(path) else {
+            return Ok(());
+        };
+        let metadata = match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_file() => metadata,
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let photo = ScannedPhoto {
+            path: path.to_path_buf(),
+            size: metadata.len(),
+            modified: metadata.modified().ok(),
+            extension: admission.extension,
+        };
+        self.store
+            .with_index(|index| index.upsert(&photo))
+            .map_err(|e| e.to_string())?;
+        self.project_paths(std::slice::from_ref(&photo.path))
+            .map_err(|e| e.to_string())
+    }
+
+    fn rescan_watch_root(&self, id: &RootId) -> Result<LibraryScanReport, String> {
+        let report = self
+            .store
+            .with_index(|index| {
+                self.library
+                    .rescan_root(id, index, ScanOptions::library_default(), |_| {})
+            })
+            .map_err(|e| e.to_string())?;
+        self.project_indexed(Some(id)).map_err(|e| e.to_string())?;
+        Ok(report)
+    }
+
+    fn project_indexed(&self, only: Option<&RootId>) -> Result<(), LibraryError> {
+        let roots: Vec<PathBuf> = self
+            .library
+            .roots()
+            .iter()
+            .filter(|root| only.is_none_or(|id| &root.id == id))
+            .map(|root| root.path.clone())
+            .collect();
+        let paths = self
+            .store
+            .with_index(|index| {
+                index.query(&Query {
+                    hidden: HiddenFilter::Include,
+                    ..Query::default()
+                })
+            })?
+            .into_iter()
+            .map(|row| PathBuf::from(row.path))
+            .filter(|path| path.is_file() && roots.iter().any(|root| path.starts_with(root)))
+            .collect::<Vec<_>>();
+        self.project_paths(&paths)
+    }
+
+    fn project_paths(&self, paths: &[PathBuf]) -> Result<(), LibraryError> {
+        project_paths(&self.store, &self.db_path, paths)
+    }
+}
+
+fn project_paths(
+    store: &SidecarMetadata,
+    db_path: &Path,
+    paths: &[PathBuf],
+) -> Result<(), LibraryError> {
+    let projected = store
+        .project_all(paths)
+        .map_err(|reason| LibraryError::Io {
+            path: db_path.to_path_buf(),
+            source: std::io::Error::other(reason),
+        })?;
+    if let Some((path, reason)) = projected.refused.into_iter().next() {
+        return Err(LibraryError::Io {
+            path,
+            source: std::io::Error::other(reason),
+        });
+    }
+    Ok(())
 }

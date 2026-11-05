@@ -40,8 +40,8 @@ use fotella_catalog::import::{
     StateDetail,
 };
 use fotella_catalog::{
-    hash_file, hash_reader, CatalogError, CatalogIndex, ImportJournal, RootId, ScannedPhoto,
-    StoreError,
+    hash_file, hash_reader, CatalogError, CatalogIndex, ImportJournal, Library, RootId, RootStatus,
+    ScannedPhoto, StoreError,
 };
 use fotella_catalog::{ContentHash, DurableMetadata};
 use fotella_core::durable::{self, SourceStat, UncachedRead, VerifyRead};
@@ -605,6 +605,51 @@ pub struct EraseReport {
     pub refused: Vec<u32>,
 }
 
+/// Why a source file stayed on the device after an erase pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EraseNoticeKind {
+    /// Fotella could not establish or complete a safe erase.
+    CouldNotConfirm,
+    /// The bytes were proved different from the imported bytes.
+    SourceChanged,
+}
+
+/// One user-facing erase outcome. The interface increment can render this
+/// without interpreting journal states.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EraseNotice {
+    /// The manifest entry.
+    pub entry: u32,
+    /// The reason class.
+    pub kind: EraseNoticeKind,
+    /// The complete message for the interface.
+    pub message: String,
+}
+
+impl EraseReport {
+    /// Every entry that stayed on the source, split between an unconfirmed
+    /// erase and bytes proved different from the imported copy.
+    pub fn notices(&self) -> Vec<EraseNotice> {
+        let mut notices = Vec::with_capacity(self.failed.len() + self.refused.len());
+        notices.extend(self.failed.iter().map(|(entry, reason)| EraseNotice {
+            entry: *entry,
+            kind: EraseNoticeKind::CouldNotConfirm,
+            message: format!(
+                "entry {entry} was left on the source because its erase could not be confirmed: {reason}"
+            ),
+        }));
+        notices.extend(self.refused.iter().map(|entry| EraseNotice {
+            entry: *entry,
+            kind: EraseNoticeKind::SourceChanged,
+            message: format!(
+                "entry {entry} differs from what was imported and was left on the source"
+            ),
+        }));
+        notices.sort_by_key(|notice| notice.entry);
+        notices
+    }
+}
+
 /// What [`Importer::recover`] did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RecoverReport {
@@ -628,6 +673,7 @@ pub struct Importer {
     journal: ImportJournal,
     metadata: SidecarMetadata,
     index: CatalogIndex,
+    library_db: PathBuf,
     verify: Box<dyn VerifyRead>,
     hook: Option<FaultHook>,
     cancel: Arc<AtomicBool>,
@@ -722,6 +768,26 @@ fn exists(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok()
 }
 
+/// Erase has a stronger content proof available than the import-copy gate.
+/// Keep the global identity comparison strict, while treating a remount's
+/// device-only change as a request for that proof.
+fn erase_source_match(recorded: &SourceIdentity, fresh: &SourceIdentity) -> SourceMatch {
+    let compared = recorded.compare(fresh);
+    if compared != SourceMatch::Changed
+        || recorded.path != fresh.path
+        || recorded.len != fresh.len
+        || recorded.device == fresh.device
+    {
+        return compared;
+    }
+    let mut without_remount = fresh.clone();
+    without_remount.device = recorded.device;
+    match recorded.compare(&without_remount) {
+        SourceMatch::Same | SourceMatch::NeedsContentCheck => SourceMatch::NeedsContentCheck,
+        SourceMatch::Changed => SourceMatch::Changed,
+    }
+}
+
 /// The outcome of one engine step: proceed to the next, or the entry stopped
 /// (failed, or left for a later call).
 type Flow = Result<bool, ImportError>;
@@ -730,11 +796,17 @@ impl Importer {
     /// An engine over `journal`, the sidecar store `metadata` and a second
     /// connection `index` to the same catalog database. Verification uses
     /// [`UncachedRead`].
-    pub fn new(journal: ImportJournal, metadata: SidecarMetadata, index: CatalogIndex) -> Self {
+    pub fn new(
+        journal: ImportJournal,
+        metadata: SidecarMetadata,
+        index: CatalogIndex,
+        library_db: impl AsRef<Path>,
+    ) -> Self {
         Importer {
             journal,
             metadata,
             index,
+            library_db: library_db.as_ref().to_path_buf(),
             verify: Box::new(UncachedRead),
             hook: None,
             cancel: Arc::default(),
@@ -1318,13 +1390,25 @@ impl Importer {
             Err((reason, text)) => return self.fail(shoot, entry, reason, Some(text)),
         }
 
-        // Membership (P3-I1 decision): the row is present, under the root,
-        // with its content hash recorded.
+        // Membership (contract section 17.9): the row is present under the
+        // current path of an available persisted root, with its hash recorded.
         if let Some(e) = self.io_at(Checkpoint::MembershipWrite { entry })? {
             let what = "library membership is not committed";
             return self.fail_io(shoot, entry, what, &e);
         }
-        let member = self.index.id_for(&dest).ok().flatten() == Some(id)
+        let view = self.journal.view(shoot)?;
+        let library = Library::beside(&self.library_db)
+            .map_err(|e| ImportError::Store(format!("cannot read library membership: {e}")))?;
+        let roots: Vec<_> = library
+            .roots()
+            .iter()
+            .filter(|root| root.id == view.root)
+            .collect();
+        let root_available = roots.len() == 1
+            && library.status(roots[0]) == RootStatus::Available
+            && dest.starts_with(&roots[0].path);
+        let member = root_available
+            && self.index.id_for(&dest).ok().flatten() == Some(id)
             && root_dir.is_none_or(|r| dest.starts_with(r))
             && matches!(
                 self.index.photo(&dest),
@@ -1423,10 +1507,10 @@ impl Importer {
     /// pass continues over the other entries after a refusal.
     ///
     /// Each `cataloged` source is re-stated and compared with its recorded
-    /// identity immediately before its unlink. A source that no longer matches
-    /// is recorded `failed(erase_source_changed)` and reported in `refused`,
-    /// and is not unlinked. `NeedsContentCheck` unlinks only if the source's
-    /// BLAKE3 equals the staged hash. A source already gone counts as unlinked.
+    /// identity immediately before its unlink. A device-only identity change
+    /// falls through to the content check. A source with different bytes is
+    /// recorded `failed(erase_source_changed)` and reported in `refused`, and
+    /// is not unlinked. A source already gone counts as unlinked.
     /// A failed re-stat, content read, unlink or parent sync leaves the entry
     /// `cataloged` and reported in `failed`. A gap remains between the
     /// comparison and the unlink.
@@ -1452,7 +1536,7 @@ impl Importer {
                 .map_or_else(|| durable::stat_source(&source.path), Err);
             let present = match restat {
                 Ok(st) => {
-                    let same = match source.compare(&identity(&st)) {
+                    let same = match erase_source_match(&source, &identity(&st)) {
                         SourceMatch::Same => true,
                         SourceMatch::Changed => false,
                         SourceMatch::NeedsContentCheck => {

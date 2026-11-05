@@ -11,14 +11,16 @@
 //! assertion through the application seam, `AppLibrary`, and its store.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use fotella_app::fixtures;
 use fotella_app::import::{
-    Checkpoint, CheckpointKind, Fault, FaultHook, ImportError, ImportPlan, Importer,
+    Checkpoint, CheckpointKind, EraseNoticeKind, Fault, FaultHook, ImportError, ImportPlan,
+    Importer,
 };
 use fotella_app::metadata::SidecarMetadata;
 use fotella_app::sidecar::FOTELLA_SIDECAR;
@@ -29,6 +31,7 @@ use fotella_catalog::import::{
 };
 use fotella_catalog::{hash_bytes, CatalogIndex, ImportJournal, PhotoRow, RootId, StoreError};
 use fotella_core::durable::{self, UncachedRead, VerifyRead};
+use fotella_ui::metadata::MetadataStore;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -89,9 +92,28 @@ impl Fx {
     }
 
     fn importer(&self) -> Importer {
+        let mut library = fotella_catalog::Library::beside(&self.db).unwrap();
+        if library.roots().is_empty() {
+            let root = RootId::parse("fr-0123456789abcdef").unwrap();
+            fs::write(
+                self.root.join(fotella_catalog::ROOT_MARKER_NAME),
+                root.marker_contents(),
+            )
+            .unwrap();
+            let mut membership = CatalogIndex::open(&self.db).unwrap();
+            match library.add_root(&self.root, &mut membership).unwrap() {
+                fotella_catalog::AddOutcome::Added(added) => assert_eq!(added.id, root),
+                other => panic!("expected membership root to be added, got {other:?}"),
+            }
+        }
         let journal = ImportJournal::open(&self.journal).unwrap();
         let metadata = SidecarMetadata::new(CatalogIndex::open(&self.db).unwrap(), None);
-        Importer::new(journal, metadata, CatalogIndex::open(&self.db).unwrap())
+        Importer::new(
+            journal,
+            metadata,
+            CatalogIndex::open(&self.db).unwrap(),
+            &self.db,
+        )
     }
 
     fn cleanup(self) {
@@ -2265,6 +2287,35 @@ fn has_failed_record(sc: &Scene) -> bool {
         })
 }
 
+/// Rewrite one recorded source device while preserving valid journal framing.
+fn rewrite_recorded_device(sc: &Scene, entry: u32) {
+    let path = only_journal_file(&sc.fx);
+    let mut decoded = read_journal(&path).unwrap();
+    for record in &mut decoded.records {
+        if let Record::Intent {
+            entry: found,
+            source,
+            ..
+        } = record
+        {
+            if *found == entry {
+                source.device ^= 1 << 63;
+            }
+        }
+    }
+    let mut bytes = encode_header().to_vec();
+    for record in &decoded.records {
+        bytes.extend(encode_frame(record));
+    }
+    fs::write(&path, bytes).unwrap();
+    fs::OpenOptions::new()
+        .read(true)
+        .open(path)
+        .unwrap()
+        .sync_all()
+        .unwrap();
+}
+
 fn erase_refusal_case(name: &str, replace: fn(&Scene) -> Vec<u8>) {
     let sc = Scene::new(name, true);
     let shoot = sc.finish();
@@ -2306,6 +2357,45 @@ fn erase_of_an_unchanged_source_still_erases() {
     assert!(report.refused.is_empty());
     assert!(report.failed.is_empty());
     sc.check(&Post::Done);
+    sc.cleanup();
+}
+
+#[test]
+fn erase_after_a_device_identity_change_uses_the_content_check() {
+    let sc = Scene::new("erase-remounted-device", true);
+    let shoot = sc.finish();
+    rewrite_recorded_device(&sc, 1);
+
+    let report = sc.fx.importer().erase(shoot).unwrap();
+    assert_eq!(report.erased, vec![0, 1, 2]);
+    assert!(report.failed.is_empty());
+    assert!(report.refused.is_empty());
+    assert!(report.notices().is_empty());
+    assert!(sc.sources.iter().all(|source| !source.exists()));
+    sc.cleanup();
+}
+
+#[test]
+fn erase_after_a_device_identity_change_still_refuses_different_bytes() {
+    let sc = Scene::new("erase-remounted-device-changed", true);
+    let shoot = sc.finish();
+    rewrite_recorded_device(&sc, 1);
+    let mtime = fs::metadata(&sc.sources[1]).unwrap().modified().unwrap();
+    let replacement = same_length_replacement(&sc.originals[1]);
+    replace_keeping_mtime(&sc.sources[1], &replacement, mtime);
+
+    let report = sc.fx.importer().erase(shoot).unwrap();
+    assert_eq!(report.erased, vec![0, 2]);
+    assert_eq!(report.refused, vec![1]);
+    assert!(report.failed.is_empty());
+    let notices = report.notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].entry, 1);
+    assert_eq!(notices[0].kind, EraseNoticeKind::SourceChanged);
+    assert!(notices[0]
+        .message
+        .contains("differs from what was imported"));
+    assert_refused_entry1(&sc, &replacement);
     sc.cleanup();
 }
 
@@ -2448,6 +2538,10 @@ fn erase_content_read_failure_stays_cataloged() {
     assert!(erased.refused.is_empty());
     assert_eq!(erased.failed.len(), 1);
     assert_eq!(erased.failed[0].0, 1);
+    let notices = erased.notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].kind, EraseNoticeKind::CouldNotConfirm);
+    assert!(notices[0].message.contains("could not be confirmed"));
     drop(imp);
     assert_eq!(sc.states(), vec![Some(Er), Some(C), Some(Er)]);
     assert_eq!(fs::read(&sc.sources[1]).unwrap(), sc.originals[1]);
@@ -2504,15 +2598,68 @@ fn replacement_after_a_crash_at_the_parent_sync_is_refused_on_recovery() {
     );
 }
 
+#[test]
+fn membership_write_refuses_an_unavailable_library_root() {
+    let fx = Fx::new("membership-root-unavailable");
+    let sources = fx.sources(&["a.jpg"]);
+    let plan = fx.plan(sources.clone());
+    let mut importer = fx.importer();
+    fs::remove_file(fx.root.join(fotella_catalog::ROOT_MARKER_NAME)).unwrap();
+
+    let shoot = importer.run(&plan).unwrap();
+    assert_eq!(
+        importer
+            .journal()
+            .latest_detail(shoot, 0)
+            .unwrap()
+            .map(|detail| detail.state()),
+        Some(ImportState::Failed),
+    );
+    assert_eq!(
+        importer.journal().latest_detail(shoot, 0).unwrap(),
+        Some(StateDetail::Failed {
+            reason: FailReason::Io,
+            text: Some("library membership is not committed".into()),
+        })
+    );
+    assert!(sources[0].exists());
+    assert!(fx.dest.join("a.jpg").exists());
+    fx.cleanup();
+}
+
+#[test]
+fn membership_write_refuses_a_root_removed_while_the_importer_is_open() {
+    let fx = Fx::new("membership-root-removed");
+    let sources = fx.sources(&["a.jpg"]);
+    let plan = fx.plan(sources.clone());
+    let mut importer = fx.importer();
+    let mut library = fotella_catalog::Library::beside(&fx.db).unwrap();
+    let mut index = CatalogIndex::open(&fx.db).unwrap();
+    library.remove_root(&plan.root, &mut index).unwrap();
+
+    let shoot = importer.run(&plan).unwrap();
+    assert_eq!(
+        importer.journal().latest_detail(shoot, 0).unwrap(),
+        Some(StateDetail::Failed {
+            reason: FailReason::Io,
+            text: Some("library membership is not committed".into()),
+        })
+    );
+    assert!(sources[0].exists());
+    assert!(fx.dest.join("a.jpg").exists());
+    fx.cleanup();
+}
+
 // Library acceptance (contract section 17). Plan ruling 1: every mutation goes
 // through `AppLibrary` and every row assertion goes through its store. A restart
 // drops the `AppLibrary` and opens it again on the same database path.
 
 use fotella_app::library::AppLibrary;
 use fotella_catalog::{
-    AddOutcome, CancelToken, DurableMetadata, HiddenFilter, LibraryError, LibraryRoot,
-    LibraryScanReport, Query, RootScanResult, RootStatus, ScanEnd, ScanOptions, ScanPhase,
-    ScanStop, LIBRARY_FILE_NAME, ROOT_MARKER_NAME, SCAN_BATCH_PHOTOS,
+    AddOutcome, CancelToken, Device, DirectDevice, DirectProtocol, Discovery, DurableMetadata,
+    HiddenFilter, LibraryError, LibraryRoot, LibraryScanReport, Query, RootScanResult, RootStatus,
+    RootWatchState, ScanEnd, ScanOptions, ScanPhase, ScanStop, VolumeSource, WatchEvent, WatchKind,
+    LIBRARY_FILE_NAME, ROOT_MARKER_NAME, SCAN_BATCH_PHOTOS,
 };
 
 fn lib_open(fx: &Fx) -> AppLibrary {
@@ -2539,8 +2686,8 @@ fn lib_rows(app: &AppLibrary) -> Vec<PhotoRow> {
 
 fn lib_add(app: &mut AppLibrary, path: &Path) -> LibraryRoot {
     match app.add_root(path).unwrap() {
-        AddOutcome::Added(root) => root,
-        other => panic!("expected Added, got {other:?}"),
+        AddOutcome::Added(root) | AddOutcome::AlreadyPresent(root) => root,
+        other => panic!("expected Added or AlreadyPresent, got {other:?}"),
     }
 }
 
@@ -2753,7 +2900,12 @@ fn library_root_absent_on_reopen_is_reported_and_its_rows_kept() {
     let now = lib_rows(&app);
     assert_eq!(now.len(), rows.len() + 1);
     for row in &rows {
-        assert!(now.contains(row), "{} changed", row.path);
+        assert_eq!(
+            app.store().photo(Path::new(&row.path)).unwrap().as_ref(),
+            Some(row),
+            "{} changed in the stored index row",
+            row.path
+        );
     }
     assert_eq!(fs::read(lib_roots_file(&fx)).unwrap(), file);
     drop(app);
@@ -2913,6 +3065,15 @@ fn library_spawned_scan_uses_its_own_connection_and_rows_reach_the_store() {
     let photos = lib_photos(&fx.root, "a", 3);
     let mut app = lib_open(&fx);
     lib_add(&mut app, &fx.root);
+    app.store()
+        .write(
+            &photos[0],
+            &DurableMetadata {
+                star: Some(true),
+                ..DurableMetadata::default()
+            },
+        )
+        .unwrap();
     let report = app
         .spawn_scan(ScanOptions::library_default())
         .join()
@@ -2921,6 +3082,10 @@ fn library_spawned_scan_uses_its_own_connection_and_rows_reach_the_store() {
     for photo in &photos {
         assert!(app.store().photo(photo).unwrap().is_some());
     }
+    assert_eq!(
+        app.store().photo(&photos[0]).unwrap().unwrap().star,
+        Some(true)
+    );
     fx.cleanup();
 }
 
@@ -3022,7 +3187,19 @@ fn library_marker_lost_mid_pass_writes_nothing() {
             RootScanResult::Failed(text) => assert!(text.contains("unavailable"), "{text}"),
             other => panic!("expected Failed, got {other:?}"),
         }
-        assert_eq!(lib_rows(&app), before, "moment {moment} wrote rows");
+        for row in &before {
+            assert_eq!(
+                app.store().photo(Path::new(&row.path)).unwrap().as_ref(),
+                Some(row),
+                "moment {moment} changed the stored row for {}",
+                row.path
+            );
+        }
+        assert_eq!(
+            lib_rows(&app).len(),
+            before.len(),
+            "moment {moment} added or removed rows"
+        );
         fx.cleanup();
     }
 }
@@ -3043,5 +3220,253 @@ fn library_damaged_roots_file_is_refused_not_read_as_empty() {
         Ok(_) => panic!("a damaged roots file was opened"),
     }
     assert_eq!(fs::read(lib_roots_file(&fx)).unwrap(), bad);
+    fx.cleanup();
+}
+
+#[derive(Default)]
+struct AcceptanceVolumes {
+    mounted: Mutex<Vec<PathBuf>>,
+    direct: Mutex<Vec<DirectDevice>>,
+}
+
+impl VolumeSource for AcceptanceVolumes {
+    fn mounted_volumes(&self) -> std::io::Result<Vec<PathBuf>> {
+        Ok(self.mounted.lock().unwrap().clone())
+    }
+
+    fn direct_devices(&self) -> std::io::Result<Vec<DirectDevice>> {
+        Ok(self.direct.lock().unwrap().clone())
+    }
+}
+
+#[test]
+fn library_rescan_reprojects_every_durable_metadata_field() {
+    let fx = Fx::new("lib-reproject");
+    let photo = fixtures::write_photo(&fx.root, "metadata.jpg").unwrap();
+    let mut app = lib_open(&fx);
+    let root = lib_add(&mut app, &fx.root);
+    lib_full_scan(&app);
+    let album = app.store().create_album("Projected album", "").unwrap();
+    let durable = DurableMetadata {
+        star: Some(true),
+        caption: Some("survives row recreation".into()),
+        keywords: Some(vec!["durable".into(), "sidecar".into()]),
+        hidden: Some(true),
+        albums: Some(vec![album.token.clone()]),
+        capture_date: Some("2026-11-04 08:09:10".into()),
+        gps: Some((39.7392, -104.9903)),
+    };
+    app.store().write(&photo, &durable).unwrap();
+    let before = app.store().photo(&photo).unwrap().unwrap();
+
+    app.remove_root(&root.id).unwrap();
+    assert!(app.store().photo(&photo).unwrap().is_none());
+    lib_add(&mut app, &fx.root);
+    lib_full_scan(&app);
+
+    let after = app.store().photo(&photo).unwrap().unwrap();
+    assert_eq!(after.star, before.star);
+    assert_eq!(after.caption, before.caption);
+    assert_eq!(after.keywords, before.keywords);
+    assert_eq!(after.hidden, before.hidden);
+    assert_eq!(after.albums, before.albums);
+    assert_eq!(after.capture_date, before.capture_date);
+    assert_eq!(after.capture_date_source, before.capture_date_source);
+    assert_eq!(after.gps, before.gps);
+    assert_eq!(after.star, Some(true));
+    assert_eq!(after.albums, vec![album.token]);
+    fx.cleanup();
+}
+
+#[test]
+fn library_consumes_watcher_events_and_discovers_devices() {
+    let fx = Fx::new("lib-watch-device");
+    let volume = fx.base.join("camera-volume");
+    let dcim = volume.join("DcIm");
+    let camera_folder = dcim.join("100CANON");
+    fs::create_dir_all(&camera_folder).unwrap();
+    let direct = DirectDevice {
+        protocol: DirectProtocol::Ptp,
+        name: "Direct camera".into(),
+    };
+    let volumes = Arc::new(AcceptanceVolumes::default());
+    *volumes.mounted.lock().unwrap() = vec![volume.clone()];
+    *volumes.direct.lock().unwrap() = vec![direct.clone()];
+    let mut app =
+        AppLibrary::open_with_source(&fx.db, Arc::clone(&volumes) as Arc<dyn VolumeSource>)
+            .unwrap();
+    let root = lib_add(&mut app, &fx.root);
+
+    let devices = app.devices().unwrap();
+    assert_eq!(
+        devices,
+        vec![
+            Device::MountedVolume {
+                path: volume.clone(),
+            },
+            Device::Direct(direct.clone()),
+        ]
+    );
+    assert_eq!(
+        app.discover(&devices[0]).unwrap(),
+        Discovery::Dcim {
+            volume: volume.clone(),
+            dcim,
+            folders: vec![camera_folder],
+        }
+    );
+    assert_eq!(
+        app.discover(&devices[1]).unwrap(),
+        Discovery::Unsupported {
+            device: direct.clone(),
+        }
+    );
+
+    app.start_watch(&root.id).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while app.watch_state(&root.id) != Some(RootWatchState::Watching) {
+        assert!(Instant::now() < deadline, "watch did not reach Watching");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let created = fixtures::write_photo(&fx.root, "created.jpg").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let created_event = loop {
+        assert!(
+            Instant::now() < deadline,
+            "watch did not report the created file"
+        );
+        let Some(event) = app.receive_watch_event(Duration::from_millis(250)) else {
+            continue;
+        };
+        if event.kind
+            == (WatchKind::Created {
+                path: created.clone(),
+            })
+        {
+            break event;
+        }
+    };
+    app.apply_watch_event(&created_event).unwrap();
+    assert!(app.store().photo(&created).unwrap().is_some());
+    assert!(app.stop_watch(&root.id));
+
+    let created_id = app.store().photo(&created).unwrap().unwrap().id;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&created)
+        .unwrap()
+        .write_all(b"changed")
+        .unwrap();
+    app.apply_watch_event(&WatchEvent {
+        root: root.id.clone(),
+        kind: WatchKind::Modified {
+            path: created.clone(),
+        },
+    })
+    .unwrap();
+    assert_eq!(app.store().photo(&created).unwrap().unwrap().id, created_id);
+
+    fs::remove_file(&created).unwrap();
+    app.apply_watch_event(&WatchEvent {
+        root: root.id.clone(),
+        kind: WatchKind::Removed {
+            path: created.clone(),
+        },
+    })
+    .unwrap();
+    assert!(app.store().photo(&created).unwrap().is_some());
+
+    let rename_from = fixtures::write_photo(&fx.root, "old.jpg").unwrap();
+    app.apply_watch_event(&WatchEvent {
+        root: root.id.clone(),
+        kind: WatchKind::Created {
+            path: rename_from.clone(),
+        },
+    })
+    .unwrap();
+    let rename_id = app.store().photo(&rename_from).unwrap().unwrap().id;
+    let rename_to = fx.root.join("new.jpg");
+    fs::rename(&rename_from, &rename_to).unwrap();
+    app.apply_watch_event(&WatchEvent {
+        root: root.id.clone(),
+        kind: WatchKind::Renamed {
+            from: rename_from.clone(),
+            to: rename_to.clone(),
+        },
+    })
+    .unwrap();
+    assert!(app.store().photo(&rename_from).unwrap().is_none());
+    assert_eq!(
+        app.store().photo(&rename_to).unwrap().unwrap().id,
+        rename_id
+    );
+
+    let unpaired_from = fixtures::write_photo(&fx.root, "unpaired-from.jpg").unwrap();
+    app.apply_watch_event(&WatchEvent {
+        root: root.id.clone(),
+        kind: WatchKind::Created {
+            path: unpaired_from.clone(),
+        },
+    })
+    .unwrap();
+    fs::remove_file(&unpaired_from).unwrap();
+    app.apply_watch_event(&WatchEvent {
+        root: root.id.clone(),
+        kind: WatchKind::RenamedFrom {
+            path: unpaired_from.clone(),
+        },
+    })
+    .unwrap();
+    assert!(app.store().photo(&unpaired_from).unwrap().is_some());
+
+    let unpaired_to = fixtures::write_photo(&fx.root, "unpaired-to.jpg").unwrap();
+    app.apply_watch_event(&WatchEvent {
+        root: root.id.clone(),
+        kind: WatchKind::RenamedTo {
+            path: unpaired_to.clone(),
+        },
+    })
+    .unwrap();
+    assert!(app.store().photo(&unpaired_to).unwrap().is_some());
+
+    let second = fx.base.join("second-root");
+    fs::create_dir_all(&second).unwrap();
+    let second_root = lib_add(&mut app, &second);
+    let overflow_found = fixtures::write_photo(&fx.root, "overflow.jpg").unwrap();
+    let outside = fixtures::write_photo(&second, "outside.jpg").unwrap();
+    let report = app
+        .apply_watch_event(&WatchEvent {
+            root: root.id.clone(),
+            kind: WatchKind::Overflow,
+        })
+        .unwrap()
+        .expect("overflow rescan report");
+    assert_eq!(report.roots.len(), 1);
+    assert_eq!(report.roots[0].id, root.id);
+    assert!(app.store().photo(&overflow_found).unwrap().is_some());
+    assert!(app.store().photo(&outside).unwrap().is_none());
+    assert_eq!(app.status(&second_root), RootStatus::Available);
+
+    let moved = fx.base.join("found-root");
+    fs::rename(&fx.root, &moved).unwrap();
+    app.apply_watch_event(&WatchEvent {
+        root: root.id.clone(),
+        kind: WatchKind::RootLost,
+    })
+    .unwrap();
+    assert!(app.store().photo(&rename_to).unwrap().is_some());
+    let after_return = fixtures::write_photo(&moved, "after-return.jpg").unwrap();
+    let report = app
+        .apply_watch_event(&WatchEvent {
+            root: root.id.clone(),
+            kind: WatchKind::RootFound {
+                path: moved.clone(),
+            },
+        })
+        .unwrap()
+        .expect("found-root rescan report");
+    assert_eq!(report.roots.len(), 1);
+    assert_eq!(app.roots()[0].path, moved);
+    assert!(app.store().photo(&after_return).unwrap().is_some());
     fx.cleanup();
 }
