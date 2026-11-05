@@ -11,9 +11,7 @@ Started from `3897035` with a clean tree. Scope stayed in `crates/fotella-app/**
 
 ## Metadata projection defect
 
-`AppLibrary::scan` used to recreate rows without projecting their sidecars. Durable star, caption, keywords, hidden, albums, capture date and GPS then appeared empty until another projection pass.
-
-Blocking scans, watcher rescans, watcher upserts and joined spawned scans now call `SidecarMetadata::project_all` after live paths are known. `AppLibrary::open` attaches `fotella-albums.ini`, matching `main.rs`. Projection refusals return through the app scan result instead of being discarded.
+`AppLibrary::scan` used to recreate rows without projecting their sidecars. Durable star, caption, keywords, hidden, albums, capture date and GPS then appeared empty until another projection pass. Blocking scans, watcher rescans, watcher upserts and joined spawned scans now call `SidecarMetadata::project_all` after live paths are known. `AppLibrary::open` attaches `fotella-albums.ini`, matching `main.rs`. Projection refusals return through the app scan result instead of being discarded.
 
 ## Erase refusal and membership
 
@@ -27,11 +25,7 @@ Blocking scans, watcher rescans, watcher upserts and joined spawned scans now ca
 
 ## Verification
 
-| Command | Result | Exit |
-|---|---:|---:|
-| `cargo test -p fotella-app --test import_crash_resume` | 136 passed, 0 failed | 0 |
-| `cargo test -p fotella-app` | 229 passed, 0 failed, 16 ignored | 0 |
-| `cargo clippy -p fotella-app --all-targets -- -D warnings` | clean | 0 |
+All exit 0: `cargo test -p fotella-app --test import_crash_resume` 136 passed, 0 failed; `cargo test -p fotella-app` 229 passed, 0 failed, 16 ignored; `cargo clippy -p fotella-app --all-targets -- -D warnings` clean.
 
 An earlier first run of the focused gate exited 101 with two assertions that compared query-time capture-date fallback after a move or unmount. The assertions now compare stored rows directly, and the scan projection skips absent paths. All final-tree gates above were rerun in order.
 
@@ -42,9 +36,7 @@ An earlier first run of the focused gate exited 101 with two assertions that com
 
 [codex 2026-11-04]
 
-## Conductor close
-
-All five gates ran in this order on the committed tree, each exit read from a log.
+## Conductor close: five gates, in this order, on the committed tree
 
 | Command | Result | Exit |
 |---|---:|---:|
