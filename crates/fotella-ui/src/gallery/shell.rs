@@ -553,14 +553,7 @@ impl Gallery {
             (false, Some(_)) => (!self.album_running).then_some(Message::ExportTray),
             (false, None) => None,
         };
-        let rotate = |dir| {
-            (if in_edit {
-                self.lightbox.as_ref().is_some_and(|lb| lb.v1_editable())
-            } else {
-                matches!(self.picked, Some(Ok(_))) && !self.several()
-            })
-            .then_some(Message::Rotate(dir))
-        };
+        let rotate = |dir| self.rotate_offered().then_some(Message::Rotate(dir));
         let rotate_why = if !in_edit && self.several() {
             ROTATE_ONE
         } else {
@@ -1338,16 +1331,10 @@ impl Gallery {
         .align_y(Alignment::Center)
         .style(theme::fill(theme::TRAY));
 
-        let can_rotate = match &self.lightbox {
-            Some(lb) => lb.v1_editable(),
-            None => {
-                self.selected.is_some() && matches!(self.picked, Some(Ok(_))) && !self.several()
-            }
-        };
+        let can_rotate = self.rotate_offered();
         let rotate_why = match (&self.lightbox, &self.picked) {
             (Some(_), _) => "Editing is off for this photo",
             (None, _) if self.several() => ROTATE_ONE,
-            (None, Some(Err(_))) if self.selected.is_some() => "Editing is off for this photo",
             _ => "Select a photo first",
         };
         let (export, export_why) = if in_edit {

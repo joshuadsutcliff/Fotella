@@ -631,6 +631,10 @@ pub fn preview_headless(config: Config, index: usize) -> Result<HeadlessPreview,
 #[doc(hidden)]
 pub struct Harness {
     g: Gallery,
+    /// The sRGB stage image of the last `flush_render`, before the display transform.
+    stage: Option<Decoded>,
+    /// The source pixels that render was made from.
+    proxy: Option<Arc<Decoded>>,
 }
 
 /// The test harness's desk: its Trash is a plain directory, and restore is
@@ -666,6 +670,8 @@ impl Harness {
     pub fn new(config: Config) -> Harness {
         Harness {
             g: Gallery::new(config).0,
+            stage: None,
+            proxy: None,
         }
     }
 
@@ -702,6 +708,68 @@ impl Harness {
     /// Undo one edit through the same command the Edit menu sends.
     pub fn undo_edit(&mut self) {
         let _ = self.g.update(Message::Undo);
+    }
+
+    /// Redo one edit through the same command the Edit menu sends.
+    pub fn redo_edit(&mut self) {
+        let _ = self.g.update(Message::Redo);
+    }
+
+    /// Move the pointer over the stage to `(x, y)`, as the stage reports it.
+    pub fn hover(&mut self, x: f32, y: f32) {
+        let _ = self.g.update(Message::Hover(x, y));
+    }
+
+    /// Open the text tool if needed, type `text` into it and submit it.
+    pub fn type_text(&mut self, text: &str) {
+        if !self.g.lightbox.as_ref().is_some_and(|lb| lb.text_tool) {
+            let _ = self.g.update(Message::TextTool(true));
+        }
+        let _ = self.g.update(Message::TextInput(text.into()));
+        let _ = self.g.update(Message::TextSubmit);
+    }
+
+    /// Point at `(x, y)` and place the pending text there.
+    pub fn place_text(&mut self, x: f32, y: f32) {
+        let _ = self.g.update(Message::Hover(x, y));
+        let _ = self.g.update(Message::TextPlace);
+    }
+
+    /// Open the red-eye tool and drag a region from `from` to `to`.
+    pub fn drag_red_eye(&mut self, from: (f32, f32), to: (f32, f32)) {
+        let _ = self.g.update(Message::RedEyeTool(true));
+        let _ = self.g.update(Message::Hover(from.0, from.1));
+        let _ = self.g.update(Message::RedEyePress);
+        let _ = self.g.update(Message::Hover(to.0, to.1));
+        let _ = self.g.update(Message::RedEyeRelease);
+    }
+
+    /// Close the text and red-eye tools.
+    pub fn close_tools(&mut self) {
+        let _ = self.g.update(Message::TextTool(false));
+        let _ = self.g.update(Message::RedEyeTool(false));
+    }
+
+    /// Whether the Rotate commands are offered right now.
+    pub fn rotate_offered(&self) -> bool {
+        self.g.rotate_offered()
+    }
+
+    /// The sRGB stage pixels of the last `flush_render`, before the display transform.
+    pub fn stage_pixels(&self) -> Option<(u32, u32, Vec<u8>)> {
+        let s = self.stage.as_ref()?;
+        Some((s.width, s.height, s.rgba.clone()))
+    }
+
+    /// The source pixels the last `flush_render` was made from.
+    pub fn stage_proxy(&self) -> Option<(u32, u32, Vec<u8>)> {
+        let p = self.proxy.as_ref()?;
+        Some((p.width, p.height, p.rgba.clone()))
+    }
+
+    /// The source identity of the open photo.
+    pub fn source_id(&self) -> Option<u64> {
+        self.g.lightbox.as_ref().map(|lb| lb.source_id)
     }
 
     /// Reset one edit through the same control message as the UI.
@@ -774,7 +842,7 @@ impl Harness {
                 .g
                 .render_job()
                 .ok_or("the lightbox started no render")?;
-            let render = job();
+            let mut render = job();
             if let Err(error) = &render.shown {
                 let error = error.clone();
                 self.g
@@ -784,10 +852,18 @@ impl Harness {
                     .rendering = false;
                 return Err(error);
             }
+            self.stage = render.stage.take();
             let _ = self
                 .g
                 .update(Message::Rendered(serial, Some(Arc::new(render))));
             let lb = self.g.lightbox.as_ref().ok_or("the lightbox closed")?;
+            self.proxy = lb.base.as_ref().and_then(|base| {
+                let edge = self.g.proxy_edge(base);
+                lb.proxies
+                    .iter()
+                    .find(|p| p.width.max(p.height) == edge)
+                    .cloned()
+            });
             if !lb.rendering {
                 break;
             }
@@ -5519,12 +5595,71 @@ impl Gallery {
         self.render()
     }
 
+    /// Why library undo, redo or rotate must not run on photo `i`, as the
+    /// status line says it. `None` means the action may run. `verb` is "undo",
+    /// "redo" or "rotate".
+    fn library_refusal(&self, i: usize, verb: &str) -> Option<String> {
+        let journal = |r: &str| {
+            format!(
+                "Could not {verb}: this photo's undo journal could not be read ({r}). \
+                 Nothing was changed"
+            )
+        };
+        if let Ok(stack) = self.picked.as_ref()? {
+            return stack.history_refusal().map(journal);
+        }
+        // The record is read fresh: the picked error is only text.
+        let record = match self.config.edits.load_record(&self.config.entries[i].path) {
+            Err(e) => {
+                return Some(format!(
+                    "Could not {verb}: could not read this photo's edits: {e}. \
+                     Nothing was changed"
+                ))
+            }
+            // The picked text is stale here and may name a version that is no longer true.
+            Ok(fotella_edit::StackRecord::V1(_)) => {
+                return Some(format!(
+                    "Could not {verb}: this photo's edits read differently now than when it \
+                     was selected. Select it again. Nothing was changed"
+                ))
+            }
+            Ok(record) => record,
+        };
+        let refusal = match &record {
+            fotella_edit::StackRecord::V2(s) => s.history_refusal(),
+            fotella_edit::StackRecord::V3(s) => s.history_refusal(),
+            fotella_edit::StackRecord::V1(_) => None,
+        };
+        if let Some(r) = refusal {
+            return Some(journal(r));
+        }
+        let n = record.render_version().as_u32();
+        Some(if verb == "rotate" {
+            format!("Rotate is off for render version {n}. Nothing was changed")
+        } else {
+            format!("Library {verb} is off for render version {n}. Open the photo to {verb} there")
+        })
+    }
+
+    /// Whether the Rotate commands are offered: the open photo when it is a
+    /// v1 photo, else the one photo selected in the library.
+    fn rotate_offered(&self) -> bool {
+        match &self.lightbox {
+            Some(lb) => lb.v1_editable(),
+            None => self.selected.is_some() && self.picked.is_some() && !self.several(),
+        }
+    }
+
     /// Undo or redo on the photo selected in the library, through the same
     /// durable journal the lightbox uses.
     fn library_history(&mut self, redo: bool) -> Task<Message> {
         let Some(i) = self.selected.filter(|_| !self.several()) else {
             return Task::none();
         };
+        if let Some(text) = self.library_refusal(i, if redo { "redo" } else { "undo" }) {
+            self.status = text;
+            return Task::none();
+        }
         let Some(Ok(live)) = self.picked.as_mut() else {
             return Task::none();
         };
@@ -5612,14 +5747,22 @@ impl Gallery {
                     )
                 }
             },
+            // library_history reports why, and a status line cannot say
+            // anything for a command that never fires.
+            (None, Some(Ok(s))) if self.selected.is_some() && s.history_refusal().is_some() => {
+                return (Ok(()), Ok(()))
+            }
             (None, Some(Ok(s))) if self.selected.is_some() => {
                 (!s.journal_is_empty(), !s.redo_is_empty())
             }
             (None, Some(Err(_))) => {
+                if self.selected.is_some() {
+                    return (Ok(()), Ok(()));
+                }
                 return (
                     Err("Editing is off for this photo"),
                     Err("Editing is off for this photo"),
-                )
+                );
             }
             _ => return (Err(none), Err(none)),
         };
@@ -5673,6 +5816,10 @@ impl Gallery {
         let Some(i) = self.selected else {
             return Task::none();
         };
+        if let Some(text) = self.library_refusal(i, "rotate") {
+            self.status = text;
+            return Task::none();
+        }
         let Some(Ok(stack)) = self.picked.as_mut() else {
             return Task::none();
         };
