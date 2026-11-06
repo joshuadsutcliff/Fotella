@@ -5597,7 +5597,10 @@ impl Gallery {
 
     /// Why library undo, redo or rotate must not run on photo `i`, as the
     /// status line says it. `None` means the action may run. `verb` is "undo",
-    /// "redo" or "rotate".
+    /// "redo" or "rotate". The record is read fresh on every call, because
+    /// `picked` can predate a change of render version made outside this
+    /// window; a V1 `picked` is only trusted after the fresh record is
+    /// confirmed V1.
     fn library_refusal(&self, i: usize, verb: &str) -> Option<String> {
         let journal = |r: &str| {
             format!(
@@ -5605,10 +5608,7 @@ impl Gallery {
                  Nothing was changed"
             )
         };
-        if let Ok(stack) = self.picked.as_ref()? {
-            return stack.history_refusal().map(journal);
-        }
-        // The record is read fresh: the picked error is only text.
+        let picked = self.picked.as_ref()?;
         let record = match self.config.edits.load_record(&self.config.entries[i].path) {
             Err(e) => {
                 return Some(format!(
@@ -5616,12 +5616,15 @@ impl Gallery {
                      Nothing was changed"
                 ))
             }
-            // The picked text is stale here and may name a version that is no longer true.
-            Ok(fotella_edit::StackRecord::V1(_)) => {
+            Ok(fotella_edit::StackRecord::V1(fresh)) => {
+                if picked.is_ok() {
+                    return fresh.history_refusal().map(journal);
+                }
+                // The picked text is stale here and may name a version that is no longer true.
                 return Some(format!(
                     "Could not {verb}: this photo's edits read differently now than when it \
                      was selected. Select it again. Nothing was changed"
-                ))
+                ));
             }
             Ok(record) => record,
         };

@@ -26,7 +26,7 @@
 //!
 //! A RAW photo exports from the shared worker decode its thumbnail and
 //! preview used (src/raw.rs), developed through `RawTileSource` and rendered
-//! by the governed version 2 executor; an unedited RAW runs an empty version 2
+//! by the governed version 2 executor; an unedited RAW runs an empty version 3
 //! record, and a version 1 stack on a RAW is refused with its reason. A RAW
 //! export with [`MetadataChoice::Keep`] is refused before any decode with
 //! [`RawExportRefusal::KeepMetadata`]; only Strip exports a RAW today.
@@ -55,7 +55,7 @@ use std::sync::{Arc, Mutex};
 use fotella_catalog::{is_export_directory, LosslessIni};
 use fotella_core::backend::{BackendRecord, NodeStage};
 use fotella_core::{ComputeBackend, MemoryGovernor};
-use fotella_edit::{EditStack, FloatStack, StackRecord};
+use fotella_edit::{EditStack, FinalCropStack, StackRecord};
 use fotella_export::{
     ensure_export_directory, export_rgba_with_metadata, ExportError, ExportFormat, MetadataPolicy,
     EXPORT_DIR_NAME, EXPORT_MARKER_NAME,
@@ -549,14 +549,19 @@ impl EditStore for SidecarEdits {
     }
 
     /// A RAW photo with no stored record, or only an empty version 1 stack,
-    /// opens as an empty version 2 record, so it is edited as one. A non-empty
-    /// version 1 RAW record is returned as stored, not migrated.
+    /// opens as an empty version 3 record, so it is edited as one. A version 1
+    /// RAW record whose history sections are flagged is returned as stored, so
+    /// a save keeps those sections byte-identical; any other non-empty version
+    /// 1 RAW record is also returned as stored, not migrated.
     fn load_record(&self, photo: &Path) -> Result<StackRecord, String> {
         let record = self.record(photo)?;
         if is_raw(photo) {
             if let StackRecord::V1(stack) = &record {
+                if stack.history_refusal().is_some() {
+                    return Ok(record);
+                }
                 if stack.is_empty() {
-                    return Ok(StackRecord::V2(FloatStack::new()));
+                    return Ok(StackRecord::V3(FinalCropStack::default()));
                 }
             }
         }
@@ -592,17 +597,17 @@ impl EditStore for SidecarEdits {
 }
 
 /// The record a RAW exports with when its sidecar holds a version 1 stack:
-/// an empty one becomes an empty version 2 record, so the export runs the
+/// an empty one becomes an empty version 3 record, so the export runs the
 /// governed executor over the shared decode. A non-empty one is refused: the
 /// version 1 byte renderer runs on an ungoverned 8-bit full-resolution decode,
 /// which a RAW does not have.
 fn raw_record(photo: &Path, stack: &EditStack) -> Result<StackRecord, String> {
     if stack.is_empty() {
-        Ok(StackRecord::V2(fotella_edit::FloatStack::new()))
+        Ok(StackRecord::V3(FinalCropStack::default()))
     } else {
         Err(format!(
             "{}: version 1 edits on a RAW photo are not exported yet; only an unedited RAW or a \
-             version 2 record exports",
+             version 2 or 3 record exports",
             photo.display()
         ))
     }
@@ -740,7 +745,7 @@ fn locate(photo: &Path) -> Result<(PathBuf, &str), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fotella_edit::Op;
+    use fotella_edit::{FloatStack, Op};
     use std::ffi::OsStr;
 
     fn tempdir(name: &str) -> PathBuf {
@@ -1207,7 +1212,7 @@ mod tests {
         }
     }
 
-    /// A RAW photo opens as an empty version 2 record; a version 2 record
+    /// A RAW photo opens as an empty version 3 record; a version 2 record
     /// with a develop recipe saved through `save_record` reopens equal in a
     /// fresh store and exports stripped through the RAW path.
     #[test]
@@ -1230,7 +1235,7 @@ mod tests {
         let store = SidecarEdits::with_governor(governor.clone()).with_raw(raw.clone());
         assert_eq!(
             store.load_record(&p).unwrap(),
-            StackRecord::V2(FloatStack::new())
+            StackRecord::V3(FinalCropStack::default())
         );
 
         let recipe = raw.shared(&p).unwrap().recipe.clone().unwrap();

@@ -575,7 +575,7 @@ fn album_with(family: &str, tag: &str) -> (PathBuf, PathBuf, PathBuf) {
     (album, work, photo)
 }
 
-/// Edit at 1.0 stop, restart, and confirm the version 2 record reopens
+/// Edit at 1.0 stop, restart, and confirm the version 3 record reopens
 /// editable with the exposure from disk. Returns the album, work dir, photo.
 fn edit_and_restart(family: &str, tag: &str) -> (PathBuf, PathBuf, PathBuf) {
     let (album, work, photo) = album_with(family, tag);
@@ -584,8 +584,8 @@ fn edit_and_restart(family: &str, tag: &str) -> (PathBuf, PathBuf, PathBuf) {
         let mut h = Harness::new(a.config.clone());
         h.open(0);
         assert!(
-            h.record_is_v2_editable(),
-            "{family}: the RAW opens as an editable V2 record: {}",
+            h.record_is_v3_editable(),
+            "{family}: the RAW opens as an editable V3 record: {}",
             h.status()
         );
         h.set_exposure(1.0);
@@ -601,8 +601,8 @@ fn edit_and_restart(family: &str, tag: &str) -> (PathBuf, PathBuf, PathBuf) {
     let mut h = Harness::new(a.config.clone());
     h.open(0);
     assert!(
-        h.record_is_v2_editable(),
-        "{family}: reopened V2 record is editable: {}",
+        h.record_is_v3_editable(),
+        "{family}: reopened V3 record is editable: {}",
         h.status()
     );
     assert_eq!(
@@ -611,25 +611,25 @@ fn edit_and_restart(family: &str, tag: &str) -> (PathBuf, PathBuf, PathBuf) {
         "{family}: the exposure came back from disk"
     );
     match a.edits.load_record(&photo).unwrap() {
-        StackRecord::V2(f) => {
+        StackRecord::V3(f) => {
             assert_eq!(f.get(OpKind::Exposure), Some(Op::Exposure(1.0)), "{family}")
         }
-        other => panic!("{family}: the saved record is not version 2: {other:?}"),
+        other => panic!("{family}: the saved record is not version 3: {other:?}"),
     }
     (album, work, photo)
 }
 
 /// Row 0.4, edit-and-restart clause. Acceptance: for CR2, DNG, and RAF, edit
-/// and restart, reopen the V2 record as editable, then pass preview-to-export
+/// and restart, reopen the V3 record as editable, then pass preview-to-export
 /// pixel checks. This test covers edit, restart, reopen editable, a
-/// headless V2 preview of the saved record, and a full-resolution export
+/// headless V3 preview of the saved record, and a full-resolution export
 /// that decodes; the pixel check is the next test.
 fn restart_and_export(family: &str) {
     let _serial = raw_serial();
     let (album, work, photo) = edit_and_restart(family, "restart");
     let a = app(&photo, &work);
     let preview = gallery::preview_headless(a.config.clone(), 0)
-        .unwrap_or_else(|e| panic!("{family}: the V2 preview did not render: {e}"));
+        .unwrap_or_else(|e| panic!("{family}: the V3 preview did not render: {e}"));
     assert!(preview.base.width > 0 && preview.base.height > 0);
     let out = a.edits.export_saved(&photo, MetadataChoice::Strip).unwrap();
     let written = fotella_image::decode_file(&out).unwrap();
@@ -699,7 +699,7 @@ fn preview_pixels(preview: &gallery::HeadlessPreview) -> (u32, u32, Vec<u8>) {
 }
 
 /// Row 0.4, pixel clause, one family. Acceptance: for CR2, DNG, and RAF, edit
-/// and restart, reopen the V2 record as editable, then pass preview-to-export
+/// and restart, reopen the V3 record as editable, then pass preview-to-export
 /// pixel checks. Edited preview vs edited export must have MAE <= 4.0; the
 /// positive control, edited preview vs an unedited export of the same photo,
 /// must have MAE >= 12.0.
@@ -708,7 +708,7 @@ fn pixel_check(family: &str) {
     let (album, work, photo) = edit_and_restart(family, "pixels");
     let a = app(&photo, &work);
     let preview = gallery::preview_headless(a.config.clone(), 0)
-        .unwrap_or_else(|e| panic!("{family}: the V2 preview did not render: {e}"));
+        .unwrap_or_else(|e| panic!("{family}: the V3 preview did not render: {e}"));
     let edited =
         fotella_image::decode_file(a.edits.export_saved(&photo, MetadataChoice::Strip).unwrap())
             .unwrap();
