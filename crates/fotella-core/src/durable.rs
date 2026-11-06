@@ -8,10 +8,14 @@
 //! reported as a bool ([`is_two_second_volume`]) that the catalog maps onto
 //! its `MtimeGranularity`.
 
+use std::cell::RefCell;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
+
+use crate::{rename_no_replace_with, CancelToken, MemoryError, MemoryGovernor, MemoryKind};
 
 /// Flush a file's data and metadata to the device: `sync_all`, then on macOS
 /// also `fcntl(F_FULLFSYNC)`, because macOS `fsync` only reaches the drive's
@@ -412,11 +416,896 @@ pub fn is_output_staging_name(name: &str) -> bool {
         && seq.bytes().all(|b| b.is_ascii_digit())
 }
 
+// ---------------------------------------------------------------------------
+// The governed file publisher (Phase 6 plan sections 3.4, 3.6 and 3.9).
+//
+// A publish writes a stage next to the destination, flushes it, reads it back
+// from the device, hands that read to a validator, and only then moves it into
+// place with a rename that cannot replace. A stage is removed on every error
+// path, and a stage that a killed process leaves behind is swept by the next
+// publish into the same folder.
+// ---------------------------------------------------------------------------
+
+/// Heap the publisher leases for its verification and validation scratch: one
+/// read chunk plus the slack that lets the window start on a 4096 boundary.
+pub const PUBLISH_SCRATCH_BYTES: u64 = CHUNK as u64 + 4096;
+
+/// How many times a rename that hit a sharing violation is retried.
+pub const RENAME_SHARING_RETRIES: u32 = 5;
+const RENAME_SHARING_PAUSE: Duration = Duration::from_millis(50);
+/// How many stage names a publish tries before it gives up.
+const STAGE_CREATE_TRIES: u32 = 16;
+const SECTOR_BYTES: usize = 4096;
+
+/// Windows `ERROR_SHARING_VIOLATION` and `ERROR_LOCK_VIOLATION` are the only
+/// codes that mean another handle briefly holds the file. Every other target
+/// has no such code, so nothing is retried there.
+fn is_sharing_violation(e: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(e.raw_os_error(), Some(32) | Some(33))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = e;
+        false
+    }
+}
+
+/// A rename error that says the filesystem has no exclusive rename. There is
+/// no direct-write fallback, because a write at the destination is not atomic.
+fn is_unsupported_rename(e: &io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        matches!(
+            e.raw_os_error(),
+            Some(c) if [libc::ENOTSUP, libc::EOPNOTSUPP, libc::EINVAL, libc::ENOSYS].contains(&c)
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = e;
+        false
+    }
+}
+
+/// Run `attempt` and retry it while `is_sharing` calls its error a sharing
+/// violation: the first try plus at most [`RENAME_SHARING_RETRIES`] more, 50 ms
+/// apart. Any other error, or the last violation, is returned as it came.
+#[doc(hidden)]
+pub fn retry_sharing_violation(
+    mut attempt: impl FnMut() -> io::Result<()>,
+    is_sharing: impl Fn(&io::Error) -> bool,
+) -> io::Result<()> {
+    let mut retries = 0;
+    loop {
+        match attempt() {
+            Ok(()) => return Ok(()),
+            Err(e) if retries < RENAME_SHARING_RETRIES && is_sharing(&e) => {
+                retries += 1;
+                std::thread::sleep(RENAME_SHARING_PAUSE);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The write handle on a stage. It hashes and counts exactly the bytes the
+/// file accepted, so a short write is counted short and `write_all` carries
+/// the rest. The publisher compares those totals with the device read-back.
+pub struct StagedWriter<'a> {
+    file: File,
+    hasher: blake3::Hasher,
+    written: u64,
+    faults: &'a dyn Faults,
+}
+
+impl StagedWriter<'_> {
+    /// Bytes the file has accepted so far.
+    pub fn written(&self) -> u64 {
+        self.written
+    }
+
+    /// BLAKE3 of the bytes the file has accepted so far.
+    pub fn blake3(&self) -> [u8; 32] {
+        *self.hasher.finalize().as_bytes()
+    }
+}
+
+impl Write for StagedWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let limit = match self.faults.write(buf.len()) {
+            WriteFault::Pass => buf.len(),
+            WriteFault::Short(n) => n.min(buf.len()),
+            WriteFault::Fail(kind) => return Err(io::Error::new(kind, "injected write fault")),
+        };
+        let n = self.file.write(&buf[..limit])?;
+        self.hasher.update(&buf[..n]);
+        self.written += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+/// A read of a stage as the device holds it (see [`UncachedRead`] for the
+/// per-OS cache bypass). It reads through one scratch `Vec` that the caller
+/// leased once, so the hash pass and the validator pass share one buffer.
+///
+/// `Seek` supports only `SeekFrom::Start(0)`, which rewinds and drops the
+/// buffered bytes. On Windows that is also the only seek that keeps the
+/// unbuffered read sector-aligned.
+pub struct UncachedReader {
+    file: File,
+    scratch: Vec<u8>,
+    /// Start of the 4096-aligned window inside `scratch`.
+    off: usize,
+    pos: usize,
+    filled: usize,
+    eof: bool,
+    /// Unbuffered reads run to a sector boundary, so the true length trims the
+    /// last one.
+    #[cfg(windows)]
+    true_len: u64,
+    #[cfg(windows)]
+    read_total: u64,
+    /// An injected error returned by the first read.
+    fail: Option<io::Error>,
+}
+
+impl UncachedReader {
+    /// Open a fresh handle on `path` with the cache bypassed, reading into
+    /// `scratch`, which must be at least [`PUBLISH_SCRATCH_BYTES`] long.
+    pub fn open(path: &Path, scratch: Vec<u8>) -> io::Result<Self> {
+        if scratch.len() < CHUNK + SECTOR_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "scratch is smaller than PUBLISH_SCRATCH_BYTES",
+            ));
+        }
+        let off = scratch.as_ptr().align_offset(SECTOR_BYTES);
+        if off > SECTOR_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "scratch cannot be sector aligned",
+            ));
+        }
+        #[cfg(target_os = "macos")]
+        let file = {
+            use std::os::unix::io::AsRawFd;
+            let file = File::open(path)?;
+            if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_NOCACHE, 1) } == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            file
+        };
+        #[cfg(target_os = "linux")]
+        let file = {
+            let file = File::open(path)?;
+            drop_cached_pages(&file)?;
+            file
+        };
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_NO_BUFFERING)
+                .open(path)?
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+        let file: File = {
+            let _ = path;
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "uncached read is unsupported on this target",
+            ));
+        };
+        #[cfg(windows)]
+        let true_len = file.metadata()?.len();
+        Ok(UncachedReader {
+            file,
+            scratch,
+            off,
+            pos: 0,
+            filled: 0,
+            eof: false,
+            #[cfg(windows)]
+            true_len,
+            #[cfg(windows)]
+            read_total: 0,
+            fail: None,
+        })
+    }
+
+    /// Give the scratch back so the next reader can reuse it.
+    pub fn into_scratch(self) -> Vec<u8> {
+        self.scratch
+    }
+
+    /// Refill the window from the file. `filled == 0` afterwards means end.
+    fn fill(&mut self) -> io::Result<()> {
+        self.pos = 0;
+        self.filled = 0;
+        if self.eof {
+            return Ok(());
+        }
+        loop {
+            let window = &mut self.scratch[self.off..self.off + CHUNK];
+            match self.file.read(window) {
+                Ok(0) => {
+                    self.eof = true;
+                    return Ok(());
+                }
+                #[allow(unused_mut)]
+                Ok(mut n) => {
+                    #[cfg(windows)]
+                    {
+                        n = (n as u64).min(self.true_len - self.read_total) as usize;
+                        self.read_total += n as u64;
+                        if self.read_total >= self.true_len {
+                            self.eof = true;
+                        }
+                    }
+                    self.filled = n;
+                    return Ok(());
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Read from the current position to the end, returning the byte count and
+    /// BLAKE3. It hashes straight out of the scratch, so it needs no second
+    /// buffer.
+    pub fn len_and_blake3(&mut self) -> io::Result<(u64, [u8; 32])> {
+        if let Some(e) = self.fail.take() {
+            return Err(e);
+        }
+        let mut hasher = blake3::Hasher::new();
+        let mut total = 0u64;
+        loop {
+            if self.pos == self.filled {
+                self.fill()?;
+                if self.filled == 0 {
+                    break;
+                }
+            }
+            let bytes = &self.scratch[self.off + self.pos..self.off + self.filled];
+            hasher.update(bytes);
+            total += bytes.len() as u64;
+            self.pos = self.filled;
+        }
+        Ok((total, *hasher.finalize().as_bytes()))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn drop_cached_pages(file: &File) -> io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    let rc = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    if rc != 0 {
+        return Err(io::Error::from_raw_os_error(rc));
+    }
+    Ok(())
+}
+
+impl Read for UncachedReader {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if let Some(e) = self.fail.take() {
+            return Err(e);
+        }
+        if out.is_empty() {
+            return Ok(0);
+        }
+        if self.pos == self.filled {
+            self.fill()?;
+            if self.filled == 0 {
+                return Ok(0);
+            }
+        }
+        let n = out.len().min(self.filled - self.pos);
+        let from = self.off + self.pos;
+        out[..n].copy_from_slice(&self.scratch[from..from + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+impl Seek for UncachedReader {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        if to != SeekFrom::Start(0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "an uncached reader can only rewind to the start",
+            ));
+        }
+        self.file.seek(SeekFrom::Start(0))?;
+        #[cfg(target_os = "linux")]
+        drop_cached_pages(&self.file)?;
+        self.pos = 0;
+        self.filled = 0;
+        self.eof = false;
+        #[cfg(windows)]
+        {
+            self.read_total = 0;
+        }
+        Ok(0)
+    }
+}
+
+/// Whether the parent directory sync after the rename was confirmed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Durability {
+    Confirmed,
+    Unconfirmed(String),
+}
+
+/// What a stage sweep did. `left` holds the stages that matched the grammar
+/// but were not removed, with the reason, and a directory that could not be
+/// read, against the directory itself.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SweepReport {
+    pub removed: Vec<PathBuf>,
+    pub left: Vec<(PathBuf, String)>,
+}
+
+/// A published file. `sweep` reports the orphan stages the publish removed.
+#[derive(Debug)]
+pub struct Published<T> {
+    pub path: PathBuf,
+    pub len: u64,
+    pub blake3: [u8; 32],
+    pub durability: Durability,
+    pub value: T,
+    pub sweep: SweepReport,
+}
+
+#[derive(Debug)]
+pub enum PublishError<E> {
+    DestinationExists(PathBuf),
+    Write(E),
+    Flush(io::Error),
+    /// A verification read failed, which is not the same as a mismatch.
+    Verify(io::Error),
+    BytesMismatch,
+    Validate(String),
+    Cancelled,
+    Memory(MemoryError),
+    NoExclusiveRename {
+        path: PathBuf,
+        source: io::Error,
+    },
+    Publish(io::Error),
+    /// The stage could not be created.
+    Stage(io::Error),
+}
+
+impl<E: std::fmt::Display> std::fmt::Display for PublishError<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DestinationExists(p) => write!(f, "{} already exists", p.display()),
+            Self::Write(e) => write!(f, "writing the output failed: {e}"),
+            Self::Flush(e) => write!(f, "flushing the output failed: {e}"),
+            Self::Verify(e) => write!(f, "reading the output back failed: {e}"),
+            Self::BytesMismatch => {
+                write!(f, "the bytes on the device differ from the bytes written")
+            }
+            Self::Validate(why) => write!(f, "the output failed validation: {why}"),
+            Self::Cancelled => write!(f, "the publish was cancelled"),
+            Self::Memory(e) => write!(f, "no memory for the publish: {e}"),
+            Self::NoExclusiveRename { path, source } => write!(
+                f,
+                "the filesystem holding {} has no exclusive rename: {source}",
+                path.display()
+            ),
+            Self::Publish(e) => write!(f, "moving the output into place failed: {e}"),
+            Self::Stage(e) => write!(f, "creating the stage failed: {e}"),
+        }
+    }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for PublishError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Write(e) => Some(e),
+            Self::Flush(e) | Self::Verify(e) | Self::Publish(e) | Self::Stage(e) => Some(e),
+            Self::Memory(e) => Some(e),
+            Self::NoExclusiveRename { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+/// The points at which a publish can be made to fail or die in a test. A
+/// checkpoint fires after the stage it names and before the next step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PublishCheckpoint {
+    Created,
+    Written,
+    Flushed,
+    Verified,
+    Validated,
+    BeforeRename,
+    Renamed,
+}
+
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PublishFault {
+    Io(io::ErrorKind),
+    RawOs(i32),
+    /// `std::process::abort()`, a real kill.
+    Crash,
+}
+
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteFault {
+    Pass,
+    Short(usize),
+    Fail(io::ErrorKind),
+}
+
+/// Test hooks. They carry boxed closures, so they are neither `Clone` nor
+/// `Debug`; the publisher only ever borrows them.
+#[doc(hidden)]
+#[allow(clippy::type_complexity)]
+pub struct PublishHooks<'a> {
+    pub at: Box<dyn FnMut(PublishCheckpoint, &Path) -> Option<PublishFault> + 'a>,
+    pub write: Box<dyn FnMut(usize) -> WriteFault + 'a>,
+    pub sharing_violation: Box<dyn Fn(&io::Error) -> bool + 'a>,
+}
+
+impl PublishHooks<'_> {
+    /// Hooks that do nothing, with the real sharing-violation classifier.
+    pub fn none() -> Self {
+        PublishHooks {
+            at: Box::new(|_, _| None),
+            write: Box::new(|_| WriteFault::Pass),
+            sharing_violation: Box::new(is_sharing_violation),
+        }
+    }
+}
+
+impl Default for PublishHooks<'_> {
+    fn default() -> Self {
+        Self::none()
+    }
+}
+
+/// What the publisher asks of its hooks. The test hooks sit behind `RefCell`s
+/// or a thread-local, and no borrow is held while the caller's writer closure
+/// runs, so a nested publish inside that closure cannot trip a double borrow.
+trait Faults {
+    fn at(&self, cp: PublishCheckpoint, stage: &Path) -> Option<PublishFault>;
+    fn write(&self, len: usize) -> WriteFault;
+    fn sharing(&self, e: &io::Error) -> bool;
+}
+
+struct OwnFaults<'a>(RefCell<PublishHooks<'a>>);
+
+impl Faults for OwnFaults<'_> {
+    fn at(&self, cp: PublishCheckpoint, stage: &Path) -> Option<PublishFault> {
+        let mut h = self.0.try_borrow_mut().ok()?;
+        (h.at)(cp, stage)
+    }
+    fn write(&self, len: usize) -> WriteFault {
+        match self.0.try_borrow_mut() {
+            Ok(mut h) => (h.write)(len),
+            Err(_) => WriteFault::Pass,
+        }
+    }
+    fn sharing(&self, e: &io::Error) -> bool {
+        match self.0.try_borrow() {
+            Ok(h) => (h.sharing_violation)(e),
+            Err(_) => is_sharing_violation(e),
+        }
+    }
+}
+
+thread_local! {
+    static FAULTS: RefCell<Option<PublishHooks<'static>>> = const { RefCell::new(None) };
+}
+
+/// The thread-local hooks, read through a short borrow per call.
+struct TlsFaults;
+
+impl Faults for TlsFaults {
+    fn at(&self, cp: PublishCheckpoint, stage: &Path) -> Option<PublishFault> {
+        FAULTS.with(|c| {
+            let mut g = c.try_borrow_mut().ok()?;
+            let h = g.as_mut()?;
+            (h.at)(cp, stage)
+        })
+    }
+    fn write(&self, len: usize) -> WriteFault {
+        FAULTS.with(|c| match c.try_borrow_mut() {
+            Ok(mut g) => g.as_mut().map_or(WriteFault::Pass, |h| (h.write)(len)),
+            Err(_) => WriteFault::Pass,
+        })
+    }
+    fn sharing(&self, e: &io::Error) -> bool {
+        FAULTS.with(|c| match c.try_borrow() {
+            Ok(g) => match g.as_ref() {
+                Some(h) => (h.sharing_violation)(e),
+                None => is_sharing_violation(e),
+            },
+            Err(_) => is_sharing_violation(e),
+        })
+    }
+}
+
+/// Install `hooks` for the length of `f` on this thread. Every
+/// [`publish_new_verified`] inside `f` consults them; [`publish_new_verified_with`]
+/// ignores them. The previous hooks come back when `f` returns or unwinds.
+#[doc(hidden)]
+pub fn with_publish_faults<R>(hooks: PublishHooks<'_>, f: impl FnOnce() -> R) -> R {
+    // SAFETY: the thread-local needs 'static, but the hooks live only until
+    // this function returns. `Restore` takes them out of the thread-local
+    // before then, on return and on unwind alike, and nothing else can copy
+    // them out, so no borrow outlives the data it points at.
+    let hooks: PublishHooks<'static> = unsafe { std::mem::transmute(hooks) };
+    struct Restore(Option<PublishHooks<'static>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            let ours = FAULTS.with(|c| c.replace(previous));
+            drop(ours);
+        }
+    }
+    let previous = FAULTS.with(|c| c.replace(Some(hooks)));
+    let _restore = Restore(previous);
+    f()
+}
+
+/// Fire a checkpoint. A fault comes back as the error the next step returns
+/// in its place; `Crash` never returns.
+fn fire(faults: &dyn Faults, cp: PublishCheckpoint, stage: &Path) -> Option<io::Error> {
+    match faults.at(cp, stage)? {
+        PublishFault::Crash => std::process::abort(),
+        PublishFault::Io(kind) => {
+            Some(io::Error::new(kind, format!("injected fault after {cp:?}")))
+        }
+        PublishFault::RawOs(code) => Some(io::Error::from_raw_os_error(code)),
+    }
+}
+
+/// Removes the stage on drop unless the rename has moved it.
+struct StageGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl Drop for StageGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn next_seq() -> u64 {
+    STAGE_SEQ.fetch_add(1, Ordering::Relaxed) % 100_000_000
+}
+
+/// The same 16 bytes [`file_key`] makes, read from an open handle.
+#[cfg(unix)]
+fn handle_key(file: &File) -> io::Result<[u8; 16]> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    let mut key = [0u8; 16];
+    key[..8].copy_from_slice(&meta.dev().to_le_bytes());
+    key[8..].copy_from_slice(&meta.ino().to_le_bytes());
+    Ok(key)
+}
+
+/// A filesystem that cannot lock at all (some network mounts).
+#[cfg(unix)]
+fn lock_unsupported(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::Unsupported
+        || matches!(
+            e.raw_os_error(),
+            Some(c) if [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOLCK, libc::ENOSYS, libc::EINVAL]
+                .contains(&c)
+        )
+}
+
+/// Create the stage and take its liveness. Unix: an exclusive `flock` held
+/// until the handle closes, then a check that the name still points at this
+/// handle, because a sweep that locked the file in the gap after the create
+/// may have unlinked it. Windows: the share mode leaves out delete, so a sweep
+/// cannot remove the file while this handle is open. Either way a lost race
+/// moves on to the next sequence number.
+fn create_stage(parent: &Path, job: u64) -> io::Result<(File, PathBuf)> {
+    for _ in 0..STAGE_CREATE_TRIES {
+        let path = parent.join(format!(".fotella-output-{job:016x}-{:08}.part", next_seq()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+            options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+        }
+        let file = match options.open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        #[cfg(unix)]
+        {
+            use std::fs::TryLockError;
+            match file.try_lock() {
+                Ok(()) => match (handle_key(&file), file_key(&path)) {
+                    (Ok(ours), Ok(named)) if ours == named => {}
+                    _ => continue,
+                },
+                Err(TryLockError::WouldBlock) => continue,
+                Err(TryLockError::Error(e)) if lock_unsupported(&e) => {}
+                Err(TryLockError::Error(e)) => {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(e);
+                }
+            }
+        }
+        return Ok((file, path));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no free stage name after repeated tries",
+    ))
+}
+
+/// Remove the stages in `dir` that match the output-stage grammar and are not
+/// live. A name that does not match is never opened. A stage held by a running
+/// publish is skipped without a word. Anything else that cannot be removed, a
+/// directory that matches the grammar included, is reported in `left`.
+pub fn sweep_output_stages(dir: &Path) -> SweepReport {
+    let mut report = SweepReport::default();
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) => {
+            report.left.push((dir.to_path_buf(), e.to_string()));
+            return report;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) => {
+                report.left.push((dir.to_path_buf(), e.to_string()));
+                continue;
+            }
+        };
+        let name = entry.file_name();
+        if !name.to_str().is_some_and(is_output_staging_name) {
+            continue;
+        }
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(t) if t.is_file() => {}
+            Ok(_) => {
+                report.left.push((path, "not a regular file".to_string()));
+                continue;
+            }
+            Err(e) => {
+                report.left.push((path, e.to_string()));
+                continue;
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::fs::TryLockError;
+            let file = match File::open(&path) {
+                Ok(f) => f,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    report.left.push((path, e.to_string()));
+                    continue;
+                }
+            };
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => continue,
+                Err(TryLockError::Error(e)) => {
+                    report.left.push((path, e.to_string()));
+                    continue;
+                }
+            }
+            match std::fs::remove_file(&path) {
+                Ok(()) => report.removed.push(path),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => report.left.push((path, e.to_string())),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            match std::fs::remove_file(&path) {
+                Ok(()) => report.removed.push(path),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                // A live publish holds its stage open without delete sharing.
+                Err(e) if is_sharing_violation(&e) => {}
+                Err(e) => report.left.push((path, e.to_string())),
+            }
+        }
+    }
+    report.removed.sort();
+    report.left.sort();
+    report
+}
+
+fn classify_rename_error<E>(e: io::Error, dest: &Path) -> PublishError<E> {
+    if e.kind() == io::ErrorKind::AlreadyExists {
+        PublishError::DestinationExists(dest.to_path_buf())
+    } else if is_unsupported_rename(&e) {
+        PublishError::NoExclusiveRename {
+            path: dest.to_path_buf(),
+            source: e,
+        }
+    } else {
+        PublishError::Publish(e)
+    }
+}
+
+/// Publish a new file at `dest`, or leave nothing.
+///
+/// The writer fills a stage next to `dest`; the bytes are flushed, read back
+/// from the device and compared with what was written; `validator` reads the
+/// device copy; and the stage is renamed to `dest` without replacing anything.
+/// `job` names the stage so a folder shared by two jobs keeps them apart. The
+/// scratch for the two reads is leased from `governor`.
+pub fn publish_new_verified<T, E>(
+    dest: &Path,
+    job: u64,
+    governor: &MemoryGovernor,
+    cancel: &CancelToken,
+    writer: impl FnOnce(&mut StagedWriter) -> Result<T, E>,
+    validator: impl FnOnce(&mut UncachedReader) -> Result<(), String>,
+) -> Result<Published<T>, PublishError<E>> {
+    publish_inner(dest, job, governor, cancel, writer, validator, &TlsFaults)
+}
+
+/// [`publish_new_verified`] with explicit hooks. It does not read the
+/// thread-local installed by [`with_publish_faults`].
+#[doc(hidden)]
+pub fn publish_new_verified_with<T, E>(
+    dest: &Path,
+    job: u64,
+    governor: &MemoryGovernor,
+    cancel: &CancelToken,
+    writer: impl FnOnce(&mut StagedWriter) -> Result<T, E>,
+    validator: impl FnOnce(&mut UncachedReader) -> Result<(), String>,
+    hooks: PublishHooks<'_>,
+) -> Result<Published<T>, PublishError<E>> {
+    let faults = OwnFaults(RefCell::new(hooks));
+    publish_inner(dest, job, governor, cancel, writer, validator, &faults)
+}
+
+fn publish_inner<T, E>(
+    dest: &Path,
+    job: u64,
+    governor: &MemoryGovernor,
+    cancel: &CancelToken,
+    writer: impl FnOnce(&mut StagedWriter) -> Result<T, E>,
+    validator: impl FnOnce(&mut UncachedReader) -> Result<(), String>,
+    faults: &dyn Faults,
+) -> Result<Published<T>, PublishError<E>> {
+    use PublishCheckpoint as Cp;
+
+    // Reserve.
+    match std::fs::symlink_metadata(dest) {
+        Ok(_) => return Err(PublishError::DestinationExists(dest.to_path_buf())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(PublishError::Publish(e)),
+    }
+    if cancel.is_cancelled() {
+        return Err(PublishError::Cancelled);
+    }
+    let _lease = governor
+        .try_acquire(MemoryKind::CpuScratch, PUBLISH_SCRATCH_BYTES)
+        .map_err(PublishError::Memory)?;
+    let parent = match dest.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let sweep = sweep_output_stages(&parent);
+    let (file, stage) = create_stage(&parent, job).map_err(PublishError::Stage)?;
+    // Declared before the writer so the handle closes before the removal
+    // (Windows cannot delete an open file).
+    let mut guard = StageGuard {
+        path: stage.clone(),
+        armed: true,
+    };
+    let mut sw = StagedWriter {
+        file,
+        hasher: blake3::Hasher::new(),
+        written: 0,
+        faults,
+    };
+    if let Some(e) = fire(faults, Cp::Created, &stage) {
+        return Err(PublishError::Stage(e));
+    }
+
+    // Write.
+    let value = writer(&mut sw).map_err(PublishError::Write)?;
+    if let Some(e) = fire(faults, Cp::Written, &stage) {
+        return Err(PublishError::Flush(e));
+    }
+    sw.flush().map_err(PublishError::Flush)?;
+    flush_file(&sw.file).map_err(PublishError::Flush)?;
+    if let Some(e) = fire(faults, Cp::Flushed, &stage) {
+        return Err(PublishError::Verify(e));
+    }
+
+    // Verify from the device.
+    let scratch = vec![0u8; PUBLISH_SCRATCH_BYTES as usize];
+    let mut reader = UncachedReader::open(&stage, scratch).map_err(PublishError::Verify)?;
+    let (len, hash) = reader.len_and_blake3().map_err(PublishError::Verify)?;
+    if len != sw.written() || hash != sw.blake3() {
+        return Err(PublishError::BytesMismatch);
+    }
+    let scratch = reader.into_scratch();
+
+    // Validate on a fresh read of the device copy.
+    let injected = fire(faults, Cp::Verified, &stage);
+    let mut reader = UncachedReader::open(&stage, scratch).map_err(PublishError::Verify)?;
+    reader.fail = injected;
+    validator(&mut reader).map_err(PublishError::Validate)?;
+    drop(reader);
+    if let Some(e) = fire(faults, Cp::Validated, &stage) {
+        return Err(PublishError::Publish(e));
+    }
+    if cancel.is_cancelled() {
+        return Err(PublishError::Cancelled);
+    }
+
+    // Windows must close the handle before the move; Unix keeps its lock
+    // through the rename.
+    #[cfg(windows)]
+    drop(sw);
+    let moved = retry_sharing_violation(
+        || {
+            rename_no_replace_with(&stage, dest, || {
+                match fire(faults, Cp::BeforeRename, &stage) {
+                    Some(e) => Err(e),
+                    None => Ok(()),
+                }
+            })
+        },
+        |e| faults.sharing(e),
+    );
+    if let Err(e) = moved {
+        return Err(classify_rename_error(e, dest));
+    }
+    guard.armed = false;
+
+    let durability = match fire(faults, Cp::Renamed, &stage) {
+        Some(e) => Durability::Unconfirmed(e.to_string()),
+        None => match sync_parent(dest) {
+            Ok(()) => Durability::Confirmed,
+            Err(e) => Durability::Unconfirmed(e.to_string()),
+        },
+    };
+    Ok(Published {
+        path: dest.to_path_buf(),
+        len,
+        blake3: hash,
+        durability,
+        value,
+        sweep,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Seek, SeekFrom, Write};
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     #[test]
     fn output_staging_name_grammar() {
