@@ -1,0 +1,33 @@
+ascii	IMG_0001.jpg
+ascii	family-reunion_final.png
+ascii	DSC00042 (copy).JPG
+ascii	Beach Day 2019
+date	2026-11-06
+date	1999-12-31 23:59
+date	2024-02-29
+date	Taken 2021-07-04 at 18:30
+latin1	Renée François
+latin1	José Muñoz
+latin1	Zürich Küche
+latin1	Naïve café © 2020
+latin1	Åse Østergaard æøå
+latin-ext	Lódź Kraków Łódź
+latin-ext	Dvořák České Budějovice
+latin-ext	İstanbul Şişli Ğ
+latin-ext	Buđet Šibenik
+latin-ext	Trang Ạ Hồ Chí Minh
+greek	Αθήνα Παρθενώνας
+greek	Γιώργος Παπαδόπουλος
+greek	Χριστούγεννα
+cyrillic	Москва Красная площадь
+cyrillic	Київ Тарас Шевченко
+cyrillic	София България
+cjk-oos	東京での写真
+cjk-oos	家族旅行2019
+cjk-oos	한국어 사진
+arabic-oos	صورة العائلة
+arabic-oos	القاهرة 2020
+emoji-oos	Birthday 🎂🎉
+emoji-oos	Beach 🏖️ sunset 🌅
+emoji-oos	❤️ family
+symbols	Copy – final – v2 “quoted” … €5
