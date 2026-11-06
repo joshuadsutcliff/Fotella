@@ -5,6 +5,7 @@ pub mod cancel;
 pub mod durable;
 pub mod fs_ops;
 mod memory;
+pub mod output;
 pub mod panic_log;
 mod performance;
 pub mod platform_capability;

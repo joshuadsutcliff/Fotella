@@ -1868,6 +1868,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fotella-print"
+version = "0.1.0"
+dependencies = [
+ "fotella-core",
+ "fotella-export",
+ "fotella-image",
+]
+
+[[package]]
 name = "fotella-thumb"
 version = "0.1.0"
 dependencies = [

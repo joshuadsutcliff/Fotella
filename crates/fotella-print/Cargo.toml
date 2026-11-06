@@ -1,0 +1,11 @@
+[package]
+name = "fotella-print"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+fotella-core = { path = "../fotella-core" }
+fotella-image = { path = "../fotella-image" }
+fotella-export = { path = "../fotella-export" }

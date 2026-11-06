@@ -12,6 +12,7 @@ members = [
   "crates/fotella-legacy",
   "crates/fotella-fen",
   "crates/fotella-export",
+  "crates/fotella-print",
   "crates/fotella-video",
   "crates/fotella-cloud",
   "crates/fotella-ai-core",
