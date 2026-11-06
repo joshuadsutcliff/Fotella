@@ -898,30 +898,6 @@ fn one_surviving_member_is_a_plain_entry_with_no_marker() {
     assert!(text.contains("1=contrast:1.2:~"));
 }
 
-// ---- The deref (Q12) ----
-
-#[test]
-fn the_deref_reaches_a_single_member() {
-    let entry = JournalEntry::single(Applied {
-        op: Op::Exposure(0.5),
-        previous: None,
-    });
-    assert_eq!(entry.op.kind(), OpKind::Exposure);
-    assert_eq!(entry.kinds(), [OpKind::Exposure]);
-}
-
-#[cfg(debug_assertions)]
-#[test]
-#[should_panic(expected = "holds 2 members")]
-fn the_deref_panics_on_a_group_in_a_debug_build() {
-    let mut stack = EditStack::new();
-    let group = stack
-        .set_group([Op::Contrast(1.2), Op::Saturation(1.3)])
-        .unwrap()
-        .unwrap();
-    let _ = group.op.kind();
-}
-
 // ---- Q1, Q2, Q3, Q5, Q10 ----
 
 fn v2_with_history() -> FloatStack {

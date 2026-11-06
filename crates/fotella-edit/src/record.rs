@@ -39,8 +39,6 @@
 //! steps and records none, and writing it leaves the stored history alone
 //! (Phase 4 contract section 3, requirement Q17).
 
-use std::ops::Deref;
-
 use crate::error::{EditError, Result};
 use crate::op::{Op, OpKind};
 
@@ -127,23 +125,6 @@ impl JournalEntry {
             .into_iter()
             .filter(|kind| self.members.iter().any(|m| m.op.kind() == *kind))
             .collect()
-    }
-}
-
-/// Transitional, so the consumers outside this crate keep compiling until
-/// P4-I2 moves them to [`JournalEntry::kinds`]. P4-I2b deletes this impl
-/// (contract section 5). It tells the truth only for a step of one member: on a
-/// group it reaches the last member alone, so a debug build panics.
-impl Deref for JournalEntry {
-    type Target = Applied;
-
-    fn deref(&self) -> &Applied {
-        debug_assert!(
-            self.members.len() == 1,
-            "a dereferenced journal entry holds {} members; use applied() or kinds()",
-            self.members.len()
-        );
-        &self.members[self.members.len() - 1]
     }
 }
 
