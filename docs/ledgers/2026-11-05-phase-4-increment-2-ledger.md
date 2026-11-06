@@ -21,17 +21,10 @@ Started from `73a753b`. Authority: `docs/2026-11-04-phase-4-edit-journal-and-ren
 **Seats.** The contract assigns this increment to the Codex seat. That seat is walled, so the Claude lane carried it as an authorised override. Kiro wrote the ruling. In Part 3 the conductor ran the gates and commits, and wrote this ledger. A Sonnet worker wrote both fixes and the `phase0_integrity_e2e.rs` move, and a Haiku worker added one semicolon `cargo fmt` asked for.
 
 ## Departures and their rulings
-| # | Departure | Ruling |
-|---|---|---|
-| 1 | V3 Effects amounts and Apply tiles on, shapes and colours off | Stands, contract moved |
-| 2 | Auto Contrast and Auto Color off on V3 and V2 | Stands. `kept_pixels` deferred to P4-I9's known-gaps ledger |
-| 3 | Harness methods, first batch | Stands. `apply_crop` is the exception; P4-I4 owns a drag-driven crop test |
-| 4 | Multi-kind lightbox failure uses `land`'s Retry wording | Stands |
-| 5 | Library undo, redo and rotate offered, refuse when fired | Stands. "Off" means "writes nothing" |
-| 6 | `Ok(V1)` arm prints a fixed sentence | Stands |
-| 7 | Flagged V2 or V3 names the journal | Stands |
-| 8 | Harness methods, second batch | Stands |
-| 9 | Reverse staleness | Defect. Fixed here |
+- Stand as built, contract moved: item 1, V3 Effects amounts and Apply tiles on with shapes and colours off; item 4, the multi-kind lightbox failure uses `land`'s Retry wording; item 6, the `Ok(V1)` arm's fixed sentence; item 7, flagged V2 or V3 names the journal; item 8, the second Harness batch.
+- Item 2: Auto Contrast and Auto Color stay off on V3 and V2, and `kept_pixels` goes to P4-I9's known-gaps ledger. Item 3: the first Harness batch stands, and P4-I4 owns a drag-driven crop test for the `apply_crop` exception.
+- Item 5: library undo, redo and rotate are offered and refuse when fired, and "off" means "writes nothing".
+- Item 9: reverse staleness is a defect, fixed here.
 
 Part 3 departures, not covered by the ruling:
 - `phase0_integrity_e2e.rs` assumed a RAW opens as V2, so its RAW helpers moved to V3 at the same strength. The three `row_0_4_*_reopen_v2_*` names are now stale, and renaming them is left to a later commit.
@@ -50,16 +43,15 @@ The gates ran before the commit. All four blob hashes were taken on the tree and
 - **Workspace, not one command.** `cargo test --workspace --no-fail-fast` was stopped at the 2-hour limit during `tiff_family`, at 63 result lines, 1125 passed, 0 failed, 40 ignored. The unreached binaries ran as separate commands, each exit 0: five named `--test` targets (21), three lib targets (245), `fotella-legacy` lib (6), and `--doc` (5, 19 lines). The union is 91 result lines, 1402 passed, 0 failed, 40 ignored, which equals Part 2's 1389 plus these 13 tests.
 - **Option B's checks.** `load_record` on a RAW name with no sidecar and no RAW route: empty V3, passes. Unedited RAW export: before, on `7d8b79d`, `len=1403846 fnv1a64=0f95de1981ee0c6d`; after, the same values, equal to the saved-empty-V2 control.
 
-Two gate chains were killed by the harness limits and their partial output is not counted, apart from the workspace run's completed lines above. No space or IO failure occurred; free space was 38 GiB, 91 percent used.
+The harness stopped three commands at its limits: a 20-minute gate chain, a 2-hour gate chain and the workspace run. Only the workspace run's completed lines are counted, and the other two gates ran again. No space or IO failure occurred; free space was 38 GiB, 91 percent used.
 
 ## Left open
 - **Option B's thumbnail half** belongs to P4-I3, and `P4-I2b` still deletes the deref and its two tests.
 - **Corpus rows:** the DNG and RAF RAW rows need `FOTELLA_RAW_CORPUS` and were not run, so their move to V3 is unexercised. Only CR2 ran.
 - **Read, not tested:** `is_empty` counts ops only, so a clean V1 RAW with empty ops and a non-empty journal or redo section still promotes, and its history would not survive a V3 save. A flagged, empty RAW exports through `raw_record` as an empty V3, untested.
 - **Ruling falsifiers not added here.** Item 1's undo, redo and discard shape case; item 2's Auto tile Harness case; item 4's two-kind refused-save case and item 6's mutation. A search of the two earlier P4-I2 test files found no `AutoContrast`, `were not kept` or `Retry or Discard` text, so items 2 and 4 are open as far as that search reaches. Item 8's caller count runs at P4-I9.
-- **Part 3 had no mutation pass.** Its evidence is the test-first failure above. The planning advisor call returned an overload error in all three parts, so no plan was reviewed before building.
-- **Part 1, unproven:** no test observes a thumbnail drained, and flagged export is untested. V2 and V3 lightbox export stays off.
-- **Part 2, unproven:** no menu was clicked; tests assert `history_offered` and `rotate_offered`. Stage `mouse_area` wiring was read, not run. Text pixels ran with the host's font, and the stage comparison has no resample case.
+- **Part 3 had no mutation pass.** Its evidence is the test-first failure above. The planning advisor call returned an overload error in Parts 1 and 2 and in this lane, so those plans went unreviewed before building.
+- **Unproven from Parts 1 and 2:** no test observes a thumbnail drained, and flagged export is untested. V2 and V3 lightbox export stays off. no menu was clicked; tests assert `history_offered` and `rotate_offered`. Stage `mouse_area` wiring was read, not run. Text pixels ran with the host's font, and the stage comparison has no resample case.
 - Same-format conflict: a V1 file changed to different V1 content after `focus` still writes the stale stack, handed to the Synch transport layer by the ruling. Linux and Windows did not run this increment.
 - Housekeeping for the conductor: `stash@{0}` from Part 1 and the mutation scratch tree remain.
 
