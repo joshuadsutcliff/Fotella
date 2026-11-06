@@ -55,6 +55,7 @@ fn through_pipeline(
         Some(edits.clone() as Arc<dyn EditStore>),
         EDGE,
         WORKERS,
+        None,
         tx,
     );
     let all: Vec<usize> = (0..PHOTOS).collect();

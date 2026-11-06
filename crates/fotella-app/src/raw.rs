@@ -600,6 +600,7 @@ mod tests {
             Some(edit_store.clone()),
             gallery::THUMB_EDGE,
             1,
+            Some(governor.clone()),
             tx,
         );
         pipeline.request(&[0], 0..1);

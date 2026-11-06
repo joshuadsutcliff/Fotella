@@ -471,6 +471,14 @@ impl SidecarEdits {
 }
 
 impl EditStore for SidecarEdits {
+    fn record_hash(&self, photo: &Path) -> Option<u64> {
+        let (dir, _) = locate(photo).ok()?;
+        let slot = self.slot(&dir);
+        let mut entry = slot.lock().unwrap_or_else(|e| e.into_inner());
+        self.current(&dir, &mut entry).ok()?;
+        entry.as_ref().map(|e| e.hash)
+    }
+
     fn load(&self, photo: &Path) -> Result<EditStack, String> {
         let (dir, name) = locate(photo)?;
         let slot = self.slot(&dir);
@@ -1062,6 +1070,24 @@ mod tests {
         assert_eq!(store.parses(), 2);
         std::fs::remove_file(dir.join(FOTELLA_SIDECAR)).unwrap();
         assert!(store.load(&paths[0]).unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn record_hash_reads_the_current_sidecar_and_returns_none_when_missing() {
+        let dir = tempdir("record-hash");
+        let p = photo(&dir, "a.png");
+        let path = dir.join(FOTELLA_SIDECAR);
+        let store = SidecarEdits::new();
+        assert_eq!(store.record_hash(&p), None);
+
+        let first = b"[a.png]\ncaption=first\n";
+        std::fs::write(&path, first).unwrap();
+        assert_eq!(store.record_hash(&p), Some(content_hash(first)));
+
+        let outside = b"[a.png]\ncaption=outside\n";
+        std::fs::write(&path, outside).unwrap();
+        assert_eq!(store.record_hash(&p), Some(content_hash(outside)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

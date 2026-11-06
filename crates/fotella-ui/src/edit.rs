@@ -28,6 +28,11 @@ pub enum MetadataChoice {
 /// commits an edit, so they must be a small file read or write. `export`
 /// decodes and renders at full resolution and runs on its own thread.
 pub trait EditStore: Send + Sync + 'static {
+    /// Hash of the complete current record file for `photo`, if readable.
+    /// Stores without a record-file hash can leave the default in place.
+    fn record_hash(&self, _photo: &Path) -> Option<u64> {
+        None
+    }
     /// The stored stack for `photo`, with its undo journal, or an empty stack
     /// if the photo has never been edited.
     fn load(&self, photo: &Path) -> Result<EditStack, String>;

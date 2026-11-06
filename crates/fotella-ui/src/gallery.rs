@@ -2126,6 +2126,7 @@ impl Gallery {
             Some(config.edits.clone()),
             THUMB_EDGE,
             config.workers,
+            config.display.as_ref().map(|d| d.governor.clone()),
             tx,
         );
         let n = config.entries.len();
@@ -2341,6 +2342,7 @@ impl Gallery {
             Some(self.config.edits.clone()),
             THUMB_EDGE,
             self.config.workers,
+            self.config.display.as_ref().map(|d| d.governor.clone()),
             tx,
         );
         self.results = rx;
@@ -4474,6 +4476,7 @@ impl Gallery {
     /// edit stack. A thumbnail still in flight is left to land: it reads the
     /// stack when it renders.
     fn drop_thumb(&mut self, i: usize) {
+        self.pipeline.forget_rendered(i);
         if matches!(self.slots[i], Slot::Ready(_)) {
             self.ready -= 1;
         }

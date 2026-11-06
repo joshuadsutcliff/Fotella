@@ -245,6 +245,9 @@ impl Failing {
 }
 
 impl EditStore for Failing {
+    fn record_hash(&self, photo: &Path) -> Option<u64> {
+        self.inner.record_hash(photo)
+    }
     fn load(&self, photo: &Path) -> Result<EditStack, String> {
         self.inner.load(photo)
     }

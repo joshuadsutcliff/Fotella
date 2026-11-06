@@ -13,7 +13,9 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::SystemTime;
 
+use fotella_core::{MemoryGovernor, MemoryLease, PressureRelief};
 use iced::futures::channel::mpsc::UnboundedSender;
 
 use crate::edit::EditStore;
@@ -143,6 +145,86 @@ struct Queue {
 struct Shared {
     queue: Mutex<Queue>,
     wake: Condvar,
+    rendered: Arc<RenderedCache>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct RenderKey {
+    path: PathBuf,
+    modified: SystemTime,
+    len: u64,
+    edge: u32,
+    version: u32,
+    hash: u64,
+}
+
+struct CacheEntry {
+    key: RenderKey,
+    decoded: Decoded,
+    _lease: MemoryLease,
+}
+
+struct RenderedCache {
+    governor: Option<MemoryGovernor>,
+    // Oldest first, newest last.
+    entries: Mutex<Vec<CacheEntry>>,
+}
+
+impl RenderedCache {
+    fn get(&self, key: &RenderKey) -> Option<Decoded> {
+        let mut entries = self.entries.lock().unwrap();
+        let index = entries.iter().position(|entry| &entry.key == key)?;
+        let entry = entries.remove(index);
+        let decoded = entry.decoded.clone();
+        entries.push(entry);
+        Some(decoded)
+    }
+
+    fn insert(&self, key: RenderKey, decoded: &Decoded) {
+        let Some(governor) = &self.governor else {
+            return;
+        };
+        let bytes = decoded.rgba.len() as u64;
+        let mut entries = self.entries.lock().unwrap();
+        let ceiling = governor.thumbnail_share_bytes();
+        entries.retain(|entry| entry.key != key);
+        let mut used: u64 = entries
+            .iter()
+            .map(|entry| entry.decoded.rgba.len() as u64)
+            .sum();
+        while !entries.is_empty() && used.saturating_add(bytes) > ceiling {
+            used -= entries.remove(0).decoded.rgba.len() as u64;
+        }
+        if bytes > ceiling {
+            return;
+        }
+        if let Ok(lease) = governor.try_acquire_thumbnail(bytes) {
+            entries.push(CacheEntry {
+                key,
+                decoded: decoded.clone(),
+                _lease: lease,
+            });
+        }
+    }
+
+    fn forget(&self, path: &Path) {
+        self.entries
+            .lock()
+            .unwrap()
+            .retain(|entry| entry.key.path != path);
+    }
+}
+
+impl PressureRelief for RenderedCache {
+    fn relieve(&self) -> u64 {
+        let mut entries = self.entries.lock().unwrap();
+        let bytes = entries
+            .iter()
+            .map(|entry| entry.decoded.rgba.len() as u64)
+            .sum();
+        entries.clear();
+        bytes
+    }
 }
 
 /// A pool of decode threads fed from a most-recent-first stack. The pool
@@ -165,8 +247,17 @@ impl Pipeline {
         edits: Option<Arc<dyn EditStore>>,
         max_edge: u32,
         workers: usize,
+        governor: Option<MemoryGovernor>,
         tx: UnboundedSender<Loaded>,
     ) -> Pipeline {
+        let rendered = Arc::new(RenderedCache {
+            governor: governor.clone(),
+            entries: Mutex::new(Vec::new()),
+        });
+        if let Some(governor) = governor {
+            let relief: Arc<dyn PressureRelief> = rendered.clone();
+            governor.register_relief(&relief);
+        }
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue {
                 stack: Vec::new(),
@@ -177,6 +268,7 @@ impl Pipeline {
                 spawned: 0,
             }),
             wake: Condvar::new(),
+            rendered,
         });
         let p = Pipeline {
             shared,
@@ -252,6 +344,13 @@ impl Pipeline {
         self.paths.read().unwrap().get(index).cloned()
     }
 
+    /// Release cached renders for this entry's current path.
+    pub fn forget_rendered(&self, index: usize) {
+        if let Some(path) = self.path(index) {
+            self.shared.rendered.forget(&path);
+        }
+    }
+
     /// Requests still waiting for a worker.
     pub fn queued(&self) -> usize {
         self.shared.queue.lock().unwrap().stack.len()
@@ -265,30 +364,67 @@ impl Drop for Pipeline {
     }
 }
 
-/// The thumbnail as the photo's edit stack leaves it, through the same
-/// render as export. The rendered thumbnail is never cached, because a stack
-/// changes without the file, and the stack is loaded from the store on every
-/// call; a store may cache the sidecar parse behind that. A stack that will not
-/// load, or an empty one, leaves the raw decode.
-fn render_edits(edits: Option<&dyn EditStore>, path: &Path, d: Decoded) -> Decoded {
-    let Some(stack) = edits
-        .and_then(|e| e.load(path).ok())
-        .filter(|s| !s.is_empty())
-    else {
+/// Render the stored record over the loader's pixels, caching float renders.
+fn render_edits(
+    cache: &RenderedCache,
+    edits: Option<&dyn EditStore>,
+    path: &Path,
+    edge: u32,
+    d: Decoded,
+) -> Decoded {
+    let Some(edits) = edits else { return d };
+    let hash = edits.record_hash(path);
+    let Ok(record) = edits.load_record(path) else {
         return d;
     };
-    let (width, height, rgba) = fotella_edit::apply(
-        &stack,
-        d.width,
-        d.height,
-        &d.rgba,
-        fotella_edit::source_fingerprint(path).unwrap_or(0),
-    );
-    Decoded {
-        width,
-        height,
-        rgba,
-        source: d.source,
+    let source_id = || fotella_edit::source_fingerprint(path).unwrap_or(0);
+    match &record {
+        fotella_edit::StackRecord::V1(stack) => {
+            if stack.is_empty() {
+                return d;
+            }
+            let (width, height, rgba) =
+                fotella_edit::apply(stack, d.width, d.height, &d.rgba, source_id());
+            Decoded {
+                width,
+                height,
+                rgba,
+                source: d.source,
+            }
+        }
+        fotella_edit::StackRecord::V2(stack) if stack.is_empty() => d,
+        fotella_edit::StackRecord::V3(stack) if stack.is_empty() => d,
+        _ => {
+            let key = hash.and_then(|hash| {
+                let meta = std::fs::metadata(path).ok()?;
+                Some(RenderKey {
+                    path: path.to_owned(),
+                    modified: meta.modified().ok()?,
+                    len: meta.len(),
+                    edge,
+                    version: record.render_version().as_u32(),
+                    hash,
+                })
+            });
+            if let Some(hit) = key.as_ref().and_then(|key| cache.get(key)) {
+                return hit;
+            }
+            let Ok(fotella_edit::Rendered::Float(image)) =
+                fotella_edit::render(&record, d.width, d.height, &d.rgba, source_id())
+            else {
+                return d;
+            };
+            let rendered = Decoded {
+                width: image.width(),
+                height: image.height(),
+                rgba: image.to_srgb8(),
+                source: d.source,
+            };
+            if let Some(key) = key {
+                cache.insert(key, &rendered);
+            }
+            rendered
+        }
     }
 }
 
@@ -326,7 +462,10 @@ fn work(
             // A decode can take long enough for the user to scroll past; a
             // render for a photo nobody will see is skipped.
             if shared.queue.lock().unwrap().window.contains(&index) {
-                Loaded::Done(index, decoded.map(|d| render_edits(edits, &path, d)))
+                Loaded::Done(
+                    index,
+                    decoded.map(|d| render_edits(&shared.rendered, edits, &path, max_edge, d)),
+                )
             } else {
                 Loaded::Skipped(index)
             }
@@ -339,6 +478,10 @@ fn work(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../fotella-edit/tests/support/non_flat.rs"]
+mod non_flat;
 
 #[cfg(test)]
 mod tests {
@@ -381,7 +524,7 @@ mod tests {
     #[test]
     fn every_request_gets_exactly_one_answer_and_errors_are_reported() {
         let (tx, mut rx) = mpsc::unbounded();
-        let p = Pipeline::new(paths(20), Arc::new(Fake), None, 8, 4, tx);
+        let p = Pipeline::new(paths(20), Arc::new(Fake), None, 8, 4, None, tx);
         let items: Vec<usize> = (0..20).collect();
         p.request(&items, 0..20);
         let got = collect(&mut rx, 20);
@@ -410,7 +553,7 @@ mod tests {
     fn items_outside_the_window_are_skipped_not_decoded() {
         let (tx, mut rx) = mpsc::unbounded();
         // Queue before any worker exists so the window change is seen first.
-        let p = Pipeline::new(paths(10), Arc::new(Fake), None, 8, 1, tx);
+        let p = Pipeline::new(paths(10), Arc::new(Fake), None, 8, 1, None, tx);
         {
             let mut q = p.shared.queue.lock().unwrap();
             q.stack.extend([0, 1, 2, 7, 8]);
@@ -432,7 +575,7 @@ mod tests {
     #[test]
     fn newest_request_is_served_first() {
         let (tx, mut rx) = mpsc::unbounded();
-        let p = Pipeline::new(paths(10), Arc::new(Fake), None, 8, 1, tx);
+        let p = Pipeline::new(paths(10), Arc::new(Fake), None, 8, 1, None, tx);
         {
             let mut q = p.shared.queue.lock().unwrap();
             q.window = 0..10;
@@ -465,7 +608,7 @@ mod tests {
     #[test]
     fn the_pool_resizes_while_running_and_keeps_every_request() {
         let (tx, mut rx) = mpsc::unbounded();
-        let p = Pipeline::new(paths(40), Arc::new(Fake), None, 8, 4, tx);
+        let p = Pipeline::new(paths(40), Arc::new(Fake), None, 8, 4, None, tx);
         assert_eq!(p.workers(), (4, 4));
         p.set_workers(1);
         assert_eq!(p.workers().0, 1);
@@ -535,7 +678,7 @@ mod tests {
 
         let (tx, mut rx) = mpsc::unbounded();
         let store: Arc<dyn EditStore> = Arc::new(Stored(stack));
-        let p = Pipeline::new(paths(1), Arc::new(Gradient), Some(store), 8, 1, tx);
+        let p = Pipeline::new(paths(1), Arc::new(Gradient), Some(store), 8, 1, None, tx);
         p.request(&[0], 0..1);
         match collect(&mut rx, 1).remove(0) {
             Loaded::Done(0, Ok(d)) => {
@@ -544,6 +687,173 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    struct Versioned {
+        record: Mutex<fotella_edit::StackRecord>,
+        hash: std::sync::atomic::AtomicU64,
+    }
+    impl EditStore for Versioned {
+        fn load(&self, _: &Path) -> Result<EditStack, String> {
+            Err("V1 unavailable".into())
+        }
+        fn load_record(&self, _: &Path) -> Result<fotella_edit::StackRecord, String> {
+            Ok(self.record.lock().unwrap().clone())
+        }
+        fn record_hash(&self, _: &Path) -> Option<u64> {
+            Some(self.hash.load(std::sync::atomic::Ordering::SeqCst))
+        }
+        fn save(&self, _: &Path, _: &EditStack) -> Result<(), String> {
+            Ok(())
+        }
+        fn export(&self, _: &Path, _: &EditStack, _: MetadataChoice) -> Result<PathBuf, String> {
+            Err("unused".into())
+        }
+    }
+
+    fn float_record(version: u32, saturation: f32) -> fotella_edit::StackRecord {
+        let ops = [Op::Saturation(saturation)];
+        if version == 2 {
+            fotella_edit::StackRecord::V2(fotella_edit::FloatStack::from_ops(ops).unwrap())
+        } else {
+            fotella_edit::StackRecord::V3(fotella_edit::FinalCropStack::from_ops(ops).unwrap())
+        }
+    }
+
+    fn cache(governor: Option<MemoryGovernor>) -> RenderedCache {
+        RenderedCache {
+            governor,
+            entries: Mutex::new(Vec::new()),
+        }
+    }
+
+    #[test]
+    fn float_versions_render_pixels_and_empty_raw_record_preserves_decode() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let mut raw = Gradient.load(&path, 8).unwrap();
+        raw.source = Some(Arc::new(SourceDecode {
+            run: 3,
+            detail: "source".into(),
+        }));
+        for version in [2, 3] {
+            let record = float_record(version, 0.0);
+            let store = Versioned {
+                record: Mutex::new(record.clone()),
+                hash: 1.into(),
+            };
+            let fotella_edit::Rendered::Float(reference) = fotella_edit::render(
+                &record,
+                raw.width,
+                raw.height,
+                &raw.rgba,
+                fotella_edit::source_fingerprint(&path).unwrap_or(0),
+            )
+            .unwrap() else {
+                panic!("float expected")
+            };
+            let expected = reference.to_srgb8();
+            non_flat::assert_non_flat(&expected, reference.width(), reference.height(), 0.04);
+            non_flat::assert_shift_fails(
+                &expected,
+                reference.width(),
+                reference.height(),
+                |a, b| a == b,
+            );
+            let actual = render_edits(&cache(None), Some(&store), &path, 8, raw.clone());
+            assert_eq!(actual.rgba, expected);
+            assert_eq!(actual.source, raw.source);
+            assert_ne!(actual.rgba, raw.rgba);
+        }
+        let store = Versioned {
+            record: Mutex::new(fotella_edit::StackRecord::V3(
+                fotella_edit::FinalCropStack::default(),
+            )),
+            hash: 1.into(),
+        };
+        let actual = render_edits(
+            &cache(Some(MemoryGovernor::new(1024).unwrap())),
+            Some(&store),
+            &path,
+            8,
+            raw.clone(),
+        );
+        assert_eq!(actual.rgba, raw.rgba);
+        assert_eq!(actual.source, raw.source);
+    }
+
+    #[test]
+    fn cache_hash_version_edge_and_forget_control_reuse() {
+        use std::sync::atomic::Ordering;
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let store = Versioned {
+            record: Mutex::new(float_record(2, 0.0)),
+            hash: 1.into(),
+        };
+        let governed = cache(Some(MemoryGovernor::new(4096).unwrap()));
+        let raw = Gradient.load(&path, 8).unwrap();
+        let first = render_edits(&governed, Some(&store), &path, 8, raw.clone());
+        let mut other = raw.clone();
+        other.rgba.fill(0);
+        assert_eq!(
+            render_edits(&governed, Some(&store), &path, 8, other.clone()).rgba,
+            first.rgba
+        );
+        store.hash.store(2, Ordering::SeqCst);
+        assert_ne!(
+            render_edits(&governed, Some(&store), &path, 8, other.clone()).rgba,
+            first.rgba
+        );
+        assert_eq!(governed.entries.lock().unwrap().len(), 2);
+        *store.record.lock().unwrap() = float_record(3, 0.0);
+        render_edits(&governed, Some(&store), &path, 8, raw.clone());
+        render_edits(&governed, Some(&store), &path, 9, raw.clone());
+        assert_eq!(governed.entries.lock().unwrap().len(), 4);
+        governed.forget(&path);
+        assert!(governed.entries.lock().unwrap().is_empty());
+        let ungoverned = cache(None);
+        render_edits(&ungoverned, Some(&store), &path, 8, raw);
+        assert!(ungoverned.entries.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cache_evicts_lru_obeys_ceiling_and_relieves_pressure() {
+        let governor = MemoryGovernor::new(1024).unwrap();
+        let cache = Arc::new(cache(Some(governor.clone())));
+        let relief: Arc<dyn PressureRelief> = cache.clone();
+        governor.register_relief(&relief);
+        let decoded = Gradient.load(Path::new("p"), 8).unwrap();
+        let key = |n| RenderKey {
+            path: format!("p{n}").into(),
+            modified: SystemTime::UNIX_EPOCH,
+            len: 1,
+            edge: 8,
+            version: 2,
+            hash: 1,
+        };
+        cache.insert(key(1), &decoded);
+        cache.insert(key(2), &decoded);
+        assert!(cache.get(&key(1)).is_some());
+        cache.insert(key(3), &decoded);
+        assert!(cache.get(&key(2)).is_none());
+        assert!(cache.get(&key(1)).is_some());
+        let mut changed = key(1);
+        changed.len += 1;
+        assert!(cache.get(&changed).is_none());
+        changed = key(1);
+        changed.modified += std::time::Duration::from_secs(1);
+        assert!(cache.get(&changed).is_none());
+        assert!(cache.get(&key(4)).is_none());
+        assert_eq!(governor.relieve_pressure(), 128);
+        assert!(cache.entries.lock().unwrap().is_empty());
+        assert_eq!(governor.snapshot().active_bytes, 0);
+        let held = governor.try_acquire_thumbnail(128).unwrap();
+        cache.insert(key(1), &decoded);
+        assert!(cache.entries.lock().unwrap().is_empty());
+        drop(held);
+        governor.set_budget_bytes(512).unwrap();
+        cache.insert(key(1), &decoded);
+        cache.insert(key(2), &decoded);
+        assert!(cache.get(&key(1)).is_none());
     }
 
     /// Blocks inside `load` until the test lets it go.
@@ -571,7 +881,7 @@ mod tests {
         stack.set(Op::Saturation(0.0)).unwrap();
         let (tx, mut rx) = mpsc::unbounded();
         let store: Arc<dyn EditStore> = Arc::new(Stored(stack));
-        let p = Pipeline::new(paths(10), Arc::new(gated), Some(store), 8, 1, tx);
+        let p = Pipeline::new(paths(10), Arc::new(gated), Some(store), 8, 1, None, tx);
         p.request(&[0], 0..1);
         drx.recv().unwrap();
         // The user scrolls away while the decode is running.
