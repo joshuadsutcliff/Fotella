@@ -1,0 +1,27 @@
+{
+  "host": "plex",
+  "os": "Ubuntu 24.04.4 LTS",
+  "account": "josh",
+  "session_type": "ssh",
+  "queue": "fotella-hold",
+  "queue_kind": "virtual",
+  "nonce": "fotella-i0a-linux-20261106-1",
+  "job_id": "fotella-hold-2",
+  "submitted_utc": "2026-11-06T23:18:18Z",
+  "outcome": "acknowledged",
+  "invocation": "lp -d fotella-hold -t <nonce> -n 1 base.pdf",
+  "lookup": "lpstat -W not-completed -o fotella-hold listed fotella-hold-2 by id and no title. IPP Get-Jobs with requesting-user-name and my-jobs returned job-name = nonce, job-id 2, job-state pending. Queue read-back: disabled since 2026-11-05. After cancel fotella-hold-2 (spike cleanup) lpstat -W completed -o listed it and IPP which-jobs=completed gave job-state canceled. lpq is absent on this host (cups-bsd not installed).",
+  "tool_versions": {
+    "cups": "2.4.7-1.2ubuntu7.14",
+    "pypdfium2": "5.15.0",
+    "pdfium": "159.0.8146.0"
+  },
+  "artifact": {
+    "name": "base.pdf",
+    "producer": "sips",
+    "bytes": 62091,
+    "sha256": "b4e7742836a2e98a0231ea57eaa6939678245602d30e38680d7ee64e1264414d",
+    "committed": false
+  },
+  "limit": "The queue is disabled, so no job reached a device and no job reached the completed state by printing."
+}
