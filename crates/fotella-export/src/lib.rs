@@ -2450,6 +2450,9 @@ fn find_png_chunk(png: &[u8], wanted: &[u8; 4]) -> Option<usize> {
 }
 
 #[cfg(test)]
+mod publish_faults;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

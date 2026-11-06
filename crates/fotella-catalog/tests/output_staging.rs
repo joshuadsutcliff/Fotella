@@ -135,3 +135,175 @@ fn a_non_grammar_part_name_keeps_today_behaviour() {
     let a = admit(&p).expect("control is admitted today");
     assert_eq!(a.extension, "jpg");
 }
+
+// ---------------------------------------------------------------------------
+// The real stage, seen from inside the publisher at every checkpoint.
+// ---------------------------------------------------------------------------
+
+use std::cell::{Cell, RefCell};
+
+use fotella_catalog::{RootWatchState, WatchService};
+use fotella_core::durable::{
+    is_output_staging_name, publish_new_verified_with, PublishCheckpoint, PublishError,
+    PublishHooks,
+};
+use fotella_core::{CancelToken, MemoryGovernor};
+
+const ALL_CHECKPOINTS: [PublishCheckpoint; 7] = [
+    PublishCheckpoint::Created,
+    PublishCheckpoint::Written,
+    PublishCheckpoint::Flushed,
+    PublishCheckpoint::Verified,
+    PublishCheckpoint::Validated,
+    PublishCheckpoint::BeforeRename,
+    PublishCheckpoint::Renamed,
+];
+
+fn scan_names(dir: &Path) -> Vec<String> {
+    Scanner::with_defaults()
+        .scan(dir)
+        .unwrap()
+        .iter()
+        .map(|p| p.path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// For each checkpoint, from inside the hook with the real stage path: the
+/// stage is invisible to `admit`, `watch_admits`, a scan and the translator.
+/// At `Renamed` the final file is admitted by a scan, so the same probe fails
+/// when something is visible.
+#[test]
+fn the_real_stage_is_invisible_at_every_checkpoint() {
+    for target in ALL_CHECKPOINTS {
+        let (_base, root, mut translator) = root_and_translator();
+        let dest = root.path.join("out.jpg");
+        let probed = Cell::new(false);
+        let mut seen_stage: Option<PathBuf> = None;
+        let hooks = PublishHooks {
+            at: Box::new(|cp, stage| {
+                if cp != target {
+                    return None;
+                }
+                probed.set(true);
+                let name = stage.file_name().unwrap().to_string_lossy().into_owned();
+                if cp == PublishCheckpoint::Renamed {
+                    // The stage is gone and the final file is real.
+                    assert!(!stage.exists(), "{cp:?}: the stage is still there");
+                    assert!(admit(&dest).is_some(), "{cp:?}: final not admitted");
+                    assert!(
+                        scan_names(&root.path).iter().any(|n| n == "out.jpg"),
+                        "{cp:?}: a scan missed the final file"
+                    );
+                    return None;
+                }
+                assert!(is_output_staging_name(&name), "{cp:?}: {name}");
+                assert!(stage.exists(), "{cp:?}: no stage on disk");
+                assert!(admit(stage).is_none(), "{cp:?}: admit took the stage");
+                assert!(
+                    watch_admits(stage).is_none(),
+                    "{cp:?}: watch_admits took the stage"
+                );
+                let names = scan_names(&root.path);
+                assert!(!names.contains(&name), "{cp:?}: scan returned {names:?}");
+                let now = Instant::now();
+                translator.feed(Ok(ev(EventKind::Create(CreateKind::File), stage)), now);
+                translator.feed(
+                    Ok(ev(
+                        EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+                        stage,
+                    )),
+                    now,
+                );
+                translator.feed(Ok(ev(EventKind::Remove(RemoveKind::File), stage)), now);
+                let got = translator.take_ready(now + fotella_catalog::RENAME_PAIR_WINDOW);
+                assert_eq!(got, vec![], "{cp:?}: events escaped for the stage");
+                seen_stage = Some(stage.to_path_buf());
+                None
+            }),
+            ..PublishHooks::none()
+        };
+        let governor = MemoryGovernor::new(64 << 20).unwrap();
+        let published = publish_new_verified_with(
+            &dest,
+            7,
+            &governor,
+            &CancelToken::new(),
+            |w| {
+                use std::io::Write;
+                w.write_all(JPEG)?;
+                Ok::<_, io::Error>(())
+            },
+            |_| Ok(()),
+            hooks,
+        )
+        .unwrap_or_else(|e: PublishError<io::Error>| panic!("{target:?}: {e}"));
+        assert!(probed.get(), "{target:?} never fired");
+        assert_eq!(std::fs::read(&published.path).unwrap(), JPEG);
+        if target != PublishCheckpoint::Renamed {
+            assert!(seen_stage.is_some(), "{target:?}: no stage seen");
+        }
+    }
+}
+
+/// A real watcher on a root while a publish pauses at each step: the only
+/// events are for the final name, and the final name does arrive.
+#[test]
+fn real_watcher_sees_only_the_final_name_of_a_publish() {
+    let (_base, root, _t) = root_and_translator();
+    let mut service = WatchService::new(ScanOptions::library_default());
+    service.start(root.clone()).unwrap();
+    let deadline = Instant::now() + std::time::Duration::from_secs(30);
+    while service.state(&root.id) != Some(RootWatchState::Watching) {
+        assert!(Instant::now() < deadline, "never reached Watching");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // FSEvents can replay what just happened here; give it a moment to pass.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    let dest = root.path.join("out.jpg");
+    let hooks = PublishHooks {
+        at: Box::new(|_, _| {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            None
+        }),
+        ..PublishHooks::none()
+    };
+    let events = RefCell::new(Vec::new());
+    publish_new_verified_with(
+        &dest,
+        7,
+        &MemoryGovernor::new(64 << 20).unwrap(),
+        &CancelToken::new(),
+        |w| {
+            use std::io::Write;
+            w.write_all(JPEG)?;
+            Ok::<_, io::Error>(())
+        },
+        |_| Ok(()),
+        hooks,
+    )
+    .unwrap();
+    let end = Instant::now() + std::time::Duration::from_secs(3);
+    while Instant::now() < end {
+        if let Some(e) = service.recv_timeout(std::time::Duration::from_millis(100)) {
+            events.borrow_mut().push(e.kind);
+        }
+    }
+    let events = events.into_inner();
+    let mut saw_final = false;
+    for kind in &events {
+        match kind {
+            WatchKind::Created { path }
+            | WatchKind::Modified { path }
+            // The rename into place reaches the watcher as an unpaired target,
+            // because the stage name is dropped by the filter.
+            | WatchKind::RenamedTo { path } => {
+                assert_eq!(*path, dest, "an event for another name: {events:?}");
+                saw_final = true;
+            }
+            other => panic!("unexpected watch event {other:?} in {events:?}"),
+        }
+    }
+    assert!(saw_final, "no event for the final name: {events:?}");
+    service.stop(&root.id);
+}
