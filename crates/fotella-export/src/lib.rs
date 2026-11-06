@@ -14,9 +14,13 @@ use std::fmt;
 use std::fs::OpenOptions;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use flate2::read::ZlibDecoder;
-use fotella_core::{MemoryError, MemoryGovernor, MemoryKind};
+use fotella_core::durable::{
+    publish_new_verified, Durability, PublishError, PUBLISH_SCRATCH_BYTES,
+};
+use fotella_core::{CancelToken, MemoryError, MemoryGovernor, MemoryKind};
 use fotella_image::{
     BuiltinProfile, ColourError, LinearImage, Profile, ProfileInfo, SourceColour, TiledImage,
     TiledImageError, Transform,
@@ -108,6 +112,10 @@ pub struct ColourRecord {
     pub export_space: ProfileInfo,
     /// Whether pixel values went through a colour conversion on the way out.
     pub converted: bool,
+    /// Whether the folder entry for the published file was confirmed on disk.
+    /// A published file whose directory sync failed still exists, so that
+    /// case is reported here as `Unconfirmed` and is not an export error.
+    pub durability: Durability,
 }
 
 /// A recoverable export failure.
@@ -215,6 +223,32 @@ pub enum ExportError {
         /// Underlying governor error.
         source: MemoryError,
     },
+    /// The file as the device holds it differed from the bytes written, or
+    /// could not be read back. Nothing was published.
+    Verify {
+        /// Destination the export was publishing.
+        path: PathBuf,
+        /// What differed or failed.
+        reason: String,
+    },
+    /// The staged file did not parse as a complete image of the expected
+    /// size. Nothing was published.
+    Validate {
+        /// Destination the export was publishing.
+        path: PathBuf,
+        /// What the validator found.
+        reason: String,
+    },
+    /// The volume cannot rename a file into place without replacing what is
+    /// there, so nothing was written.
+    NoExclusiveRename {
+        /// Destination the export was publishing.
+        path: PathBuf,
+        /// Underlying filesystem error.
+        source: std::io::Error,
+    },
+    /// The export was cancelled before it published.
+    Cancelled,
 }
 
 impl fmt::Display for ExportError {
@@ -271,6 +305,18 @@ impl fmt::Display for ExportError {
             Self::Io { path, source } => write!(f, "writing {}: {source}", path.display()),
             Self::Tiled { source } => write!(f, "reading tiled export source: {source}"),
             Self::Memory { source } => write!(f, "memory governor refused export: {source}"),
+            Self::Verify { path, reason } => {
+                write!(f, "verifying {}: {reason}", path.display())
+            }
+            Self::Validate { path, reason } => {
+                write!(f, "{} failed validation: {reason}", path.display())
+            }
+            Self::NoExclusiveRename { path, source } => write!(
+                f,
+                "the volume holding {} cannot publish a file without overwriting an existing one, so nothing was written: {source}",
+                path.display()
+            ),
+            Self::Cancelled => write!(f, "the export was cancelled"),
         }
     }
 }
@@ -284,6 +330,7 @@ impl Error for ExportError {
             Self::IccProfile { source, .. } | Self::ColourConvert { source } => Some(source),
             Self::Tiled { source } => Some(source),
             Self::Memory { source } => Some(source),
+            Self::NoExclusiveRename { source, .. } => Some(source),
             Self::InvalidBufferLength { .. }
             | Self::DestinationExists { .. }
             | Self::XmpRead { .. }
@@ -291,7 +338,10 @@ impl Error for ExportError {
             | Self::IccRead { .. }
             | Self::IccEncode { .. }
             | Self::IptcRead { .. }
-            | Self::IptcEncode { .. } => None,
+            | Self::IptcEncode { .. }
+            | Self::Verify { .. }
+            | Self::Validate { .. }
+            | Self::Cancelled => None,
         }
     }
 }
@@ -306,6 +356,46 @@ impl From<MemoryError> for ExportError {
     fn from(source: MemoryError) -> Self {
         Self::Memory { source }
     }
+}
+
+/// Map the publisher's failure onto the export's own error kinds. A failure
+/// of the writer closure already is an `ExportError` and passes through.
+fn publish_error(path: &Path, error: PublishError<ExportError>) -> ExportError {
+    let io = |source| ExportError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    match error {
+        PublishError::DestinationExists(_) => ExportError::DestinationExists {
+            path: path.to_owned(),
+        },
+        PublishError::Write(e) => e,
+        PublishError::Flush(e) | PublishError::Publish(e) | PublishError::Stage(e) => io(e),
+        PublishError::Verify(e) => ExportError::Verify {
+            path: path.to_owned(),
+            reason: format!("reading the file back failed: {e}"),
+        },
+        PublishError::BytesMismatch => ExportError::Verify {
+            path: path.to_owned(),
+            reason: "the bytes on the device differ from the bytes written".to_owned(),
+        },
+        PublishError::Validate(reason) => ExportError::Validate {
+            path: path.to_owned(),
+            reason,
+        },
+        PublishError::Memory(source) => ExportError::Memory { source },
+        PublishError::NoExclusiveRename { path, source } => {
+            ExportError::NoExclusiveRename { path, source }
+        }
+        PublishError::Cancelled => ExportError::Cancelled,
+    }
+}
+
+/// A job id for the stage name: the process id in the high half and a
+/// per-process counter in the low half, so two jobs never share a stage.
+fn next_job() -> u64 {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    (u64::from(std::process::id()) << 32) | (COUNTER.fetch_add(1, Ordering::Relaxed) & 0xFFFF_FFFF)
 }
 
 /// Return the marked export directory for an album, creating it when needed.
@@ -372,9 +462,11 @@ fn output_profile() -> &'static Profile {
 /// With no source there is no profile to read, so the pixels are taken as
 /// sRGB, written unchanged, and described by the embedded sRGB profile.
 ///
-/// The destination is opened with the operating system's exclusive-create
-/// operation. If anything already occupies `path`, this function returns
-/// [`ExportError::DestinationExists`] without changing its contents.
+/// The file is staged beside `path`, verified and validated, and then renamed
+/// into place without replacing anything. If anything already occupies `path`,
+/// this function returns [`ExportError::DestinationExists`] without changing
+/// its contents. A volume with no exclusive rename is refused with
+/// [`ExportError::NoExclusiveRename`] and nothing is written.
 pub fn export_rgba(
     width: u32,
     height: u32,
@@ -383,12 +475,13 @@ pub fn export_rgba(
     path: &Path,
 ) -> Result<ColourRecord, ExportError> {
     validate_buffer(width, height, rgba)?;
-    write_encoded(width, height, rgba, format, path, &Metadata::default())?;
+    let durability = write_encoded(width, height, rgba, format, path, &Metadata::default())?;
     Ok(ColourRecord {
         input_profile: None,
         source_space: SourceSpace::AssumedSrgb,
         export_space: output_profile().info().clone(),
         converted: false,
+        durability,
     })
 }
 
@@ -422,9 +515,11 @@ pub fn export_rgba_with_metadata(
 /// `Strip` omits them. A present payload is either written or reported as an
 /// error; it is never silently dropped.
 ///
-/// The destination uses the operating system's exclusive-create operation in
-/// both modes. If anything already occupies `path`, this function returns
-/// [`ExportError::DestinationExists`] without changing its contents.
+/// In both modes the file is staged beside `path`, verified and validated, and
+/// then renamed into place without replacing anything. If anything already
+/// occupies `path`, this function returns [`ExportError::DestinationExists`]
+/// without changing its contents. A volume with no exclusive rename is refused
+/// with [`ExportError::NoExclusiveRename`] and nothing is written.
 pub fn export_rgba_with_report(
     width: u32,
     height: u32,
@@ -451,25 +546,27 @@ pub fn export_rgba_with_report(
     let output = output_profile();
 
     let Some(source_profile) = source_profile else {
-        write_encoded(width, height, rgba, format, path, &descriptive)?;
+        let durability = write_encoded(width, height, rgba, format, path, &descriptive)?;
         return Ok(ColourRecord {
             input_profile: None,
             source_space: SourceSpace::AssumedSrgb,
             export_space: output.info().clone(),
             converted: false,
+            durability,
         });
     };
-    let record = |converted| ColourRecord {
+    let record = |converted, durability| ColourRecord {
         input_profile: Some(source_profile.info().clone()),
         source_space: SourceSpace::Measured,
         export_space: output.info().clone(),
         converted,
+        durability,
     };
     // A source that already embeds Fotella's exact output profile is already
     // in the output encoding; converting would only add rounding.
     if source_profile.icc_bytes() == output.icc_bytes() {
-        write_encoded(width, height, rgba, format, path, &descriptive)?;
-        return Ok(record(false));
+        let durability = write_encoded(width, height, rgba, format, path, &descriptive)?;
+        return Ok(record(false, durability));
     }
     let transform = Transform::new(&source_profile, output)
         .map_err(|source| ExportError::ColourConvert { source })?;
@@ -482,8 +579,8 @@ pub fn export_rgba_with_report(
         .convert_rgb(&rgb)
         .map_err(|source| ExportError::ColourConvert { source })?;
     let out = quantise(&converted, pixels.iter().map(|p| f32::from(p[3]) / 255.0));
-    write_encoded(width, height, &out, format, path, &descriptive)?;
-    Ok(record(true))
+    let durability = write_encoded(width, height, &out, format, path, &descriptive)?;
+    Ok(record(true, durability))
 }
 
 /// Write a working-space image (linear Rec.709) to a new file, and report
@@ -497,9 +594,11 @@ pub fn export_rgba_with_report(
 /// read only for descriptive metadata under `CarryFrom`; its profile is never
 /// read or copied, because these pixels already left that space at decode.
 ///
-/// The destination uses the operating system's exclusive-create operation. If
-/// anything already occupies `path`, this function returns
-/// [`ExportError::DestinationExists`] without changing its contents.
+/// The file is staged beside `path`, verified and validated, and then renamed
+/// into place without replacing anything. If anything already occupies `path`,
+/// this function returns [`ExportError::DestinationExists`] without changing
+/// its contents. A volume with no exclusive rename is refused with
+/// [`ExportError::NoExclusiveRename`] and nothing is written.
 pub fn export_linear(
     image: &LinearImage,
     source: &SourceColour,
@@ -556,8 +655,16 @@ pub fn export_tiled(
 /// and current raw rows, two filtered rows and the IDAT chunk buffer; for
 /// JPEG, a 16-row RGB band the encoder reads its MCUs from. The deflate and
 /// JPEG encoder state is bounded by [`ENCODER_STATE_BOUND_BYTES`], an
-/// estimate rather than a measured figure.
+/// estimate rather than a measured figure. It also adds
+/// [`PUBLISH_SCRATCH_BYTES`], the scratch the publisher leases to read the
+/// staged file back and validate it.
 pub fn stream_scratch_bytes(format: ExportFormat, width: u32) -> u64 {
+    encoder_scratch_bytes(format, width) + PUBLISH_SCRATCH_BYTES
+}
+
+/// The encoder's part of [`stream_scratch_bytes`]. `export_rows` leases only
+/// this much itself, because the publisher leases its own scratch.
+fn encoder_scratch_bytes(format: ExportFormat, width: u32) -> u64 {
     let w = u64::from(width);
     let rows = w * (16 + 12 + 12 + 4);
     rows + ENCODER_STATE_BOUND_BYTES
@@ -719,34 +826,31 @@ fn export_rows(
     let output = output_profile();
     let transform =
         Transform::from_working(output).map_err(|source| ExportError::ColourConvert { source })?;
+    // The publisher leases its own read-back scratch, so this lease holds the
+    // encoder's part only; `stream_scratch_bytes` states the sum.
     let _stream_lease =
-        governor.try_acquire(MemoryKind::CpuScratch, stream_scratch_bytes(format, width))?;
+        governor.try_acquire(MemoryKind::CpuScratch, encoder_scratch_bytes(format, width))?;
     let mut rows = RowConverter::new(width, &transform, read_row);
 
-    let file = match OpenOptions::new().write(true).create_new(true).open(path) {
-        Ok(file) => file,
-        Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Err(ExportError::DestinationExists {
-                path: path.to_owned(),
-            });
-        }
-        Err(source) => {
-            return Err(ExportError::Io {
-                path: path.to_owned(),
-                source,
-            });
-        }
-    };
-    // This call created the file, so a failure below removes it: a partial
-    // export never stays behind.
-    let mut partial = PartialFile { path, keep: false };
-    match format {
-        ExportFormat::Png => write_png_stream(file, width, height, &mut rows, &descriptive, path)?,
-        ExportFormat::Jpeg => {
-            write_jpeg_stream(file, width, height, &mut rows, &descriptive, path)?
-        }
-    }
-    partial.keep = true;
+    // The publisher stages the file beside `path`, so a failure at any step
+    // leaves nothing at `path`.
+    let published = publish_new_verified(
+        path,
+        next_job(),
+        governor,
+        &CancelToken::new(),
+        |w| match format {
+            ExportFormat::Png => write_png_stream(w, width, height, &mut rows, &descriptive, path),
+            ExportFormat::Jpeg => {
+                write_jpeg_stream(w, width, height, &mut rows, &descriptive, path)
+            }
+        },
+        |r| match format {
+            ExportFormat::Png => validate_png(r, width, height),
+            ExportFormat::Jpeg => validate_jpeg(r, width, height),
+        },
+    )
+    .map_err(|e| publish_error(path, e))?;
     let (input_profile, source_space) = match source {
         SourceColour::Embedded(info) => (Some(info.clone()), SourceSpace::Measured),
         SourceColour::AssumedSrgb => (None, SourceSpace::AssumedSrgb),
@@ -757,6 +861,7 @@ fn export_rows(
         source_space,
         export_space: output.info().clone(),
         converted: true,
+        durability: published.durability,
     })
 }
 
@@ -787,20 +892,6 @@ impl Metadata {
                     .map_or(0, |x| (PNG_XMP_KEYWORD.len() + 5 + x.len()) as u64);
                 xmp + output_profile_write_bytes(format)
             }
-        }
-    }
-}
-
-/// Removes a file this export created unless the export completed.
-struct PartialFile<'a> {
-    path: &'a Path,
-    keep: bool,
-}
-
-impl Drop for PartialFile<'_> {
-    fn drop(&mut self) {
-        if !self.keep {
-            let _ = std::fs::remove_file(self.path);
         }
     }
 }
@@ -936,8 +1027,8 @@ fn filter_row(raw: &[u8], prev: &[u8], best: &mut Vec<u8>, trial: &mut Vec<u8>) 
     }
 }
 
-fn write_png_stream(
-    file: std::fs::File,
+fn write_png_stream<W: Write>(
+    file: W,
     width: u32,
     height: u32,
     rows: &mut RowConverter<'_>,
@@ -1085,8 +1176,8 @@ impl image::GenericImageView for BandView<'_, '_> {
     }
 }
 
-fn write_jpeg_stream(
-    file: std::fs::File,
+fn write_jpeg_stream<W: Write>(
+    file: W,
     width: u32,
     height: u32,
     rows: &mut RowConverter<'_>,
@@ -1165,6 +1256,341 @@ fn quantise_into(rgb: &[[f32; 3]], alpha: impl Iterator<Item = f32>, dst: &mut [
     }
 }
 
+/// Bytes the validators' reader holds on the stack. The validators allocate
+/// nothing on the heap, so the publisher's leased scratch covers the reads.
+const VALIDATE_BUF_BYTES: usize = 4096;
+
+/// A small buffered reader on the stack. `fill` shows what is buffered and
+/// `consume` takes bytes off it, so a chunk body is walked without a copy.
+struct ValBuf<'r, R: Read> {
+    reader: &'r mut R,
+    buf: [u8; VALIDATE_BUF_BYTES],
+    pos: usize,
+    len: usize,
+}
+
+impl<'r, R: Read> ValBuf<'r, R> {
+    fn new(reader: &'r mut R) -> Self {
+        Self {
+            reader,
+            buf: [0; VALIDATE_BUF_BYTES],
+            pos: 0,
+            len: 0,
+        }
+    }
+
+    /// The buffered bytes, refilled first when none are left. An empty slice
+    /// means the end of the file.
+    fn fill(&mut self) -> std::io::Result<&[u8]> {
+        if self.pos == self.len {
+            self.pos = 0;
+            self.len = 0;
+            loop {
+                match self.reader.read(&mut self.buf) {
+                    Ok(n) => {
+                        self.len = n;
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(&self.buf[self.pos..self.len])
+    }
+
+    fn consume(&mut self, n: usize) {
+        self.pos = (self.pos + n).min(self.len);
+    }
+
+    /// Read up to `out.len()` bytes; fewer only at the end of the file.
+    fn read_full(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let mut done = 0;
+        while done < out.len() {
+            let avail = self.fill()?;
+            if avail.is_empty() {
+                break;
+            }
+            let n = avail.len().min(out.len() - done);
+            out[done..done + n].copy_from_slice(&avail[..n]);
+            self.consume(n);
+            done += n;
+        }
+        Ok(done)
+    }
+
+    fn byte(&mut self) -> std::io::Result<Option<u8>> {
+        let mut one = [0u8; 1];
+        Ok((self.read_full(&mut one)? == 1).then_some(one[0]))
+    }
+}
+
+fn read_err(what: &str, e: std::io::Error) -> String {
+    format!("reading {what} failed: {e}")
+}
+
+fn png_chunk_name(kind: &[u8; 4]) -> String {
+    kind.iter()
+        .map(|&b| if b.is_ascii_graphic() { b as char } else { '?' })
+        .collect()
+}
+
+/// Check that a PNG is complete: signature, an IHDR first that states the
+/// expected size, chunks whose CRCs hold, at least one IDAT, an IEND last, and
+/// nothing after it.
+fn validate_png(r: &mut impl Read, width: u32, height: u32) -> Result<(), String> {
+    let mut b = ValBuf::new(r);
+    let mut signature = [0u8; 8];
+    let got = b
+        .read_full(&mut signature)
+        .map_err(|e| read_err("the PNG signature", e))?;
+    if got < signature.len() {
+        return Err("the file ended inside the PNG signature".to_owned());
+    }
+    if signature != *PNG_SIGNATURE {
+        return Err("the file does not start with the PNG signature".to_owned());
+    }
+    let mut first = true;
+    let mut idat_seen = false;
+    loop {
+        let mut head = [0u8; 8];
+        let got = b
+            .read_full(&mut head)
+            .map_err(|e| read_err("a chunk header", e))?;
+        if got == 0 {
+            return Err("the file ended before the IEND chunk".to_owned());
+        }
+        if got < head.len() {
+            return Err("the file ended inside a chunk header".to_owned());
+        }
+        let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
+        let kind = [head[4], head[5], head[6], head[7]];
+        let name = png_chunk_name(&kind);
+        if len > i32::MAX as u32 {
+            return Err(format!("the {name} chunk length {len} is above 2^31 - 1"));
+        }
+        if first {
+            if &kind != b"IHDR" {
+                return Err(format!("the first chunk is {name}, not IHDR"));
+            }
+            if len != 13 {
+                return Err(format!("the IHDR chunk is {len} bytes, not 13"));
+            }
+        }
+        let mut crc = crc32fast::Hasher::new();
+        crc.update(&kind);
+        if first {
+            let mut ihdr = [0u8; 13];
+            let got = b
+                .read_full(&mut ihdr)
+                .map_err(|e| read_err("the IHDR chunk", e))?;
+            if got < ihdr.len() {
+                return Err("the file ended inside the IHDR chunk".to_owned());
+            }
+            let w = u32::from_be_bytes([ihdr[0], ihdr[1], ihdr[2], ihdr[3]]);
+            let h = u32::from_be_bytes([ihdr[4], ihdr[5], ihdr[6], ihdr[7]]);
+            if (w, h) != (width, height) {
+                return Err(format!(
+                    "the IHDR states {w}x{h}, expected {width}x{height}"
+                ));
+            }
+            crc.update(&ihdr);
+        } else {
+            let mut left = u64::from(len);
+            while left > 0 {
+                let avail = b
+                    .fill()
+                    .map_err(|e| read_err(&format!("the {name} chunk"), e))?;
+                if avail.is_empty() {
+                    return Err(format!("the file ended inside the {name} chunk"));
+                }
+                let n = avail.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+                crc.update(&avail[..n]);
+                b.consume(n);
+                left -= n as u64;
+            }
+        }
+        let mut stored = [0u8; 4];
+        let got = b
+            .read_full(&mut stored)
+            .map_err(|e| read_err(&format!("the {name} chunk CRC"), e))?;
+        if got < stored.len() {
+            return Err(format!("the file ended inside the {name} chunk"));
+        }
+        if u32::from_be_bytes(stored) != crc.finalize() {
+            return Err(format!("the {name} chunk CRC does not match its bytes"));
+        }
+        first = false;
+        match &kind {
+            b"IDAT" => idat_seen = true,
+            b"IEND" => {
+                if len != 0 {
+                    return Err(format!("the IEND chunk is {len} bytes, not 0"));
+                }
+                if !idat_seen {
+                    return Err("the file has no IDAT chunk".to_owned());
+                }
+                return match b.byte().map_err(|e| read_err("the end of the file", e))? {
+                    None => Ok(()),
+                    Some(_) => Err("the file has bytes after the IEND chunk".to_owned()),
+                };
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Check that a JPEG is complete: SOI, segments with whole bodies, a SOF0,
+/// SOF1 or SOF2 that states the expected size and comes before the first SOS,
+/// entropy data that ends in a marker, at least one scan, an EOI, and nothing
+/// after it.
+fn validate_jpeg(r: &mut impl Read, width: u32, height: u32) -> Result<(), String> {
+    const EOF_BEFORE_EOI: &str = "the file ended before the EOI marker";
+    let mut b = ValBuf::new(r);
+    let mut soi = [0u8; 2];
+    let got = b
+        .read_full(&mut soi)
+        .map_err(|e| read_err("the SOI marker", e))?;
+    if got < soi.len() {
+        return Err("the file ended inside the SOI marker".to_owned());
+    }
+    if soi != [0xFF, 0xD8] {
+        return Err("the file does not start with the SOI marker".to_owned());
+    }
+    let mut frame_seen = false;
+    let mut scans = 0u32;
+    // A marker the entropy scan stopped on, to handle as a segment next.
+    let mut pending: Option<u8> = None;
+    loop {
+        let marker = match pending.take() {
+            Some(m) => m,
+            None => {
+                match b.byte().map_err(|e| read_err("a marker", e))? {
+                    None => return Err(EOF_BEFORE_EOI.to_owned()),
+                    Some(0xFF) => {}
+                    Some(other) => {
+                        return Err(format!("expected a marker, found byte {other:#04x}"));
+                    }
+                }
+                loop {
+                    match b.byte().map_err(|e| read_err("a marker", e))? {
+                        None => return Err(EOF_BEFORE_EOI.to_owned()),
+                        Some(0xFF) => {}
+                        Some(0x00) => return Err("a marker code of 0x00".to_owned()),
+                        Some(m) => break m,
+                    }
+                }
+            }
+        };
+        match marker {
+            0xD9 => {
+                if !frame_seen {
+                    return Err("the file has no SOF0, SOF1 or SOF2 frame header".to_owned());
+                }
+                if scans == 0 {
+                    return Err("the file has no SOS scan".to_owned());
+                }
+                return match b.byte().map_err(|e| read_err("the end of the file", e))? {
+                    None => Ok(()),
+                    Some(_) => Err("the file has bytes after the EOI marker".to_owned()),
+                };
+            }
+            0xD8 => return Err("a second SOI marker inside the file".to_owned()),
+            // TEM and the restart markers carry no length.
+            0x01 | 0xD0..=0xD7 => continue,
+            _ => {}
+        }
+        let mut len = [0u8; 2];
+        let got = b
+            .read_full(&mut len)
+            .map_err(|e| read_err("a segment length", e))?;
+        if got < len.len() {
+            return Err(format!(
+                "the file ended inside the length of marker {marker:#04x}"
+            ));
+        }
+        let len = usize::from(u16::from_be_bytes(len));
+        if len < 2 {
+            return Err(format!("marker {marker:#04x} has a length of {len}"));
+        }
+        let mut left = len - 2;
+        let mut head = [0u8; 5];
+        let mut head_len = 0;
+        while left > 0 {
+            let avail = b
+                .fill()
+                .map_err(|e| read_err(&format!("marker {marker:#04x}"), e))?;
+            if avail.is_empty() {
+                return Err(format!("the file ended inside marker {marker:#04x}"));
+            }
+            let n = avail.len().min(left);
+            if head_len < head.len() {
+                let take = n.min(head.len() - head_len);
+                head[head_len..head_len + take].copy_from_slice(&avail[..take]);
+                head_len += take;
+            }
+            b.consume(n);
+            left -= n;
+        }
+        match marker {
+            0xC0..=0xC2 => {
+                if scans > 0 {
+                    return Err("a frame header after the first scan".to_owned());
+                }
+                if head_len < head.len() {
+                    return Err("the frame header is too short".to_owned());
+                }
+                let h = u32::from(u16::from_be_bytes([head[1], head[2]]));
+                let w = u32::from(u16::from_be_bytes([head[3], head[4]]));
+                if (w, h) != (width, height) {
+                    return Err(format!(
+                        "the frame header states {w}x{h}, expected {width}x{height}"
+                    ));
+                }
+                frame_seen = true;
+            }
+            0xDA => {
+                if !frame_seen {
+                    return Err("a scan comes before any frame header".to_owned());
+                }
+                scans += 1;
+                pending = Some(skip_entropy(&mut b)?);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Walk entropy-coded data after an SOS header and return the marker that ends
+/// it. A stuffed `FF 00` is data and a restart is part of the scan; runs of
+/// `FF` are fill.
+fn skip_entropy<R: Read>(b: &mut ValBuf<'_, R>) -> Result<u8, String> {
+    const EOF_IN_SCAN: &str = "the file ended inside the entropy data before the EOI marker";
+    loop {
+        let avail = b.fill().map_err(|e| read_err("the entropy data", e))?;
+        if avail.is_empty() {
+            return Err(EOF_IN_SCAN.to_owned());
+        }
+        match avail.iter().position(|&x| x == 0xFF) {
+            None => {
+                let n = avail.len();
+                b.consume(n);
+            }
+            Some(at) => {
+                b.consume(at + 1);
+                loop {
+                    match b.byte().map_err(|e| read_err("the entropy data", e))? {
+                        None => return Err(EOF_IN_SCAN.to_owned()),
+                        Some(0xFF) => {}
+                        Some(0x00 | 0xD0..=0xD7) => break,
+                        Some(marker) => return Ok(marker),
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn write_encoded(
     width: u32,
     height: u32,
@@ -1172,28 +1598,30 @@ fn write_encoded(
     format: ExportFormat,
     path: &Path,
     metadata: &Metadata,
-) -> Result<(), ExportError> {
+) -> Result<Durability, ExportError> {
     let encoded = encode_rgba(width, height, rgba, format, metadata)?;
-
-    let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
-        Ok(file) => file,
-        Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Err(ExportError::DestinationExists {
-                path: path.to_owned(),
-            });
-        }
-        Err(source) => {
-            return Err(ExportError::Io {
-                path: path.to_owned(),
-                source,
-            });
-        }
-    };
-
-    file.write_all(&encoded).map_err(|source| ExportError::Io {
+    // No public signature on the buffered path carries a governor, so it makes
+    // a private one sized for the publisher's own scratch. That scratch is
+    // therefore not counted against the process governor, as the encoded
+    // buffer above is not counted today.
+    let governor = MemoryGovernor::new(PUBLISH_SCRATCH_BYTES)?;
+    let io = |source| ExportError::Io {
         path: path.to_owned(),
         source,
-    })
+    };
+    let published = publish_new_verified(
+        path,
+        next_job(),
+        &governor,
+        &CancelToken::new(),
+        |w| w.write_all(&encoded).map_err(io),
+        |r| match format {
+            ExportFormat::Png => validate_png(r, width, height),
+            ExportFormat::Jpeg => validate_jpeg(r, width, height),
+        },
+    )
+    .map_err(|e| publish_error(path, e))?;
+    Ok(published.durability)
 }
 
 fn read_source(path: &Path) -> Result<Vec<u8>, ExportError> {
@@ -2693,6 +3121,7 @@ mod tests {
                 source_space: SourceSpace::Measured,
                 export_space: output_profile().info().clone(),
                 converted: true,
+                durability: Durability::Confirmed,
             }
         );
 
@@ -3117,5 +3546,119 @@ mod tests {
         assert_eq!(snap.active_bytes, 0);
         assert_eq!(snap.granted_bytes, snap.returned_bytes);
         assert_eq!(snap.active_leases, 0);
+    }
+
+    fn folder_names(dir: &TempDir) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn stream_gradient(path: &Path, format: ExportFormat) -> ColourRecord {
+        let mut read = |y: u32, row: &mut [[f32; 4]]| -> Result<(), ExportError> {
+            for (x, px) in row.iter_mut().enumerate() {
+                *px = [x as f32 / 15.0, y as f32 / 15.0, 0.5, 1.0];
+            }
+            Ok(())
+        };
+        export_rows(
+            16,
+            16,
+            &mut read,
+            &SourceColour::AssumedSrgb,
+            format,
+            path,
+            MetadataPolicy::Strip(path),
+            &governor(),
+        )
+        .unwrap()
+    }
+
+    /// Both export paths publish through the staged writer: the record says
+    /// the folder entry is confirmed, the bytes decode, and the folder holds
+    /// the one file with no stage left beside it.
+    #[test]
+    fn both_paths_publish_a_confirmed_decodable_file_and_leave_no_stage() {
+        for (format, name) in [(ExportFormat::Png, "o.png"), (ExportFormat::Jpeg, "o.jpg")] {
+            let dir = TempDir::new();
+            let (w, h, rgba) = fixture();
+            let buffered = dir.join(name);
+            let record = export_rgba(w, h, &rgba, format, &buffered).unwrap();
+            assert_eq!(record.durability, Durability::Confirmed);
+            let decoded = ImageReader::open(&buffered).unwrap().decode().unwrap();
+            assert_eq!((decoded.width(), decoded.height()), (w, h));
+
+            let streamed = dir.join(&format!("s-{name}"));
+            let record = stream_gradient(&streamed, format);
+            assert_eq!(record.durability, Durability::Confirmed);
+            let decoded = ImageReader::open(&streamed).unwrap().decode().unwrap();
+            assert_eq!((decoded.width(), decoded.height()), (16, 16));
+
+            assert_eq!(
+                folder_names(&dir),
+                vec![name.to_owned(), format!("s-{name}")]
+            );
+        }
+    }
+
+    fn real_output(format: ExportFormat) -> Vec<u8> {
+        let dir = TempDir::new();
+        let (w, h, rgba) = fixture();
+        let path = dir.join("real");
+        export_rgba(w, h, &rgba, format, &path).unwrap();
+        std::fs::read(path).unwrap()
+    }
+
+    fn check(format: ExportFormat, bytes: &[u8], w: u32, h: u32) -> Result<(), String> {
+        let mut cursor = Cursor::new(bytes);
+        match format {
+            ExportFormat::Png => validate_png(&mut cursor, w, h),
+            ExportFormat::Jpeg => validate_jpeg(&mut cursor, w, h),
+        }
+    }
+
+    #[test]
+    fn validators_accept_a_real_output() {
+        for format in [ExportFormat::Png, ExportFormat::Jpeg] {
+            check(format, &real_output(format), 2, 2).unwrap();
+        }
+    }
+
+    #[test]
+    fn validators_reject_every_truncation() {
+        for format in [ExportFormat::Png, ExportFormat::Jpeg] {
+            let bytes = real_output(format);
+            for len in 0..bytes.len() {
+                assert!(
+                    check(format, &bytes[..len], 2, 2).is_err(),
+                    "{format:?} cut to {len} of {} bytes was accepted",
+                    bytes.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn validators_reject_trailing_garbage_and_a_wrong_size() {
+        for format in [ExportFormat::Png, ExportFormat::Jpeg] {
+            let mut bytes = real_output(format);
+            assert!(check(format, &bytes, 3, 2).is_err(), "{format:?} width");
+            assert!(check(format, &bytes, 2, 3).is_err(), "{format:?} height");
+            bytes.push(0);
+            assert!(check(format, &bytes, 2, 2).is_err(), "{format:?} trailing");
+        }
+    }
+
+    #[test]
+    fn png_validator_rejects_a_flipped_crc_byte() {
+        let mut bytes = real_output(ExportFormat::Png);
+        // Signature (8), IHDR length and name (8), IHDR body (13): the next
+        // four bytes are the IHDR CRC.
+        bytes[8 + 8 + 13] ^= 1;
+        let why = validate_png(&mut Cursor::new(&bytes), 2, 2).unwrap_err();
+        assert!(why.contains("IHDR") && why.contains("CRC"), "{why}");
     }
 }
