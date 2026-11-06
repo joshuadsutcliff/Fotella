@@ -16,8 +16,6 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::SystemTime;
 
 use walkdir::WalkDir;
@@ -113,26 +111,7 @@ fn marker_matches(dir: &Path, name: &str, first_line: &str) -> bool {
 /// A guard on a pathological tree, not a measured capacity.
 pub const LIBRARY_SCAN_MAX_ENTRIES: u64 = 10_000_000;
 
-/// A shared cancellation flag (contract section 17.2). Clones share one flag.
-#[derive(Debug, Clone, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
-
-impl CancelToken {
-    /// A token that is not set.
-    pub fn new() -> Self {
-        CancelToken::default()
-    }
-
-    /// Set the token. Returns at once; a scan stops at its next boundary.
-    pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
-    }
-
-    /// Whether the token has been set.
-    pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
-    }
-}
+pub use fotella_core::CancelToken;
 
 /// Why a walk ended (contract section 17.1 and 17.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -323,13 +302,17 @@ pub(crate) fn disk_extension(path: &Path) -> String {
 /// Decide whether `path` is media, and what kind. Never returns an error.
 ///
 /// Refused before any read: staging files (a staging file holding JPEG bytes
-/// is an import in flight and must stay invisible) and Canon `.THM` previews.
+/// is an import in flight and must stay invisible), export output stages
+/// (`.fotella-output-<job>-<seq>.part`, a half-written export) and Canon `.THM` previews.
 /// A non-regular file (directory, FIFO) is refused without opening it, since
 /// opening a FIFO from a watcher path would hang. Otherwise the extension and
 /// a bounded head sniff are combined; see the table in the source.
 pub fn admit(path: &Path) -> Option<Admission> {
     let name = path.file_name().map(|n| n.to_string_lossy());
-    if name.as_deref().is_some_and(is_staging_name) {
+    if name
+        .as_deref()
+        .is_some_and(|n| is_staging_name(n) || fotella_core::durable::is_output_staging_name(n))
+    {
         return None;
     }
     let ext = disk_extension(path);

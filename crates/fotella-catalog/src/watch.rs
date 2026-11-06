@@ -219,11 +219,13 @@ pub fn apply_rename(
 /// `.fotella.ini.<pid>-<n>.tmp` (matched as the sidecar sweep matches it, by
 /// prefix and suffix), the root marker `.fotella-root`, the persisted set of
 /// roots and its temporary, or a SQLite index and its companions, because
-/// `--index` can place those under a root and every write would be sniffed.
+/// `--index` can place those under a root and every write would be sniffed,
+/// or an export output stage `.fotella-output-<job>-<seq>.part`.
 /// Excluded and export directories need more than a name:
 /// [`is_watch_ignored_path`] applies them and calls this for each component.
 pub fn is_watch_ignored(name: &str) -> bool {
     is_staging_name(name)
+        || fotella_core::durable::is_output_staging_name(name)
         || (name.starts_with(SIDECAR_TEMP_PREFIX) && name.ends_with(SIDECAR_TEMP_SUFFIX))
         || name == ROOT_MARKER_NAME
         || name == LIBRARY_FILE_NAME

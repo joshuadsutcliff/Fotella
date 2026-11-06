@@ -1,6 +1,7 @@
 //! Shared application policy that has no UI dependency.
 
 pub mod backend;
+pub mod cancel;
 pub mod durable;
 pub mod fs_ops;
 mod memory;
@@ -8,6 +9,7 @@ pub mod panic_log;
 mod performance;
 pub mod platform_capability;
 
+pub use cancel::CancelToken;
 pub use fs_ops::{rename_no_replace, rename_no_replace_with};
 pub use memory::{
     disk_refusal, free_disk_bytes, plan_image_work, MemoryError, MemoryEstimate,

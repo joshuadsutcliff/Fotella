@@ -394,11 +394,56 @@ mod windows {
     }
 }
 
+/// Whether `name` is an export output stage: `.fotella-output-` then 16
+/// lower-case hex digits, `-`, 8 ASCII digits, and `.part`, with nothing else.
+pub fn is_output_staging_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(".fotella-output-") else {
+        return false;
+    };
+    let Some(rest) = rest.strip_suffix(".part") else {
+        return false;
+    };
+    let Some((job, seq)) = rest.split_once('-') else {
+        return false;
+    };
+    job.len() == 16
+        && job.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && seq.len() == 8
+        && seq.bytes().all(|b| b.is_ascii_digit())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{Seek, SeekFrom, Write};
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn output_staging_name_grammar() {
+        let ok = [
+            ".fotella-output-0123456789abcdef-00000001.part",
+            ".fotella-output-ffffffffffffffff-99999999.part",
+        ];
+        let bad = [
+            ".fotella-output-0123456789ABCDEF-00000001.part",
+            ".fotella-output-0123456789abcde-00000001.part",
+            ".fotella-output-0123456789abcdef0-00000001.part",
+            ".fotella-output-0123456789abcdef-0000001.part",
+            ".fotella-output-0123456789abcdef-000000001.part",
+            ".fotella-output-0123456789abcdef-00000001.tmp",
+            "fotella-output-0123456789abcdef-00000001.part",
+            ".fotella-output-0123456789abcdef-00000001.part.bak",
+            ".fotella-output-0123456789abcdef-0000000a.part",
+            ".fotella-output-garbage.part",
+            "",
+        ];
+        for n in ok {
+            assert!(is_output_staging_name(n), "{n}");
+        }
+        for n in bad {
+            assert!(!is_output_staging_name(n), "{n}");
+        }
+    }
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
