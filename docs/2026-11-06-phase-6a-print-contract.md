@@ -175,7 +175,7 @@ I4 adds a separate real-queue receipt matrix. A skipped test on a host without a
 - **`unsafe_code`.** No such lint exists. `rg -n 'unsafe_code' Cargo.toml crates/*/Cargo.toml crates/*/src/lib.rs` prints nothing, so the Windows adapter's FFI needs no lint change.
 - **Windows dependency.** `windows-sys = "=0.61.2"` with `Win32_Storage_Xps`, `Win32_Graphics_Gdi` and `Win32_Foundation` enters the manifest at I2c. The skeleton manifest has no such line (`Cargo.toml:8-11`).
 - **Validation gap.** Between validation and rename another process with write access can change the stage (plan 3.6). The hash recheck in section 5 narrows that window and does not close it.
-- **Admission.** I0c signatures are `inferred` until they compile.
+- **Admission.** I0c compiled and closed at `84bc50c`: `crates/fotella-core/src/memory.rs` (`admit`, `AdmissionPermit`, `UnitGuard`).
 
 ## 13. Obligations and assets
 
@@ -194,3 +194,18 @@ The 6A rows R1, R5 and R6, with R7 to R9 as pointers, are in `Areas/Work/Project
 | font | 7 |
 | PDF model | 9 |
 | slot-size route | 7 |
+
+## 15. Amendments at P6A-I1 (2026-11-06)
+
+Each changes a frozen row above because the code could not honour it as written.
+
+- **`compose_band`.** It takes `permit: &AdmissionPermit` and returns `LeasedBand`, RGB8 in the output profile, not RGBA8: the frozen signature had no way to lease, and every sink wants RGB. `BandComposer` is the job path, and `compose_band` is random access that replans per call and does no hash recheck.
+- **`plan_document(doc, sources, budget_bytes)`.** New. Each source plans under `max(budget * 3 / 4 - rasters - band, samples + 24 MiB)`. `DocumentPlan.minimum_budget_bytes` is the stated minimum. A fixed per-source budget refused 12 MP and 24 MP photos under a 1 GiB governor, recorded in `crates/fotella-print/tests/large_sources.rs`. Sinks use `BandComposer::with_plan`, the admitting plan's decision.
+- **Permit mode.** A document with any tiled source runs one Exclusive permit for the whole job, because `plan_image_work` serializes every non-contiguous plan and `execute_plan_admitted` requires it. So section 6's unit and yield policy applies only to contiguous documents. Under a generous budget ordinary photos run Shared and yield; a test proves it. Falsifier: a real job starves the UI for longer than the operator accepts, which then needs an exclusive hold per photo in core.
+- **`edit_record`.** The bytes of the photo's whole `.fotella.ini` sidecar captured at enqueue, keyed by the source path's file name. Empty means identity. Read by `fotella_edit::sidecar::read_record_bytes`. I3 captures these bytes.
+- **Captions.** Bundled faces only, through `render_text_float_governed_bundled`, so a caption cannot change with the host's fonts. Section 7's `.notdef` clause is tested in `crates/fotella-print/tests/rulings.rs` against the font's own cmap, on `sigmamini` only.
+- **Raster route.** `write_raster` is single-page, always spills, and refuses Display P3 with `layout_bounds` because `export_tiled` embeds sRGB. The final hash recheck precedes `export_tiled`, so the window between that recheck and its publish stays open, as in section 12's validation gap.
+- **Collage margins** equal `spacing_pt`, since `CollageSpec` has no margin field. Background alpha is ignored, since bands are RGB8.
+- **Decision D1** was not reviewed by Josh before I1 opened. The lane brief ordered I1 and replaced Josh's decisions with the rulings, so Fable's route stands as frozen in section 5.
+
+**Measurements on `sigmamini`, debug build.** 16 pages from 64 inputs under 64 MiB: peak leased 44,274,720 bytes against the 48 MiB bar, longest band 956 ms, longest photo 576 ms, worst cancel latency 2.68 ms between units. Section 6's 1 s unit target has no margin here, and it is unmeasured on `sigmagamehostvm`, so Fable item 7(c)'s wait bound is still not repriced. A single render is not interruptible: cancel is observed between photos and bands.

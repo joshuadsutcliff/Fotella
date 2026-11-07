@@ -417,6 +417,24 @@ pub fn read_record(ini: &LosslessIni, filename: &str) -> Result<StackRecord> {
     }
 }
 
+/// [`read_record`] over the bytes of a whole `.fotella.ini` sidecar, for
+/// callers that hold a captured copy and cannot name `LosslessIni`. Empty
+/// bytes are an empty sidecar, which reads as the identity record of the
+/// current version.
+pub fn read_record_bytes(sidecar: &[u8], filename: &str) -> Result<StackRecord> {
+    let ini = LosslessIni::parse_bytes(Some(sidecar))
+        .map_err(|e| EditError::Parse(format!("sidecar: {e}")))?;
+    read_record(&ini, filename)
+}
+
+/// The bytes of a sidecar holding only `record` for `filename`, written by
+/// [`write_record`]. The inverse of [`read_record_bytes`].
+pub fn record_sidecar_bytes(filename: &str, record: &StackRecord) -> Vec<u8> {
+    let mut ini = LosslessIni::parse("");
+    write_record(&mut ini, filename, record);
+    ini.to_string_lossless().into_bytes()
+}
+
 /// Refuse the history of a v3 record when any member of any step, `op` or
 /// `previous`, is a non-identity Retouch: undo or redo would install it in a
 /// record that cannot render it.

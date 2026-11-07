@@ -111,6 +111,13 @@ fn lock() -> std::sync::MutexGuard<'static, Fonts> {
     fonts().lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The bundled-only font database: the four Liberation faces and nothing
+/// from the host, so a render does not depend on the operating system.
+fn bundled_fonts() -> &'static Mutex<Fonts> {
+    static FONTS: OnceLock<Mutex<Fonts>> = OnceLock::new();
+    FONTS.get_or_init(|| Mutex::new(Fonts::new(false)))
+}
+
 /// How a requested font family resolves on this host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FontResolution {
@@ -255,6 +262,25 @@ pub fn render_text_float_governed(
     Ok(())
 }
 
+/// [`render_text_float_governed`] against the bundled Liberation faces only.
+/// No host font is loaded or consulted, so the pixels are the same on every
+/// operating system; a code point the bundle lacks draws as the font's
+/// `.notdef`. Print captions use this.
+pub fn render_text_float_governed_bundled(
+    image: &mut fotella_image::linear::LinearImage,
+    text: &TextBox,
+    governor: &fotella_core::MemoryGovernor,
+) -> Result<(), fotella_core::MemoryError> {
+    let (width, height) = (image.width(), image.height());
+    let guard = bundled_fonts().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((rasterized, outline, _lease)) =
+        rasterize_leased_in(guard, width, height, text, governor)?
+    {
+        fotella_image::float::composite::composite_text(image, &rasterized.layer(&outline));
+    }
+    Ok(())
+}
+
 /// Draw the same glyph masks as [`render_text_float`] over a
 /// [`fotella_image::tiled::TiledImage`], with the masks leased as in
 /// [`render_text_float_governed`].
@@ -313,10 +339,21 @@ fn rasterize_leased(
     governor: &fotella_core::MemoryGovernor,
 ) -> Result<Option<(RasterizedText, Vec<u8>, fotella_core::MemoryLease)>, fotella_core::MemoryError>
 {
+    rasterize_leased_in(lock(), width, height, text, governor)
+}
+
+/// [`rasterize_leased`] over the font database `fonts` already holds.
+fn rasterize_leased_in(
+    mut fonts: std::sync::MutexGuard<'static, Fonts>,
+    width: u32,
+    height: u32,
+    text: &TextBox,
+    governor: &fotella_core::MemoryGovernor,
+) -> Result<Option<(RasterizedText, Vec<u8>, fotella_core::MemoryLease)>, fotella_core::MemoryError>
+{
     let buffer_len = (width as usize)
         .saturating_mul(height as usize)
         .saturating_mul(4);
-    let mut fonts = lock();
     let (_, prepared) = prepare_text(buffer_len, width, height, text, &mut fonts);
     let Some(prepared) = prepared else {
         return Ok(None);

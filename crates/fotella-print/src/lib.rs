@@ -2,17 +2,23 @@
 
 pub mod collage;
 pub mod compose;
+pub mod error;
 pub mod layout;
 pub mod pdf;
 pub mod spool;
 pub mod validate;
+
+pub use compose::{
+    admit_document, compose_band, plan_document, write_raster, BandComposer, ComposeStats,
+    ComposeSummary, DocumentPlan, LeasedBand, SourcePlan, SOURCE_RENDER_FLOOR_BYTES,
+};
+pub use error::OutputError;
 
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use fotella_core::durable::{Durability, SourceStat};
 use fotella_core::output::OutputJobId;
-use fotella_core::MemoryError;
 use fotella_image::SourceColour;
 
 /// Where an output job delivers its result.
@@ -68,48 +74,20 @@ pub struct OutputReport {
     pub peak_leased_bytes: u64,
 }
 
-#[derive(Debug)]
-pub enum OutputError {
-    LayoutBounds(String),
-    DestinationExists(PathBuf),
-    Memory(MemoryError),
-    SpoolUnavailable(String),
-    SpoolFailed(String),
-    ValidationFailed(String),
-    SourceChanged { path: PathBuf },
-    SourceDecode { path: PathBuf, reason: String },
-    Io(String),
-    Cancelled,
-}
-
-impl OutputError {
-    /// The serialized error token (plan section 3.10).
-    pub fn token(&self) -> &'static str {
-        match self {
-            OutputError::LayoutBounds(_) => "layout_bounds",
-            OutputError::DestinationExists(_) => "destination_exists",
-            OutputError::Memory(_) => "memory_refused",
-            OutputError::SpoolUnavailable(_) => "spool_unavailable",
-            OutputError::SpoolFailed(_) => "spool_failed",
-            OutputError::ValidationFailed(_) => "validation_failed",
-            OutputError::SourceChanged { .. } => "source_changed",
-            OutputError::SourceDecode { .. } => "source_decode",
-            OutputError::Io(_) => "io",
-            OutputError::Cancelled => "cancelled",
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn error_tokens_match_the_plan() {
+    fn error_tokens_match_the_plan_all_ten() {
         let p = PathBuf::new();
         let t = [
             OutputError::LayoutBounds(String::new()).token(),
             OutputError::DestinationExists(p.clone()).token(),
+            OutputError::from(fotella_core::MemoryError::ArithmeticOverflow {
+                context: "token test",
+            })
+            .token(),
             OutputError::SpoolUnavailable(String::new()).token(),
             OutputError::SpoolFailed(String::new()).token(),
             OutputError::ValidationFailed(String::new()).token(),
@@ -127,6 +105,7 @@ mod tests {
             [
                 "layout_bounds",
                 "destination_exists",
+                "memory_refused",
                 "spool_unavailable",
                 "spool_failed",
                 "validation_failed",
