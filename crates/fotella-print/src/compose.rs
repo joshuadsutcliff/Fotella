@@ -16,14 +16,15 @@ use std::time::{Duration, Instant};
 
 use fotella_core::cancel::{AdmissionMode, AdmissionPermit, AdmissionRequest};
 use fotella_core::durable::{file_key, stat_source, UncachedReader, PUBLISH_SCRATCH_BYTES};
-use fotella_core::output::OutputJobId;
+use fotella_core::output::{OutputJobId, OutputProgress};
 use fotella_core::{
     CancelToken, MemoryError, MemoryGovernor, MemoryKind, MemoryLease, PressureDecision,
     PressureStep,
 };
 use fotella_edit::execute::{execute_plan_admitted, AdmittedError};
 use fotella_edit::{
-    plan_float_work, Backends, EditError, FloatStack, FloatWork, Output, StackRecord, TextBox,
+    plan_float_work, Backends, EditError, EditStack, FloatStack, FloatWork, Output, StackRecord,
+    TextBox,
 };
 use fotella_export::{ExportError, ExportFormat, MetadataPolicy};
 use fotella_image::source::{decode_source_file_admitted, CONVERSION_SCRATCH_BYTES};
@@ -37,6 +38,7 @@ use crate::layout::{
     check_document, fit_px, page_px, slot_px_rect, FitMode, LayoutDocument, OutputProfile, PxRect,
     BAND_ROWS, CAPTION_HEIGHT_PT, MAX_COLLAGE_INPUTS,
 };
+use crate::pdf::{OutputObserver, OutputStage};
 use crate::{OutputError, OutputReport, OutputSource, OutputSources};
 
 /// The least a source's render may be planned under beyond the samples it
@@ -120,8 +122,15 @@ fn parse_record(src: &OutputSource) -> Result<StackRecord, OutputError> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    fotella_edit::sidecar::read_record_bytes(&src.edit_record, &name)
-        .map_err(|e| decode_error(&src.path, format!("edit record: {e}")))
+    let record = fotella_edit::sidecar::read_record_bytes(&src.edit_record, &name)
+        .map_err(|e| decode_error(&src.path, format!("edit record: {e}")))?;
+    // The sidecar is the whole folder's. A photo with no section of its own
+    // reads as an empty version 1 record, which is the identity and not a
+    // version 1 edit, so an unedited photo beside an edited one still prints.
+    Ok(match record {
+        StackRecord::V1(stack) if stack.ops().is_empty() => StackRecord::V2(FloatStack::new()),
+        other => other,
+    })
 }
 
 /// A buffer of `len` bytes under a lease taken before the buffer exists.
@@ -462,6 +471,13 @@ fn probe_sources(sources: &OutputSources, used: &[usize]) -> Result<Vec<Probe>, 
         }
         let pixels = u64::from(facts.width) * u64::from(facts.height);
         let native = u64::from(facts.channels) * (u64::from(facts.bits_per_sample) / 8).max(1);
+        if matches!(record, StackRecord::V1(_)) && facts.family == SourceFamily::Raw {
+            // The export refuses this record too (`raw_record` in the app).
+            return Err(decode_error(
+                &src.path,
+                "version 1 edits on a RAW photo are not rendered; only an unedited RAW or a version 2 or 3 record prints",
+            ));
+        }
         let per_pixel = 2 * native
             + if facts.family == SourceFamily::WebP {
                 8
@@ -479,13 +495,57 @@ fn probe_sources(sources: &OutputSources, used: &[usize]) -> Result<Vec<Probe>, 
             height: facts.height,
             retained: pixels.checked_mul(native).ok_or_else(overflow)?,
             decode_bytes: pixels
-                .checked_mul(per_pixel)
+                .checked_mul(if matches!(record, StackRecord::V1(_)) {
+                    2 * native + 4
+                } else {
+                    per_pixel
+                })
                 .and_then(|b| b.checked_add(src.stat.len))
                 .ok_or_else(overflow)?,
             record,
         });
     }
     Ok(out)
+}
+
+/// The plan of a version 1 source, the same bounds the run leases: the decode
+/// lease (`decode_file_governed`: twice the native size plus four bytes a
+/// pixel, plus the file); then the shrunk RGBA8 with the renderer's sixteen
+/// source-sized buffers (`apply_v1_export_governed`); then that lease with the
+/// linear frame; then the linear frame with the resample. A render whose output
+/// outgrows the frame's share is refused by its lease at run time.
+fn v1_source_plan(g: &Geometry, probe: &Probe) -> Result<SourcePlan, OutputError> {
+    let overflow = || {
+        OutputError::Memory(MemoryError::ArithmeticOverflow {
+            context: "version 1 plan bytes",
+        })
+    };
+    let rgba = u64::from(probe.width)
+        .checked_mul(u64::from(probe.height))
+        .and_then(|p| p.checked_mul(4))
+        .ok_or_else(overflow)?;
+    let render = rgba.checked_mul(16).ok_or_else(overflow)?;
+    let frame = rgba.checked_mul(4).ok_or_else(overflow)?;
+    let long_side = u64::from(probe.width.max(probe.height));
+    let resample = resample_scratch_bytes(long_side, long_side, false, g.max_cols, long_side + 3);
+    let peak = probe
+        .decode_bytes
+        .max(rgba + render)
+        .max(render + frame)
+        .max(frame + resample);
+    Ok(SourcePlan {
+        source_index: probe.index,
+        width: probe.width,
+        height: probe.height,
+        retained_bytes: rgba,
+        decode_bytes: probe.decode_bytes,
+        render_peak_bytes: render,
+        resample_bytes: resample,
+        tiled: false,
+        serializes: false,
+        peak_bytes: peak,
+        planning_budget_bytes: peak,
+    })
 }
 
 fn assemble(
@@ -505,6 +565,14 @@ fn assemble(
             Basis::Governor(b) => (b / 4 * 3).saturating_sub(others).max(floor),
             Basis::Permit(p) => p.saturating_sub(others).max(floor),
         };
+        // A version 1 record renders through the export's byte renderer, which
+        // is one contiguous pass with a known conservative peak.
+        if matches!(probe.record, StackRecord::V1(_)) {
+            let plan = v1_source_plan(g, probe)?;
+            source_bytes = source_bytes.max(plan.peak_bytes);
+            plans.push(plan);
+            continue;
+        }
         // `probe_source_file` reports the stored size, and a decoded JPEG may
         // be turned by its EXIF orientation (and a Rotate record turns any
         // source), so the frame the render sees may be the transpose of what
@@ -992,6 +1060,10 @@ impl<'a> BandComposer<'a> {
     /// permit. The decoded samples are released before this returns.
     fn render_source(&self, index: usize, cancel: &CancelToken) -> Result<Frame, OutputError> {
         let src = &self.sources.0[index];
+        let record = parse_record(src)?;
+        if let StackRecord::V1(stack) = &record {
+            return self.render_v1(src, stack, cancel);
+        }
         let decoded = decode_source_file_admitted(&src.path, self.permit)
             .map_err(|e| image_error(&src.path, e))?;
         let raster = decoded
@@ -1000,7 +1072,6 @@ impl<'a> BandComposer<'a> {
         let mut tiles = raster
             .tile_source()
             .map_err(|e| image_error(&src.path, e))?;
-        let record = parse_record(src)?;
         let retained = decoded.leased_bytes();
         let budget = self
             .budgets
@@ -1031,6 +1102,38 @@ impl<'a> BandComposer<'a> {
             Output::Tiled(tiled) => Ok(Frame::Tiled(tiled)),
             Output::Exported(_) => Err(decode_error(&src.path, "the render produced an export")),
         }
+    }
+
+    /// Render a version 1 record with the calls the export makes, so the frame
+    /// holds the export's bytes. Not migrated: the float renderer differs. All
+    /// of it draws on the permit: its child governor refuses what does not fit.
+    fn render_v1(
+        &self,
+        src: &OutputSource,
+        stack: &EditStack,
+        cancel: &CancelToken,
+    ) -> Result<Frame, OutputError> {
+        let (decoded, decode_lease) =
+            fotella_image::decode_file_governed(&src.path, self.permit.governor())
+                .map_err(|e| image_error(&src.path, e))?;
+        check_cancel(cancel)?;
+        let source_id = fotella_edit::source_fingerprint(&src.path).unwrap_or(0);
+        let render = fotella_edit::render::apply_v1_export_governed(
+            stack,
+            decoded.width,
+            decoded.height,
+            &decoded.rgba,
+            source_id,
+            self.permit.governor(),
+        )?;
+        drop(decoded);
+        drop(decode_lease);
+        check_cancel(cancel)?;
+        let frame_bytes = u64::from(render.width) * u64::from(render.height) * 16;
+        let lease = self.permit.lease(MemoryKind::CpuPixels, frame_bytes)?;
+        let image = LinearImage::from_srgb8(render.width, render.height, &render.rgba)
+            .map_err(|e| decode_error(&src.path, format!("version 1 frame: {e}")))?;
+        Ok(Frame::Image(LeasedImage::new(image, lease)))
     }
 
     /// Resample `frame` into the top `area_h` rows of an `stride`-wide RGB8
@@ -1474,6 +1577,34 @@ pub fn write_raster(
     job_id: OutputJobId,
     cancel: &CancelToken,
 ) -> Result<OutputReport, OutputError> {
+    write_raster_observed(
+        doc,
+        sources,
+        permit,
+        dest,
+        format,
+        job_id,
+        cancel,
+        &crate::pdf::NoObserver,
+    )
+}
+
+/// [`write_raster`] that reports each band to `observer`, then
+/// [`OutputStage::Publishing`] before `export_tiled`. That call stages,
+/// flushes, validates and publishes by itself and takes no cancel token, so
+/// this route has no flushing or validating stage, and a cancel after the
+/// final hash recheck is not observed.
+#[allow(clippy::too_many_arguments)]
+pub fn write_raster_observed(
+    doc: &LayoutDocument,
+    sources: &OutputSources,
+    permit: &AdmissionPermit,
+    dest: &Path,
+    format: ExportFormat,
+    job_id: OutputJobId,
+    cancel: &CancelToken,
+    observer: &dyn OutputObserver,
+) -> Result<OutputReport, OutputError> {
     if doc.pages.len() != 1 {
         return Err(OutputError::LayoutBounds(format!(
             "a raster file holds one page, not {}",
@@ -1511,6 +1642,12 @@ pub fn write_raster(
     let first_used = composer.used.first().copied().unwrap_or(0);
     let metadata_source = sources.0[first_used].path.clone();
 
+    let total_bands = u64::from(height.div_ceil(BAND_ROWS));
+    observer.stage(OutputStage::Rendering(OutputProgress {
+        completed_units: 0,
+        total_units: total_bands,
+    }));
+
     let mut failure: Option<OutputError> = None;
     let mut current: Option<LeasedBand> = None;
     let row_floats = BAND_ROWS as usize * 3;
@@ -1529,6 +1666,10 @@ pub fn write_raster(
                 if tx == 0 {
                     current = None;
                     current = composer.next_band(cancel)?;
+                    observer.stage(OutputStage::Rendering(OutputProgress {
+                        completed_units: u64::from(ty) + 1,
+                        total_units: total_bands,
+                    }));
                 }
                 let band = current
                     .as_ref()
@@ -1573,6 +1714,8 @@ pub fn write_raster(
     };
     drop(current);
     let summary = composer.finish(cancel)?;
+    check_cancel(cancel)?;
+    observer.stage(OutputStage::Publishing);
     check_cancel(cancel)?;
     let record = fotella_export::export_tiled(
         &tiled,

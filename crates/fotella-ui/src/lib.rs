@@ -24,6 +24,7 @@
 //! `Areas/Work/Projects/Fotella/Design/2026-10-15-Ratified-Design-and-Build-Plan.md`.
 
 pub mod bench;
+pub mod collage_view;
 pub mod display;
 pub mod edit;
 pub mod gallery;
@@ -34,5 +35,6 @@ pub mod metadata;
 pub mod metrics;
 pub mod photo_grid;
 pub mod prefs;
+pub mod print_view;
 pub mod surface;
 pub mod theme;

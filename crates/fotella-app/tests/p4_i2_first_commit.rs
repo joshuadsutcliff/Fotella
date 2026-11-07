@@ -92,6 +92,7 @@ fn config_with_caption(
         performance: gallery::Performance::default(),
         window: None,
         snapshot: None,
+        output: None,
         display: Some(fotella_ui::display::DisplayConfig {
             governor,
             source: Arc::from(fotella_image::display::platform_source()),

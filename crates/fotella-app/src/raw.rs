@@ -647,6 +647,7 @@ mod tests {
                 performance: gallery::Performance::default(),
                 window: None,
                 snapshot: None,
+                output: None,
                 // As main wires it: the one governor, the platform adapter,
                 // and no GPU device (the test opens none).
                 display: Some(fotella_ui::display::DisplayConfig {

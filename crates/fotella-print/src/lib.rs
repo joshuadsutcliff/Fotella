@@ -9,11 +9,13 @@ pub mod spool;
 pub mod validate;
 
 pub use compose::{
-    admit_document, compose_band, plan_document, write_raster, BandComposer, ComposeStats,
-    ComposeSummary, DocumentPlan, LeasedBand, SourcePlan, SOURCE_RENDER_FLOOR_BYTES,
+    admit_document, compose_band, plan_document, write_raster, write_raster_observed, BandComposer,
+    ComposeStats, ComposeSummary, DocumentPlan, LeasedBand, SourcePlan, SOURCE_RENDER_FLOOR_BYTES,
 };
 pub use error::OutputError;
-pub use pdf::{pdf_file_size_bound, write_pdf, PDF_MAX_OFFSET};
+pub use pdf::{
+    pdf_file_size_bound, write_pdf, write_pdf_observed, OutputObserver, OutputStage, PDF_MAX_OFFSET,
+};
 pub use validate::{validate_pdf, validate_pdf_file};
 
 use std::num::NonZeroU32;

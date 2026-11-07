@@ -15,7 +15,7 @@ struct TestDir(std::path::PathBuf);
 impl TestDir {
     fn new() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let path = std::env::current_dir().unwrap().join(format!(
+        let path = std::env::temp_dir().join(format!(
             ".spool-test-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -29,8 +29,8 @@ impl TestDir {
 }
 impl Drop for TestDir {
     fn drop(&mut self) {
-        let _ = fs::remove_file(self.0.join("source.pdf"));
-        let _ = fs::remove_dir(&self.0);
+        // Runs on a panic too, and a held worker's copy may still be there.
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 fn result(success: bool, stdout: &str) -> Result<CommandResult, String> {
@@ -79,7 +79,7 @@ fn setup_with_gate(
     (runner, fake, job, dir)
 }
 fn await_finished(runner: &FakeSpoolRunner) {
-    let until = Instant::now() + Duration::from_secs(2);
+    let until = Instant::now() + Duration::from_secs(30);
     while !runner.workers()[0].finished {
         assert!(Instant::now() < until);
         std::thread::sleep(Duration::from_millis(5));
@@ -87,20 +87,34 @@ fn await_finished(runner: &FakeSpoolRunner) {
 }
 #[test]
 fn late_success_keeps_owned_file_until_worker_finishes() {
-    let (runner, fake, job, _dir) = setup(
-        Duration::from_millis(250),
+    // The worker is held by a gate, not by a delay, so "the caller returned
+    // before the worker finished" holds on any host, however loaded. A runner
+    // that waited for its worker would hang here and never reach the release.
+    let gate = FakeGate::default();
+    let (runner, fake, job, _dir) = setup_with_gate(
+        Duration::ZERO,
         result(true, "request id is queue-42 (1 file(s))"),
+        Some(gate.clone()),
     );
-    let start = Instant::now();
     assert!(matches!(
         runner.submit(&job, Duration::from_millis(60)),
         SpoolAttempt::Unknown { .. }
     ));
-    assert!(start.elapsed() < Duration::from_millis(200));
-    let worker = &runner.workers()[0];
-    assert!(!worker.finished);
-    let path = worker.temporary_file.clone().unwrap();
+    // The worker may not have reached the copy when the deadline fired.
+    let path = loop {
+        let worker = runner.workers()[0].clone();
+        if let Some(path) = worker.temporary_file {
+            break path;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(!runner.workers()[0].finished);
     assert!(path.exists());
+    while fake.calls().is_empty() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!runner.workers()[0].finished && path.exists());
+    gate.release();
     await_finished(&runner);
     assert!(!path.exists());
     let calls = fake.calls();
@@ -114,18 +128,22 @@ fn late_success_keeps_owned_file_until_worker_finishes() {
 }
 #[test]
 fn hung_worker_retains_ownership_until_return() {
+    // The gate holds the worker, so the caller's return cannot be a race won
+    // by a clock. A runner that waited for its worker would hang here.
     let gate = FakeGate::default();
     let (runner, _, job, _dir) =
         setup_with_gate(Duration::ZERO, result(false, ""), Some(gate.clone()));
-    let start = Instant::now();
     assert!(matches!(
         runner.submit(&job, Duration::from_millis(50)),
         SpoolAttempt::Unknown { .. }
     ));
-    assert!(start.elapsed() < Duration::from_millis(200));
-    let worker = &runner.workers()[0];
-    let path = worker.temporary_file.clone().unwrap();
-    assert!(!worker.finished && path.exists());
+    let path = loop {
+        if let Some(path) = runner.workers()[0].temporary_file.clone() {
+            break path;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(!runner.workers()[0].finished && path.exists());
     gate.release();
     await_finished(&runner);
     assert!(!path.exists());

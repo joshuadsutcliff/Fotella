@@ -106,6 +106,7 @@ fn config_with(
         performance: gallery::Performance::default(),
         window: None,
         snapshot: None,
+        output: None,
         display: Some(fotella_ui::display::DisplayConfig {
             governor,
             source: Arc::from(fotella_image::display::platform_source()),

@@ -65,9 +65,12 @@ use iced::widget::operation::{self, AbsoluteOffset};
 use iced::{event, mouse, window, Event, Size, Subscription, Task};
 
 use crate::edit::{
-    export_album, AlbumResult, EditStep, EditStore, EditTab, MetadataChoice, PerfSet, RotateDir,
-    WindowStep,
+    durability_note, export_album, AlbumResult, EditStep, EditStore, EditTab, ExportedFile,
+    MetadataChoice, PerfSet, RotateDir, WindowStep,
 };
+use fotella_core::durable::Durability;
+
+use crate::collage_view::{CollageDialog, CollageField};
 use crate::grid::{GridSpec, Sections};
 use crate::icons::Glyph;
 use crate::loader::{Decoded, Loaded, Loader, PhotoInfo, Pipeline};
@@ -75,9 +78,14 @@ use crate::metadata::{MetaFilter, MetadataStore, PhotoMeta};
 use crate::metrics::{Metrics, DEFAULT_WINDOW};
 use crate::photo_grid::{CellSource, HeaderAction, Press, SectionHeader, Thumb, Tile, Visible};
 use crate::prefs::Presentation;
+use crate::print_view::{
+    OutputJobId, OutputJobView, OutputOutcome, OutputSurface, PrintDialog, PrintField,
+    SpoolAvailability,
+};
 #[doc(hidden)]
 pub use batch::{preset_rect, CropPreset};
 pub use compare::{CompareMode, PaneRole};
+use fotella_print::layout::{PaperSize, PrintTemplate};
 #[doc(hidden)]
 pub use viewport::{ScaleMode, Viewport, RELATIVE_MAX, RELATIVE_MIN};
 
@@ -294,6 +302,8 @@ pub struct Folder {
 
 /// How often the window polls the library while something is running.
 const LIBRARY_POLL_EVERY: Duration = Duration::from_millis(150);
+/// How often a running output job is read again.
+const OUTPUT_POLL_EVERY: Duration = Duration::from_millis(100);
 /// How often a running scan's rows are adopted into the grid.
 const LIBRARY_ADOPT_EVERY: Duration = Duration::from_secs(1);
 
@@ -475,6 +485,9 @@ pub struct Config {
     pub metadata: Arc<dyn MetadataStore>,
     /// The persisted library, background scan and guided import surface.
     pub library: Option<Arc<dyn LibrarySurface>>,
+    /// The application's output jobs (PDF, collage, print). `None` keeps the
+    /// Print and Picture Collage entries disabled, with the reason on hover.
+    pub output: Option<Arc<dyn OutputSurface>>,
 }
 
 /// The performance settings as loaded, for [`Config::performance`].
@@ -691,6 +704,21 @@ impl desk::Desk for BinDesk {
         let at = self.bin.join(name);
         std::fs::rename(path, &at).map_err(|e| e.to_string())?;
         Ok(at)
+    }
+}
+
+/// Where the enqueue running off the UI thread leaves its answer.
+type EnqueueSlot = Arc<std::sync::Mutex<Option<Result<OutputJobId, String>>>>;
+
+/// Block until an enqueue in flight has answered, then deliver the message
+/// `Task::perform` would. For runs with no iced runtime.
+fn settle_enqueue(g: &mut Gallery) {
+    while let Some(slot) = g.output_enqueue.clone() {
+        if slot.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            let _ = g.update(Message::OutputEnqueueDone);
+        } else {
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 }
 
@@ -1370,6 +1398,54 @@ impl Harness {
     /// Select the photo at grid position `position`, as a click does.
     pub fn select(&mut self, position: usize) {
         let _ = self.g.update(Message::Press(Press::Select(position)));
+    }
+
+    /// Keep the selection in the photo tray, as the Hold action does.
+    pub fn hold_selection(&mut self) {
+        self.g.hold();
+    }
+
+    /// Open the collage workspace on the tray, set the output path and press
+    /// Export, through the workspace's own messages.
+    pub fn collage_export_to(&mut self, path: &std::path::Path) {
+        let open = self.g.collage_offer().0.expect("the tray has photos");
+        let _ = self.g.update(Message::Pick(Box::new(open)));
+        let _ = self.g.update(Message::CollageField(CollageField::Path(
+            path.display().to_string(),
+        )));
+        let _ = self.g.update(Message::CollageExport);
+        self.settle_enqueue();
+    }
+
+    /// Open the print modal on the selection, set the path and press Save as
+    /// PDF, through the modal's own messages. Discovery's answer is not awaited.
+    pub fn print_save_pdf_to(&mut self, path: &std::path::Path) {
+        let _ = self.g.update(Message::PrintOpen);
+        let _ = self.g.update(Message::PrintField(PrintField::SavePath(
+            path.display().to_string(),
+        )));
+        let _ = self.g.update(Message::PrintSavePdf);
+        self.settle_enqueue();
+    }
+
+    /// Wait for the enqueue running off the UI thread and deliver its answer.
+    pub fn settle_enqueue(&mut self) {
+        settle_enqueue(&mut self.g);
+    }
+
+    /// Run one scripted step, as `--edit-script` does.
+    pub fn script_step(&mut self, step: crate::edit::EditStep) {
+        self.g
+            .script
+            .get_or_insert_with(VecDeque::new)
+            .push_back(step);
+        let _ = self.g.script_idle();
+    }
+
+    /// What the output panel shows after a fresh poll.
+    pub fn output_jobs(&mut self) -> Vec<crate::print_view::OutputJobView> {
+        let _ = self.g.poll_output();
+        self.g.output_jobs.clone()
     }
 
     /// Rotate one quarter turn, through the toolbar's message.
@@ -2394,7 +2470,12 @@ enum Message {
     Undo,
     Redo,
     Export,
+    /// Kept for callers that know no durability; the export task now sends
+    /// [`Message::ExportedReported`].
+    #[cfg_attr(not(test), allow(dead_code))]
     Exported(u64, Result<PathBuf, String>, MetadataChoice),
+    /// [`Message::Exported`] with the durability of the folder write.
+    ExportedReported(u64, Result<ExportedFile, String>, MetadataChoice),
     /// The "Keep metadata on export" item changed.
     KeepMetadata(bool),
     /// Set or clear the strip mark on these photos.
@@ -2408,6 +2489,33 @@ enum Message {
     MenuHover(MenuId),
     /// A scripted `wait=` has run its time.
     ScriptWake,
+    /// File > Print...: open the print modal on the selection.
+    PrintOpen,
+    PrintClose,
+    PrintField(PrintField),
+    /// Discovery answered for the modal with this serial.
+    PrintDiscovered(u64, SpoolAvailability),
+    PrintSavePdf,
+    PrintSend,
+    /// Create > Picture Collage...: open the workspace on the tray.
+    CollageOpen,
+    CollageClose,
+    CollageField(CollageField),
+    CollageExport,
+    /// The enqueue running off the UI thread has an answer.
+    OutputEnqueueDone,
+    /// Read the output jobs again.
+    OutputPoll,
+    OutputPanel(bool),
+    OutputCancel(OutputJobId),
+    OutputCheck(OutputJobId),
+    OutputChecked(OutputJobId, Result<(), String>),
+    OutputRetryAsk(OutputJobId),
+    OutputRetryCancel,
+    /// The retry dialog's confirm button, the only way to a retry.
+    OutputRetryConfirm(OutputJobId),
+    /// The scripted `print-spool` step's discovery answered.
+    ScriptSpool(PrintTemplate, PaperSize, SpoolAvailability),
     /// A menu item: close the menu, then act.
     Pick(Box<Message>),
     Exit,
@@ -2642,6 +2750,27 @@ struct Gallery {
     menu_cursor: Option<usize>,
     /// A scripted `wait=` is running: the script holds until it ends.
     script_wait: bool,
+    /// The print modal, while open.
+    print: Option<PrintDialog>,
+    /// The collage workspace, while open.
+    collage: Option<CollageDialog>,
+    /// The output jobs as `jobs()` last answered.
+    output_jobs: Vec<OutputJobView>,
+    output_panel: bool,
+    /// Jobs with a `check_unknown` running off the UI thread.
+    output_checking: Vec<OutputJobId>,
+    /// The answer of the enqueue running off the UI thread. `Some` while one
+    /// runs, so a second press cannot queue the job twice.
+    output_enqueue: Option<EnqueueSlot>,
+    /// The `Unknown` job whose retry dialog is open.
+    output_retry: Option<OutputJobId>,
+    output_notice: String,
+    output_poll_at: Instant,
+    /// Jobs seen as restored-unknown at launch have opened the panel once.
+    output_restored_shown: bool,
+    /// A scripted `output-wait` is watching this job, last seen in this state.
+    output_wait: Option<(OutputJobId, &'static str)>,
+    print_serial: u64,
     about: bool,
     /// The Properties panel, open on the photo it describes.
     props: Option<properties::Props>,
@@ -2867,6 +2996,18 @@ impl Gallery {
             menu: None,
             menu_cursor: None,
             script_wait: false,
+            print: None,
+            collage: None,
+            output_jobs: Vec::new(),
+            output_panel: false,
+            output_checking: Vec::new(),
+            output_enqueue: None,
+            output_retry: None,
+            output_notice: String::new(),
+            output_poll_at: Instant::now(),
+            output_restored_shown: false,
+            output_wait: None,
+            print_serial: 0,
             about: false,
             props: None,
             shortcuts: false,
@@ -2927,6 +3068,11 @@ impl Gallery {
         } else {
             Task::none()
         };
+        let output = if g.config.output.is_some() {
+            Task::done(Message::OutputPoll)
+        } else {
+            Task::none()
+        };
         let task = if g.config.library.is_some() && (g.smoke.is_some() || g.script.is_some()) {
             g.held_run = Some((g.smoke.take(), g.script.take()));
             Task::none()
@@ -2938,7 +3084,7 @@ impl Gallery {
         let surface = g.probe_surface();
         (
             g,
-            Task::batch([turns, scale, surface, task, restored, library]),
+            Task::batch([turns, scale, surface, task, restored, library, output]),
         )
     }
 
@@ -2977,6 +3123,8 @@ impl Gallery {
             || self.confirm_trash.is_some()
             || self.album_dialog.is_some()
             || self.meta_open.is_some()
+            || self.print.is_some()
+            || self.collage.is_some()
     }
 
     /// Adopt a new projection from the background library scan. The rows are
@@ -3919,6 +4067,13 @@ impl Gallery {
                 None => Task::none(),
             },
             Message::Frame => {
+                let output = if self.output_polling()
+                    && self.output_poll_at.elapsed() >= OUTPUT_POLL_EVERY
+                {
+                    self.poll_output()
+                } else {
+                    Task::none()
+                };
                 let library = if self.library_polling()
                     && self.library_poll_at.elapsed() >= LIBRARY_POLL_EVERY
                 {
@@ -3935,9 +4090,9 @@ impl Gallery {
                     self.on_loaded(batch)
                 };
                 if self.settle > 0 || self.shot.is_some() {
-                    Task::batch([library, loaded, self.settle_frame()])
+                    Task::batch([output, library, loaded, self.settle_frame()])
                 } else {
-                    Task::batch([library, loaded])
+                    Task::batch([output, library, loaded])
                 }
             }
             Message::Full(serial, r) => {
@@ -3982,6 +4137,26 @@ impl Gallery {
                         Some(c) if c.id == commands::Cmd::Performance => run(self, c.id),
                         _ => self.panel_key(row, &key),
                     }
+                } else if self.output_retry.is_some()
+                    || self.print.is_some()
+                    || self.collage.is_some()
+                    || self.output_panel
+                {
+                    // The output dialogs are modal, the retry question over
+                    // the rest: Escape closes the top one, no other key acts
+                    // behind them.
+                    if key == Key::Named(Named::Escape) {
+                        if self.output_retry.is_some() {
+                            self.output_retry = None;
+                        } else if self.print.is_some() {
+                            self.print = None;
+                        } else if self.collage.is_some() {
+                            self.collage = None;
+                        } else {
+                            self.output_panel = false;
+                        }
+                    }
+                    Task::none()
                 } else if self.confirm_trash.is_some() {
                     // The delete dialog is modal: Escape cancels it, and no
                     // other key acts behind it.
@@ -4655,13 +4830,23 @@ impl Gallery {
             Message::ExportAlbum => self.export_album(),
             Message::ExportTray => self.export_tray(),
             Message::AlbumDone(batch, results) => self.batch_done(batch, results),
-            Message::Exported(serial, r, metadata) => {
+            Message::Exported(serial, r, metadata) => self.update(Message::ExportedReported(
+                serial,
+                r.map(ExportedFile::confirmed),
+                metadata,
+            )),
+            Message::ExportedReported(serial, r, metadata) => {
                 let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.serial == serial) else {
                     return Task::none();
                 };
                 lb.exporting = false;
                 lb.status = match r {
-                    Ok(p) => format!("Exported to {}{}", p.display(), kept_note(metadata)),
+                    Ok(f) => format!(
+                        "Exported to {}{}{}",
+                        f.path.display(),
+                        kept_note(metadata),
+                        durability_note(&f.durability)
+                    ),
                     Err(e) => format!("Export failed: {e}"),
                 };
                 if self.script.is_some() {
@@ -4688,6 +4873,82 @@ impl Gallery {
             Message::ScriptWake => {
                 self.script_wait = false;
                 self.script_idle()
+            }
+            Message::PrintOpen => self.print_open(),
+            Message::PrintClose => {
+                self.print = None;
+                Task::none()
+            }
+            Message::PrintField(f) => {
+                if let Some(d) = self.print.as_mut() {
+                    d.form.set(f);
+                    d.notice.clear();
+                }
+                Task::none()
+            }
+            Message::PrintDiscovered(serial, availability) => {
+                if let Some(d) = self.print.as_mut().filter(|d| d.serial == serial) {
+                    d.found(availability);
+                }
+                Task::none()
+            }
+            Message::PrintSavePdf => self.print_enqueue(false),
+            Message::PrintSend => self.print_enqueue(true),
+            Message::CollageOpen => {
+                self.collage_open();
+                Task::none()
+            }
+            Message::CollageClose => {
+                self.collage = None;
+                Task::none()
+            }
+            Message::CollageField(f) => {
+                if let Some(d) = self.collage.as_mut() {
+                    d.form.set(f);
+                    if d.can_export() {
+                        d.notice.clear();
+                    }
+                }
+                Task::none()
+            }
+            Message::CollageExport => self.collage_export(),
+            Message::OutputEnqueueDone => self.output_enqueue_done(),
+            Message::OutputPoll => self.poll_output(),
+            Message::OutputPanel(open) => {
+                self.output_panel = open;
+                if !open {
+                    self.output_retry = None;
+                    self.output_notice.clear();
+                }
+                self.poll_output()
+            }
+            Message::OutputCancel(id) => self.output_cancel(id),
+            Message::OutputCheck(id) => self.output_check(id),
+            Message::OutputChecked(id, r) => {
+                self.output_checking.retain(|&c| c != id);
+                self.output_notice = match r {
+                    Ok(()) => String::new(),
+                    Err(e) => format!("Check failed: {e}"),
+                };
+                self.poll_output()
+            }
+            Message::OutputRetryAsk(id) => {
+                if self.output_jobs.iter().any(|v| {
+                    v.id == id
+                        && crate::print_view::job_actions(v)
+                            .contains(&crate::print_view::JobAction::PrintAgain)
+                }) {
+                    self.output_retry = Some(id);
+                }
+                Task::none()
+            }
+            Message::OutputRetryCancel => {
+                self.output_retry = None;
+                Task::none()
+            }
+            Message::OutputRetryConfirm(id) => self.output_retry_confirmed(id),
+            Message::ScriptSpool(template, paper, availability) => {
+                self.script_spool(template, paper, availability)
             }
             Message::Pick(m) => {
                 self.menu = None;
@@ -6957,6 +7218,7 @@ impl Gallery {
                         photo: PathBuf::from("album"),
                         metadata: MetadataChoice::Keep,
                         outcome: Err("album export thread died".into()),
+                        durability: Durability::Confirmed,
                     }]
                 }),
             )
@@ -6989,6 +7251,15 @@ impl Gallery {
         } else {
             format!(", {stripped} with metadata stripped, colour profile kept")
         };
+        let unconfirmed = results
+            .iter()
+            .filter(|r| r.outcome.is_ok() && r.durability != Durability::Confirmed)
+            .count();
+        let stripped = if unconfirmed == 0 {
+            stripped
+        } else {
+            format!("{stripped}, {unconfirmed} written but with the folder write not confirmed")
+        };
         self.album_status = format!(
             "{}: {} exported{into}{stripped}, {} failed{}{}",
             match batch {
@@ -7014,9 +7285,10 @@ impl Gallery {
             );
             match &r.outcome {
                 Ok(out) => println!(
-                    "{tag} photo={photo} metadata={m} ok={}{}",
+                    "{tag} photo={photo} metadata={m} ok={}{}{}",
                     out.display(),
-                    kept_note(r.metadata)
+                    kept_note(r.metadata),
+                    durability_note(&r.durability)
                 ),
                 Err(e) => println!("{tag} photo={photo} metadata={m} failed={e:?}"),
             }
@@ -7053,12 +7325,12 @@ impl Gallery {
         let (tx, rx) = oneshot::channel();
         std::thread::spawn(move || {
             let _ = tx.send(match stack {
-                Some(stack) => edits.export(&path, &stack, metadata),
-                None => edits.export_saved(&path, metadata),
+                Some(stack) => edits.export_reported(&path, &stack, metadata),
+                None => edits.export_saved_reported(&path, metadata),
             });
         });
         Task::perform(rx, move |r| {
-            Message::Exported(
+            Message::ExportedReported(
                 serial,
                 r.unwrap_or_else(|_| Err("export thread died".into())),
                 metadata,
@@ -7409,6 +7681,39 @@ impl Gallery {
                 self.print_pointer();
                 self.script_idle()
             }
+            EditStep::PrintPdf {
+                path,
+                template,
+                paper,
+                dpi,
+            } => {
+                self.script_enqueue("print-pdf", |sources| crate::print_view::OutputRequest {
+                    content: crate::print_view::OutputContent::Print(
+                        crate::print_view::template_spec(template, paper, dpi, sources.len()),
+                    ),
+                    sources,
+                    target: crate::print_view::OutputTarget::PdfFile { path },
+                })
+            }
+            EditStep::PrintSpool { template, paper } => self.script_spool_start(template, paper),
+            EditStep::Collage {
+                mode,
+                paper,
+                dpi,
+                path,
+            } => self.script_enqueue("collage", |sources| {
+                let n = sources.len();
+                let mode = crate::collage_view::mode_for(mode.token(), 1, n);
+                crate::print_view::OutputRequest {
+                    content: crate::print_view::OutputContent::Collage(
+                        crate::collage_view::collage_spec(mode, paper, dpi, n),
+                    ),
+                    sources,
+                    target: crate::print_view::OutputTarget::PdfFile { path },
+                }
+            }),
+            EditStep::CancelOutput => self.script_cancel_output(),
+            EditStep::OutputWait => self.script_output_wait(),
             EditStep::Wait(ms) => {
                 self.script_wait = true;
                 let (tx, rx) = oneshot::channel();
@@ -8222,7 +8527,12 @@ impl Gallery {
                 _ => None,
             }),
         ];
-        if self.pending > 0 || self.settle > 0 || self.shot.is_some() || self.library_polling() {
+        if self.pending > 0
+            || self.settle > 0
+            || self.shot.is_some()
+            || self.library_polling()
+            || self.output_polling()
+        {
             subs.push(window::frames().map(|_| Message::Frame));
         }
         if self.resizing {
@@ -8287,7 +8597,11 @@ impl CellSource for Gallery {
             detail: format!("{}    {count}", date_label(folder.date)),
             actions: vec![
                 action("Play", Some(Glyph::Play), "No slideshow yet"),
-                action("Collage", None, "No collage engine yet"),
+                action(
+                    "Collage",
+                    None,
+                    "Use Create > Picture Collage... on the photo tray",
+                ),
                 action("Movie", None, "No movie maker yet"),
                 action("Star", Some(Glyph::Star), "Stars have no model yet"),
                 action(
@@ -9117,6 +9431,395 @@ pub(crate) fn to_thumb(d: Decoded) -> Thumb {
     }
 }
 
+/// Output jobs: the print modal, the collage workspace and the job panel.
+impl Gallery {
+    /// Whether the window has to keep reading the jobs: one is running, or a
+    /// scripted `output-wait` watches one.
+    fn output_polling(&self) -> bool {
+        self.config.output.is_some()
+            && (self.output_wait.is_some()
+                || self.output_jobs.iter().any(crate::print_view::job_active))
+    }
+
+    /// Read `jobs()` again. It must not block, so this runs on the UI thread.
+    fn poll_output(&mut self) -> Task<Message> {
+        let Some(out) = self.config.output.clone() else {
+            return Task::none();
+        };
+        self.output_poll_at = Instant::now();
+        self.output_jobs = out.jobs();
+        // What the journal restored as `unknown` shows at launch.
+        if !self.output_restored_shown {
+            self.output_restored_shown = true;
+            if self
+                .output_jobs
+                .iter()
+                .any(|v| matches!(v.outcome, Some(OutputOutcome::Unknown { .. })))
+            {
+                self.output_panel = true;
+            }
+        }
+        let Some((id, last)) = self.output_wait else {
+            return Task::none();
+        };
+        let Some(v) = self.output_jobs.iter().find(|v| v.id == id).cloned() else {
+            println!("OUTPUT error=no-such-job id={}", id.0);
+            self.output_wait = None;
+            self.script_wait = false;
+            return self.script_idle();
+        };
+        if v.state != last {
+            println!(
+                "OUTPUT state id={} state={}",
+                id.0,
+                crate::print_view::state_text(&v)
+            );
+            self.output_wait = Some((id, v.state));
+        }
+        match &v.outcome {
+            Some(o) => {
+                println!(
+                    "OUTPUT outcome id={} state={} {}",
+                    id.0,
+                    v.state,
+                    crate::print_view::outcome_text(o)
+                );
+                self.output_wait = None;
+                self.script_wait = false;
+                self.script_idle()
+            }
+            None => Task::none(),
+        }
+    }
+
+    /// File > Print...: the modal on the selection, with discovery running off
+    /// the UI thread.
+    fn print_open(&mut self) -> Task<Message> {
+        let Some(out) = self.config.output.clone() else {
+            return Task::none();
+        };
+        let items = self.targets();
+        if items.is_empty() {
+            self.say("Select a photo first".into());
+            return Task::none();
+        }
+        self.print_serial += 1;
+        let serial = self.print_serial;
+        self.print = Some(PrintDialog::new(self.paths_of(&items), serial));
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(out.discover());
+        });
+        Task::perform(rx, move |r| {
+            Message::PrintDiscovered(
+                serial,
+                r.unwrap_or_else(|_| SpoolAvailability::NotReachable {
+                    state: "discovery_failed".into(),
+                    reason: "Printer discovery stopped without an answer".into(),
+                }),
+            )
+        })
+    }
+
+    /// Queue what the modal has chosen: a PDF, or (`spool`) a print.
+    fn print_enqueue(&mut self, spool: bool) -> Task<Message> {
+        let Some(out) = self.config.output.clone() else {
+            return Task::none();
+        };
+        if self.output_enqueue.is_some() {
+            return Task::none();
+        }
+        let Some(d) = self.print.as_mut() else {
+            return Task::none();
+        };
+        let actions = d.actions();
+        let request = if spool {
+            match (actions.print, d.form.queue.as_deref()) {
+                (true, Some(q)) => Ok(d.form.spool_request(&d.sources, q)),
+                _ => Err(format!("Print is off: {}", actions.print_reason)),
+            }
+        } else if actions.save {
+            d.form.pdf_request(&d.sources)
+        } else {
+            Err("Select photos first".into())
+        };
+        match request {
+            Ok(r) => {
+                d.enqueuing = true;
+                d.notice = "Queueing this job".into();
+                self.start_enqueue(out, r)
+            }
+            Err(e) => {
+                d.notice = e;
+                Task::none()
+            }
+        }
+    }
+
+    /// Capture hashes every source, so it runs off the UI thread. The modal
+    /// stays open, its actions off, until the answer arrives.
+    fn start_enqueue(
+        &mut self,
+        out: Arc<dyn OutputSurface>,
+        r: crate::print_view::OutputRequest,
+    ) -> Task<Message> {
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        self.output_enqueue = Some(slot.clone());
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let answer = out.enqueue(r);
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer);
+            let _ = tx.send(());
+        });
+        Task::perform(rx, |_| Message::OutputEnqueueDone)
+    }
+
+    fn output_enqueue_done(&mut self) -> Task<Message> {
+        let Some(slot) = self.output_enqueue.clone() else {
+            return Task::none();
+        };
+        // A dropped thread leaves no answer, and says so.
+        let answer = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let answer = answer.unwrap_or_else(|| Err("The job could not be queued".into()));
+        self.output_enqueue = None;
+        match answer {
+            Ok(id) => {
+                self.print = None;
+                self.collage = None;
+                self.output_panel = true;
+                self.say(format!("Queued output job {}", id.0));
+                self.poll_output()
+            }
+            Err(e) => {
+                let mut shown = false;
+                if let Some(d) = self.print.as_mut().filter(|d| d.enqueuing) {
+                    d.enqueuing = false;
+                    d.notice = e.clone();
+                    shown = true;
+                }
+                if let Some(d) = self.collage.as_mut().filter(|d| d.enqueuing) {
+                    d.enqueuing = false;
+                    d.notice = e.clone();
+                    shown = true;
+                }
+                // The modal was closed meanwhile, and the failure still shows.
+                if !shown {
+                    self.output_notice = e;
+                    self.output_panel = true;
+                }
+                Task::none()
+            }
+        }
+    }
+
+    fn collage_open(&mut self) {
+        if self.config.output.is_none() {
+            return;
+        }
+        let tray = self.tray();
+        if tray.is_empty() {
+            self.say("The photo tray is empty".into());
+            return;
+        }
+        self.collage = Some(CollageDialog::new(self.paths_of(&tray)));
+    }
+
+    fn collage_export(&mut self) -> Task<Message> {
+        let Some(out) = self.config.output.clone() else {
+            return Task::none();
+        };
+        if self.output_enqueue.is_some() {
+            return Task::none();
+        }
+        let Some(d) = self.collage.as_mut() else {
+            return Task::none();
+        };
+        if d.enqueuing {
+            return Task::none();
+        }
+        match d.request() {
+            Ok(r) => {
+                d.enqueuing = true;
+                d.notice = "Queueing this job".into();
+                self.start_enqueue(out, r)
+            }
+            Err(e) => {
+                d.notice = e;
+                Task::none()
+            }
+        }
+    }
+
+    /// Cancel is offered only while the job says a cancel can promise its
+    /// result; a stale click on a job that moved on does nothing.
+    fn output_cancel(&mut self, id: OutputJobId) -> Task<Message> {
+        let Some(out) = self.config.output.clone() else {
+            return Task::none();
+        };
+        if self.output_jobs.iter().any(|v| v.id == id && v.cancellable) {
+            out.cancel(id);
+        }
+        self.poll_output()
+    }
+
+    /// Check again: `check_unknown` blocks, so it runs off the UI thread.
+    fn output_check(&mut self, id: OutputJobId) -> Task<Message> {
+        let Some(out) = self.config.output.clone() else {
+            return Task::none();
+        };
+        let unknown = self.output_jobs.iter().any(|v| {
+            v.id == id
+                && crate::print_view::job_actions(v)
+                    .contains(&crate::print_view::JobAction::CheckAgain)
+        });
+        if !unknown || self.output_checking.contains(&id) {
+            return Task::none();
+        }
+        self.output_checking.push(id);
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(out.check_unknown(id));
+        });
+        Task::perform(rx, move |r| {
+            Message::OutputChecked(
+                id,
+                r.unwrap_or_else(|_| Err("the check stopped without an answer".into())),
+            )
+        })
+    }
+
+    /// The retry dialog's confirm: the one place a duplicate risk is accepted,
+    /// and only for the job the dialog stated.
+    fn output_retry_confirmed(&mut self, id: OutputJobId) -> Task<Message> {
+        if self.output_retry.take() != Some(id) {
+            return Task::none();
+        }
+        let Some(out) = self.config.output.clone() else {
+            return Task::none();
+        };
+        let accepted = crate::print_view::DuplicateRiskAccepted;
+        self.output_notice = match out.retry_unknown(id, accepted) {
+            Ok(new) => format!("Printing again as job {}", new.0),
+            Err(e) => format!("Print again failed: {e}"),
+        };
+        self.poll_output()
+    }
+
+    /// The photos a scripted output step acts on: the tray, else the open
+    /// photo, else every photo showing.
+    fn script_sources(&self) -> Vec<PathBuf> {
+        let mut items = self.tray();
+        if items.is_empty() {
+            items = match &self.lightbox {
+                Some(lb) => vec![lb.index],
+                None => self.shown.clone(),
+            };
+        }
+        self.paths_of(&items)
+    }
+
+    fn script_enqueue(
+        &mut self,
+        kind: &str,
+        build: impl FnOnce(Vec<PathBuf>) -> crate::print_view::OutputRequest,
+    ) -> Task<Message> {
+        match self.config.output.clone() {
+            None => println!("OUTPUT error=no-output-surface kind={kind}"),
+            Some(out) => {
+                let sources = self.script_sources();
+                let n = sources.len();
+                match out.enqueue(build(sources)) {
+                    Ok(id) => println!("OUTPUT enqueue kind={kind} id={} sources={n}", id.0),
+                    Err(e) => println!("OUTPUT error=enqueue-refused kind={kind} message={e}"),
+                }
+            }
+        }
+        let t = self.poll_output();
+        Task::batch([t, self.script_idle()])
+    }
+
+    /// `print-spool`: discover off the UI thread, then send to the default
+    /// destination.
+    fn script_spool_start(&mut self, template: PrintTemplate, paper: PaperSize) -> Task<Message> {
+        let Some(out) = self.config.output.clone() else {
+            println!("OUTPUT error=no-output-surface kind=print-spool");
+            return self.script_idle();
+        };
+        self.script_wait = true;
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(out.discover());
+        });
+        Task::perform(rx, move |r| {
+            Message::ScriptSpool(
+                template,
+                paper,
+                r.unwrap_or_else(|_| SpoolAvailability::NotReachable {
+                    state: "discovery_failed".into(),
+                    reason: "Printer discovery stopped without an answer".into(),
+                }),
+            )
+        })
+    }
+
+    fn script_spool(
+        &mut self,
+        template: PrintTemplate,
+        paper: PaperSize,
+        availability: SpoolAvailability,
+    ) -> Task<Message> {
+        self.script_wait = false;
+        match availability {
+            SpoolAvailability::Reachable {
+                destinations,
+                default,
+            } => match default.or_else(|| destinations.first().cloned()) {
+                Some(queue) => {
+                    return self.script_enqueue("print-spool", |sources| {
+                        let spec =
+                            crate::print_view::template_spec(template, paper, 300, sources.len());
+                        crate::print_view::spool_request(spec, &sources, &queue)
+                    });
+                }
+                None => println!("OUTPUT error=spool-no-destination"),
+            },
+            SpoolAvailability::NotReachable { state, reason } => {
+                println!("OUTPUT error=spool-not-reachable state={state} reason={reason}");
+            }
+        }
+        self.script_idle()
+    }
+
+    /// `cancel-output`: cancel the newest job.
+    fn script_cancel_output(&mut self) -> Task<Message> {
+        let t = self.poll_output();
+        match (self.config.output.clone(), self.output_jobs.last()) {
+            (Some(out), Some(v)) => {
+                println!("OUTPUT cancel id={} state={}", v.id.0, v.state);
+                out.cancel(v.id);
+            }
+            _ => println!("OUTPUT error=no-job"),
+        }
+        Task::batch([t, self.script_idle()])
+    }
+
+    /// `output-wait`: hold the script until the newest job is terminal.
+    fn script_output_wait(&mut self) -> Task<Message> {
+        let _ = self.poll_output();
+        match self.output_jobs.last().map(|v| v.id) {
+            None => {
+                println!("OUTPUT error=no-job");
+                self.script_idle()
+            }
+            Some(id) => {
+                self.output_wait = Some((id, ""));
+                self.script_wait = true;
+                self.poll_output()
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9203,6 +9906,7 @@ mod tests {
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
+            output: None,
         })
         .0
     }
@@ -9319,6 +10023,7 @@ mod tests {
             }),
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
+            output: None,
         });
         let g = &mut config.0;
         let rows = g.display_rows();
@@ -9428,6 +10133,7 @@ mod tests {
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
+            output: None,
         });
         g.visible = Visible {
             width: 900.0,
@@ -9528,6 +10234,7 @@ mod tests {
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
+            output: None,
         });
         let named = |n| Key::Named(n);
         let _ = g.update(press(Key::Character(",".into()), true));
@@ -9718,6 +10425,7 @@ mod tests {
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
+            output: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -9801,6 +10509,7 @@ mod tests {
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
+            output: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -10015,6 +10724,7 @@ mod tests {
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
+            output: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -10056,6 +10766,7 @@ mod tests {
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
+            output: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -10368,6 +11079,7 @@ mod tests {
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
+            output: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -10411,6 +11123,7 @@ mod tests {
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
+            output: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -10946,6 +11659,7 @@ mod tests {
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
+            output: None,
         });
         let mut lines = Vec::new();
         for size in [Size::new(1280.0, 800.0), Size::new(2560.0, 1440.0)] {
@@ -10990,6 +11704,7 @@ mod tests {
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
+            output: None,
         })
         .0
     }
@@ -11107,6 +11822,7 @@ mod tests {
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
+            output: None,
         }
     }
 
@@ -11626,6 +12342,42 @@ mod tests {
     }
 
     #[test]
+    fn an_unconfirmed_export_says_the_file_exists_but_the_folder_write_was_not_confirmed() {
+        let mut g = one_photo(Arc::new(Memory(Default::default())));
+        let _ = g.open(0);
+        let serial = g.lightbox.as_ref().unwrap().serial;
+        let file = |durability| {
+            Ok(ExportedFile {
+                path: PathBuf::from("/out/a-edited.png"),
+                durability,
+            })
+        };
+        let _ = g.update(Message::ExportedReported(
+            serial,
+            file(Durability::Unconfirmed("dir sync failed".into())),
+            MetadataChoice::Keep,
+        ));
+        let status = g.lightbox.as_ref().unwrap().status.clone();
+        assert!(
+            status.starts_with("Exported to /out/a-edited.png"),
+            "{status}"
+        );
+        assert!(status.contains("the file exists"), "{status}");
+        assert!(
+            status.contains("folder write was not confirmed"),
+            "{status}"
+        );
+        assert!(status.contains("dir sync failed"), "{status}");
+        let _ = g.update(Message::ExportedReported(
+            serial,
+            file(Durability::Confirmed),
+            MetadataChoice::Keep,
+        ));
+        let status = g.lightbox.as_ref().unwrap().status.clone();
+        assert!(!status.contains("confirmed"), "{status}");
+    }
+
+    #[test]
     fn stripped_export_label_says_the_colour_profile_was_kept() {
         let mut g = one_photo(Arc::new(Memory(Default::default())));
         let _ = g.open(0);
@@ -11650,6 +12402,7 @@ mod tests {
             photo: "a.png".into(),
             metadata,
             outcome: Ok(PathBuf::from("/out/a.png")),
+            durability: Durability::Confirmed,
         };
         let _ = g.batch_done(Batch::Album, vec![result(MetadataChoice::Strip)]);
         assert!(g
@@ -11714,6 +12467,7 @@ mod tests {
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
+            output: None,
         });
         g.visible = Visible {
             width: 900.0,
@@ -12729,6 +13483,7 @@ mod tests {
             display: None,
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
+            output: None,
         })
         .0
     }
@@ -15527,5 +16282,620 @@ mod tests {
         assert!(g.album_dialog.is_none());
         assert!(store.albums.lock().unwrap().is_empty());
         assert!(store.saves.lock().unwrap().is_empty());
+    }
+
+    // ---- P6A-I3: output jobs --------------------------------------------
+
+    use crate::print_view::{
+        template_spec, DuplicateRiskAccepted, OutputContent, OutputProgress, OutputRequest,
+        OutputTarget,
+    };
+    use std::sync::Mutex;
+
+    /// An output surface that records every call and answers from fields a
+    /// test sets.
+    struct FakeOutput {
+        requests: Mutex<Vec<OutputRequest>>,
+        cancels: Mutex<Vec<OutputJobId>>,
+        checks: Mutex<Vec<OutputJobId>>,
+        retries: Mutex<Vec<OutputJobId>>,
+        discovers: std::sync::atomic::AtomicUsize,
+        availability: Mutex<SpoolAvailability>,
+        views: Mutex<Vec<OutputJobView>>,
+        gate: Mutex<()>,
+        fail: Mutex<Option<String>>,
+    }
+
+    impl FakeOutput {
+        fn new() -> Arc<FakeOutput> {
+            Arc::new(FakeOutput {
+                requests: Mutex::default(),
+                cancels: Mutex::default(),
+                checks: Mutex::default(),
+                retries: Mutex::default(),
+                discovers: Default::default(),
+                availability: Mutex::new(SpoolAvailability::NotReachable {
+                    state: "no_queue".into(),
+                    reason: "No print queue answers".into(),
+                }),
+                views: Mutex::default(),
+                gate: Mutex::default(),
+                fail: Mutex::default(),
+            })
+        }
+
+        /// While this guard lives, `enqueue` blocks.
+        fn hold_enqueue(&self) -> std::sync::MutexGuard<'_, ()> {
+            self.gate.lock().unwrap()
+        }
+
+        fn fail_next(&self, why: &str) {
+            *self.fail.lock().unwrap() = Some(why.to_owned());
+        }
+
+        fn set_jobs(&self, v: Vec<OutputJobView>) {
+            *self.views.lock().unwrap() = v;
+        }
+
+        fn requests(&self) -> Vec<OutputRequest> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    impl OutputSurface for FakeOutput {
+        fn discover(&self) -> SpoolAvailability {
+            self.discovers
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.availability.lock().unwrap().clone()
+        }
+        fn enqueue(&self, request: OutputRequest) -> Result<OutputJobId, String> {
+            let _gate = self.gate.lock().unwrap();
+            let mut r = self.requests.lock().unwrap();
+            r.push(request);
+            if let Some(why) = self.fail.lock().unwrap().take() {
+                return Err(why);
+            }
+            Ok(OutputJobId(r.len() as u64))
+        }
+        fn cancel(&self, id: OutputJobId) {
+            self.cancels.lock().unwrap().push(id);
+        }
+        fn jobs(&self) -> Vec<OutputJobView> {
+            self.views.lock().unwrap().clone()
+        }
+        fn check_unknown(&self, id: OutputJobId) -> Result<(), String> {
+            self.checks.lock().unwrap().push(id);
+            Ok(())
+        }
+        fn retry_unknown(
+            &self,
+            id: OutputJobId,
+            _accepted: DuplicateRiskAccepted,
+        ) -> Result<OutputJobId, String> {
+            self.retries.lock().unwrap().push(id);
+            Ok(OutputJobId(99))
+        }
+    }
+
+    fn output_gallery(n: usize) -> (Gallery, Arc<FakeOutput>) {
+        let mut g = menu_gallery(n);
+        let fake = FakeOutput::new();
+        g.config.output = Some(fake.clone());
+        (g, fake)
+    }
+
+    fn job(
+        id: u64,
+        state: &'static str,
+        outcome: Option<OutputOutcome>,
+        cancellable: bool,
+    ) -> OutputJobView {
+        OutputJobView {
+            id: OutputJobId(id),
+            label: format!("job {id}"),
+            state,
+            progress: None,
+            outcome,
+            cancellable,
+        }
+    }
+
+    fn unknown_outcome() -> OutputOutcome {
+        OutputOutcome::Unknown {
+            queue: "q".into(),
+            nonce: "n".into(),
+            reason: "lookup said nothing".into(),
+        }
+    }
+
+    /// Wait for a worker thread's effect on the fake.
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        for _ in 0..500 {
+            if done() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    fn select_range(g: &mut Gallery, a: usize, b: usize) {
+        let _ = g.update(Message::Press(Press::Select(a)));
+        let _ = g.update(modifiers(keyboard::Modifiers::SHIFT));
+        let _ = g.update(Message::Press(Press::Select(b)));
+        let _ = g.update(modifiers(keyboard::Modifiers::empty()));
+    }
+
+    fn reachable(queues: &[&str], default: Option<&str>) -> SpoolAvailability {
+        SpoolAvailability::Reachable {
+            destinations: queues.iter().map(|q| q.to_string()).collect(),
+            default: default.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn print_and_collage_are_disabled_with_a_reason_until_an_output_surface_exists() {
+        let g = menu_gallery(3);
+        let (_, on, why) = g.command(commands::Cmd::Print);
+        assert!(on.is_none());
+        assert_eq!(why, "No output engine is configured");
+        let (on, why) = g.collage_offer();
+        assert!(on.is_none());
+        assert_eq!(why, "No output engine is configured");
+        let _ = g.view();
+
+        let (mut g, _fake) = output_gallery(3);
+        let (_, on, why) = g.command(commands::Cmd::Print);
+        assert!(on.is_none() && why == "Select a photo first");
+        assert!(g.collage_offer().0.is_none());
+        let _ = g.update(Message::Press(Press::Select(1)));
+        assert!(matches!(
+            g.command(commands::Cmd::Print).1,
+            Some(Message::PrintOpen)
+        ));
+        assert!(matches!(g.collage_offer().0, Some(Message::CollageOpen)));
+    }
+
+    #[test]
+    fn selection_to_print_to_pdf_dispatches_the_right_request() {
+        let (mut g, fake) = output_gallery(5);
+        select_range(&mut g, 1, 2);
+        run_cmd(&mut g, commands::Cmd::Print);
+        let serial = g.print.as_ref().expect("the modal is open").serial;
+        wait_until("discovery", || {
+            fake.discovers.load(std::sync::atomic::Ordering::SeqCst) == 1
+        });
+        // Whatever discovery says, Save as PDF stays live.
+        let _ = g.update(Message::PrintDiscovered(
+            serial,
+            SpoolAvailability::NotReachable {
+                state: "no_queue".into(),
+                reason: "No print queue answers".into(),
+            },
+        ));
+        let _ = g.update(Message::PrintField(PrintField::Template(
+            fotella_print::layout::PrintTemplate::MultiUp { rows: 2, cols: 2 },
+        )));
+        let _ = g.update(Message::PrintField(PrintField::Paper(
+            fotella_print::layout::PaperSize::A4,
+        )));
+        let _ = g.update(Message::PrintField(PrintField::Dpi(150)));
+        let _ = g.update(Message::PrintField(PrintField::SavePath(
+            "/tmp/o.pdf".into(),
+        )));
+        let _ = g.view();
+        {
+            let _ = g.update(Message::PrintSavePdf);
+            settle_enqueue(&mut g);
+        }
+        assert_eq!(
+            fake.requests(),
+            vec![OutputRequest {
+                sources: vec!["1.png".into(), "2.png".into()],
+                content: OutputContent::Print(template_spec(
+                    fotella_print::layout::PrintTemplate::MultiUp { rows: 2, cols: 2 },
+                    fotella_print::layout::PaperSize::A4,
+                    150,
+                    2
+                )),
+                target: OutputTarget::PdfFile {
+                    path: "/tmp/o.pdf".into()
+                },
+            }]
+        );
+        assert!(g.print.is_none() && g.output_panel);
+        assert_eq!(g.status, "Queued output job 1");
+    }
+
+    #[test]
+    fn print_is_off_with_its_reason_for_every_unreachable_state_and_save_stays_on() {
+        for (state, reason) in [
+            ("no_cups", "CUPS is not installed"),
+            ("no_queue", "No print queue answers"),
+            ("timeout", "Discovery timed out"),
+        ] {
+            let (mut g, fake) = output_gallery(3);
+            let _ = g.update(Message::Press(Press::Select(0)));
+            let _ = g.update(Message::PrintOpen);
+            let d = g.print.as_ref().unwrap();
+            // Before discovery answers: off, and Save is on.
+            let a = d.actions();
+            assert!(a.save && !a.print && a.print_reason == "Looking for printers");
+            let serial = d.serial;
+            let _ = g.update(Message::PrintDiscovered(
+                serial,
+                SpoolAvailability::NotReachable {
+                    state: state.into(),
+                    reason: reason.into(),
+                },
+            ));
+            let a = g.print.as_ref().unwrap().actions();
+            assert!(a.save && !a.print, "{state}");
+            assert_eq!(a.print_reason, reason);
+            let _ = g.view();
+            // A forced Print does nothing and says why.
+            {
+                let _ = g.update(Message::PrintSend);
+                settle_enqueue(&mut g);
+            }
+            assert!(fake.requests().is_empty());
+            assert_eq!(
+                g.print.as_ref().unwrap().notice,
+                format!("Print is off: {reason}")
+            );
+            // A stale answer for another modal is dropped.
+            let _ = g.update(Message::PrintDiscovered(
+                serial + 7,
+                reachable(&["q"], None),
+            ));
+            assert!(!g.print.as_ref().unwrap().actions().print);
+            // Save still queues.
+            {
+                let _ = g.update(Message::PrintSavePdf);
+                settle_enqueue(&mut g);
+            }
+            assert_eq!(fake.requests().len(), 1, "{state}");
+        }
+    }
+
+    #[test]
+    fn print_goes_to_the_chosen_queue_when_reachable() {
+        let (mut g, fake) = output_gallery(3);
+        let _ = g.update(Message::Press(Press::Select(0)));
+        let _ = g.update(Message::PrintOpen);
+        let serial = g.print.as_ref().unwrap().serial;
+        let _ = g.update(Message::PrintDiscovered(
+            serial,
+            reachable(&["office", "photo"], Some("photo")),
+        ));
+        let d = g.print.as_ref().unwrap();
+        assert_eq!(d.form.queue.as_deref(), Some("photo"));
+        assert!(d.actions().print && d.actions().print_reason.is_empty());
+        let _ = g.update(Message::PrintField(PrintField::Queue("office".into())));
+        {
+            let _ = g.update(Message::PrintSend);
+            settle_enqueue(&mut g);
+        }
+        let r = fake.requests();
+        assert_eq!(r.len(), 1);
+        assert!(matches!(
+            &r[0].target,
+            OutputTarget::PrintSpool { queue, copies, .. } if queue == "office" && copies.get() == 1
+        ));
+    }
+
+    #[test]
+    fn tray_to_collage_to_export_dispatches_the_right_request() {
+        let (mut g, fake) = output_gallery(6);
+        let _ = g.update(Message::Press(Press::Select(4)));
+        g.hold();
+        let _ = g.update(Message::Press(Press::Select(1)));
+        let open = g.collage_offer().0.expect("the tray has photos");
+        run_cmd_msg(&mut g, open);
+        let d = g.collage.as_ref().expect("the workspace is open");
+        assert_eq!(
+            d.sources,
+            vec![PathBuf::from("4.png"), PathBuf::from("1.png")]
+        );
+        let _ = g.update(Message::CollageField(CollageField::Mode("mosaic")));
+        let _ = g.update(Message::CollageField(CollageField::Paper(
+            fotella_print::layout::PaperSize::A3,
+        )));
+        let _ = g.update(Message::CollageField(CollageField::Dpi(600)));
+        let _ = g.update(Message::CollageField(CollageField::Spacing(12.0)));
+        let _ = g.update(Message::CollageField(CollageField::Path(
+            "/tmp/c.pdf".into(),
+        )));
+        let _ = g.view();
+        {
+            let _ = g.update(Message::CollageExport);
+            settle_enqueue(&mut g);
+        }
+        let mut spec = crate::collage_view::collage_spec(
+            fotella_print::collage::CollageMode::Mosaic { seed: 1 },
+            fotella_print::layout::PaperSize::A3,
+            600,
+            2,
+        );
+        spec.spacing_pt = 12.0;
+        assert_eq!(
+            fake.requests(),
+            vec![OutputRequest {
+                sources: vec!["4.png".into(), "1.png".into()],
+                content: OutputContent::Collage(spec),
+                target: OutputTarget::PdfFile {
+                    path: "/tmp/c.pdf".into()
+                },
+            }]
+        );
+        assert!(g.collage.is_none() && g.output_panel);
+    }
+
+    #[test]
+    fn enqueue_runs_off_the_ui_thread_and_a_double_click_queues_once() {
+        let (mut g, fake) = output_gallery(3);
+        let _ = g.update(Message::Press(Press::Select(0)));
+        let _ = g.update(Message::PrintOpen);
+        let _ = g.update(Message::PrintField(PrintField::SavePath(
+            "/tmp/once.pdf".into(),
+        )));
+        let hold = fake.hold_enqueue();
+        let _ = g.update(Message::PrintSavePdf);
+        // The update returned while capture is still blocked.
+        let d = g.print.as_ref().expect("the modal stays open");
+        assert!(d.enqueuing && !d.actions().save && !d.actions().print);
+        let _ = g.view();
+        let _ = g.update(Message::PrintSavePdf);
+        let _ = g.update(Message::PrintSavePdf);
+        drop(hold);
+        settle_enqueue(&mut g);
+        assert_eq!(fake.requests().len(), 1);
+        assert!(g.print.is_none() && g.output_panel);
+    }
+
+    #[test]
+    fn a_collage_double_click_queues_once_and_a_failure_stays_visible() {
+        let (mut g, fake) = output_gallery(3);
+        let _ = g.update(Message::Press(Press::Select(0)));
+        let _ = g.update(Message::CollageOpen);
+        let _ = g.update(Message::CollageField(CollageField::Path(
+            "/tmp/once-c.pdf".into(),
+        )));
+        fake.fail_next("the source vanished");
+        let hold = fake.hold_enqueue();
+        let _ = g.update(Message::CollageExport);
+        assert!(!g.collage.as_ref().unwrap().can_export());
+        let _ = g.update(Message::CollageExport);
+        drop(hold);
+        settle_enqueue(&mut g);
+        assert_eq!(fake.requests().len(), 1);
+        let d = g.collage.as_ref().expect("a failure keeps the workspace");
+        assert_eq!(d.notice, "the source vanished");
+        assert!(d.can_export(), "the user can try again");
+    }
+
+    fn run_cmd_msg(g: &mut Gallery, m: Message) {
+        let _ = g.update(Message::Pick(Box::new(m)));
+    }
+
+    #[test]
+    fn a_collage_over_the_input_limit_is_refused_in_plain_view() {
+        let (mut g, fake) = output_gallery(65);
+        let _ = g.update(Message::SelectAll);
+        let _ = g.update(Message::CollageOpen);
+        let d = g.collage.as_ref().unwrap();
+        assert_eq!(d.sources.len(), 65);
+        assert!(!d.can_export());
+        assert!(d.notice.contains("65 photos") && d.notice.contains("64 at most"));
+        let _ = g.view();
+        {
+            let _ = g.update(Message::CollageExport);
+            settle_enqueue(&mut g);
+        }
+        assert!(fake.requests().is_empty());
+        assert!(g.collage.as_ref().unwrap().notice.contains("64 at most"));
+    }
+
+    #[test]
+    fn progress_renders_and_cancel_calls_cancel_in_every_cancellable_state() {
+        let (mut g, fake) = output_gallery(1);
+        let mut v = job(1, "rendering", None, true);
+        v.progress = Some(OutputProgress {
+            completed_units: 5,
+            total_units: 20,
+        });
+        fake.set_jobs(vec![v]);
+        let _ = g.update(Message::OutputPoll);
+        assert_eq!(
+            crate::print_view::state_text(&g.output_jobs[0]),
+            "rendering: 5 of 20"
+        );
+        assert_eq!(
+            crate::print_view::progress_fraction(&g.output_jobs[0]),
+            Some(0.25)
+        );
+        assert!(g.output_polling(), "a running job keeps the window polling");
+        g.output_panel = true;
+        let _ = g.view();
+
+        for (i, state) in ["reserving", "rendering", "validating", "submitting"]
+            .into_iter()
+            .enumerate()
+        {
+            fake.set_jobs(vec![job(7, state, None, true)]);
+            let _ = g.update(Message::OutputPoll);
+            let _ = g.view();
+            let _ = g.update(Message::OutputCancel(OutputJobId(7)));
+            assert_eq!(fake.cancels.lock().unwrap().len(), i + 1, "{state}");
+        }
+        // A job that can no longer promise its result offers no Cancel, and a
+        // stale click does nothing.
+        fake.set_jobs(vec![job(7, "publishing", None, false)]);
+        let _ = g.update(Message::OutputPoll);
+        let _ = g.update(Message::OutputCancel(OutputJobId(7)));
+        assert_eq!(fake.cancels.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn each_outcome_shows_as_itself() {
+        let (mut g, fake) = output_gallery(1);
+        let outcomes = [
+            (
+                "succeeded",
+                OutputOutcome::Published {
+                    path: "/o.pdf".into(),
+                    pages: 3,
+                },
+            ),
+            (
+                "succeeded",
+                OutputOutcome::Unconfirmed {
+                    path: "/o.pdf".into(),
+                    pages: 3,
+                    reason: "fsync on the folder failed".into(),
+                },
+            ),
+            (
+                "succeeded",
+                OutputOutcome::Spooled {
+                    queue: "photo".into(),
+                    job_id: "photo-4".into(),
+                    nonce: "n".into(),
+                },
+            ),
+            ("unknown", unknown_outcome()),
+            ("cancelled", OutputOutcome::Cancelled),
+            (
+                "failed",
+                OutputError_like("source_changed", "a.png changed while it printed"),
+            ),
+        ];
+        fake.set_jobs(
+            outcomes
+                .iter()
+                .enumerate()
+                .map(|(i, (state, o))| job(i as u64, state, Some(o.clone()), false))
+                .collect(),
+        );
+        let _ = g.update(Message::OutputPoll);
+        g.output_panel = true;
+        let _ = g.view();
+        let texts: Vec<String> = g
+            .output_jobs
+            .iter()
+            .map(|v| crate::print_view::outcome_text(v.outcome.as_ref().unwrap()))
+            .collect();
+        assert!(texts[0].starts_with("Published"));
+        assert!(texts[1]
+            .starts_with("Unconfirmed: the file exists but the folder write was not confirmed"));
+        assert!(texts[1].contains("fsync on the folder failed"));
+        assert_eq!(texts[2], "Sent to photo (job photo-4)");
+        assert!(texts[3].starts_with("Unknown: this may or may not have printed"));
+        assert!(texts[3].contains("lookup said nothing"));
+        assert_eq!(texts[4], "Cancelled");
+        assert!(texts[5].starts_with("Failed [source_changed]"));
+        for i in 0..texts.len() {
+            for j in i + 1..texts.len() {
+                assert_ne!(texts[i], texts[j]);
+            }
+        }
+        assert!(!texts[1].starts_with("Published") && !texts[3].starts_with("Failed"));
+        // Terminal jobs need no more frames.
+        assert!(!g.output_polling());
+    }
+
+    #[allow(non_snake_case)]
+    fn OutputError_like(token: &str, message: &str) -> OutputOutcome {
+        OutputOutcome::Failed {
+            token: token.into(),
+            message: message.into(),
+        }
+    }
+
+    #[test]
+    fn an_unknown_job_retries_only_after_the_confirm_dialog() {
+        let (mut g, fake) = output_gallery(1);
+        fake.set_jobs(vec![
+            job(3, "unknown", Some(unknown_outcome()), false),
+            job(
+                4,
+                "failed",
+                Some(OutputError_like("io", "disk full")),
+                false,
+            ),
+        ]);
+        // Restored jobs appear at launch: the first poll opens the panel.
+        assert!(!g.output_panel);
+        let _ = g.update(Message::OutputPoll);
+        assert!(g.output_panel, "a restored unknown job is shown at launch");
+        let _ = g.view();
+        // Polling, viewing and checking never retry.
+        for _ in 0..5 {
+            let _ = g.update(Message::OutputPoll);
+        }
+        let _ = g.update(Message::OutputCheck(OutputJobId(3)));
+        wait_until("the check", || fake.checks.lock().unwrap().len() == 1);
+        let _ = g.update(Message::OutputChecked(OutputJobId(3), Ok(())));
+        assert!(g.output_checking.is_empty());
+        assert_eq!(fake.retries.lock().unwrap().len(), 0);
+        // A confirm with no dialog open does nothing.
+        let _ = g.update(Message::OutputRetryConfirm(OutputJobId(3)));
+        assert_eq!(fake.retries.lock().unwrap().len(), 0);
+        // Print again... only opens the dialog, which states the risk.
+        let _ = g.update(Message::OutputRetryAsk(OutputJobId(3)));
+        assert_eq!(g.output_retry, Some(OutputJobId(3)));
+        assert!(crate::print_view::retry_question(g.output_jobs.first()).contains("second copy"));
+        let _ = g.view();
+        assert_eq!(fake.retries.lock().unwrap().len(), 0);
+        // Cancel leaves it unsent.
+        let _ = g.update(Message::OutputRetryCancel);
+        assert!(g.output_retry.is_none());
+        assert_eq!(fake.retries.lock().unwrap().len(), 0);
+        // A failed job offers no retry.
+        let _ = g.update(Message::OutputRetryAsk(OutputJobId(4)));
+        assert!(g.output_retry.is_none());
+        // Confirm for another job than the dialog stated sends nothing.
+        let _ = g.update(Message::OutputRetryAsk(OutputJobId(3)));
+        let _ = g.update(Message::OutputRetryConfirm(OutputJobId(4)));
+        assert_eq!(fake.retries.lock().unwrap().len(), 0);
+        // The dialog's confirm sends exactly one retry.
+        let _ = g.update(Message::OutputRetryAsk(OutputJobId(3)));
+        let _ = g.update(Message::OutputRetryConfirm(OutputJobId(3)));
+        assert_eq!(*fake.retries.lock().unwrap(), vec![OutputJobId(3)]);
+        assert_eq!(g.output_notice, "Printing again as job 99");
+        assert!(g.output_retry.is_none());
+        let _ = g.update(Message::OutputRetryConfirm(OutputJobId(3)));
+        assert_eq!(fake.retries.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn scripted_output_steps_enqueue_cancel_and_wait() {
+        let (mut g, fake) = output_gallery(3);
+        g.script = Some(
+            EditStep::parse_script(
+                "print-pdf=/tmp/s.pdf:single:letter:300,collage=grid:a4:150:/tmp/c.pdf,\
+                 cancel-output,output-wait",
+            )
+            .unwrap()
+            .into(),
+        );
+        fake.set_jobs(vec![job(
+            2,
+            "cancelled",
+            Some(OutputOutcome::Cancelled),
+            false,
+        )]);
+        let _ = g.script_idle();
+        let r = fake.requests();
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].sources.len(), 3);
+        assert!(matches!(
+            &r[0].target,
+            OutputTarget::PdfFile { path } if path == std::path::Path::new("/tmp/s.pdf")
+        ));
+        assert!(matches!(&r[1].content, OutputContent::Collage(_)));
+        assert_eq!(*fake.cancels.lock().unwrap(), vec![OutputJobId(2)]);
+        assert!(g.output_wait.is_none() && !g.script_wait);
+        assert!(g.script.as_ref().is_none_or(|s| s.is_empty()));
     }
 }

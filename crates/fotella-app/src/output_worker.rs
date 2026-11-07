@@ -1,0 +1,1777 @@
+//! The application's output jobs: the [`OutputSurface`] the gallery talks to.
+//!
+//! Contract: `docs/2026-11-06-phase-6a-print-contract.md`, sections 5, 6, 8.
+//!
+//! `enqueue` captures every source before it returns. One worker thread then
+//! runs the jobs in order, so `jobs()` only reads a table and never waits for
+//! a job. Spool submissions are journalled in an app-owned append-only file
+//! beside `library.sqlite`: the intent is synced before the spooler is called,
+//! and an intent with no resolved outcome comes back as `unknown` on the next
+//! open. Nothing here retries by itself. The only retry path is
+//! [`OutputSurface::retry_unknown`], which needs the dialog's proof.
+//!
+//! Journal file `output-journal.fojl`: the 8 byte header `FOTOUTJ` + version,
+//! then frames from `fotella_catalog::import::frame_payload` (u32 LE length,
+//! payload, 16 byte BLAKE3 check). A torn final frame never happened, and is
+//! truncated once before the first append of a session. Anything else that
+//! does not read is a refusal: spool jobs are refused, the file is left alone,
+//! and file output keeps working.
+
+// The binary uses only the production constructor; the seams serve `tests/`.
+#![allow(dead_code)]
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::num::NonZeroU32;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use fotella_catalog::import::{frame_payload, CHECK_LEN};
+use fotella_core::durable::{
+    file_key, flush_file, stat_source, sweep_output_stages, sync_dir, Durability,
+    PublishCheckpoint, PublishFault, SourceStat, UncachedReader, PUBLISH_SCRATCH_BYTES,
+};
+use fotella_core::output::{OutputJobId, OutputJobState, OutputProgress};
+use fotella_core::platform_capability::{
+    CapabilityReport, CapabilityStatus, PrintOutcome, PrintSpool,
+};
+use fotella_core::{CancelToken, MemoryGovernor, MemoryKind};
+use fotella_image::{probe_source_file, DeclaredColour, SourceColour, SourceFamily};
+use fotella_print::collage::layout_collage;
+use fotella_print::layout::{
+    check_document, layout_template, page_px, LayoutDocument, BAND_ROWS, MAX_COLLAGE_INPUTS,
+};
+use fotella_print::spool::windows::{BandSource, Gdi, RasterJob, RasterPage};
+use fotella_print::spool::{SpoolAttempt, SpoolLookup, SpoolRequest, SpoolRunner};
+use fotella_print::{
+    plan_document, write_pdf_observed, write_raster_observed, BandComposer, OutputError,
+    OutputObserver, OutputSource, OutputSources, OutputStage, OutputTarget,
+};
+use fotella_ui::print_view::{
+    DuplicateRiskAccepted, OutputContent, OutputJobView, OutputOutcome, OutputRequest,
+    OutputSurface, SpoolAvailability,
+};
+
+use crate::sidecar::FOTELLA_SIDECAR;
+
+/// The journal's file name, in the directory that holds `library.sqlite`.
+pub const JOURNAL_FILE: &str = "output-journal.fojl";
+/// Where spool artifacts live, under the journal directory.
+pub const ARTIFACT_DIR: &str = "output-artifacts";
+
+const JOURNAL_MAGIC: &[u8; 7] = b"FOTOUTJ";
+const JOURNAL_VERSION: u8 = 1;
+const HEADER_LEN: usize = 8;
+const MAX_RECORD: usize = 1 << 20;
+
+const SUBMIT_DEADLINE: Duration = Duration::from_secs(60);
+const LOOKUP_DEADLINE: Duration = Duration::from_secs(15);
+/// The band route renders inside the call, so its deadline covers a whole job.
+const RASTER_SUBMIT_DEADLINE: Duration = Duration::from_secs(30 * 60);
+
+/// Discovery, injected. Blocking and bounded.
+pub type Discover = Arc<dyn Fn() -> SpoolAvailability + Send + Sync>;
+
+/// Test seam: reach into a job without changing the worker.
+#[doc(hidden)]
+pub trait OutputHook: Send + Sync {
+    /// The observer for one job. Blocking in it holds the job at that stage.
+    /// It runs off the table lock, so `jobs()` and `cancel` still answer.
+    fn observer(&self, _id: OutputJobId) -> Option<Box<dyn OutputObserver>> {
+        None
+    }
+    /// Runs in `submitting`, before the final hash check and the intent.
+    fn before_intent(&self, _id: OutputJobId) {}
+    /// Runs after the intent is synced and before the spooler is called.
+    fn after_intent(&self, _id: OutputJobId) {}
+}
+
+/// The spool route that takes bands rather than a file (`spool/windows.rs`).
+/// Generic over nothing, so a fake `Gdi` runs it on every OS.
+pub trait RasterSubmit: Send + Sync {
+    fn submit_raster(&self, job: RasterJob, deadline: Duration) -> SpoolAttempt;
+}
+
+/// [`RasterSubmit`] over any [`Gdi`].
+pub struct GdiRaster<G: Gdi>(pub Arc<G>);
+
+impl<G: Gdi> RasterSubmit for GdiRaster<G> {
+    fn submit_raster(&self, job: RasterJob, deadline: Duration) -> SpoolAttempt {
+        fotella_print::spool::windows::submit(self.0.clone(), job, deadline)
+    }
+}
+
+/// [`SpoolRunner`] for the band route: lookup through [`Gdi`]. The route never
+/// calls `submit`, because a Windows job is bands and not a file.
+pub struct GdiLookupRunner<G: Gdi>(pub Arc<G>);
+
+impl<G: Gdi> SpoolRunner for GdiLookupRunner<G> {
+    fn submit(&self, _job: &SpoolRequest, _deadline: Duration) -> SpoolAttempt {
+        SpoolAttempt::Refused {
+            reason: "this spooler takes bands, not a file".into(),
+        }
+    }
+    fn lookup(&self, queue: &str, nonce: &str, deadline: Duration) -> SpoolLookup {
+        fotella_print::spool::windows::lookup(
+            self.0.clone(),
+            queue.to_owned(),
+            nonce.to_owned(),
+            deadline,
+        )
+    }
+}
+
+/// Everything construction takes.
+pub struct OutputWorkerOptions {
+    pub runner: Arc<dyn SpoolRunner>,
+    pub discovery: Discover,
+    /// The directory of `library.sqlite`.
+    pub journal_dir: PathBuf,
+    pub governor: MemoryGovernor,
+    #[doc(hidden)]
+    pub hook: Option<Arc<dyn OutputHook>>,
+    /// When present, spool jobs take the band route.
+    pub raster: Option<Arc<dyn RasterSubmit>>,
+    pub submit_deadline: Duration,
+    pub lookup_deadline: Duration,
+}
+
+/// Map a discovery report to what the modal needs. An unavailable report has
+/// lost its `PrintOutcome`, so its state is the literal `unavailable`.
+pub fn availability_from(report: CapabilityReport<PrintSpool>) -> SpoolAvailability {
+    match report.status {
+        CapabilityStatus::Available(spool) => match spool.outcome {
+            PrintOutcome::Reachable {
+                destinations,
+                default,
+            } => SpoolAvailability::Reachable {
+                destinations,
+                default,
+            },
+            other => SpoolAvailability::NotReachable {
+                state: other.key().to_owned(),
+                reason: match &other {
+                    PrintOutcome::ReachableNoDestinations => {
+                        "The print system lists no printers".to_owned()
+                    }
+                    PrintOutcome::MissingClient { detail, .. } => detail.clone(),
+                    o => format!("{o:?}"),
+                },
+            },
+        },
+        CapabilityStatus::Unavailable(u) => SpoolAvailability::NotReachable {
+            state: "unavailable".to_owned(),
+            reason: u.detail,
+        },
+    }
+}
+
+// ------------------------------------------------------------------ journal
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Intent {
+    id: u64,
+    retry_of: Option<u64>,
+    copies: u32,
+    utc_secs: i64,
+    queue: String,
+    nonce: String,
+    title: String,
+    label: String,
+    /// Empty on the band route, which has no file.
+    artifact: String,
+    artifact_hash: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Resolution {
+    Acknowledged { job_id: String },
+    Refused { reason: String },
+    SourceChanged { path: String },
+    Unknown { reason: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Record {
+    Intent(Intent),
+    Outcome {
+        id: u64,
+        utc_secs: i64,
+        resolution: Resolution,
+    },
+}
+
+fn put_str(out: &mut Vec<u8>, s: &str) {
+    out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn encode(record: &Record) -> Vec<u8> {
+    let mut out = Vec::new();
+    match record {
+        Record::Intent(i) => {
+            out.push(1);
+            out.extend_from_slice(&i.id.to_le_bytes());
+            out.extend_from_slice(&i.retry_of.unwrap_or(0).to_le_bytes());
+            out.extend_from_slice(&i.copies.to_le_bytes());
+            out.extend_from_slice(&i.utc_secs.to_le_bytes());
+            out.extend_from_slice(&i.artifact_hash);
+            for s in [&i.queue, &i.nonce, &i.title, &i.label, &i.artifact] {
+                put_str(&mut out, s);
+            }
+        }
+        Record::Outcome {
+            id,
+            utc_secs,
+            resolution,
+        } => {
+            out.push(2);
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&utc_secs.to_le_bytes());
+            let (kind, text) = match resolution {
+                Resolution::Acknowledged { job_id } => (1u8, job_id),
+                Resolution::Refused { reason } => (2, reason),
+                Resolution::SourceChanged { path } => (3, path),
+                Resolution::Unknown { reason } => (4, reason),
+            };
+            out.push(kind);
+            put_str(&mut out, text);
+        }
+    }
+    out
+}
+
+struct Cursor<'a>(&'a [u8]);
+
+impl<'a> Cursor<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        if self.0.len() < n {
+            return None;
+        }
+        let (a, b) = self.0.split_at(n);
+        self.0 = b;
+        Some(a)
+    }
+    fn u8(&mut self) -> Option<u8> {
+        self.take(1).map(|b| b[0])
+    }
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+    fn i64(&mut self) -> Option<i64> {
+        Some(i64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+    fn string(&mut self) -> Option<String> {
+        let n = self.u32()? as usize;
+        String::from_utf8(self.take(n)?.to_vec()).ok()
+    }
+}
+
+fn decode(payload: &[u8]) -> Option<Record> {
+    let mut c = Cursor(payload);
+    let record = match c.u8()? {
+        1 => {
+            let id = c.u64()?;
+            let retry_of = Some(c.u64()?).filter(|v| *v != 0);
+            let copies = c.u32()?;
+            let utc_secs = c.i64()?;
+            let artifact_hash: [u8; 32] = c.take(32)?.try_into().ok()?;
+            Record::Intent(Intent {
+                id,
+                retry_of,
+                copies,
+                utc_secs,
+                artifact_hash,
+                queue: c.string()?,
+                nonce: c.string()?,
+                title: c.string()?,
+                label: c.string()?,
+                artifact: c.string()?,
+            })
+        }
+        2 => {
+            let id = c.u64()?;
+            let utc_secs = c.i64()?;
+            let kind = c.u8()?;
+            let text = c.string()?;
+            let resolution = match kind {
+                1 => Resolution::Acknowledged { job_id: text },
+                2 => Resolution::Refused { reason: text },
+                3 => Resolution::SourceChanged { path: text },
+                4 => Resolution::Unknown { reason: text },
+                _ => return None,
+            };
+            Record::Outcome {
+                id,
+                utc_secs,
+                resolution,
+            }
+        }
+        _ => return None,
+    };
+    c.0.is_empty().then_some(record)
+}
+
+/// The records of a journal's bytes and the length of its valid prefix.
+fn parse_journal(bytes: &[u8]) -> Result<(Vec<Record>, u64), String> {
+    if bytes.len() < HEADER_LEN {
+        // A torn creation. Only a prefix of the header can be here.
+        let mut full = JOURNAL_MAGIC.to_vec();
+        full.push(JOURNAL_VERSION);
+        if !full.starts_with(bytes) {
+            return Err("the output journal has a bad header".into());
+        }
+        return Ok((Vec::new(), 0));
+    }
+    if &bytes[..7] != JOURNAL_MAGIC {
+        return Err("this file is not an output journal".into());
+    }
+    if bytes[7] != JOURNAL_VERSION {
+        return Err(format!(
+            "the output journal has version {}, this build reads {JOURNAL_VERSION}",
+            bytes[7]
+        ));
+    }
+    let mut at = HEADER_LEN;
+    let mut records = Vec::new();
+    while at < bytes.len() {
+        let rest = &bytes[at..];
+        if rest.len() < 4 {
+            break; // Torn length.
+        }
+        let len = u32::from_le_bytes(rest[..4].try_into().unwrap()) as usize;
+        if len > MAX_RECORD {
+            return Err(format!("the output journal is corrupt at byte {at}"));
+        }
+        let frame_len = 4 + len + CHECK_LEN;
+        if rest.len() < frame_len {
+            break; // Torn body.
+        }
+        let frame = &rest[..frame_len];
+        let payload = &frame[4..4 + len];
+        if frame_payload(payload) != frame {
+            if rest.len() == frame_len {
+                break; // A final record that does not check is torn.
+            }
+            return Err(format!("the output journal is corrupt at byte {at}"));
+        }
+        let record = decode(payload)
+            .ok_or_else(|| format!("the output journal has a bad record at byte {at}"))?;
+        records.push(record);
+        at += frame_len;
+    }
+    Ok((records, at as u64))
+}
+
+struct Journal {
+    path: PathBuf,
+    file: Option<File>,
+    valid_len: u64,
+}
+
+impl Journal {
+    fn open(dir: &Path) -> Result<(Journal, Vec<Record>), String> {
+        let path = dir.join(JOURNAL_FILE);
+        let (records, valid_len) = match fs::read(&path) {
+            Ok(bytes) => parse_journal(&bytes)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (Vec::new(), 0),
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        };
+        Ok((
+            Journal {
+                path,
+                file: None,
+                valid_len,
+            },
+            records,
+        ))
+    }
+
+    fn handle(&mut self) -> io::Result<&mut File> {
+        if self.file.is_none() {
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)?;
+            let on_disk = file.metadata()?.len();
+            // The one truncation: a torn tail found at open, before the first
+            // append of this session.
+            if on_disk > self.valid_len {
+                file.set_len(self.valid_len)?;
+                flush_file(&file)?;
+            }
+            if self.valid_len == 0 {
+                let mut header = JOURNAL_MAGIC.to_vec();
+                header.push(JOURNAL_VERSION);
+                file.write_all(&header)?;
+                flush_file(&file)?;
+                if let Some(parent) = self.path.parent() {
+                    sync_dir(parent)?;
+                }
+                self.valid_len = HEADER_LEN as u64;
+            }
+            self.file = Some(file);
+        }
+        Ok(self.file.as_mut().expect("the handle was just opened"))
+    }
+
+    /// One `write` and one sync. On failure the record counts as not written.
+    fn append(&mut self, record: &Record) -> io::Result<()> {
+        let frame = frame_payload(&encode(record));
+        let file = self.handle()?;
+        file.write_all(&frame)?;
+        flush_file(file)?;
+        self.valid_len += frame.len() as u64;
+        Ok(())
+    }
+}
+
+// ------------------------------------------------------------------ the table
+
+struct Work {
+    doc: LayoutDocument,
+    sources: OutputSources,
+    target: OutputTarget,
+}
+
+#[derive(Clone)]
+struct SpoolInfo {
+    queue: String,
+    title: String,
+    copies: NonZeroU32,
+    nonce: String,
+    artifact: Option<PathBuf>,
+    artifact_hash: [u8; 32],
+}
+
+struct Job {
+    id: u64,
+    label: String,
+    state: &'static str,
+    progress: Option<OutputProgress>,
+    outcome: Option<OutputOutcome>,
+    cancellable: bool,
+    cancel: CancelToken,
+    work: Option<Arc<Work>>,
+    spool: Option<SpoolInfo>,
+    retry_of: Option<u64>,
+    /// A retry of this job already exists.
+    retried: bool,
+    /// The intent is on disk, so a failure from here on cannot say "nothing
+    /// printed".
+    intent_recorded: bool,
+}
+
+#[derive(Default)]
+struct Table {
+    jobs: Vec<Job>,
+    queue: VecDeque<u64>,
+    next_id: u64,
+}
+
+impl Table {
+    fn job(&mut self, id: u64) -> Option<&mut Job> {
+        self.jobs.iter_mut().find(|j| j.id == id)
+    }
+}
+
+type T = OutputJobState<(), ()>;
+
+struct Inner {
+    table: Mutex<Table>,
+    wake: Condvar,
+    journal: Mutex<Result<Journal, String>>,
+    closed: AtomicBool,
+    runner: Arc<dyn SpoolRunner>,
+    discovery: Discover,
+    artifact_dir: PathBuf,
+    governor: MemoryGovernor,
+    hook: Option<Arc<dyn OutputHook>>,
+    raster: Option<Arc<dyn RasterSubmit>>,
+    submit_deadline: Duration,
+    lookup_deadline: Duration,
+}
+
+/// The application's output worker.
+pub struct OutputWorker {
+    inner: Arc<Inner>,
+}
+
+impl OutputWorker {
+    /// A worker over injected seams. `journal_dir` is the directory of
+    /// `library.sqlite`. `hook` is a test seam; pass `None` in production.
+    pub fn new(
+        runner: Arc<dyn SpoolRunner>,
+        discovery: Discover,
+        journal_dir: &Path,
+        governor: MemoryGovernor,
+        hook: Option<Arc<dyn OutputHook>>,
+    ) -> OutputWorker {
+        Self::with_options(OutputWorkerOptions {
+            runner,
+            discovery,
+            journal_dir: journal_dir.to_path_buf(),
+            governor,
+            hook,
+            raster: None,
+            submit_deadline: SUBMIT_DEADLINE,
+            lookup_deadline: LOOKUP_DEADLINE,
+        })
+    }
+
+    /// The real runner and `probe_print_spool` discovery for this OS.
+    #[cfg(unix)]
+    pub fn production(journal_dir: &Path, governor: MemoryGovernor) -> OutputWorker {
+        Self::new(
+            Arc::new(fotella_print::spool::unix::CupsRunner::default()),
+            Arc::new(|| availability_from(fotella_core::platform_capability::probe_print_spool())),
+            journal_dir,
+            governor,
+            None,
+        )
+    }
+
+    /// The real runner and `probe_print_spool` discovery for this OS.
+    #[cfg(windows)]
+    pub fn production(journal_dir: &Path, governor: MemoryGovernor) -> OutputWorker {
+        use fotella_print::spool::windows::SystemGdi;
+        let gdi = Arc::new(SystemGdi);
+        Self::with_options(OutputWorkerOptions {
+            runner: Arc::new(GdiLookupRunner(gdi.clone())),
+            discovery: Arc::new(|| {
+                availability_from(fotella_core::platform_capability::probe_print_spool())
+            }),
+            journal_dir: journal_dir.to_path_buf(),
+            governor,
+            hook: None,
+            raster: Some(Arc::new(GdiRaster(gdi))),
+            submit_deadline: SUBMIT_DEADLINE,
+            lookup_deadline: LOOKUP_DEADLINE,
+        })
+    }
+
+    /// Every seam, including the band route and the deadlines.
+    pub fn with_options(options: OutputWorkerOptions) -> OutputWorker {
+        let artifact_dir = options.journal_dir.join(ARTIFACT_DIR);
+        let mut table = Table {
+            next_id: 1,
+            ..Table::default()
+        };
+        let journal = fs::create_dir_all(&options.journal_dir)
+            .map_err(|e| format!("cannot create {}: {e}", options.journal_dir.display()))
+            .and_then(|()| Journal::open(&options.journal_dir))
+            .map(|(journal, records)| {
+                restore(&mut table, &records, &artifact_dir);
+                journal
+            });
+        let inner = Arc::new(Inner {
+            table: Mutex::new(table),
+            wake: Condvar::new(),
+            journal: Mutex::new(journal),
+            closed: AtomicBool::new(false),
+            runner: options.runner,
+            discovery: options.discovery,
+            artifact_dir,
+            governor: options.governor,
+            hook: options.hook,
+            raster: options.raster,
+            submit_deadline: options.submit_deadline,
+            lookup_deadline: options.lookup_deadline,
+        });
+        let thread = inner.clone();
+        std::thread::Builder::new()
+            .name("fotella-output".into())
+            .spawn(move || thread.run())
+            .expect("the output worker thread starts");
+        OutputWorker { inner }
+    }
+
+    /// Why the journal cannot be used, when it cannot. Spool jobs are refused
+    /// then, and file output still works.
+    pub fn journal_error(&self) -> Option<String> {
+        lock(&self.inner.journal).as_ref().err().cloned()
+    }
+
+    /// The journal's path under `dir`.
+    pub fn journal_path(dir: &Path) -> PathBuf {
+        dir.join(JOURNAL_FILE)
+    }
+}
+
+/// A process that dies does not finish its job. Dropping the worker behaves
+/// the same: a job in flight writes nothing further, so what the journal says
+/// is what a crash would have left.
+impl Drop for OutputWorker {
+    fn drop(&mut self) {
+        self.inner.closed.store(true, Ordering::SeqCst);
+        self.inner.wake.notify_all();
+    }
+}
+
+fn lock<V>(m: &Mutex<V>) -> MutexGuard<'_, V> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Rebuild the table from the journal. Only unresolved intents become jobs.
+fn restore(table: &mut Table, records: &[Record], artifact_dir: &Path) {
+    let mut intents: BTreeMap<u64, &Intent> = BTreeMap::new();
+    let mut last: BTreeMap<u64, &Resolution> = BTreeMap::new();
+    for record in records {
+        match record {
+            Record::Intent(i) => {
+                intents.insert(i.id, i);
+            }
+            Record::Outcome { id, resolution, .. } => {
+                last.insert(*id, resolution);
+            }
+        }
+    }
+    let retried: Vec<u64> = intents.values().filter_map(|i| i.retry_of).collect();
+    let mut keep: Vec<&str> = Vec::new();
+    let mut resolved: Vec<&str> = Vec::new();
+    for intent in intents.values() {
+        table.next_id = table.next_id.max(intent.id + 1);
+        let reason = match last.get(&intent.id) {
+            None => "Fotella stopped before the result of this job was known".to_owned(),
+            Some(Resolution::Unknown { reason }) => reason.clone(),
+            Some(_) => {
+                resolved.push(&intent.artifact);
+                continue;
+            }
+        };
+        keep.push(&intent.artifact);
+        table.jobs.push(Job {
+            id: intent.id,
+            label: intent.label.clone(),
+            state: T::Unknown {
+                reason: String::new(),
+            }
+            .token(),
+            progress: None,
+            outcome: Some(OutputOutcome::Unknown {
+                queue: intent.queue.clone(),
+                nonce: intent.nonce.clone(),
+                reason,
+            }),
+            cancellable: false,
+            cancel: CancelToken::new(),
+            work: None,
+            spool: Some(SpoolInfo {
+                queue: intent.queue.clone(),
+                title: intent.title.clone(),
+                copies: NonZeroU32::new(intent.copies).unwrap_or(NonZeroU32::MIN),
+                nonce: intent.nonce.clone(),
+                artifact: (!intent.artifact.is_empty()).then(|| PathBuf::from(&intent.artifact)),
+                artifact_hash: intent.artifact_hash,
+            }),
+            retry_of: intent.retry_of,
+            retried: retried.contains(&intent.id),
+            intent_recorded: true,
+        });
+    }
+    // No submit of this process can be reading yet. Remove only what the
+    // journal names as resolved and no unresolved job still names. An artifact
+    // the journal does not name is left, since its age proves nothing.
+    for path in resolved {
+        if !path.is_empty() && !keep.contains(&path) {
+            let _ = fs::remove_file(path);
+        }
+    }
+    if artifact_dir.is_dir() {
+        let _ = sweep_output_stages(artifact_dir);
+    }
+}
+
+// ------------------------------------------------------------------ capture
+
+fn hash_file(path: &Path, governor: &MemoryGovernor) -> Result<[u8; 32], String> {
+    let _lease = governor
+        .try_acquire(MemoryKind::CpuScratch, PUBLISH_SCRATCH_BYTES)
+        .map_err(|e| format!("no memory to read {}: {e}", path.display()))?;
+    let scratch = vec![0u8; PUBLISH_SCRATCH_BYTES as usize];
+    let mut reader = UncachedReader::open(path, scratch)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let (_, hash) = reader
+        .len_and_blake3()
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    Ok(hash)
+}
+
+fn capture_stat(path: &Path) -> Result<SourceStat, String> {
+    stat_source(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
+}
+
+/// The whole `.fotella.ini` beside `path`. No file means identity.
+fn capture_edit_record(path: &Path) -> Result<Vec<u8>, String> {
+    let sidecar = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(FOTELLA_SIDECAR);
+    match fs::read(&sidecar) {
+        Ok(bytes) => Ok(bytes),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("cannot read {}: {e}", sidecar.display())),
+    }
+}
+
+fn capture_source(path: &Path, governor: &MemoryGovernor) -> Result<OutputSource, String> {
+    let stat = capture_stat(path)?;
+    let key = file_key(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let content_hash = hash_file(path, governor)?;
+    // A file that moved under the hash has no single captured version.
+    if capture_stat(path)? != stat {
+        return Err(format!("{} changed while it was read", path.display()));
+    }
+    let edit_record = capture_edit_record(path)?;
+    let facts = probe_source_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let colour = match facts.colour {
+        DeclaredColour::Refused(reason) => {
+            return Err(format!("{}: {reason}", path.display()));
+        }
+        _ if facts.family == SourceFamily::Raw => SourceColour::CameraMatrix,
+        DeclaredColour::Embedded(info) => SourceColour::Embedded(info),
+        DeclaredColour::None => SourceColour::AssumedSrgb,
+    };
+    Ok(OutputSource {
+        path: path.to_path_buf(),
+        content_hash,
+        stat,
+        file_key: key,
+        edit_record,
+        // The composer reads nothing from this field and no encoding is frozen.
+        metadata: Vec::new(),
+        colour,
+    })
+}
+
+fn label_of(request: &OutputRequest) -> String {
+    let n = request.sources.len();
+    let kind = match request.content {
+        OutputContent::Print(_) => "Print",
+        OutputContent::Collage(_) => "Collage",
+    };
+    match &request.target {
+        OutputTarget::PdfFile { path } | OutputTarget::RasterFile { path, .. } => {
+            let name = path
+                .file_name()
+                .map_or_else(|| path.display().to_string(), |s| s.display().to_string());
+            format!("{kind} of {n} to {name}")
+        }
+        OutputTarget::PrintSpool { queue, .. } => format!("{kind} of {n} to {queue}"),
+    }
+}
+
+fn new_nonce(id: u64) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!(
+        "fotella-{id}-{:x}-{nanos:x}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn message_of(e: &str) -> OutputOutcome {
+    OutputOutcome::Failed {
+        token: "io".into(),
+        message: e.to_owned(),
+    }
+}
+
+// ------------------------------------------------------------------ the thread
+
+/// Maps writer stages to job states, off the table lock.
+struct Watch<'a> {
+    inner: &'a Inner,
+    id: u64,
+    /// The job ends at the file. A spool artifact's rename ends nothing.
+    to_file: bool,
+    /// `export_tiled` takes no token, so publishing cannot promise a cancel.
+    raster: bool,
+    hooked: Option<Box<dyn OutputObserver>>,
+}
+
+impl OutputObserver for Watch<'_> {
+    fn stage(&self, stage: OutputStage) {
+        let (state, progress) = match stage {
+            OutputStage::Reserving => (T::Reserving.token(), None),
+            OutputStage::Rendering(p) => (T::Rendering(p).token(), Some(p)),
+            OutputStage::Flushing => (T::Flushing.token(), None),
+            OutputStage::Validating => (T::Validating.token(), None),
+            OutputStage::Publishing => (T::Publishing.token(), None),
+        };
+        {
+            let mut table = lock(&self.inner.table);
+            if let Some(job) = table.job(self.id) {
+                job.state = state;
+                job.progress = progress;
+                if self.raster && matches!(stage, OutputStage::Publishing) {
+                    job.cancellable = false;
+                }
+            }
+        }
+        if let Some(h) = &self.hooked {
+            h.stage(stage);
+        }
+    }
+
+    fn validation_fault_permille(&self) -> Option<u32> {
+        self.hooked
+            .as_ref()
+            .and_then(|h| h.validation_fault_permille())
+    }
+
+    fn publish_fault(&self, checkpoint: PublishCheckpoint) -> Option<PublishFault> {
+        // From the last token check on, a cancel can lose to the rename.
+        if self.to_file
+            && matches!(
+                checkpoint,
+                PublishCheckpoint::BeforeRename | PublishCheckpoint::Renamed
+            )
+        {
+            if let Some(job) = lock(&self.inner.table).job(self.id) {
+                job.cancellable = false;
+            }
+        }
+        self.hooked
+            .as_ref()
+            .and_then(|h| h.publish_fault(checkpoint))
+    }
+}
+
+enum Commit {
+    Go,
+    Stop,
+}
+
+impl Inner {
+    fn run(self: Arc<Self>) {
+        loop {
+            let id = {
+                let mut table = lock(&self.table);
+                loop {
+                    if self.closed.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    match table.queue.pop_front() {
+                        Some(id) => break id,
+                        None => {
+                            table = self.wake.wait(table).unwrap_or_else(|e| e.into_inner());
+                        }
+                    }
+                }
+            };
+            if catch_unwind(AssertUnwindSafe(|| self.run_job(id))).is_err() {
+                let mut table = lock(&self.table);
+                if let Some(job) = table.job(id) {
+                    if job.intent_recorded {
+                        let (queue, nonce) = job
+                            .spool
+                            .as_ref()
+                            .map(|s| (s.queue.clone(), s.nonce.clone()))
+                            .unwrap_or_default();
+                        Self::finish(
+                            job,
+                            OutputOutcome::Unknown {
+                                queue,
+                                nonce,
+                                reason: "the output worker stopped during submission".into(),
+                            },
+                        );
+                    } else {
+                        Self::finish(job, message_of("the output worker stopped on this job"));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Set a terminal outcome, with its state token.
+    fn finish(job: &mut Job, outcome: OutputOutcome) {
+        job.state = match &outcome {
+            OutputOutcome::Published { .. }
+            | OutputOutcome::Unconfirmed { .. }
+            | OutputOutcome::Spooled { .. } => T::Succeeded(()).token(),
+            OutputOutcome::Unknown { .. } => T::Unknown {
+                reason: String::new(),
+            }
+            .token(),
+            OutputOutcome::Cancelled => T::Cancelled.token(),
+            OutputOutcome::Failed { .. } => T::Failed(()).token(),
+        };
+        job.outcome = Some(outcome);
+        job.progress = None;
+        job.cancellable = false;
+    }
+
+    fn end(&self, id: u64, outcome: OutputOutcome) {
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(job) = lock(&self.table).job(id) {
+            Self::finish(job, outcome);
+        }
+    }
+
+    fn end_error(&self, id: u64, e: OutputError) {
+        let outcome = match e {
+            OutputError::Cancelled => OutputOutcome::Cancelled,
+            e => OutputOutcome::Failed {
+                token: e.token().to_owned(),
+                message: e.to_string(),
+            },
+        };
+        self.end(id, outcome);
+    }
+
+    fn set_state(&self, id: u64, state: &'static str) {
+        if let Some(job) = lock(&self.table).job(id) {
+            job.state = state;
+            job.progress = None;
+        }
+    }
+
+    fn watch(&self, id: u64, to_file: bool, raster: bool) -> Watch<'_> {
+        Watch {
+            inner: self,
+            id,
+            to_file,
+            raster,
+            hooked: self.hook.as_ref().and_then(|h| h.observer(OutputJobId(id))),
+        }
+    }
+
+    fn run_job(&self, id: u64) {
+        let (work, spool, cancel, retry_of) = {
+            let mut table = lock(&self.table);
+            let Some(job) = table.job(id) else { return };
+            (
+                job.work.clone(),
+                job.spool.clone(),
+                job.cancel.clone(),
+                job.retry_of,
+            )
+        };
+        match (work, spool) {
+            // A retry of a job whose artifact exists sends those same bytes.
+            (_, Some(spool)) if retry_of.is_some() && spool.artifact.is_some() => {
+                self.submit_file(id, &spool, None, &cancel);
+            }
+            (Some(work), Some(spool)) => match &self.raster {
+                Some(raster) => self.run_raster_spool(id, &work, &spool, raster, &cancel),
+                None => self.run_pdf_spool(id, &work, spool, &cancel),
+            },
+            (Some(work), None) => self.run_file(id, &work, &cancel),
+            (None, _) => self.end(id, message_of("this job has nothing to run")),
+        }
+    }
+
+    fn run_file(&self, id: u64, work: &Work, cancel: &CancelToken) {
+        let report = match &work.target {
+            OutputTarget::PdfFile { path } => write_pdf_observed(
+                &work.doc,
+                &work.sources,
+                &self.governor,
+                path,
+                OutputJobId(id),
+                cancel,
+                &self.watch(id, true, false),
+            ),
+            OutputTarget::RasterFile { path, format } => {
+                let watch = self.watch(id, true, true);
+                watch.stage(OutputStage::Reserving);
+                self.write_raster(work, path, *format, id, cancel, &watch)
+            }
+            OutputTarget::PrintSpool { .. } => {
+                return self.end(id, message_of("a spool job reached the file route"));
+            }
+        };
+        match report {
+            Ok(report) => {
+                let path = report.path.clone().unwrap_or_default();
+                let outcome = match report.durability {
+                    Some(Durability::Unconfirmed(reason)) => OutputOutcome::Unconfirmed {
+                        path,
+                        pages: report.pages_written,
+                        reason,
+                    },
+                    _ => OutputOutcome::Published {
+                        path,
+                        pages: report.pages_written,
+                    },
+                };
+                self.end(id, outcome);
+            }
+            Err(e) => self.end_error(id, e),
+        }
+    }
+
+    fn write_raster(
+        &self,
+        work: &Work,
+        path: &Path,
+        format: fotella_export::ExportFormat,
+        id: u64,
+        cancel: &CancelToken,
+        watch: &Watch<'_>,
+    ) -> Result<fotella_print::OutputReport, OutputError> {
+        let budget = self
+            .governor
+            .budget_bytes()
+            .saturating_sub(fotella_image::tile_bytes(BAND_ROWS));
+        let plan = plan_document(&work.doc, &work.sources, budget)?;
+        let permit = self.governor.admit(plan.raster_request(format), cancel)?;
+        write_raster_observed(
+            &work.doc,
+            &work.sources,
+            &permit,
+            path,
+            format,
+            OutputJobId(id),
+            cancel,
+            watch,
+        )
+    }
+
+    fn run_pdf_spool(&self, id: u64, work: &Work, mut spool: SpoolInfo, cancel: &CancelToken) {
+        if let Err(e) = fs::create_dir_all(&self.artifact_dir) {
+            return self.end_error(id, OutputError::Io(format!("artifact folder: {e}")));
+        }
+        let artifact = self
+            .artifact_dir
+            .join(format!("job-{id}-{}.pdf", spool.nonce));
+        let written = write_pdf_observed(
+            &work.doc,
+            &work.sources,
+            &self.governor,
+            &artifact,
+            OutputJobId(id),
+            cancel,
+            &self.watch(id, false, false),
+        );
+        if let Err(e) = written {
+            return self.end_error(id, e);
+        }
+        spool.artifact_hash = match hash_file(&artifact, &self.governor) {
+            Ok(hash) => hash,
+            Err(e) => {
+                let _ = fs::remove_file(&artifact);
+                return self.end_error(id, OutputError::Io(e));
+            }
+        };
+        spool.artifact = Some(artifact);
+        if let Some(job) = lock(&self.table).job(id) {
+            job.spool = Some(spool.clone());
+        }
+        self.submit_file(id, &spool, Some(&work.sources), cancel);
+    }
+
+    /// Recompute every captured content hash (contract section 5).
+    fn sources_unchanged(&self, sources: &OutputSources) -> Result<(), OutputError> {
+        for source in &sources.0 {
+            let hash = hash_file(&source.path, &self.governor).map_err(OutputError::Io)?;
+            if hash != source.content_hash {
+                return Err(OutputError::SourceChanged {
+                    path: source.path.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The last cancel check and the intent. From `Go` on, a cancel promises
+    /// nothing.
+    fn commit_intent(
+        &self,
+        id: u64,
+        spool: &SpoolInfo,
+        cancel: &CancelToken,
+        artifact: &str,
+    ) -> Commit {
+        let (label, retry_of) = {
+            let mut table = lock(&self.table);
+            if self.closed.load(Ordering::SeqCst) {
+                return Commit::Stop;
+            }
+            let Some(job) = table.job(id) else {
+                return Commit::Stop;
+            };
+            if cancel.is_cancelled() {
+                Self::finish(job, OutputOutcome::Cancelled);
+                return Commit::Stop;
+            }
+            job.cancellable = false;
+            (job.label.clone(), job.retry_of)
+        };
+        let intent = Record::Intent(Intent {
+            id,
+            retry_of,
+            copies: spool.copies.get(),
+            utc_secs: now_secs(),
+            queue: spool.queue.clone(),
+            nonce: spool.nonce.clone(),
+            title: spool.title.clone(),
+            label,
+            artifact: artifact.to_owned(),
+            artifact_hash: spool.artifact_hash,
+        });
+        if let Err(e) = self.append(&intent) {
+            // Nothing reached the spooler, so this failure can say so.
+            self.end_error(id, OutputError::Io(format!("the print journal: {e}")));
+            return Commit::Stop;
+        }
+        if let Some(job) = lock(&self.table).job(id) {
+            job.intent_recorded = true;
+        }
+        if let Some(hook) = &self.hook {
+            hook.after_intent(OutputJobId(id));
+        }
+        Commit::Go
+    }
+
+    fn append(&self, record: &Record) -> Result<(), String> {
+        match &mut *lock(&self.journal) {
+            Ok(journal) => journal.append(record).map_err(|e| e.to_string()),
+            Err(e) => Err(e.clone()),
+        }
+    }
+
+    /// Record a resolution. A failed outcome write leaves the job `unknown`
+    /// after a restart, which is the conservative side.
+    fn record_outcome(&self, id: u64, resolution: Resolution) {
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let record = Record::Outcome {
+            id,
+            utc_secs: now_secs(),
+            resolution,
+        };
+        if let Err(e) = self.append(&record) {
+            eprintln!("output job {id}: the outcome was not journalled: {e}");
+        }
+    }
+
+    /// Unix order, contract 5 and 8: hash, cancel, intent, submit, outcome.
+    /// A retry (`sources` is `None`) checks the artifact's bytes instead.
+    fn submit_file(
+        &self,
+        id: u64,
+        spool: &SpoolInfo,
+        sources: Option<&OutputSources>,
+        cancel: &CancelToken,
+    ) {
+        let artifact = spool.artifact.clone().unwrap_or_default();
+        let is_retry = sources.is_none();
+        // A retry shares the artifact with the job it retries, whose submit
+        // may still be reading it, so only a first attempt removes it.
+        let drop_artifact = || {
+            if !is_retry {
+                let _ = fs::remove_file(&artifact);
+            }
+        };
+        self.set_state(id, T::Submitting.token());
+        if let Some(hook) = &self.hook {
+            hook.before_intent(OutputJobId(id));
+        }
+        let checked = match sources {
+            Some(sources) => self.sources_unchanged(sources),
+            None => match hash_file(&artifact, &self.governor) {
+                Ok(hash) if hash == spool.artifact_hash => Ok(()),
+                Ok(_) => Err(OutputError::ValidationFailed(
+                    "the staged print file changed since it was validated".into(),
+                )),
+                Err(e) => Err(OutputError::Io(e)),
+            },
+        };
+        if let Err(e) = checked {
+            drop_artifact();
+            return self.end_error(id, e);
+        }
+        let path_text = artifact.to_string_lossy().into_owned();
+        if matches!(
+            self.commit_intent(id, spool, cancel, &path_text),
+            Commit::Stop
+        ) {
+            if !self.closed.load(Ordering::SeqCst) {
+                drop_artifact();
+            }
+            return;
+        }
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let request = SpoolRequest {
+            queue: spool.queue.clone(),
+            nonce: spool.nonce.clone(),
+            title: spool.title.clone(),
+            copies: spool.copies,
+            file: artifact.clone(),
+        };
+        let attempt = self.runner.submit(&request, self.submit_deadline);
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        match attempt {
+            SpoolAttempt::Acknowledged(receipt) => {
+                self.record_outcome(
+                    id,
+                    Resolution::Acknowledged {
+                        job_id: receipt.job_id.clone(),
+                    },
+                );
+                drop_artifact();
+                self.end(
+                    id,
+                    OutputOutcome::Spooled {
+                        queue: receipt.queue_name,
+                        job_id: receipt.job_id,
+                        nonce: receipt.nonce,
+                    },
+                );
+            }
+            SpoolAttempt::Refused { reason } => {
+                self.record_outcome(
+                    id,
+                    Resolution::Refused {
+                        reason: reason.clone(),
+                    },
+                );
+                drop_artifact();
+                self.end_error(id, OutputError::SpoolFailed(reason));
+            }
+            // The runner may still be reading the artifact, and a retry needs
+            // it, so it stays.
+            SpoolAttempt::Unknown { reason } => {
+                self.record_outcome(
+                    id,
+                    Resolution::Unknown {
+                        reason: reason.clone(),
+                    },
+                );
+                self.end(
+                    id,
+                    OutputOutcome::Unknown {
+                        queue: spool.queue.clone(),
+                        nonce: spool.nonce.clone(),
+                        reason,
+                    },
+                );
+            }
+        }
+    }
+
+    /// The band route. Admission happens before the intent, so a cancel still
+    /// wins there. Bands reach the spooler after the intent, so the hash check
+    /// before `EndDoc` refuses with a journalled `source_changed` outcome.
+    fn run_raster_spool(
+        &self,
+        id: u64,
+        work: &Arc<Work>,
+        spool: &SpoolInfo,
+        raster: &Arc<dyn RasterSubmit>,
+        cancel: &CancelToken,
+    ) {
+        let watch = self.watch(id, false, false);
+        watch.stage(OutputStage::Reserving);
+        let failure: Arc<Mutex<Option<OutputError>>> = Arc::new(Mutex::new(None));
+        let feeder = match BandFeeder::start(
+            work.clone(),
+            self.governor.clone(),
+            cancel.clone(),
+            failure.clone(),
+        ) {
+            Ok(feeder) => feeder,
+            Err(e) => return self.end_error(id, e),
+        };
+        self.set_state(id, T::Submitting.token());
+        if let Some(hook) = &self.hook {
+            hook.before_intent(OutputJobId(id));
+        }
+        if let Err(e) = self.sources_unchanged(&work.sources) {
+            return self.end_error(id, e);
+        }
+        if matches!(self.commit_intent(id, spool, cancel, ""), Commit::Stop) {
+            return;
+        }
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let attempt = raster.submit_raster(
+            RasterJob {
+                queue: spool.queue.clone(),
+                nonce: spool.nonce.clone(),
+                output: None,
+                band_rows: BAND_ROWS,
+                source: Box::new(feeder),
+            },
+            RASTER_SUBMIT_DEADLINE.max(self.submit_deadline),
+        );
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        match attempt {
+            SpoolAttempt::Acknowledged(receipt) => {
+                self.record_outcome(
+                    id,
+                    Resolution::Acknowledged {
+                        job_id: receipt.job_id.clone(),
+                    },
+                );
+                self.end(
+                    id,
+                    OutputOutcome::Spooled {
+                        queue: receipt.queue_name,
+                        job_id: receipt.job_id,
+                        nonce: receipt.nonce,
+                    },
+                );
+            }
+            SpoolAttempt::Refused { reason } => match lock(&failure).take() {
+                Some(OutputError::SourceChanged { path }) => {
+                    self.record_outcome(
+                        id,
+                        Resolution::SourceChanged {
+                            path: path.display().to_string(),
+                        },
+                    );
+                    self.end_error(id, OutputError::SourceChanged { path });
+                }
+                other => {
+                    let reason = other.map_or(reason, |e| e.to_string());
+                    self.record_outcome(
+                        id,
+                        Resolution::Refused {
+                            reason: reason.clone(),
+                        },
+                    );
+                    self.end_error(id, OutputError::SpoolFailed(reason));
+                }
+            },
+            SpoolAttempt::Unknown { reason } => {
+                self.record_outcome(
+                    id,
+                    Resolution::Unknown {
+                        reason: reason.clone(),
+                    },
+                );
+                self.end(
+                    id,
+                    OutputOutcome::Unknown {
+                        queue: spool.queue.clone(),
+                        nonce: spool.nonce.clone(),
+                        reason,
+                    },
+                );
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ band route
+
+enum FeedAsk {
+    Band,
+    Finish,
+}
+
+enum FeedReply {
+    Band(Vec<u8>),
+    Finished,
+    Failed(String),
+}
+
+/// A [`BandSource`] that must be `'static` over a composer that borrows its
+/// permit, so a thread owns the permit and the composer and answers requests.
+/// That thread lives as long as the spool worker holds this source, whatever
+/// the caller's deadline did.
+struct BandFeeder {
+    work: Arc<Work>,
+    page: usize,
+    ask: mpsc::Sender<FeedAsk>,
+    reply: mpsc::Receiver<FeedReply>,
+}
+
+impl BandFeeder {
+    /// Returns once the job is admitted. A cancel or the 5 s admission timeout
+    /// ends the wait.
+    fn start(
+        work: Arc<Work>,
+        governor: MemoryGovernor,
+        cancel: CancelToken,
+        failure: Arc<Mutex<Option<OutputError>>>,
+    ) -> Result<BandFeeder, OutputError> {
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<(), OutputError>>();
+        let (ask_tx, ask_rx) = mpsc::channel::<FeedAsk>();
+        let (reply_tx, reply_rx) = mpsc::channel::<FeedReply>();
+        let owned = work.clone();
+        std::thread::Builder::new()
+            .name("fotella-output-bands".into())
+            .spawn(move || {
+                feed_bands(
+                    &owned, &governor, &cancel, &ready_tx, &ask_rx, &reply_tx, &failure,
+                );
+            })
+            .map_err(|e| OutputError::Io(format!("band thread: {e}")))?;
+        ready_rx
+            .recv()
+            .map_err(|_| OutputError::Io("the band thread stopped".into()))??;
+        Ok(BandFeeder {
+            work,
+            page: 0,
+            ask: ask_tx,
+            reply: reply_rx,
+        })
+    }
+
+    fn call(&self, ask: FeedAsk) -> Result<FeedReply, String> {
+        self.ask
+            .send(ask)
+            .map_err(|_| "the band thread stopped".to_owned())?;
+        self.reply
+            .recv()
+            .map_err(|_| "the band thread stopped".to_owned())
+    }
+}
+
+fn feed_bands(
+    work: &Work,
+    governor: &MemoryGovernor,
+    cancel: &CancelToken,
+    ready: &mpsc::Sender<Result<(), OutputError>>,
+    asks: &mpsc::Receiver<FeedAsk>,
+    replies: &mpsc::Sender<FeedReply>,
+    failure: &Mutex<Option<OutputError>>,
+) {
+    // The copy handed to the spool thread and its DIB are band sized, so the
+    // plan is made under a budget that leaves room for both, and both lie
+    // inside this permit.
+    let admitted = (|| {
+        let first = plan_document(&work.doc, &work.sources, governor.budget_bytes())?;
+        let extra = first.band_bytes.saturating_mul(2);
+        let plan = plan_document(
+            &work.doc,
+            &work.sources,
+            governor.budget_bytes().saturating_sub(extra),
+        )?;
+        let mut request = plan.request();
+        request.peak_bytes = request.peak_bytes.saturating_add(extra);
+        let permit = governor.admit(request, cancel)?;
+        Ok::<_, OutputError>((plan, permit, extra))
+    })();
+    let (plan, permit, extra) = match admitted {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = ready.send(Err(e));
+            return;
+        }
+    };
+    let composer = BandComposer::with_plan(&work.doc, &work.sources, &permit, &plan);
+    let mut composer = match composer {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = ready.send(Err(e));
+            return;
+        }
+    };
+    let _extra = match permit.lease(MemoryKind::CpuScratch, extra) {
+        Ok(lease) => lease,
+        Err(e) => {
+            let _ = ready.send(Err(e.into()));
+            return;
+        }
+    };
+    if ready.send(Ok(())).is_err() {
+        return;
+    }
+    // Past the intent a cancel promises nothing, so the bands ignore the
+    // user's token. Dropping the composer aborts through the guard.
+    let never = CancelToken::new();
+    while let Ok(ask) = asks.recv() {
+        match ask {
+            FeedAsk::Band => match composer.next_band(&never) {
+                Ok(Some(band)) => {
+                    if replies.send(FeedReply::Band(band.rgb().to_vec())).is_err() {
+                        return;
+                    }
+                }
+                Ok(None) => {
+                    let _ = replies.send(FeedReply::Failed("the composer ended early".into()));
+                    return;
+                }
+                Err(e) => {
+                    let text = e.to_string();
+                    *lock(failure) = Some(e);
+                    let _ = replies.send(FeedReply::Failed(text));
+                    return;
+                }
+            },
+            FeedAsk::Finish => {
+                let reply = match composer.finish(&never) {
+                    Ok(_) => FeedReply::Finished,
+                    Err(e) => {
+                        let text = e.to_string();
+                        *lock(failure) = Some(e);
+                        FeedReply::Failed(text)
+                    }
+                };
+                let _ = replies.send(reply);
+                return;
+            }
+        }
+    }
+}
+
+impl BandSource for BandFeeder {
+    fn next_page(&mut self) -> Result<Option<RasterPage>, String> {
+        let Some(page) = self.work.doc.pages.get(self.page) else {
+            return Ok(None);
+        };
+        self.page += 1;
+        let (width, height) = page_px(page.width_pt, page.height_pt, self.work.doc.dpi);
+        Ok(Some(RasterPage { width, height }))
+    }
+
+    fn next_band(&mut self, _rows: u32) -> Result<Vec<u8>, String> {
+        match self.call(FeedAsk::Band)? {
+            FeedReply::Band(rgb) => Ok(rgb),
+            FeedReply::Failed(why) => Err(why),
+            FeedReply::Finished => Err("the composer already finished".into()),
+        }
+    }
+
+    fn finish(&mut self) -> Result<(), String> {
+        match self.call(FeedAsk::Finish)? {
+            FeedReply::Finished => Ok(()),
+            FeedReply::Failed(why) => Err(why),
+            FeedReply::Band(_) => Err("the composer sent a band at finish".into()),
+        }
+    }
+}
+
+// ------------------------------------------------------------------ the seam
+
+impl OutputSurface for OutputWorker {
+    fn discover(&self) -> SpoolAvailability {
+        (self.inner.discovery)()
+    }
+
+    fn enqueue(&self, request: OutputRequest) -> Result<OutputJobId, String> {
+        let inner = &self.inner;
+        if request.sources.is_empty() || request.sources.len() > MAX_COLLAGE_INPUTS {
+            return Err(format!(
+                "{} photos is outside 1..={MAX_COLLAGE_INPUTS}",
+                request.sources.len()
+            ));
+        }
+        let (doc, count) = match &request.content {
+            OutputContent::Print(spec) => (layout_template(spec), spec.input_count),
+            OutputContent::Collage(spec) => (layout_collage(spec), spec.input_count),
+        };
+        if count != request.sources.len() {
+            return Err(format!(
+                "the layout has {count} inputs and the job has {} photos",
+                request.sources.len()
+            ));
+        }
+        let doc = doc.map_err(|e| e.to_string())?;
+        check_document(&doc, MAX_COLLAGE_INPUTS).map_err(|e| e.to_string())?;
+        let spool = match &request.target {
+            OutputTarget::PrintSpool {
+                queue,
+                title,
+                copies,
+            } => {
+                if queue.is_empty() {
+                    return Err("no printer is chosen".into());
+                }
+                if let Some(e) = self.journal_error() {
+                    return Err(format!("printing needs the print journal: {e}"));
+                }
+                // `RasterJob` carries no copy count.
+                if inner.raster.is_some() && copies.get() != 1 {
+                    return Err("this print route sends one copy at a time".into());
+                }
+                Some(SpoolInfo {
+                    queue: queue.clone(),
+                    title: title.clone(),
+                    copies: *copies,
+                    nonce: String::new(),
+                    artifact: None,
+                    artifact_hash: [0; 32],
+                })
+            }
+            _ => None,
+        };
+        let sources = request
+            .sources
+            .iter()
+            .map(|p| capture_source(p, &inner.governor))
+            .collect::<Result<Vec<_>, _>>()?;
+        let label = label_of(&request);
+        let work = Arc::new(Work {
+            doc,
+            sources: OutputSources(sources),
+            target: request.target,
+        });
+        let mut table = lock(&inner.table);
+        let id = table.next_id;
+        table.next_id += 1;
+        table.jobs.push(Job {
+            id,
+            label,
+            state: T::Queued.token(),
+            progress: None,
+            outcome: None,
+            cancellable: true,
+            cancel: CancelToken::new(),
+            work: Some(work),
+            spool: spool.map(|mut s| {
+                s.nonce = new_nonce(id);
+                s
+            }),
+            retry_of: None,
+            retried: false,
+            intent_recorded: false,
+        });
+        table.queue.push_back(id);
+        drop(table);
+        inner.wake.notify_all();
+        Ok(OutputJobId(id))
+    }
+
+    fn cancel(&self, id: OutputJobId) {
+        let mut table = lock(&self.inner.table);
+        let queued = table.queue.iter().position(|q| *q == id.0);
+        if let Some(at) = queued {
+            table.queue.remove(at);
+        }
+        if let Some(job) = table.job(id.0) {
+            if queued.is_some() {
+                Inner::finish(job, OutputOutcome::Cancelled);
+            } else if job.outcome.is_none() {
+                job.cancel.cancel();
+            }
+        }
+    }
+
+    fn jobs(&self) -> Vec<OutputJobView> {
+        lock(&self.inner.table)
+            .jobs
+            .iter()
+            .map(|j| OutputJobView {
+                id: OutputJobId(j.id),
+                label: j.label.clone(),
+                state: j.state,
+                progress: j.progress,
+                outcome: j.outcome.clone(),
+                cancellable: j.cancellable,
+            })
+            .collect()
+    }
+
+    fn check_unknown(&self, id: OutputJobId) -> Result<(), String> {
+        let inner = &self.inner;
+        let (queue, nonce) = {
+            let mut table = lock(&inner.table);
+            let job = table.job(id.0).ok_or("no such job")?;
+            match &job.outcome {
+                Some(OutputOutcome::Unknown { queue, nonce, .. }) => (queue.clone(), nonce.clone()),
+                _ => return Err("this job's outcome is already known".into()),
+            }
+        };
+        match inner.runner.lookup(&queue, &nonce, inner.lookup_deadline) {
+            SpoolLookup::Found { job_id, .. } => {
+                // The file record comes first: a job shown as resolved must
+                // stay resolved after a restart.
+                inner.append(&Record::Outcome {
+                    id: id.0,
+                    utc_secs: now_secs(),
+                    resolution: Resolution::Acknowledged {
+                        job_id: job_id.clone(),
+                    },
+                })?;
+                if let Some(job) = lock(&inner.table).job(id.0) {
+                    Inner::finish(
+                        job,
+                        OutputOutcome::Spooled {
+                            queue,
+                            job_id,
+                            nonce,
+                        },
+                    );
+                }
+                Ok(())
+            }
+            // An absent job is not evidence of anything.
+            SpoolLookup::NotFound => Ok(()),
+            SpoolLookup::LookupFailed(why) => Err(why),
+        }
+    }
+
+    fn retry_unknown(
+        &self,
+        id: OutputJobId,
+        _accepted: DuplicateRiskAccepted,
+    ) -> Result<OutputJobId, String> {
+        let inner = &self.inner;
+        if let Some(e) = self.journal_error() {
+            return Err(format!("printing needs the print journal: {e}"));
+        }
+        let mut table = lock(&inner.table);
+        let new_id = table.next_id;
+        let job = table.job(id.0).ok_or("no such job")?;
+        if !matches!(job.outcome, Some(OutputOutcome::Unknown { .. })) {
+            return Err("only a job whose result is unknown can be sent again".into());
+        }
+        if job.retried {
+            return Err("this job was already sent again".into());
+        }
+        let mut spool = job.spool.clone().ok_or("this job has no print details")?;
+        if job.work.is_none() && spool.artifact.as_ref().is_none_or(|a| !a.is_file()) {
+            return Err(
+                "the print file is gone and the photos were not kept; print them again".into(),
+            );
+        }
+        if spool.artifact.as_ref().is_some_and(|a| !a.is_file()) {
+            return Err("the print file is gone; print the photos again".into());
+        }
+        spool.nonce = new_nonce(new_id);
+        let (label, work) = (job.label.clone(), job.work.clone());
+        job.retried = true;
+        table.next_id += 1;
+        table.jobs.push(Job {
+            id: new_id,
+            label,
+            state: T::Queued.token(),
+            progress: None,
+            outcome: None,
+            cancellable: true,
+            cancel: CancelToken::new(),
+            work,
+            spool: Some(spool),
+            retry_of: Some(id.0),
+            retried: false,
+            intent_recorded: false,
+        });
+        table.queue.push_back(new_id);
+        drop(table);
+        inner.wake.notify_all();
+        Ok(OutputJobId(new_id))
+    }
+}

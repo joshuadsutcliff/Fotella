@@ -40,6 +40,9 @@ pub mod library_ui;
 pub mod metadata;
 #[cfg(not(any(test, doctest)))]
 #[doc(hidden)]
+pub mod output_worker;
+#[cfg(not(any(test, doctest)))]
+#[doc(hidden)]
 pub mod raw;
 #[cfg(not(any(test, doctest)))]
 #[doc(hidden)]

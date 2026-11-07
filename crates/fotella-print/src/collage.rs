@@ -38,14 +38,32 @@ pub enum CollageMode {
 }
 
 impl CollageMode {
-    /// The serialized mode token. Parameters travel separately, so there is
-    /// no parser.
+    /// The serialized mode token. Parameters travel separately.
     pub fn token(&self) -> &'static str {
         match self {
             CollageMode::Grid { .. } => "grid",
             CollageMode::Mosaic { .. } => "mosaic",
             CollageMode::FrameMosaic { .. } => "frame_mosaic",
             CollageMode::ContactSheet { .. } => "contact_sheet",
+        }
+    }
+
+    /// The mode a token names, with default parameters (the token carries
+    /// none): a 2 by 2 grid, seed 0, centre 0, and a 4 column contact sheet
+    /// with captions. `parse(m.token())` returns a mode with the same token.
+    pub fn parse(s: &str) -> Option<CollageMode> {
+        match s {
+            "grid" => Some(CollageMode::Grid { rows: 2, cols: 2 }),
+            "mosaic" => Some(CollageMode::Mosaic { seed: 0 }),
+            "frame_mosaic" => Some(CollageMode::FrameMosaic {
+                center_index: 0,
+                seed: 0,
+            }),
+            "contact_sheet" => Some(CollageMode::ContactSheet {
+                cols: 4,
+                show_captions: true,
+            }),
+            _ => None,
         }
     }
 }
@@ -334,6 +352,16 @@ mod tests {
             .token(),
             "contact_sheet"
         );
+    }
+
+    #[test]
+    fn mode_tokens_round_trip_through_parse() {
+        for t in ["grid", "mosaic", "frame_mosaic", "contact_sheet"] {
+            assert_eq!(CollageMode::parse(t).unwrap().token(), t);
+        }
+        assert_eq!(CollageMode::parse("Grid"), None);
+        assert_eq!(CollageMode::parse(""), None);
+        assert_eq!(CollageMode::parse("grid:2x2"), None);
     }
 
     use crate::layout::{page_px, slot_px_rect, PxRect};

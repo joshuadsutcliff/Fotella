@@ -150,6 +150,52 @@ impl Gallery {
         if let Some(items) = &self.confirm_trash {
             layers = layers.push(self.trash_dialog(items));
         }
+        if let Some(d) = &self.print {
+            layers = layers.push(crate::print_view::print_modal(
+                d,
+                m,
+                &crate::print_view::PrintMsgs {
+                    field: Message::PrintField,
+                    save: Message::PrintSavePdf,
+                    print: Message::PrintSend,
+                    close: Message::PrintClose,
+                },
+            ));
+        }
+        if let Some(d) = &self.collage {
+            layers = layers.push(crate::collage_view::collage_workspace(
+                d,
+                m,
+                &crate::collage_view::CollageMsgs {
+                    field: Message::CollageField,
+                    export: Message::CollageExport,
+                    close: Message::CollageClose,
+                },
+            ));
+        }
+        if self.output_panel {
+            layers = layers.push(crate::print_view::jobs_panel(
+                &self.output_jobs,
+                &self.output_checking,
+                &self.output_notice,
+                m,
+                &crate::print_view::JobMsgs {
+                    cancel: Message::OutputCancel,
+                    check: Message::OutputCheck,
+                    print_again: Message::OutputRetryAsk,
+                    close: Message::OutputPanel(false),
+                },
+            ));
+        }
+        if let Some(id) = self.output_retry {
+            let job = self.output_jobs.iter().find(|v| v.id == id);
+            layers = layers.push(crate::print_view::retry_dialog(
+                crate::print_view::retry_question(job),
+                m,
+                Message::OutputRetryConfirm(id),
+                Message::OutputRetryCancel,
+            ));
+        }
         if self.folder_manager {
             layers = layers.push(self.folder_manager_panel());
         }
@@ -767,7 +813,10 @@ impl Gallery {
             ],
             MenuId::Create => vec![
                 item("Make a Gift CD...", None, "No disc writer yet"),
-                item("Picture Collage...", None, "No collage engine yet"),
+                {
+                    let (on, why) = self.collage_offer();
+                    item("Picture Collage...", on, why)
+                },
                 item("Movie", None, "No movie maker yet"),
                 item("Make a Poster...", None, "No poster engine yet"),
                 item("Set as Desktop", None, "Setting the desktop is not built yet"),
@@ -779,6 +828,10 @@ impl Gallery {
                     self.config.library.as_ref().map(|_| Message::FolderManager(true)),
                     "No persisted library is open",
                 ),
+                {
+                    let (label, on, why) = self.output_jobs_offer();
+                    item(&label, on, why)
+                },
                 item("Upload Manager...", None, NO_WEB),
                 item("People Manager...", None, NO_PEOPLE),
                 sep(),
@@ -1409,7 +1462,10 @@ impl Gallery {
             row![
                 share,
                 self.icon_button(Glyph::Email, None, NO_WEB),
-                self.icon_button(Glyph::Print, None, "No print engine yet"),
+                {
+                    let (_, on, why) = self.command(Cmd::Print);
+                    self.icon_button(Glyph::Print, on, why)
+                },
                 self.icon_button(Glyph::Export, export, export_why),
             ]
             .spacing(m.pad)

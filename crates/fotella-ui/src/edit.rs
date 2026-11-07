@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
+use fotella_core::durable::Durability;
 use fotella_edit::{EditStack, FocalBw, Glow, GraduatedTint, OpKind, SoftFocus};
 
 /// Whether an export keeps the source photo's EXIF and XMP or writes pixels
@@ -20,6 +21,36 @@ pub enum MetadataChoice {
     #[default]
     Keep,
     Strip,
+}
+
+/// An export that wrote its file: where, and whether the folder write was
+/// confirmed durable. `Unconfirmed` means the file exists, and the sync of its
+/// folder after the rename failed, so a crash could still lose the name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportedFile {
+    pub path: PathBuf,
+    pub durability: Durability,
+}
+
+impl ExportedFile {
+    /// A file whose folder write was confirmed.
+    pub fn confirmed(path: PathBuf) -> ExportedFile {
+        ExportedFile {
+            path,
+            durability: Durability::Confirmed,
+        }
+    }
+}
+
+/// What the user is told beyond "exported" when the folder write was not
+/// confirmed. Empty for `Confirmed`, so today's text is unchanged.
+pub fn durability_note(durability: &Durability) -> String {
+    match durability {
+        Durability::Confirmed => String::new(),
+        Durability::Unconfirmed(reason) => {
+            format!(" (the file exists, but the folder write was not confirmed: {reason})")
+        }
+    }
 }
 
 /// Reads, saves and exports a photo's non-destructive edit stack.
@@ -56,6 +87,26 @@ pub trait EditStore: Send + Sync + 'static {
         self.load(photo)
             .and_then(|stack| self.export(photo, &stack, metadata))
     }
+    /// [`EditStore::export`] with the durability of the folder write. A store
+    /// that can tell overrides this; the default reports `Confirmed`.
+    fn export_reported(
+        &self,
+        photo: &Path,
+        stack: &EditStack,
+        metadata: MetadataChoice,
+    ) -> Result<ExportedFile, String> {
+        self.export(photo, stack, metadata)
+            .map(ExportedFile::confirmed)
+    }
+    /// [`EditStore::export_saved`] with the durability of the folder write.
+    fn export_saved_reported(
+        &self,
+        photo: &Path,
+        metadata: MetadataChoice,
+    ) -> Result<ExportedFile, String> {
+        self.export_saved(photo, metadata)
+            .map(ExportedFile::confirmed)
+    }
     /// The stored record for `photo`, of whichever render version it was
     /// saved under. The lightbox previews a version 2 record through the
     /// instrumented executor. The default is the version 1 stack `load` reads.
@@ -83,6 +134,9 @@ pub struct AlbumResult {
     pub metadata: MetadataChoice,
     /// The file written, or why this photo was not exported.
     pub outcome: Result<PathBuf, String>,
+    /// Whether the written file's folder write was confirmed. `Confirmed`
+    /// when `outcome` is an error, where there is no file to qualify.
+    pub durability: Durability,
 }
 
 /// Export every photo in `plan` with its own edits and its own metadata
@@ -90,10 +144,18 @@ pub struct AlbumResult {
 /// one bad file never costs the rest of the album.
 pub fn export_album(store: &dyn EditStore, plan: &[(PathBuf, MetadataChoice)]) -> Vec<AlbumResult> {
     plan.iter()
-        .map(|(photo, metadata)| AlbumResult {
-            photo: photo.clone(),
-            metadata: *metadata,
-            outcome: store.export_saved(photo, *metadata),
+        .map(|(photo, metadata)| {
+            let done = store.export_saved_reported(photo, *metadata);
+            let (outcome, durability) = match done {
+                Ok(file) => (Ok(file.path), file.durability),
+                Err(e) => (Err(e), Durability::Confirmed),
+            };
+            AlbumResult {
+                photo: photo.clone(),
+                metadata: *metadata,
+                outcome,
+                durability,
+            }
         })
         .collect()
 }
@@ -227,6 +289,38 @@ pub enum EditStep {
     /// the preview renders at drag size and nothing is saved until a later
     /// step releases it, as Undo, another slider or leaving the photo does.
     Drag(OpKind, f32),
+    /// Save the photo tray (else the open photo, else every photo) as a PDF
+    /// print job, without waiting for it
+    /// (`print-pdf=<path>:<template>:<paper>:<dpi>`). The path may hold
+    /// colons; the template and the paper may too (`multi_up:2x2`,
+    /// `custom:612x792`), so the step parses from the right.
+    PrintPdf {
+        path: std::path::PathBuf,
+        template: fotella_print::layout::PrintTemplate,
+        paper: fotella_print::layout::PaperSize,
+        dpi: u32,
+    },
+    /// Send the same photos to the default print destination
+    /// (`print-spool=<template>:<paper>`), 300 DPI, one copy.
+    PrintSpool {
+        template: fotella_print::layout::PrintTemplate,
+        paper: fotella_print::layout::PaperSize,
+    },
+    /// Export the same photos as a collage PDF without waiting
+    /// (`collage=<mode>:<paper>:<dpi>:<out_path>`). The mode token takes
+    /// `CollageMode::parse`'s default parameters; the path is the rest.
+    Collage {
+        mode: fotella_print::collage::CollageMode,
+        paper: fotella_print::layout::PaperSize,
+        dpi: u32,
+        path: std::path::PathBuf,
+    },
+    /// Cancel the newest output job (`cancel-output`).
+    CancelOutput,
+    /// Hold the script until the newest output job is terminal
+    /// (`output-wait`), printing an `OUTPUT` line per state change and one
+    /// with its outcome.
+    OutputWait,
 }
 
 /// The ops a `<key>=<value>` step sets through a slider.
@@ -376,6 +470,98 @@ pub enum RotateDir {
     Right,
 }
 
+/// Split a trailing paper token off `s` (`letter`, or `custom:612x792`, whose
+/// colon is inside the token). Returns what precedes it.
+fn split_paper(s: &str) -> Option<(&str, fotella_print::layout::PaperSize)> {
+    use fotella_print::layout::PaperSize;
+    let (head, last) = s.rsplit_once(':')?;
+    if let Some(paper) = PaperSize::parse(last) {
+        return Some((head, paper));
+    }
+    let (before, kind) = head.rsplit_once(':')?;
+    if kind != "custom" {
+        return None;
+    }
+    PaperSize::parse(&format!("custom:{last}")).map(|paper| (before, paper))
+}
+
+/// Split a trailing template token off `s` (`single`, `multi_up:2x2`,
+/// `contact_sheet:6x4`). Returns what precedes it, if anything.
+fn split_template(s: &str) -> Option<(Option<&str>, fotella_print::layout::PrintTemplate)> {
+    use fotella_print::layout::PrintTemplate;
+    if s == "single" {
+        return Some((None, PrintTemplate::Single));
+    }
+    if let Some(path) = s.strip_suffix(":single") {
+        return Some((Some(path), PrintTemplate::Single));
+    }
+    let (head, dims) = s.rsplit_once(':')?;
+    let (before, kind) = match head.rsplit_once(':') {
+        Some((before, kind)) => (Some(before), kind),
+        None => (None, head),
+    };
+    PrintTemplate::parse(&format!("{kind}:{dims}")).map(|t| (before, t))
+}
+
+fn parse_dpi(v: &str) -> Result<u32, String> {
+    v.parse::<u32>()
+        .ok()
+        .filter(|&d| d > 0)
+        .ok_or_else(|| format!("bad dpi {v}; want a whole number above 0"))
+}
+
+fn parse_print_pdf(v: &str) -> Result<EditStep, String> {
+    let bad = || {
+        format!("bad print-pdf {v}; want <path>:<template>:<paper>:<dpi>, e.g. out.pdf:single:letter:300")
+    };
+    let (rest, dpi) = v.rsplit_once(':').ok_or_else(bad)?;
+    let dpi = parse_dpi(dpi)?;
+    let (rest, paper) = split_paper(rest).ok_or_else(bad)?;
+    let (path, template) = split_template(rest).ok_or_else(bad)?;
+    match path {
+        Some(p) if !p.is_empty() => Ok(EditStep::PrintPdf {
+            path: p.into(),
+            template,
+            paper,
+            dpi,
+        }),
+        _ => Err(bad()),
+    }
+}
+
+fn parse_print_spool(v: &str) -> Result<EditStep, String> {
+    let bad = || format!("bad print-spool {v}; want <template>:<paper>, e.g. single:letter");
+    let (head, paper) = split_paper(v).ok_or_else(bad)?;
+    match split_template(head) {
+        Some((None, template)) => Ok(EditStep::PrintSpool { template, paper }),
+        _ => Err(bad()),
+    }
+}
+
+fn parse_collage(v: &str) -> Result<EditStep, String> {
+    use fotella_print::collage::CollageMode;
+    use fotella_print::layout::PaperSize;
+    let bad = || format!("bad collage {v}; want <mode>:<paper>:<dpi>:<out_path>");
+    let (mode, rest) = v.split_once(':').ok_or_else(bad)?;
+    let mode = CollageMode::parse(mode).ok_or_else(|| format!("bad collage mode {mode}"))?;
+    // A custom paper holds its own colon.
+    let paper_len = match rest.strip_prefix("custom:") {
+        Some(tail) => "custom:".len() + tail.find(':').ok_or_else(bad)?,
+        None => rest.find(':').ok_or_else(bad)?,
+    };
+    let paper = PaperSize::parse(&rest[..paper_len]).ok_or_else(bad)?;
+    let (dpi, path) = rest[paper_len + 1..].split_once(':').ok_or_else(bad)?;
+    if path.is_empty() {
+        return Err(bad());
+    }
+    Ok(EditStep::Collage {
+        mode,
+        paper,
+        dpi: parse_dpi(dpi)?,
+        path: path.into(),
+    })
+}
+
 impl EditStep {
     /// Parse a comma separated script such as `open=1,show,exposure=1.5,export`
     /// or `metadata=keep,mark=0,mark=2,album`.
@@ -399,6 +585,11 @@ impl EditStep {
                 None if t == "perf" => Ok(EditStep::Perf(None)),
                 None if t == "menu" => Ok(EditStep::Menu(None)),
                 None if t == "pointer" => Ok(EditStep::Pointer),
+                None if t == "cancel-output" => Ok(EditStep::CancelOutput),
+                None if t == "output-wait" => Ok(EditStep::OutputWait),
+                Some(("print-pdf", v)) => parse_print_pdf(v),
+                Some(("print-spool", v)) => parse_print_spool(v),
+                Some(("collage", v)) => parse_collage(v),
                 Some(("menu", v))
                     if [
                         "file", "edit", "view", "folder", "picture", "create", "tools", "help",
@@ -594,6 +785,123 @@ impl EditStep {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_steps_parse_every_shape() {
+        use fotella_print::collage::CollageMode;
+        use fotella_print::layout::{PaperSize, PrintTemplate};
+        let pdf = |v: &str| EditStep::parse_script(&format!("print-pdf={v}"));
+        assert_eq!(
+            pdf("/tmp/out.pdf:single:letter:300").unwrap(),
+            [EditStep::PrintPdf {
+                path: "/tmp/out.pdf".into(),
+                template: PrintTemplate::Single,
+                paper: PaperSize::Letter,
+                dpi: 300
+            }]
+        );
+        assert_eq!(
+            pdf("out.pdf:multi_up:2x2:a4:150").unwrap(),
+            [EditStep::PrintPdf {
+                path: "out.pdf".into(),
+                template: PrintTemplate::MultiUp { rows: 2, cols: 2 },
+                paper: PaperSize::A4,
+                dpi: 150
+            }]
+        );
+        assert_eq!(
+            pdf("C:\\x\\o.pdf:contact_sheet:6x4:custom:612x792:600").unwrap(),
+            [EditStep::PrintPdf {
+                path: "C:\\x\\o.pdf".into(),
+                template: PrintTemplate::ContactSheet {
+                    rows: 6,
+                    cols: 4,
+                    show_captions: false
+                },
+                paper: PaperSize::Custom {
+                    width_pt: 612.0,
+                    height_pt: 792.0
+                },
+                dpi: 600
+            }]
+        );
+        assert_eq!(
+            pdf("C:\\x:single:photo_4x6:300").unwrap(),
+            [EditStep::PrintPdf {
+                path: "C:\\x".into(),
+                template: PrintTemplate::Single,
+                paper: PaperSize::Photo4x6,
+                dpi: 300
+            }]
+        );
+        for bad in [
+            "single:letter:300",
+            "out.pdf:single:letter",
+            "out.pdf:single:letter:0",
+            "out.pdf:triple:letter:300",
+            "out.pdf:single:foolscap:300",
+            ":single:letter:300",
+        ] {
+            assert!(pdf(bad).is_err(), "{bad}");
+        }
+
+        let spool = |v: &str| EditStep::parse_script(&format!("print-spool={v}"));
+        assert_eq!(
+            spool("single:letter").unwrap(),
+            [EditStep::PrintSpool {
+                template: PrintTemplate::Single,
+                paper: PaperSize::Letter
+            }]
+        );
+        assert_eq!(
+            spool("multi_up:3x3:custom:288.5x432").unwrap(),
+            [EditStep::PrintSpool {
+                template: PrintTemplate::MultiUp { rows: 3, cols: 3 },
+                paper: PaperSize::Custom {
+                    width_pt: 288.5,
+                    height_pt: 432.0
+                }
+            }]
+        );
+        assert!(spool("letter").is_err());
+        assert!(spool("out.pdf:single:letter").is_err());
+
+        let collage = |v: &str| EditStep::parse_script(&format!("collage={v}"));
+        assert_eq!(
+            collage("mosaic:letter:300:/tmp/c.pdf").unwrap(),
+            [EditStep::Collage {
+                mode: CollageMode::parse("mosaic").unwrap(),
+                paper: PaperSize::Letter,
+                dpi: 300,
+                path: "/tmp/c.pdf".into()
+            }]
+        );
+        assert_eq!(
+            collage("frame_mosaic:custom:612x792:150:C:\\x\\c.pdf").unwrap(),
+            [EditStep::Collage {
+                mode: CollageMode::parse("frame_mosaic").unwrap(),
+                paper: PaperSize::Custom {
+                    width_pt: 612.0,
+                    height_pt: 792.0
+                },
+                dpi: 150,
+                path: "C:\\x\\c.pdf".into()
+            }]
+        );
+        for bad in [
+            "sphere:letter:300:c.pdf",
+            "grid:letter:300:",
+            "grid:letter:300",
+            "grid:foolscap:300:c.pdf",
+            "grid:letter:zero:c.pdf",
+        ] {
+            assert!(collage(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            EditStep::parse_script("cancel-output,output-wait").unwrap(),
+            [EditStep::CancelOutput, EditStep::OutputWait]
+        );
+    }
 
     /// The pointer acceptance script's report step parses.
     #[test]
@@ -847,5 +1155,59 @@ mod tests {
             ]
         );
         assert!(export_album(&store, &[]).is_empty());
+    }
+
+    /// A store whose exports exist but whose folder write was not confirmed.
+    struct Unsynced;
+
+    impl EditStore for Unsynced {
+        fn load(&self, _: &Path) -> Result<EditStack, String> {
+            Ok(EditStack::new())
+        }
+        fn save(&self, _: &Path, _: &EditStack) -> Result<(), String> {
+            Ok(())
+        }
+        fn export(
+            &self,
+            photo: &Path,
+            _: &EditStack,
+            _: MetadataChoice,
+        ) -> Result<PathBuf, String> {
+            Ok(photo.with_extension("out"))
+        }
+        fn export_saved_reported(
+            &self,
+            photo: &Path,
+            _: MetadataChoice,
+        ) -> Result<ExportedFile, String> {
+            Ok(ExportedFile {
+                path: photo.with_extension("out"),
+                durability: Durability::Unconfirmed("fsync of the folder failed".into()),
+            })
+        }
+    }
+
+    #[test]
+    fn an_unconfirmed_folder_write_is_displayed_as_itself() {
+        let note = durability_note(&Durability::Unconfirmed(
+            "fsync of the folder failed".into(),
+        ));
+        assert!(note.contains("the file exists"), "{note}");
+        assert!(note.contains("folder write was not confirmed"), "{note}");
+        assert!(note.contains("fsync of the folder failed"), "{note}");
+        assert_eq!(durability_note(&Durability::Confirmed), "");
+    }
+
+    #[test]
+    fn album_export_carries_each_files_durability_and_defaults_to_confirmed() {
+        let plan = [(PathBuf::from("a.png"), MetadataChoice::Keep)];
+        let r = export_album(&Unsynced, &plan);
+        assert_eq!(r[0].outcome, Ok(PathBuf::from("a.out")));
+        assert_eq!(
+            r[0].durability,
+            Durability::Unconfirmed("fsync of the folder failed".into())
+        );
+        let plain = export_album(&Fake(Default::default()), &plan);
+        assert_eq!(plain[0].durability, Durability::Confirmed);
     }
 }

@@ -365,6 +365,34 @@ impl Gallery {
         }
     }
 
+    /// Create > Picture Collage...: what it runs now and why it is off. The
+    /// workspace takes the photo tray (the held photos, then the selection).
+    pub(super) fn collage_offer(&self) -> (Option<Message>, &'static str) {
+        match (&self.config.output, self.tray().is_empty()) {
+            (None, _) => (None, "No output engine is configured"),
+            (Some(_), true) => (None, "Hold or select photos for the tray first"),
+            (Some(_), false) => (Some(Message::CollageOpen), ""),
+        }
+    }
+
+    /// Tools > Output Jobs...: the panel, with the running count.
+    pub(super) fn output_jobs_offer(&self) -> (String, Option<Message>, &'static str) {
+        let running = self
+            .output_jobs
+            .iter()
+            .filter(|v| crate::print_view::job_active(v))
+            .count();
+        let label = if running > 0 {
+            format!("Output Jobs ({running} running)...")
+        } else {
+            "Output Jobs...".to_owned()
+        };
+        match &self.config.output {
+            Some(_) => (label, Some(Message::OutputPanel(true)), ""),
+            None => (label, None, "No output engine is configured"),
+        }
+    }
+
     /// What `id` does now: the label to print, the message it runs (None
     /// when it is disabled) and the reason shown when it is disabled. The
     /// menus and the key handler both read this, so a key runs exactly what
@@ -415,7 +443,15 @@ impl Gallery {
             }
             Cmd::Rename => off("Renaming photos is not built yet"),
             Cmd::Save => off("Edits save themselves to the sidecar as you make them"),
-            Cmd::Print => off("No print engine yet"),
+            // The modal prints the focused photo, or every selected one.
+            Cmd::Print => {
+                let targets = self.targets();
+                match (&self.config.output, targets.is_empty()) {
+                    (None, _) => off("No output engine is configured"),
+                    (Some(_), true) => off(no_pick),
+                    (Some(_), false) => (label, Some(Message::PrintOpen), ""),
+                }
+            }
             Cmd::Email => off(NO_WEB),
             // The in-app clipboard: the targets' paths, nothing moves until
             // Paste.

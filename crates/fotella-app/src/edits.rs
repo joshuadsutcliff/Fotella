@@ -51,16 +51,19 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use fotella_catalog::{is_export_directory, LosslessIni};
 use fotella_core::backend::{BackendRecord, NodeStage};
-use fotella_core::{ComputeBackend, MemoryGovernor};
+use fotella_core::cancel::{AdmissionError, AdmissionMode, AdmissionRequest};
+use fotella_core::durable::Durability;
+use fotella_core::{CancelToken, ComputeBackend, MemoryGovernor, PressureStep};
 use fotella_edit::{EditStack, FinalCropStack, StackRecord};
 use fotella_export::{
-    ensure_export_directory, export_rgba_with_metadata, ExportError, ExportFormat, MetadataPolicy,
+    ensure_export_directory, export_rgba_with_report, ExportError, ExportFormat, MetadataPolicy,
     EXPORT_DIR_NAME, EXPORT_MARKER_NAME,
 };
-use fotella_ui::edit::{EditStore, MetadataChoice};
+use fotella_ui::edit::{EditStore, ExportedFile, MetadataChoice};
 
 use crate::raw::{is_raw, RawSources};
 use crate::sidecar::{self, FaultHook, Stage, FOTELLA_SIDECAR};
@@ -89,6 +92,9 @@ pub struct SidecarEdits {
     raw: Option<Arc<RawSources>>,
     /// The fault hook a save's publish calls at each stage, if installed.
     fault: Option<Arc<FaultHook>>,
+    /// How long an export waits for admission before it fails cleanly. The
+    /// contract's five seconds; only a test shortens it.
+    admission_wait: Duration,
 }
 
 type Slot = Arc<Mutex<Option<Entry>>>;
@@ -121,7 +127,106 @@ impl SidecarEdits {
             last: Mutex::default(),
             raw: None,
             fault: None,
+            admission_wait: fotella_core::cancel::ADMISSION_TIMEOUT,
         }
+    }
+
+    /// Shorten the admission wait. For tests.
+    #[cfg(test)]
+    fn with_admission_wait(mut self, wait: Duration) -> SidecarEdits {
+        self.admission_wait = wait;
+        self
+    }
+
+    /// Take the job gate shared for a decode that runs before admission,
+    /// waiting at most `admission_wait`. The decoders take the gate with an
+    /// unbounded wait of their own; holding it here first makes that nested
+    /// take return at once, so a second export queued behind an exclusive
+    /// job ends in a clean failure instead of a hang. The guard must be
+    /// dropped before admission, which may need exclusivity.
+    fn bounded_shared_gate(&self) -> Result<fotella_core::cancel::SharedJob<'_>, String> {
+        let deadline = Instant::now() + self.admission_wait;
+        loop {
+            if let Some(gate) = self.governor.try_shared_job() {
+                return Ok(gate);
+            }
+            if Instant::now() >= deadline {
+                return Err(fotella_edit::EditError::AdmissionWait {
+                    reason: AdmissionError::TimedOut.to_string(),
+                }
+                .to_string());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Admit and run one full-resolution export plan on the admitted path.
+    ///
+    /// The permit is taken before any pixel work, bounded by
+    /// `admission_wait`: a wait that outlasts it is a clean failure with a
+    /// readable message, never a hang. A plan that serializes decode and
+    /// render takes an exclusive permit. The legacy path evicted previews and
+    /// thumbnails on that pressure step before admitting; this keeps that
+    /// relief here. An export has no user cancel today, so the token is fresh
+    /// and never set.
+    fn run_admitted(
+        &self,
+        record: &StackRecord,
+        plan: &fotella_core::PressureDecision,
+        source: &mut dyn fotella_image::tiled::TileSource,
+        source_id: u64,
+        target: fotella_edit::ExportTarget<'_>,
+        backends: &fotella_edit::Backends<'_>,
+    ) -> Result<fotella_edit::Execution, fotella_edit::EditError> {
+        use fotella_edit::execute::AdmittedError;
+        use fotella_edit::EditError;
+        let relieved = if plan
+            .steps
+            .contains(&PressureStep::EvictDecodedPreviewsAndResidentThumbnails)
+        {
+            self.governor.relieve_pressure()
+        } else {
+            0
+        };
+        let mode = if plan.steps.contains(&PressureStep::SerializeDecodeAndRender) {
+            AdmissionMode::Exclusive
+        } else {
+            AdmissionMode::Shared
+        };
+        let cancel = CancelToken::new();
+        let waited = |error: AdmissionError| match error {
+            AdmissionError::Refused(error) => EditError::Memory(error),
+            other => EditError::AdmissionWait {
+                reason: other.to_string(),
+            },
+        };
+        let permit = self
+            .governor
+            .admit_with_deadline(
+                AdmissionRequest {
+                    peak_bytes: plan.peak_bytes,
+                    mode,
+                },
+                &cancel,
+                Instant::now() + self.admission_wait,
+            )
+            .map_err(waited)?;
+        let mut done = fotella_edit::execute::execute_plan_admitted(
+            record,
+            plan,
+            source,
+            source_id,
+            &permit,
+            Some(target),
+            backends,
+            &cancel,
+        )
+        .map_err(|error| match error {
+            AdmittedError::Edit(error) => error,
+            AdmittedError::Admission(error) => waited(error),
+        })?;
+        done.relieved_bytes += relieved;
+        Ok(done)
     }
 
     /// Export RAW photos from `raw`'s shared decodes.
@@ -152,7 +257,7 @@ impl SidecarEdits {
         photo: &Path,
         record: &StackRecord,
         metadata: MetadataChoice,
-    ) -> Result<PathBuf, String> {
+    ) -> Result<ExportedFile, String> {
         use fotella_image::tiled::TileSource;
         if metadata == MetadataChoice::Keep {
             return Err(format!(
@@ -236,20 +341,13 @@ impl SidecarEdits {
                         })
                         .map_err(failed)?
                 };
-                let done = fotella_edit::execute_plan_with(
-                    record,
-                    &plan,
-                    &mut source,
-                    source_id,
-                    &self.governor,
-                    Some(target),
-                    &backends,
-                )
-                .map_err(failed)?;
+                let done = self
+                    .run_admitted(record, &plan, &mut source, source_id, target, &backends)
+                    .map_err(failed)?;
                 nodes.nodes.truncate(1);
                 nodes.run = done.nodes.run;
                 nodes.nodes.extend(done.nodes.nodes);
-                Ok(())
+                exported_durability(done.output)
             },
             metadata,
         )?;
@@ -282,7 +380,7 @@ impl SidecarEdits {
         photo: &Path,
         record: &StackRecord,
         metadata: MetadataChoice,
-    ) -> Result<PathBuf, String> {
+    ) -> Result<ExportedFile, String> {
         use fotella_image::tiled::TileSource;
         let request = self.request();
         let mut nodes = BackendRecord::default();
@@ -294,8 +392,11 @@ impl SidecarEdits {
         // Bump rule: no version 2 record has shipped and there are no
         // version 2 goldens (`fotella_edit::version`), so no saved stack can
         // reach the change and it lands inside render version 2.
-        let decoded = fotella_image::decode_source_file_governed(photo, &self.governor)
-            .map_err(|e| e.to_string())?;
+        let decoded = {
+            let _gate = self.bounded_shared_gate()?;
+            fotella_image::decode_source_file_governed(photo, &self.governor)
+                .map_err(|e| e.to_string())?
+        };
         nodes.push(fotella_edit::source_decode_node(
             decoded.metadata.family.decode_node_name(),
             request,
@@ -353,19 +454,12 @@ impl SidecarEdits {
                         })
                         .map_err(failed)?
                 };
-                let done = fotella_edit::execute_plan_with(
-                    record,
-                    &plan,
-                    source.as_mut(),
-                    source_id,
-                    &self.governor,
-                    Some(target),
-                    &backends,
-                )
-                .map_err(failed)?;
+                let done = self
+                    .run_admitted(record, &plan, source.as_mut(), source_id, target, &backends)
+                    .map_err(failed)?;
                 nodes.nodes.truncate(1);
                 nodes.nodes.extend(done.nodes.nodes);
-                Ok(())
+                exported_durability(done.output)
             },
             metadata,
         )?;
@@ -511,14 +605,25 @@ impl EditStore for SidecarEdits {
         stack: &EditStack,
         metadata: MetadataChoice,
     ) -> Result<PathBuf, String> {
+        self.export_reported(photo, stack, metadata).map(|f| f.path)
+    }
+
+    fn export_reported(
+        &self,
+        photo: &Path,
+        stack: &EditStack,
+        metadata: MetadataChoice,
+    ) -> Result<ExportedFile, String> {
         if is_raw(photo) {
             return self.export_raw(photo, &raw_record(photo, stack)?, metadata);
         }
         let request = self.request();
         // Both leases are taken before `write_export` creates any path, and
         // are held through the encode, so a refusal leaves nothing on disk.
-        let (d, _decode_lease) = fotella_image::decode_file_governed(photo, &self.governor)
-            .map_err(|e| e.to_string())?;
+        let (d, _decode_lease) = {
+            let _gate = self.bounded_shared_gate()?;
+            fotella_image::decode_file_governed(photo, &self.governor).map_err(|e| e.to_string())?
+        };
         let source_id = fotella_edit::source_fingerprint(photo).unwrap_or(0);
         let render = fotella_edit::render::apply_v1_export_governed(
             stack,
@@ -531,7 +636,7 @@ impl EditStore for SidecarEdits {
         .map_err(|e| e.to_string())?;
         let written = write_export(
             photo,
-            |out, format, policy| match export_rgba_with_metadata(
+            |out, format, policy| match export_rgba_with_report(
                 render.width,
                 render.height,
                 &render.rgba,
@@ -539,7 +644,7 @@ impl EditStore for SidecarEdits {
                 out,
                 policy,
             ) {
-                Ok(()) => Ok(()),
+                Ok(record) => Ok(record.durability),
                 Err(ExportError::DestinationExists { .. }) => Err(Attempt::Exists),
                 Err(e) => Err(Attempt::Failed(explain(&e, metadata))),
             },
@@ -588,6 +693,14 @@ impl EditStore for SidecarEdits {
     /// renderer exactly as before, versions 2 and 3 through the governed plan
     /// (the render side refuses a version 3 record there, never rewriting it).
     fn export_saved(&self, photo: &Path, metadata: MetadataChoice) -> Result<PathBuf, String> {
+        self.export_saved_reported(photo, metadata).map(|f| f.path)
+    }
+
+    fn export_saved_reported(
+        &self,
+        photo: &Path,
+        metadata: MetadataChoice,
+    ) -> Result<ExportedFile, String> {
         if is_raw(photo) {
             let record = match self.record(photo)? {
                 StackRecord::V1(stack) => raw_record(photo, &stack)?,
@@ -596,7 +709,7 @@ impl EditStore for SidecarEdits {
             return self.export_raw(photo, &record, metadata);
         }
         match self.record(photo)? {
-            StackRecord::V1(stack) => self.export(photo, &stack, metadata),
+            StackRecord::V1(stack) => self.export_reported(photo, &stack, metadata),
             record @ (StackRecord::V2(_) | StackRecord::V3(_)) => {
                 self.export_v2(photo, &record, metadata)
             }
@@ -658,9 +771,9 @@ enum Attempt {
 /// removes the directory it created.
 fn write_export(
     photo: &Path,
-    mut write: impl FnMut(&Path, ExportFormat, MetadataPolicy<'_>) -> Result<(), Attempt>,
+    mut write: impl FnMut(&Path, ExportFormat, MetadataPolicy<'_>) -> Result<Durability, Attempt>,
     metadata: MetadataChoice,
-) -> Result<PathBuf, String> {
+) -> Result<ExportedFile, String> {
     let stem = photo
         .file_stem()
         .ok_or("photo has no file name")?
@@ -704,7 +817,12 @@ fn write_export(
         };
         let out = exports.join(format!("{stem}-fotella{suffix}.{ext}"));
         match write(&out, format, policy) {
-            Ok(()) => return Ok(out),
+            Ok(durability) => {
+                return Ok(ExportedFile {
+                    path: out,
+                    durability,
+                })
+            }
             Err(Attempt::Exists) => continue,
             Err(Attempt::Failed(message)) => {
                 discard(&exports);
@@ -713,6 +831,18 @@ fn write_export(
         }
     }
     Err(format!("{EXPORT_NAMES} exports of {stem} already exist"))
+}
+
+/// The durability an executed export's colour record reports. A post-rename
+/// sync failure is `Unconfirmed` inside an `Ok` record, so it is never routed
+/// through `write_export`'s failure arm.
+fn exported_durability(output: fotella_edit::Output) -> Result<Durability, Attempt> {
+    match output {
+        fotella_edit::Output::Exported(record) => Ok(record.durability),
+        _ => Err(Attempt::Failed(
+            "the executed plan wrote no export".to_string(),
+        )),
+    }
 }
 
 /// The message the user sees for a failed export. A metadata failure says the
@@ -1814,6 +1944,65 @@ mod tests {
             got.rgba, want,
             "the export is the render of the 16-bit samples"
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A second export cannot wait unboundedly: with an Exclusive holder on
+    /// the store's governor, a version 2 export is refused within the
+    /// admission bound with a readable message, and leaves no file.
+    #[test]
+    fn an_export_behind_an_exclusive_holder_fails_within_the_bound() {
+        let dir = tempdir("admission-bound");
+        let p = dir.join("a.png");
+        image::RgbImage::from_pixel(40, 20, image::Rgb([60, 60, 60]))
+            .save(&p)
+            .unwrap();
+        let record =
+            StackRecord::V2(fotella_edit::FloatStack::from_ops(vec![Op::Exposure(0.4)]).unwrap());
+        let mut ini = LosslessIni::default();
+        fotella_edit::write_record(&mut ini, "a.png", &record);
+        std::fs::write(dir.join(FOTELLA_SIDECAR), ini.to_string_lossless()).unwrap();
+        let wait = Duration::from_millis(300);
+        let store = SidecarEdits::new().with_admission_wait(wait);
+        // Another thread holds the job gate, as a second export would.
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let governor = store.governor.clone();
+        let holder = std::thread::spawn(move || {
+            let permit = governor
+                .admit(
+                    AdmissionRequest {
+                        peak_bytes: 1 << 20,
+                        mode: AdmissionMode::Exclusive,
+                    },
+                    &CancelToken::new(),
+                )
+                .unwrap();
+            held_tx.send(()).unwrap();
+            let _ = release_rx.recv();
+            drop(permit);
+        });
+        held_rx.recv().unwrap();
+        let started = Instant::now();
+        let err = store
+            .export_saved(&p, MetadataChoice::Strip)
+            .expect_err("the exclusive holder keeps the export out");
+        let took = started.elapsed();
+        assert!(took < wait + Duration::from_secs(2), "{took:?}");
+        assert!(
+            err.contains("did not get its turn at the memory gate"),
+            "{err}"
+        );
+        assert!(err.contains("timed out"), "{err}");
+        assert!(
+            !dir.join(EXPORT_DIR_NAME).exists(),
+            "no directory is left behind"
+        );
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        store
+            .export_saved(&p, MetadataChoice::Strip)
+            .expect("once the holder is gone the same export runs");
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -19,14 +19,15 @@
 //! Limit: nothing is compressed, so a Letter page at 300 DPI is about
 //! 25 MiB (2550 x 3300 x 3 bytes) and a 64-page job is about 1.6 GiB.
 
-use std::cell::RefCell;
-use std::io::{Cursor, Write};
+use std::cell::{Cell, RefCell};
+use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
 use fotella_core::durable::{
-    publish_new_verified, PublishError, StagedWriter, PUBLISH_SCRATCH_BYTES,
+    publish_new_verified, publish_new_verified_with, PublishCheckpoint, PublishError, PublishFault,
+    PublishHooks, StagedWriter, UncachedReader, PUBLISH_SCRATCH_BYTES,
 };
-use fotella_core::output::OutputJobId;
+use fotella_core::output::{OutputJobId, OutputProgress};
 use fotella_core::{CancelToken, MemoryGovernor, MemoryKind};
 use fotella_image::Profile;
 
@@ -34,6 +35,44 @@ use crate::compose::{admit_plan, plan_document, BandComposer};
 use crate::layout::{check_document, page_px, LayoutDocument, MAX_COLLAGE_INPUTS};
 use crate::validate::validate_pdf;
 use crate::{OutputError, OutputReport, OutputSources};
+
+/// A point in an output job's walk through contract section 6, as a writer
+/// sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputStage {
+    Reserving,
+    Rendering(OutputProgress),
+    Flushing,
+    Validating,
+    Publishing,
+}
+
+/// Watches one writer call. The calls arrive on the writer's own thread, so
+/// an observer that blocks holds the job at that stage.
+pub trait OutputObserver {
+    fn stage(&self, stage: OutputStage);
+
+    /// Test seam: fail validation once this many thousandths of the staged
+    /// file have been read from the device, in place of the real validator.
+    #[doc(hidden)]
+    fn validation_fault_permille(&self) -> Option<u32> {
+        None
+    }
+
+    /// Test seam: the fault a publish checkpoint fires. A fault at
+    /// `PublishCheckpoint::Renamed` is how `Durability::Unconfirmed` is forced.
+    #[doc(hidden)]
+    fn publish_fault(&self, _checkpoint: PublishCheckpoint) -> Option<PublishFault> {
+        None
+    }
+}
+
+/// The observer of the unobserved routes.
+pub(crate) struct NoObserver;
+
+impl OutputObserver for NoObserver {
+    fn stage(&self, _stage: OutputStage) {}
+}
 
 /// The writer's line buffer. The buffer is a stack array of this size, and
 /// the same figure is leased so the plan counts it.
@@ -126,6 +165,7 @@ impl Out<'_, '_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_body(
     doc: &LayoutDocument,
     permit: &fotella_core::cancel::AdmissionPermit,
@@ -133,7 +173,9 @@ fn write_body(
     icc: &[u8],
     staged: &mut StagedWriter<'_>,
     cancel: &CancelToken,
-) -> Result<(), OutputError> {
+    observer: &dyn OutputObserver,
+    total_bands: u64,
+) -> Result<u64, OutputError> {
     let pages = doc.pages.len();
     let size = xref_size(pages);
     let _writer_lease = permit.lease(MemoryKind::CpuScratch, WRITER_SCRATCH_BYTES)?;
@@ -141,6 +183,11 @@ fn write_body(
     let mut offsets: Vec<u64> = Vec::with_capacity(size);
     offsets.push(0);
     let mut out = Out { w: staged, pos: 0 };
+    let mut bands_done = 0u64;
+    observer.stage(OutputStage::Rendering(OutputProgress {
+        completed_units: 0,
+        total_units: total_bands,
+    }));
     out.put(HEADER)?;
 
     offsets.push(out.pos);
@@ -202,6 +249,11 @@ fn write_body(
             }
             out.put(band.rgb())?;
             written += band.rgb().len() as u64;
+            bands_done += 1;
+            observer.stage(OutputStage::Rendering(OutputProgress {
+                completed_units: bands_done,
+                total_units: total_bands,
+            }));
         }
         if written != image_len {
             return Err(OutputError::Io("a page's bands overran its image".into()));
@@ -217,7 +269,40 @@ fn write_body(
     out.line(format_args!(
         "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n"
     ))?;
-    Ok(())
+    Ok(out.pos)
+}
+
+/// The observer's validation fault: read `permille` thousandths of the staged
+/// file from the device, then refuse it. A cancel between reads wins.
+fn fail_after_share(
+    reader: &mut UncachedReader,
+    file_len: u64,
+    permille: u32,
+    permit: &fotella_core::cancel::AdmissionPermit,
+    cancel: &CancelToken,
+) -> OutputError {
+    let _lease = match permit.lease(MemoryKind::CpuScratch, VALIDATE_SCRATCH_BYTES) {
+        Ok(lease) => lease,
+        Err(e) => return e.into(),
+    };
+    let share = u128::from(file_len) * u128::from(permille.min(1000)) / 1000;
+    let mut buf = vec![0u8; (VALIDATE_SCRATCH_BYTES / 2) as usize];
+    let mut read = 0u128;
+    while read < share {
+        if cancel.is_cancelled() {
+            return OutputError::Cancelled;
+        }
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => read += n as u128,
+            Err(e) => {
+                return OutputError::ValidationFailed(format!("reading the file failed: {e}"))
+            }
+        }
+    }
+    OutputError::ValidationFailed(format!(
+        "injected fault after {read} of {file_len} bytes ({permille} permille)"
+    ))
 }
 
 fn publish_error(e: PublishError<OutputError>, stashed: Option<OutputError>) -> OutputError {
@@ -230,6 +315,11 @@ fn publish_error(e: PublishError<OutputError>, stashed: Option<OutputError>) -> 
         PublishError::BytesMismatch => OutputError::ValidationFailed(
             "the bytes on the device differ from the bytes written".into(),
         ),
+        // A cancel the observed route takes at a checkpoint arrives as the
+        // fault it fired there. The stash says what it was.
+        other @ (PublishError::Flush(_) | PublishError::Verify(_) | PublishError::Publish(_)) => {
+            stashed.unwrap_or_else(|| OutputError::Io(other.to_string()))
+        }
         other => OutputError::Io(other.to_string()),
     }
 }
@@ -252,9 +342,43 @@ pub fn write_pdf(
     job_id: OutputJobId,
     cancel: &CancelToken,
 ) -> Result<OutputReport, OutputError> {
+    write_pdf_inner(doc, sources, governor, dest, job_id, cancel, None)
+}
+
+/// [`write_pdf`] that reports each stage to `observer` and adds the two cancel
+/// points contract section 6 lists and the publisher does not check itself:
+/// before the flush call, and before the verify read. The verify read and the
+/// structure check both run under [`OutputStage::Validating`].
+///
+/// This route uses `publish_new_verified_with`, which does not read the
+/// thread-local of `with_publish_faults`. Its test faults come from
+/// [`OutputObserver::publish_fault`].
+pub fn write_pdf_observed(
+    doc: &LayoutDocument,
+    sources: &OutputSources,
+    governor: &MemoryGovernor,
+    dest: &Path,
+    job_id: OutputJobId,
+    cancel: &CancelToken,
+    observer: &dyn OutputObserver,
+) -> Result<OutputReport, OutputError> {
+    write_pdf_inner(doc, sources, governor, dest, job_id, cancel, Some(observer))
+}
+
+fn write_pdf_inner(
+    doc: &LayoutDocument,
+    sources: &OutputSources,
+    governor: &MemoryGovernor,
+    dest: &Path,
+    job_id: OutputJobId,
+    cancel: &CancelToken,
+    observed: Option<&dyn OutputObserver>,
+) -> Result<OutputReport, OutputError> {
+    let observer: &dyn OutputObserver = observed.unwrap_or(&NoObserver);
     if cancel.is_cancelled() {
         return Err(OutputError::Cancelled);
     }
+    observer.stage(OutputStage::Reserving);
     check_document(doc, MAX_COLLAGE_INPUTS)?;
     // A classic xref entry holds ten digits. Refuse before staging anything
     // when an offset could need more.
@@ -272,35 +396,88 @@ pub fn write_pdf(
     let composer = RefCell::new(Some(composer));
     let stash: RefCell<Option<OutputError>> = RefCell::new(None);
 
-    let published = publish_new_verified(
-        dest,
-        job_id.0,
-        permit.governor(),
-        cancel,
-        |staged| {
-            let mut slot = composer.borrow_mut();
-            let composer = slot
-                .as_mut()
-                .ok_or_else(|| OutputError::Io("the composer is gone".into()))?;
-            write_body(doc, &permit, composer, icc, staged, cancel)
-        },
-        |reader| {
-            let checked = validate_pdf(reader, doc, &permit, cancel).and_then(|()| {
-                // The format is sound. Now the sources: a changed source
-                // must not become a visible file (contract section 5).
-                let c = composer.borrow_mut().take();
-                match c {
-                    Some(c) => c.finish(cancel).map(|_| ()),
-                    None => Err(OutputError::Io("the composer is gone".into())),
-                }
-            });
-            checked.map_err(|e| {
-                let why = e.to_string();
-                *stash.borrow_mut() = Some(e);
-                why
-            })
-        },
-    );
+    let file_len = Cell::new(0u64);
+    let total_bands = plan.bands;
+
+    let writer = |staged: &mut StagedWriter<'_>| {
+        let mut slot = composer.borrow_mut();
+        let composer = slot
+            .as_mut()
+            .ok_or_else(|| OutputError::Io("the composer is gone".into()))?;
+        let len = write_body(
+            doc,
+            &permit,
+            composer,
+            icc,
+            staged,
+            cancel,
+            observer,
+            total_bands,
+        )?;
+        file_len.set(len);
+        Ok::<(), OutputError>(())
+    };
+    let validator = |reader: &mut UncachedReader| {
+        let checked = match observer.validation_fault_permille() {
+            Some(permille) => Err(fail_after_share(
+                reader,
+                file_len.get(),
+                permille,
+                &permit,
+                cancel,
+            )),
+            None => validate_pdf(reader, doc, &permit, cancel),
+        }
+        .and_then(|()| {
+            // The format is sound. Now the sources: a changed source
+            // must not become a visible file (contract section 5).
+            let c = composer.borrow_mut().take();
+            match c {
+                Some(c) => c.finish(cancel).map(|_| ()),
+                None => Err(OutputError::Io("the composer is gone".into())),
+            }
+        });
+        checked.map_err(|e| {
+            let why = e.to_string();
+            *stash.borrow_mut() = Some(e);
+            why
+        })
+    };
+    let published = if observed.is_some() {
+        let at = |checkpoint: PublishCheckpoint, _stage: &Path| {
+            let stage = match checkpoint {
+                PublishCheckpoint::Written => Some(OutputStage::Flushing),
+                PublishCheckpoint::Flushed => Some(OutputStage::Validating),
+                PublishCheckpoint::Validated => Some(OutputStage::Publishing),
+                _ => None,
+            };
+            if let Some(stage) = stage {
+                observer.stage(stage);
+            }
+            if let Some(fault) = observer.publish_fault(checkpoint) {
+                return Some(fault);
+            }
+            if stage.is_some() && cancel.is_cancelled() {
+                *stash.borrow_mut() = Some(OutputError::Cancelled);
+                return Some(PublishFault::Io(std::io::ErrorKind::Interrupted));
+            }
+            None
+        };
+        publish_new_verified_with(
+            dest,
+            job_id.0,
+            permit.governor(),
+            cancel,
+            writer,
+            validator,
+            PublishHooks {
+                at: Box::new(at),
+                ..PublishHooks::none()
+            },
+        )
+    } else {
+        publish_new_verified(dest, job_id.0, permit.governor(), cancel, writer, validator)
+    };
     match published {
         Ok(p) => Ok(OutputReport {
             job_id,

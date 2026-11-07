@@ -36,3 +36,6 @@ Opened 2026-11-06 from `3c03adf`. Authority: the Phase 6 plan sections 3.3 to 3.
 
 ## Seats and gates
 Seat assignments follow plan 3.3. A seat override changes who sits in a lane and leaves the file partition unchanged. Gates run on committed bytes, and a test skipped on a host without a queue is recorded `incomplete`.
+
+## Closed after I2c
+- **I3** on 2026-11-06. Output worker, journal, print modal, collage workspace, admitted export path. Contract section 17. Gates on `sigmamini`; `cargo check -p fotella-app --all-targets` on `sigmagamehostvm`. The Windows band route ran only against a fake `Gdi` at this point.

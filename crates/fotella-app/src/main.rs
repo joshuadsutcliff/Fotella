@@ -41,6 +41,7 @@ mod library;
 #[allow(dead_code)]
 mod library_ui;
 mod metadata;
+mod output_worker;
 mod raw;
 mod sidecar;
 #[cfg(test)]
@@ -329,6 +330,11 @@ fn main() -> Result<()> {
     let edits = Arc::new(
         SidecarEdits::with_governor(memory_governor.clone()).with_raw(raw_sources.clone()),
     );
+    // Beside library.sqlite. The journal is app-owned and no catalog step.
+    let output = Arc::new(output_worker::OutputWorker::production(
+        index_path.parent().unwrap_or(Path::new(".")),
+        memory_governor.clone(),
+    ));
     gallery::run(gallery::Config {
         // The gallery appends the live library count to this.
         title: format!("fotella: {}", root.display()),
@@ -350,6 +356,7 @@ fn main() -> Result<()> {
         },
         window: args.window,
         snapshot: Some(save_png),
+        output: Some(output as Arc<dyn fotella_ui::print_view::OutputSurface>),
         // The managed display path leases its frames from the same governor
         // and finds the monitor profile through the platform adapter. It is
         // managed only for a surface a retained compositor measurement

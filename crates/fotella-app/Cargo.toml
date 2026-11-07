@@ -28,6 +28,8 @@ fotella-image = { path = "../fotella-image" }
 fotella-edit = { path = "../fotella-edit" }
 # Writes the edited photo to a new file, refusing to overwrite.
 fotella-export = { path = "../fotella-export" }
+# The output worker: layout, PDF, raster and spool (src/output_worker.rs).
+fotella-print = { path = "../fotella-print" }
 anyhow.workspace = true
 # Reads the camera fields for the Edit screen's camera box. Already in the
 # lock as fotella-export's test parser; pure Rust, no new transitive deps.
