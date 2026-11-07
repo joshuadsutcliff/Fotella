@@ -1,0 +1,235 @@
+# Fotella expected artifact contents: one entry per shipped file kind per artifact.
+#
+# The rights checker (scripts/check-release-rights.sh) and the smoke script
+# (scripts/release-artifact-smoke.sh, check S02) diff the extracted artifact tree
+# against this manifest. Authority: Argon layout note section 3 (per-OS trees) and
+# the canonical eight-notice list in "Canonical Shipped Notice and Licence Files".
+#
+# Paths are relative to each artifact's internal root as section 3 defines it:
+#   macOS:         inside the mounted .dmg
+#   windows:       the installed layout under <InstallRoot>\Fotella\
+#   linux-appimage: inside the extracted AppDir
+#   linux-deb:     the package filesystem tree (dpkg-deb -c)
+#
+# The eight canonical notice files ship in every artifact's licence directory:
+#   LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-NOTICES.md, THIRD-PARTY-CRATE-NOTICES.txt,
+#   LICENSE-LGPL-2.1.txt, RAWLER-SOURCE-OFFER.txt, LICENSE-Liberation-OFL-1.1.txt,
+#   FIRST-RUN-UNSIGNED.txt. The .deb additionally ships Debian's mandatory copyright.
+#
+# "kind" values: executable, helper, icon, manifest, desktop, appstream, notice,
+# symlink, debian-meta. The smoke script asserts presence of every entry and
+# asserts zero model-weight files (.onnx/.pt/.safetensors/.bin) and zero Wine files.
+
+canonical_notices = [
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "THIRD-PARTY-NOTICES.md",
+    "THIRD-PARTY-CRATE-NOTICES.txt",
+    "LICENSE-LGPL-2.1.txt",
+    "RAWLER-SOURCE-OFFER.txt",
+    "LICENSE-Liberation-OFL-1.1.txt",
+    "FIRST-RUN-UNSIGNED.txt",
+]
+
+forbidden_extensions = [".onnx", ".pt", ".safetensors", ".bin"]
+
+# --- macOS: Fotella-1.0.0-macos-arm64.dmg ------------------------------------
+[macos]
+artifact = "Fotella-1.0.0-macos-arm64.dmg"
+volume_name = "Fotella 1.0.0"
+
+[[macos.entries]]
+path = "FIRST-RUN-UNSIGNED.txt"
+kind = "notice"
+
+[[macos.entries]]
+path = "Applications"
+kind = "symlink"
+target = "/Applications"
+
+[[macos.entries]]
+path = "Fotella.app/Contents/Info.plist"
+kind = "manifest"
+
+[[macos.entries]]
+path = "Fotella.app/Contents/MacOS/fotella"
+kind = "executable"
+
+[[macos.entries]]
+path = "Fotella.app/Contents/MacOS/fotella-raw-worker"
+kind = "helper"
+
+[[macos.entries]]
+path = "Fotella.app/Contents/Resources/fotella.icns"
+kind = "icon"
+
+[[macos.entries]]
+path = "Fotella.app/Contents/Resources/Licenses/LICENSE-MIT"
+kind = "notice"
+
+[[macos.entries]]
+path = "Fotella.app/Contents/Resources/Licenses/LICENSE-APACHE"
+kind = "notice"
+
+[[macos.entries]]
+path = "Fotella.app/Contents/Resources/Licenses/THIRD-PARTY-NOTICES.md"
+kind = "notice"
+
+[[macos.entries]]
+path = "Fotella.app/Contents/Resources/Licenses/THIRD-PARTY-CRATE-NOTICES.txt"
+kind = "notice"
+
+[[macos.entries]]
+path = "Fotella.app/Contents/Resources/Licenses/LICENSE-LGPL-2.1.txt"
+kind = "notice"
+
+[[macos.entries]]
+path = "Fotella.app/Contents/Resources/Licenses/RAWLER-SOURCE-OFFER.txt"
+kind = "notice"
+
+[[macos.entries]]
+path = "Fotella.app/Contents/Resources/Licenses/LICENSE-Liberation-OFL-1.1.txt"
+kind = "notice"
+
+[[macos.entries]]
+path = "Fotella.app/Contents/Resources/Licenses/FIRST-RUN-UNSIGNED.txt"
+kind = "notice"
+
+# --- Windows: Fotella-1.0.0-windows-x86_64.msi -------------------------------
+# Paths relative to <InstallRoot>\Fotella\ (perUser default under %LOCALAPPDATA%\Programs).
+[windows]
+artifact = "Fotella-1.0.0-windows-x86_64.msi"
+
+[[windows.entries]]
+path = "fotella.exe"
+kind = "executable"
+
+[[windows.entries]]
+path = "fotella-raw-worker.exe"
+kind = "helper"
+
+[[windows.entries]]
+path = "fotella.ico"
+kind = "icon"
+
+[[windows.entries]]
+path = "FIRST-RUN-UNSIGNED.txt"
+kind = "notice"
+
+[[windows.entries]]
+path = "Licenses/LICENSE-MIT"
+kind = "notice"
+
+[[windows.entries]]
+path = "Licenses/LICENSE-APACHE"
+kind = "notice"
+
+[[windows.entries]]
+path = "Licenses/THIRD-PARTY-NOTICES.md"
+kind = "notice"
+
+[[windows.entries]]
+path = "Licenses/THIRD-PARTY-CRATE-NOTICES.txt"
+kind = "notice"
+
+[[windows.entries]]
+path = "Licenses/LICENSE-LGPL-2.1.txt"
+kind = "notice"
+
+[[windows.entries]]
+path = "Licenses/RAWLER-SOURCE-OFFER.txt"
+kind = "notice"
+
+[[windows.entries]]
+path = "Licenses/LICENSE-Liberation-OFL-1.1.txt"
+kind = "notice"
+
+[[windows.entries]]
+path = "Licenses/FIRST-RUN-UNSIGNED.txt"
+kind = "notice"
+
+# --- Linux AppImage: Fotella-1.0.0-linux-x86_64.AppImage ---------------------
+# Paths relative to the extracted AppDir root.
+[linux-appimage]
+artifact = "Fotella-1.0.0-linux-x86_64.AppImage"
+icon_sizes = ["16x16", "22x22", "24x24", "32x32", "48x48", "64x64", "128x128", "256x256", "512x512"]
+
+[[linux-appimage.entries]]
+path = "AppRun"
+kind = "executable"
+
+[[linux-appimage.entries]]
+path = "com.joshuasutcliff.fotella.desktop"
+kind = "symlink"
+target = "usr/share/applications/com.joshuasutcliff.fotella.desktop"
+
+[[linux-appimage.entries]]
+path = "fotella.png"
+kind = "symlink"
+target = "usr/share/icons/hicolor/256x256/apps/fotella.png"
+
+[[linux-appimage.entries]]
+path = ".DirIcon"
+kind = "symlink"
+target = "fotella.png"
+
+[[linux-appimage.entries]]
+path = "usr/bin/fotella"
+kind = "executable"
+
+[[linux-appimage.entries]]
+path = "usr/bin/fotella-raw-worker"
+kind = "helper"
+
+[[linux-appimage.entries]]
+path = "usr/share/applications/com.joshuasutcliff.fotella.desktop"
+kind = "desktop"
+
+[[linux-appimage.entries]]
+path = "usr/share/metainfo/com.joshuasutcliff.fotella.metainfo.xml"
+kind = "appstream"
+
+# Icons: usr/share/icons/hicolor/<size>/apps/fotella.png for every size in icon_sizes.
+# Notices: usr/share/doc/fotella/<each canonical_notices entry>.
+
+# --- Linux deb: fotella_1.0.0_amd64.deb --------------------------------------
+# Paths relative to the package filesystem root.
+[linux-deb]
+artifact = "fotella_1.0.0_amd64.deb"
+icon_sizes = ["16x16", "22x22", "24x24", "32x32", "48x48", "64x64", "128x128", "256x256", "512x512"]
+
+[[linux-deb.entries]]
+path = "DEBIAN/control"
+kind = "debian-meta"
+
+[[linux-deb.entries]]
+path = "DEBIAN/md5sums"
+kind = "debian-meta"
+
+[[linux-deb.entries]]
+path = "usr/bin/fotella"
+kind = "symlink"
+target = "../lib/fotella/fotella"
+
+[[linux-deb.entries]]
+path = "usr/lib/fotella/fotella"
+kind = "executable"
+
+[[linux-deb.entries]]
+path = "usr/lib/fotella/fotella-raw-worker"
+kind = "helper"
+
+[[linux-deb.entries]]
+path = "usr/share/applications/com.joshuasutcliff.fotella.desktop"
+kind = "desktop"
+
+[[linux-deb.entries]]
+path = "usr/share/metainfo/com.joshuasutcliff.fotella.metainfo.xml"
+kind = "appstream"
+
+[[linux-deb.entries]]
+path = "usr/share/doc/fotella/copyright"
+kind = "notice"
+
+# Icons: usr/share/icons/hicolor/<size>/apps/fotella.png for every size in icon_sizes.
+# Notices: usr/share/doc/fotella/<each canonical_notices entry> plus copyright above.

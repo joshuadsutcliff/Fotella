@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  AppStream metadata for Fotella.
+  Tokens substituted by build-appimage.sh / build-deb.sh from bundle-identity.env
+  and the build date:
+    @VERSION@ -> FOTELLA_VERSION (1.0.0)
+    @DATE@    -> build date, YYYY-MM-DD
+  The component id, launchable and .desktop filename all use the canonical lowercase
+  app id com.joshuasutcliff.fotella (Fable/Astra ruling 18).
+-->
+<component type="desktop-application">
+  <id>com.joshuasutcliff.fotella</id>
+  <name>Fotella</name>
+  <summary>Browse, edit and manage your photo library</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <developer id="com.joshuasutcliff">
+    <name>Joshua Sutcliff</name>
+  </developer>
+  <launchable type="desktop-id">com.joshuasutcliff.fotella.desktop</launchable>
+  <description>
+    <p>
+      Fotella is a photo manager for browsing, editing and organising large image
+      libraries, with isolated RAW decoding across common camera formats.
+    </p>
+  </description>
+  <categories>
+    <category>Graphics</category>
+    <category>Photography</category>
+    <category>Viewer</category>
+  </categories>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

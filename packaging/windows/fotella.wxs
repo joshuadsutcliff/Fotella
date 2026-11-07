@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Fotella WiX v5 installer source for Fotella-1.0.0-windows-x86_64.msi.
+
+  ASSUMED INSTALLER TOOL: WiX Toolset v5 (wix.exe). Its licence read is still OWED
+  before use: the layout note requires a licence read before using any packaging
+  tool, and Astra ruling 1 applies the same per-tool rule to Phase 7 J6 tools
+  including WiX. Josh / the licence-policy owner approves WiX under decision J6.
+
+  perUser install (Fable/Astra ruling 24, layout note KL-14): a clean account
+  installs without elevation under %LOCALAPPDATA%\Programs\Fotella. No user-data
+  removal: there is NO RemoveFolder/RemoveFile pointing at %LOCALAPPDATA%\fotella,
+  %APPDATA%\Fotella or %USERPROFILE%\Pictures, so uninstall keeps all user data.
+
+  build-msi.ps1 substitutes the preprocessor variables from bundle-identity.env:
+    $(var.Version), $(var.Vendor), $(var.UpgradeCode), $(var.SourceDir).
+  UpgradeCode is pinned across all 1.x releases; the Package Id (ProductCode)
+  rotates per build (WiX v5 auto-generates it).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="Fotella"
+      Manufacturer="$(var.Vendor)"
+      Version="$(var.Version)"
+      UpgradeCode="$(var.UpgradeCode)"
+      Scope="perUser"
+      Compressed="yes">
+
+    <MajorUpgrade
+        AllowDowngrades="no"
+        DowngradeErrorMessage="A newer version of Fotella is already installed." />
+
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="FotellaIcon" SourceFile="$(var.SourceDir)\fotella.ico" />
+    <Property Id="ARPPRODUCTICON" Value="FotellaIcon" />
+
+    <!-- Install root: %LOCALAPPDATA%\Programs\Fotella (perUser, no elevation). -->
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Fotella">
+          <Directory Id="LicensesFolder" Name="Licenses" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <!-- Start Menu shortcut folder. -->
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppShortcutFolder" Name="Fotella" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="FotellaFiles" Directory="INSTALLFOLDER">
+      <Component Id="MainExe" Guid="*">
+        <File Id="fotella.exe" Source="$(var.SourceDir)\fotella.exe" KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut"
+                    Directory="AppShortcutFolder"
+                    Name="Fotella"
+                    WorkingDirectory="PersonalFolder"
+                    Icon="FotellaIcon"
+                    Advertise="yes" />
+        </File>
+      </Component>
+      <Component Id="WorkerExe" Guid="*">
+        <File Id="fotella_raw_worker.exe" Source="$(var.SourceDir)\fotella-raw-worker.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="AppIcon" Guid="*">
+        <File Id="fotella.ico" Source="$(var.SourceDir)\fotella.ico" KeyPath="yes" />
+      </Component>
+      <Component Id="FirstRun" Guid="*">
+        <File Id="FIRST_RUN_UNSIGNED.txt" Source="$(var.SourceDir)\FIRST-RUN-UNSIGNED.txt" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="FotellaLicenses" Directory="LicensesFolder">
+      <Component Id="Lic_MIT" Guid="*">
+        <File Source="$(var.SourceDir)\Licenses\LICENSE-MIT" KeyPath="yes" />
+      </Component>
+      <Component Id="Lic_APACHE" Guid="*">
+        <File Source="$(var.SourceDir)\Licenses\LICENSE-APACHE" KeyPath="yes" />
+      </Component>
+      <Component Id="Lic_ThirdParty" Guid="*">
+        <File Source="$(var.SourceDir)\Licenses\THIRD-PARTY-NOTICES.md" KeyPath="yes" />
+      </Component>
+      <Component Id="Lic_CrateNotices" Guid="*">
+        <File Source="$(var.SourceDir)\Licenses\THIRD-PARTY-CRATE-NOTICES.txt" KeyPath="yes" />
+      </Component>
+      <Component Id="Lic_LGPL" Guid="*">
+        <File Source="$(var.SourceDir)\Licenses\LICENSE-LGPL-2.1.txt" KeyPath="yes" />
+      </Component>
+      <Component Id="Lic_RawlerOffer" Guid="*">
+        <File Source="$(var.SourceDir)\Licenses\RAWLER-SOURCE-OFFER.txt" KeyPath="yes" />
+      </Component>
+      <Component Id="Lic_Liberation" Guid="*">
+        <File Source="$(var.SourceDir)\Licenses\LICENSE-Liberation-OFL-1.1.txt" KeyPath="yes" />
+      </Component>
+      <Component Id="Lic_FirstRun" Guid="*">
+        <File Source="$(var.SourceDir)\Licenses\FIRST-RUN-UNSIGNED.txt" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="Fotella" Level="1">
+      <ComponentGroupRef Id="FotellaFiles" />
+      <ComponentGroupRef Id="FotellaLicenses" />
+    </Feature>
+  </Package>
+</Wix>
