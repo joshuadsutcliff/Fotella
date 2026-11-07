@@ -26,6 +26,7 @@ use iced::widget::{
 };
 use iced::{mouse, Alignment, ContentFit, Element, Length};
 
+use super::batch::{self, CropPreset};
 use super::compare::{visible_image, CompareMode, PaneRole};
 use super::shell::{band, off_slider, NO_WEB};
 use super::viewport::{Layout, Viewport};
@@ -46,7 +47,7 @@ const BASIC: [(&str, &str); 9] = [
     ("Crop", NO_PICK),
     ("Straighten", NO_PICK),
     ("Redeye", NO_PICK),
-    ("I'm Feeling Lucky", "No automatic fix engine yet"),
+    ("I'm Feeling Lucky", NO_PICK),
     ("Auto Contrast", NO_PICK),
     ("Auto Color", NO_PICK),
     ("Retouch", NO_PICK),
@@ -58,7 +59,7 @@ const BASIC: [(&str, &str); 9] = [
 ];
 
 /// The Tuning tab's sliders under Fill Light, top to bottom.
-const TUNING: [(&str, OpKind); 3] = [
+pub(super) const TUNING: [(&str, OpKind); 3] = [
     ("Highlights", OpKind::Highlights),
     ("Shadows", OpKind::Shadows),
     ("Color Temperature", OpKind::ColorTemperature),
@@ -116,13 +117,17 @@ impl Gallery {
                     | "Redeye"
                     | "Retouch"
                     | "Text"
+                    | "I'm Feeling Lucky"
                     | "Auto Contrast"
                     | "Auto Color"
             ) {
                 maybe(
                     n,
                     lb.base.is_some()
-                        && if matches!(n, "Retouch" | "Auto Contrast" | "Auto Color") {
+                        && if matches!(
+                            n,
+                            "Retouch" | "I'm Feeling Lucky" | "Auto Contrast" | "Auto Color"
+                        ) {
                             lb.v1_editable()
                         } else {
                             lb.final_frame_editable()
@@ -142,6 +147,8 @@ impl Gallery {
         ));
         c.push(off(AUTO_TUNING.0, AUTO_TUNING.1));
         c.extend(EFFECTS.map(|(n, _)| maybe(n, editable, NO_EDIT)));
+        let (reset, reset_why) = self.reset_all_offer();
+        c.push(maybe("Reset All", reset.is_some(), reset_why));
         c.push(Control {
             name: "Undo",
             why: undo.err(),
@@ -330,7 +337,10 @@ impl Gallery {
             EditTab::Effects => self.effects(lb),
         };
         let (undo, redo) = self.history_state();
+        let (reset, reset_why) = self.reset_all_offer();
+        let reset_why = reset.is_none().then_some(reset_why);
         let history = row![
+            self.history_button("Reset All", reset, reset_why),
             self.history_button("Undo", undo.ok().map(|()| Message::Undo), undo.err()),
             self.history_button("Redo", redo.ok().map(|()| Message::Redo), redo.err()),
         ]
@@ -460,6 +470,9 @@ impl Gallery {
             "Retouch" => "Retouch: click a blemish, then the clean area to copy from",
             "Text" if armed => "Text: click to close the panel",
             "Text" => "Text: type a caption and click the photo to place it",
+            "I'm Feeling Lucky" => {
+                "I'm Feeling Lucky: Auto Contrast and Auto Color as one undoable step"
+            }
             "Auto Contrast" => "Auto Contrast: stretch the photo to its full tonal range",
             _ => "Auto Color: remove the overall colour cast",
         };
@@ -647,7 +660,10 @@ impl Gallery {
         let grid = column(BASIC.chunks(3).map(|three| {
             row(three.iter().map(|&(name, why)| {
                 let live = lb.base.is_some()
-                    && if matches!(name, "Retouch" | "Auto Contrast" | "Auto Color") {
+                    && if matches!(
+                        name,
+                        "Retouch" | "I'm Feeling Lucky" | "Auto Contrast" | "Auto Color"
+                    ) {
                         lb.v1_editable()
                     } else {
                         lb.final_frame_editable()
@@ -658,6 +674,7 @@ impl Gallery {
                     "Redeye" => Some(Message::RedEyeTool(!lb.red_eye)),
                     "Text" => Some(Message::TextTool(!lb.text_tool)),
                     "Retouch" => Some(Message::RetouchTool(!lb.retouch_tool)),
+                    "I'm Feeling Lucky" => Some(Message::Lucky),
                     "Auto Contrast" => Some(Message::AutoContrast),
                     "Auto Color" => Some(Message::AutoColor),
                     _ => None,
@@ -682,7 +699,7 @@ impl Gallery {
         };
         let mut col = column![grid].spacing(m.pad * 3.0);
         if let Some(r) = lb.crop {
-            col = col.push(self.crop_panel(r));
+            col = col.push(self.crop_panel(lb, r));
         }
         if lb.straighten {
             col = col.push(self.straighten_panel(lb));
@@ -949,9 +966,19 @@ impl Gallery {
 
     /// The crop tool's panel: the rectangle as percentages of the photo, and
     /// Apply, Reset and Cancel.
-    fn crop_panel<'a>(&'a self, r: fotella_edit::CropRect) -> Element<'a, Message> {
+    fn crop_panel<'a>(&'a self, lb: &Lightbox, r: fotella_edit::CropRect) -> Element<'a, Message> {
         let m = self.m();
         let pct = |v: f32| (v * 100.0).round();
+        let settled = !lb.rendering && !lb.dirty;
+        let presets = row(CropPreset::ALL.map(|preset| {
+            self.small_button(
+                preset.label(),
+                (settled || preset == CropPreset::Free).then_some(Message::CropPresetPick(preset)),
+                "The photo is still rendering",
+            )
+        }))
+        .spacing(m.pad)
+        .wrap();
         column![
             text("Crop").size(m.text.body),
             text(format!(
@@ -963,6 +990,7 @@ impl Gallery {
             ))
             .size(m.text.small)
             .color(theme::HIST_TEXT),
+            presets,
             row![
                 self.small_button("Apply", Some(Message::CropApply), ""),
                 self.small_button(
@@ -1432,6 +1460,16 @@ impl Gallery {
                     .flatten()
                     .unwrap_or(t);
                 let img = visible_image(shown, &layout);
+                // The grid is drawn inside whichever mouse area the stage uses,
+                // so a drag on it still pans.
+                let img: Element<'_, Message> = if lb.straighten {
+                    stack![img, self.straighten_grid(&layout)]
+                        .width(vis.0)
+                        .height(vis.1)
+                        .into()
+                } else {
+                    img.into()
+                };
                 // Every pointer tool reads the pointer through the viewport:
                 // the area wraps the visible frame, so its point is made
                 // room relative before it is unprojected.
@@ -1460,10 +1498,20 @@ impl Gallery {
                         .on_scroll(wheel)
                         .into()
                 } else if lb.text_tool {
-                    mouse_area(img)
+                    let face: Element<'_, Message> = match batch::handles_of(lb) {
+                        Some(points) => stack![img, self.text_handles(points, &layout)]
+                            .width(vis.0)
+                            .height(vis.1)
+                            .into(),
+                        None => img,
+                    };
+                    mouse_area(face)
                         .interaction(mouse::Interaction::Crosshair)
                         .on_move(hover)
-                        .on_press(Message::TextPlace)
+                        .on_press(Message::TextPress)
+                        .on_release(Message::TextRelease)
+                        // Leaving the stage ends a handle drag, as it does a crop's.
+                        .on_exit(Message::TextRelease)
                         .on_scroll(wheel)
                         .into()
                 } else if lb.retouch_tool {

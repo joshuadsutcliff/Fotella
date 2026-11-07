@@ -76,11 +76,13 @@ use crate::metrics::{Metrics, DEFAULT_WINDOW};
 use crate::photo_grid::{CellSource, HeaderAction, Press, SectionHeader, Thumb, Tile, Visible};
 use crate::prefs::Presentation;
 #[doc(hidden)]
+pub use batch::{preset_rect, CropPreset};
 pub use compare::{CompareMode, PaneRole};
 #[doc(hidden)]
 pub use viewport::{ScaleMode, Viewport, RELATIVE_MAX, RELATIVE_MIN};
 
 mod albums;
+mod batch;
 mod clipboard;
 mod commands;
 mod compare;
@@ -762,6 +764,105 @@ impl Harness {
         }
         let _ = self.g.update(Message::TextInput(text.into()));
         let _ = self.g.update(Message::TextSubmit);
+    }
+
+    /// Press I'm Feeling Lucky.
+    pub fn lucky(&mut self) {
+        let _ = self.g.update(Message::Lucky);
+    }
+
+    /// Press Reset All.
+    pub fn reset_all(&mut self) {
+        let _ = self.g.update(Message::ResetAll);
+    }
+
+    /// Edit > Copy All Effects.
+    pub fn copy_adjustments(&mut self) {
+        let _ = self.g.update(Message::CopyAdjustments);
+    }
+
+    /// Edit > Paste All Effects.
+    pub fn paste_adjustments(&mut self) {
+        let _ = self.g.update(Message::PasteAdjustments);
+    }
+
+    /// Edit > Copy Text.
+    pub fn copy_text(&mut self) {
+        let _ = self.g.update(Message::CopyText);
+    }
+
+    /// Edit > Paste Text.
+    pub fn paste_text(&mut self) {
+        let _ = self.g.update(Message::PasteText);
+    }
+
+    /// Press the mouse on the stage with the Text tool open.
+    pub fn text_press(&mut self) {
+        let _ = self.g.update(Message::TextPress);
+    }
+
+    /// Release the mouse, or leave the stage, with the Text tool open.
+    pub fn text_release(&mut self) {
+        let _ = self.g.update(Message::TextRelease);
+    }
+
+    /// The move and size handles' frame fractions, when they are showing.
+    pub fn text_handles(&self) -> Option<((f32, f32), (f32, f32))> {
+        self.g.lightbox.as_ref().and_then(batch::handles_of)
+    }
+
+    /// Press Apply in the crop panel.
+    pub fn crop_apply(&mut self) {
+        let _ = self.g.update(Message::CropApply);
+    }
+
+    /// Press a crop preset in the crop panel.
+    pub fn crop_preset(&mut self, preset: CropPreset) {
+        let _ = self.g.update(Message::CropPresetPick(preset));
+    }
+
+    /// The straighten grid's line positions, when the grid is showing.
+    pub fn straighten_grid(&self) -> Option<Vec<f32>> {
+        self.g
+            .lightbox
+            .as_ref()
+            .filter(|lb| lb.straighten)
+            .map(|_| batch::grid_lines())
+    }
+
+    /// An Edit screen control's reason for being off, `None` when it is on.
+    /// Panics on a name the screen does not list.
+    pub fn control_reason(&self, name: &str) -> Option<&'static str> {
+        let lb = self.g.lightbox.as_ref().expect("a photo is open");
+        self.g
+            .edit_controls(lb)
+            .into_iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("no control named {name}"))
+            .why
+    }
+
+    /// A File or Edit menu item: whether it is offered, and its reason if not.
+    pub fn menu_item(&self, label: &str) -> Option<(bool, &'static str)> {
+        self.find_menu_item(label)
+            .map(|(on, why)| (on.is_some(), why))
+    }
+
+    /// Choose a File or Edit menu item, sending the message it carries.
+    pub fn menu_press(&mut self, label: &str) {
+        if let Some((Some(message), _)) = self.find_menu_item(label) {
+            let _ = self.g.update(message);
+        }
+    }
+
+    fn find_menu_item(&self, label: &str) -> Option<(Option<Message>, &'static str)> {
+        [MenuId::File, MenuId::Edit]
+            .into_iter()
+            .flat_map(|menu| self.g.menu_entries(menu))
+            .find_map(|entry| match entry {
+                shell::MenuEntry::Item(name, on, why, _) if name == label => Some((on, why)),
+                _ => None,
+            })
     }
 
     /// Point at `(x, y)` and place the pending text there.
@@ -1737,9 +1838,7 @@ impl Candidate {
         }
     }
 
-    // Retained as the version-neutral candidate adapter for the next UI path
-    // that needs to inspect all operations. No current Phase 4 control calls it.
-    #[allow(dead_code)]
+    /// The operations in canonical order, for either render version.
     fn ops(&self) -> Vec<Op> {
         match self {
             Candidate::V1(s) => s.ops(),
@@ -1748,13 +1847,13 @@ impl Candidate {
         }
     }
 
-    // The edit model supports grouped history; no current UI action creates one.
-    #[allow(dead_code)]
-    fn set_group<I: IntoIterator<Item = Op>>(&mut self, ops: I) -> Result<(), String> {
+    /// Set the ops as one undo step. False when no member changed anything,
+    /// in which case the candidate is as it was and there is nothing to save.
+    fn set_group<I: IntoIterator<Item = Op>>(&mut self, ops: I) -> Result<bool, String> {
         match self {
-            Candidate::V1(s) => s.set_group(ops).map(|_| ()),
-            Candidate::V2(s) => s.set_group(ops).map(|_| ()),
-            Candidate::V3(s) => s.set_group(ops).map(|_| ()),
+            Candidate::V1(s) => s.set_group(ops).map(|e| e.is_some()),
+            Candidate::V2(s) => s.set_group(ops).map(|e| e.is_some()),
+            Candidate::V3(s) => s.set_group(ops).map(|e| e.is_some()),
         }
         .map_err(|e| e.to_string())
     }
@@ -1859,6 +1958,8 @@ struct Lightbox {
     straighten: bool,
     /// The Text tool is open: a click on the photo places the box.
     text_tool: bool,
+    /// The text handle being dragged, from a press to the release.
+    text_grab: Option<batch::TextGrab>,
     /// The Retouch tool is open: the first click on the photo marks the
     /// blemish, the second the clean area to copy from.
     retouch_tool: bool,
@@ -2159,6 +2260,19 @@ pub(super) enum GradField {
 
 #[derive(Debug, Clone)]
 enum Message {
+    /// I'm Feeling Lucky: Auto Contrast and Auto Color as one undo step.
+    Lucky,
+    /// Put every op the record holds back to neutral, as one undo step.
+    ResetAll,
+    CopyAdjustments,
+    PasteAdjustments,
+    CopyText,
+    PasteText,
+    /// A press on the stage with the Text tool open: a handle, else a placing.
+    TextPress,
+    /// The press ended, or the pointer left the stage.
+    TextRelease,
+    CropPresetPick(CropPreset),
     LibraryTick,
     FolderManager(bool),
     GuidedImport(bool),
@@ -2546,6 +2660,8 @@ struct Gallery {
     trash_undo: Vec<Vec<(usize, PathBuf)>>,
     /// Edit > Cut or Copy's photos, held in the app (not the OS clipboard).
     clipboard: Option<clipboard::Clipboard>,
+    /// Copied adjustments and text, which survive moving between photos.
+    held_edits: batch::HeldEdits,
     /// The store's exact-duplicate photos, the union of its groups; `None`
     /// when the store keeps no index, which leaves the chip disabled.
     dupes: Option<std::collections::HashSet<PathBuf>>,
@@ -2761,6 +2877,7 @@ impl Gallery {
             confirm_trash: None,
             trash_undo: Vec::new(),
             clipboard: None,
+            held_edits: batch::HeldEdits::default(),
             dupes: None,
             dupes_only: false,
             conflict_status: String::new(),
@@ -4176,6 +4293,9 @@ impl Gallery {
                     if let (Some(_), Some(grab)) = (lb.crop, lb.crop_grab) {
                         lb.crop = Some(grab.rect((x, y)));
                     }
+                    if lb.text_grab.is_some() {
+                        return self.text_grab_moved((x, y));
+                    }
                 }
                 self.retouch_hover()
             }
@@ -4299,6 +4419,15 @@ impl Gallery {
             }
             Message::StageClick => self.pick_neutral(),
             Message::AutoContrast => self.auto_contrast(),
+            Message::Lucky => self.lucky(),
+            Message::ResetAll => self.reset_all(),
+            Message::CopyAdjustments => self.copy_adjustments(),
+            Message::PasteAdjustments => self.paste_adjustments(),
+            Message::CopyText => self.copy_text(),
+            Message::PasteText => self.paste_text(),
+            Message::TextPress => self.text_press(),
+            Message::TextRelease => self.text_release(),
+            Message::CropPresetPick(preset) => self.crop_preset(preset),
             Message::AutoColor => self.auto_colour(),
             Message::RedEyeTool(on) => {
                 let mut was_cropping = false;
@@ -5978,6 +6107,7 @@ impl Gallery {
             _ => CropRect::FULL,
         };
         resync_crop(&mut lb.crop, &mut lb.crop_grab, crop);
+        lb.text_grab = None;
         if let Some(stack) = lb.v3_controls() {
             learn_effects(
                 &mut lb.grain_seed,
@@ -6243,6 +6373,7 @@ impl Gallery {
             lb.straighten = false;
         }
         lb.text_tool = on;
+        lb.text_grab = None;
         lb.status = if on {
             "Type your text, then click the photo to place it".into()
         } else {
@@ -7817,6 +7948,7 @@ impl Gallery {
             crop_grab: None,
             straighten: false,
             text_tool: false,
+            text_grab: None,
             retouch_tool: false,
             retouch_target: None,
             retouch_preview: None,

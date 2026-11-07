@@ -600,7 +600,10 @@ impl Gallery {
                 cmd(Cmd::Rename),
                 sep(),
                 cmd(Cmd::Save),
-                item("Revert", None, "No revert yet; Undo walks back one edit at a time"),
+                {
+                    let (on, why) = self.reset_all_offer();
+                    item("Revert", on, why)
+                },
                 sep(),
                 item("Save As...", None, "Use Export Picture to Folder"),
                 item("Save a Copy", None, "Use Export Picture to Folder"),
@@ -641,11 +644,23 @@ impl Gallery {
                 cmd(Cmd::Copy),
                 cmd(Cmd::Paste),
                 sep(),
-                item("Copy All Effects", None, "Copying edits between photos is not built yet"),
-                item("Paste All Effects", None, "Copying edits between photos is not built yet"),
+                {
+                    let (on, why) = self.copy_adjustments_offer();
+                    item("Copy All Effects", on, why)
+                },
+                {
+                    let (on, why) = self.paste_adjustments_offer();
+                    item("Paste All Effects", on, why)
+                },
                 sep(),
-                item("Copy Text", None, "Copying and pasting captions between photos is not built yet"),
-                item("Paste Text", None, "Copying and pasting captions between photos is not built yet"),
+                {
+                    let (on, why) = self.copy_text_offer();
+                    item("Copy Text", on, why)
+                },
+                {
+                    let (on, why) = self.paste_text_offer();
+                    item("Paste Text", on, why)
+                },
                 sep(),
                 cmd(Cmd::SelectAll),
                 item(

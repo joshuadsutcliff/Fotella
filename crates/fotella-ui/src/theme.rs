@@ -77,6 +77,8 @@ pub const FOLDER_FILL: Color = hex(0xfff9e3);
 /// x=2419, rows 378 to 380.
 pub const SELECTION: Color = hex(0x009eff);
 pub const SELECTION_INNER: Color = hex(0xffffff);
+/// The Straighten panel's level grid over the photo, translucent where drawn.
+pub const STRAIGHTEN_GRID: Color = hex(0xffffff);
 /// A hovered menu item. Not in any capture; the selection blue would be
 /// the natural fill, but white on #009eff is 2.86:1, so it is darkened in
 /// the same hue to #0073c4, 4.94:1.
@@ -469,6 +471,7 @@ mod tests {
                 "gallery/settings_panel.rs",
                 include_str!("gallery/settings_panel.rs"),
             ),
+            ("gallery/batch.rs", include_str!("gallery/batch.rs")),
             ("gallery/compare.rs", include_str!("gallery/compare.rs")),
             ("gallery/shell.rs", include_str!("gallery/shell.rs")),
             ("gallery/viewport.rs", include_str!("gallery/viewport.rs")),
