@@ -351,12 +351,11 @@ pub fn slot_px_rect(margins: MarginPt, rect_pt: [f32; 4], dpi: u32, page_px: (u3
     }
 }
 
-/// Pixel size of a page.
+/// Pixel size of a page. A side beyond `u32` saturates at `u32::MAX` instead
+/// of wrapping, so a caller that range checks afterwards still sees it.
 pub fn page_px(width_pt: f32, height_pt: f32, dpi: u32) -> (u32, u32) {
-    (
-        pt_to_px(width_pt, dpi) as u32,
-        pt_to_px(height_pt, dpi) as u32,
-    )
+    let side = |pt| u32::try_from(pt_to_px(pt, dpi)).unwrap_or(u32::MAX);
+    (side(width_pt), side(height_pt))
 }
 
 /// Source size after `quarter_turns` clockwise quarter turns.
@@ -553,13 +552,28 @@ pub fn check_document(doc: &LayoutDocument, max_slots: usize) -> Result<(), Outp
                 page.page_index
             )));
         }
-        let (w, h) = page_px(page.width_pt, page.height_pt, doc.dpi);
-        if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PAGE_PIXELS {
+        // The page must be the paper, turned as the document says.
+        let (paper_w, paper_h) = page_size_pt(doc.paper, doc.orientation);
+        let tolerance = SLOT_EDGE_TOLERANCE_PT;
+        let same = |a: f32, b: f32| a.is_finite() && (a - b).abs() <= tolerance;
+        if !same(page.width_pt, paper_w) || !same(page.height_pt, paper_h) {
             return Err(OutputError::LayoutBounds(format!(
-                "page {} is {w} x {h} pixels",
+                "page {} is {} x {} pt, not the paper's {paper_w} x {paper_h} pt",
+                page.page_index, page.width_pt, page.height_pt
+            )));
+        }
+        // Range check in u64 before any cast to u32.
+        let (w64, h64) = (
+            pt_to_px(page.width_pt, doc.dpi),
+            pt_to_px(page.height_pt, doc.dpi),
+        );
+        if w64 == 0 || h64 == 0 || w64.saturating_mul(h64) > MAX_PAGE_PIXELS {
+            return Err(OutputError::LayoutBounds(format!(
+                "page {} is {w64} x {h64} pixels",
                 page.page_index
             )));
         }
+        let size = (w64 as u32, h64 as u32);
         let area = printable_rect_pt(page.width_pt, page.height_pt, doc.margins)?;
         for slot in &page.slots {
             if slot.rotation_quarter_turns > 3 {
@@ -579,6 +593,13 @@ pub fn check_document(doc: &LayoutDocument, max_slots: usize) -> Result<(), Outp
                 return Err(OutputError::LayoutBounds(format!(
                     "slot {:?} on page {} is not inside the printable area",
                     slot.rect_pt, page.page_index
+                )));
+            }
+            let px = slot_px_rect(doc.margins, slot.rect_pt, doc.dpi, size);
+            if px.w == 0 || px.h == 0 {
+                return Err(OutputError::LayoutBounds(format!(
+                    "slot {:?} on page {} rounds to {} x {} pixels at {} DPI",
+                    slot.rect_pt, page.page_index, px.w, px.h, doc.dpi
                 )));
             }
         }

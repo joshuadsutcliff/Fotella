@@ -125,19 +125,21 @@ fn parse_record(src: &OutputSource) -> Result<StackRecord, OutputError> {
 }
 
 /// A buffer of `len` bytes under a lease taken before the buffer exists.
-/// The returned vector is empty with capacity at or under the lease.
-fn leased_vec(
+/// The returned vector is empty with capacity at or under the lease. The
+/// lease comes first in the pair so that a caller who binds `(lease, buf)`
+/// drops the buffer before the lease on every path, error returns included.
+pub(crate) fn leased_vec(
     permit: &AdmissionPermit,
     kind: MemoryKind,
     len: usize,
-) -> Result<(Vec<u8>, MemoryLease), OutputError> {
+) -> Result<(MemoryLease, Vec<u8>), OutputError> {
     let mut lease = permit.lease(kind, len as u64)?;
     let buffer = Vec::with_capacity(len);
     let capacity = buffer.capacity() as u64;
     if capacity > lease.bytes() {
         lease.upgrade_to(capacity)?;
     }
-    Ok((buffer, lease))
+    Ok((lease, buffer))
 }
 
 fn quantise(v: f32) -> u8 {
@@ -158,6 +160,8 @@ pub struct SourcePlan {
     pub decode_bytes: u64,
     /// The render's own peak, from the edit planner, excluding the samples.
     pub render_peak_bytes: u64,
+    /// The resample's scratch bound, from the longer side of the source.
+    pub resample_bytes: u64,
     /// Whether the planner chose tiles.
     pub tiled: bool,
     /// Whether the plan serializes decode and render, which needs an
@@ -194,6 +198,7 @@ pub struct DocumentPlan {
     pub bands: u64,
     pub sources: Vec<SourcePlan>,
     page_width_px: u32,
+    pages: u64,
 }
 
 impl DocumentPlan {
@@ -215,6 +220,28 @@ impl DocumentPlan {
         (self.peak_bytes + tile).max(encode)
     }
 
+    /// The bytes the PDF route adds to [`Self::peak_bytes`]: the publisher's
+    /// scratch, the writer's line buffer and offset table, the validator's
+    /// working set, and a second publisher-sized scratch for the source hash
+    /// recheck that runs while the publisher's is still held.
+    pub fn pdf_extra_bytes(&self) -> u64 {
+        crate::pdf::pdf_extra_bytes(self.pages as usize)
+    }
+
+    /// The admission request for the PDF route.
+    pub fn pdf_request(&self) -> AdmissionRequest {
+        AdmissionRequest {
+            peak_bytes: self.peak_bytes + self.pdf_extra_bytes(),
+            mode: self.mode,
+        }
+    }
+
+    /// The stated minimum budget for the PDF route: the tightest plan plus
+    /// [`Self::pdf_extra_bytes`].
+    pub fn pdf_minimum_budget_bytes(&self) -> u64 {
+        self.minimum_budget_bytes + self.pdf_extra_bytes()
+    }
+
     /// The admission request for the raster route.
     pub fn raster_request(&self, format: ExportFormat) -> AdmissionRequest {
         AdmissionRequest {
@@ -232,6 +259,16 @@ pub fn admit_document(
     cancel: &CancelToken,
 ) -> Result<AdmissionPermit, OutputError> {
     Ok(governor.admit(plan.request(), cancel)?)
+}
+
+/// Admit `request` on `governor`. A shortfall is [`OutputError::Memory`] and
+/// nothing has been decoded.
+pub(crate) fn admit_plan(
+    governor: &MemoryGovernor,
+    request: AdmissionRequest,
+    cancel: &CancelToken,
+) -> Result<AdmissionPermit, OutputError> {
+    Ok(governor.admit(request, cancel)?)
 }
 
 /// A tile source that only reports its size, for planning from a header.
@@ -359,6 +396,7 @@ struct Geometry {
     bands: u64,
     max_cols: u64,
     page_width: u32,
+    pages: u64,
 }
 
 struct Probe {
@@ -378,6 +416,7 @@ fn geometry(doc: &LayoutDocument) -> Geometry {
         bands: 0,
         max_cols: 1,
         page_width: 0,
+        pages: doc.pages.len() as u64,
     };
     for page in &doc.pages {
         let (pw, ph) = page_px(page.width_pt, page.height_pt, doc.dpi);
@@ -466,29 +505,31 @@ fn assemble(
             Basis::Governor(b) => (b / 4 * 3).saturating_sub(others).max(floor),
             Basis::Permit(p) => p.saturating_sub(others).max(floor),
         };
-        let header = HeaderSource {
-            width: probe.width,
-            height: probe.height,
-        };
+        // `probe_source_file` reports the stored size, and a decoded JPEG may
+        // be turned by its EXIF orientation (and a Rotate record turns any
+        // source), so the frame the render sees may be the transpose of what
+        // is probed here. Plan both and keep the worse of each term; every
+        // width-dependent term uses the longer side. The plan is then never
+        // below the run, whichever way the frame comes out.
         let path = &sources.0[probe.index].path;
-        let decision = plan_render(path, &probe.record, &header, probe.retained, budget)?;
-        let tiled = matches!(decision.path, fotella_core::PixelPath::Tiled { .. });
-        let serialize = decision
-            .steps
-            .contains(&PressureStep::SerializeDecodeAndRender);
+        let mut decision_peak = 0u64;
+        let mut tiled = false;
+        let mut serialize = false;
+        for (width, height) in [(probe.width, probe.height), (probe.height, probe.width)] {
+            let header = HeaderSource { width, height };
+            let d = plan_render(path, &probe.record, &header, probe.retained, budget)?;
+            decision_peak = decision_peak.max(d.peak_bytes);
+            tiled |= matches!(d.path, fotella_core::PixelPath::Tiled { .. });
+            serialize |= d.steps.contains(&PressureStep::SerializeDecodeAndRender);
+        }
         serializes |= serialize;
-        let row_len = u64::from(probe.width.max(probe.height));
-        let resample = resample_scratch_bytes(
-            row_len,
-            u64::from(probe.width),
-            tiled,
-            g.max_cols,
-            row_len + 3,
-        );
+        let long_side = u64::from(probe.width.max(probe.height));
+        let resample =
+            resample_scratch_bytes(long_side, long_side, tiled, g.max_cols, long_side + 3);
         let peak = probe
             .decode_bytes
-            .max(probe.retained + decision.peak_bytes)
-            .max(decision.peak_bytes + resample);
+            .max(probe.retained + decision_peak)
+            .max(decision_peak + resample);
         source_bytes = source_bytes.max(peak);
         plans.push(SourcePlan {
             source_index: probe.index,
@@ -496,7 +537,8 @@ fn assemble(
             height: probe.height,
             retained_bytes: probe.retained,
             decode_bytes: probe.decode_bytes,
-            render_peak_bytes: decision.peak_bytes,
+            render_peak_bytes: decision_peak,
+            resample_bytes: resample,
             tiled,
             serializes: serialize,
             peak_bytes: peak,
@@ -519,6 +561,7 @@ fn assemble(
         bands: g.bands,
         sources: plans,
         page_width_px: g.page_width,
+        pages: g.pages,
     })
 }
 
@@ -867,7 +910,7 @@ impl<'a> BandComposer<'a> {
 
         check_cancel(cancel)?;
         let len = pw as usize * rows as usize * 3;
-        let (mut rgb, lease) = leased_vec(permit, MemoryKind::CpuPixels, len)?;
+        let (lease, mut rgb) = leased_vec(permit, MemoryKind::CpuPixels, len)?;
         rgb.resize(len, 0);
         for px in rgb.as_chunks_mut::<3>().0 {
             px.copy_from_slice(&self.background);
@@ -911,7 +954,7 @@ impl<'a> BandComposer<'a> {
         let doc = self.doc;
         let slot = &doc.pages[page].slots[slot_index];
         let len = rect.w as usize * rect.h as usize * 3;
-        let (mut rgb, lease) = leased_vec(permit, MemoryKind::CpuPixels, len)?;
+        let (lease, mut rgb) = leased_vec(permit, MemoryKind::CpuPixels, len)?;
         rgb.resize(len, 0);
         for px in rgb.as_chunks_mut::<3>().0 {
             px.copy_from_slice(&self.background);
@@ -1021,7 +1064,9 @@ impl<'a> BandComposer<'a> {
             return Ok(());
         }
         let tiled = matches!(frame, Frame::Tiled(_));
-        let v_taps = u64::from(rh / h) + 3;
+        // The one tap vector serves both directions: columns need `rw / w`
+        // taps each, rows `rh / h`.
+        let v_taps = u64::from((rw / w).max(rh / h)) + 3;
         let scratch =
             resample_scratch_bytes(u64::from(rw), u64::from(fw), tiled, cols as u64, v_taps);
         let _lease = self.permit.lease(MemoryKind::CpuScratch, scratch)?;
@@ -1034,6 +1079,7 @@ impl<'a> BandComposer<'a> {
         let mut vertical: Vec<(u32, f32)> = Vec::with_capacity(v_taps as usize + 4);
         let mut flat_in: Vec<f32> = vec![0.0; cols * 3];
         let mut flat_out: Vec<f32> = vec![0.0; cols * 3];
+        let (vertical_cap, weights_cap) = (vertical.capacity(), weights.capacity());
         let mut rows = RowSource::new(frame, turns);
 
         for i in i0..i1 {
@@ -1042,6 +1088,12 @@ impl<'a> BandComposer<'a> {
             first.push(vertical.first().map_or(0, |t| t.0));
             count.push(vertical.len() as u32);
             weights.extend(vertical.iter().map(|t| t.1));
+        }
+        // Nothing above may have outgrown its lease.
+        if vertical.capacity() != vertical_cap || weights.capacity() != weights_cap {
+            return Err(OutputError::Memory(MemoryError::ArithmeticOverflow {
+                context: "a resample tap table outgrew its lease",
+            }));
         }
         let mut offsets: Vec<usize> = Vec::with_capacity(cols);
         let mut at = 0usize;
@@ -1057,6 +1109,11 @@ impl<'a> BandComposer<'a> {
             }
             vertical.clear();
             taps(rh, h, j, &mut vertical);
+            if vertical.capacity() != vertical_cap {
+                return Err(OutputError::Memory(MemoryError::ArithmeticOverflow {
+                    context: "the vertical tap vector outgrew its lease",
+                }));
+            }
             acc.fill([0.0; 4]);
             for &(ry, wy) in &vertical {
                 rows.fill(ry, &mut tmp)?;
@@ -1166,7 +1223,7 @@ impl<'a> BandComposer<'a> {
         for &i in &self.used {
             check_cancel(cancel)?;
             let src = &self.sources.0[i];
-            let (mut scratch, _lease) = leased_vec(
+            let (_lease, mut scratch) = leased_vec(
                 self.permit,
                 MemoryKind::CpuScratch,
                 PUBLISH_SCRATCH_BYTES as usize,
@@ -1641,7 +1698,7 @@ mod tests {
         assert!(matches!(refused, Err(OutputError::Memory(_))));
         let snapshot = permit.governor().snapshot();
         assert_eq!((snapshot.leases_opened, snapshot.granted_bytes), (0, 0));
-        let (buffer, lease) = leased_vec(&permit, MemoryKind::CpuPixels, 4096).unwrap();
+        let (lease, buffer) = leased_vec(&permit, MemoryKind::CpuPixels, 4096).unwrap();
         assert!(buffer.capacity() as u64 <= lease.bytes());
     }
 }

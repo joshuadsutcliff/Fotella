@@ -13,6 +13,8 @@ pub use compose::{
     ComposeSummary, DocumentPlan, LeasedBand, SourcePlan, SOURCE_RENDER_FLOOR_BYTES,
 };
 pub use error::OutputError;
+pub use pdf::{pdf_file_size_bound, write_pdf, PDF_MAX_OFFSET};
+pub use validate::{validate_pdf, validate_pdf_file};
 
 use std::num::NonZeroU32;
 use std::path::PathBuf;
