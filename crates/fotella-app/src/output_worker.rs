@@ -58,6 +58,9 @@ use fotella_ui::print_view::{
 
 use crate::sidecar::FOTELLA_SIDECAR;
 
+/// `OutputError::SpoolFailed`'s token, for an outcome the journal restores.
+const SPOOL_FAILED: &str = "spool_failed";
+
 /// The journal's file name, in the directory that holds `library.sqlite`.
 pub const JOURNAL_FILE: &str = "output-journal.fojl";
 /// Where spool artifacts live, under the journal directory.
@@ -88,6 +91,22 @@ pub trait OutputHook: Send + Sync {
     fn before_intent(&self, _id: OutputJobId) {}
     /// Runs after the intent is synced and before the spooler is called.
     fn after_intent(&self, _id: OutputJobId) {}
+    /// The fault the next journal append takes.
+    fn journal_fault(&self) -> Option<JournalFault> {
+        None
+    }
+}
+
+/// Test seam: how a journal append fails.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JournalFault {
+    /// Half the frame reaches the file, then the write fails.
+    ShortWrite,
+    /// The whole frame reaches the file, then the sync fails.
+    SyncFails,
+    /// A short write whose repair fails too.
+    RepairFails,
 }
 
 /// The spool route that takes bands rather than a file (`spool/windows.rs`).
@@ -138,6 +157,10 @@ pub struct OutputWorkerOptions {
     pub raster: Option<Arc<dyn RasterSubmit>>,
     pub submit_deadline: Duration,
     pub lookup_deadline: Duration,
+    /// Test seam: the band route's `lpszOutput`, for a virtual queue that
+    /// writes a file. `None` in production.
+    #[doc(hidden)]
+    pub raster_output: Option<String>,
 }
 
 /// Map a discovery report to what the modal needs. An unavailable report has
@@ -189,10 +212,23 @@ struct Intent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Resolution {
-    Acknowledged { job_id: String },
-    Refused { reason: String },
-    SourceChanged { path: String },
-    Unknown { reason: String },
+    Acknowledged {
+        job_id: String,
+    },
+    Refused {
+        reason: String,
+    },
+    SourceChanged {
+        path: String,
+    },
+    Unknown {
+        reason: String,
+    },
+    /// A lookup found the job, and the spooler says it was cancelled or
+    /// aborted.
+    SpoolerEnded {
+        reason: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -237,6 +273,7 @@ fn encode(record: &Record) -> Vec<u8> {
                 Resolution::Refused { reason } => (2, reason),
                 Resolution::SourceChanged { path } => (3, path),
                 Resolution::Unknown { reason } => (4, reason),
+                Resolution::SpoolerEnded { reason } => (5, reason),
             };
             out.push(kind);
             put_str(&mut out, text);
@@ -306,6 +343,7 @@ fn decode(payload: &[u8]) -> Option<Record> {
                 2 => Resolution::Refused { reason: text },
                 3 => Resolution::SourceChanged { path: text },
                 4 => Resolution::Unknown { reason: text },
+                5 => Resolution::SpoolerEnded { reason: text },
                 _ => return None,
             };
             Record::Outcome {
@@ -370,6 +408,12 @@ fn parse_journal(bytes: &[u8]) -> Result<(Vec<Record>, u64), String> {
     Ok((records, at as u64))
 }
 
+struct AppendFailure {
+    error: io::Error,
+    /// The file could not go back to its valid length.
+    unrepaired: Option<io::Error>,
+}
+
 struct Journal {
     path: PathBuf,
     file: Option<File>,
@@ -422,12 +466,41 @@ impl Journal {
         Ok(self.file.as_mut().expect("the handle was just opened"))
     }
 
-    /// One `write` and one sync. On failure the record counts as not written.
-    fn append(&mut self, record: &Record) -> io::Result<()> {
+    /// One `write` and one sync. On failure the record counts as not written
+    /// and the file goes back to its valid length, because a later record
+    /// after leftover bytes would make the whole journal unreadable.
+    fn append(
+        &mut self,
+        record: &Record,
+        fault: Option<JournalFault>,
+    ) -> Result<(), AppendFailure> {
         let frame = frame_payload(&encode(record));
-        let file = self.handle()?;
-        file.write_all(&frame)?;
-        flush_file(file)?;
+        // The first append writes the header, so the valid length is read after.
+        self.handle().map_err(|e| AppendFailure {
+            error: e,
+            unrepaired: None,
+        })?;
+        let valid_len = self.valid_len;
+        let file = self.file.as_mut().expect("the handle was just opened");
+        let injected = || io::Error::other("injected journal fault");
+        let written = match fault {
+            Some(JournalFault::ShortWrite | JournalFault::RepairFails) => file
+                .write_all(&frame[..frame.len() / 2])
+                .and_then(|()| Err(injected())),
+            Some(JournalFault::SyncFails) => file.write_all(&frame).and_then(|()| Err(injected())),
+            None => file.write_all(&frame).and_then(|()| flush_file(file)),
+        };
+        if let Err(error) = written {
+            let repaired = if fault == Some(JournalFault::RepairFails) {
+                Err(injected())
+            } else {
+                file.set_len(valid_len).and_then(|()| flush_file(file))
+            };
+            return Err(AppendFailure {
+                error,
+                unrepaired: repaired.err(),
+            });
+        }
         self.valid_len += frame.len() as u64;
         Ok(())
     }
@@ -480,6 +553,36 @@ impl Table {
     fn job(&mut self, id: u64) -> Option<&mut Job> {
         self.jobs.iter_mut().find(|j| j.id == id)
     }
+
+    /// What a job's terminal outcome releases. A retry that ended before its
+    /// intent sent nothing, so the original keeps its one retry. An artifact
+    /// goes once no job can read it again: none is running, and no `unknown`
+    /// job can still be retried. A worker the runner left behind at its
+    /// deadline is not visible here; if it loses the file, that job stays
+    /// `unknown`.
+    fn settle(&mut self, id: u64) {
+        let Some(job) = self.job(id).filter(|j| j.outcome.is_some()) else {
+            return;
+        };
+        let artifact = job.spool.as_ref().and_then(|s| s.artifact.clone());
+        if let (Some(original), false) = (job.retry_of, job.intent_recorded) {
+            if let Some(original) = self.job(original) {
+                original.retried = false;
+            }
+        }
+        let Some(path) = artifact else { return };
+        let needed = self.jobs.iter().any(|j| {
+            j.spool.as_ref().and_then(|s| s.artifact.as_ref()) == Some(&path)
+                && match &j.outcome {
+                    None => true,
+                    Some(OutputOutcome::Unknown { .. }) => !j.retried,
+                    Some(_) => false,
+                }
+        });
+        if !needed {
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 type T = OutputJobState<(), ()>;
@@ -497,6 +600,7 @@ struct Inner {
     raster: Option<Arc<dyn RasterSubmit>>,
     submit_deadline: Duration,
     lookup_deadline: Duration,
+    raster_output: Option<String>,
 }
 
 /// The application's output worker.
@@ -523,6 +627,7 @@ impl OutputWorker {
             raster: None,
             submit_deadline: SUBMIT_DEADLINE,
             lookup_deadline: LOOKUP_DEADLINE,
+            raster_output: None,
         })
     }
 
@@ -541,6 +646,17 @@ impl OutputWorker {
     /// The real runner and `probe_print_spool` discovery for this OS.
     #[cfg(windows)]
     pub fn production(journal_dir: &Path, governor: MemoryGovernor) -> OutputWorker {
+        Self::production_with_raster_output(journal_dir, governor, None)
+    }
+
+    /// Test seam: [`Self::production`], with the band route's `lpszOutput`.
+    #[cfg(windows)]
+    #[doc(hidden)]
+    pub fn production_with_raster_output(
+        journal_dir: &Path,
+        governor: MemoryGovernor,
+        raster_output: Option<String>,
+    ) -> OutputWorker {
         use fotella_print::spool::windows::SystemGdi;
         let gdi = Arc::new(SystemGdi);
         Self::with_options(OutputWorkerOptions {
@@ -554,6 +670,7 @@ impl OutputWorker {
             raster: Some(Arc::new(GdiRaster(gdi))),
             submit_deadline: SUBMIT_DEADLINE,
             lookup_deadline: LOOKUP_DEADLINE,
+            raster_output,
         })
     }
 
@@ -584,6 +701,7 @@ impl OutputWorker {
             raster: options.raster,
             submit_deadline: options.submit_deadline,
             lookup_deadline: options.lookup_deadline,
+            raster_output: options.raster_output,
         });
         let thread = inner.clone();
         std::thread::Builder::new()
@@ -644,28 +762,49 @@ fn restore(table: &mut Table, records: &[Record], artifact_dir: &Path) {
     let mut resolved: Vec<&str> = Vec::new();
     for intent in intents.values() {
         table.next_id = table.next_id.max(intent.id + 1);
-        let reason = match last.get(&intent.id) {
-            None => "Fotella stopped before the result of this job was known".to_owned(),
-            Some(Resolution::Unknown { reason }) => reason.clone(),
+        let was_retried = retried.contains(&intent.id);
+        let unknown = |reason: String| {
+            (
+                T::Unknown {
+                    reason: String::new(),
+                }
+                .token(),
+                OutputOutcome::Unknown {
+                    queue: intent.queue.clone(),
+                    nonce: intent.nonce.clone(),
+                    reason,
+                },
+            )
+        };
+        let (state, outcome) = match last.get(&intent.id) {
+            None => unknown("Fotella stopped before the result of this job was known".to_owned()),
+            Some(Resolution::Unknown { reason }) => unknown(reason.clone()),
+            // Shown as itself: the job did not print, and a restart must not
+            // lose that.
+            Some(Resolution::SpoolerEnded { reason }) => (
+                T::Failed(()).token(),
+                OutputOutcome::Failed {
+                    token: SPOOL_FAILED.to_owned(),
+                    message: reason.clone(),
+                },
+            ),
             Some(_) => {
                 resolved.push(&intent.artifact);
                 continue;
             }
         };
-        keep.push(&intent.artifact);
+        // Only a job that can still be retried needs its artifact.
+        if matches!(outcome, OutputOutcome::Unknown { .. }) && !was_retried {
+            keep.push(&intent.artifact);
+        } else {
+            resolved.push(&intent.artifact);
+        }
         table.jobs.push(Job {
             id: intent.id,
             label: intent.label.clone(),
-            state: T::Unknown {
-                reason: String::new(),
-            }
-            .token(),
+            state,
             progress: None,
-            outcome: Some(OutputOutcome::Unknown {
-                queue: intent.queue.clone(),
-                nonce: intent.nonce.clone(),
-                reason,
-            }),
+            outcome: Some(outcome),
             cancellable: false,
             cancel: CancelToken::new(),
             work: None,
@@ -678,7 +817,7 @@ fn restore(table: &mut Table, records: &[Record], artifact_dir: &Path) {
                 artifact_hash: intent.artifact_hash,
             }),
             retry_of: intent.retry_of,
-            retried: retried.contains(&intent.id),
+            retried: was_retried,
             intent_recorded: true,
         });
     }
@@ -897,6 +1036,7 @@ impl Inner {
                         Self::finish(job, message_of("the output worker stopped on this job"));
                     }
                 }
+                table.settle(id);
             }
         }
     }
@@ -923,9 +1063,11 @@ impl Inner {
         if self.closed.load(Ordering::SeqCst) {
             return;
         }
-        if let Some(job) = lock(&self.table).job(id) {
+        let mut table = lock(&self.table);
+        if let Some(job) = table.job(id) {
             Self::finish(job, outcome);
         }
+        table.settle(id);
     }
 
     fn end_error(&self, id: u64, e: OutputError) {
@@ -1113,6 +1255,7 @@ impl Inner {
             };
             if cancel.is_cancelled() {
                 Self::finish(job, OutputOutcome::Cancelled);
+                table.settle(id);
                 return Commit::Stop;
             }
             job.cancellable = false;
@@ -1145,10 +1288,23 @@ impl Inner {
     }
 
     fn append(&self, record: &Record) -> Result<(), String> {
-        match &mut *lock(&self.journal) {
-            Ok(journal) => journal.append(record).map_err(|e| e.to_string()),
-            Err(e) => Err(e.clone()),
+        let fault = self.hook.as_ref().and_then(|h| h.journal_fault());
+        let mut journal = lock(&self.journal);
+        let failure = match &mut *journal {
+            Ok(open) => match open.append(record, fault) {
+                Ok(()) => return Ok(()),
+                Err(failure) => failure,
+            },
+            Err(e) => return Err(e.clone()),
+        };
+        let message = failure.error.to_string();
+        // Unknown bytes may follow the valid records, so nothing more goes in.
+        if let Some(e) = failure.unrepaired {
+            *journal = Err(format!(
+                "the output journal could not be repaired after a failed write ({message}): {e}"
+            ));
         }
+        Err(message)
     }
 
     /// Record a resolution. A failed outcome write leaves the job `unknown`
@@ -1316,7 +1472,7 @@ impl Inner {
             RasterJob {
                 queue: spool.queue.clone(),
                 nonce: spool.nonce.clone(),
-                output: None,
+                output: self.raster_output.clone(),
                 band_rows: BAND_ROWS,
                 source: Box::new(feeder),
             },
@@ -1668,6 +1824,7 @@ impl OutputSurface for OutputWorker {
                 job.cancel.cancel();
             }
         }
+        table.settle(id.0);
     }
 
     fn jobs(&self) -> Vec<OutputJobView> {
@@ -1696,26 +1853,46 @@ impl OutputSurface for OutputWorker {
             }
         };
         match inner.runner.lookup(&queue, &nonce, inner.lookup_deadline) {
-            SpoolLookup::Found { job_id, .. } => {
-                // The file record comes first: a job shown as resolved must
-                // stay resolved after a restart.
-                inner.append(&Record::Outcome {
-                    id: id.0,
-                    utc_secs: now_secs(),
-                    resolution: Resolution::Acknowledged {
-                        job_id: job_id.clone(),
-                    },
-                })?;
-                if let Some(job) = lock(&inner.table).job(id.0) {
-                    Inner::finish(
-                        job,
+            SpoolLookup::Found { job_id, state } => {
+                // IPP job-state 7 is canceled and 8 is aborted: the spooler had
+                // the job and says it will not print.
+                let ended = matches!(state.as_str(), "ipp-state:7" | "ipp-state:8");
+                let (resolution, outcome) = if ended {
+                    let message =
+                        format!("the spooler reports job {job_id} cancelled or aborted ({state})");
+                    (
+                        Resolution::SpoolerEnded {
+                            reason: message.clone(),
+                        },
+                        OutputOutcome::Failed {
+                            token: SPOOL_FAILED.to_owned(),
+                            message,
+                        },
+                    )
+                } else {
+                    (
+                        Resolution::Acknowledged {
+                            job_id: job_id.clone(),
+                        },
                         OutputOutcome::Spooled {
                             queue,
                             job_id,
                             nonce,
                         },
-                    );
+                    )
+                };
+                // The file record comes first: a job shown as resolved must
+                // stay resolved after a restart.
+                inner.append(&Record::Outcome {
+                    id: id.0,
+                    utc_secs: now_secs(),
+                    resolution,
+                })?;
+                let mut table = lock(&inner.table);
+                if let Some(job) = table.job(id.0) {
+                    Inner::finish(job, outcome);
                 }
+                table.settle(id.0);
                 Ok(())
             }
             // An absent job is not evidence of anything.

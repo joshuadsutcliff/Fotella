@@ -1428,6 +1428,58 @@ impl Harness {
         self.settle_enqueue();
     }
 
+    /// Open the print modal on the selection and deliver one discovery answer
+    /// from the output surface, as the modal's task does. What the modal's two
+    /// actions then say.
+    pub fn print_discovered(&mut self) -> Option<crate::print_view::PrintActions> {
+        let _ = self.g.update(Message::PrintOpen);
+        let serial = self.g.print.as_ref()?.serial;
+        let answer = self.g.config.output.clone()?.discover();
+        let _ = self.g.update(Message::PrintDiscovered(serial, answer));
+        self.g.print.as_ref().map(PrintDialog::actions)
+    }
+
+    /// Press the modal's Print button, and wait for any enqueue it started.
+    pub fn print_send(&mut self) {
+        let _ = self.g.update(Message::PrintSend);
+        self.settle_enqueue();
+    }
+
+    /// What the open print modal shows as its notice.
+    pub fn print_notice(&self) -> Option<String> {
+        self.g.print.as_ref().map(|d| d.notice.clone())
+    }
+
+    /// Press Check again on a job row. The check runs off the UI thread.
+    pub fn output_check(&mut self, id: OutputJobId) {
+        let _ = self.g.update(Message::OutputCheck(id));
+    }
+
+    /// Deliver the answer of a check, as the row's task does.
+    pub fn output_checked(&mut self, id: OutputJobId, answer: Result<(), String>) {
+        let _ = self.g.update(Message::OutputChecked(id, answer));
+    }
+
+    /// Press Print again... on a job row. It only opens the retry dialog.
+    pub fn output_retry_ask(&mut self, id: OutputJobId) {
+        let _ = self.g.update(Message::OutputRetryAsk(id));
+    }
+
+    /// Press Cancel in the retry dialog.
+    pub fn output_retry_cancel(&mut self) {
+        let _ = self.g.update(Message::OutputRetryCancel);
+    }
+
+    /// Press Print again in the retry dialog.
+    pub fn output_retry_confirm(&mut self, id: OutputJobId) {
+        let _ = self.g.update(Message::OutputRetryConfirm(id));
+    }
+
+    /// The jobs panel's notice.
+    pub fn output_notice(&self) -> String {
+        self.g.output_notice.clone()
+    }
+
     /// Wait for the enqueue running off the UI thread and deliver its answer.
     pub fn settle_enqueue(&mut self) {
         settle_enqueue(&mut self.g);

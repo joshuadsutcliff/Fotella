@@ -1412,6 +1412,7 @@ fn band_worker(rig: &Rig, gdi: Arc<FakeGdi>) -> OutputWorker {
         raster: Some(Arc::new(GdiRaster(gdi))),
         submit_deadline: Duration::from_secs(60),
         lookup_deadline: Duration::from_secs(5),
+        raster_output: None,
     })
 }
 
