@@ -313,6 +313,12 @@ impl IsolatedRawDecoder {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // No console window flashes for the worker on Windows.
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
         let started = Instant::now();
         let mut child = command.spawn().map_err(|source| RawDecodeError::Spawn {
             worker: self.worker.clone(),
@@ -680,6 +686,12 @@ impl IsolatedRawDecoder {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
+        // No console window flashes for the worker on Windows.
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
         if probes {
             cmd.env("FOTELLA_RAW_WORKER_PROBES", "1");
             // The intentional panic probe stays out of the user's panic log.
