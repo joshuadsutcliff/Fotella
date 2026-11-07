@@ -408,6 +408,15 @@ fn parse_journal(bytes: &[u8]) -> Result<(Vec<Record>, u64), String> {
     Ok((records, at as u64))
 }
 
+/// Cut the file to `len` and sync. This takes its own handle because an append
+/// handle on Windows has no `FILE_WRITE_DATA`, so `SetEndOfFile` on it is
+/// denied. An append handle already open still lands at the new end.
+fn truncate_to(path: &Path, len: u64) -> io::Result<()> {
+    let file = OpenOptions::new().write(true).open(path)?;
+    file.set_len(len)?;
+    flush_file(&file)
+}
+
 struct AppendFailure {
     error: io::Error,
     /// The file could not go back to its valid length.
@@ -448,8 +457,7 @@ impl Journal {
             // The one truncation: a torn tail found at open, before the first
             // append of this session.
             if on_disk > self.valid_len {
-                file.set_len(self.valid_len)?;
-                flush_file(&file)?;
+                truncate_to(&self.path, self.valid_len)?;
             }
             if self.valid_len == 0 {
                 let mut header = JOURNAL_MAGIC.to_vec();
@@ -481,6 +489,7 @@ impl Journal {
             unrepaired: None,
         })?;
         let valid_len = self.valid_len;
+        let path = self.path.clone();
         let file = self.file.as_mut().expect("the handle was just opened");
         let injected = || io::Error::other("injected journal fault");
         let written = match fault {
@@ -494,7 +503,7 @@ impl Journal {
             let repaired = if fault == Some(JournalFault::RepairFails) {
                 Err(injected())
             } else {
-                file.set_len(valid_len).and_then(|()| flush_file(file))
+                truncate_to(&path, valid_len)
             };
             return Err(AppendFailure {
                 error,

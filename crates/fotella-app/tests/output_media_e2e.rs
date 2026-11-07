@@ -1405,6 +1405,51 @@ fn a_failed_append_then_a_good_one_restores_every_intent(fault: JournalFault, na
 }
 
 #[test]
+fn a_torn_journal_tail_is_cut_and_the_next_intent_lands_after_it() {
+    let rig = Rig::new("torn-tail");
+    let runner = Runner::answering(vec![unknown("first"), unknown("second")]);
+    let (worker, first) = unknown_job(&rig, runner.clone());
+    drop(worker);
+    // A frame cut short: its length promises more than the file holds.
+    let path = rig.journal.join(JOURNAL_FILE);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let valid = bytes.len();
+    bytes.extend_from_slice(&[200, 0, 0, 0, 1, 2, 3]);
+    std::fs::write(&path, &bytes).unwrap();
+
+    let worker = rig.worker(runner.clone());
+    assert!(
+        worker.journal_error().is_none(),
+        "{:?}",
+        worker.journal_error()
+    );
+    assert_unknown(&worker, first);
+    let second = worker.enqueue(rig.spool()).unwrap();
+    let v = terminal(&worker, second);
+    assert_eq!(v.state, "unknown", "{v:?}");
+    assert!(
+        worker.journal_error().is_none(),
+        "{:?}",
+        worker.journal_error()
+    );
+    drop(worker);
+    let after = std::fs::read(&path).unwrap();
+    assert!(after.len() > valid);
+    assert_eq!(&after[..valid], &bytes[..valid], "the valid records stand");
+
+    let reopened = rig.worker(runner.clone());
+    assert!(
+        reopened.journal_error().is_none(),
+        "{:?}",
+        reopened.journal_error()
+    );
+    assert_unknown(&reopened, first);
+    assert_unknown(&reopened, second);
+    assert_eq!(journal_intents(&rig.journal).len(), 2);
+    assert_eq!(runner.calls(), 2);
+}
+
+#[test]
 fn a_short_journal_write_is_rolled_back_and_every_intent_survives() {
     a_failed_append_then_a_good_one_restores_every_intent(JournalFault::ShortWrite, "short");
 }
