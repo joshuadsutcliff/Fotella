@@ -288,6 +288,8 @@ mod native {
                 AbortDoc(*dc);
             }
         }
+        // `HDC` is an opaque GDI handle passed to `DeleteDC`, never dereferenced here.
+        #[allow(clippy::not_unsafe_ptr_arg_deref)]
         fn delete(&self, dc: HDC) {
             unsafe {
                 DeleteDC(dc);

@@ -6407,10 +6407,10 @@ impl Gallery {
     /// load follow as they do for any change of the view. The default view
     /// needs nothing.
     fn view_resized(&mut self) -> Task<Message> {
-        if !self
+        if self
             .lightbox
             .as_ref()
-            .is_some_and(|lb| !lb.viewport.is_default())
+            .is_none_or(|lb| lb.viewport.is_default())
         {
             return Task::none();
         }
