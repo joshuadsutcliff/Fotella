@@ -2102,11 +2102,6 @@ impl Harness {
         self.g.lightbox.as_ref().and_then(|lb| lb.hover)
     }
 
-    /// The frame fraction the pointer is over now.
-    pub fn hover_fraction(&self) -> Option<(f32, f32)> {
-        self.g.lightbox.as_ref().and_then(|lb| lb.hover)
-    }
-
     /// The hover the stage would send for the box point `at`.
     fn hover_at_stage(&mut self, at: (f32, f32)) {
         if let Some(layout) = self.g.stage_layout() {
