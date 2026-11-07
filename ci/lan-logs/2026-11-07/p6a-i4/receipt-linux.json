@@ -1,0 +1,1 @@
+{"host":"plex","os":"linux","account":"josh","session_type":"ssh","queue":"fotella-hold","queue_kind":"virtual","nonce":"fotella-1-1270a8-18e5b2d4ce98a367-36","job_id":"fotella-hold-5","submitted_utc":"2026-11-07T07:30:53Z","outcome":"spooled","lookup":"Found { job_id: \"fotella-hold-5\", state: \"ipp-state:3\" }","commit":"9d954a1"}

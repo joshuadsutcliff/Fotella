@@ -39,3 +39,4 @@ Seat assignments follow plan 3.3. A seat override changes who sits in a lane and
 
 ## Closed after I2c
 - **I3** on 2026-11-06. Output worker, journal, print modal, collage workspace, admitted export path. Contract section 17. Gates on `sigmamini`; `cargo check -p fotella-app --all-targets` on `sigmagamehostvm`. The Windows band route ran only against a fake `Gdi` at this point.
+- **I4** on 2026-11-07. `crates/fotella-app/tests/output_media_e2e.rs`, 31 passed on `sigmamini`, `plex` and `sigmagamehostvm` at `9d954a1`. Real-queue receipts in `ci/lan-logs/2026-11-07/p6a-i4/`, all virtual queues. Contract section 18. R5 closed for virtual queues.

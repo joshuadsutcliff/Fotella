@@ -231,3 +231,15 @@ Each changes a frozen row above because the code could not honour it as written.
 - **Retry.** One retry per `Unknown` job, across restart. The retried job stays `unknown`. A file route retry resends the stored artifact after checking its hash. A band route retry works within the session only, since sources are not journalled.
 - **Artifacts.** An artifact is kept on `Unknown` and deleted on acknowledge or refuse. At open only artifacts the journal names as resolved are removed, so a crash before the intent leaks one.
 - **Limit.** Two app instances on one journal are not guarded: one shows the other's in-flight job as `unknown`.
+
+## 18. Amendments at P6A-I4 (2026-11-07)
+
+- **Journal truncation.** A journal cut always goes through its own write handle, since an append handle on Windows cannot set the file's length. A failed append rolls back. If the rollback also fails, the journal is marked broken for the session: spool refuses and file output keeps working.
+- **Artifacts.** This replaces the section 17 rule. An artifact is removed once no job sharing it is running or is an `unknown` that can still be retried. So it also goes on a `Found` lookup, and at open for a retried original. Limit: a runner still alive past its deadline is invisible to the table and can lose the file, and that job stays `unknown`.
+- **Found state.** A nonce lookup of exactly `ipp-state:7` or `ipp-state:8` resolves to `failed` with token `spool_failed`, since the spooler says the job was cancelled or aborted. It is outcome kind 5, and the journal version stays 1, so an older build refuses a journal holding it and leaves it untouched. Any other `Found` state shows `Spooled`, which means accepted and not printed.
+- **Restored `failed` rows.** Such a job reappears on every open, since nothing dismisses it. The conductor kept this so a restart cannot lose the fact that it did not print.
+- **Retry.** A retry that ends before its intent is written gives the original its one retry back.
+- **R1 wording.** A cancel at `PublishCheckpoint::BeforeRename` loses and reports the published outcome. The winning point is the last token check, per section 6, and both cases are tested.
+- **Known limits, not fixed.** On the band route the hash recheck before the intent acquires scratch from the parent governor while the job's permit is held, so a job at the budget's edge could fail cleanly before the intent (read from the code, not run). `cancellable` stays true briefly between the last token check and `BeforeRename`; the outcome reported is still true.
+
+**Evidence.** `ci/lan-logs/2026-11-07/p6a-i4/MATRIX.md`. Section 11's limits still hold: disabled CUPS queues, no physical device, Windows session 0 only.

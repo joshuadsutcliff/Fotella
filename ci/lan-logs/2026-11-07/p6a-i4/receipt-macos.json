@@ -1,0 +1,1 @@
+{"host":"sigmamini","os":"macos","account":"josh","session_type":"console-aqua","queue":"fotella-hold","queue_kind":"virtual","nonce":"fotella-1-2cd7-18e5b2c8ca444dc0-38","job_id":"fotella-hold-11","submitted_utc":"2026-11-07T07:30:02Z","outcome":"spooled","lookup":"Found { job_id: \"fotella-hold-11\", state: \"ipp-state:3\" }","commit":"9d954a1"}
