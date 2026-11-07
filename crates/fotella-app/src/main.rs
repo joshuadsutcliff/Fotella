@@ -1,5 +1,14 @@
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 //! `fotella <folder>`: add a folder to the library, open the window, scan.
-//! `fotella <photo>`: open that one photo in the chromeless viewer, no library.
+//! `fotella <photo>`: open the photo's folder the same way, with that photo
+//! selected.
+//! `fotella` with no folder, as a desktop launch passes: open the library on
+//! its persisted roots, or on the user's Pictures folder when it has none,
+//! or on the home folder when there is no Pictures folder.
+//!
+//! `--version` prints the version and `--print-capabilities` the capability
+//! report, and both exit without a window. `--log-file <file>` copies all
+//! output to the file as well, for a Windows build that has no console.
 //!
 //! The window opens first on what the rebuildable SQLite index already holds.
 //! A spawned scan through `fotella-catalog` then walks every persisted root, and
@@ -49,8 +58,11 @@ mod sidecar;
 mod thumb_bench;
 mod thumbs;
 
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
@@ -61,7 +73,8 @@ use fotella_ui::gallery::{self, Entry, LibrarySurface};
 use crate::edits::SidecarEdits;
 use crate::thumbs::ThumbLoader;
 
-const USAGE: &str = "usage: fotella <folder>|<photo> [--index <file.sqlite>] [--thumbs <dir>] [--workers <n>] [--smoke] \
+const USAGE: &str = "usage: fotella [<folder>|<photo>] [--version|-V] [--print-capabilities] [--log-file <file>] \
+     [--index <file.sqlite>] [--thumbs <dir>] [--workers <n>] [--smoke] \
      [--album-check] [--prefs <file>] [--settings <file.json>] [--window <W>x<H>] \
      [--edit-script open=<n>,show,exposure=<stops>,undo,redo,export,metadata=keep|strip,mark=<n>,unmark=<n>,album,\
      folder=<n>|all,search=<text>,rotate=left|right,hold,clear,library,tab=basic|tuning|effects,edit,back,stay,\
@@ -80,7 +93,9 @@ const LEGACY_PREFS_FILE: &str = "presentation.ini";
 const THUMB_EDGE: u32 = gallery::THUMB_EDGE;
 
 struct Args {
-    folder: PathBuf,
+    /// `None` for a launch that names no folder or photo.
+    folder: Option<PathBuf>,
+    print_capabilities: bool,
     index: Option<PathBuf>,
     thumbs: Option<PathBuf>,
     workers: Option<usize>,
@@ -107,6 +122,7 @@ fn parse_size(s: &str) -> Result<(f32, f32)> {
 
 fn parse_args() -> Result<Args> {
     let mut folder = None;
+    let mut print_capabilities = false;
     let mut index = None;
     let mut thumbs = None;
     let mut workers = None;
@@ -131,17 +147,25 @@ fn parse_args() -> Result<Args> {
                 edit_script = EditStep::parse_script(&it.next().context(USAGE)?)
                     .map_err(anyhow::Error::msg)?
             }
+            "--print-capabilities" => print_capabilities = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
             }
+            "-V" | "--version" => {
+                println!("fotella {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
+            // The process serial number older macOS launch services pass.
+            _ if a.starts_with("-psn_") => {}
             _ if a.starts_with("--") => bail!("unknown option {a}\n{USAGE}"),
             _ if folder.is_none() => folder = Some(PathBuf::from(a)),
             _ => bail!("{USAGE}"),
         }
     }
     Ok(Args {
-        folder: folder.context(USAGE)?,
+        folder,
+        print_capabilities,
         index,
         thumbs,
         workers,
@@ -167,29 +191,49 @@ fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), Str
 }
 
 fn main() -> Result<()> {
-    // First, so a panic anywhere after this, including one on the event
-    // path that aborts instead of unwinding, leaves its message on disk.
+    // Before anything prints: with `--log-file` this process only relays a
+    // second run of itself, so that run's every line reaches the file.
+    let mut argv: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if let Some(at) = argv.iter().position(|a| a == "--log-file") {
+        let log = argv.get(at + 1).map(PathBuf::from).context(USAGE)?;
+        argv.drain(at..at + 2);
+        let code = run_logged(&log, &argv)?;
+        std::process::exit(code);
+    }
+    // Ahead of the panic log, so `--version` and `--help` print only
+    // themselves and exit.
+    let args = parse_args()?;
+    // First after that, so a panic anywhere after this, including one on the
+    // event path that aborts instead of unwinding, leaves its message on disk.
     match fotella_core::panic_log::install(fotella_core::panic_log::APP) {
         Some(p) => println!("panic log: {}", p.display()),
         None => println!("panic log: none (no home directory); panics go to stderr only"),
     }
-    let args = parse_args()?;
-    let root = args
-        .folder
-        .canonicalize()
-        .with_context(|| format!("cannot open {}", args.folder.display()))?;
-    // One photo file instead of a folder opens the single-file viewer: no
-    // library, no index, no scan, and nothing written but the thumbnail cache.
-    let viewer = root.is_file().then(|| root.clone());
-    let root = match &viewer {
-        Some(file) => file.parent().map(Path::to_path_buf).unwrap_or(root),
-        None => root,
+    // The folder the launch names, and the photo when it names one: a photo
+    // opens its folder with that photo selected.
+    let (named, selected) = match &args.folder {
+        Some(folder) => {
+            let path = folder
+                .canonicalize()
+                .with_context(|| format!("cannot open {}", folder.display()))?;
+            if path.is_file() {
+                let parent = path
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .with_context(|| format!("{} has no folder", path.display()))?;
+                (Some(parent), Some(path))
+            } else {
+                (Some(path), None)
+            }
+        }
+        None => (None, None),
     };
-    if !root.is_dir() {
+    if let Some(root) = named.as_ref().filter(|r| !r.is_dir()) {
         bail!("{} is not a folder", root.display());
     }
-    let tag = format!("{:016x}", fnv1a(root.to_string_lossy().as_bytes()));
     if args.album_check {
+        let root = named.context("--album-check needs a <folder>")?;
+        let tag = format!("{:016x}", fnv1a(root.to_string_lossy().as_bytes()));
         // The check owns a library of its own, so it walks only this folder.
         let index_path = match args.index {
             Some(p) => p,
@@ -209,28 +253,59 @@ fn main() -> Result<()> {
         Some(p) => p,
         None => cache_dir()?.join("library.sqlite"),
     };
-    let thumbs_dir = match args.thumbs {
-        Some(p) => p,
-        None => cache_dir()?.join(format!("thumbs-{tag}")),
-    };
 
     // Open the persisted library without walking it: the window opens on what
     // the index already holds, its first tick spawns the bounded scan, and
     // committed rows reach the grid as they are found. A library that cannot
     // be read, or a folder it refuses, is shown in the window rather than
-    // stopping it from opening.
-    let library = match viewer {
-        Some(_) => None,
-        None => Some(Arc::new(library_ui::LibraryController::open(
+    // stopping it from opening. `--print-capabilities` opens no window, so it
+    // reads and writes no library.
+    let library = if args.print_capabilities {
+        None
+    } else {
+        Some(Arc::new(library_ui::LibraryController::open(
             &index_path,
             index_path.with_file_name("import-journal"),
-        )?)),
+        )?))
     };
-    if let Some(library) = &library {
+    let persisted: Vec<PathBuf> = library
+        .as_ref()
+        .map(|l| l.snapshot().roots.into_iter().map(|r| r.path).collect())
+        .unwrap_or_default();
+    // The folder to add: the named one, or with none named and no persisted
+    // roots, the Pictures folder. The home folder fallback is opened but not
+    // added, so a first launch never scans the whole home folder.
+    let (root, add) = match named {
+        Some(root) => (root, true),
+        None => match persisted.first() {
+            Some(first) => {
+                println!("launch: {} persisted library roots", persisted.len());
+                (first.clone(), false)
+            }
+            None => {
+                let (dir, pictures) = default_folder()?;
+                println!("launch: no persisted library roots, opening {}", dir.display());
+                (dir, pictures)
+            }
+        },
+    };
+    if let (Some(library), true) = (&library, add) {
         if let Err(reason) = library.add_root_path(&root) {
             eprintln!("library: cannot add {}: {reason}", root.display());
         }
     }
+    if let Some(photo) = &selected {
+        println!(
+            "launch: folder={} selected={}",
+            root.display(),
+            photo.file_name().unwrap_or_default().to_string_lossy()
+        );
+    }
+    let tag = format!("{:016x}", fnv1a(root.to_string_lossy().as_bytes()));
+    let thumbs_dir = match args.thumbs {
+        Some(p) => p,
+        None => cache_dir()?.join(format!("thumbs-{tag}")),
+    };
     let initial = library.as_ref().map(|l| l.snapshot()).unwrap_or_default();
     let entries = initial.entries.as_ref().clone();
     let folders = initial.folders.as_ref().clone();
@@ -238,7 +313,7 @@ fn main() -> Result<()> {
     // The legacy courtesy file name stays None: the real name is a retired
     // spelling the records cannot confirm (contract section 3 of the Phase 2
     // authority and migration document).
-    let meta_store: Arc<dyn fotella_ui::metadata::MetadataStore> = if viewer.is_some() {
+    let meta_store: Arc<dyn fotella_ui::metadata::MetadataStore> = if library.is_none() {
         Arc::new(fotella_ui::metadata::NoMetadata)
     } else {
         let meta_index = CatalogIndex::open(&index_path)
@@ -288,7 +363,9 @@ fn main() -> Result<()> {
 
     // One settings file for both halves of the toolbar settings menu.
     let prefs_path = args.prefs.unwrap_or(settings_path_for_prefs);
-    migrate_presentation(&prefs_path);
+    if !args.print_capabilities {
+        migrate_presentation(&prefs_path);
+    }
 
     let t = Instant::now();
     // The application's one memory governor: the thumbnail cache, decode,
@@ -330,6 +407,9 @@ fn main() -> Result<()> {
     for line in capabilities.ci_lines() {
         println!("{line}");
     }
+    if args.print_capabilities {
+        return Ok(());
+    }
     // Under pressure a plan's first step evicts the resident thumbnails and
     // the kept RAW decodes.
     let relief: Arc<dyn fotella_core::PressureRelief> = loader.clone();
@@ -348,13 +428,12 @@ fn main() -> Result<()> {
         SidecarEdits::with_governor(memory_governor.clone()).with_raw(raw_sources.clone()),
     );
     // Beside library.sqlite. The journal is app-owned and no catalog step.
-    let output = match viewer {
-        Some(_) => None,
-        None => Some(Arc::new(output_worker::OutputWorker::production(
+    let output = library.as_ref().map(|_| {
+        Arc::new(output_worker::OutputWorker::production(
             index_path.parent().unwrap_or(Path::new(".")),
             memory_governor.clone(),
-        )) as Arc<dyn fotella_ui::print_view::OutputSurface>),
-    };
+        )) as Arc<dyn fotella_ui::print_view::OutputSurface>
+    });
     gallery::run(gallery::Config {
         // The gallery appends the live library count to this.
         title: format!("fotella: {}", root.display()),
@@ -377,7 +456,9 @@ fn main() -> Result<()> {
         window: args.window,
         snapshot: Some(save_png),
         output,
-        viewer,
+        // A photo argument opens its folder in the library, not the
+        // chromeless viewer.
+        viewer: None,
         // The managed display path leases its frames from the same governor
         // and finds the monitor profile through the platform adapter. It is
         // managed only for a surface a retained compositor measurement
@@ -408,6 +489,98 @@ fn main() -> Result<()> {
         s.status.evictions
     );
     Ok(())
+}
+
+/// `--log-file <log>`: run this binary again with `args`, which no longer
+/// hold the flag, and copy each line of its stdout and stderr to `log` and to
+/// this process's own streams. A Windows GUI build has no console, so the
+/// file is its record. Returns the second run's exit code.
+fn run_logged(log: &Path, args: &[OsString]) -> Result<i32> {
+    let file = std::fs::File::create(log)
+        .with_context(|| format!("cannot create log file {}", log.display()))?;
+    let file = Arc::new(Mutex::new(file));
+    let exe = std::env::current_exe().context("cannot find this executable to relaunch")?;
+    let mut command = Command::new(&exe);
+    command
+        .args(args)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // No console window flashes for the second run on Windows.
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command
+        .spawn()
+        .with_context(|| format!("cannot relaunch {}", exe.display()))?;
+    let out = child.stdout.take().context("no stdout pipe")?;
+    let err = child.stderr.take().context("no stderr pipe")?;
+    let to_out = tee(out, file.clone(), std::io::stdout);
+    let to_err = tee(err, file, std::io::stderr);
+    let status = child.wait().context("cannot wait for the relaunched run")?;
+    let _ = to_out.join();
+    let _ = to_err.join();
+    Ok(status.code().unwrap_or(1))
+}
+
+/// Copy `from` line by line to `file` and to the stream `console` returns,
+/// on a thread of its own. A console write that fails is dropped: a GUI
+/// build may have no console at all.
+fn tee<R, W>(
+    from: R,
+    file: Arc<Mutex<std::fs::File>>,
+    console: fn() -> W,
+) -> std::thread::JoinHandle<()>
+where
+    R: Read + Send + 'static,
+    W: Write + 'static,
+{
+    std::thread::spawn(move || {
+        let mut from = BufReader::new(from);
+        let mut line = Vec::new();
+        while matches!(from.read_until(b'\n', &mut line), Ok(n) if n > 0) {
+            if let Ok(mut f) = file.lock() {
+                let _ = f.write_all(&line);
+                let _ = f.flush();
+            }
+            let _ = console().write_all(&line);
+            line.clear();
+        }
+    })
+}
+
+/// The folder a launch that names none opens when the library has no roots:
+/// the user's Pictures folder, `true`, or the home folder when there is no
+/// Pictures folder, `false`. Pictures is `%USERPROFILE%\Pictures` on Windows,
+/// `$XDG_PICTURES_DIR` or `~/Pictures` on Linux and `~/Pictures` on macOS.
+fn default_folder() -> Result<(PathBuf, bool)> {
+    let home = if cfg!(windows) {
+        std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+    } else {
+        std::env::var_os("HOME")
+    }
+    .filter(|h| !h.is_empty())
+    .map(PathBuf::from)
+    .context("no home folder to open; pass a <folder>")?;
+    let xdg = if cfg!(all(unix, not(target_os = "macos"))) {
+        std::env::var_os("XDG_PICTURES_DIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    } else {
+        None
+    };
+    let pictures = xdg.unwrap_or_else(|| home.join("Pictures"));
+    let (dir, is_pictures) = if pictures.is_dir() {
+        (pictures, true)
+    } else {
+        (home, false)
+    };
+    let dir = dir
+        .canonicalize()
+        .with_context(|| format!("cannot open {}", dir.display()))?;
+    Ok((dir, is_pictures))
 }
 
 /// The performance settings at `path`, and why they could not be read if
