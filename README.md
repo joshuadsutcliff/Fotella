@@ -5,7 +5,7 @@ never moves or copies the originals except when you delete one (on macOS, Delete
 Trash and Undo moves it back), keeps every edit non-destructive in per-folder sidecar files, and shows the library
 in a thumbnail grid.
 
-Status: pre-1.0 and in active development. The crate version is 0.1.0; it has not been released, and no installable build exists yet. macOS is the daily
+Status: in active development. The crate version is 1.0.0; it has not been released, and no installable build exists yet. macOS is the daily
 path. Linux: the test suite and clippy pass on a headless VM; the GUI is unverified. Windows: the workspace
 suite passes on the homelab host; the GUI is unverified. Details: [docs/features.md](docs/features.md#platforms).
 

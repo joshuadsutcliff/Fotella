@@ -277,10 +277,11 @@ impl AgentServer {
     }
 }
 
+// The tool_handler attribute takes literals only; the test below pins this to CARGO_PKG_VERSION.
 #[tool_handler(
     router = self.tool_router,
     name = "fotella-agent",
-    version = "0.1.0",
+    version = "1.0.0",
     instructions = "Read the Fotella library and submit review proposals. This MCP server cannot confirm or apply a proposal."
 )]
 impl ServerHandler for AgentServer {}
@@ -298,4 +299,18 @@ fn unix_time_ms() -> Result<u64, AgentError> {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64)
         .map_err(|_| AgentError::ClockBeforeUnixEpoch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_info_version_matches_crate_version() {
+        let index = CatalogIndex::open_in_memory().expect("in-memory index");
+        let server = AgentServer::new(index);
+        let info = ServerHandler::get_info(&server);
+        assert_eq!(info.server_info.name, "fotella-agent");
+        assert_eq!(info.server_info.version, env!("CARGO_PKG_VERSION"));
+    }
 }

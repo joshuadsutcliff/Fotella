@@ -1,6 +1,6 @@
 # Fotella features
 
-Fotella is pre-1.0. The version is 0.1.0 and there is no installable release. Every claim below cites where it is supported: crate source, a named test with its file and line, and a document where one exists. Claims that could not be traced to such support were left out. Line numbers refer to the tree at the time of writing and will drift.
+Fotella is unreleased. The version is 1.0.0 and there is no installable release. Every claim below cites where it is supported: crate source, a named test with its file and line, and a document where one exists. Claims that could not be traced to such support were left out. Line numbers refer to the tree at the time of writing and will drift.
 
 Where a claim rests on code and a document without a named test, or on generic tests, the Support line says so.
 

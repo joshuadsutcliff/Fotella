@@ -1,6 +1,6 @@
 # Contributing to Fotella
 
-Fotella is pre-1.0 (version 0.1.0). There is no product release yet, and the
+Fotella is unreleased (version 1.0.0). There is no product release yet, and the
 design and code are still moving.
 
 ## Where the design lives

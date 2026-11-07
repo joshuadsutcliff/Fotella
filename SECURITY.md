@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Fotella is pre-1.0 (version 0.1.0). There is no supported release. Only the
+Fotella is unreleased (version 1.0.0). There is no supported release. Only the
 `main` branch is considered, and fixes land there.
 
 ## Reporting a vulnerability
