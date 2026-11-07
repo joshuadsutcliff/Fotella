@@ -61,7 +61,7 @@ use fotella_edit::{
 use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, key::Named, Key};
 use iced::widget::image::Handle;
-use iced::widget::operation::{self, AbsoluteOffset};
+use iced::widget::operation::{self, AbsoluteOffset, RelativeOffset};
 use iced::{event, mouse, window, Event, Size, Subscription, Task};
 
 use crate::edit::{
@@ -578,6 +578,9 @@ fn window_icon() -> Option<window::Icon> {
     }
 }
 
+/// The settings panel's scrolling body.
+const PANEL_SCROLL_ID: &str = "settings-panel";
+
 /// Open the gallery window. Blocks until it is closed.
 pub fn run(config: Config) -> iced::Result {
     let (size, at) = opening_frame(
@@ -828,6 +831,11 @@ impl Harness {
     /// The reduced-motion choice in force.
     pub fn motion_choice(&self) -> MotionChoice {
         self.g.prefs.reduced_motion
+    }
+
+    /// Why `theme.toml` was refused at startup, empty when it was not.
+    pub fn theme_note(&self) -> &str {
+        &self.g.theme_note
     }
 
     /// The name of the toolkit theme the application would ask for.
@@ -2930,6 +2938,8 @@ struct Gallery {
     panel: Option<PanelRow>,
     /// What the last performance change did, or why the file was unreadable.
     perf_note: String,
+    /// Why `theme.toml` was refused at startup, empty otherwise.
+    theme_note: String,
     /// A scripted `window=` step is waiting for the resize to land.
     await_resize: bool,
     /// Frames left before a scripted step may carry on; see [`SETTLE_FRAMES`].
@@ -3140,6 +3150,7 @@ impl Gallery {
             caption_draft: String::new(),
             keyword_draft: String::new(),
             perf_note,
+            theme_note: String::new(),
             await_resize: false,
             settle: 0,
             shot: None,
@@ -3153,6 +3164,14 @@ impl Gallery {
             exit_requested: false,
             exit_issued: false,
         };
+        // Read once, as the app starts: the overlay must be in before the
+        // first preset is applied.
+        if let Some(note) = g.config.prefs_path.as_deref().and_then(theme::load_beside) {
+            if g.status.is_empty() {
+                g.status = note.clone();
+            }
+            g.theme_note = note;
+        }
         theme::apply_saved(g.prefs.theme, g.prefs.reduced_motion);
         g.load_duplicates();
         g.refilter();
@@ -3825,6 +3844,18 @@ impl Gallery {
         })
     }
 
+    /// Move the keyboard to row `to` and bring it into view, by its place among
+    /// the rows, since the panel's body scrolls. A mouse press does not scroll:
+    /// the row it hit is already showing.
+    fn panel_step(&mut self, to: usize) -> Task<Message> {
+        let focus = self.update(Message::PanelFocus(PanelRow::ALL[to]));
+        let y = to as f32 / (PanelRow::ALL.len() - 1) as f32;
+        Task::batch([
+            focus,
+            operation::snap_to(PANEL_SCROLL_ID, RelativeOffset { x: 0.0, y }),
+        ])
+    }
+
     /// The settings panel's keys: Up and Down move between rows, Left and
     /// Right (or Space and Enter) change the focused one, D restores its
     /// default, and Escape closes the panel. Every other key is swallowed.
@@ -3833,12 +3864,8 @@ impl Gallery {
         let n = PanelRow::ALL.len();
         let change = match key {
             Key::Named(Named::Escape) => return self.update(Message::Panel(false)),
-            Key::Named(Named::ArrowUp) => {
-                return self.update(Message::PanelFocus(PanelRow::ALL[(at + n - 1) % n]))
-            }
-            Key::Named(Named::ArrowDown | Named::Tab) => {
-                return self.update(Message::PanelFocus(PanelRow::ALL[(at + 1) % n]))
-            }
+            Key::Named(Named::ArrowUp) => return self.panel_step((at + n - 1) % n),
+            Key::Named(Named::ArrowDown | Named::Tab) => return self.panel_step((at + 1) % n),
             Key::Named(Named::ArrowRight | Named::Space | Named::Enter) => self.nudge(row, true),
             Key::Named(Named::ArrowLeft) => self.nudge(row, false),
             Key::Character(c) if c.eq_ignore_ascii_case("d") => match row {
@@ -10357,6 +10384,26 @@ mod tests {
         );
         let _ = g.update(Message::Captions(false));
         assert_eq!(prefs_gallery(&path).layout().spec.caption, 0.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A refused `theme.toml` reaches the panel's text, keeps the preset, and
+    /// the panel still builds with its scrolling body.
+    #[test]
+    fn a_refused_theme_file_is_reported_and_changes_nothing() {
+        let _guard = theme::test_lock();
+        let before = theme::tokens();
+        let dir = std::env::temp_dir().join(format!("gf-theme-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("theme.toml"), "nonsense = \"#123456\"").unwrap();
+        let mut g = prefs_gallery(&dir.join("settings.json"));
+        assert!(g.theme_note.contains("theme.toml"), "{}", g.theme_note);
+        assert!(g.theme_note.contains("nonsense"), "{}", g.theme_note);
+        assert_eq!(g.status, g.theme_note);
+        assert_eq!(theme::tokens(), before);
+        let _ = g.update(Message::Panel(true));
+        drop(g.view());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

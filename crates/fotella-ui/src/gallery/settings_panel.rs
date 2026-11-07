@@ -13,7 +13,7 @@
 //! managed or the sRGB fallback with its reason, the transform that runs,
 //! and the surface the window declares.
 
-use iced::widget::{button, column, container, mouse_area, opaque, row, space, text};
+use iced::widget::{button, column, container, mouse_area, opaque, row, scrollable, space, text};
 use iced::{Alignment, Color, Element, Length};
 
 use fotella_core::{ComputeBackend, MotionChoice, ThemeChoice, GPU_UNAVAILABLE_REASON};
@@ -362,6 +362,13 @@ impl Gallery {
                     }),
             );
         }
+        if !self.theme_note.is_empty() {
+            body = body.push(
+                text(self.theme_note.clone())
+                    .size(m.text.small)
+                    .color(theme::tokens().warn),
+            );
+        }
         body = body
             .push(small(format!(
                 "{} {}",
@@ -377,7 +384,7 @@ impl Gallery {
             mouse_area(
                 container(
                     mouse_area(
-                        container(body)
+                        container(scrollable(body).id(super::PANEL_SCROLL_ID))
                             .width(m.side_w * 2.6)
                             .max_height(self.window.height - m.menu_h)
                             .padding(m.gutter * 1.5)

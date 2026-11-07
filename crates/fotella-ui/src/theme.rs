@@ -17,11 +17,16 @@
 //! round 9a report.
 //!
 //! Call sites read [`tokens()`], the active set. Switching presets replaces that
-//! set in [`set_active`], the one place an overlay would be merged, so a read
-//! never pays for it.
+//! set in [`set_active`], where the user's overlay is merged, so a read never
+//! pays for it.
+//!
+//! The overlay is `theme.toml` beside the settings file, documented in
+//! `docs/theme-customisation.md`. It is read once at startup, so changing it
+//! needs a restart, and it is never written. Any error refuses the whole file.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::RwLock;
+use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
 use iced::widget::{button, container};
@@ -55,6 +60,41 @@ macro_rules! tokens {
 
         /// Every token's name, in declaration order.
         pub const TOKEN_NAMES: &[&str] = &[$(stringify!($name),)*];
+
+        /// The colours a `theme.toml` sets; every other token keeps its preset's.
+        #[derive(Debug, Clone, Copy, Default, PartialEq)]
+        pub struct Overlay {
+            $($name: Option<Color>,)*
+        }
+
+        impl Overlay {
+            /// `name` set to `colour`, or false when no token has that name.
+            fn set(&mut self, name: &str, colour: Color) -> bool {
+                $(if name == stringify!($name) {
+                    self.$name = Some(colour);
+                    return true;
+                })*
+                false
+            }
+
+            /// `tokens` with this overlay's colours on top.
+            pub fn apply(&self, mut tokens: Tokens) -> Tokens {
+                $(if let Some(colour) = self.$name {
+                    tokens.$name = colour;
+                })*
+                tokens
+            }
+        }
+
+        impl Tokens {
+            /// The token called `name`, if there is one.
+            pub fn get(&self, name: &str) -> Option<Color> {
+                $(if name == stringify!($name) {
+                    return Some(self.$name);
+                })*
+                None
+            }
+        }
     };
 }
 
@@ -289,9 +329,163 @@ pub fn tokens() -> Tokens {
     *ACTIVE.read().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Make `preset` the active set. The one place the active set is written.
+/// Make `preset` the active set, with the installed overlay on top. The one
+/// place the active set is written.
 pub fn set_active(preset: Preset) {
-    *ACTIVE.write().unwrap_or_else(|e| e.into_inner()) = preset.tokens();
+    *ACTIVE.write().unwrap_or_else(|e| e.into_inner()) = effective(preset);
+}
+
+/// The overlay this process runs with; set at most once, at startup.
+static OVERLAY: OnceLock<Overlay> = OnceLock::new();
+
+/// `preset`'s values with the installed overlay on top.
+fn effective(preset: Preset) -> Tokens {
+    match OVERLAY.get() {
+        Some(overlay) => overlay.apply(preset.tokens()),
+        None => preset.tokens(),
+    }
+}
+
+/// Use `overlay` for the rest of the process. False when one is already
+/// installed, which keeps the first. Applies from the next [`set_active`].
+pub fn install_overlay(overlay: Overlay) -> bool {
+    OVERLAY.set(overlay).is_ok()
+}
+
+/// The customisation file's name, beside the settings file.
+pub const THEME_FILE: &str = "theme.toml";
+
+/// The largest customisation file read, so a huge one cannot stall startup.
+pub const THEME_FILE_LIMIT: u64 = 64 * 1024;
+
+/// Why a customisation file was refused, whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThemeFileError {
+    /// The path could not be read.
+    Unreadable(String),
+    /// A directory, FIFO or anything else that is not a regular file.
+    NotRegular,
+    /// Larger than [`THEME_FILE_LIMIT`].
+    TooLarge,
+    /// The bytes are not UTF-8.
+    NotUtf8,
+    /// The text is not TOML.
+    Malformed(String),
+    /// A key that names no token.
+    UnknownKey(String),
+    /// A value that is not a string.
+    NotAString(String),
+    /// A string that is not `#rrggbb` or `#rrggbbaa`.
+    BadColour { key: String, value: String },
+}
+
+impl std::fmt::Display for ThemeFileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unreadable(why) => write!(f, "could not be read ({why})"),
+            Self::NotRegular => write!(f, "is not a regular file"),
+            Self::TooLarge => write!(f, "is larger than {} KiB", THEME_FILE_LIMIT / 1024),
+            Self::NotUtf8 => write!(f, "is not valid UTF-8"),
+            Self::Malformed(why) => write!(f, "is not valid TOML ({why})"),
+            Self::UnknownKey(key) => write!(f, "has an unknown key, {key}"),
+            Self::NotAString(key) => write!(f, "gives {key} a value that is not a string"),
+            Self::BadColour { key, value } => write!(
+                f,
+                "gives {key} the value {value:?}, which is not #rrggbb or #rrggbbaa"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ThemeFileError {}
+
+/// `#rrggbb` or `#rrggbbaa`, and nothing else.
+fn parse_colour(value: &str) -> Option<Color> {
+    let digits = value.strip_prefix('#')?;
+    if !matches!(digits.len(), 6 | 8) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).ok();
+    let alpha = if digits.len() == 8 { byte(6)? } else { 255 };
+    Some(Color::from_rgba8(
+        byte(0)?,
+        byte(2)?,
+        byte(4)?,
+        f32::from(alpha) / 255.0,
+    ))
+}
+
+/// Parse a customisation file's text. Any error refuses all of it.
+pub fn parse_overlay(text: &str) -> Result<Overlay, ThemeFileError> {
+    let table = text.parse::<toml::Table>().map_err(|e| {
+        let why = e.to_string();
+        ThemeFileError::Malformed(why.split_whitespace().collect::<Vec<_>>().join(" "))
+    })?;
+    let mut overlay = Overlay::default();
+    for (key, value) in &table {
+        if !TOKEN_NAMES.contains(&key.as_str()) {
+            return Err(ThemeFileError::UnknownKey(key.clone()));
+        }
+        let Some(value) = value.as_str() else {
+            return Err(ThemeFileError::NotAString(key.clone()));
+        };
+        let Some(colour) = parse_colour(value) else {
+            return Err(ThemeFileError::BadColour {
+                key: key.clone(),
+                value: value.to_owned(),
+            });
+        };
+        overlay.set(key, colour);
+    }
+    Ok(overlay)
+}
+
+/// Read the customisation file at `path`; `Ok(None)` when there is none. Only
+/// a regular file within the size limit is opened, so a FIFO cannot hang this.
+pub fn load_overlay(path: &Path) -> Result<Option<Overlay>, ThemeFileError> {
+    use std::io::Read;
+    let unreadable = |e: std::io::Error| ThemeFileError::Unreadable(e.to_string());
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(unreadable(e)),
+    };
+    if !meta.is_file() {
+        return Err(ThemeFileError::NotRegular);
+    }
+    if meta.len() > THEME_FILE_LIMIT {
+        return Err(ThemeFileError::TooLarge);
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(unreadable)?
+        .take(THEME_FILE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > THEME_FILE_LIMIT {
+        return Err(ThemeFileError::TooLarge);
+    }
+    let text = String::from_utf8(bytes).map_err(|_| ThemeFileError::NotUtf8)?;
+    parse_overlay(&text).map(Some)
+}
+
+/// Read and install the customisation file beside `settings`, as the app
+/// starts. Returns the sentence to show the user when the file was refused.
+pub fn load_beside(settings: &Path) -> Option<String> {
+    let path = settings.with_file_name(THEME_FILE);
+    match load_overlay(&path) {
+        Ok(Some(overlay)) => {
+            if overlay != Overlay::default() {
+                install_overlay(overlay);
+            }
+            None
+        }
+        Ok(None) => None,
+        Err(e) => Some(format!(
+            "{} {e}. It was not applied; the built-in palette is in use.",
+            path.display()
+        )),
+    }
 }
 
 /// The preset a choice shows under the OS's appearance: Auto follows the OS,
@@ -378,12 +572,12 @@ fn os_prefers_reduced_motion() -> bool {
 }
 
 /// Apply what a settings file chose, as the app starts. A write happens only
-/// when the result differs from the process's initial state (Classic Light,
-/// Auto motion), so building a gallery with the defaults leaves the globals
+/// when the result differs from the process's initial state (Classic Light with
+/// no overlay, Auto motion), so building a gallery with the defaults leaves the globals
 /// alone. An Auto theme is applied when the OS's answer arrives.
 pub fn apply_saved(theme: ThemeChoice, motion: MotionChoice) {
     let preset = resolve(theme, OsMode::None);
-    if preset != Preset::ClassicLight {
+    if preset != Preset::ClassicLight || OVERLAY.get().is_some() {
         set_active(preset);
     }
     if motion != MotionChoice::Auto {
@@ -415,7 +609,7 @@ pub fn contrast(a: Color, b: Color) -> f32 {
 /// The iced theme for `preset`, so the stock widgets (text inputs, sliders,
 /// scrollbars, tooltips) follow the palette without restyling each.
 pub fn iced_theme(preset: Preset) -> Theme {
-    let t = preset.tokens();
+    let t = effective(preset);
     Theme::custom(
         preset.name(),
         iced::theme::Palette {
@@ -1002,6 +1196,210 @@ mod tests {
         set_motion(MotionChoice::Auto);
         let reduced = reduced_motion();
         assert_eq!(motion(full).is_zero(), reduced);
+    }
+
+    fn generated() -> (String, Vec<Color>) {
+        let mut text = String::new();
+        let mut colours = Vec::new();
+        for (i, name) in TOKEN_NAMES.iter().enumerate() {
+            let rgb = [10 + i as u8, 200 - i as u8, (i * 3) as u8];
+            text.push_str(&format!(
+                "{name} = \"#{:02x}{:02x}{:02x}\"\n",
+                rgb[0], rgb[1], rgb[2]
+            ));
+            colours.push(swatch(rgb));
+        }
+        (text, colours)
+    }
+
+    #[test]
+    fn a_file_naming_every_token_sets_every_field() {
+        let (text, colours) = generated();
+        let overlay = parse_overlay(&text).unwrap();
+        for preset in Preset::ALL {
+            let t = overlay.apply(preset.tokens());
+            for (name, want) in TOKEN_NAMES.iter().zip(&colours) {
+                assert_eq!(t.get(name), Some(*want), "{preset:?} {name}");
+            }
+        }
+        for (i, a) in colours.iter().enumerate() {
+            assert!(!colours[i + 1..].contains(a), "colours must be distinct");
+        }
+    }
+
+    #[test]
+    fn a_partial_file_changes_only_the_named_tokens() {
+        let overlay = parse_overlay("canvas = \"#123456\"\nscrim = \"#11223380\"").unwrap();
+        for preset in Preset::ALL {
+            let (base, t) = (preset.tokens(), overlay.apply(preset.tokens()));
+            for name in TOKEN_NAMES {
+                match *name {
+                    "canvas" => assert_eq!(t.canvas, swatch([0x12, 0x34, 0x56])),
+                    "scrim" => {
+                        assert_eq!(
+                            (t.scrim.r, t.scrim.a),
+                            (swatch([0x11, 0, 0]).r, 128.0 / 255.0)
+                        )
+                    }
+                    other => assert_eq!(t.get(other), base.get(other), "{other}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn colour_syntax_is_exactly_six_or_eight_hex_digits() {
+        assert_eq!(parse_colour("#AbCdEf"), Some(swatch([0xab, 0xcd, 0xef])));
+        assert!(parse_colour("#00000000").is_some_and(|c| c.a == 0.0));
+        for bad in [
+            "",
+            "#",
+            "#fff",
+            "#ffff",
+            "#fffff",
+            "#fffffff",
+            "#fffffffff",
+            "ffffff",
+            "#gggggg",
+            "#+f+f+f",
+            " #ffffff",
+            "#ffffff ",
+            "red",
+            "#ffé fff",
+        ] {
+            assert_eq!(parse_colour(bad), None, "{bad:?}");
+        }
+    }
+
+    /// Each refusal is an error, not a panic, and the active tokens stay.
+    #[test]
+    fn a_bad_file_is_refused_whole() {
+        let _guard = test_lock();
+        let before = tokens();
+        let good = "ink = \"#123456\"\n";
+        for (text, want) in [
+            (
+                "nonsense = \"#123456\"",
+                ThemeFileError::UnknownKey("nonsense".into()),
+            ),
+            ("ink = 7", ThemeFileError::NotAString("ink".into())),
+            (
+                "ink = [\"#123456\"]",
+                ThemeFileError::NotAString("ink".into()),
+            ),
+            (
+                "[ink]\na = \"#123456\"",
+                ThemeFileError::NotAString("ink".into()),
+            ),
+            (
+                "ink = \"blue\"",
+                ThemeFileError::BadColour {
+                    key: "ink".into(),
+                    value: "blue".into(),
+                },
+            ),
+        ] {
+            assert!(parse_overlay(&format!("{good}{text}")).is_err(), "{text}");
+            assert_eq!(parse_overlay(text), Err(want), "{text}");
+        }
+        assert!(matches!(
+            parse_overlay("ink = "),
+            Err(ThemeFileError::Malformed(_))
+        ));
+        assert!(matches!(
+            parse_overlay("ink = \"#000000\"\nink = \"#ffffff\""),
+            Err(ThemeFileError::Malformed(_))
+        ));
+        assert_eq!(tokens(), before);
+    }
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("fotella-theme-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn loading_refuses_bad_paths_and_leaves_the_file_alone() {
+        let _guard = test_lock();
+        let before = tokens();
+        let dir = scratch("load");
+        assert_eq!(load_overlay(&dir.join("absent.toml")), Ok(None));
+        assert_eq!(load_overlay(&dir), Err(ThemeFileError::NotRegular));
+
+        let not_utf8 = dir.join("bytes.toml");
+        std::fs::write(&not_utf8, [b'i', b'n', 0xff, 0xfe]).unwrap();
+        assert_eq!(load_overlay(&not_utf8), Err(ThemeFileError::NotUtf8));
+
+        let large = dir.join("large.toml");
+        let f = std::fs::File::create(&large).unwrap();
+        f.set_len(THEME_FILE_LIMIT + 1).unwrap();
+        assert_eq!(load_overlay(&large), Err(ThemeFileError::TooLarge));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let fifo = dir.join("fifo.toml");
+            let made = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap();
+            assert!(made.success());
+            assert_eq!(load_overlay(&fifo), Err(ThemeFileError::NotRegular));
+
+            let locked = dir.join("locked.toml");
+            std::fs::write(&locked, "ink = \"#123456\"").unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            // Root reads through a mode of 000, so only a refusal is checked.
+            if std::fs::read(&locked).is_err() {
+                assert!(matches!(
+                    load_overlay(&locked),
+                    Err(ThemeFileError::Unreadable(_))
+                ));
+            }
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+            let under_a_file = not_utf8.join("theme.toml");
+            assert!(load_overlay(&under_a_file).is_err());
+        }
+
+        // A refused file stays byte-identical with its time unchanged.
+        let refused = dir.join("theme.toml");
+        let bytes = b"# mine\nnonsense = \"#123456\"\n";
+        std::fs::write(&refused, bytes).unwrap();
+        let mtime = std::fs::metadata(&refused).unwrap().modified().unwrap();
+        let note = load_beside(&dir.join("settings.json")).unwrap();
+        assert!(
+            note.contains("theme.toml") && note.contains("nonsense"),
+            "{note}"
+        );
+        assert_eq!(std::fs::read(&refused).unwrap(), bytes);
+        assert_eq!(
+            std::fs::metadata(&refused).unwrap().modified().unwrap(),
+            mtime
+        );
+
+        assert_eq!(tokens(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every token is documented, and nothing else is.
+    #[test]
+    fn the_document_lists_exactly_the_tokens() {
+        let doc = include_str!("../../../docs/theme-customisation.md");
+        let listed: Vec<&str> = doc
+            .lines()
+            .filter_map(|l| l.strip_prefix("| `")?.split('`').next())
+            .collect();
+        for name in TOKEN_NAMES {
+            assert!(listed.contains(name), "{name} is not documented");
+        }
+        for name in &listed {
+            assert!(TOKEN_NAMES.contains(name), "{name} is not a token");
+        }
+        assert_eq!(listed.len(), TOKEN_NAMES.len(), "listed twice");
+        assert!(!doc.contains('\u{2014}'), "em dash");
     }
 
     /// What may not appear outside this file, as written in source.
