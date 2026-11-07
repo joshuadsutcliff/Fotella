@@ -13,6 +13,7 @@
 use iced::keyboard::{key::Named, Key, Modifiers};
 
 use super::shell::{check, NO_TAGS, NO_WEB};
+use super::slideshow::SlideSource;
 use super::{Gallery, Message};
 
 /// The modifier the table's shortcuts use, as it is printed. macOS reads
@@ -248,7 +249,7 @@ pub(super) const COMMANDS: [Command; 27] = [
         group: "View",
     },
     row(Cmd::Tags, "Tags", &[cmd("t")], false, "View"),
-    row(Cmd::Slideshow, "Slideshow", &[cmd("4")], false, "View"),
+    row(Cmd::Slideshow, "Slideshow", &[cmd("4")], true, "View"),
     row(Cmd::Timeline, "Timeline", &[cmd("5")], false, "View"),
     row(Cmd::FocusSearch, "Search", &[cmd("f")], true, "View"),
     row(
@@ -361,6 +362,14 @@ impl Gallery {
                 )
             }
             Cmd::DeleteFromDisk => (label, None, "Deleting folders is not built yet"),
+            Cmd::Slideshow => (
+                label,
+                self.sections
+                    .iter()
+                    .any(|&(f, _)| f == folder)
+                    .then_some(Message::SlideshowStart(SlideSource::Folder(folder))),
+                "No photos in this folder are showing",
+            ),
             _ => self.command(id),
         }
     }
@@ -502,7 +511,14 @@ impl Gallery {
                 },
             ),
             Cmd::Tags => off(NO_TAGS),
-            Cmd::Slideshow => off("No slideshow yet"),
+            Cmd::Slideshow => {
+                if in_edit || !self.shown.is_empty() {
+                    let start = Message::SlideshowStart(SlideSource::Current);
+                    (label, Some(start), "")
+                } else {
+                    off("No photos are showing")
+                }
+            }
             Cmd::Timeline => off("No timeline yet"),
             Cmd::HelpContents => off("No help pages yet"),
             Cmd::ClosePhoto => (

@@ -101,6 +101,7 @@ mod meta;
 mod properties;
 mod settings_panel;
 mod shell;
+mod slideshow;
 mod viewport;
 
 const GRID_ID: &str = "gallery-grid";
@@ -914,7 +915,8 @@ impl Harness {
             .why
     }
 
-    /// A File or Edit menu item: whether it is offered, and its reason if not.
+    /// A menu item, from any menu on the bar: whether it is offered, and its
+    /// reason if not.
     pub fn menu_item(&self, label: &str) -> Option<(bool, &'static str)> {
         self.find_menu_item(label)
             .map(|(on, why)| (on.is_some(), why))
@@ -925,16 +927,24 @@ impl Harness {
         if let Some((Some(message), _)) = self.find_menu_item(label) {
             let _ = self.g.update(message);
         }
+        self.slideshow_settle();
     }
 
     fn find_menu_item(&self, label: &str) -> Option<(Option<Message>, &'static str)> {
-        [MenuId::File, MenuId::Edit]
-            .into_iter()
-            .flat_map(|menu| self.g.menu_entries(menu))
-            .find_map(|entry| match entry {
-                shell::MenuEntry::Item(name, on, why, _) if name == label => Some((on, why)),
-                _ => None,
-            })
+        [
+            MenuId::File,
+            MenuId::Edit,
+            MenuId::View,
+            MenuId::Picture,
+            MenuId::Create,
+            MenuId::Tools,
+        ]
+        .into_iter()
+        .flat_map(|menu| self.g.menu_entries(menu))
+        .find_map(|entry| match entry {
+            shell::MenuEntry::Item(name, on, why, _) if name == label => Some((on, why)),
+            _ => None,
+        })
     }
 
     /// Point at `(x, y)` and place the pending text there.
@@ -998,6 +1008,195 @@ impl Harness {
             other => panic!("no stage tool is named {other}"),
         };
         let _ = self.g.update(message);
+    }
+
+    /// Press Cmd with a character key, through the keyboard listener.
+    pub fn command_key(&mut self, c: &str) {
+        let key = Key::Character(c.into());
+        let _ = self.g.update(Message::Key(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::COMMAND,
+            text: None,
+            repeat: false,
+        }));
+        self.slideshow_settle();
+    }
+
+    /// Wait for the show's running loads, delivering them as frames would.
+    pub fn slideshow_settle(&mut self) {
+        let give_up = Instant::now() + Duration::from_secs(30);
+        loop {
+            self.g.slideshow_pump();
+            let busy = self.g.slideshow.as_ref().is_some_and(|r| r.show.loading());
+            if !busy || Instant::now() > give_up {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Advance the show by `dt`, the Frame handler's path with a chosen time,
+    /// after any running load has landed, so a test does not race the disk.
+    pub fn slideshow_tick(&mut self, dt: Duration) {
+        self.slideshow_settle();
+        self.g.slideshow_tick(dt);
+    }
+
+    /// One window frame, with its real elapsed time.
+    pub fn frame(&mut self) {
+        let _ = self.g.update(Message::Frame);
+    }
+
+    pub fn slideshow_active(&self) -> bool {
+        self.g.slideshow.is_some()
+    }
+
+    /// The photo the show is on.
+    pub fn slideshow_path(&self) -> Option<PathBuf> {
+        let run = self.g.slideshow.as_ref()?;
+        Some(self.g.config.entries[run.order[run.show.at()]].path.clone())
+    }
+
+    /// Every photo the show plays, in order.
+    pub fn slideshow_paths(&self) -> Vec<PathBuf> {
+        self.g.slideshow.as_ref().map_or_else(Vec::new, |run| {
+            run.order
+                .iter()
+                .map(|&i| self.g.config.entries[i].path.clone())
+                .collect()
+        })
+    }
+
+    pub fn slideshow_paused(&self) -> Option<bool> {
+        Some(self.g.slideshow.as_ref()?.show.paused())
+    }
+
+    pub fn slideshow_dwell(&self) -> Option<Duration> {
+        Some(self.g.slideshow.as_ref()?.show.dwell())
+    }
+
+    /// How far into the dwell the show is.
+    pub fn slideshow_elapsed(&self) -> Option<Duration> {
+        Some(self.g.slideshow.as_ref()?.show.elapsed())
+    }
+
+    /// Whether the subscription asks for frames for the show.
+    pub fn slideshow_wants_frames(&self) -> bool {
+        self.g.slideshow_wants_frames()
+    }
+
+    /// What is left of the crossfade; zero when settled or with no show.
+    pub fn transition_remaining(&self) -> Duration {
+        self.g
+            .slideshow
+            .as_ref()
+            .map_or(Duration::ZERO, |r| r.show.transition_remaining())
+    }
+
+    /// The incoming slide's opacity as the layer draws it.
+    pub fn slide_opacity(&self) -> f32 {
+        self.g.slideshow.as_ref().map_or(1.0, |r| r.show.opacity())
+    }
+
+    /// The RGBA pixels of the slide showing.
+    pub fn slideshow_pixels(&self) -> Option<Vec<u8>> {
+        let run = self.g.slideshow.as_ref()?;
+        match &run.show.showing()?.handle {
+            Handle::Rgba { pixels, .. } => Some(pixels.to_vec()),
+            _ => None,
+        }
+    }
+
+    /// Press a folder header's Play, in grid section `section`.
+    pub fn press_header_play(&mut self, section: usize) {
+        let _ = self
+            .g
+            .update(Message::Press(Press::HeaderAction(section, 0)));
+        self.slideshow_settle();
+    }
+
+    /// A folder header's Play: whether it is live, and its hover text.
+    pub fn header_play_reason(&self, section: usize) -> (bool, &'static str) {
+        let header = self.g.header(section);
+        let play = &header.actions[0];
+        (play.live, play.why)
+    }
+
+    /// Choose `label` on folder `folder`'s right-click menu.
+    pub fn folder_menu_press(&mut self, folder: usize, label: &str) {
+        let target = ContextTarget::FolderHeader(folder);
+        let found = self
+            .g
+            .menu_entries(MenuId::Context(target))
+            .into_iter()
+            .find_map(|entry| match entry {
+                shell::MenuEntry::Item(name, on, _, _) if name == label => on,
+                _ => None,
+            });
+        if let Some(message) = found {
+            let _ = self.g.update(Message::Pick(Box::new(message)));
+        }
+        self.slideshow_settle();
+    }
+
+    /// Press the Edit screen's Play.
+    pub fn press_edit_play(&mut self) {
+        if let Some(message) = self.g.edit_play() {
+            let _ = self.g.update(message);
+        }
+        self.slideshow_settle();
+    }
+
+    /// Whether a labelled command is in the shortcuts window.
+    pub fn shortcut_listed(&self, label: &str) -> bool {
+        commands::listed().iter().any(|(_, l, _)| *l == label)
+    }
+
+    /// The Single View control: whether it is on, and its reason if not.
+    pub fn single_view_offer(&self) -> (bool, &'static str) {
+        match self.g.single_view_offer() {
+            (Some(_), _) => (true, ""),
+            (None, why) => (false, why),
+        }
+    }
+
+    /// Press the Single View control.
+    pub fn press_single_view(&mut self) {
+        if let Some(message) = self.g.single_view_offer().0 {
+            let _ = self.g.update(message);
+        }
+    }
+
+    /// The grid reports its size and scroll, as it does when it lays out.
+    pub fn set_visible(&mut self, width: f32, top: f32, height: f32) {
+        let _ = self
+            .g
+            .update(Message::Visible(Visible { width, top, height }));
+    }
+
+    /// The grid's scroll offset, as last reported.
+    pub fn grid_top(&self) -> f32 {
+        self.g.visible.top
+    }
+
+    /// The focused photo, by entry.
+    pub fn selected_entry(&self) -> Option<usize> {
+        self.g.selected
+    }
+
+    /// Shift-click grid position `position`.
+    pub fn select_range_to(&mut self, position: usize) {
+        self.g.select_range(position);
+    }
+
+    /// Type `text` in the search field.
+    pub fn search(&mut self, text: &str) {
+        let _ = self.g.update(Message::Search(text.into()));
     }
 
     /// Press Back to Library.
@@ -2432,6 +2631,8 @@ pub(super) enum GradField {
 
 #[derive(Debug, Clone)]
 enum Message {
+    /// Start a slideshow.
+    SlideshowStart(slideshow::SlideSource),
     /// I'm Feeling Lucky: Auto Contrast and Auto Color as one undo step.
     Lucky,
     /// Put every op the record holds back to neutral, as one undo step.
@@ -2800,6 +3001,8 @@ struct Gallery {
     /// The left rail's scroll offset, to place a rail row's menu by it.
     rail_scroll: f32,
     lightbox: Option<Lightbox>,
+    /// The slideshow, while one runs over the screen it started from.
+    slideshow: Option<slideshow::SlideRun>,
     started: Instant,
     ready: usize,
     failed: usize,
@@ -3078,6 +3281,7 @@ impl Gallery {
             context_at: iced::Point::ORIGIN,
             rail_scroll: 0.0,
             lightbox: None,
+            slideshow: None,
             started: Instant::now(),
             ready: 0,
             failed: 0,
@@ -3250,6 +3454,7 @@ impl Gallery {
             || self.meta_open.is_some()
             || self.print.is_some()
             || self.collage.is_some()
+            || self.slideshow.is_some()
     }
 
     /// Adopt a new projection from the background library scan. The rows are
@@ -4224,11 +4429,28 @@ impl Gallery {
                 }
                 Task::none()
             }
+            Message::Press(Press::HeaderAction(section, action)) => {
+                match self.sections.get(section) {
+                    // Play is the one header action with an engine.
+                    Some(&(f, _))
+                        if self
+                            .header(section)
+                            .actions
+                            .get(action)
+                            .is_some_and(|a| a.live) =>
+                    {
+                        self.slideshow_start(slideshow::SlideSource::Folder(f))
+                    }
+                    _ => Task::none(),
+                }
+            }
+            Message::SlideshowStart(source) => self.slideshow_start(source),
             Message::Press(Press::Open(p)) => match self.shown.get(p) {
                 Some(&i) => self.open(i),
                 None => Task::none(),
             },
             Message::Frame => {
+                self.slideshow_frame();
                 let output = if self.output_polling()
                     && self.output_poll_at.elapsed() >= OUTPUT_POLL_EVERY
                 {
@@ -4290,6 +4512,10 @@ impl Gallery {
                 // on_key, which consults an open menu first. A focused text
                 // field takes its keys before this listener sees them.
                 let hit = commands::find(&key, modifiers);
+                if self.slideshow.is_some() {
+                    let quit = hit.is_some_and(|c| c.id == commands::Cmd::Quit);
+                    return self.slideshow_key(&key, quit);
+                }
                 let run = |g: &mut Self, id| match g.command(id).1 {
                     Some(msg) => g.update(Message::Pick(Box::new(msg))),
                     None => Task::none(),
@@ -8717,6 +8943,7 @@ impl Gallery {
             || self.shot.is_some()
             || self.library_polling()
             || self.output_polling()
+            || self.slideshow_wants_frames()
         {
             subs.push(window::frames().map(|_| Message::Frame));
         }
@@ -8764,8 +8991,8 @@ impl CellSource for Gallery {
     }
 
     /// the legacy app's folder header: title, date, the folder's actions, the
-    /// description prompt and Sync to Web. No action has an engine yet, so
-    /// each carries the reason it is disabled.
+    /// description prompt and Sync to Web. Play is live; no other action has
+    /// an engine yet, so each carries the reason it is disabled.
     fn header(&self, section: usize) -> SectionHeader {
         let Some(&(f, n)) = self.sections.get(section) else {
             return SectionHeader::default();
@@ -8773,7 +9000,12 @@ impl CellSource for Gallery {
         let folder = &self.folders[f];
         let total = self.folder_library_count(f);
         let count = self.count_of(n, total);
-        let action = |label, glyph, why| HeaderAction { label, glyph, why };
+        let action = |label, glyph, why| HeaderAction {
+            label,
+            glyph,
+            why,
+            live: false,
+        };
         // Collage, Movie and Save have no icon in fotella's set, so they
         // stay as text rather than as a guessed picture. Share is text in
         // the legacy app's own header, per `library-folder-header.png`.
@@ -8781,7 +9013,12 @@ impl CellSource for Gallery {
             title: folder.name.clone(),
             detail: format!("{}    {count}", date_label(folder.date)),
             actions: vec![
-                action("Play", Some(Glyph::Play), "No slideshow yet"),
+                HeaderAction {
+                    label: "Play",
+                    glyph: Some(Glyph::Play),
+                    why: "Start a slideshow of this folder",
+                    live: true,
+                },
                 action(
                     "Collage",
                     None,

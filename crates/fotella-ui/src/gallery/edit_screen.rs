@@ -67,7 +67,6 @@ pub(super) const TUNING: [(&str, OpKind); 3] = [
 const PICKER: &str = "Neutral Color Picker";
 const AUTO_TUNING: (&str, &str) = ("Auto Tuning", "No automatic tuning analysis yet");
 
-const NO_SLIDESHOW: &str = "No slideshow yet";
 const NO_COMPARE: &str = "Close the open tool, or wait for the photo to render, to compare";
 const NO_EDIT: &str = "Editing is off for this photo";
 const NO_PICK: &str = "Editing is off for this photo, or it has not loaded yet";
@@ -98,7 +97,7 @@ impl Gallery {
         let mut c = vec![
             on("Back to Library"),
             off("Upload", NO_WEB),
-            off("Play", NO_SLIDESHOW),
+            on("Play"),
             maybe("Previous", prev.is_some(), "This is the first photo shown"),
             on("Filmstrip"),
             maybe("Next", next.is_some(), "This is the last photo shown"),
@@ -162,6 +161,11 @@ impl Gallery {
             why: None,
         });
         c
+    }
+
+    /// What the Play button sends: the command's own message, one start path.
+    pub(super) fn edit_play(&self) -> Option<Message> {
+        self.command(super::commands::Cmd::Slideshow).1
     }
 
     /// The shown photos either side of the open one.
@@ -252,8 +256,9 @@ impl Gallery {
         let play = self.hint(
             button(self.glyph_label(Glyph::Play, false))
                 .padding([m.pad * 0.5, m.pad * 3.0])
-                .style(theme::raised),
-            format!("Play: {NO_SLIDESHOW}"),
+                .style(theme::raised)
+                .on_press_maybe(self.edit_play()),
+            "Play: a slideshow from this photo",
             Position::Bottom,
         );
         let bar = row![

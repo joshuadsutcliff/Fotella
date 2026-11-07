@@ -16,7 +16,7 @@ Where a claim rests on code and a document without a named test, or on generic t
   Support: `crates/fotella-ui/src/gallery/desk.rs:105` and the test at `desk.rs:295` (the real desk moves a file into the system Trash); dialog and undo tests `crates/fotella-ui/src/gallery.rs:10701-10773`; the off-macOS refusal `crates/fotella-ui/src/gallery/commands.rs:402` and test `gallery.rs:10496-10501`.
 - **Thumbnail size.** A slider in the toolbar and a View menu item set the thumbnail size.
   Support: code only, `crates/fotella-ui/src/gallery/shell.rs:1172` ("Zoom: thumbnail size") and `shell.rs:465` ("Small Thumbnails"). No named test.
-- **Placeholder controls.** Interface controls with no engine behind them are drawn disabled, with the reason on hover. The library window shows several, including Play, Collage, Movie, Star, Save, Share and Sync to Web.
+- **Placeholder controls.** Interface controls with no engine behind them are drawn disabled, with the reason on hover. The library window shows several, including Collage, Movie, Star, Save, Share and Sync to Web.
   Support: `crates/fotella-ui/src/gallery.rs:5945-5965` (each carries the reason it is disabled); `crates/fotella-ui/src/gallery/shell.rs:1165` (one example).
 
 ### Editing

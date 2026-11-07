@@ -93,13 +93,14 @@ pub struct SectionHeader {
     pub right: Option<HeaderAction>,
 }
 
-/// A header action. Every one is disabled, with `why` shown on hover. One
-/// with a glyph draws as that icon, and with labels on, the icon and label.
+/// A header action, `why` shown on hover: why it is disabled, or, when
+/// `live`, what a press does. One with a glyph draws as that icon, and with labels on, the icon and label.
 #[derive(Debug, Clone)]
 pub struct HeaderAction {
     pub label: &'static str,
     pub glyph: Option<Glyph>,
     pub why: &'static str,
+    pub live: bool,
 }
 
 /// The sizes a header is drawn at, and whether actions carry labels.
@@ -233,6 +234,15 @@ impl SectionHeader {
         }
     }
 
+    /// The live action under `p`, by index.
+    fn live_action_at(&self, band: Rectangle, st: &HeaderStyle, p: Point) -> Option<usize> {
+        self.boxes(band, st)
+            .actions
+            .iter()
+            .zip(&self.actions)
+            .position(|(r, a)| a.live && r.contains(p))
+    }
+
     /// What to show under `p`: why a part is disabled, or a cut title whole.
     fn tip_at(&self, band: Rectangle, st: &HeaderStyle, p: Point) -> Option<String> {
         let b = self.boxes(band, st);
@@ -277,6 +287,8 @@ pub enum Press {
     /// A right press on a section's header band, with the pointer in window
     /// coordinates.
     HeaderContext(usize, Point),
+    /// A left press on a live action of a section's header, by its index.
+    HeaderAction(usize, usize),
 }
 
 pub struct PhotoGrid<'a, Message> {
@@ -335,6 +347,22 @@ impl<'a, Message> PhotoGrid<'a, Message> {
     pub fn on_press(mut self, f: impl Fn(Press) -> Message + 'a) -> Self {
         self.on_press = Some(Box::new(f));
         self
+    }
+
+    /// A left press at `p` on a header's live action, if it is on one.
+    fn header_press(&self, b: Rectangle, p: Point) -> Option<Press> {
+        let section = self.spec.header_at(b.width, p.y - b.y)?;
+        let band = Rectangle {
+            x: b.x,
+            y: b.y + self.spec.section_top(b.width, section)?,
+            width: b.width,
+            height: self.spec.header,
+        };
+        let action = self
+            .source
+            .header(section)
+            .live_action_at(band, &self.style, p)?;
+        Some(Press::HeaderAction(section, action))
     }
 
     pub fn on_visible(mut self, f: impl Fn(Visible) -> Message + 'a) -> Self {
@@ -536,7 +564,7 @@ fn draw_header<R: renderer::Renderer + text::Renderer<Font = Font>>(
                 width: st.icon,
                 height: st.icon,
             };
-            icons::paint(renderer, g, at, true);
+            icons::paint(renderer, g, at, !a.live);
             x += st.icon + st.pad * 0.5;
         } else {
             x += st.pad * 0.5;
@@ -549,7 +577,11 @@ fn draw_header<R: renderer::Renderer + text::Renderer<Font = Font>>(
                 Point::new(x, y),
                 st.small,
                 font,
-                theme::tokens().disabled,
+                if a.live {
+                    theme::tokens().ink
+                } else {
+                    theme::tokens().disabled
+                },
                 band,
             );
         }
@@ -910,6 +942,10 @@ where
             return;
         }
         let Some(i) = self.spec.item_at(b.width, p.x - b.x, p.y - b.y) else {
+            if let Some(press) = self.header_press(b, p) {
+                shell.publish(on_press(press));
+                shell.capture_event();
+            }
             return;
         };
         let click = Click::new(p, mouse::Button::Left, state.last_click);
@@ -961,6 +997,7 @@ mod tests {
             label,
             glyph,
             why: "no engine",
+            live: false,
         };
         SectionHeader {
             title: "Year 12 (Grand War Period)".into(),
@@ -1045,11 +1082,13 @@ mod tests {
             label: "Play",
             glyph: Some(Glyph::Play),
             why: "",
+            live: false,
         };
         let collage = HeaderAction {
             label: "Collage",
             glyph: None,
             why: "",
+            live: false,
         };
         assert!(on.action_w(&play) > off.action_w(&play));
         assert_eq!(on.action_w(&collage), off.action_w(&collage));

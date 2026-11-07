@@ -240,7 +240,38 @@ pub struct Pipeline {
     tx: UnboundedSender<Loaded>,
 }
 
+/// Loads one whole photo with its saved edits applied, as a grid thumbnail is
+/// made, off whichever thread holds it. Shares the pipeline's governed render
+/// cache, so it adds no cache of its own.
+#[derive(Clone)]
+pub(crate) struct SlideLoader {
+    loader: Arc<dyn Loader>,
+    edits: Option<Arc<dyn EditStore>>,
+    rendered: Arc<RenderedCache>,
+}
+
+impl SlideLoader {
+    pub(crate) fn load(&self, path: &Path, edge: u32) -> Result<Decoded, String> {
+        let d = self.loader.load(path, edge)?;
+        Ok(render_edits(
+            &self.rendered,
+            self.edits.as_deref(),
+            path,
+            edge,
+            d,
+        ))
+    }
+}
+
 impl Pipeline {
+    pub(crate) fn slide_loader(&self) -> SlideLoader {
+        SlideLoader {
+            loader: self.loader.clone(),
+            edits: self.edits.clone(),
+            rendered: self.shared.rendered.clone(),
+        }
+    }
+
     pub fn new(
         paths: Arc<[PathBuf]>,
         loader: Arc<dyn Loader>,

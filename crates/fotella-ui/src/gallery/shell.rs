@@ -67,6 +67,19 @@ impl Gallery {
         &self.metrics
     }
 
+    /// The Single View control: from the library it opens the current photo
+    /// alone on the Edit screen, the one viewing path there is, and Back to
+    /// Library reverses it; on a compare it returns to the one photo.
+    pub(super) fn single_view_offer(&self) -> (Option<Message>, &'static str) {
+        match &self.lightbox {
+            Some(lb) if lb.compare != super::CompareMode::Off => {
+                (Some(Message::CompareTo(super::CompareMode::Off)), "")
+            }
+            Some(_) => (None, "The open photo is already showing alone"),
+            None => (self.current().map(Message::Edit), "Select a photo first"),
+        }
+    }
+
     pub(super) fn view(&self) -> Element<'_, Message> {
         let m = self.m();
         let (top, body) = match &self.lightbox {
@@ -201,6 +214,9 @@ impl Gallery {
         }
         if self.guided_import {
             layers = layers.push(self.guided_import_panel());
+        }
+        if let Some(run) = &self.slideshow {
+            layers = layers.push(self.slideshow_layer(run));
         }
         layers.into()
     }
@@ -1484,14 +1500,10 @@ impl Gallery {
         .spacing(m.pad * 0.5);
 
         let mut right = row![].spacing(m.pad).align_y(Alignment::Center);
+        let (single, single_why) = self.single_view_offer();
+        right = right.push(self.text_tool("\u{25a2}", "Single View", single, single_why));
         if in_edit {
             right = right
-                .push(self.text_tool(
-                    "\u{25a2}",
-                    "Single View",
-                    None,
-                    "Single view is the only view; there is no other to switch to",
-                ))
                 .push(self.text_tool(
                     "\u{25a3}",
                     "Fit",
