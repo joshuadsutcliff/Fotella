@@ -38,3 +38,8 @@ pub trait SpoolRunner: Send + Sync {
     fn submit(&self, job: &SpoolRequest, deadline: Duration) -> SpoolAttempt;
     fn lookup(&self, queue: &str, nonce: &str, deadline: Duration) -> SpoolLookup;
 }
+
+#[cfg(unix)]
+pub mod unix;
+
+pub mod windows;
