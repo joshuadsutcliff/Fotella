@@ -76,11 +76,14 @@ use crate::metrics::{Metrics, DEFAULT_WINDOW};
 use crate::photo_grid::{CellSource, HeaderAction, Press, SectionHeader, Thumb, Tile, Visible};
 use crate::prefs::Presentation;
 #[doc(hidden)]
+pub use compare::{CompareMode, PaneRole};
+#[doc(hidden)]
 pub use viewport::{ScaleMode, Viewport, RELATIVE_MAX, RELATIVE_MIN};
 
 mod albums;
 mod clipboard;
 mod commands;
+mod compare;
 mod desk;
 mod edit_screen;
 mod meta;
@@ -651,9 +654,16 @@ pub struct Harness {
     g: Gallery,
     /// The sRGB stage image of the last `flush_render`, before the display transform.
     stage: Option<Decoded>,
+    /// The Before frame of the newest render that made one.
+    before_stage: Option<Decoded>,
+    /// A render job started and not finished, held by `start_render`.
+    in_flight: Option<RenderJob>,
     /// The source pixels that render was made from.
     proxy: Option<Arc<Decoded>>,
 }
+
+/// A render job, with the lightbox serial it is for.
+type RenderJob = (u64, Box<dyn FnOnce() -> Render + Send>);
 
 /// The test harness's desk: its Trash is a plain directory, and restore is
 /// the trait's default, the platform no-replace move.
@@ -689,6 +699,8 @@ impl Harness {
         Harness {
             g: Gallery::new(config).0,
             stage: None,
+            before_stage: None,
+            in_flight: None,
             proxy: None,
         }
     }
@@ -784,6 +796,195 @@ impl Harness {
         Some((s.width, s.height, s.rgba.clone()))
     }
 
+    /// Press a stage tool's control: `crop`, `straighten`, `red-eye`, `text`,
+    /// `retouch` or `neutral`.
+    #[doc(hidden)]
+    pub fn open_stage_tool(&mut self, tool: &str) {
+        let message = match tool {
+            "crop" => Message::CropTool(true),
+            "straighten" => Message::StraightenPanel(true),
+            "red-eye" => Message::RedEyeTool(true),
+            "text" => Message::TextTool(true),
+            "retouch" => Message::RetouchTool(true),
+            "neutral" => Message::NeutralPick(true),
+            other => panic!("no stage tool is named {other}"),
+        };
+        let _ = self.g.update(message);
+    }
+
+    /// Press a stage tool's control again, closing it.
+    #[doc(hidden)]
+    pub fn close_stage_tool(&mut self, tool: &str) {
+        let message = match tool {
+            "crop" => Message::CropTool(false),
+            "straighten" => Message::StraightenPanel(false),
+            "red-eye" => Message::RedEyeTool(false),
+            "text" => Message::TextTool(false),
+            "retouch" => Message::RetouchTool(false),
+            "neutral" => Message::NeutralPick(false),
+            other => panic!("no stage tool is named {other}"),
+        };
+        let _ = self.g.update(message);
+    }
+
+    /// Press Back to Library.
+    #[doc(hidden)]
+    pub fn back_to_library(&mut self) {
+        let _ = self.g.update(Message::Close);
+    }
+
+    /// Press a compare control.
+    #[doc(hidden)]
+    pub fn set_compare(&mut self, mode: CompareMode) {
+        let _ = self.g.update(Message::CompareTo(mode));
+    }
+
+    /// The mode the open photo's stage is in, `None` with the lightbox closed.
+    #[doc(hidden)]
+    pub fn compare_mode(&self) -> Option<CompareMode> {
+        self.g.lightbox.as_ref().map(|lb| lb.compare)
+    }
+
+    /// Whether the compare controls are offered now.
+    #[doc(hidden)]
+    pub fn compare_offered(&self) -> bool {
+        self.g
+            .lightbox
+            .as_ref()
+            .is_some_and(|lb| lb.compare_offered())
+    }
+
+    /// Press the hold control.
+    #[doc(hidden)]
+    pub fn hold_press(&mut self) {
+        let _ = self.g.update(Message::HoldBefore(true));
+    }
+
+    /// Release the hold control.
+    #[doc(hidden)]
+    pub fn hold_release(&mut self) {
+        let _ = self.g.update(Message::HoldBefore(false));
+    }
+
+    /// The pointer leaves the hold control with the button down: the control's
+    /// `on_exit` sends this message.
+    #[doc(hidden)]
+    pub fn hold_leave(&mut self) {
+        let _ = self.g.update(Message::HoldBefore(false));
+    }
+
+    /// The window loses focus: the subscription's `Unfocused` sends this message.
+    #[doc(hidden)]
+    pub fn hold_focus_lost(&mut self) {
+        let _ = self.g.update(Message::HoldBefore(false));
+    }
+
+    /// The Before frame the last `flush_render` made, before the display
+    /// transform.
+    #[doc(hidden)]
+    pub fn before_pixels(&self) -> Option<(u32, u32, Vec<u8>)> {
+        let s = self.before_stage.as_ref()?;
+        Some((s.width, s.height, s.rgba.clone()))
+    }
+
+    /// The pixels each pane shows, left to right, before the display
+    /// transform. A pane whose Before frame has not landed shows nothing.
+    #[doc(hidden)]
+    pub fn pane_pixels(&self) -> Vec<Option<(u32, u32, Vec<u8>)>> {
+        let Some(lb) = self.g.lightbox.as_ref() else {
+            return Vec::new();
+        };
+        lb.pane_roles()
+            .into_iter()
+            .map(|role| match role {
+                PaneRole::Before => lb.before.as_ref().and_then(|_| self.before_pixels()),
+                PaneRole::After => self.stage_pixels(),
+            })
+            .collect()
+    }
+
+    /// Each pane's role and the texture rectangle its image draws, from the
+    /// function the view draws with, over that pane's own frame.
+    #[doc(hidden)]
+    pub fn pane_views(&self) -> Vec<(PaneRole, Option<compare::TextureRect>)> {
+        let Some(lb) = self.g.lightbox.as_ref() else {
+            return Vec::new();
+        };
+        let Some(layout) = self.g.stage_layout() else {
+            return Vec::new();
+        };
+        lb.pane_roles()
+            .into_iter()
+            .map(|role| {
+                let crop = lb
+                    .pane_thumb(role)
+                    .and_then(|t| compare::texture_rect(&layout, (t.width, t.height)));
+                (role, crop)
+            })
+            .collect()
+    }
+
+    /// The photo fraction under a point of a pane's room, which is what either
+    /// pane's mouse area reports: the one layout both panes are drawn by.
+    #[doc(hidden)]
+    pub fn pane_fraction(&self, pt: (f32, f32)) -> Option<(f32, f32)> {
+        self.g.stage_layout().map(|l| l.unproject(pt))
+    }
+
+    /// The executor runs that made the newest After and Before frames. A
+    /// version 1 frame has none, since the byte kernels are not the executor.
+    #[doc(hidden)]
+    pub fn pane_runs(&self) -> (Option<u64>, Option<u64>) {
+        (self.g.render_nodes.run, self.g.render_before)
+    }
+
+    /// Start the next render as the view would and hold its job unfinished,
+    /// so a test can act while it is in flight. The job's result arrives by
+    /// [`Harness::land_render`], in the message a finished render sends.
+    #[doc(hidden)]
+    pub fn start_render(&mut self) -> bool {
+        if let Some(lb) = self.g.lightbox.as_mut() {
+            lb.rendering = false;
+        }
+        match self.g.render_job() {
+            Some(job) => {
+                self.in_flight = Some(job);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Finish the job [`Harness::start_render`] holds and send its result.
+    #[doc(hidden)]
+    pub fn land_render(&mut self) {
+        if let Some((serial, job)) = self.in_flight.take() {
+            let mut render = job();
+            let held = render.stage.take();
+            let before = render.before.as_mut().and_then(|b| b.stage.take());
+            let _ = self
+                .g
+                .update(Message::Rendered(serial, Some(Arc::new(render))));
+            if self
+                .g
+                .lightbox
+                .as_ref()
+                .is_some_and(|lb| lb.serial == serial)
+            {
+                self.stage = held;
+                if before.is_some() {
+                    self.before_stage = before;
+                }
+            }
+        }
+    }
+
+    /// Whether a render asked for while one was in flight is waiting.
+    #[doc(hidden)]
+    pub fn render_dirty(&self) -> bool {
+        self.g.lightbox.as_ref().is_some_and(|lb| lb.dirty)
+    }
+
     /// The source pixels the last `flush_render` was made from.
     pub fn stage_proxy(&self) -> Option<(u32, u32, Vec<u8>)> {
         let p = self.proxy.as_ref()?;
@@ -876,6 +1077,9 @@ impl Harness {
                 return Err(error);
             }
             self.stage = render.stage.take();
+            if let Some(pixels) = render.before.as_mut().and_then(|b| b.stage.take()) {
+                self.before_stage = Some(pixels);
+            }
             let _ = self
                 .g
                 .update(Message::Rendered(serial, Some(Arc::new(render))));
@@ -1673,6 +1877,12 @@ struct Lightbox {
     viewport: Viewport,
     /// A pan drag in progress: the frame fraction held under the pointer.
     view_grab: Option<(f32, f32)>,
+    /// What the stage compares. It survives navigation and ends with the lightbox.
+    compare: CompareMode,
+    /// The hold control is pressed, so the stage shows Before.
+    hold: bool,
+    /// The newest Before frame, with what it was derived from.
+    before: Option<compare::BeforeFrame>,
     /// The source-size load for a zoomed view: asked for and not back yet, or
     /// answered (Ok or refused) so it is not asked for again until the view
     /// returns to the fit.
@@ -1869,6 +2079,10 @@ struct Render {
     /// A copy of the rendered sRGB stage image before the display transform,
     /// kept only for the headless preview.
     stage: Option<Decoded>,
+    /// The Before frame this render made alongside the After one, when one
+    /// was wanted and the one held is out of date. One job carries both, so
+    /// both land under one serial or neither does.
+    before: Option<compare::BeforeFrame>,
     /// The long edge this render was made at and the long edge a settled
     /// render would be made at; they differ while a slider is held.
     edges: (u32, u32),
@@ -2058,6 +2272,11 @@ enum Message {
     RedEyeRelease,
     /// A preview render finished. `None` if the worker died.
     Rendered(u64, Option<Arc<Render>>),
+    /// A compare control: show one pane, Before beside After, or After twice.
+    CompareTo(CompareMode),
+    /// The hold control is pressed, or released: its release, the pointer
+    /// leaving it, and the window losing focus all send `false`.
+    HoldBefore(bool),
     Undo,
     Redo,
     Export,
@@ -2229,6 +2448,8 @@ struct Gallery {
     /// Whether the render job keeps a copy of its stage image. Only
     /// `preview_headless` sets it.
     keep_stage: bool,
+    /// The executor run that made the newest Before frame, for the test harness.
+    render_before: Option<u64>,
     slots: Vec<Slot>,
     pipeline: Pipeline,
     /// Loader results, drained once per frame rather than one message per
@@ -2487,6 +2708,7 @@ impl Gallery {
             guided_import: false,
             config,
             keep_stage: false,
+            render_before: None,
             slots: vec![Slot::Empty; n],
             pipeline,
             results: rx,
@@ -3930,6 +4152,7 @@ impl Gallery {
                 if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.v1_editable()) {
                     was_cropping = on && lb.crop.take().is_some();
                     was_cropping |= on && lb.drop_retouch();
+                    was_cropping |= on && lb.leave_compare();
                     lb.crop_grab = None;
                     lb.picking = on;
                     lb.red_eye = false;
@@ -4086,6 +4309,7 @@ impl Gallery {
                 {
                     was_cropping = on && lb.crop.take().is_some();
                     was_cropping |= on && lb.drop_retouch();
+                    was_cropping |= on && lb.leave_compare();
                     lb.crop_grab = None;
                     lb.red_eye = on;
                     lb.red_press = None;
@@ -4138,6 +4362,7 @@ impl Gallery {
                 {
                     was_cropping = on && lb.crop.take().is_some();
                     was_cropping |= on && lb.drop_retouch();
+                    was_cropping |= on && lb.leave_compare();
                     lb.crop_grab = None;
                     lb.straighten = on;
                     if on {
@@ -4240,6 +4465,10 @@ impl Gallery {
                             Some(h) => h.thumb(d),
                             None => Ok(to_thumb(d)),
                         };
+                        if let Some(before) = r.before {
+                            self.render_before = before.run;
+                            lb.before = Some(before);
+                        }
                         lb.mean = r.mean;
                         lb.hash = r.hash;
                         lb.render_ms = r.ms;
@@ -4279,6 +4508,8 @@ impl Gallery {
                 }
                 Task::batch([surface, self.script_idle()])
             }
+            Message::CompareTo(mode) => self.compare_to(mode),
+            Message::HoldBefore(on) => self.hold_before(on),
             Message::Undo => self.undo(),
             Message::Redo => self.redo(),
             Message::Export => self.export(),
@@ -5070,7 +5301,10 @@ impl Gallery {
     /// The long edge the stage would like the proxy at, before `base` caps
     /// it: [`Gallery::proxy_edge`]'s fit, times the zoom the viewport asks.
     fn wanted_edge(&self, base: &Decoded) -> u32 {
-        let (w, h) = self.stage_room();
+        let (w, h) = match self.lightbox.as_ref() {
+            Some(lb) => self.pane_room(lb),
+            None => self.stage_room(),
+        };
         let (bw, bh) = (base.width.max(1) as f32, base.height.max(1) as f32);
         let fit =
             (w / bw).min(h / bh) * bw.max(bh) * self.metrics.scale_factor * self.zoom_factor();
@@ -5121,7 +5355,7 @@ impl Gallery {
             _ => return None,
         };
         let mut space = viewport::Space {
-            room: self.stage_room(),
+            room: self.pane_room(lb),
             frame: settled_frame((t.width, t.height), edges),
             scale_factor: self.metrics.scale_factor,
             px_ratio: 1.0,
@@ -5307,7 +5541,7 @@ impl Gallery {
 
     /// The next preview render, as the lightbox serial it is for and the job
     /// that produces it, or `None` when no render should start now.
-    fn render_job(&mut self) -> Option<(u64, Box<dyn FnOnce() -> Render + Send>)> {
+    fn render_job(&mut self) -> Option<RenderJob> {
         let lb0 = self.lightbox.as_ref()?;
         let base = lb0.base.clone()?;
         // The pixels the stage renders from: `base`, or the source-size
@@ -5356,6 +5590,12 @@ impl Gallery {
             .collect();
         let serial = lb.serial;
         let source_id = lb.source_id;
+        let before_job = lb.before_job(settled, Arc::as_ptr(&source) as usize);
+        let before_proxy = lb
+            .proxies
+            .iter()
+            .find(|p| p.width.max(p.height) == settled)
+            .cloned();
         // A float record previews as its live record, else the unsaved
         // candidate, with the slider being dragged applied.
         let record = match (&lb.unsaved, &lb.v2) {
@@ -5474,6 +5714,7 @@ impl Gallery {
                                         proxy: built,
                                         nodes: Default::default(),
                                         stage: None,
+                                        before: None,
                                         edges: (edge, settled),
                                     };
                                 }
@@ -5539,6 +5780,31 @@ impl Gallery {
                     // thread. The mean, hash and histogram describe the rendered sRGB
                     // pixels, before the display transform.
                     let stage = keep.then(|| image.clone());
+                    // The Before frame, on the settled proxy of the same
+                    // pixels, so its frame is the one the After settles at.
+                    let before = before_job.as_ref().map(|job| {
+                        let settled_proxy = if edge == settled {
+                            proxy.clone()
+                        } else {
+                            match &before_proxy {
+                                Some(p) => p.clone(),
+                                None => Arc::new(downscale(src, settled)),
+                            }
+                        };
+                        let backends = fotella_edit::Backends {
+                            request,
+                            gpu: Err(&no_gpu),
+                            cost: fotella_edit::backend::NO_COST_MODEL,
+                        };
+                        job.run(
+                            &settled_proxy,
+                            source_id,
+                            governor.as_ref(),
+                            &backends,
+                            keep,
+                            handoff.as_ref(),
+                        )
+                    });
                     let shown = match &handoff {
                         Some(h) => {
                             let (shown, node) = h.thumb_recorded(image);
@@ -5558,6 +5824,7 @@ impl Gallery {
                         proxy: built,
                         nodes,
                         stage,
+                        before,
                         edges: (edge, settled),
                     }
                 };
@@ -5909,6 +6176,7 @@ impl Gallery {
             return Task::none();
         };
         let was = lb.crop.is_some();
+        let left = on && lb.leave_compare();
         lb.crop_grab = None;
         if on {
             let stored = match lb.shown_get(OpKind::Crop) {
@@ -5927,7 +6195,7 @@ impl Gallery {
             lb.crop = None;
             lb.status = String::new();
         }
-        if was == on {
+        if was == on && !left {
             Task::none()
         } else {
             self.render()
@@ -5967,6 +6235,7 @@ impl Gallery {
         if on {
             was_cropping = lb.crop.take().is_some();
             was_cropping |= lb.drop_retouch();
+            was_cropping |= lb.leave_compare();
             lb.crop_grab = None;
             lb.picking = false;
             lb.red_eye = false;
@@ -6003,6 +6272,7 @@ impl Gallery {
         let mut redraw = lb.drop_retouch();
         if on {
             redraw |= lb.crop.take().is_some();
+            redraw |= lb.leave_compare();
             lb.crop_grab = None;
             lb.picking = false;
             lb.red_eye = false;
@@ -7420,6 +7690,11 @@ impl Gallery {
         self.selected = Some(index);
         self.serial += 1;
         let serial = self.serial;
+        // Navigation keeps the mode; each photo derives its own panes.
+        let compare = self
+            .lightbox
+            .as_ref()
+            .map_or(CompareMode::Off, |lb| lb.compare);
         let path = self.config.entries[index].path.clone();
         // The stored record decides the version. Float records stay in `v2`,
         // leaving the version 1 stack unavailable to version 1-only tools.
@@ -7551,6 +7826,9 @@ impl Gallery {
             hover: None,
             viewport: Viewport::default(),
             view_grab: None,
+            compare,
+            hold: false,
+            before: None,
             detail: Detail::Idle,
             detail_px: None,
             sampled: None,
@@ -7808,6 +8086,7 @@ impl Gallery {
             // A move may cross to another monitor, whose profile differs.
             event::listen_with(|e, _, _| match e {
                 Event::Window(window::Event::Moved(at)) => Some(Message::Moved(at)),
+                Event::Window(window::Event::Unfocused) => Some(Message::HoldBefore(false)),
                 _ => None,
             }),
         ];
@@ -11546,6 +11825,7 @@ mod tests {
                 proxy: None,
                 nodes: Default::default(),
                 stage: None,
+                before: None,
                 edges: (0, 0),
             })),
         ));
@@ -11599,6 +11879,7 @@ mod tests {
                 proxy: None,
                 nodes: Default::default(),
                 stage: None,
+                before: None,
                 edges: (0, 0),
             })),
         ));

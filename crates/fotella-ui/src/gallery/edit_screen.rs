@@ -24,8 +24,9 @@ use iced::widget::{
     button, column, container, image, mouse_area, pick_list, row, slider, space, stack, text,
     text_input,
 };
-use iced::{mouse, Alignment, Color, ContentFit, Element, Length};
+use iced::{mouse, Alignment, ContentFit, Element, Length};
 
+use super::compare::{visible_image, CompareMode, PaneRole};
 use super::shell::{band, off_slider, NO_WEB};
 use super::viewport::{Layout, Viewport};
 use super::{
@@ -66,7 +67,7 @@ const PICKER: &str = "Neutral Color Picker";
 const AUTO_TUNING: (&str, &str) = ("Auto Tuning", "No automatic tuning analysis yet");
 
 const NO_SLIDESHOW: &str = "No slideshow yet";
-const NO_COMPARE: &str = "No side by side comparison yet";
+const NO_COMPARE: &str = "Close the open tool, or wait for the photo to render, to compare";
 const NO_EDIT: &str = "Editing is off for this photo";
 const NO_PICK: &str = "Editing is off for this photo, or it has not loaded yet";
 const AT_NEUTRAL: &str = "Already at neutral";
@@ -100,8 +101,9 @@ impl Gallery {
             maybe("Previous", prev.is_some(), "This is the first photo shown"),
             on("Filmstrip"),
             maybe("Next", next.is_some(), "This is the last photo shown"),
-            off("Compare (AB)", NO_COMPARE),
-            off("Compare (AA)", NO_COMPARE),
+            maybe("Compare (AB)", lb.compare_offered(), NO_COMPARE),
+            maybe("Compare (AA)", lb.compare_offered(), NO_COMPARE),
+            maybe("Hold Before", lb.compare_offered(), NO_COMPARE),
         ];
         c.extend(EditTab::ALL.map(|t| on(t.label())));
         c.extend(BASIC.map(|(n, why)| {
@@ -172,27 +174,60 @@ impl Gallery {
         let arrow = |g: Glyph, to: Option<usize>, why: &'static str| {
             self.icon_button(g, to.map(Message::Edit), why)
         };
-        let view = |label: &'static str, on: bool, why: &'static str| {
+        let view = |label: &'static str, mode: CompareMode, why: &'static str| {
+            let offered = mode == CompareMode::Off || lb.compare_offered();
+            let on = lb.compare == mode;
             self.hint(
-                container(text(label).size(m.text.small).color(if on {
+                button(text(label).size(m.text.small).color(if offered {
                     theme::INK
                 } else {
                     theme::DISABLED
                 }))
                 .padding([m.pad * 0.25, m.pad])
-                .style(move |t| {
-                    let b = if on {
+                .style(move |t, s| {
+                    if on {
                         theme::tool_on(t, button::Status::Active)
                     } else {
-                        theme::raised(t, button::Status::Disabled)
-                    };
-                    container::Style::default()
-                        .background(b.background.unwrap_or(Color::TRANSPARENT.into()))
-                        .border(b.border)
-                }),
-                why,
+                        theme::raised(t, s)
+                    }
+                })
+                .on_press_maybe(offered.then_some(Message::CompareTo(mode))),
+                if offered { why } else { NO_COMPARE },
                 Position::Bottom,
             )
+        };
+        // Held, not clicked: the pointer leaving and the button's release both
+        // end it, and so does the window losing focus (the subscription).
+        let hold_face = button(text("Hold Before").size(m.text.small).color(
+            if lb.compare_offered() {
+                theme::INK
+            } else {
+                theme::DISABLED
+            },
+        ))
+        .padding([m.pad * 0.25, m.pad])
+        .style(move |t, s| {
+            // The control has no press of its own (the mouse area holds it), so
+            // iced calls it disabled: it is drawn from whether it is offered.
+            if lb.hold {
+                theme::tool_on(t, button::Status::Active)
+            } else if lb.compare_offered() {
+                theme::raised(t, button::Status::Active)
+            } else {
+                theme::raised(t, s)
+            }
+        });
+        let hold: Element<'_, Message> = if lb.compare_offered() {
+            self.hint(
+                mouse_area(hold_face)
+                    .on_press(Message::HoldBefore(true))
+                    .on_release(Message::HoldBefore(false))
+                    .on_exit(Message::HoldBefore(false)),
+                "Press and hold to see the photo before its edits",
+                Position::Bottom,
+            )
+        } else {
+            self.hint(hold_face, NO_COMPARE, Position::Bottom)
         };
         let back = button(
             row![
@@ -226,9 +261,14 @@ impl Gallery {
             arrow(Glyph::Next, next, "This is the last photo shown"),
             space().width(m.gutter),
             row![
-                view("A", true, "Single view, the only view so far"),
-                view("A B", false, NO_COMPARE),
-                view("A A", false, NO_COMPARE)
+                view("A", CompareMode::Off, "One view of the edited photo"),
+                view(
+                    "A B",
+                    CompareMode::AB,
+                    "Before on the left, After on the right"
+                ),
+                view("A A", CompareMode::AA, "The edited photo in both views"),
+                hold,
             ]
             .spacing(m.hairline * 2.0),
             space().width(Length::FillPortion(4)),
@@ -1375,27 +1415,23 @@ impl Gallery {
                         self.metrics.scale_factor,
                     ),
                 };
-                let (_, vis) = layout.visible();
-                let mut img = image(t.handle.clone())
-                    .width(vis.0)
-                    .height(vis.1)
-                    .content_fit(iced::ContentFit::Fill);
-                // A frame larger than the room shows the part of the texture
-                // the room covers.
-                let (from, span) = layout.visible_fractions();
-                if span.0 < 1.0 || span.1 < 1.0 {
-                    let (tw, th) = (t.width.max(1), t.height.max(1));
-                    let x = ((from.0 * tw as f32).round() as u32).min(tw - 1);
-                    let y = ((from.1 * th as f32).round() as u32).min(th - 1);
-                    let w = ((span.0 * tw as f32).round() as u32).clamp(1, tw - x);
-                    let h = ((span.1 * th as f32).round() as u32).clamp(1, th - y);
-                    img = img.crop(iced::Rectangle::<u32> {
-                        x,
-                        y,
-                        width: w,
-                        height: h,
-                    });
+                if lb.compare_on() {
+                    return container(self.compare_stage(lb, layout))
+                        .center(Length::Fill)
+                        .style(theme::fill(theme::STAGE))
+                        .into();
                 }
+                let (_, vis) = layout.visible();
+                // Held, the one pane shows Before once it has landed. A frame
+                // larger than the room shows the part of the texture the room
+                // covers.
+                let shown = lb
+                    .pane_roles()
+                    .first()
+                    .and_then(|role| (*role == PaneRole::Before).then(|| lb.pane_thumb(*role)))
+                    .flatten()
+                    .unwrap_or(t);
+                let img = visible_image(shown, &layout);
                 // Every pointer tool reads the pointer through the viewport:
                 // the area wraps the visible frame, so its point is made
                 // room relative before it is unprojected.
@@ -1568,7 +1604,7 @@ pub(super) fn stage_hover(layout: &Layout, pt: (f32, f32)) -> Message {
 }
 
 /// The wheel over the stage, in lines.
-fn wheel(delta: mouse::ScrollDelta) -> Message {
+pub(super) fn wheel(delta: mouse::ScrollDelta) -> Message {
     Message::ViewWheel(match delta {
         mouse::ScrollDelta::Lines { y, .. } => y,
         mouse::ScrollDelta::Pixels { y, .. } => y / WHEEL_PIXELS_PER_LINE,
