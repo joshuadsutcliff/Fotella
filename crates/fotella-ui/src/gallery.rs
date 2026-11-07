@@ -616,6 +616,13 @@ pub fn run(config: Config) -> iced::Result {
         // A close request goes through Exit, which saves the session first.
         exit_on_close_request: false,
         icon: window_icon(),
+        // Wayland matches the window to its .desktop file by this id, the
+        // FOTELLA_APP_ID value in packaging/bundle-identity.env.
+        #[cfg(target_os = "linux")]
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: "com.joshuasutcliff.fotella".to_owned(),
+            ..Default::default()
+        },
         ..Default::default()
     });
     match at {
