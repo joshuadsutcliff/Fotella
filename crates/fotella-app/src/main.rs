@@ -1,7 +1,7 @@
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 //! `fotella <folder>`: add a folder to the library, open the window, scan.
 //! `fotella <photo>`: open the photo's folder the same way, with that photo
-//! selected.
+//! selected, and the chromeless viewer on it over the library.
 //! `fotella` with no folder, as a desktop launch passes: open the library on
 //! its persisted roots, or on the user's Pictures folder when it has none,
 //! or on the home folder when there is no Pictures folder.
@@ -275,7 +275,10 @@ fn main() -> Result<()> {
     // The folder to add: the named one, or with none named and no persisted
     // roots, the Pictures folder. The home folder fallback is opened but not
     // added, so a first launch never scans the whole home folder.
+    // `--print-capabilities` opens no library, so it resolves no folder: it
+    // names the named folder, if any, only to tag its thumbnail cache.
     let (root, add) = match named {
+        named if args.print_capabilities => (named.unwrap_or_default(), false),
         Some(root) => (root, true),
         None => match persisted.first() {
             Some(first) => {
@@ -434,6 +437,7 @@ fn main() -> Result<()> {
             memory_governor.clone(),
         )) as Arc<dyn fotella_ui::print_view::OutputSurface>
     });
+    arm_exit_summary(edits.clone(), loader.clone());
     gallery::run(gallery::Config {
         // The gallery appends the live library count to this.
         title: format!("fotella: {}", root.display()),
@@ -456,9 +460,10 @@ fn main() -> Result<()> {
         window: args.window,
         snapshot: Some(save_png),
         output,
-        // A photo argument opens its folder in the library, not the
-        // chromeless viewer.
-        viewer: None,
+        // A photo argument opens its folder in the library with that photo
+        // selected, and the chromeless viewer on it over the library. A
+        // scripted run opens no viewer and starts its script on the photo.
+        viewer: selected,
         // The managed display path leases its frames from the same governor
         // and finds the monitor profile through the platform adapter. It is
         // managed only for a surface a retained compositor measurement
@@ -472,23 +477,74 @@ fn main() -> Result<()> {
     if let Some(library) = &library {
         library.shutdown();
     }
+    match take_exit_summary() {
+        Some(summary) => summary(),
+        None => Ok(()),
+    }
+}
 
-    println!("sidecar parses: {}", edits.parses());
-    let s = loader.finish().context("cannot flush thumbnail cache")?;
-    println!(
-        "thumbnail cache: {} hits, {} misses, {} generated, {} failed, {} entries",
-        s.hits, s.misses, s.generated, s.failed, s.entries
-    );
-    println!(
-        "thumbnail cache usage: budget {} bytes, {} bytes on disk, {} bytes in memory, {} evicted",
-        s.status
-            .budget_bytes
-            .map_or("none".into(), |b| b.to_string()),
-        s.status.live_bytes,
-        s.status.resident_bytes,
-        s.status.evictions
-    );
-    Ok(())
+/// The exit summary: the sidecar parse count and the thumbnail cache's
+/// counters, after its last flush. It runs once, on whichever comes first:
+/// `gallery::run` returning, or the process exiting from inside the event
+/// loop, as the macOS application menu's Quit (Cmd+Q) does, which never
+/// returns to `main`.
+type ExitSummary = Box<dyn FnOnce() -> Result<()> + Send>;
+static EXIT_SUMMARY: Mutex<Option<ExitSummary>> = Mutex::new(None);
+
+fn take_exit_summary() -> Option<ExitSummary> {
+    EXIT_SUMMARY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+}
+
+unsafe extern "C" {
+    /// The C library's exit hook registration, on every supported platform.
+    fn atexit(callback: extern "C" fn()) -> std::os::raw::c_int;
+}
+
+extern "C" fn print_exit_summary() {
+    if let Some(summary) = take_exit_summary() {
+        if let Err(e) = summary() {
+            let _ = writeln!(std::io::stderr(), "{e:#}");
+        }
+    }
+}
+
+/// Arm the exit summary for `edits` and `loader`.
+fn arm_exit_summary(edits: Arc<SidecarEdits>, loader: Arc<ThumbLoader>) {
+    *EXIT_SUMMARY.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        // `writeln!`, not `println!`: a closed stdout must not panic inside
+        // the exit hook.
+        let mut out = std::io::stdout();
+        let _ = writeln!(out, "sidecar parses: {}", edits.parses());
+        let s = loader.finish().context("cannot flush thumbnail cache")?;
+        let _ = writeln!(
+            out,
+            "thumbnail cache: {} hits, {} misses, {} generated, {} failed, {} entries",
+            s.hits, s.misses, s.generated, s.failed, s.entries
+        );
+        let _ = writeln!(
+            out,
+            "thumbnail cache usage: budget {} bytes, {} bytes on disk, {} bytes in memory, {} \
+             evicted",
+            s.status
+                .budget_bytes
+                .map_or("none".into(), |b| b.to_string()),
+            s.status.live_bytes,
+            s.status.resident_bytes,
+            s.status.evictions
+        );
+        let _ = out.flush();
+        Ok(())
+    }));
+    // SAFETY: `print_exit_summary` is a plain `extern "C" fn()` that takes no
+    // arguments and does not panic: its writes ignore errors and its failure
+    // is a value.
+    let refused = unsafe { atexit(print_exit_summary) } != 0;
+    if refused {
+        eprintln!("exit summary: the exit hook was refused; it prints only on a normal return");
+    }
 }
 
 /// `--log-file <log>`: run this binary again with `args`, which no longer

@@ -160,7 +160,7 @@ impl Gallery {
                 .spacing(m.pad * 0.5)
                 .align_y(Alignment::Center),
                 small(
-                    "Nothing in the app animates yet, so this has no visible effect today.".into()
+                    "Slideshow transitions switch photos instantly instead of fading.".into()
                 ),
             ]
             .spacing(m.pad * 0.5)

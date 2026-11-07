@@ -501,6 +501,12 @@ pub struct Config {
     pub output: Option<Arc<dyn OutputSurface>>,
     /// A photo file to open alone in the chromeless viewer, instead of the
     /// library. The viewer reads that photo's folder and writes nothing.
+    ///
+    /// With a `library` as well, the library opens on the photo's folder,
+    /// the photo is selected and scrolled into view once the library lists
+    /// it, and the viewer opens over the library; Escape returns to it. A
+    /// scripted or smoke run opens no viewer, and its script starts on this
+    /// photo instead of item 0.
     pub viewer: Option<PathBuf>,
 }
 
@@ -593,6 +599,62 @@ fn window_icon() -> Option<window::Icon> {
 
 /// The settings panel's scrolling body.
 const PANEL_SCROLL_ID: &str = "settings-panel";
+
+/// The Command chords a focused text field keeps for its own editing: select
+/// all, copy, cut, paste, undo and redo.
+const FIELD_CHORDS: [&str; 6] = ["a", "c", "v", "x", "z", "y"];
+
+/// Whether a key press a focused text field captured is still the gallery's:
+/// a Command shortcut (Cmd on macOS, Ctrl elsewhere) from the command table
+/// that is not one of the field's own editing chords. Plain typing stays in
+/// the field.
+fn field_passes_through(key: &Key, modifiers: keyboard::Modifiers) -> bool {
+    if !modifiers.command() || commands::find(key, modifiers).is_none() {
+        return false;
+    }
+    !matches!(key, Key::Character(c) if FIELD_CHORDS.iter().any(|f| c.eq_ignore_ascii_case(f)))
+}
+
+/// The keyboard events the gallery hears. Every event no widget took, as
+/// `keyboard::listen` gave; and of those a focused text field took, the
+/// modifier changes and the Command shortcuts `field_passes_through` admits,
+/// so Cmd+4 starts a show from the search field.
+fn key_message(event: Event, status: event::Status, _window: window::Id) -> Option<Message> {
+    let Event::Keyboard(k) = event else {
+        return None;
+    };
+    match status {
+        event::Status::Ignored => Some(Message::Key(k)),
+        event::Status::Captured => match &k {
+            keyboard::Event::ModifiersChanged(_) => Some(Message::Key(k)),
+            keyboard::Event::KeyPressed { key, modifiers, .. }
+                if field_passes_through(key, *modifiers) =>
+            {
+                Some(Message::Key(k))
+            }
+            _ => None,
+        },
+    }
+}
+
+/// Whether `new` is `old` with one character inserted that, with
+/// `modifiers` held, is a Command shortcut the gallery takes: the character
+/// a text field typed for a shortcut press, which is not text.
+fn shortcut_insertion(old: &str, new: &str, modifiers: keyboard::Modifiers) -> bool {
+    if !modifiers.command() || new.chars().count() != old.chars().count() + 1 {
+        return false;
+    }
+    let at = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let Some(c) = new.chars().nth(at) else {
+        return false;
+    };
+    let rest_matches = old.chars().skip(at).eq(new.chars().skip(at + 1));
+    rest_matches && field_passes_through(&Key::Character(c.to_string().into()), modifiers)
+}
 
 /// Open the gallery window. Blocks until it is closed.
 pub fn run(config: Config) -> iced::Result {
@@ -3274,6 +3336,10 @@ struct Gallery {
     /// Set where `iced::exit()` is returned for a user exit, so a test can
     /// see the decision without a running window.
     exit_issued: bool,
+    /// A photo to select, and scroll into view, once the library lists it:
+    /// the launch's photo, or the one the viewer over a library closed on.
+    /// Taken once it is found.
+    initial_photo: Option<PathBuf>,
 }
 
 /// The session a launch restores: none for a scripted or smoke run, which
@@ -3477,6 +3543,7 @@ impl Gallery {
             panic_log: fotella_core::panic_log::log_path(fotella_core::panic_log::APP),
             exit_requested: false,
             exit_issued: false,
+            initial_photo: None,
         };
         // Read once, as the app starts: the overlay must be in before the
         // first preset is applied.
@@ -3488,11 +3555,22 @@ impl Gallery {
         }
         theme::apply_saved(g.prefs.theme, g.prefs.reduced_motion);
         if let Some(file) = g.config.viewer.clone() {
-            // The viewer is the whole window: no session, no library, no
-            // store, nothing written.
-            g.viewer = Some(viewer::Viewer::open(&file, g.pipeline.slide_loader()));
-            let os_theme = iced::system::theme().map(Message::OsTheme);
-            return (g, os_theme);
+            if g.config.library.is_none() {
+                // The viewer alone is the whole window: no session, no
+                // library, no store, nothing written.
+                g.viewer = Some(viewer::Viewer::open(&file, g.pipeline.slide_loader()));
+                let os_theme = iced::system::theme().map(Message::OsTheme);
+                return (g, os_theme);
+            }
+            // With a library the viewer opens over it, and Escape returns to
+            // the library. A scripted or smoke run drives the library, so it
+            // opens no viewer. Either way the photo is selected.
+            g.initial_photo = Some(file.clone());
+            if g.config.smoke || !g.config.edit_script.is_empty() {
+                println!("EDIT viewer skipped=scripted-run photo={}", file_name(&file));
+            } else {
+                g.viewer = Some(viewer::Viewer::open(&file, g.pipeline.slide_loader()));
+            }
         }
         // Asked once: a store that keeps no dates never will this session.
         if let Ok(None) = g.config.metadata.capture_months() {
@@ -3506,6 +3584,8 @@ impl Gallery {
             Some(s) => g.restore(&s),
             None => Task::none(),
         };
+        // After the restore, so the named photo wins over the saved one.
+        let initial = g.select_initial_photo();
         let scale = window::latest()
             .and_then(window::scale_factor)
             .map(Message::ScaleFactor);
@@ -3533,7 +3613,7 @@ impl Gallery {
         (
             g,
             Task::batch([
-                turns, scale, surface, task, restored, library, output, os_theme,
+                turns, scale, surface, task, restored, initial, library, output, os_theme,
             ]),
         )
     }
@@ -3546,9 +3626,44 @@ impl Gallery {
                 self.script.as_mut().map(VecDeque::pop_front);
                 self.open(i)
             }
-            Some(_) if n > 0 => self.open(0),
-            _ => Task::none(),
+            // The photo the launch named, once selected, else item 0.
+            Some(_) if n > 0 => self.open(self.selected.filter(|&i| i < n).unwrap_or(0)),
+            // An empty library has no photo to open, so nothing would ever
+            // call the script on: run its steps now, on the library screen.
+            Some(_) => self.script_idle(),
+            None => Task::none(),
         }
+    }
+
+    /// Select the photo the launch named, and scroll it into view, once the
+    /// library lists it. Runs until it finds it; then never again.
+    fn select_initial_photo(&mut self) -> Task<Message> {
+        let Some(path) = self.initial_photo.as_ref() else {
+            return Task::none();
+        };
+        let Some(i) = self.config.entries.iter().position(|e| &e.path == path) else {
+            return Task::none();
+        };
+        self.initial_photo = None;
+        self.select(i);
+        // The status bar's facts, as a click on the photo reads them.
+        let facts = self.read_facts(i);
+        let Some(p) = self.pos_of(i) else {
+            return facts;
+        };
+        if self.visible.width <= 0.0 {
+            // The grid has not been laid out yet: reveal the photo once it
+            // reports a width.
+            self.reveal = Some(p);
+            return facts;
+        }
+        let y = self.layout().scroll_to_reveal(
+            self.visible.width,
+            p,
+            self.visible.top,
+            self.visible.height,
+        );
+        Task::batch([facts, operation::scroll_to(GRID_ID, AbsoluteOffset { x: 0.0, y })])
     }
 
     /// Read each photo's stored rotation off the window's thread.
@@ -3721,6 +3836,8 @@ impl Gallery {
                 snapshot.folders.as_ref().clone(),
             ));
         }
+        // Before a held script starts, so it opens the named photo.
+        tasks.push(self.select_initial_photo());
         if !snapshot.busy && !self.library_stale {
             if let Some((smoke, script)) = self.held_run.take() {
                 self.smoke = smoke;
@@ -5628,6 +5745,11 @@ impl Gallery {
                 Task::none()
             }
             Message::Search(q) => {
+                // A command shortcut pressed in the field reaches the
+                // gallery through `key_message`; its character is not text.
+                if shortcut_insertion(&self.search, &q, self.modifiers) {
+                    return Task::none();
+                }
                 self.search = q;
                 self.filter_changed()
             }
@@ -6929,8 +7051,9 @@ impl Gallery {
 
     fn finish_exit(&mut self) -> Task<Message> {
         self.exit_requested = false;
-        // The viewer writes nothing, its session included.
-        if self.viewer.is_none() {
+        // The viewer alone writes nothing, its session included; over a
+        // library the library's session is saved.
+        if self.viewer.is_none() || self.config.library.is_some() {
             self.save_session();
         }
         self.exit_issued = true;
@@ -9134,7 +9257,7 @@ impl Gallery {
 
     fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![
-            keyboard::listen().map(Message::Key),
+            event::listen_with(key_message),
             window::close_requests().map(|_| Message::Exit),
             iced::system::theme_changes().map(Message::OsTheme),
             window::resize_events().map(|(_, size)| Message::Resized(size)),
@@ -10454,6 +10577,56 @@ impl Gallery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn char_press(c: &str, modifiers: keyboard::Modifiers) -> Event {
+        let key = Key::Character(c.into());
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: Some(c.into()),
+            repeat: false,
+        })
+    }
+
+    #[test]
+    fn a_focused_field_passes_command_shortcuts_but_keeps_typing_and_its_chords() {
+        let cmd = keyboard::Modifiers::COMMAND;
+        let none = keyboard::Modifiers::empty();
+        let heard = |e: Event, s| key_message(e, s, window::Id::unique()).is_some();
+        // Cmd+4, Slideshow, pressed in the search field reaches the gallery.
+        assert!(heard(char_press("4", cmd), event::Status::Captured));
+        // Plain typing stays in the field.
+        assert!(!heard(char_press("4", none), event::Status::Captured));
+        // The field's own editing chords stay in the field.
+        for c in FIELD_CHORDS {
+            assert!(!heard(char_press(c, cmd), event::Status::Captured), "{c}");
+        }
+        // A Command chord no command uses stays in the field.
+        assert!(!heard(char_press("j", cmd), event::Status::Captured));
+        // Keys no widget took reach the gallery, as before.
+        assert!(heard(char_press("4", none), event::Status::Ignored));
+        assert!(heard(
+            Event::Keyboard(keyboard::Event::ModifiersChanged(cmd)),
+            event::Status::Captured
+        ));
+    }
+
+    #[test]
+    fn a_command_shortcut_types_nothing_into_the_search_field() {
+        let cmd = keyboard::Modifiers::COMMAND;
+        assert!(shortcut_insertion("IMG", "IMG4", cmd));
+        assert!(shortcut_insertion("IMG", "I4MG", cmd));
+        assert!(!shortcut_insertion("IMG", "IMG4", keyboard::Modifiers::empty()));
+        // A paste of more than one character is text.
+        assert!(!shortcut_insertion("IMG", "IMG44", cmd));
+        // A character that is one of the field's own chords is not refused.
+        assert!(!shortcut_insertion("IMG", "IMGv", cmd));
+    }
 
     /// No gallery test opens a GPU, so no test arms the display lookup
     /// table, including the one that injects a compositor observation.

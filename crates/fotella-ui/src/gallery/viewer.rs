@@ -1,7 +1,8 @@
 //! The single-file viewer: one photo, chromeless, launched on a file instead
 //! of a folder. It reads the photo's folder listing to step through its sibling
 //! stills, and nothing else: no library, no index, no metadata store, no
-//! sidecar write. Escape closes the window.
+//! sidecar write. Escape closes the window. Opened over a library, as a launch
+//! on a photo does, Escape returns to that library instead.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -139,6 +140,14 @@ impl Gallery {
             return Task::none();
         };
         match key {
+            // Over a library, Escape returns to it with the photo showing
+            // selected; the viewer alone closes the window.
+            Key::Named(Named::Escape) if self.config.library.is_some() => {
+                let showing = v.files[v.at].clone();
+                self.viewer = None;
+                self.initial_photo = Some(showing);
+                self.select_initial_photo()
+            }
             Key::Named(Named::Escape) => {
                 v.closing = true;
                 iced::exit()
