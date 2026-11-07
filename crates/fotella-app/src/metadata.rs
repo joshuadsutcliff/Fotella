@@ -387,6 +387,15 @@ struct Transfer {
 }
 
 /// Canonical form of `p` when it resolves, else `p` as given.
+/// The `YYYY-MM` of a canonical `YYYY-MM-DDTHH:MM:SS` capture value, or
+/// `None` when the value is not in that shape.
+fn capture_month(value: &str) -> Option<String> {
+    let month = value.get(..7)?;
+    let b = month.as_bytes();
+    let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+    (digits(0..4) && b[4] == b'-' && digits(5..7)).then(|| month.to_owned())
+}
+
 fn canon(p: &Path) -> PathBuf {
     p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
 }
@@ -675,6 +684,21 @@ impl MetadataStore for SidecarMetadata {
 
     fn capture_order(&self) -> Result<Option<Vec<PathBuf>>, String> {
         SidecarMetadata::capture_order(self).map(Some)
+    }
+
+    fn capture_months(&self) -> Result<Option<Vec<(PathBuf, Option<String>)>>, String> {
+        let rows = self.query(&Query {
+            hidden: HiddenFilter::Include,
+            ..Query::default()
+        })?;
+        Ok(Some(
+            rows.into_iter()
+                .map(|r| {
+                    let month = r.capture_date.as_deref().and_then(capture_month);
+                    (PathBuf::from(r.path), month)
+                })
+                .collect(),
+        ))
     }
 
     fn albums(&self) -> Result<Vec<AlbumInfo>, String> {

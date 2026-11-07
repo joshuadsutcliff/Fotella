@@ -1,4 +1,5 @@
 //! `fotella <folder>`: add a folder to the library, open the window, scan.
+//! `fotella <photo>`: open that one photo in the chromeless viewer, no library.
 //!
 //! The window opens first on what the rebuildable SQLite index already holds.
 //! A spawned scan through `fotella-catalog` then walks every persisted root, and
@@ -60,7 +61,7 @@ use fotella_ui::gallery::{self, Entry, LibrarySurface};
 use crate::edits::SidecarEdits;
 use crate::thumbs::ThumbLoader;
 
-const USAGE: &str = "usage: fotella <folder> [--index <file.sqlite>] [--thumbs <dir>] [--workers <n>] [--smoke] \
+const USAGE: &str = "usage: fotella <folder>|<photo> [--index <file.sqlite>] [--thumbs <dir>] [--workers <n>] [--smoke] \
      [--album-check] [--prefs <file>] [--settings <file.json>] [--window <W>x<H>] \
      [--edit-script open=<n>,show,exposure=<stops>,undo,redo,export,metadata=keep|strip,mark=<n>,unmark=<n>,album,\
      folder=<n>|all,search=<text>,rotate=left|right,hold,clear,library,tab=basic|tuning|effects,edit,back,stay,\
@@ -177,6 +178,13 @@ fn main() -> Result<()> {
         .folder
         .canonicalize()
         .with_context(|| format!("cannot open {}", args.folder.display()))?;
+    // One photo file instead of a folder opens the single-file viewer: no
+    // library, no index, no scan, and nothing written but the thumbnail cache.
+    let viewer = root.is_file().then(|| root.clone());
+    let root = match &viewer {
+        Some(file) => file.parent().map(Path::to_path_buf).unwrap_or(root),
+        None => root,
+    };
     if !root.is_dir() {
         bail!("{} is not a folder", root.display());
     }
@@ -211,27 +219,36 @@ fn main() -> Result<()> {
     // committed rows reach the grid as they are found. A library that cannot
     // be read, or a folder it refuses, is shown in the window rather than
     // stopping it from opening.
-    let library = Arc::new(library_ui::LibraryController::open(
-        &index_path,
-        index_path.with_file_name("import-journal"),
-    )?);
-    if let Err(reason) = library.add_root_path(&root) {
-        eprintln!("library: cannot add {}: {reason}", root.display());
+    let library = match viewer {
+        Some(_) => None,
+        None => Some(Arc::new(library_ui::LibraryController::open(
+            &index_path,
+            index_path.with_file_name("import-journal"),
+        )?)),
+    };
+    if let Some(library) = &library {
+        if let Err(reason) = library.add_root_path(&root) {
+            eprintln!("library: cannot add {}: {reason}", root.display());
+        }
     }
-    let initial = library.snapshot();
+    let initial = library.as_ref().map(|l| l.snapshot()).unwrap_or_default();
     let entries = initial.entries.as_ref().clone();
     let folders = initial.folders.as_ref().clone();
 
     // The legacy courtesy file name stays None: the real name is a retired
     // spelling the records cannot confirm (contract section 3 of the Phase 2
     // authority and migration document).
-    let meta_index = CatalogIndex::open(&index_path)
-        .with_context(|| format!("cannot open index {}", index_path.display()))?;
-    // The album titles live beside the index database, in one file.
-    let meta_store = Arc::new(
-        metadata::SidecarMetadata::new(meta_index, None)
-            .with_album_book(index_path.with_file_name("fotella-albums.ini")),
-    );
+    let meta_store: Arc<dyn fotella_ui::metadata::MetadataStore> = if viewer.is_some() {
+        Arc::new(fotella_ui::metadata::NoMetadata)
+    } else {
+        let meta_index = CatalogIndex::open(&index_path)
+            .with_context(|| format!("cannot open index {}", index_path.display()))?;
+        // The album titles live beside the index database, in one file.
+        Arc::new(
+            metadata::SidecarMetadata::new(meta_index, None)
+                .with_album_book(index_path.with_file_name("fotella-albums.ini")),
+        )
+    };
     let settings_path = args.settings.unwrap_or_else(fotella_core::default_path);
     let settings_path_for_prefs = settings_path.clone();
     let (settings, settings_error) = read_settings(&settings_path);
@@ -331,10 +348,13 @@ fn main() -> Result<()> {
         SidecarEdits::with_governor(memory_governor.clone()).with_raw(raw_sources.clone()),
     );
     // Beside library.sqlite. The journal is app-owned and no catalog step.
-    let output = Arc::new(output_worker::OutputWorker::production(
-        index_path.parent().unwrap_or(Path::new(".")),
-        memory_governor.clone(),
-    ));
+    let output = match viewer {
+        Some(_) => None,
+        None => Some(Arc::new(output_worker::OutputWorker::production(
+            index_path.parent().unwrap_or(Path::new(".")),
+            memory_governor.clone(),
+        )) as Arc<dyn fotella_ui::print_view::OutputSurface>),
+    };
     gallery::run(gallery::Config {
         // The gallery appends the live library count to this.
         title: format!("fotella: {}", root.display()),
@@ -344,7 +364,7 @@ fn main() -> Result<()> {
         edits: edits.clone(),
         workers,
         metadata: meta_store.clone(),
-        library: Some(library.clone() as Arc<dyn LibrarySurface>),
+        library: library.clone().map(|l| l as Arc<dyn LibrarySurface>),
         smoke: args.smoke,
         root: Some(root.clone()),
         edit_script: args.edit_script,
@@ -356,7 +376,8 @@ fn main() -> Result<()> {
         },
         window: args.window,
         snapshot: Some(save_png),
-        output: Some(output as Arc<dyn fotella_ui::print_view::OutputSurface>),
+        output,
+        viewer,
         // The managed display path leases its frames from the same governor
         // and finds the monitor profile through the platform adapter. It is
         // managed only for a surface a retained compositor measurement
@@ -367,7 +388,9 @@ fn main() -> Result<()> {
             gpu: display_gpu,
         }),
     })?;
-    library.shutdown();
+    if let Some(library) = &library {
+        library.shutdown();
+    }
 
     println!("sidecar parses: {}", edits.parses());
     let s = loader.finish().context("cannot flush thumbnail cache")?;

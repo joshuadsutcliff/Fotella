@@ -81,6 +81,9 @@ impl Gallery {
     }
 
     pub(super) fn view(&self) -> Element<'_, Message> {
+        if let Some(v) = &self.viewer {
+            return self.viewer_view(v);
+        }
         let m = self.m();
         let (top, body) = match &self.lightbox {
             Some(lb) => (self.edit_nav(lb), self.edit_body(lb)),
@@ -214,6 +217,9 @@ impl Gallery {
         }
         if self.guided_import {
             layers = layers.push(self.guided_import_panel());
+        }
+        if let Some(t) = &self.timeline {
+            layers = layers.push(self.timeline_layer(t));
         }
         if let Some(run) = &self.slideshow {
             layers = layers.push(self.slideshow_layer(run));
@@ -759,7 +765,11 @@ impl Gallery {
                 cmd(Cmd::Timeline),
                 sep(),
                 item("Search Options", None, "Search matches file names and captions only"),
-                item("Small Pictures", None, "No small-picture filter yet"),
+                item(
+                    &format!("{}Small Pictures", check(self.show_small)),
+                    Some(Message::SmallPictures(!self.show_small)),
+                    "",
+                ),
                 item(
                     &format!("{}Show Starred Only", check(self.meta_filter.starred_only)),
                     Some(Message::StarredOnly(!self.meta_filter.starred_only)),
@@ -851,7 +861,11 @@ impl Gallery {
                 item("Upload Manager...", None, NO_WEB),
                 item("People Manager...", None, NO_PEOPLE),
                 sep(),
-                item("Configure Photo Viewer...", None, "No photo viewer yet"),
+                item(
+                    "Configure Photo Viewer...",
+                    None,
+                    "Opening photos from the file manager needs a file association, which this version does not set up",
+                ),
                 item("Configure Screensaver...", None, "No screensaver yet"),
                 sep(),
                 item("Back Up Pictures...", None, "No backup engine yet"),

@@ -389,6 +389,7 @@ fn gallery_config(photos: &[PathBuf], output: Arc<dyn OutputSurface>) -> gallery
         window: None,
         snapshot: None,
         output: Some(output),
+        viewer: None,
         display: Some(fotella_ui::display::DisplayConfig {
             governor: g,
             source: Arc::from(fotella_image::display::platform_source()),

@@ -250,7 +250,7 @@ pub(super) const COMMANDS: [Command; 27] = [
     },
     row(Cmd::Tags, "Tags", &[cmd("t")], false, "View"),
     row(Cmd::Slideshow, "Slideshow", &[cmd("4")], true, "View"),
-    row(Cmd::Timeline, "Timeline", &[cmd("5")], false, "View"),
+    row(Cmd::Timeline, "Timeline", &[cmd("5")], true, "View"),
     row(Cmd::FocusSearch, "Search", &[cmd("f")], true, "View"),
     row(
         Cmd::HelpContents,
@@ -519,7 +519,12 @@ impl Gallery {
                     off("No photos are showing")
                 }
             }
-            Cmd::Timeline => off("No timeline yet"),
+            Cmd::Timeline => match self.timeline_off {
+                Some(why) => off(why),
+                None if in_edit => off("Go back to the library first"),
+                None if self.shown.is_empty() => off("No photos are showing"),
+                None => (label, Some(Message::TimelineOpen), ""),
+            },
             Cmd::HelpContents => off("No help pages yet"),
             Cmd::ClosePhoto => (
                 label,

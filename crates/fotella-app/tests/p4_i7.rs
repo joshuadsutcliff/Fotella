@@ -100,6 +100,7 @@ fn config(photos: &[PathBuf], folders: Vec<Folder>) -> gallery::Config {
         window: None,
         snapshot: None,
         output: None,
+        viewer: None,
         display: Some(fotella_ui::display::DisplayConfig {
             governor: g,
             source: Arc::from(fotella_image::display::platform_source()),
@@ -492,4 +493,253 @@ fn single_view_opens_the_photo_alone_and_goes_back() {
     h.back_to_library();
     assert_eq!(h.lightbox_index(), None);
     assert_eq!(h.selected_entry(), Some(1));
+}
+
+// Milestone B: the timeline over the real app store and index, the viewer,
+// and Small Pictures.
+
+use fotella_app::metadata::SidecarMetadata;
+use fotella_catalog::{CatalogIndex, Scanner};
+use fotella_ui::metadata::MetadataStore;
+
+/// The app's store over a real index of `dir`, every photo projected.
+fn real_store(dir: &Path, db: &Path, photos: &[PathBuf]) -> Arc<SidecarMetadata> {
+    let mut index = CatalogIndex::open(db).unwrap();
+    let scanned = Scanner::with_defaults().scan(dir).unwrap();
+    index.upsert_all(&scanned).unwrap();
+    let store = SidecarMetadata::new(index, None);
+    assert_eq!(store.project_all(photos).unwrap().projected, photos.len());
+    Arc::new(store)
+}
+
+fn with_store(photos: &[PathBuf], store: Arc<dyn MetadataStore>) -> Harness {
+    let mut c = config(photos, Vec::new());
+    c.metadata = store;
+    Harness::new(c)
+}
+
+fn set_mtime(p: &Path, unix: u64) {
+    std::fs::File::options()
+        .write(true)
+        .open(p)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(unix))
+        .unwrap();
+}
+
+#[test]
+fn the_timeline_groups_real_capture_dates_newest_first() {
+    let _x = exclusive();
+    let root = tempdir("timeline");
+    let dir = root.join("photos");
+    std::fs::create_dir_all(&dir).unwrap();
+    let a =
+        fotella_app::fixtures::write_photo_taken(&dir, "a.jpg", b"2019:05:05 10:00:00").unwrap();
+    let b =
+        fotella_app::fixtures::write_photo_taken(&dir, "b.jpg", b"2019:05:20 10:00:00").unwrap();
+    let c =
+        fotella_app::fixtures::write_photo_taken(&dir, "c.jpg", b"2021:07:04 08:00:00").unwrap();
+    // No EXIF: the app's own derivation dates it by its file time, 2020-01.
+    let d = fotella_app::fixtures::write_photo(&dir, "d.jpg").unwrap();
+    set_mtime(&d, 1_577_836_800);
+    // Scanned into the index but never projected: its row has no capture
+    // date, so it is undated.
+    let e = fotella_app::fixtures::write_photo(&dir, "e.jpg").unwrap();
+    let dated = [a.clone(), b.clone(), c.clone(), d.clone()];
+    let store = real_store(&dir, &root.join("index.sqlite"), &dated);
+    let photos = vec![a.clone(), b.clone(), c.clone(), d.clone(), e.clone()];
+
+    let mut h = with_store(&photos, store.clone());
+    assert_eq!(h.menu_item("Timeline"), Some((true, "")));
+    assert!(h.shortcut_listed("Timeline"));
+    h.menu_press("Timeline");
+    let rows = |h: &Harness| h.timeline_rows().expect("the timeline is open");
+    assert_eq!(
+        rows(&h),
+        vec![
+            ("2021-07".to_owned(), 1),
+            ("2020-01".to_owned(), 1),
+            ("2019-05".to_owned(), 2),
+            ("No date".to_owned(), 1),
+        ]
+    );
+
+    // Choosing a month makes its first shown photo current; Escape moves
+    // nothing.
+    h.select(4);
+    h.key(Named::Escape);
+    assert_eq!(h.timeline_rows(), None);
+    assert_eq!(h.selected_entry(), Some(4));
+    h.menu_press("Timeline");
+    h.key(Named::ArrowDown);
+    h.key(Named::ArrowDown);
+    assert_eq!(h.timeline_cursor(), Some(2));
+    h.key(Named::Enter);
+    assert_eq!(h.timeline_rows(), None);
+    assert_eq!(h.selected_entry(), Some(0), "a.jpg, the first of 2019-05");
+
+    // An override moves a photo between months, seen at the next opening.
+    store.set_capture_date(&c, "2019-05-30 12:00").unwrap();
+    h.menu_press("Timeline");
+    assert_eq!(
+        rows(&h),
+        vec![
+            ("2020-01".to_owned(), 1),
+            ("2019-05".to_owned(), 3),
+            ("No date".to_owned(), 1),
+        ]
+    );
+    h.timeline_pick(1);
+    assert_eq!(h.selected_entry(), Some(0));
+
+    // A hidden photo is not counted while the library hides it.
+    h.select(3);
+    h.menu_press("Hide");
+    h.menu_press("Timeline");
+    assert_eq!(
+        rows(&h),
+        vec![("2019-05".to_owned(), 3), ("No date".to_owned(), 1)]
+    );
+    h.key(Named::Escape);
+    // Nor a photo the search filters out.
+    h.search("b.jpg");
+    h.menu_press("Timeline");
+    assert_eq!(rows(&h), vec![("2019-05".to_owned(), 1)]);
+}
+
+#[test]
+fn a_store_without_dates_leaves_the_timeline_off() {
+    let _x = exclusive();
+    let dir = tempdir("nodates");
+    let photos = pngs(&dir, 2);
+    let mut h = Harness::new(config(&photos, Vec::new()));
+    assert_eq!(
+        h.menu_item("Timeline"),
+        Some((
+            false,
+            "The timeline needs a catalog index with capture dates"
+        ))
+    );
+    h.command_key("5");
+    assert_eq!(h.timeline_rows(), None);
+}
+
+fn listing(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut all: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| {
+            let p = e.path();
+            let bytes = if p.is_file() {
+                std::fs::read(&p).unwrap()
+            } else {
+                Vec::new()
+            };
+            (p, bytes)
+        })
+        .collect();
+    all.sort();
+    all
+}
+
+fn viewer_on(file: &Path) -> Harness {
+    let mut c = config(&[], Vec::new());
+    c.viewer = Some(file.to_path_buf());
+    let mut h = Harness::new(c);
+    h.viewer_settle();
+    h
+}
+
+#[test]
+fn the_viewer_steps_through_siblings_and_writes_nothing() {
+    let _x = exclusive();
+    let dir = tempdir("viewer");
+    let photos = pngs(&dir, 3);
+    std::fs::write(dir.join("notes.txt"), b"not a photo").unwrap();
+    // A sidecar beside the photos, made by an ordinary edit, whose bytes must
+    // not move.
+    let mut editor = Harness::new(config(&photos, Vec::new()));
+    editor.open(1);
+    editor.flush_render().unwrap();
+    editor.set_exposure(0.5);
+    drop(editor);
+    assert!(
+        std::fs::read_dir(&dir).unwrap().count() > 4,
+        "a sidecar exists"
+    );
+    let before = listing(&dir);
+
+    let mut h = viewer_on(&photos[1]);
+    let (at, files, shown) = h.viewer_state().unwrap();
+    assert_eq!(at, photos[1]);
+    assert_eq!(files, photos, "the folder's stills only, by name");
+    assert_eq!(shown, Some(Ok((60, 40))));
+    h.key(Named::ArrowRight);
+    h.viewer_settle();
+    assert_eq!(h.viewer_state().unwrap().0, photos[2]);
+    h.key(Named::ArrowRight);
+    h.viewer_settle();
+    assert_eq!(
+        h.viewer_state().unwrap().0,
+        photos[2],
+        "the end does not wrap"
+    );
+    h.key(Named::ArrowLeft);
+    h.key(Named::ArrowLeft);
+    h.viewer_settle();
+    assert_eq!(h.viewer_state().unwrap().0, photos[0]);
+    assert!(!h.viewer_closing());
+    h.key(Named::Escape);
+    assert!(h.viewer_closing());
+    h.menu_exit();
+    drop(h);
+    assert_eq!(listing(&dir), before, "the folder is byte-identical");
+}
+
+#[test]
+fn the_viewer_says_why_a_file_cannot_be_shown() {
+    let _x = exclusive();
+    let dir = tempdir("viewer-bad");
+    let h = viewer_on(&dir.join("gone.png"));
+    let (_, _, shown) = h.viewer_state().unwrap();
+    assert!(
+        matches!(shown, Some(Err(ref e)) if e.contains("no such file")),
+        "{shown:?}"
+    );
+    let bad = dir.join("bad.png");
+    std::fs::write(&bad, b"not an image").unwrap();
+    let h = viewer_on(&bad);
+    let (_, _, shown) = h.viewer_state().unwrap();
+    assert!(
+        matches!(shown, Some(Err(ref e)) if e.contains("bad.png")),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn small_pictures_off_hides_only_small_stills() {
+    let _x = exclusive();
+    let dir = tempdir("small");
+    let small = png(&dir, "small.png", 100, 100);
+    let large = png(&dir, "large.png", 1000, 800);
+    let odd = dir.join("odd.png");
+    std::fs::write(&odd, b"no header to read").unwrap();
+    let photos = vec![small, large, odd];
+    let mut h = Harness::new(config(&photos, Vec::new()));
+    assert_eq!(h.menu_item("Small Pictures"), Some((true, "")));
+    assert!(h.small_pictures_on());
+    assert_eq!(h.shown_entries(), vec![0, 1, 2]);
+
+    // The current photo is the one hidden: the selection moves off it.
+    h.select(0);
+    h.menu_press("Small Pictures");
+    h.small_pictures_settle();
+    assert!(!h.small_pictures_on());
+    assert_eq!(h.shown_entries(), vec![1, 2], "unmeasurable stays shown");
+    assert_ne!(h.selected_entry(), Some(0));
+
+    h.menu_press("Small Pictures");
+    h.small_pictures_settle();
+    assert!(h.small_pictures_on());
+    assert_eq!(h.shown_entries(), vec![0, 1, 2]);
 }

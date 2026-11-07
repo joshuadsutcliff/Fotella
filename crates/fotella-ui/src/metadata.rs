@@ -148,6 +148,15 @@ pub trait MetadataStore: Send + Sync + 'static {
         Ok(None)
     }
     /// Every Fotella album the index knows.
+    /// Every indexed photo, hidden included, with its capture month as
+    /// `YYYY-MM`, or `None` when it has no capture date. The store derives the
+    /// month, so the UI parses nothing. `None` means the store keeps no dates
+    /// to group by, and the timeline is off.
+    #[allow(clippy::type_complexity)]
+    fn capture_months(&self) -> Result<Option<Vec<(PathBuf, Option<String>)>>, String> {
+        Ok(None)
+    }
+
     fn albums(&self) -> Result<Vec<AlbumInfo>, String> {
         Ok(Vec::new())
     }
@@ -252,6 +261,7 @@ mod tests {
         let p = Path::new("a.jpg");
         assert_eq!(NoMetadata.search(&SearchQuery::default()), Ok(None));
         assert_eq!(NoMetadata.capture_order(), Ok(None));
+        assert_eq!(NoMetadata.capture_months(), Ok(None));
         assert_eq!(NoMetadata.albums(), Ok(Vec::new()));
         assert!(NoMetadata.create_album("t", "d").is_err());
         assert!(NoMetadata.describe_album("tok", "t", "d").is_err());

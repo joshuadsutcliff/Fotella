@@ -102,6 +102,8 @@ mod properties;
 mod settings_panel;
 mod shell;
 mod slideshow;
+mod timeline;
+mod viewer;
 mod viewport;
 
 const GRID_ID: &str = "gallery-grid";
@@ -302,6 +304,13 @@ pub struct Folder {
     pub range: Range<usize>,
 }
 
+/// One photo's header size as read off the window's thread.
+type Measured = (PathBuf, Option<(u32, u32)>);
+
+/// Small Pictures off hides stills whose longer edge is under this many
+/// pixels. fotella's own choice, not a value from the legacy app.
+const SMALL_EDGE: u32 = 400;
+
 /// How often the window polls the library while something is running.
 const LIBRARY_POLL_EVERY: Duration = Duration::from_millis(150);
 /// How often a running output job is read again.
@@ -490,6 +499,9 @@ pub struct Config {
     /// The application's output jobs (PDF, collage, print). `None` keeps the
     /// Print and Picture Collage entries disabled, with the reason on hover.
     pub output: Option<Arc<dyn OutputSurface>>,
+    /// A photo file to open alone in the chromeless viewer, instead of the
+    /// library. The viewer reads that photo's folder and writes nothing.
+    pub viewer: Option<PathBuf>,
 }
 
 /// The performance settings as loaded, for [`Config::performance`].
@@ -942,7 +954,13 @@ impl Harness {
         .into_iter()
         .flat_map(|menu| self.g.menu_entries(menu))
         .find_map(|entry| match entry {
-            shell::MenuEntry::Item(name, on, why, _) if name == label => Some((on, why)),
+            // A toggle's label leads with its check mark, or the space kept
+            // for one.
+            shell::MenuEntry::Item(name, on, why, _)
+                if name.trim_start_matches(['\u{2713}', ' ']) == label =>
+            {
+                Some((on, why))
+            }
             _ => None,
         })
     }
@@ -1197,6 +1215,72 @@ impl Harness {
     /// Type `text` in the search field.
     pub fn search(&mut self, text: &str) {
         let _ = self.g.update(Message::Search(text.into()));
+    }
+
+    /// Wait for the Small Pictures header reads to finish, taking them in.
+    pub fn small_pictures_settle(&mut self) {
+        let give_up = Instant::now() + Duration::from_secs(30);
+        while self.g.measuring.is_some() && Instant::now() < give_up {
+            self.g.measure_pump();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Whether Small Pictures is on.
+    pub fn small_pictures_on(&self) -> bool {
+        self.g.show_small
+    }
+
+    /// The entries the grid shows, in grid order.
+    pub fn shown_entries(&self) -> Vec<usize> {
+        self.g.shown.clone()
+    }
+
+    /// The open timeline's rows as (label, photo count).
+    pub fn timeline_rows(&self) -> Option<Vec<(String, usize)>> {
+        let t = self.g.timeline.as_ref()?;
+        Some(t.rows.iter().map(|b| (b.label.clone(), b.count)).collect())
+    }
+
+    /// The open timeline's keyboard row.
+    pub fn timeline_cursor(&self) -> Option<usize> {
+        Some(self.g.timeline.as_ref()?.cursor)
+    }
+
+    /// Click timeline row `row`.
+    pub fn timeline_pick(&mut self, row: usize) {
+        let _ = self.g.update(Message::TimelinePick(row));
+    }
+
+    /// Wait for the viewer's load, taking it in as a frame does.
+    pub fn viewer_settle(&mut self) {
+        let give_up = Instant::now() + Duration::from_secs(30);
+        while let Some(v) = self.g.viewer.as_mut() {
+            v.pump();
+            if !v.loading() || Instant::now() > give_up {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// The viewer's photo, its siblings and whether it shows: `Ok(size)` when
+    /// loaded, `Err(message)` when it cannot be shown. `None` with no viewer.
+    #[allow(clippy::type_complexity)]
+    pub fn viewer_state(
+        &self,
+    ) -> Option<(PathBuf, Vec<PathBuf>, Option<Result<(u32, u32), String>>)> {
+        let v = self.g.viewer.as_ref()?;
+        let shown = v.image.as_ref().map(|r| match r {
+            Ok(t) => Ok((t.width, t.height)),
+            Err(e) => Err(e.clone()),
+        });
+        Some((v.files[v.at].clone(), v.files.clone(), shown))
+    }
+
+    /// Whether Escape has asked the viewer's window to close.
+    pub fn viewer_closing(&self) -> bool {
+        self.g.viewer.as_ref().is_some_and(|v| v.closing)
     }
 
     /// Press Back to Library.
@@ -2633,6 +2717,11 @@ pub(super) enum GradField {
 enum Message {
     /// Start a slideshow.
     SlideshowStart(slideshow::SlideSource),
+    TimelineOpen,
+    TimelinePick(usize),
+    TimelineClose,
+    /// View > Small Pictures, to the given state.
+    SmallPictures(bool),
     /// I'm Feeling Lucky: Auto Contrast and Auto Color as one undo step.
     Lucky,
     /// Put every op the record holds back to neutral, as one undo step.
@@ -3003,6 +3092,19 @@ struct Gallery {
     lightbox: Option<Lightbox>,
     /// The slideshow, while one runs over the screen it started from.
     slideshow: Option<slideshow::SlideRun>,
+    /// The timeline, while it is open.
+    timeline: Option<timeline::Timeline>,
+    /// Why the timeline is off for good: the store keeps no capture dates.
+    timeline_off: Option<&'static str>,
+    /// The single-file viewer, when the app was launched on a file.
+    viewer: Option<viewer::Viewer>,
+    /// View > Small Pictures: on shows stills of any size.
+    show_small: bool,
+    /// Each measured photo's pixel size from its header, `None` when it could
+    /// not be read. Keyed by path, so it survives a library adoption.
+    sizes: std::collections::HashMap<PathBuf, Option<(u32, u32)>>,
+    /// Sizes being read off the window's thread, while a read runs.
+    measuring: Option<std::sync::mpsc::Receiver<Measured>>,
     started: Instant,
     ready: usize,
     failed: usize,
@@ -3282,6 +3384,12 @@ impl Gallery {
             rail_scroll: 0.0,
             lightbox: None,
             slideshow: None,
+            timeline: None,
+            timeline_off: None,
+            viewer: None,
+            show_small: true,
+            sizes: std::collections::HashMap::new(),
+            measuring: None,
             started: Instant::now(),
             ready: 0,
             failed: 0,
@@ -3377,6 +3485,17 @@ impl Gallery {
             g.theme_note = note;
         }
         theme::apply_saved(g.prefs.theme, g.prefs.reduced_motion);
+        if let Some(file) = g.config.viewer.clone() {
+            // The viewer is the whole window: no session, no library, no
+            // store, nothing written.
+            g.viewer = Some(viewer::Viewer::open(&file, g.pipeline.slide_loader()));
+            let os_theme = iced::system::theme().map(Message::OsTheme);
+            return (g, os_theme);
+        }
+        // Asked once: a store that keeps no dates never will this session.
+        if let Ok(None) = g.config.metadata.capture_months() {
+            g.timeline_off = Some(timeline::NO_DATES);
+        }
         g.load_duplicates();
         g.refilter();
         let _ = g.apply_meta_filter();
@@ -4261,6 +4380,7 @@ impl Gallery {
                 let e = &self.config.entries[i];
                 !self.trashed[i]
                     && self.admitted[i]
+                    && (self.show_small || !self.too_small(&e.path))
                     && (!self.dupes_only
                         || self.dupes.as_ref().is_some_and(|d| d.contains(&e.path)))
                     && match &self.found {
@@ -4325,6 +4445,68 @@ impl Gallery {
         let top = layout.section_top(width, section)?;
         let room = (layout.content_height(width) - self.visible.height).max(0.0);
         Some(top.min(room))
+    }
+
+    /// A still whose longer edge is under [`SMALL_EDGE`], by its header. A
+    /// photo not measured, or not measurable, is not small.
+    fn too_small(&self, path: &std::path::Path) -> bool {
+        matches!(self.sizes.get(path), Some(Some((w, h))) if (*w).max(*h) < SMALL_EDGE)
+    }
+
+    /// Turn Small Pictures on or off. Off starts reading the headers of the
+    /// photos not yet measured, on one thread off the window's; the grid
+    /// drops each small one as its size arrives.
+    fn small_pictures(&mut self, on: bool) {
+        self.show_small = on;
+        if !on && self.measuring.is_none() {
+            let todo: Vec<PathBuf> = self
+                .config
+                .entries
+                .iter()
+                .map(|e| e.path.clone())
+                .filter(|p| !self.sizes.contains_key(p))
+                .collect();
+            if !todo.is_empty() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let loader = self.config.loader.clone();
+                std::thread::spawn(move || {
+                    for p in todo {
+                        let size = loader.info(&p).dimensions;
+                        if tx.send((p, size)).is_err() {
+                            return;
+                        }
+                    }
+                });
+                self.measuring = Some(rx);
+            }
+        }
+        self.refilter();
+        self.request_visible();
+    }
+
+    /// Take in the header sizes read so far.
+    fn measure_pump(&mut self) {
+        let Some(rx) = self.measuring.as_ref() else {
+            return;
+        };
+        let mut got = false;
+        loop {
+            match rx.try_recv() {
+                Ok((p, size)) => {
+                    self.sizes.insert(p, size);
+                    got = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.measuring = None;
+                    break;
+                }
+            }
+        }
+        if got && !self.show_small {
+            self.refilter();
+            self.request_visible();
+        }
     }
 
     /// Scroll the grid to the selected folder, as the legacy app does.
@@ -4445,12 +4627,26 @@ impl Gallery {
                 }
             }
             Message::SlideshowStart(source) => self.slideshow_start(source),
+            Message::TimelineOpen => self.timeline_open(),
+            Message::TimelinePick(row) => self.timeline_pick(row),
+            Message::TimelineClose => {
+                self.timeline = None;
+                Task::none()
+            }
+            Message::SmallPictures(on) => {
+                self.small_pictures(on);
+                Task::none()
+            }
             Message::Press(Press::Open(p)) => match self.shown.get(p) {
                 Some(&i) => self.open(i),
                 None => Task::none(),
             },
             Message::Frame => {
                 self.slideshow_frame();
+                if let Some(v) = self.viewer.as_mut() {
+                    v.pump();
+                }
+                self.measure_pump();
                 let output = if self.output_polling()
                     && self.output_poll_at.elapsed() >= OUTPUT_POLL_EVERY
                 {
@@ -4512,9 +4708,15 @@ impl Gallery {
                 // on_key, which consults an open menu first. A focused text
                 // field takes its keys before this listener sees them.
                 let hit = commands::find(&key, modifiers);
+                let quit = hit.is_some_and(|c| c.id == commands::Cmd::Quit);
+                if self.viewer.is_some() {
+                    return self.viewer_key(&key, quit);
+                }
                 if self.slideshow.is_some() {
-                    let quit = hit.is_some_and(|c| c.id == commands::Cmd::Quit);
                     return self.slideshow_key(&key, quit);
+                }
+                if self.timeline.is_some() && !quit {
+                    return self.timeline_key(&key);
                 }
                 let run = |g: &mut Self, id| match g.command(id).1 {
                     Some(msg) => g.update(Message::Pick(Box::new(msg))),
@@ -6725,7 +6927,10 @@ impl Gallery {
 
     fn finish_exit(&mut self) -> Task<Message> {
         self.exit_requested = false;
-        self.save_session();
+        // The viewer writes nothing, its session included.
+        if self.viewer.is_none() {
+            self.save_session();
+        }
         self.exit_issued = true;
         iced::exit()
     }
@@ -8944,6 +9149,8 @@ impl Gallery {
             || self.library_polling()
             || self.output_polling()
             || self.slideshow_wants_frames()
+            || self.measuring.is_some()
+            || self.viewer.as_ref().is_some_and(|v| v.loading())
         {
             subs.push(window::frames().map(|_| Message::Frame));
         }
@@ -10329,6 +10536,7 @@ mod tests {
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
             output: None,
+            viewer: None,
         })
         .0
     }
@@ -10446,6 +10654,7 @@ mod tests {
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
             output: None,
+            viewer: None,
         });
         let g = &mut config.0;
         let rows = g.display_rows();
@@ -10556,6 +10765,7 @@ mod tests {
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
             output: None,
+            viewer: None,
         });
         g.visible = Visible {
             width: 900.0,
@@ -10730,6 +10940,7 @@ mod tests {
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
             output: None,
+            viewer: None,
         });
         let named = |n| Key::Named(n);
         let _ = g.update(press(Key::Character(",".into()), true));
@@ -10929,6 +11140,7 @@ mod tests {
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
             output: None,
+            viewer: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -11013,6 +11225,7 @@ mod tests {
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
             output: None,
+            viewer: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -11228,6 +11441,7 @@ mod tests {
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
             output: None,
+            viewer: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -11270,6 +11484,7 @@ mod tests {
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
             output: None,
+            viewer: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -11583,6 +11798,7 @@ mod tests {
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
             output: None,
+            viewer: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -11627,6 +11843,7 @@ mod tests {
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
             output: None,
+            viewer: None,
         });
         let _ = g.open(0);
         let saved = || store.0.lock().unwrap().clone();
@@ -12163,6 +12380,7 @@ mod tests {
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
             output: None,
+            viewer: None,
         });
         let mut lines = Vec::new();
         for size in [Size::new(1280.0, 800.0), Size::new(2560.0, 1440.0)] {
@@ -12208,6 +12426,7 @@ mod tests {
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
             output: None,
+            viewer: None,
         })
         .0
     }
@@ -12326,6 +12545,7 @@ mod tests {
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
             output: None,
+            viewer: None,
         }
     }
 
@@ -12971,6 +13191,7 @@ mod tests {
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
             output: None,
+            viewer: None,
         });
         g.visible = Visible {
             width: 900.0,
@@ -13987,6 +14208,7 @@ mod tests {
             metadata: Arc::new(crate::metadata::NoMetadata),
             library: None,
             output: None,
+            viewer: None,
         })
         .0
     }

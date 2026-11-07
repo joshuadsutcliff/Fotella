@@ -107,6 +107,7 @@ fn config(photos: &[&Path], edits: Arc<dyn EditStore>) -> gallery::Config {
         window: None,
         snapshot: None,
         output: None,
+        viewer: None,
         display: Some(fotella_ui::display::DisplayConfig {
             governor: g,
             source: Arc::from(fotella_image::display::platform_source()),
