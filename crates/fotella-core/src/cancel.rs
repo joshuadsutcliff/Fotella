@@ -23,3 +23,11 @@ impl CancelToken {
         self.0.load(Ordering::SeqCst)
     }
 }
+
+// Admission lives in the memory module; this module re-exports it so a caller
+// that already imports cancellation reaches the permit API at one path. The
+// crate root does not name these yet.
+pub use crate::memory::{
+    AdmissionError, AdmissionMode, AdmissionPermit, AdmissionRequest, ExclusiveJob, JobCoverage,
+    SharedJob, UnitGuard, ADMISSION_TIMEOUT, CANCEL_OBSERVE_BOUND, SHARED_UNIT_TARGET, WAIT_SLICE,
+};

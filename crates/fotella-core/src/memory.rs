@@ -1,7 +1,14 @@
 //! One resident-pixel memory budget shared by decode, render, caches and queues.
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::thread::ThreadId;
+use std::time::{Duration, Instant};
+
+use crate::cancel::CancelToken;
 
 /// Number of bytes in the mebibytes used by the settings surface.
 pub const MIB: u64 = 1024 * 1024;
@@ -18,10 +25,14 @@ pub enum MemoryKind {
     ResidentThumbnail,
     SharedOrMapped,
     Queue,
+    /// The one lease an admission permit holds on its parent governor for
+    /// the whole peak of a job. The job's own leases are drawn from it, never
+    /// counted a second time.
+    Reserved,
 }
 
 impl MemoryKind {
-    const COUNT: usize = 7;
+    const COUNT: usize = 8;
 
     const fn index(self) -> usize {
         match self {
@@ -32,6 +43,7 @@ impl MemoryKind {
             Self::ResidentThumbnail => 4,
             Self::SharedOrMapped => 5,
             Self::Queue => 6,
+            Self::Reserved => 7,
         }
     }
 }
@@ -116,6 +128,10 @@ struct Accounting {
     leases_closed: u64,
     active_leases: u64,
     active_by_kind: [u64; MemoryKind::COUNT],
+    /// Reserved bytes still owned by a live admission permit. Reserved bytes
+    /// beyond this figure belong to finished jobs whose output is still
+    /// resident, so they are retained bytes, not a wait that will end.
+    live_permit_bytes: u64,
 }
 
 /// Something that holds evictable resident pixels: a resident thumbnail cache
@@ -130,10 +146,15 @@ pub trait PressureRelief: Send + Sync {
 struct Inner {
     budget_bytes: AtomicU64,
     accounting: Mutex<Accounting>,
-    /// Decode and render jobs hold this shared. A plan that serializes decode
-    /// and render holds it exclusively, so no other such job overlaps it.
-    jobs: RwLock<()>,
+    /// Decode and render jobs hold this shared, one unit of work at a time. A
+    /// plan that serializes decode and render holds it exclusively, so no
+    /// other such job overlaps it.
+    gate: Gate,
     relief: Mutex<Vec<Weak<dyn PressureRelief>>>,
+    /// Set on a permit's child governor: the lease on the parent that backs
+    /// this governor's whole budget. It lives as long as any lease drawn from
+    /// the child, so resident output stays accounted on the parent.
+    reservation: Mutex<Option<MemoryLease>>,
 }
 
 impl std::fmt::Debug for Inner {
@@ -223,8 +244,9 @@ impl MemoryGovernor {
             inner: Arc::new(Inner {
                 budget_bytes: AtomicU64::new(budget_bytes),
                 accounting: Mutex::new(Accounting::default()),
-                jobs: RwLock::new(()),
+                gate: Gate::default(),
                 relief: Mutex::new(Vec::new()),
+                reservation: Mutex::new(None),
             }),
         })
     }
@@ -346,31 +368,262 @@ impl MemoryGovernor {
     }
 
     /// Hold while running an ordinary decode or render job.
-    pub fn shared_job(&self) -> RwLockReadGuard<'_, ()> {
-        self.inner.jobs.read().unwrap_or_else(|e| e.into_inner())
+    ///
+    /// A thread that already holds a shared job on this governor is covered:
+    /// a nested call returns at once and never queues behind a waiting
+    /// exclusive job. A thread that holds the exclusive job and asks for the
+    /// shared one panics, because it would wait for itself. A thread other
+    /// than the holder is not covered; hand it
+    /// [`SharedJob::coverage`] and [`Self::shared_job_under`], or give it the
+    /// governor of an [`AdmissionPermit`].
+    pub fn shared_job(&self) -> SharedJob<'_> {
+        SharedJob {
+            hold: self
+                .inner
+                .acquire_shared(None, None)
+                .expect("an unbounded wait has no deadline and no token"),
+            _governor: PhantomData,
+        }
     }
 
-    /// [`Self::shared_job`] without waiting.
-    pub fn try_shared_job(&self) -> Option<RwLockReadGuard<'_, ()>> {
-        match self.inner.jobs.try_read() {
-            Ok(guard) => Some(guard),
-            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => None,
+    /// [`Self::shared_job`] without waiting. A queued exclusive job keeps
+    /// new shared jobs out, so this is `None` while one waits.
+    pub fn try_shared_job(&self) -> Option<SharedJob<'_>> {
+        self.inner.try_shared().map(|hold| SharedJob {
+            hold,
+            _governor: PhantomData,
+        })
+    }
+
+    /// A shared job for a thread that runs inside the scope of `coverage`'s
+    /// shared job. It returns at once, takes no gate state and cannot queue
+    /// behind an exclusive waiter.
+    ///
+    /// # Panics
+    ///
+    /// When `coverage` belongs to another governor.
+    pub fn shared_job_under<'a>(&'a self, coverage: &JobCoverage<'_>) -> SharedJob<'a> {
+        assert!(
+            Arc::ptr_eq(coverage.inner, &self.inner),
+            "a job coverage belongs to one governor"
+        );
+        SharedJob {
+            hold: SharedHold::new(self.inner.clone(), false),
+            _governor: PhantomData,
         }
     }
 
     /// Hold while running a job whose plan serializes decode and render:
-    /// waits for running jobs to finish and keeps new ones out.
-    pub fn exclusive_job(&self) -> RwLockWriteGuard<'_, ()> {
-        self.inner.jobs.write().unwrap_or_else(|e| e.into_inner())
+    /// waits for running jobs to finish and keeps new ones out. Waiters are
+    /// served in arrival order.
+    ///
+    /// # Panics
+    ///
+    /// When the calling thread already holds a shared or exclusive job on
+    /// this governor, since the wait could never end.
+    pub fn exclusive_job(&self) -> ExclusiveJob<'_> {
+        ExclusiveJob {
+            hold: self
+                .inner
+                .acquire_exclusive(None, None)
+                .expect("an unbounded wait has no deadline and no token"),
+            _governor: PhantomData,
+        }
     }
 
-    /// [`Self::exclusive_job`] without waiting.
-    pub fn try_exclusive_job(&self) -> Option<RwLockWriteGuard<'_, ()>> {
-        match self.inner.jobs.try_write() {
-            Ok(guard) => Some(guard),
-            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => None,
+    /// [`Self::exclusive_job`] without waiting, and without jumping a queue
+    /// of waiting exclusive jobs.
+    pub fn try_exclusive_job(&self) -> Option<ExclusiveJob<'_>> {
+        self.inner.try_exclusive().map(|hold| ExclusiveJob {
+            hold,
+            _governor: PhantomData,
+        })
+    }
+
+    /// Whether an exclusive job is queued. A shared holder checks this
+    /// between units of work and yields (see [`UnitGuard::yield_unit`]).
+    pub fn exclusive_waiting(&self) -> bool {
+        !self.inner.lock_gate().queue.is_empty()
+    }
+
+    /// Reserve `request.peak_bytes` for one job before it decodes anything,
+    /// and wait cancellably for the gate. See [`AdmissionPermit`].
+    ///
+    /// The reserve is one atomic step under the accounting lock, so two jobs
+    /// that each saw enough free bytes cannot both spend them. On a
+    /// shortfall: run the relief hooks, take exclusivity, run them again,
+    /// then try again, on every pixel path. Bytes that cannot be relieved
+    /// stay accounted and can force a refusal. Waiting ends with
+    /// [`AdmissionError::Cancelled`] within [`CANCEL_OBSERVE_BOUND`] of the
+    /// token being set and with [`AdmissionError::TimedOut`] after
+    /// [`ADMISSION_TIMEOUT`].
+    pub fn admit(
+        &self,
+        request: AdmissionRequest,
+        cancel: &CancelToken,
+    ) -> Result<AdmissionPermit, AdmissionError> {
+        self.admit_within(
+            request,
+            cancel,
+            Instant::now() + ADMISSION_TIMEOUT,
+            ADMISSION_TIMEOUT,
+        )
+    }
+
+    /// [`Self::admit`] with an explicit deadline. The permit keeps the span
+    /// that was left at the call as its own wait budget for each later unit
+    /// and yield.
+    pub fn admit_with_deadline(
+        &self,
+        request: AdmissionRequest,
+        cancel: &CancelToken,
+        deadline: Instant,
+    ) -> Result<AdmissionPermit, AdmissionError> {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        self.admit_within(request, cancel, deadline, wait)
+    }
+
+    fn admit_within(
+        &self,
+        request: AdmissionRequest,
+        cancel: &CancelToken,
+        deadline: Instant,
+        wait: Duration,
+    ) -> Result<AdmissionPermit, AdmissionError> {
+        if cancel.is_cancelled() {
+            return Err(AdmissionError::Cancelled);
+        }
+        // A job with no bytes still reserves one, so the child budget is
+        // never zero.
+        let peak = request.peak_bytes.max(1);
+        let mut relieved = 0u64;
+        let (lease, escalated, exclusive) = match request.mode {
+            AdmissionMode::Shared => {
+                let mut lease = self.try_reserve(peak).ok();
+                if lease.is_none() {
+                    relieved += self.relieve_pressure();
+                    lease = self.try_reserve(peak).ok();
+                }
+                let mut escalated = false;
+                if lease.is_none() {
+                    let exclusive = self
+                        .inner
+                        .acquire_exclusive(Some(cancel), Some(deadline))
+                        .map_err(WaitEnd::into_error)?;
+                    relieved += self.relieve_pressure();
+                    lease = self.try_reserve(peak).ok();
+                    // A shared job does not keep exclusivity: waiting for
+                    // other jobs' credit while holding it would starve them.
+                    drop(exclusive);
+                    escalated = true;
+                }
+                let lease = match lease {
+                    Some(lease) => lease,
+                    None => self.wait_for_credit(peak, cancel, deadline)?,
+                };
+                (lease, escalated, None)
+            }
+            AdmissionMode::Exclusive => {
+                let exclusive = self
+                    .inner
+                    .acquire_exclusive(Some(cancel), Some(deadline))
+                    .map_err(WaitEnd::into_error)?;
+                let mut lease = self.try_reserve(peak).ok();
+                for _ in 0..2 {
+                    if lease.is_none() {
+                        relieved += self.relieve_pressure();
+                        lease = self.try_reserve(peak).ok();
+                    }
+                }
+                let lease = match lease {
+                    Some(lease) => lease,
+                    None => self.wait_for_credit(peak, cancel, deadline)?,
+                };
+                (lease, true, Some(exclusive))
+            }
+        };
+        let child = MemoryGovernor::new(peak).expect("a clamped peak is never zero");
+        *child
+            .inner
+            .reservation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(lease);
+        Ok(AdmissionPermit {
+            parent: self.clone(),
+            child,
+            mode: request.mode,
+            peak_bytes: peak,
+            relieved_bytes: relieved,
+            escalated,
+            wait,
+            given_back: AtomicU64::new(0),
+            _exclusive: exclusive,
+        })
+    }
+
+    /// Take `peak` bytes of the one budget as a single lease, atomically.
+    fn try_reserve(&self, peak: u64) -> Result<MemoryLease, MemoryError> {
+        let mut state = self
+            .inner
+            .accounting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        admit(
+            &mut state,
+            self.budget_bytes(),
+            MemoryKind::Reserved,
+            peak,
+            None,
+        )?;
+        state.leases_opened = state.leases_opened.saturating_add(1);
+        state.active_leases = state.active_leases.saturating_add(1);
+        state.live_permit_bytes = state.live_permit_bytes.saturating_add(peak);
+        Ok(MemoryLease {
+            governor: self.clone(),
+            kind: MemoryKind::Reserved,
+            bytes: peak,
+            share_bytes: None,
+            active: true,
+        })
+    }
+
+    /// Wait, without holding the gate, for other permits to give back credit.
+    /// Bytes that no permit will return are a refusal at once; a wait that
+    /// only other permits can end is a timeout, never a deadlock.
+    fn wait_for_credit(
+        &self,
+        peak: u64,
+        cancel: &CancelToken,
+        deadline: Instant,
+    ) -> Result<MemoryLease, AdmissionError> {
+        loop {
+            if let Ok(lease) = self.try_reserve(peak) {
+                return Ok(lease);
+            }
+            let refusal = {
+                let state = self
+                    .inner
+                    .accounting
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let held_elsewhere = state.active_bytes.saturating_sub(state.live_permit_bytes);
+                let budget = self.budget_bytes();
+                (peak > budget.saturating_sub(held_elsewhere)).then_some(
+                    MemoryError::BudgetExceeded {
+                        requested_bytes: peak,
+                        active_bytes: state.active_bytes,
+                        budget_bytes: budget,
+                    },
+                )
+            };
+            if let Some(error) = refusal {
+                return Err(AdmissionError::Refused(error));
+            }
+            let gate = self.inner.lock_gate();
+            let (_gate, end) = self.inner.pause(gate, Some(cancel), Some(deadline));
+            if let Some(end) = end {
+                return Err(end.into_error());
+            }
         }
     }
 
@@ -440,6 +693,10 @@ fn admit(
 
 fn give_back(inner: &Inner, kind: MemoryKind, bytes: u64) {
     let mut state = inner.accounting.lock().unwrap_or_else(|e| e.into_inner());
+    give_back_locked(&mut state, kind, bytes);
+}
+
+fn give_back_locked(state: &mut Accounting, kind: MemoryKind, bytes: u64) {
     state.active_bytes = state
         .active_bytes
         .checked_sub(bytes)
@@ -544,6 +801,653 @@ impl MemoryLease {
 impl Drop for MemoryLease {
     fn drop(&mut self) {
         self.return_remaining();
+    }
+}
+
+/// Admission timeout: how long a request waits for the gate and for credit
+/// before it reports [`AdmissionError::TimedOut`]. Ruling P6A-I0c, initial
+/// policy; per-request override is [`MemoryGovernor::admit_with_deadline`].
+pub const ADMISSION_TIMEOUT: Duration = Duration::from_secs(5);
+/// A waiter observes a set [`CancelToken`] within this bound.
+pub const CANCEL_OBSERVE_BOUND: Duration = Duration::from_millis(250);
+/// Longest single sleep of a bounded waiter between token and deadline
+/// checks. It is well inside [`CANCEL_OBSERVE_BOUND`].
+pub const WAIT_SLICE: Duration = Duration::from_millis(50);
+/// Target for one shared unit of work: complete or yield within this long.
+/// A measurement target for increment I1, not a guarantee the gate enforces.
+pub const SHARED_UNIT_TARGET: Duration = Duration::from_secs(1);
+
+/// Why a bounded wait ended without the thing it waited for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitEnd {
+    Cancelled,
+    TimedOut,
+}
+
+impl WaitEnd {
+    fn into_error(self) -> AdmissionError {
+        match self {
+            Self::Cancelled => AdmissionError::Cancelled,
+            Self::TimedOut => AdmissionError::TimedOut,
+        }
+    }
+}
+
+#[derive(Default)]
+struct GateState {
+    /// Shared holds that count against exclusivity.
+    shared: usize,
+    exclusive: bool,
+    /// The thread that took the exclusive hold, to catch a self-wait.
+    owner: Option<ThreadId>,
+    /// Waiting exclusive tickets in arrival order.
+    queue: VecDeque<u64>,
+    next_ticket: u64,
+}
+
+/// The job gate: a mutex and condition variable rather than a std `RwLock`,
+/// which promises no writer preference. Exclusive waiters are served first
+/// in, first out, and new shared units are not admitted while one is queued.
+#[derive(Default)]
+struct Gate {
+    state: Mutex<GateState>,
+    cv: Condvar,
+}
+
+thread_local! {
+    /// Shared holds taken on this thread, by gate. A nested request on the
+    /// same thread is covered by the outer one and never queues.
+    static HELD_SHARED: RefCell<Vec<(usize, u32)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn held_depth(key: usize) -> u32 {
+    HELD_SHARED.with(|held| {
+        held.borrow()
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map_or(0, |(_, depth)| *depth)
+    })
+}
+
+fn held_adjust(key: usize, up: bool) {
+    HELD_SHARED.with(|held| {
+        let mut held = held.borrow_mut();
+        match held.iter().position(|(k, _)| *k == key) {
+            Some(i) if up => held[i].1 += 1,
+            Some(i) => {
+                held[i].1 -= 1;
+                if held[i].1 == 0 {
+                    held.swap_remove(i);
+                }
+            }
+            None if up => held.push((key, 1)),
+            None => {}
+        }
+    });
+}
+
+impl Inner {
+    fn key(self: &Arc<Self>) -> usize {
+        Arc::as_ptr(self) as usize
+    }
+
+    fn lock_gate(&self) -> MutexGuard<'_, GateState> {
+        self.gate.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Sleep on the gate for at most one slice. Cancellation and the
+    /// deadline are checked here, by the waiter, not assumed from the lock.
+    fn pause<'g>(
+        &self,
+        guard: MutexGuard<'g, GateState>,
+        cancel: Option<&CancelToken>,
+        deadline: Option<Instant>,
+    ) -> (MutexGuard<'g, GateState>, Option<WaitEnd>) {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return (guard, Some(WaitEnd::Cancelled));
+        }
+        let slice = match deadline {
+            Some(deadline) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return (guard, Some(WaitEnd::TimedOut));
+                }
+                (deadline - now).min(WAIT_SLICE)
+            }
+            None if cancel.is_some() => WAIT_SLICE,
+            None => {
+                let guard = self.gate.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                return (guard, None);
+            }
+        };
+        let (guard, _) = self
+            .gate
+            .cv
+            .wait_timeout(guard, slice)
+            .unwrap_or_else(|e| e.into_inner());
+        (guard, None)
+    }
+
+    fn acquire_shared(
+        self: &Arc<Self>,
+        cancel: Option<&CancelToken>,
+        deadline: Option<Instant>,
+    ) -> Result<SharedHold, WaitEnd> {
+        let key = self.key();
+        if held_depth(key) > 0 {
+            return Ok(SharedHold::new(self.clone(), false));
+        }
+        let me = std::thread::current().id();
+        let mut state = self.lock_gate();
+        loop {
+            if state.exclusive && state.owner == Some(me) {
+                drop(state);
+                panic!(
+                    "a shared job was requested by the thread that holds the exclusive job on the same governor; the wait could never end"
+                );
+            }
+            if !state.exclusive && state.queue.is_empty() {
+                state.shared += 1;
+                drop(state);
+                return Ok(SharedHold::new(self.clone(), true));
+            }
+            let (next, end) = self.pause(state, cancel, deadline);
+            state = next;
+            if let Some(end) = end {
+                return Err(end);
+            }
+        }
+    }
+
+    fn try_shared(self: &Arc<Self>) -> Option<SharedHold> {
+        if held_depth(self.key()) > 0 {
+            return Some(SharedHold::new(self.clone(), false));
+        }
+        let mut state = self.lock_gate();
+        if state.exclusive || !state.queue.is_empty() {
+            return None;
+        }
+        state.shared += 1;
+        drop(state);
+        Some(SharedHold::new(self.clone(), true))
+    }
+
+    fn acquire_exclusive(
+        self: &Arc<Self>,
+        cancel: Option<&CancelToken>,
+        deadline: Option<Instant>,
+    ) -> Result<ExclusiveHold, WaitEnd> {
+        assert!(
+            held_depth(self.key()) == 0,
+            "the exclusive job was requested by a thread that holds a shared job on the same governor; it would wait for itself"
+        );
+        let me = std::thread::current().id();
+        let mut state = self.lock_gate();
+        if state.exclusive && state.owner == Some(me) {
+            drop(state);
+            panic!(
+                "the exclusive job was requested by the thread that already holds it; it would wait for itself"
+            );
+        }
+        let ticket = state.next_ticket;
+        state.next_ticket += 1;
+        state.queue.push_back(ticket);
+        loop {
+            if state.queue.front() == Some(&ticket) && state.shared == 0 && !state.exclusive {
+                state.queue.pop_front();
+                state.exclusive = true;
+                state.owner = Some(me);
+                return Ok(ExclusiveHold {
+                    inner: self.clone(),
+                });
+            }
+            let (next, end) = self.pause(state, cancel, deadline);
+            state = next;
+            if let Some(end) = end {
+                state.queue.retain(|t| *t != ticket);
+                drop(state);
+                self.gate.cv.notify_all();
+                return Err(end);
+            }
+        }
+    }
+
+    fn try_exclusive(self: &Arc<Self>) -> Option<ExclusiveHold> {
+        if held_depth(self.key()) > 0 {
+            return None;
+        }
+        let mut state = self.lock_gate();
+        if state.exclusive || state.shared > 0 || !state.queue.is_empty() {
+            return None;
+        }
+        state.exclusive = true;
+        state.owner = Some(std::thread::current().id());
+        Some(ExclusiveHold {
+            inner: self.clone(),
+        })
+    }
+}
+
+/// A shared hold on the gate. Not `Send`: the thread-local record of what
+/// this thread holds must be released on the thread that made it.
+struct SharedHold {
+    inner: Arc<Inner>,
+    /// Whether the hold counts against exclusivity. A covered hold does not:
+    /// an outer hold on the same thread, or the thread that spawned this
+    /// one, already does.
+    counted: bool,
+    _not_send: PhantomData<*const ()>,
+}
+
+impl SharedHold {
+    fn new(inner: Arc<Inner>, counted: bool) -> Self {
+        held_adjust(Arc::as_ptr(&inner) as usize, true);
+        Self {
+            inner,
+            counted,
+            _not_send: PhantomData,
+        }
+    }
+}
+
+impl Drop for SharedHold {
+    fn drop(&mut self) {
+        held_adjust(Arc::as_ptr(&self.inner) as usize, false);
+        if self.counted {
+            let mut state = self.inner.lock_gate();
+            state.shared -= 1;
+            drop(state);
+            self.inner.gate.cv.notify_all();
+        }
+    }
+}
+
+/// The exclusive hold on the gate.
+struct ExclusiveHold {
+    inner: Arc<Inner>,
+}
+
+impl Drop for ExclusiveHold {
+    fn drop(&mut self) {
+        let mut state = self.inner.lock_gate();
+        state.exclusive = false;
+        state.owner = None;
+        drop(state);
+        self.inner.gate.cv.notify_all();
+    }
+}
+
+/// A shared job guard from [`MemoryGovernor::shared_job`]. Releases on drop.
+pub struct SharedJob<'a> {
+    hold: SharedHold,
+    _governor: PhantomData<&'a MemoryGovernor>,
+}
+
+impl SharedJob<'_> {
+    /// A token that lets threads spawned inside this guard's scope take the
+    /// shared job without queueing; see [`MemoryGovernor::shared_job_under`].
+    pub fn coverage(&self) -> JobCoverage<'_> {
+        JobCoverage {
+            inner: &self.hold.inner,
+        }
+    }
+}
+
+impl std::fmt::Debug for SharedJob<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedJob")
+            .field("counted", &self.hold.counted)
+            .finish()
+    }
+}
+
+/// An exclusive job guard from [`MemoryGovernor::exclusive_job`]. Releases on
+/// drop.
+pub struct ExclusiveJob<'a> {
+    hold: ExclusiveHold,
+    _governor: PhantomData<&'a MemoryGovernor>,
+}
+
+impl std::fmt::Debug for ExclusiveJob<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let _ = &self.hold;
+        f.debug_struct("ExclusiveJob").finish()
+    }
+}
+
+/// Borrowed from a [`SharedJob`], so it cannot outlive it. It is `Send` and
+/// `Sync`, so scoped threads can carry it.
+#[derive(Clone, Copy)]
+pub struct JobCoverage<'a> {
+    inner: &'a Arc<Inner>,
+}
+
+/// How a request shares the gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdmissionMode {
+    /// Takes the gate shared, one unit of work at a time.
+    Shared,
+    /// Holds the gate exclusively for the permit's whole life.
+    Exclusive,
+}
+
+/// One job's reservation request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdmissionRequest {
+    /// The job's whole peak. This is the only number admission checks.
+    pub peak_bytes: u64,
+    pub mode: AdmissionMode,
+}
+
+/// Why admission did not produce a permit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdmissionError {
+    /// The peak does not fit even after relief, or the bytes in the way are
+    /// retained and will not return.
+    Refused(MemoryError),
+    /// The cancel token was set while waiting.
+    Cancelled,
+    /// The wait outlasted its deadline: the gate or the credit stayed with
+    /// other jobs.
+    TimedOut,
+}
+
+impl std::fmt::Display for AdmissionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(error) => write!(f, "admission refused: {error}"),
+            Self::Cancelled => f.write_str("admission cancelled while waiting"),
+            Self::TimedOut => f.write_str("admission timed out while waiting"),
+        }
+    }
+}
+
+impl std::error::Error for AdmissionError {}
+
+/// One admitted job: its peak is reserved on the parent governor and its
+/// leases are drawn from that reservation.
+///
+/// The permit owns a child [`MemoryGovernor`] whose whole budget is
+/// `peak_bytes`, backed by one [`MemoryKind::Reserved`] lease on the parent.
+/// Callees take [`Self::governor`] and call `try_acquire` as they always did;
+/// their leases consume the reservation and are never counted a second time,
+/// and a lease past it is a refusal, never a silent draw on the parent. The
+/// child's own job gate has no contender, so a callee's `shared_job()` is a
+/// no-op and cannot join a queue on the parent.
+///
+/// When the permit drops, the child is sealed: the parent keeps reserved only
+/// what resident output still holds, and that stays accounted until the
+/// output drops.
+///
+/// A shared permit takes the parent gate per unit of work through
+/// [`Self::unit`]; an exclusive permit holds it for its whole life.
+pub struct AdmissionPermit {
+    parent: MemoryGovernor,
+    child: MemoryGovernor,
+    mode: AdmissionMode,
+    peak_bytes: u64,
+    relieved_bytes: u64,
+    escalated: bool,
+    /// How long each unit and each yield may wait for the gate and for credit.
+    wait: Duration,
+    /// Reserved bytes handed back to the parent while a unit is yielded and
+    /// not yet taken again; the permit's live share is `peak_bytes` less this.
+    given_back: AtomicU64,
+    /// Dropped after the seal in `Drop`, so exclusivity ends last.
+    _exclusive: Option<ExclusiveHold>,
+}
+
+impl std::fmt::Debug for AdmissionPermit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdmissionPermit")
+            .field("mode", &self.mode)
+            .field("peak_bytes", &self.peak_bytes)
+            .field("relieved_bytes", &self.relieved_bytes)
+            .field("escalated", &self.escalated)
+            .finish()
+    }
+}
+
+impl AdmissionPermit {
+    pub fn peak_bytes(&self) -> u64 {
+        self.peak_bytes
+    }
+
+    pub fn mode(&self) -> AdmissionMode {
+        self.mode
+    }
+
+    /// Bytes the relief hooks returned while this permit was admitted.
+    pub fn relieved_bytes(&self) -> u64 {
+        self.relieved_bytes
+    }
+
+    /// Whether admission had to relieve and take exclusivity to fit.
+    pub fn took_exclusivity(&self) -> bool {
+        self.escalated
+    }
+
+    /// The reservation as a governor, for callees that take
+    /// `&MemoryGovernor`. Its budget is this permit's peak.
+    pub fn governor(&self) -> &MemoryGovernor {
+        &self.child
+    }
+
+    /// A child lease drawn from the reservation. It does not count twice, and
+    /// returning it gives the credit back to this permit, not to the parent.
+    pub fn lease(&self, kind: MemoryKind, bytes: u64) -> Result<MemoryLease, MemoryError> {
+        self.child.try_acquire(kind, bytes)
+    }
+
+    /// Whether an exclusive job is queued on the parent.
+    pub fn exclusive_waiting(&self) -> bool {
+        self.parent.exclusive_waiting()
+    }
+
+    /// Begin one unit of work. A shared permit takes the parent gate (and
+    /// waits, cancellably and for at most the permit's wait budget, while an
+    /// exclusive job is queued or running); an exclusive permit already holds
+    /// it. Units should finish or yield within [`SHARED_UNIT_TARGET`].
+    pub fn unit(&self, cancel: &CancelToken) -> Result<UnitGuard<'_>, AdmissionError> {
+        let hold = match self.mode {
+            AdmissionMode::Exclusive => None,
+            AdmissionMode::Shared => Some(
+                self.parent
+                    .inner
+                    .acquire_shared(Some(cancel), Some(Instant::now() + self.wait))
+                    .map_err(WaitEnd::into_error)?,
+            ),
+        };
+        Ok(UnitGuard { permit: self, hold })
+    }
+}
+
+impl Drop for AdmissionPermit {
+    fn drop(&mut self) {
+        let held = {
+            let state = self
+                .child
+                .inner
+                .accounting
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            self.child
+                .inner
+                .budget_bytes
+                .store(state.active_bytes, Ordering::Release);
+            state.active_bytes
+        };
+        {
+            let mut reservation = self
+                .child
+                .inner
+                .reservation
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if held == 0 {
+                reservation.take();
+            } else if let Some(lease) = reservation.as_mut() {
+                lease.shrink_to(held.min(lease.bytes()));
+            }
+        }
+        {
+            let mut state = self
+                .parent
+                .inner
+                .accounting
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let live = self.peak_bytes - self.given_back.load(Ordering::Acquire);
+            state.live_permit_bytes = state.live_permit_bytes.saturating_sub(live);
+        }
+        self.parent.inner.gate.cv.notify_all();
+    }
+}
+
+/// One unit of a shared permit's work, holding the parent gate. Releases on
+/// drop.
+pub struct UnitGuard<'a> {
+    permit: &'a AdmissionPermit,
+    hold: Option<SharedHold>,
+}
+
+impl UnitGuard<'_> {
+    /// Whether an exclusive job is queued; check between units.
+    pub fn exclusive_waiting(&self) -> bool {
+        self.permit.exclusive_waiting()
+    }
+
+    /// If an exclusive job is queued, give the parent back every reserved
+    /// byte no child lease occupies, release the gate, wait for the exclusive
+    /// job to run, take the gate again and reserve back up to the peak.
+    /// Returns whether it yielded. Observes `cancel` at once. The gate and the
+    /// credit are waited for together, for at most the permit's wait budget
+    /// from this call: [`AdmissionError::TimedOut`] if they do not come back
+    /// in time, [`AdmissionError::Cancelled`] if the token is set, and
+    /// [`AdmissionError::Refused`] only when the bytes in the way are held by
+    /// something that will not return them. After an error the gate is
+    /// released and the child leases are intact until dropped.
+    ///
+    /// A unit nested inside another unit on the same thread cannot release
+    /// the gate and returns `false`.
+    pub fn yield_unit(&mut self, cancel: &CancelToken) -> Result<bool, AdmissionError> {
+        if cancel.is_cancelled() {
+            return Err(AdmissionError::Cancelled);
+        }
+        let counted = self.hold.as_ref().is_some_and(|hold| hold.counted);
+        if !counted || !self.permit.exclusive_waiting() {
+            return Ok(false);
+        }
+        let deadline = Instant::now() + self.permit.wait;
+        let permit = self.permit;
+        let parent = &permit.parent.inner;
+        let mut reservation = permit
+            .child
+            .inner
+            .reservation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // Fence the child at what its leases occupy, so nothing new is drawn
+        // while the rest of the reservation is away.
+        let occupied = {
+            let state = permit
+                .child
+                .inner
+                .accounting
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            permit
+                .child
+                .inner
+                .budget_bytes
+                .store(state.active_bytes, Ordering::Release);
+            state.active_bytes
+        };
+        // Give the slack back before the gate, so an exclusive waiter that
+        // gets the gate does not stall on credit that is about to return.
+        if let Some(lease) = reservation.as_mut() {
+            let returned = lease.bytes().saturating_sub(occupied);
+            if returned > 0 {
+                let mut state = parent.accounting.lock().unwrap_or_else(|e| e.into_inner());
+                give_back_locked(&mut state, lease.kind, returned);
+                state.live_permit_bytes = state.live_permit_bytes.saturating_sub(returned);
+                lease.bytes -= returned;
+                permit.given_back.fetch_add(returned, Ordering::AcqRel);
+            }
+        }
+        self.hold = None;
+        parent.gate.cv.notify_all();
+        let hold = parent
+            .acquire_shared(Some(cancel), Some(deadline))
+            .map_err(WaitEnd::into_error)?;
+        // From here an early return drops `hold` with the guard still empty.
+        if let Some(lease) = reservation.as_mut() {
+            permit.reserve_back(lease, cancel, deadline)?;
+        }
+        permit
+            .child
+            .inner
+            .budget_bytes
+            .store(permit.peak_bytes, Ordering::Release);
+        self.hold = Some(hold);
+        Ok(true)
+    }
+}
+
+impl AdmissionPermit {
+    /// Take back the bytes given up for a yield, up to the peak, waiting on
+    /// the remaining deadline. Called with the shared gate held.
+    fn reserve_back(
+        &self,
+        lease: &mut MemoryLease,
+        cancel: &CancelToken,
+        deadline: Instant,
+    ) -> Result<(), AdmissionError> {
+        let inner = &self.parent.inner;
+        loop {
+            let refusal = {
+                let mut state = inner.accounting.lock().unwrap_or_else(|e| e.into_inner());
+                let additional = self.given_back.load(Ordering::Acquire);
+                if additional == 0 {
+                    return Ok(());
+                }
+                match admit(
+                    &mut state,
+                    self.parent.budget_bytes(),
+                    lease.kind,
+                    additional,
+                    None,
+                ) {
+                    Ok(()) => {
+                        state.live_permit_bytes =
+                            state.live_permit_bytes.saturating_add(additional);
+                        lease.bytes += additional;
+                        self.given_back.store(0, Ordering::Release);
+                        return Ok(());
+                    }
+                    Err(_) => {
+                        let held_elsewhere =
+                            state.active_bytes.saturating_sub(state.live_permit_bytes);
+                        let budget = self.parent.budget_bytes();
+                        (self.peak_bytes > budget.saturating_sub(held_elsewhere)).then_some(
+                            MemoryError::BudgetExceeded {
+                                requested_bytes: self.peak_bytes,
+                                active_bytes: state.active_bytes,
+                                budget_bytes: budget,
+                            },
+                        )
+                    }
+                }
+            };
+            if let Some(error) = refusal {
+                return Err(AdmissionError::Refused(error));
+            }
+            let gate = inner.lock_gate();
+            let (_gate, end) = inner.pause(gate, Some(cancel), Some(deadline));
+            if let Some(end) = end {
+                return Err(end.into_error());
+            }
+        }
     }
 }
 

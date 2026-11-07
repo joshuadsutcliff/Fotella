@@ -8,7 +8,7 @@ Opened 2026-11-06 from `3c03adf`. Authority: the Phase 6 plan sections 3.3 to 3.
 | P6A-I0a | closed | commit `6ebb094` on `main`; harness branch `p6a-i0a-spike` at `822600d`; `docs/2026-11-06-phase-6a-print-spike.md` |
 | P6A-I0b | landed | `0a7e917` (publisher), `320ab35` (both export paths), `e17fc64` (fault list, P6-g); also `3ce9c58` (staging grammar, `CancelToken` to core) |
 | P6A-I0 | this commit | contract, this ledger, `docs/asset-register.md` and the vault obligation register; skeleton `e590bf1` on branch `p6a-i0-skeleton`, parent `3c03adf`, not merged to `main` |
-| P6A-I0c | in progress | admission before decode; shape `inferred` until it compiles |
+| P6A-I0c | closed | admission before decode, compiled and gated on `sigmamini`: `cargo test -p fotella-core -p fotella-image -p fotella-edit --locked` exit 0, 579 passed, 0 failed. The `crates/fotella-app/src/edits.rs` call sites (`:239`, `:356`) still use `execute_plan_with`, which admits for them; moving them to `execute_plan_admitted` is the Codex lane's. The plan's gate also names `-p fotella-app`, which that lane carries |
 | P6A-I1 | not started | |
 | P6A-I2a | not started | |
 | P6A-I2b | not started | |

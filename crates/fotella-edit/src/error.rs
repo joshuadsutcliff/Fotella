@@ -107,6 +107,15 @@ pub enum EditError {
     #[error(transparent)]
     Memory(#[from] fotella_core::MemoryError),
 
+    /// A job did not get its turn at the memory gate: the wait timed out or was
+    /// cancelled. This is a wait, not a budget shortfall; the budget itself
+    /// refused nothing.
+    #[error("the job did not get its turn at the memory gate: {reason}")]
+    AdmissionWait {
+        /// What ended the wait, as the admission error reports it.
+        reason: String,
+    },
+
     /// Execution was handed a frame, source or target the accepted plan did
     /// not describe.
     #[error("plan mismatch: {0}")]

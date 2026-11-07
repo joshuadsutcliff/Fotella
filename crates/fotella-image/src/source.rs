@@ -785,8 +785,34 @@ pub fn decode_source_file_governed(
     path: impl AsRef<Path>,
     governor: &MemoryGovernor,
 ) -> Result<DecodedSource> {
-    let path = path.as_ref();
     let _job = governor.shared_job();
+    decode_source_file_leased(path.as_ref(), &|bound| {
+        governor.try_acquire(MemoryKind::Decode, bound)
+    })
+}
+
+/// [`decode_source_file_governed`] under an admission permit. The decode's
+/// lease is drawn from the permit's reservation, so it is not counted a
+/// second time, and a bound past the reservation is a memory refusal. No job
+/// guard is taken: the caller's permit already covers the job, and a decode
+/// beneath it cannot queue behind a waiting exclusive job. The returned
+/// raster keeps its lease, which keeps the reservation accounted on the
+/// permit's governor until the raster drops.
+pub fn decode_source_file_admitted(
+    path: impl AsRef<Path>,
+    permit: &fotella_core::cancel::AdmissionPermit,
+) -> Result<DecodedSource> {
+    decode_source_file_leased(path.as_ref(), &|bound| {
+        permit.lease(MemoryKind::Decode, bound)
+    })
+}
+
+/// The decode shared by the governed and admitted entry points; `lease` takes
+/// the decode bound.
+fn decode_source_file_leased(
+    path: &Path,
+    lease: &dyn Fn(u64) -> std::result::Result<MemoryLease, MemoryError>,
+) -> Result<DecodedSource> {
     let mut file = std::fs::File::open(path).map_err(|e| ImageError::io(path, e))?;
     let file_bytes = file.metadata().map_err(|e| ImageError::io(path, e))?.len();
     if file.bytes_at(0, 4).is_some_and(|h| is_psd(&h)) {
@@ -815,9 +841,7 @@ pub fn decode_source_file_governed(
     };
     let bound =
         source_decode_memory_bound(family, width, height, native, file_bytes).map_err(refuse)?;
-    let lease = governor
-        .try_acquire(MemoryKind::Decode, bound)
-        .map_err(refuse)?;
+    let lease = lease(bound).map_err(refuse)?;
     let bytes = std::fs::read(path).map_err(|e| ImageError::io(path, e))?;
     let mut source = decode_inner(&bytes, path.to_path_buf(), Some(lease))?;
     drop(bytes);
