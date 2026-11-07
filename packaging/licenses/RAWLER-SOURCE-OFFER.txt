@@ -1,0 +1,51 @@
+FOTELLA 1.0.0: SOURCE OFFER FOR THE RAW DECODER LIBRARY (rawler)
+
+Fotella decodes camera RAW files in a separate program, fotella-raw-worker.
+That program links the Rust library "rawler", version 0.8.0 (upstream
+https://github.com/dnglab/dnglab), which is licensed LGPL-2.1. The licence text
+is in LICENSE-LGPL-2.1.txt in this folder. Only fotella-raw-worker links rawler.
+The main fotella program does not.
+
+What you can obtain
+-------------------
+1. The complete corresponding source of fotella-raw-worker. It is the Fotella
+   repository, licensed MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE).
+2. The rawler 0.8.0 source, published on crates.io, pinned by checksum in the
+   repository's Cargo.lock.
+3. The build instructions below, which let you rebuild the worker against a
+   modified copy of rawler.
+
+Where the source is
+-------------------
+Repository: github.com/joshuadsutcliff/Fotella
+Source tag: v1.0.0 (the commit the release artifact was built from)
+
+LIMIT OF THIS OFFER, stated plainly: that repository is PRIVATE today. No public
+URL exists, and the tag above is a private tag that the release step creates. The
+obligation to provide source arises when a copy of the program leaves the
+owner's machines. Release 1.0 does not do that. Before any copy is given to
+another person, this file must be revised to name a public location for the
+source, or the source must be delivered with the copy. Until then the offer
+names the private tag and the build command and nothing more.
+
+How to rebuild the worker against a modified rawler
+---------------------------------------------------
+1. Obtain the Fotella source at the tag above.
+2. Place your modified rawler source in a local directory and point Cargo at it
+   by adding a patch table to the workspace Cargo.toml:
+
+       [patch.crates-io]
+       rawler = { path = "/path/to/your/rawler" }
+
+3. Build the worker. The release scripts run this exact command:
+
+       cargo build --release -p fotella-image --features rawler --bin fotella-raw-worker
+
+   or run the whole release build with:
+
+       bash scripts/build-app.sh --release
+
+4. Put the rebuilt fotella-raw-worker beside fotella, in place of the shipped
+   one. Fotella finds the worker in the same directory as its own executable.
+
+The Rust toolchain version is pinned in rust-toolchain.toml in the repository.

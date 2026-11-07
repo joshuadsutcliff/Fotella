@@ -1,0 +1,58 @@
+FOTELLA 1.0.0: FIRST RUN OF AN UNSIGNED BUILD
+
+This build is not signed by a publisher and is not notarised. Your computer will
+warn you the first time you open it. The steps below get past the warning. Do them
+only for a copy you received directly from the person who built it.
+
+What the build is
+-----------------
+macOS:    The app carries an ad-hoc signature only (needed so Apple silicon will run
+          it). It has no Apple Developer ID and is NOT notarised. Gatekeeper will
+          refuse it at first.
+Windows:  The installer and the program carry no Authenticode signature. Windows
+          SmartScreen will warn about an unrecognised app.
+Linux:    No signature is embedded in the AppImage or the .deb. The system shows no
+          warning, but nothing vouches for the file either.
+
+Check your copy (optional, if you were given a checksum)
+--------------------------------------------------------
+macOS:    shasum -a 256 Fotella-1.0.0-macos-arm64.dmg
+Windows:  Get-FileHash -Algorithm SHA256 Fotella-1.0.0-windows-x86_64.msi
+Linux:    sha256sum Fotella-1.0.0-linux-x86_64.AppImage
+Compare the result with the value you were given. If they differ, do not run it.
+
+macOS (Apple silicon, Mac with an M-series chip)
+------------------------------------------------
+1. Open the .dmg and drag Fotella into the Applications folder.
+2. Open Fotella from Applications. macOS shows a message that it cannot verify
+   the app. Click Done (do not move it to the Bin).
+3. Open System Settings, then Privacy & Security. Scroll to the Security section.
+   You will see a line saying Fotella was blocked. Click Open Anyway and enter
+   your password. Then open Fotella again and click Open.
+   On macOS 14 and earlier, Control-click the app, choose Open, then click Open
+   in the dialog. On macOS 15 and later that shortcut no longer works; use the
+   System Settings step.
+Alternative from Terminal, which clears the download mark on the app:
+       xattr -dr com.apple.quarantine /Applications/Fotella.app
+You do this once per installed copy.
+
+Windows
+-------
+1. Run the .msi. It installs for the current user under
+   %LOCALAPPDATA%\Programs\Fotella and does not ask for administrator rights.
+2. If SmartScreen shows "Windows protected your PC", click More info, then
+   click Run anyway.
+3. Open Fotella from the Start Menu. Uninstalling keeps your photos, catalog and
+   settings.
+
+Linux
+-----
+AppImage:  chmod +x Fotella-1.0.0-linux-x86_64.AppImage
+           then run it. If your system lacks FUSE 2, run it with:
+           ./Fotella-1.0.0-linux-x86_64.AppImage --appimage-extract-and-run
+.deb:      sudo dpkg -i fotella_1.0.0_amd64.deb
+
+Licences
+--------
+The licence and notice files for this build sit beside this file or in the
+Licenses folder of the install. Fotella itself is MIT OR Apache-2.0.

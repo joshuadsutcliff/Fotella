@@ -1,0 +1,31 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Fotella
+Source: github.com/joshuadsutcliff/Fotella (private repository; see RAWLER-SOURCE-OFFER.txt)
+
+Files: *
+Copyright: 2026 The fotella contributors
+License: MIT or Apache-2.0
+ Fotella is licensed under either of the MIT licence or the Apache licence,
+ version 2.0, at your option. The full texts are in LICENSE-MIT and
+ LICENSE-APACHE in this directory.
+
+Files: fotella-raw-worker (binary only)
+Copyright: 2026 The fotella contributors; rawler authors
+License: LGPL-2.1
+ The fotella-raw-worker executable statically links the rawler library
+ version 0.8.0 (LGPL-2.1). The full text is in LICENSE-LGPL-2.1.txt in this
+ directory. Corresponding source and rebuild instructions are described in
+ RAWLER-SOURCE-OFFER.txt.
+
+Files: embedded Liberation 2.1.5 font faces (compiled into fotella)
+Copyright: 2012 Red Hat, Inc.
+License: OFL-1.1
+ The full text and copyright notice are in LICENSE-Liberation-OFL-1.1.txt in
+ this directory.
+
+Files: statically linked Rust crates
+Copyright: their respective authors
+License: various
+ The name, version, licence expression and repository of every linked crate
+ are listed in THIRD-PARTY-CRATE-NOTICES.txt in this directory. Elections for
+ crates offering a choice of licence are recorded in THIRD-PARTY-NOTICES.md.

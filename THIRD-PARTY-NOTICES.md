@@ -87,3 +87,47 @@ Contract section 16 of `docs/2026-11-03-phase-3-import-journal-and-importstate-c
 | Tool | Version | Licence | Use |
 |---|---|---|---|
 | cargo-deny | 0.20.2 | MIT OR Apache-2.0 | Licence and bans policy (`deny.toml`), as recorded in the `deny.toml` header |
+
+## PHASE 7 RELEASE ADDITIONS
+
+Added for the 1.0 unsigned three-OS release (P7-I1). These rows record dispositions
+for files that ship inside the release artifacts but were not in the earlier notice
+set. Full record and gate status: `docs/releases/1.0-rights-record.md`. [kiro 2026-11-06]
+
+### Licence elections (licence-gates gate 8)
+
+Three dependencies offer an OR expression. The election for each, to be carried in
+the generated all-crates notice bundle:
+
+| Crate | Version | Expression (Cargo.lock) | Elected | Reason |
+|---|---|---|---|---|
+| `self_cell` | per `Cargo.lock:5041` | `Apache-2.0 OR GPL-2.0-only` | `Apache-2.0` | permissive election; avoids GPL |
+| `r-efi` | per `Cargo.lock:4543,4549` | `MIT OR Apache-2.0 OR LGPL-2.1-or-later` | `MIT` | permissive, shortest notice |
+| `bytemuck` | per `Cargo.lock:702` | `MIT OR Apache-2.0 OR Zlib` | `MIT` | permissive, shortest notice |
+
+### `rawler` (LGPL-2.1), isolated to `fotella-raw-worker`
+
+| Crate | Version | Licence | Use | Obligation shipped |
+|---|---|---|---|---|
+| `rawler` | `=0.8.0` | `LGPL-2.1-only` (deprecated SPDX id; evaluated as LGPL-2.1-only) | RAW decode engine linked only into the `fotella-raw-worker` binary (`crates/fotella-image/Cargo.toml:41,53-57`) | `LICENSE-LGPL-2.1.txt` and `RAWLER-SOURCE-OFFER.txt` ship in every artifact. The offer names rawler `0.8.0`, the worker's source tag and the build command so a recipient can rebuild the worker against a modified rawler. The repo is PRIVATE today, so the offer cannot point at a public URL yet. The relink position for a statically linked Rust binary is counsel's beyond personal-tier use (rights record, OPEN). |
+
+### Embedded fonts: Liberation 2.1.5
+
+| Source | Version | Files | Licence | Obligation shipped |
+|---|---|---|---|---|
+| Liberation fonts | 2.1.5 | `LiberationSans-Regular.ttf`, `LiberationSans-Bold.ttf`, `LiberationMono-Regular.ttf`, `LiberationMono-Bold.ttf`, embedded via `include_bytes!` at `crates/fotella-edit/src/text.rs:44-58` from `crates/fotella-edit/assets/fonts/liberation-2.1.5/` | SIL OFL-1.1 (`LICENSE` in that directory) | `LICENSE-Liberation-OFL-1.1.txt` and the copyright lines ship in every artifact (OFL-1.1 condition 2). The Reserved Font Name requirement is preserved: the shipped faces are the unmodified originals and are not renamed. |
+
+### `Iced-Icons.ttf` (OPEN)
+
+`iced_graphics-0.14.0/src/text.rs:123` always embeds `Iced-Icons.ttf`; the crate ships
+no licence file for it. Its licence and copyright are **unread**. To read at the iced
+0.14.0 tag and record before release (rights record, OPEN).
+
+### Generated crate notices and the oracle tool [kiro 2026-11-06]
+
+`packaging/licenses/THIRD-PARTY-CRATE-NOTICES.txt` lists name, version, licence
+expression and repository for every non-workspace crate in the shipped dependency
+closure (538 packages on 2026-11-06). It ships in every artifact. The test-only
+rasteriser `pypdfium2` 5.15.0 (pdfium 159.0.8146.0, `BSD-3-Clause, Apache-2.0,
+dependency licenses`) is installed on test hosts, never enters the build, and ships
+in no artifact.
