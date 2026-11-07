@@ -243,9 +243,12 @@ pub(super) mod tests {
             Some(&b"fotella"[..]),
             "the bytes are in the Trash"
         );
+        // The home volume uses `.Trash`; other volumes use `.Trashes/<uid>`.
         assert!(
-            landed.components().any(|c| c.as_os_str() == ".Trash"),
-            "{} is in a .Trash",
+            landed
+                .components()
+                .any(|c| c.as_os_str() == ".Trash" || c.as_os_str() == ".Trashes"),
+            "{} is in a .Trash or .Trashes",
             landed.display()
         );
         assert_eq!(

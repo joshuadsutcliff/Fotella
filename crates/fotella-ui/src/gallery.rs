@@ -75,6 +75,8 @@ use crate::metadata::{MetaFilter, MetadataStore, PhotoMeta};
 use crate::metrics::{Metrics, DEFAULT_WINDOW};
 use crate::photo_grid::{CellSource, HeaderAction, Press, SectionHeader, Thumb, Tile, Visible};
 use crate::prefs::Presentation;
+#[doc(hidden)]
+pub use viewport::{ScaleMode, Viewport, RELATIVE_MAX, RELATIVE_MIN};
 
 mod albums;
 mod clipboard;
@@ -85,6 +87,7 @@ mod meta;
 mod properties;
 mod settings_panel;
 mod shell;
+mod viewport;
 
 const GRID_ID: &str = "gallery-grid";
 /// The library toolbar's search field, so a shortcut can focus it.
@@ -126,6 +129,7 @@ fn stage_log() -> bool {
 /// frame would be, so the photo does not shrink while a slider is held.
 /// The fit itself never scales above 1.0, so a settled frame sizes exactly
 /// as it always has.
+#[cfg(test)]
 pub(crate) fn stage_fit(room: (f32, f32), frame: (u32, u32), edges: (u32, u32)) -> (f32, f32) {
     let (rendered, settled) = edges;
     let up = if rendered > 0 && rendered < settled {
@@ -139,6 +143,20 @@ pub(crate) fn stage_fit(room: (f32, f32), frame: (u32, u32), edges: (u32, u32)) 
         .clamp(0.01, 1.0);
     (nw * s, nh * s)
 }
+/// The frame `stage_fit` sizes: `frame` as the settled render would have it,
+/// as floats. A frame rendered smaller than settled (a drag frame) is scaled
+/// up by the same factor `stage_fit` uses, so a viewport laid out over it
+/// shows the same size.
+pub(crate) fn settled_frame(frame: (u32, u32), edges: (u32, u32)) -> (f32, f32) {
+    let (rendered, settled) = edges;
+    let up = if rendered > 0 && rendered < settled {
+        settled as f32 / rendered as f32
+    } else {
+        1.0
+    };
+    (frame.0 as f32 * up, frame.1 as f32 * up)
+}
+
 /// Rows beyond the viewport, each side, that are prefetched and kept.
 const PREFETCH_ROWS: usize = 3;
 /// Decoded thumbnails held at once. Beyond this, the ones furthest from the
@@ -705,6 +723,11 @@ impl Harness {
         let _ = self.g.update(Message::CropApply);
     }
 
+    /// Auto Contrast through the same message the control sends.
+    pub fn auto_contrast(&mut self) {
+        let _ = self.g.update(Message::AutoContrast);
+    }
+
     /// Undo one edit through the same command the Edit menu sends.
     pub fn undo_edit(&mut self) {
         let _ = self.g.update(Message::Undo);
@@ -857,8 +880,8 @@ impl Harness {
                 .g
                 .update(Message::Rendered(serial, Some(Arc::new(render))));
             let lb = self.g.lightbox.as_ref().ok_or("the lightbox closed")?;
-            self.proxy = lb.base.as_ref().and_then(|base| {
-                let edge = self.g.proxy_edge(base);
+            self.proxy = self.g.render_source(lb).and_then(|base| {
+                let edge = self.g.proxy_edge(&base);
                 lb.proxies
                     .iter()
                     .find(|p| p.width.max(p.height) == edge)
@@ -1109,6 +1132,249 @@ impl Harness {
             .as_ref()
             .and_then(|lb| lb.image.as_ref())
             .is_some_and(Result::is_ok)
+    }
+
+    /// The names of the Edit screen's controls, as the screen draws them.
+    pub fn edit_control_names(&self) -> Vec<&'static str> {
+        self.g
+            .lightbox
+            .as_ref()
+            .map(|lb| self.g.edit_controls(lb).iter().map(|c| c.name).collect())
+            .unwrap_or_default()
+    }
+
+    /// Set the window's size through the message the window's resize event
+    /// sends, so the stage's room is the same in every test.
+    pub fn set_window(&mut self, width: f32, height: f32) {
+        let _ = self.g.update(Message::Resized(Size::new(width, height)));
+    }
+
+    /// Set the window's scale factor through the message the window's
+    /// scale-factor event sends.
+    pub fn set_scale_factor(&mut self, scale_factor: f32) {
+        let _ = self.g.update(Message::ScaleFactor(scale_factor));
+    }
+
+    /// The room the stage gives the photo, logical width and height.
+    pub fn stage_room(&self) -> (f32, f32) {
+        self.g.stage_room()
+    }
+
+    /// The viewport of the open photo.
+    pub fn viewport(&self) -> Option<Viewport> {
+        self.g.lightbox.as_ref().map(|lb| lb.viewport)
+    }
+
+    /// The size the stage shows the frame at, in logical points, and where the
+    /// frame's top left lies in the room, once a frame is on the stage.
+    pub fn stage_layout(&self) -> Option<((f32, f32), (f32, f32))> {
+        self.g.stage_layout().map(|l| (l.shown, l.origin))
+    }
+
+    /// Press a scale mode control: Fit, Fill or 1:1.
+    pub fn set_mode(&mut self, mode: ScaleMode) {
+        let _ = self.g.update(Message::ViewMode(mode));
+    }
+
+    /// Move the zoom slider to the relative scale `relative`.
+    pub fn set_relative(&mut self, relative: f32) {
+        let _ = self.g.update(Message::ViewRelative(relative));
+    }
+
+    /// The pointer moves to the box point `p` over the stage with no pointer
+    /// tool armed, as the stage's mouse area reports it: measured from the
+    /// top left of the box that wraps the visible frame.
+    pub fn view_move_to(&mut self, p: (f32, f32)) {
+        if let Some(layout) = self.g.stage_layout() {
+            let r = layout.room_point(p);
+            let _ = self.g.update(Message::ViewDrag(r.0, r.1));
+        }
+    }
+
+    /// Press the mouse over the stage with no pointer tool armed.
+    pub fn view_press(&mut self) {
+        let _ = self.g.update(Message::ViewGrab(true));
+    }
+
+    /// Release the mouse over the stage with no pointer tool armed.
+    pub fn view_release(&mut self) {
+        let _ = self.g.update(Message::ViewGrab(false));
+    }
+
+    /// The box that wraps the visible frame in the room: its top left and
+    /// size, the origin the stage's box points are measured from.
+    pub fn stage_box(&self) -> Option<((f32, f32), (f32, f32))> {
+        self.g.stage_layout().map(|l| l.visible())
+    }
+
+    /// Drag the photo by `(dx, dy)` logical points from the middle of the
+    /// box: pointer over, press, move, release.
+    pub fn pan(&mut self, dx: f32, dy: f32) {
+        let Some((_, size)) = self.stage_box() else {
+            return;
+        };
+        let from = (size.0 / 2.0, size.1 / 2.0);
+        self.view_move_to(from);
+        self.view_press();
+        self.view_move_to((from.0 + dx, from.1 + dy));
+        self.view_release();
+    }
+
+    /// Turn the wheel `lines` over the box point `at`: the pointer moves
+    /// there (the `ViewDrag` the stage's mouse area sends) and the wheel
+    /// message follows.
+    pub fn wheel_at(&mut self, at: (f32, f32), lines: f32) {
+        self.view_move_to(at);
+        let _ = self.g.update(Message::ViewWheel(lines));
+    }
+
+    /// Read the open photo's header facts inline, as the Edit screen's
+    /// background read does when a photo opens.
+    pub fn read_facts(&mut self) {
+        let Some(index) = self.g.lightbox.as_ref().map(|lb| lb.index) else {
+            return;
+        };
+        let path = self.g.config.entries[index].path.clone();
+        let meta = std::fs::metadata(&path).ok();
+        let facts = Facts {
+            info: self.g.config.loader.info(&path),
+            bytes: meta.as_ref().map(std::fs::Metadata::len),
+            modified: meta.and_then(|m| m.modified().ok()),
+        };
+        let _ = self.g.update(Message::Facts(index, Arc::new(facts)));
+    }
+
+    /// Finish the source-size load a zoom asked for, inline, through the
+    /// loader the lightbox uses. The harness drops the task a viewport message
+    /// returns, so the load it started is left marked in flight: this runs it
+    /// and delivers the answer. `true` when a load ran.
+    pub fn load_detail(&mut self) -> bool {
+        let Some((serial, index, edge)) = self.g.lightbox.as_ref().and_then(|lb| {
+            (lb.detail == Detail::Loading).then(|| (lb.serial, lb.index, self.g.source_long(lb)))
+        }) else {
+            return false;
+        };
+        let path = self.g.config.entries[index].path.clone();
+        let loaded = self.g.config.loader.load(&path, edge);
+        let _ = self.g.update(Message::Detail(serial, Arc::new(loaded)));
+        true
+    }
+
+    /// The long edge of the decoded photo the lightbox renders from: the
+    /// source-size pixels while the zoom holds them, else the fit base.
+    pub fn base_long_edge(&self) -> Option<u32> {
+        let lb = self.g.lightbox.as_ref()?;
+        let source = self.g.render_source(lb)?;
+        Some(source.width.max(source.height))
+    }
+
+    /// The long edge of the photo's source pixels, as far as the Edit screen
+    /// knows it: the header's size once read, else what the base holds.
+    pub fn source_long_edge(&self) -> Option<u32> {
+        let lb = self.g.lightbox.as_ref()?;
+        Some(self.g.source_long(lb))
+    }
+
+    /// The long edge of the settled proxy the last render used.
+    pub fn settled_edge(&self) -> Option<u32> {
+        self.g
+            .lightbox
+            .as_ref()
+            .filter(|lb| lb.image.is_some())
+            .map(|lb| lb.image_edges.1)
+    }
+
+    /// Drag a crop from the box point `from` to `to` and apply it. The tool
+    /// opens first if it is not open; the pointer is read through the same
+    /// function the stage's mouse areas use, so a zoomed or panned view
+    /// stores what the pointer is over. A press near a corner of the working
+    /// rectangle moves that corner; the stage must show the frame the tool
+    /// draws over (`flush_render` after opening it).
+    pub fn drag_crop_at_stage(&mut self, from: (f32, f32), to: (f32, f32)) {
+        if self.g.lightbox.as_ref().is_some_and(|lb| lb.crop.is_none()) {
+            let _ = self.g.update(Message::CropTool(true));
+        }
+        self.hover_at_stage(from);
+        let _ = self.g.update(Message::CropPress);
+        self.hover_at_stage(to);
+        let _ = self.g.update(Message::CropRelease);
+        let _ = self.g.update(Message::CropApply);
+    }
+
+    /// Point at the box point `at` and place the pending text there, through
+    /// the same hover function the stage uses.
+    pub fn place_text_at_stage(&mut self, at: (f32, f32)) {
+        self.hover_at_stage(at);
+        self.click_text();
+    }
+
+    /// Click the stage with the text tool armed, wherever the pointer last
+    /// was: the `TextPlace` the stage sends on a press.
+    pub fn click_text(&mut self) {
+        let _ = self.g.update(Message::TextPlace);
+    }
+
+    /// Open the red-eye tool and drag a region between two box points, the
+    /// messages the stage sends: hover, press, hover, release.
+    pub fn drag_red_eye_at_stage(&mut self, from: (f32, f32), to: (f32, f32)) {
+        if !self.g.lightbox.as_ref().is_some_and(|lb| lb.red_eye) {
+            let _ = self.g.update(Message::RedEyeTool(true));
+        }
+        self.hover_at_stage(from);
+        let _ = self.g.update(Message::RedEyePress);
+        self.hover_at_stage(to);
+        let _ = self.g.update(Message::RedEyeRelease);
+    }
+
+    /// Arm the neutral picker and click the box point `at`, the messages the
+    /// stage sends. The colour the picker sampled, if it ran.
+    pub fn pick_neutral_at_stage(&mut self, at: (f32, f32)) -> Option<[u8; 3]> {
+        let _ = self.g.update(Message::NeutralPick(true));
+        self.hover_at_stage(at);
+        let _ = self.g.update(Message::StageClick);
+        self.g.lightbox.as_ref().and_then(|lb| lb.sampled)
+    }
+
+    /// Point at the box point `at` and report the frame fraction the pointer
+    /// is over, as the stage's hover stored it.
+    pub fn hover_fraction_at_stage(&mut self, at: (f32, f32)) -> Option<(f32, f32)> {
+        self.hover_at_stage(at);
+        self.g.lightbox.as_ref().and_then(|lb| lb.hover)
+    }
+
+    /// The frame fraction the pointer is over now.
+    pub fn hover_fraction(&self) -> Option<(f32, f32)> {
+        self.g.lightbox.as_ref().and_then(|lb| lb.hover)
+    }
+
+    /// The hover the stage would send for the box point `at`.
+    fn hover_at_stage(&mut self, at: (f32, f32)) {
+        if let Some(layout) = self.g.stage_layout() {
+            let _ = self
+                .g
+                .update(edit_screen::stage_hover(&layout, layout.room_point(at)));
+        }
+    }
+
+    /// A render is in flight: a message started one, and `flush_render` has
+    /// not delivered it.
+    pub fn render_in_flight(&self) -> bool {
+        self.g.lightbox.as_ref().is_some_and(|lb| lb.rendering)
+    }
+
+    /// The long edge a render started now would use for the stage.
+    pub fn requested_edge(&self) -> Option<u32> {
+        let lb = self.g.lightbox.as_ref()?;
+        let source = self.g.render_source(lb)?;
+        Some(self.g.proxy_edge(&source))
+    }
+
+    /// Whether the source-size pixels are held now.
+    pub fn detail_held(&self) -> bool {
+        self.g
+            .lightbox
+            .as_ref()
+            .is_some_and(|lb| lb.detail_px.is_some())
     }
 
     /// The lightbox's status line.
@@ -1403,6 +1669,16 @@ struct Lightbox {
     retouch_opacity: f32,
     /// The pointer over the photo, as fractions of its shown size.
     hover: Option<(f32, f32)>,
+    /// Where the stage looks at the frame: scale mode, zoom and pan.
+    viewport: Viewport,
+    /// A pan drag in progress: the frame fraction held under the pointer.
+    view_grab: Option<(f32, f32)>,
+    /// The source-size load for a zoomed view: asked for and not back yet, or
+    /// answered (Ok or refused) so it is not asked for again until the view
+    /// returns to the fit.
+    detail: Detail,
+    /// The source-size pixels while the viewport wants them, else `None`.
+    detail_px: Option<DetailPixels>,
     /// The colour the neutral picker last sampled.
     sampled: Option<[u8; 3]>,
     /// An edit was saved while this photo was open, so its grid thumbnail is
@@ -1606,6 +1882,31 @@ struct Facts {
     modified: Option<SystemTime>,
 }
 
+/// The status line while the source-size photo loads for a zoom.
+const DETAIL_NOTE: &str = "Loading the photo at full size";
+
+/// Where the source-size load of the lightbox's photo stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Detail {
+    /// Not asked for.
+    Idle,
+    /// A load is in flight.
+    Loading,
+    /// Answered, loaded or refused; the zoomed view uses the detail pixels if
+    /// they were kept, else enlarges what `base` holds.
+    Done,
+}
+
+/// The photo at its source size, held for a zoom that needs more pixels than
+/// the fit `base` holds, with the governor lease for those bytes when the
+/// application has a governor. `base` itself never changes, so what an edit
+/// reads from it does not depend on a zoom visit.
+struct DetailPixels {
+    px: Arc<Decoded>,
+    /// Returns the bytes to the governor when the detail pixels drop.
+    _lease: Option<fotella_core::MemoryLease>,
+}
+
 /// One of the Focal B&W or Soft Focus shape sliders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FocalField {
@@ -1689,6 +1990,20 @@ enum Message {
     NeutralPick(bool),
     /// The pointer moved over the photo, as fractions of its shown size.
     Hover(f32, f32),
+    /// The viewport's scale mode changed (Fit, Fill or 1:1).
+    ViewMode(ScaleMode),
+    /// The viewport's relative scale changed (the zoom slider).
+    ViewRelative(f32),
+    /// The pointer moved over the photo while no pointer tool is armed, at
+    /// this room point: it tracks the pointer for the wheel, and carries a
+    /// pan drag when one is held.
+    ViewDrag(f32, f32),
+    /// A pan drag began (true) or ended (false) at the last tracked pointer.
+    ViewGrab(bool),
+    /// The wheel turned this many lines over the photo: zoom about the pointer.
+    ViewWheel(f32),
+    /// The photo at source size finished loading for the lightbox serial.
+    Detail(u64, Arc<Result<Decoded, String>>),
     /// The photo was clicked while the neutral picker was armed.
     StageClick,
     /// Auto Contrast: analyse the kept pixels and store a levels stretch.
@@ -3641,6 +3956,124 @@ impl Gallery {
                 }
                 self.retouch_hover()
             }
+            Message::ViewMode(mode) => {
+                if let Some(lb) = self.lightbox.as_mut() {
+                    lb.viewport.set_mode(mode);
+                }
+                self.view_changed()
+            }
+            Message::ViewRelative(relative) => {
+                if let Some(lb) = self.lightbox.as_mut() {
+                    lb.viewport.set_relative(relative);
+                }
+                self.view_changed()
+            }
+            Message::ViewDrag(x, y) => {
+                if let Some(layout) = self.stage_layout() {
+                    if let Some(lb) = self.lightbox.as_mut() {
+                        match lb.view_grab {
+                            Some(held) => {
+                                let at = layout.project(held);
+                                lb.viewport.pan_by((x - at.0, y - at.1), &layout);
+                                lb.hover = Some(held);
+                            }
+                            None => lb.hover = Some(layout.unproject((x, y))),
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::ViewGrab(on) => {
+                if let Some(lb) = self.lightbox.as_mut() {
+                    lb.view_grab = lb.hover.filter(|_| on);
+                }
+                Task::none()
+            }
+            Message::ViewWheel(lines) => {
+                let Some(layout) = self.stage_layout() else {
+                    return Task::none();
+                };
+                let hover = self.lightbox.as_ref().and_then(|lb| lb.hover);
+                let at = hover.map_or((layout.room.0 / 2.0, layout.room.1 / 2.0), |h| {
+                    layout.project(h)
+                });
+                let task = self.zoom_at(at, viewport::WHEEL_STEP.powf(lines));
+                // The pointer has not moved but the frame under it has: the
+                // zoom (and a clamped centre) changed which fraction lies
+                // under it, so the next tool click must read the new one.
+                if hover.is_some() {
+                    if let Some(now) = self.stage_layout() {
+                        if let Some(lb) = self.lightbox.as_mut() {
+                            lb.hover = Some(now.unproject(at));
+                        }
+                    }
+                }
+                task
+            }
+            Message::Detail(serial, r) => {
+                // A load that lands after the view went back to the fit is not
+                // wanted: nothing is kept, and a later zoom asks again.
+                let wanted = self.lightbox.as_ref().is_some_and(|lb| lb.serial == serial)
+                    && self.detail_wanted();
+                let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.serial == serial) else {
+                    return Task::none();
+                };
+                lb.detail = Detail::Done;
+                // The note is the status only while nothing replaced it.
+                let ours = lb.status.is_empty() || lb.status.starts_with(DETAIL_NOTE);
+                let had_note = lb.status.starts_with(DETAIL_NOTE);
+                match Arc::unwrap_or_clone(r) {
+                    Ok(_) if !wanted => {
+                        lb.detail = Detail::Idle;
+                        if had_note {
+                            lb.status = String::new();
+                        }
+                        Task::none()
+                    }
+                    Ok(d) => {
+                        // The pixels are held against the application's
+                        // governor; refused, they are not kept at all.
+                        let lease = match self.display.as_ref().map(|d| d.governor()) {
+                            Some(g) => g
+                                .try_acquire(
+                                    fotella_core::MemoryKind::CpuPixels,
+                                    d.rgba.len() as u64,
+                                )
+                                .map(Some),
+                            None => Ok(None),
+                        };
+                        match lease {
+                            Ok(lease) => {
+                                lb.detail_px = Some(DetailPixels {
+                                    px: Arc::new(d),
+                                    _lease: lease,
+                                });
+                                lb.proxies.clear();
+                                if had_note {
+                                    lb.status = String::new();
+                                }
+                                self.render()
+                            }
+                            Err(e) => {
+                                if ours {
+                                    lb.status = format!(
+                                        "Could not hold the photo at full size ({e}); the zoom shows enlarged preview pixels"
+                                    );
+                                }
+                                Task::none()
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        if ours {
+                            lb.status = format!(
+                                "Could not load the photo at full size ({e}); the zoom shows enlarged preview pixels"
+                            );
+                        }
+                        Task::none()
+                    }
+                }
+            }
             Message::StageClick => self.pick_neutral(),
             Message::AutoContrast => self.auto_contrast(),
             Message::AutoColor => self.auto_colour(),
@@ -4198,13 +4631,15 @@ impl Gallery {
                     self.settle = SETTLE_FRAMES;
                 }
                 // A move to another display can change the scale factor.
-                window::latest()
+                let scale = window::latest()
                     .and_then(window::scale_factor)
-                    .map(Message::ScaleFactor)
+                    .map(Message::ScaleFactor);
+                Task::batch([self.view_resized(), scale])
             }
             Message::ScaleFactor(sf) => {
                 if sf != self.metrics.scale_factor {
                     self.metrics = Metrics::new(self.window, sf);
+                    return self.view_resized();
                 }
                 Task::none()
             }
@@ -4629,23 +5064,217 @@ impl Gallery {
     /// steps of 64 so a small resize does not rebuild the proxy. Never more
     /// than `base` itself.
     fn proxy_edge(&self, base: &Decoded) -> u32 {
+        self.wanted_edge(base).min(base.width.max(base.height))
+    }
+
+    /// The long edge the stage would like the proxy at, before `base` caps
+    /// it: [`Gallery::proxy_edge`]'s fit, times the zoom the viewport asks.
+    fn wanted_edge(&self, base: &Decoded) -> u32 {
         let (w, h) = self.stage_room();
         let (bw, bh) = (base.width.max(1) as f32, base.height.max(1) as f32);
-        let fit = (w / bw).min(h / bh) * bw.max(bh) * self.metrics.scale_factor;
-        let edge = ((fit / 64.0).ceil() * 64.0).max(PROXY_MIN_EDGE as f32) as u32;
-        edge.min(base.width.max(base.height))
+        let fit =
+            (w / bw).min(h / bh) * bw.max(bh) * self.metrics.scale_factor * self.zoom_factor();
+        ((fit / 64.0).ceil() * 64.0).max(PROXY_MIN_EDGE as f32) as u32
+    }
+
+    /// How many times larger than the Fit view the viewport shows the frame,
+    /// never below 1.0. The default viewport is exactly 1.0.
+    fn zoom_factor(&self) -> f32 {
+        let Some(lb) = self
+            .lightbox
+            .as_ref()
+            .filter(|lb| !lb.viewport.is_default())
+        else {
+            return 1.0;
+        };
+        let Some(space) = self.stage_space(lb) else {
+            return 1.0;
+        };
+        let fit = Viewport::default().layout_in(&space).shown.0;
+        let now = lb.viewport.layout_in(&space).shown.0;
+        if fit > 0.0 {
+            (now / fit).max(1.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// The long edge of the photo's source pixels: its header's size when
+    /// the Edit screen has read it, never less than what `base` holds.
+    fn source_long(&self, lb: &Lightbox) -> u32 {
+        let have = lb.base.as_ref().map_or(0, |b| b.width.max(b.height));
+        let header = self
+            .facts
+            .as_ref()
+            .filter(|(i, _)| *i == lb.index)
+            .and_then(|(_, f)| f.info.dimensions)
+            .map_or(0, |(w, h)| w.max(h));
+        header.max(have)
+    }
+
+    /// What the viewport lays out: the room, the frame on the stage, the
+    /// window's scale factor and the source pixels per frame pixel.
+    fn stage_space(&self, lb: &Lightbox) -> Option<viewport::Space> {
+        let (t, edges) = match (&lb.image, &self.slots[lb.index]) {
+            (Some(Ok(t)), _) => (t, lb.image_edges),
+            (None, Slot::Ready(t)) => (t, (0, 0)),
+            _ => return None,
+        };
+        let mut space = viewport::Space {
+            room: self.stage_room(),
+            frame: settled_frame((t.width, t.height), edges),
+            scale_factor: self.metrics.scale_factor,
+            px_ratio: 1.0,
+        };
+        if edges.1 > 0 {
+            space.px_ratio = (self.source_long(lb) as f32 / edges.1 as f32).max(1.0);
+        }
+        Some(space)
+    }
+
+    /// Where the viewport puts the frame on the stage now.
+    fn stage_layout(&self) -> Option<viewport::Layout> {
+        let lb = self.lightbox.as_ref()?;
+        Some(lb.viewport.layout_in(&self.stage_space(lb)?))
+    }
+
+    /// After the viewport's scale changed: render again if the stage now
+    /// wants another proxy size, and ask for the source-size photo if the
+    /// zoom needs more pixels than `base` holds. A view that no longer needs
+    /// them gives the source-size pixels (and their lease) back and renders
+    /// from `base` again.
+    fn view_changed(&mut self) -> Task<Message> {
+        let wanted = self.detail_wanted();
+        let Some(lb) = self.lightbox.as_mut() else {
+            return Task::none();
+        };
+        let mut dropped = false;
+        if !wanted && lb.detail == Detail::Done {
+            lb.detail = Detail::Idle;
+            dropped = lb.detail_px.take().is_some();
+            if dropped {
+                lb.proxies.clear();
+            }
+        }
+        let Some(lb) = self.lightbox.as_ref() else {
+            return Task::none();
+        };
+        let Some(source) = self.render_source(lb) else {
+            return Task::none();
+        };
+        let render =
+            if lb.image.is_some() && (dropped || self.proxy_edge(&source) != lb.image_edges.1) {
+                self.render()
+            } else {
+                Task::none()
+            };
+        Task::batch([render, self.detail_task()])
+    }
+
+    /// The window or its scale factor changed: with a zoomed or panned view
+    /// the centre is held to the new room, and the proxy and the source-size
+    /// load follow as they do for any change of the view. The default view
+    /// needs nothing.
+    fn view_resized(&mut self) -> Task<Message> {
+        if !self
+            .lightbox
+            .as_ref()
+            .is_some_and(|lb| !lb.viewport.is_default())
+        {
+            return Task::none();
+        }
+        if let Some(layout) = self.stage_layout() {
+            if let Some(lb) = self.lightbox.as_mut() {
+                lb.viewport.centre = layout.centre;
+            }
+        }
+        self.view_changed()
+    }
+
+    /// Whether the viewport wants more pixels than `base` holds and the
+    /// photo has them to give.
+    fn detail_wanted(&self) -> bool {
+        self.lightbox
+            .as_ref()
+            .is_some_and(|lb| self.detail_wanted_for(lb))
+    }
+
+    fn detail_wanted_for(&self, lb: &Lightbox) -> bool {
+        if lb.viewport.is_default() {
+            return false;
+        }
+        let Some(base) = lb.base.as_ref() else {
+            return false;
+        };
+        let have = base.width.max(base.height);
+        self.source_long(lb) > have && self.wanted_edge(base) > have
+    }
+
+    /// The pixels the preview renders from: the source-size pixels while the
+    /// viewport wants them and they are held, else `base`.
+    fn render_source(&self, lb: &Lightbox) -> Option<Arc<Decoded>> {
+        match &lb.detail_px {
+            Some(d) if self.detail_wanted_for(lb) => Some(d.px.clone()),
+            _ => lb.base.clone(),
+        }
+    }
+
+    /// Zoom about the room point `pt` by `factor`.
+    fn zoom_at(&mut self, pt: (f32, f32), factor: f32) -> Task<Message> {
+        let Some(space) = self.lightbox.as_ref().and_then(|lb| self.stage_space(lb)) else {
+            return Task::none();
+        };
+        if let Some(lb) = self.lightbox.as_mut() {
+            lb.viewport.zoom_about(pt, factor, &space);
+        }
+        self.view_changed()
+    }
+
+    /// The source-size load a zoom needs, as the lightbox serial, the path and
+    /// the edge to load at, and marks it in flight. `None` when the view is
+    /// the default, `base` already holds the source, the zoom fits in `base`,
+    /// or the load was asked for already.
+    fn detail_job(&mut self) -> Option<(u64, PathBuf, u32)> {
+        let lb = self.lightbox.as_ref()?;
+        if lb.detail != Detail::Idle || !self.detail_wanted_for(lb) {
+            return None;
+        }
+        let source = self.source_long(lb);
+        let path = self.config.entries[lb.index].path.clone();
+        let lb = self.lightbox.as_mut()?;
+        lb.detail = Detail::Loading;
+        // The note never replaces a message already on the line.
+        if lb.status.is_empty() {
+            lb.status = format!("{DETAIL_NOTE} ({source} px) for this zoom");
+        }
+        Some((lb.serial, path, source))
+    }
+
+    /// [`Gallery::detail_job`] run on a thread through the application's
+    /// loader, the same governed decode the lightbox opens through.
+    fn detail_task(&mut self) -> Task<Message> {
+        let Some((serial, path, edge)) = self.detail_job() else {
+            return Task::none();
+        };
+        let loader = self.config.loader.clone();
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(loader.load(&path, edge));
+        });
+        Task::perform(rx, move |r| {
+            Message::Detail(
+                serial,
+                Arc::new(r.unwrap_or_else(|_| Err("loader thread died".into()))),
+            )
+        })
     }
 
     /// The logical size the stage shows the current frame at, as
     /// [`stage_fit`] gives it for the current stage room.
     fn shown_size(&self) -> Option<(f32, f32)> {
         let lb = self.lightbox.as_ref()?;
-        let t = lb.image.as_ref()?.as_ref().ok()?;
-        Some(stage_fit(
-            self.stage_room(),
-            (t.width, t.height),
-            lb.image_edges,
-        ))
+        lb.image.as_ref()?.as_ref().ok()?;
+        Some(self.stage_layout()?.shown)
     }
 
     /// The `FOTELLA_STAGE_LOG` line for the frame on the stage.
@@ -4679,8 +5308,13 @@ impl Gallery {
     /// The next preview render, as the lightbox serial it is for and the job
     /// that produces it, or `None` when no render should start now.
     fn render_job(&mut self) -> Option<(u64, Box<dyn FnOnce() -> Render + Send>)> {
-        let base = self.lightbox.as_ref().and_then(|lb| lb.base.clone())?;
-        let mut edge = self.proxy_edge(&base);
+        let lb0 = self.lightbox.as_ref()?;
+        let base = lb0.base.clone()?;
+        // The pixels the stage renders from: `base`, or the source-size
+        // pixels while the view wants them.
+        let source = self.render_source(lb0)?;
+        let detail_used = !Arc::ptr_eq(&source, &base);
+        let mut edge = self.proxy_edge(&source);
         let settled = edge;
         let lb = self.lightbox.as_mut()?;
         if lb.rendering {
@@ -4786,141 +5420,156 @@ impl Gallery {
         Some((
             serial,
             Box::new(move || {
-                let (proxy, built) = match proxy {
-                    Some(p) => (p, None),
-                    None => {
-                        let p = Arc::new(downscale(&base, edge));
-                        (p.clone(), Some(p))
-                    }
-                };
-                let t = Instant::now();
-                let (width, height, rgba, mut nodes, ms) = match &record {
-                    // Float records render through the instrumented
-                    // executor; its record, run identifier and all, is the one
-                    // the report shows. The decode the loader ran leads it.
-                    Some(record) => {
-                        let backends = fotella_edit::Backends {
-                            request,
-                            gpu: Err(&no_gpu),
-                            cost: fotella_edit::backend::NO_COST_MODEL,
-                        };
-                        let done = governor
-                            .as_ref()
-                            .ok_or_else(|| {
-                                "no application memory governor is configured".to_string()
-                            })
-                            .and_then(|g| {
-                                render_v2_preview(record, &proxy, source_id, g, &backends)
-                            });
-                        match done {
-                            Ok((width, height, rgba, mut nodes)) => {
-                                let ms = t.elapsed().as_secs_f64() * 1e3;
-                                nodes.nodes.insert(0, decode_row());
-                                (width, height, rgba, nodes, ms)
-                            }
-                            Err(e) => {
-                                return Render {
-                                    shown: Err(format!("float preview not rendered: {e}")),
-                                    mean: 0.0,
-                                    hash: 0,
-                                    ms: t.elapsed().as_secs_f64() * 1e3,
-                                    histogram: Box::new([[0; HIST_BINS]; 3]),
-                                    small: Decoded {
-                                        width: 0,
-                                        height: 0,
-                                        rgba: Vec::new(),
-                                        source: None,
-                                    },
-                                    effects: Vec::new(),
-                                    proxy: built,
-                                    nodes: Default::default(),
-                                    stage: None,
-                                    edges: (edge, settled),
-                                };
+                let run = |src: &Arc<Decoded>,
+                           proxy: Option<Arc<Decoded>>,
+                           edge: u32,
+                           settled: u32|
+                 -> Render {
+                    let (proxy, built) = match proxy {
+                        Some(p) => (p, None),
+                        None => {
+                            let p = Arc::new(downscale(src, edge));
+                            (p.clone(), Some(p))
+                        }
+                    };
+                    let t = Instant::now();
+                    let (width, height, rgba, mut nodes, ms) = match &record {
+                        // Float records render through the instrumented
+                        // executor; its record, run identifier and all, is the one
+                        // the report shows. The decode the loader ran leads it.
+                        Some(record) => {
+                            let backends = fotella_edit::Backends {
+                                request,
+                                gpu: Err(&no_gpu),
+                                cost: fotella_edit::backend::NO_COST_MODEL,
+                            };
+                            let done = governor
+                                .as_ref()
+                                .ok_or_else(|| {
+                                    "no application memory governor is configured".to_string()
+                                })
+                                .and_then(|g| {
+                                    render_v2_preview(record, &proxy, source_id, g, &backends)
+                                });
+                            match done {
+                                Ok((width, height, rgba, mut nodes)) => {
+                                    let ms = t.elapsed().as_secs_f64() * 1e3;
+                                    nodes.nodes.insert(0, decode_row());
+                                    (width, height, rgba, nodes, ms)
+                                }
+                                Err(e) => {
+                                    return Render {
+                                        shown: Err(format!("float preview not rendered: {e}")),
+                                        mean: 0.0,
+                                        hash: 0,
+                                        ms: t.elapsed().as_secs_f64() * 1e3,
+                                        histogram: Box::new([[0; HIST_BINS]; 3]),
+                                        small: Decoded {
+                                            width: 0,
+                                            height: 0,
+                                            rgba: Vec::new(),
+                                            source: None,
+                                        },
+                                        effects: Vec::new(),
+                                        proxy: built,
+                                        nodes: Default::default(),
+                                        stage: None,
+                                        edges: (edge, settled),
+                                    };
+                                }
                             }
                         }
-                    }
-                    None => {
-                        let (width, height, rgba) = render_banded(&preview, &proxy, source_id);
-                        let ms = t.elapsed().as_secs_f64() * 1e3;
-                        // Version 1 stacks render through the byte renderer: the
-                        // decode the loader ran and every byte-renderer node, on
-                        // the CPU. These rows are rebuilt from the stack after the
-                        // render, and the record says so.
-                        let v1 = fotella_edit::record_v1(
-                            &preview,
-                            proxy.width,
-                            proxy.height,
-                            fotella_core::backend::NodeStage::Preview,
-                            request,
-                        );
-                        let mut nodes = fotella_core::backend::BackendRecord {
-                            provenance: v1.provenance,
-                            ..Default::default()
-                        };
-                        nodes.push(decode_row());
-                        nodes.nodes.extend(v1.nodes);
-                        (width, height, rgba, nodes, ms)
+                        None => {
+                            let (width, height, rgba) = render_banded(&preview, &proxy, source_id);
+                            let ms = t.elapsed().as_secs_f64() * 1e3;
+                            // Version 1 stacks render through the byte renderer: the
+                            // decode the loader ran and every byte-renderer node, on
+                            // the CPU. These rows are rebuilt from the stack after the
+                            // render, and the record says so.
+                            let v1 = fotella_edit::record_v1(
+                                &preview,
+                                proxy.width,
+                                proxy.height,
+                                fotella_core::backend::NodeStage::Preview,
+                                request,
+                            );
+                            let mut nodes = fotella_core::backend::BackendRecord {
+                                provenance: v1.provenance,
+                                ..Default::default()
+                            };
+                            nodes.push(decode_row());
+                            nodes.nodes.extend(v1.nodes);
+                            (width, height, rgba, nodes, ms)
+                        }
+                    };
+                    let image = Decoded {
+                        width,
+                        height,
+                        rgba,
+                        source: None,
+                    };
+                    let small = shrink(&image, PREVIEW_EDGE);
+                    let effects = tiles
+                        .iter()
+                        .filter_map(|(e, op)| {
+                            let mut stack = EditStack::new();
+                            stack.set(op.clone()).ok()?;
+                            let (width, height, rgba) = fotella_edit::apply(
+                                &stack,
+                                small.width,
+                                small.height,
+                                &small.rgba,
+                                source_id,
+                            );
+                            Some((
+                                *e,
+                                Decoded {
+                                    width,
+                                    height,
+                                    rgba,
+                                    source: None,
+                                },
+                            ))
+                        })
+                        .collect();
+                    let mean = mean_rgb(&image.rgba);
+                    let hash = fnv1a(&image.rgba);
+                    let histogram = histogram(&image.rgba);
+                    // The stage image is encoded for the display here, off the UI
+                    // thread. The mean, hash and histogram describe the rendered sRGB
+                    // pixels, before the display transform.
+                    let stage = keep.then(|| image.clone());
+                    let shown = match &handoff {
+                        Some(h) => {
+                            let (shown, node) = h.thumb_recorded(image);
+                            nodes.push(node);
+                            shown
+                        }
+                        None => Ok(to_thumb(image)),
+                    };
+                    Render {
+                        mean,
+                        hash,
+                        ms,
+                        histogram,
+                        shown,
+                        small,
+                        effects,
+                        proxy: built,
+                        nodes,
+                        stage,
+                        edges: (edge, settled),
                     }
                 };
-                let image = Decoded {
-                    width,
-                    height,
-                    rgba,
-                    source: None,
-                };
-                let small = shrink(&image, PREVIEW_EDGE);
-                let effects = tiles
-                    .into_iter()
-                    .filter_map(|(e, op)| {
-                        let mut stack = EditStack::new();
-                        stack.set(op).ok()?;
-                        let (width, height, rgba) = fotella_edit::apply(
-                            &stack,
-                            small.width,
-                            small.height,
-                            &small.rgba,
-                            source_id,
-                        );
-                        Some((
-                            e,
-                            Decoded {
-                                width,
-                                height,
-                                rgba,
-                                source: None,
-                            },
-                        ))
-                    })
-                    .collect();
-                let mean = mean_rgb(&image.rgba);
-                let hash = fnv1a(&image.rgba);
-                let histogram = histogram(&image.rgba);
-                // The stage image is encoded for the display here, off the UI
-                // thread. The mean, hash and histogram describe the rendered sRGB
-                // pixels, before the display transform.
-                let stage = keep.then(|| image.clone());
-                let shown = match &handoff {
-                    Some(h) => {
-                        let (shown, node) = h.thumb_recorded(image);
-                        nodes.push(node);
-                        shown
-                    }
-                    None => Ok(to_thumb(image)),
-                };
-                Render {
-                    mean,
-                    hash,
-                    ms,
-                    histogram,
-                    shown,
-                    small,
-                    effects,
-                    proxy: built,
-                    nodes,
-                    stage,
-                    edges: (edge, settled),
+                // A render refused at the source size (a float preview or the
+                // display frame) is not the stage's answer: it runs again
+                // from `base`, which the stage always could hold.
+                let first = run(&source, proxy, edge, settled);
+                if detail_used && first.shown.is_err() {
+                    let cap = base.width.max(base.height);
+                    return run(&base, None, edge.min(cap), settled.min(cap));
                 }
+                first
             }),
         ))
     }
@@ -5295,6 +5944,7 @@ impl Gallery {
             return Task::none();
         };
         lb.crop_grab = None;
+        lb.view_grab = None;
         lb.status = String::new();
         self.edit_now(Op::Crop(rect))
     }
@@ -5584,6 +6234,13 @@ impl Gallery {
             Ok(None) => lb.status = format!("Nothing to {verb}"),
             Err(e) => lb.status = format!("Could not {verb}: {e}"),
             Ok(Some(kinds)) => {
+                // A step that changes the frame ends a pan in progress.
+                if kinds
+                    .iter()
+                    .any(|k| matches!(k, OpKind::Rotate | OpKind::Crop | OpKind::Straighten))
+                {
+                    lb.view_grab = None;
+                }
                 let path = self.config.entries[lb.index].path.clone();
                 lb.land(
                     self.config.edits.as_ref(),
@@ -5803,6 +6460,8 @@ impl Gallery {
             };
             let path = self.config.entries[i].path.clone();
             let (status, saved, failed) = turn(stack, step, self.config.edits.as_ref(), &path);
+            // The frame turned: the fraction a pan holds belongs to the old one.
+            lb.view_grab = None;
             lb.status = status;
             lb.edited |= saved;
             if let Some((candidate, error)) = failed {
@@ -6890,6 +7549,10 @@ impl Gallery {
             retouch_feather: Patch::FEATHER_BOUNDS.identity,
             retouch_opacity: Patch::OPACITY_BOUNDS.identity,
             hover: None,
+            viewport: Viewport::default(),
+            view_grab: None,
+            detail: Detail::Idle,
+            detail_px: None,
             sampled: None,
             edited: false,
             rendering: false,

@@ -23,6 +23,7 @@ use iced::widget::{
 use iced::{mouse, Alignment, Color, ContentFit, Element, Length};
 
 use super::commands::{command_row, listed, Cmd, Shortcut, FOLDER_CONTEXT, PHOTO_CONTEXT};
+use super::viewport::{self, ScaleMode};
 use super::{
     date_label, file_name, photos, ContextTarget, Gallery, MenuId, Message, Slot, CELL_DEFAULT,
     CELL_MAX, CELL_MIN, GRID_ID, ROTATE_ONE, SEARCH_ID,
@@ -1411,22 +1412,42 @@ impl Gallery {
                     "Single view is the only view; there is no other to switch to",
                 ))
                 .push(self.text_tool(
+                    "\u{25a3}",
+                    "Fit",
+                    Some(Message::ViewMode(ScaleMode::Fit)),
+                    "",
+                ))
+                .push(self.text_tool(
+                    "\u{25a9}",
+                    "Fill",
+                    Some(Message::ViewMode(ScaleMode::Fill)),
+                    "",
+                ))
+                .push(self.text_tool(
                     "1:1",
                     "Actual Size",
-                    None,
-                    "Zooming the photo is not built yet",
+                    Some(Message::ViewMode(ScaleMode::Pixel1To1)),
+                    "",
                 ));
         }
         let slider_w = m.icon * 6.0;
         let zoom: Element<'_, Message> = if in_edit {
+            let relative = self
+                .lightbox
+                .as_ref()
+                .map_or(1.0, |lb| lb.viewport.relative);
             self.hint(
                 row![
-                    icon(Glyph::Zoom, m.icon, true),
-                    off_slider(0.0, slider_w, m)
+                    icon(Glyph::Zoom, m.icon, false),
+                    slider(0.0..=1.0, viewport::slider_pos(relative), |t| {
+                        Message::ViewRelative(viewport::relative_at(t))
+                    })
+                    .step(0.01_f32)
+                    .width(slider_w),
                 ]
                 .spacing(m.pad)
                 .align_y(Alignment::Center),
-                "Zoom: zooming the photo is not built yet",
+                "Zoom: scale the photo about its centre; the wheel zooms about the pointer",
                 Position::Top,
             )
         } else {

@@ -48,12 +48,10 @@ pub enum Glyph {
     Wrench,
     Sun,
     Brush,
-    BrushGreen,
-    BrushBlue,
 }
 
 impl Glyph {
-    pub const ALL: [Glyph; 29] = [
+    pub const ALL: [Glyph; 27] = [
         Glyph::Import,
         Glyph::AddToAlbum,
         Glyph::Flat,
@@ -81,8 +79,6 @@ impl Glyph {
         Glyph::Wrench,
         Glyph::Sun,
         Glyph::Brush,
-        Glyph::BrushGreen,
-        Glyph::BrushBlue,
     ];
 
     /// The button's name: its tooltip, and its label when labels are on.
@@ -115,8 +111,6 @@ impl Glyph {
             Glyph::Wrench => "Basic Fixes",
             Glyph::Sun => "Tuning",
             Glyph::Brush => "Effects",
-            Glyph::BrushGreen => "Effects 2",
-            Glyph::BrushBlue => "Effects 3",
         }
     }
 
@@ -150,8 +144,6 @@ impl Glyph {
             Glyph::Wrench => (&WRENCH, false),
             Glyph::Sun => (&SUN, false),
             Glyph::Brush => (&BRUSH, false),
-            Glyph::BrushGreen => (&BRUSH_GREEN, false),
-            Glyph::BrushBlue => (&BRUSH_BLUE, false),
         }
     }
 }
@@ -745,44 +737,6 @@ const BRUSH: Mask = [
     "...####.........",
     "..####..........",
     ".###............",
-    "................",
-    "................",
-];
-
-const BRUSH_GREEN: Mask = [
-    "..............##",
-    ".............###",
-    "............###.",
-    "...........###..",
-    "..........###...",
-    "############....",
-    "#gggggggll#.....",
-    "#ggggg##lg#.....",
-    "#gggg###gg#.....",
-    "#ggww##gwg#.....",
-    "#gwggwgwgw#.....",
-    "#wggggwggg#.....",
-    "#ggggggggg#.....",
-    "###########.....",
-    "................",
-    "................",
-];
-
-const BRUSH_BLUE: Mask = [
-    "..............##",
-    ".............###",
-    "............###.",
-    "...........###..",
-    "..........###...",
-    "############....",
-    "#bbbbbbbll#.....",
-    "#bbbbb##lb#.....",
-    "#bbbb###bb#.....",
-    "#bbww##bwb#.....",
-    "#bwbbwbwbw#.....",
-    "#wbbbbwbbb#.....",
-    "#bbbbbbbbb#.....",
-    "###########.....",
     "................",
     "................",
 ];

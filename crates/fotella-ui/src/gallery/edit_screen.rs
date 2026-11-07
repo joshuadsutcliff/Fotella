@@ -27,6 +27,7 @@ use iced::widget::{
 use iced::{mouse, Alignment, Color, ContentFit, Element, Length};
 
 use super::shell::{band, off_slider, NO_WEB};
+use super::viewport::{Layout, Viewport};
 use super::{
     retouch_list, text_of, value_of, Effect, FocalField, Gallery, GradField, Lightbox, Message,
     RetouchField, Slot, TextField, EFFECTS, FILTER_SWATCHES, HIST_BINS, TEXT_SWATCHES,
@@ -63,20 +64,6 @@ const TUNING: [(&str, OpKind); 3] = [
 ];
 const PICKER: &str = "Neutral Color Picker";
 const AUTO_TUNING: (&str, &str) = ("Auto Tuning", "No automatic tuning analysis yet");
-
-/// the legacy app 3.9's fourth and fifth tabs: two more pages of effects.
-const MORE_TABS: [(&str, &str, Glyph); 2] = [
-    (
-        "Effects 2",
-        "the legacy app's second effects page; no engine for its effects yet",
-        Glyph::BrushGreen,
-    ),
-    (
-        "Effects 3",
-        "the legacy app's third effects page; no engine for its effects yet",
-        Glyph::BrushBlue,
-    ),
-];
 
 const NO_SLIDESHOW: &str = "No slideshow yet";
 const NO_COMPARE: &str = "No side by side comparison yet";
@@ -117,7 +104,6 @@ impl Gallery {
             off("Compare (AA)", NO_COMPARE),
         ];
         c.extend(EditTab::ALL.map(|t| on(t.label())));
-        c.extend(MORE_TABS.map(|(n, why, _)| off(n, why)));
         c.extend(BASIC.map(|(n, why)| {
             // The tiles `basic_fixes` gives a press, live under the same
             // condition it draws them with; keep the two lists in step.
@@ -378,13 +364,6 @@ impl Gallery {
             r = r.push(self.hint(
                 tab(g, Some(Message::Tab(t)), lb.tab == t),
                 t.label(),
-                Position::Bottom,
-            ));
-        }
-        for (name, why, g) in MORE_TABS {
-            r = r.push(self.hint(
-                tab(g, None, false),
-                format!("{name}: {why}"),
                 Position::Bottom,
             ));
         }
@@ -991,7 +970,7 @@ impl Gallery {
 
     /// The crop rectangle over the `w` by `h` photo: the outside dimmed, the
     /// box outlined, a square on each corner.
-    fn crop_overlay<'a>(&self, r: fotella_edit::CropRect, w: f32, h: f32) -> Element<'a, Message> {
+    fn crop_overlay<'a>(&self, r: fotella_edit::CropRect, layout: &Layout) -> Element<'a, Message> {
         use iced::alignment::{Horizontal, Vertical};
         let dim = |w: f32, h: f32| {
             container(space())
@@ -999,7 +978,16 @@ impl Gallery {
                 .height(h.max(0.0))
                 .style(|_| container::Style::default().background(theme::INK.scale_alpha(0.55)))
         };
-        let (x, y, bw, bh) = (r.x * w, r.y * h, r.w * w, r.h * h);
+        // The rectangle goes through the same transform as the photo, then is
+        // cut to the part of the frame the room shows.
+        let (at, vis) = layout.visible();
+        let (w, h) = vis;
+        let tl = layout.project((r.x, r.y));
+        let br = layout.project((r.x + r.w, r.y + r.h));
+        let cut = |v: f32, edge: f32| v.clamp(0.0, edge);
+        let (x0, y0) = (cut(tl.0 - at.0, w), cut(tl.1 - at.1, h));
+        let (x1, y1) = (cut(br.0 - at.0, w), cut(br.1 - at.1, h));
+        let (x, y, bw, bh) = (x0, y0, x1 - x0, y1 - y0);
         let grip = |hx: Horizontal, vy: Vertical| {
             container(container(space().width(8.0).height(8.0)).style(|_| {
                 container::Style::default()
@@ -1376,55 +1364,106 @@ impl Gallery {
         let room = self.stage_room();
         let photo: Element<'_, Message> = match (&lb.image, &self.slots[lb.index]) {
             (Some(Ok(t)), _) | (None, Slot::Ready(t)) => {
-                // A drag frame is rendered smaller than the settled one; it
-                // is shown at the settled frame's size, stretched to fill.
-                let edges = if lb.image.is_some() {
-                    lb.image_edges
-                } else {
-                    (0, 0)
+                // The viewport lays the frame out: a drag frame is rendered
+                // smaller than the settled one and is shown at the settled
+                // frame's size, stretched to fill.
+                let layout = match self.stage_space(lb) {
+                    Some(space) => lb.viewport.layout_in(&space),
+                    None => Viewport::default().layout(
+                        room,
+                        (t.width, t.height),
+                        self.metrics.scale_factor,
+                    ),
                 };
-                let (w, h) = super::stage_fit(room, (t.width, t.height), edges);
-                let img = image(t.handle.clone())
-                    .width(w)
-                    .height(h)
+                let (_, vis) = layout.visible();
+                let mut img = image(t.handle.clone())
+                    .width(vis.0)
+                    .height(vis.1)
                     .content_fit(iced::ContentFit::Fill);
+                // A frame larger than the room shows the part of the texture
+                // the room covers.
+                let (from, span) = layout.visible_fractions();
+                if span.0 < 1.0 || span.1 < 1.0 {
+                    let (tw, th) = (t.width.max(1), t.height.max(1));
+                    let x = ((from.0 * tw as f32).round() as u32).min(tw - 1);
+                    let y = ((from.1 * th as f32).round() as u32).min(th - 1);
+                    let w = ((span.0 * tw as f32).round() as u32).clamp(1, tw - x);
+                    let h = ((span.1 * th as f32).round() as u32).clamp(1, th - y);
+                    img = img.crop(iced::Rectangle::<u32> {
+                        x,
+                        y,
+                        width: w,
+                        height: h,
+                    });
+                }
+                // Every pointer tool reads the pointer through the viewport:
+                // the area wraps the visible frame, so its point is made
+                // room relative before it is unprojected.
+                let hover =
+                    move |p: iced::Point| stage_hover(&layout, layout.room_point((p.x, p.y)));
                 let img: Element<'_, Message> = if let Some(r) = lb.crop {
-                    mouse_area(stack![img, self.crop_overlay(r, w, h)].width(w).height(h))
-                        .interaction(mouse::Interaction::Crosshair)
-                        .on_move(move |p| Message::Hover(p.x / w, p.y / h))
-                        .on_press(Message::CropPress)
-                        .on_release(Message::CropRelease)
-                        // Leaving the stage ends the grab, so a release off
-                        // the stage cannot leave the rectangle following.
-                        .on_exit(Message::CropRelease)
-                        .into()
+                    mouse_area(
+                        stack![img, self.crop_overlay(r, &layout)]
+                            .width(vis.0)
+                            .height(vis.1),
+                    )
+                    .interaction(mouse::Interaction::Crosshair)
+                    .on_move(hover)
+                    .on_press(Message::CropPress)
+                    .on_release(Message::CropRelease)
+                    // Leaving the stage ends the grab, so a release off
+                    // the stage cannot leave the rectangle following.
+                    .on_exit(Message::CropRelease)
+                    .on_scroll(wheel)
+                    .into()
                 } else if lb.picking {
                     mouse_area(img)
                         .interaction(mouse::Interaction::Crosshair)
-                        .on_move(move |p| Message::Hover(p.x / w, p.y / h))
+                        .on_move(hover)
                         .on_press(Message::StageClick)
+                        .on_scroll(wheel)
                         .into()
                 } else if lb.text_tool {
                     mouse_area(img)
                         .interaction(mouse::Interaction::Crosshair)
-                        .on_move(move |p| Message::Hover(p.x / w, p.y / h))
+                        .on_move(hover)
                         .on_press(Message::TextPlace)
+                        .on_scroll(wheel)
                         .into()
                 } else if lb.retouch_tool {
                     mouse_area(img)
                         .interaction(mouse::Interaction::Crosshair)
-                        .on_move(move |p| Message::Hover(p.x / w, p.y / h))
+                        .on_move(hover)
                         .on_press(Message::RetouchPlace)
+                        .on_scroll(wheel)
                         .into()
                 } else if lb.red_eye {
                     mouse_area(img)
                         .interaction(mouse::Interaction::Crosshair)
-                        .on_move(move |p| Message::Hover(p.x / w, p.y / h))
+                        .on_move(hover)
                         .on_press(Message::RedEyePress)
                         .on_release(Message::RedEyeRelease)
+                        .on_scroll(wheel)
                         .into()
                 } else {
-                    img.into()
+                    // No pointer tool: a drag pans the photo.
+                    let (over_x, over_y) = layout.overflow();
+                    let overflow = over_x || over_y;
+                    mouse_area(img)
+                        .interaction(match (overflow, lb.view_grab.is_some()) {
+                            (false, _) => mouse::Interaction::None,
+                            (true, false) => mouse::Interaction::Grab,
+                            (true, true) => mouse::Interaction::Grabbing,
+                        })
+                        .on_move(move |p| {
+                            let r = layout.room_point((p.x, p.y));
+                            Message::ViewDrag(r.0, r.1)
+                        })
+                        .on_press(Message::ViewGrab(true))
+                        .on_release(Message::ViewGrab(false))
+                        .on_exit(Message::ViewGrab(false))
+                        .on_scroll(wheel)
+                        .into()
                 };
                 container(img)
                     .padding(1)
@@ -1519,6 +1558,25 @@ impl Gallery {
         }
     }
 }
+
+/// The message a pointer over the stage sends for the room point `pt`, the one
+/// place a stage point becomes a frame fraction (contract Q20). The view's five
+/// mouse areas and the test harness both build their hovers here.
+pub(super) fn stage_hover(layout: &Layout, pt: (f32, f32)) -> Message {
+    let (x, y) = layout.unproject(pt);
+    Message::Hover(x, y)
+}
+
+/// The wheel over the stage, in lines.
+fn wheel(delta: mouse::ScrollDelta) -> Message {
+    Message::ViewWheel(match delta {
+        mouse::ScrollDelta::Lines { y, .. } => y,
+        mouse::ScrollDelta::Pixels { y, .. } => y / WHEEL_PIXELS_PER_LINE,
+    })
+}
+
+/// Pixels of a smooth scroll that count as one wheel line.
+const WHEEL_PIXELS_PER_LINE: f32 = 40.0;
 
 /// Each tab's icon. Its [`Glyph::name`] is the tab's label.
 fn tab_glyph(t: EditTab) -> Glyph {

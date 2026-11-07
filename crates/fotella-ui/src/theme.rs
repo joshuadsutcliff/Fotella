@@ -470,6 +470,7 @@ mod tests {
                 include_str!("gallery/settings_panel.rs"),
             ),
             ("gallery/shell.rs", include_str!("gallery/shell.rs")),
+            ("gallery/viewport.rs", include_str!("gallery/viewport.rs")),
         ];
         let banned = [
             "Color::from_rgb",
