@@ -367,7 +367,7 @@ impl Gallery {
                         .on_scroll(wheel);
                     container(area)
                         .padding(1)
-                        .style(theme::fill(theme::RULE))
+                        .style(theme::fill(theme::tokens().rule))
                         .into()
                 }
                 None => {
@@ -377,13 +377,18 @@ impl Gallery {
                     };
                     text(words)
                         .size(m.text.body)
-                        .color(theme::STAGE_TEXT)
+                        .color(theme::tokens().stage_text)
                         .into()
                 }
             };
             stack![
                 container(body).center(Length::Fill),
-                container(text(label).size(m.text.small).color(theme::STAGE_TEXT)).padding(m.pad),
+                container(
+                    text(label)
+                        .size(m.text.small)
+                        .color(theme::tokens().stage_text)
+                )
+                .padding(m.pad),
             ]
             .width(Length::FillPortion(1))
             .height(Length::Fill)

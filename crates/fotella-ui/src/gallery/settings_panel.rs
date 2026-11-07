@@ -1,4 +1,4 @@
-//! The settings panel: the two presentation toggles and the performance
+//! The settings panel: the presentation choices and the performance
 //! settings, in one place, opened from the gear menu's Performance... item
 //! or with Cmd/Ctrl+comma.
 //!
@@ -16,7 +16,7 @@
 use iced::widget::{button, column, container, mouse_area, opaque, row, space, text};
 use iced::{Alignment, Color, Element, Length};
 
-use fotella_core::{ComputeBackend, GPU_UNAVAILABLE_REASON};
+use fotella_core::{ComputeBackend, MotionChoice, ThemeChoice, GPU_UNAVAILABLE_REASON};
 
 use super::{
     backend_name, budget_step, Gallery, Message, PanelRow, BUDGET_MAX, BUDGET_MIN, WORKERS_MAX,
@@ -27,8 +27,8 @@ use crate::theme;
 impl Gallery {
     pub(super) fn settings_panel(&self, focus: PanelRow) -> Element<'_, Message> {
         let m = self.m();
-        let small = |s: String| text(s).size(m.text.small).color(theme::HIST_TEXT);
-        let heading = |s: &'static str| text(s).size(m.text.header).color(theme::TITLE);
+        let small = |s: String| text(s).size(m.text.small).color(theme::tokens().hist_text);
+        let heading = |s: &'static str| text(s).size(m.text.header).color(theme::tokens().title);
         let mib = |b: u64| format!("{:.1} MiB", b as f64 / (1024.0 * 1024.0));
 
         // One row: its name, its control, and a line on what it does, framed
@@ -42,7 +42,7 @@ impl Gallery {
                     .style(move |_| container::Style {
                         border: iced::Border {
                             color: if on {
-                                theme::SELECTION
+                                theme::tokens().selection
                             } else {
                                 Color::TRANSPARENT
                             },
@@ -106,6 +106,67 @@ impl Gallery {
             .into(),
         );
 
+        // A choice among named values, shown like the backend row's buttons.
+        let pick = |face: &'static str, chosen: bool, msg: Message| {
+            button(text(face).size(m.text.small))
+                .padding([m.pad * 0.25, m.pad])
+                .style(if chosen {
+                    theme::tool_on
+                } else {
+                    theme::raised
+                })
+                .on_press(msg)
+        };
+        let theme_pick = |face: &'static str, c: ThemeChoice| {
+            pick(face, self.prefs.theme == c, Message::ThemeChoice(c))
+        };
+        let palette = framed(
+            PanelRow::Theme,
+            column![
+                row![
+                    label("Theme"),
+                    theme_pick("Follow system", ThemeChoice::Auto),
+                    theme_pick("Classic Light", ThemeChoice::ClassicLight),
+                ]
+                .spacing(m.pad * 0.5)
+                .align_y(Alignment::Center),
+                row![
+                    space().width(name_w),
+                    theme_pick("Dark", ThemeChoice::Dark),
+                    theme_pick("Pro grey", ThemeChoice::Pro),
+                    theme_pick("OLED Black", ThemeChoice::Oled),
+                ]
+                .spacing(m.pad * 0.5),
+            ]
+            .spacing(m.pad * 0.5)
+            .into(),
+        );
+        let motion_pick = |face: &'static str, c: MotionChoice| {
+            pick(
+                face,
+                self.prefs.reduced_motion == c,
+                Message::MotionChoice(c),
+            )
+        };
+        let reduced_motion = framed(
+            PanelRow::Motion,
+            column![
+                row![
+                    label("Reduce motion"),
+                    motion_pick("Follow system", MotionChoice::Auto),
+                    motion_pick("On", MotionChoice::On),
+                    motion_pick("Off", MotionChoice::Off),
+                ]
+                .spacing(m.pad * 0.5)
+                .align_y(Alignment::Center),
+                small(
+                    "Nothing in the app animates yet, so this has no visible effect today.".into()
+                ),
+            ]
+            .spacing(m.pad * 0.5)
+            .into(),
+        );
+
         // The backend: Automatic and CPU are real choices; GPU names why it
         // does nothing in its own face, and a chosen GPU is called out below.
         let sel = self.perf.backend_selection();
@@ -115,9 +176,9 @@ impl Gallery {
                 text(face)
                     .size(m.text.small)
                     .color(if b == ComputeBackend::Gpu {
-                        theme::WARN
+                        theme::tokens().warn
                     } else {
-                        theme::INK
+                        theme::tokens().ink
                     }),
             )
             .padding([m.pad * 0.25, m.pad])
@@ -141,7 +202,7 @@ impl Gallery {
                 why.unwrap_or(GPU_UNAVAILABLE_REASON)
             ))
             .size(m.text.small)
-            .color(theme::WARN),
+            .color(theme::tokens().warn),
         };
         let backend = framed(
             PanelRow::Backend,
@@ -238,9 +299,9 @@ impl Gallery {
                 || row.contains("unreadable")
                 || row.contains("unmanaged");
             display = display.push(text(row).size(m.text.small).color(if warn {
-                theme::WARN
+                theme::tokens().warn
             } else {
-                theme::HIST_TEXT
+                theme::tokens().hist_text
             }));
         }
 
@@ -250,9 +311,9 @@ impl Gallery {
         for row in self.backend_rows() {
             let warn = row.contains("(fallback:");
             backends = backends.push(text(row).size(m.text.small).color(if warn {
-                theme::WARN
+                theme::tokens().warn
             } else {
-                theme::HIST_TEXT
+                theme::tokens().hist_text
             }));
         }
 
@@ -273,6 +334,8 @@ impl Gallery {
             heading("Presentation"),
             labels,
             captions,
+            palette,
+            reduced_motion,
             heading("Performance"),
             backend,
             budget,
@@ -292,14 +355,18 @@ impl Gallery {
             body = body.push(
                 text(self.perf_note.clone())
                     .size(m.text.small)
-                    .color(if warn { theme::WARN } else { theme::INK }),
+                    .color(if warn {
+                        theme::tokens().warn
+                    } else {
+                        theme::tokens().ink
+                    }),
             );
         }
         body = body
             .push(small(format!(
                 "{} {}",
                 saved_to("Performance settings", self.config.performance.path.as_ref()),
-                saved_to("Button labels and file names", self.config.prefs_path.as_ref())
+                saved_to("Presentation choices", self.config.prefs_path.as_ref())
             )))
             .push(small(
                 "Keys: Cmd+comma opens and closes this panel. Up and Down choose a row, Left and Right change it, \
@@ -319,7 +386,7 @@ impl Gallery {
                     .on_press(Message::PanelFocus(focus)),
                 )
                 .center(Length::Fill)
-                .style(|_| container::Style::default().background(theme::SCRIM)),
+                .style(|_| container::Style::default().background(theme::tokens().scrim)),
             )
             .on_press(Message::Panel(false)),
         )

@@ -168,7 +168,7 @@ impl Gallery {
             row![
                 text(label.to_owned())
                     .size(m.text.body)
-                    .color(theme::FAINT)
+                    .color(theme::tokens().faint)
                     .width(m.menu_list_w * 0.5),
                 text(value).size(m.text.body).width(Length::Fill),
             ]
@@ -243,7 +243,7 @@ impl Gallery {
                     .style(theme::popup),
             )
             .center(Length::Fill)
-            .style(|_| container::Style::default().background(theme::SCRIM)),
+            .style(|_| container::Style::default().background(theme::tokens().scrim)),
         )
     }
 }

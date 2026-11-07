@@ -133,7 +133,7 @@ impl Gallery {
                         .style(theme::popup),
                     )
                     .center(Length::Fill)
-                    .style(|_| container::Style::default().background(theme::SCRIM)),
+                    .style(|_| container::Style::default().background(theme::tokens().scrim)),
                 )
                 .on_press(Message::About(false)),
             ));
@@ -249,7 +249,7 @@ impl Gallery {
                     roots = roots.push(
                         text(format!("    moved from {}", from.display()))
                             .size(m.text.small)
-                            .color(theme::FAINT),
+                            .color(theme::tokens().faint),
                     );
                 }
                 for (depth, name) in super::folder_tree(&root.path, &root.folders) {
@@ -260,14 +260,14 @@ impl Gallery {
                     roots = roots.push(
                         text(format!("    skipped unreadable: {}", skipped.display()))
                             .size(m.text.small)
-                            .color(theme::FAINT),
+                            .color(theme::tokens().faint),
                     );
                 }
                 for skipped in &root.nested_roots {
                     roots = roots.push(
                         text(format!("    skipped nested library: {}", skipped.display()))
                             .size(m.text.small)
-                            .color(theme::FAINT),
+                            .color(theme::tokens().faint),
                     );
                 }
             }
@@ -275,7 +275,7 @@ impl Gallery {
                 roots = roots.push(
                     text(format!("sidecar refused: {refused}"))
                         .size(m.text.small)
-                        .color(theme::FAINT),
+                        .color(theme::tokens().faint),
                 );
             }
         }
@@ -386,7 +386,7 @@ impl Gallery {
             .width(Length::Fill)
             .height(Length::Fill)
             .padding(m.gutter * 4.0)
-            .style(|_| container::Style::default().background(theme::SCRIM)),
+            .style(|_| container::Style::default().background(theme::tokens().scrim)),
         )
     }
 
@@ -456,7 +456,7 @@ impl Gallery {
                 .style(theme::popup),
             )
             .center(Length::Fill)
-            .style(|_| container::Style::default().background(theme::SCRIM)),
+            .style(|_| container::Style::default().background(theme::tokens().scrim)),
         )
     }
 
@@ -515,7 +515,7 @@ impl Gallery {
             if g != group {
                 group = g;
                 list = list.push(space().height(m.pad));
-                list = list.push(text(g).size(m.text.body).color(theme::FAINT));
+                list = list.push(text(g).size(m.text.body).color(theme::tokens().faint));
             }
             list = list.push(
                 row![
@@ -541,7 +541,7 @@ impl Gallery {
                         .style(theme::popup),
                 )
                 .center(Length::Fill)
-                .style(|_| container::Style::default().background(theme::SCRIM)),
+                .style(|_| container::Style::default().background(theme::tokens().scrim)),
             )
             .on_press(Message::Shortcuts(false)),
         )
@@ -550,7 +550,7 @@ impl Gallery {
     /// A one-pixel line in the legacy app's rule grey.
     pub(super) fn rule(&self) -> Element<'_, Message> {
         container(space().width(Length::Fill).height(self.m().hairline))
-            .style(theme::fill(theme::RULE))
+            .style(theme::fill(theme::tokens().rule))
             .into()
     }
 
@@ -579,7 +579,7 @@ impl Gallery {
                 .padding([0.0, m.gutter])
                 .height(m.menu_h)
                 .align_y(Alignment::Center),
-            theme::MENU_BAR,
+            theme::tokens().menu_bar,
         )
     }
 
@@ -951,7 +951,9 @@ impl Gallery {
         ]
         .spacing(0);
         let filters = column![
-            text("Filters").size(m.text.small).color(theme::FAINT),
+            text("Filters")
+                .size(m.text.small)
+                .color(theme::tokens().faint),
             row![
                 self.toggle_icon(
                     Glyph::Star,
@@ -1031,7 +1033,7 @@ impl Gallery {
         .padding([0.0, m.gutter])
         .height(m.toolbar_h)
         .align_y(Alignment::Center);
-        band(bar, theme::TOOLBAR)
+        band(bar, theme::tokens().toolbar)
     }
 
     fn body(&self) -> Element<'_, Message> {
@@ -1039,9 +1041,9 @@ impl Gallery {
         let divider = mouse_area(
             row![
                 container(space().width(m.pad * 0.6).height(Length::Fill))
-                    .style(theme::fill(theme::RAIL)),
+                    .style(theme::fill(theme::tokens().rail)),
                 container(space().width(m.hairline).height(Length::Fill))
-                    .style(theme::fill(theme::RULE)),
+                    .style(theme::fill(theme::tokens().rule)),
             ]
             .height(Length::Fill),
         )
@@ -1051,7 +1053,7 @@ impl Gallery {
             container(self.left_panel())
                 .width(self.rail_width())
                 .height(Length::Fill)
-                .style(theme::fill(theme::RAIL)),
+                .style(theme::fill(theme::tokens().rail)),
             divider,
             self.grid_area(),
         ]
@@ -1069,20 +1071,24 @@ impl Gallery {
         let folder_icon = (m.row_h * 0.7).round();
         let room = self.rail_width() - 2.0 * m.gutter - folder_icon - m.pad;
         let header = |label: String, on: Option<Message>| {
-            button(text(label).size(m.text.header).color(theme::RAIL_TEXT))
-                .width(Length::Fill)
-                .height(m.row_h)
-                .padding([0.0, m.gutter * 0.5])
-                .style(|_, _| button::Style {
-                    background: Some(theme::RAIL_HEADER.into()),
-                    border: iced::Border {
-                        color: theme::RAIL_HEADER_SHADE,
-                        width: 1.0,
-                        radius: 0.0.into(),
-                    },
-                    ..button::Style::default()
-                })
-                .on_press_maybe(on)
+            button(
+                text(label)
+                    .size(m.text.header)
+                    .color(theme::tokens().rail_text),
+            )
+            .width(Length::Fill)
+            .height(m.row_h)
+            .padding([0.0, m.gutter * 0.5])
+            .style(|_, _| button::Style {
+                background: Some(theme::tokens().rail_header.into()),
+                border: iced::Border {
+                    color: theme::tokens().rail_header_shade,
+                    width: 1.0,
+                    radius: 0.0.into(),
+                },
+                ..button::Style::default()
+            })
+            .on_press_maybe(on)
         };
         let arrow = if self.collapsed[0] {
             "\u{25b8}"
@@ -1154,7 +1160,7 @@ impl Gallery {
                     container(
                         text(format!("\u{25b8} {name} (0)"))
                             .size(m.text.header)
-                            .color(theme::DISABLED),
+                            .color(theme::tokens().disabled),
                     )
                     .padding([0.0, m.gutter * 0.5])
                     .height(m.row_h)
@@ -1200,7 +1206,7 @@ impl Gallery {
                 )
                 .padding([m.pad * 0.5, m.gutter])
                 .width(Length::Fill)
-                .style(theme::fill(theme::TOOLBAR)),
+                .style(theme::fill(theme::tokens().toolbar)),
             );
         }
         let grid: Element<'_, Message> = if let Some((say, action, on, why)) = self.empty_state() {
@@ -1221,7 +1227,7 @@ impl Gallery {
                 .align_x(Alignment::Center),
             )
             .center(Length::Fill)
-            .style(theme::fill(theme::CANVAS))
+            .style(theme::fill(theme::tokens().canvas))
             .into()
         } else {
             let style = self.grid_header_style();
@@ -1244,7 +1250,7 @@ impl Gallery {
             .height(Length::Fill)
             .style(|t, s| {
                 let mut st = scrollable::default(t, s);
-                st.container = st.container.background(theme::CANVAS);
+                st.container = st.container.background(theme::tokens().canvas);
                 st
             })
             .into()
@@ -1336,10 +1342,10 @@ impl Gallery {
                     facts,
                     width - notes_w - m.gutter * 2.0,
                     m.text.small,
-                    theme::STRIP_TEXT
+                    theme::tokens().strip_text
                 ),
                 space().width(Length::Fill),
-                self.fitted(notes, notes_w, m.text.small, theme::STRIP_NOTES),
+                self.fitted(notes, notes_w, m.text.small, theme::tokens().strip_notes),
             ]
             .spacing(m.gutter)
             .padding([0.0, m.gutter])
@@ -1347,7 +1353,7 @@ impl Gallery {
             .align_y(Alignment::Center),
         )
         .width(Length::Fill)
-        .style(theme::fill(theme::STRIP));
+        .style(theme::fill(theme::tokens().strip));
 
         let tray = self.tray();
         let thumbs: Element<'_, Message> = if tray.is_empty() {
@@ -1369,8 +1375,12 @@ impl Gallery {
         let tray_box = container(
             row![
                 thumbs,
-                container(text(label).size(m.text.body).color(theme::TRAY_LABEL))
-                    .center_x(Length::Fill),
+                container(
+                    text(label)
+                        .size(m.text.body)
+                        .color(theme::tokens().tray_label)
+                )
+                .center_x(Length::Fill),
                 column![
                     self.icon_button(
                         Glyph::Hold,
@@ -1398,7 +1408,7 @@ impl Gallery {
         .width((self.window.width * TRAY_SHARE).max(m.tray_thumb * 5.0))
         .height(Length::Fill)
         .align_y(Alignment::Center)
-        .style(theme::fill(theme::TRAY));
+        .style(theme::fill(theme::tokens().tray));
 
         let can_rotate = self.rotate_offered();
         let rotate_why = match (&self.lightbox, &self.picked) {
@@ -1548,7 +1558,7 @@ impl Gallery {
         let tray_row = row![
             tray_box,
             container(space().width(m.hairline).height(Length::Fill))
-                .style(theme::fill(theme::RULE)),
+                .style(theme::fill(theme::tokens().rule)),
             container(
                 row![actions, space().width(Length::Fill), right]
                     .spacing(m.gutter)
@@ -1560,7 +1570,7 @@ impl Gallery {
             .width(Length::Fill),
         ]
         .height(m.tray_h);
-        column![strip, band(tray_row, theme::TRAY_ACTIONS)].into()
+        column![strip, band(tray_row, theme::tokens().tray_actions)].into()
     }
 
     fn tray_thumb(&self, i: usize) -> Element<'_, Message> {
@@ -1581,9 +1591,13 @@ impl Gallery {
             .padding(1)
             .style(move |_| {
                 container::Style::default()
-                    .background(theme::TRAY)
+                    .background(theme::tokens().tray)
                     .border(iced::Border {
-                        color: if held { theme::HELD } else { theme::RULE },
+                        color: if held {
+                            theme::tokens().held
+                        } else {
+                            theme::tokens().rule
+                        },
                         width: if held { 2.0 } else { 1.0 },
                         radius: 2.0.into(),
                     })
@@ -1599,10 +1613,14 @@ impl Gallery {
         at: Position,
     ) -> Element<'a, Message> {
         let m = self.m();
-        let tip = container(text(why.into()).size(m.text.small).color(theme::INK))
-            .padding([m.pad * 0.5, m.pad])
-            .max_width(m.text.small * 30.0)
-            .style(theme::popup);
+        let tip = container(
+            text(why.into())
+                .size(m.text.small)
+                .color(theme::tokens().ink),
+        )
+        .padding([m.pad * 0.5, m.pad])
+        .max_width(m.text.small * 30.0)
+        .style(theme::popup);
         tooltip(content, tip, at).gap(4).into()
     }
 
@@ -1610,11 +1628,11 @@ impl Gallery {
     pub(super) fn glyph_label<'a>(&self, g: Glyph, dim: bool) -> Element<'a, Message> {
         let m = self.m();
         let colour = if g == Glyph::Share {
-            theme::ON_ACCENT
+            theme::tokens().on_accent
         } else if dim {
-            theme::DISABLED
+            theme::tokens().disabled
         } else {
-            theme::INK
+            theme::tokens().ink
         };
         if self.prefs.labels {
             row![
@@ -1689,9 +1707,9 @@ impl Gallery {
         };
         let m = self.m();
         let colour = if self.dupes.is_some() {
-            theme::INK
+            theme::tokens().ink
         } else {
-            theme::DISABLED
+            theme::tokens().disabled
         };
         let b =
             button(container(text("\u{29c9}").size(m.text.body).color(colour)).center_x(m.icon))
@@ -1729,7 +1747,11 @@ impl Gallery {
     ) -> Element<'a, Message> {
         let m = self.m();
         let enabled = on.is_some();
-        let colour = if enabled { theme::INK } else { theme::DISABLED };
+        let colour = if enabled {
+            theme::tokens().ink
+        } else {
+            theme::tokens().disabled
+        };
         let face: Element<'a, Message> = if self.prefs.labels {
             row![
                 text(glyph).size(m.text.body).color(colour),
@@ -1822,7 +1844,7 @@ impl Gallery {
         let m = self.m();
         container(
             container(space().width(Length::Fill).height(m.hairline))
-                .style(theme::fill(theme::RULE_SOFT)),
+                .style(theme::fill(theme::tokens().rule_soft)),
         )
         .padding([m.pad * 0.5, m.pad])
         .into()
@@ -1859,12 +1881,12 @@ pub(super) fn check(on: bool) -> &'static str {
 /// A slider drawn disabled: a track and a knob at `at` (0 to 1), no input.
 pub(super) fn off_slider<'a>(at: f32, width: f32, m: &Metrics) -> Element<'a, Message> {
     let knob_w = (m.icon * 0.6).round();
-    let track = container(space().width(width).height(3)).style(theme::fill(theme::RULE));
+    let track = container(space().width(width).height(3)).style(theme::fill(theme::tokens().rule));
     let knob = container(space().width(knob_w).height(m.icon * 0.85)).style(|_| {
         container::Style::default()
-            .background(theme::TRAY)
+            .background(theme::tokens().tray)
             .border(iced::Border {
-                color: theme::RULE,
+                color: theme::tokens().rule,
                 width: 1.0,
                 radius: 2.0.into(),
             })

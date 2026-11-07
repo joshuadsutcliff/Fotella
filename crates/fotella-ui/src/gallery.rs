@@ -52,7 +52,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
-use fotella_core::{ComputeBackend, PerformanceSettings};
+use fotella_core::{ComputeBackend, MotionChoice, PerformanceSettings, ThemeChoice};
 use fotella_edit::{
     Band, CropRect, EditStack, FilmGrain, FilteredBw, FinalCropStack, FocalBw, FrameMap, Glow,
     GraduatedTint, Levels, NeutralBalance, Op, OpKind, Patch, RedEye, RetouchStack, Rotate,
@@ -82,6 +82,7 @@ use crate::print_view::{
     OutputJobId, OutputJobView, OutputOutcome, OutputSurface, PrintDialog, PrintField,
     SpoolAvailability,
 };
+use crate::theme;
 #[doc(hidden)]
 pub use batch::{preset_rect, CropPreset};
 pub use compare::{CompareMode, PaneRole};
@@ -506,15 +507,19 @@ pub struct Performance {
 enum PanelRow {
     Labels,
     Captions,
+    Theme,
+    Motion,
     Backend,
     Budget,
     Workers,
 }
 
 impl PanelRow {
-    const ALL: [PanelRow; 5] = [
+    const ALL: [PanelRow; 7] = [
         PanelRow::Labels,
         PanelRow::Captions,
+        PanelRow::Theme,
+        PanelRow::Motion,
         PanelRow::Backend,
         PanelRow::Budget,
         PanelRow::Workers,
@@ -586,7 +591,7 @@ pub fn run(config: Config) -> iced::Result {
         Gallery::view,
     )
     .title(Gallery::window_title)
-    .theme(|_: &Gallery| crate::theme::legacy_theme())
+    .theme(Gallery::theme)
     .subscription(Gallery::subscription)
     // `window` replaces the whole Settings struct, so size and close
     // behaviour live inside it; position is set after it below.
@@ -797,6 +802,37 @@ impl Harness {
     /// Press I'm Feeling Lucky.
     pub fn lucky(&mut self) {
         let _ = self.g.update(Message::Lucky);
+    }
+
+    /// Choose a palette in the settings panel.
+    pub fn set_theme_choice(&mut self, choice: ThemeChoice) {
+        let _ = self.g.update(Message::ThemeChoice(choice));
+    }
+
+    /// Choose the reduced-motion setting in the settings panel.
+    pub fn set_motion_choice(&mut self, choice: MotionChoice) {
+        let _ = self.g.update(Message::MotionChoice(choice));
+    }
+
+    /// The OS reports its appearance, as the subscription and the startup
+    /// query deliver it.
+    pub fn os_theme(&mut self, mode: theme::OsMode) {
+        let _ = self.g.update(Message::OsTheme(mode));
+    }
+
+    /// The palette choice in force.
+    pub fn theme_choice(&self) -> ThemeChoice {
+        self.g.prefs.theme
+    }
+
+    /// The reduced-motion choice in force.
+    pub fn motion_choice(&self) -> MotionChoice {
+        self.g.prefs.reduced_motion
+    }
+
+    /// The name of the toolkit theme the application would ask for.
+    pub fn iced_theme_name(&self) -> String {
+        self.g.theme().to_string()
     }
 
     /// Press Reset All.
@@ -2689,6 +2725,12 @@ enum Message {
     /// The toolbar settings menu's two toggles, applied live and saved.
     Labels(bool),
     Captions(bool),
+    /// The settings panel's palette choice, applied live and saved.
+    ThemeChoice(ThemeChoice),
+    /// The settings panel's motion choice, applied live and saved.
+    MotionChoice(MotionChoice),
+    /// What the OS reports for its appearance, at startup and on each change.
+    OsTheme(theme::OsMode),
     /// Open the settings panel, or close it.
     Panel(bool),
     /// Move the panel's keyboard focus to this row.
@@ -2878,6 +2920,8 @@ struct Gallery {
     metrics: Metrics,
     /// Button labels and file-name captions.
     prefs: Presentation,
+    /// The OS's appearance as last reported; [`theme::resolve`] reads it.
+    os_mode: theme::OsMode,
     /// The performance settings as last saved or set.
     perf: PerformanceSettings,
     /// This machine's defaults, shown beside each value.
@@ -2944,6 +2988,11 @@ fn opening_frame(
 }
 
 impl Gallery {
+    /// The toolkit theme for the current choice and OS appearance.
+    fn theme(&self) -> iced::Theme {
+        theme::iced_theme(theme::resolve(self.prefs.theme, self.os_mode))
+    }
+
     fn new(config: Config) -> (Gallery, Task<Message>) {
         Gallery::new_on(config, &crate::surface::displays())
     }
@@ -3079,6 +3128,7 @@ impl Gallery {
             picked: None,
             metrics: Metrics::new(config_window, 1.0),
             prefs,
+            os_mode: theme::OsMode::None,
             perf,
             perf_default: PerformanceSettings::default(),
             panel: None,
@@ -3103,6 +3153,7 @@ impl Gallery {
             exit_requested: false,
             exit_issued: false,
         };
+        theme::apply_saved(g.prefs.theme, g.prefs.reduced_motion);
         g.load_duplicates();
         g.refilter();
         let _ = g.apply_meta_filter();
@@ -3134,9 +3185,12 @@ impl Gallery {
         // Read what the live surface declares before deciding the display
         // path is managed; until then the display is an sRGB fallback.
         let surface = g.probe_surface();
+        let os_theme = iced::system::theme().map(Message::OsTheme);
         (
             g,
-            Task::batch([turns, scale, surface, task, restored, library, output]),
+            Task::batch([
+                turns, scale, surface, task, restored, library, output, os_theme,
+            ]),
         )
     }
 
@@ -3718,6 +3772,31 @@ impl Gallery {
         Some(match row {
             PanelRow::Labels => Message::Labels(!self.prefs.labels),
             PanelRow::Captions => Message::Captions(!self.prefs.captions),
+            PanelRow::Theme => {
+                const ORDER: [ThemeChoice; 5] = [
+                    ThemeChoice::Auto,
+                    ThemeChoice::ClassicLight,
+                    ThemeChoice::Dark,
+                    ThemeChoice::Pro,
+                    ThemeChoice::Oled,
+                ];
+                let at = ORDER
+                    .iter()
+                    .position(|&c| c == self.prefs.theme)
+                    .unwrap_or(0);
+                let to = if up { (at + 1) % 5 } else { (at + 4) % 5 };
+                Message::ThemeChoice(ORDER[to])
+            }
+            PanelRow::Motion => {
+                const ORDER: [MotionChoice; 3] =
+                    [MotionChoice::Auto, MotionChoice::On, MotionChoice::Off];
+                let at = ORDER
+                    .iter()
+                    .position(|&c| c == self.prefs.reduced_motion)
+                    .unwrap_or(0);
+                let to = if up { (at + 1) % 3 } else { (at + 2) % 3 };
+                Message::MotionChoice(ORDER[to])
+            }
             PanelRow::Backend => {
                 const ORDER: [ComputeBackend; 3] = [
                     ComputeBackend::Auto,
@@ -3765,6 +3844,10 @@ impl Gallery {
             Key::Character(c) if c.eq_ignore_ascii_case("d") => match row {
                 PanelRow::Labels => Some(Message::Labels(Presentation::default().labels)),
                 PanelRow::Captions => Some(Message::Captions(Presentation::default().captions)),
+                PanelRow::Theme => Some(Message::ThemeChoice(Presentation::default().theme)),
+                PanelRow::Motion => Some(Message::MotionChoice(
+                    Presentation::default().reduced_motion,
+                )),
                 PanelRow::Backend => {
                     Some(Message::Perf(PerfSet::Backend(self.perf_default.backend)))
                 }
@@ -5324,6 +5407,28 @@ impl Gallery {
                 captions: on,
                 ..self.prefs
             }),
+            Message::ThemeChoice(choice) => {
+                theme::set_active(theme::resolve(choice, self.os_mode));
+                self.set_prefs(Presentation {
+                    theme: choice,
+                    ..self.prefs
+                })
+            }
+            Message::MotionChoice(choice) => {
+                theme::set_motion(choice);
+                self.set_prefs(Presentation {
+                    reduced_motion: choice,
+                    ..self.prefs
+                })
+            }
+            Message::OsTheme(mode) => {
+                self.os_mode = mode;
+                // An explicit choice ignores the OS, so only Auto acts on it.
+                if self.prefs.theme == ThemeChoice::Auto {
+                    theme::set_active(theme::resolve(ThemeChoice::Auto, mode));
+                }
+                Task::none()
+            }
             Message::Panel(open) => {
                 self.menu = None;
                 self.panel = open.then_some(self.panel.unwrap_or(PanelRow::Labels));
@@ -8571,6 +8676,7 @@ impl Gallery {
         let mut subs = vec![
             keyboard::listen().map(Message::Key),
             window::close_requests().map(|_| Message::Exit),
+            iced::system::theme_changes().map(Message::OsTheme),
             window::resize_events().map(|(_, size)| Message::Resized(size)),
             // A move may cross to another monitor, whose profile differs.
             event::listen_with(|e, _, _| match e {
@@ -10254,6 +10360,59 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Each preset builds the whole library view and settings panel, and the
+    /// toolkit theme the application asks for follows the choice. Holds the
+    /// shared lock: this flips the process's tokens.
+    #[test]
+    fn every_preset_builds_the_view_and_the_panel_keys_reach_it() {
+        let _guard = theme::test_lock();
+        let dir = std::env::temp_dir().join(format!("gf-theme-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("settings.json");
+        let mut g = prefs_gallery(&path);
+        assert_eq!(g.prefs.theme, ThemeChoice::ClassicLight);
+        assert_eq!(theme::tokens(), theme::Preset::ClassicLight.tokens());
+        let _ = g.update(Message::Panel(true));
+        for (choice, preset) in [
+            (ThemeChoice::Dark, theme::Preset::Dark),
+            (ThemeChoice::Pro, theme::Preset::ProGrey),
+            (ThemeChoice::Oled, theme::Preset::OledBlack),
+            (ThemeChoice::ClassicLight, theme::Preset::ClassicLight),
+        ] {
+            let _ = g.update(Message::ThemeChoice(choice));
+            assert_eq!(theme::tokens(), preset.tokens());
+            assert_eq!(g.theme().palette(), theme::iced_theme(preset).palette());
+            drop(g.view());
+        }
+        // The keys: Right steps from Classic Light to Dark, D restores it.
+        let press = |key: Key| {
+            Message::Key(keyboard::Event::KeyPressed {
+                key: key.clone(),
+                modified_key: key.clone(),
+                physical_key: keyboard::key::Physical::Unidentified(
+                    keyboard::key::NativeCode::Unidentified,
+                ),
+                location: keyboard::Location::Standard,
+                modifiers: keyboard::Modifiers::empty(),
+                text: None,
+                repeat: false,
+            })
+        };
+        let _ = g.update(Message::PanelFocus(PanelRow::Theme));
+        let _ = g.update(press(Key::Named(Named::ArrowRight)));
+        assert_eq!(g.prefs.theme, ThemeChoice::Dark);
+        assert_eq!(theme::tokens(), theme::Preset::Dark.tokens());
+        let _ = g.update(press(Key::Character("d".into())));
+        assert_eq!(g.prefs.theme, ThemeChoice::ClassicLight);
+        assert_eq!(theme::tokens(), theme::Preset::ClassicLight.tokens());
+        let _ = g.update(Message::PanelFocus(PanelRow::Motion));
+        let _ = g.update(press(Key::Named(Named::ArrowRight)));
+        assert_eq!(g.prefs.reduced_motion, MotionChoice::On);
+        let _ = g.update(press(Key::Character("d".into())));
+        assert_eq!(g.prefs.reduced_motion, MotionChoice::Auto);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_settings_panel_is_driven_by_the_keyboard_and_saves_both_files() {
         let dir = std::env::temp_dir().join(format!("gf-panel-{}", std::process::id()));
@@ -10300,9 +10459,16 @@ mod tests {
             g.prefs,
             Presentation {
                 labels: true,
-                captions: true
+                captions: true,
+                ..Presentation::default()
             }
         );
+
+        // Past the theme and motion rows, which the keys leave as they are.
+        let _ = g.update(press(named(Named::ArrowDown), false));
+        assert_eq!(g.panel, Some(PanelRow::Theme));
+        let _ = g.update(press(named(Named::ArrowDown), false));
+        assert_eq!(g.panel, Some(PanelRow::Motion));
 
         // Backend: Right from Auto is CPU, again is GPU, which stays on the CPU.
         let _ = g.update(press(named(Named::ArrowDown), false));
@@ -10338,7 +10504,8 @@ mod tests {
             Presentation::load(&prefs_path),
             Presentation {
                 labels: true,
-                captions: true
+                captions: true,
+                ..Presentation::default()
             }
         );
         assert_eq!(

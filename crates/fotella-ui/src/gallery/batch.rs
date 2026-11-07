@@ -450,7 +450,8 @@ impl Gallery {
         let line = |w: f32, h: f32| -> Element<'a, Message> {
             container(space().width(w).height(h))
                 .style(|_| {
-                    container::Style::default().background(theme::STRAIGHTEN_GRID.scale_alpha(0.4))
+                    container::Style::default()
+                        .background(theme::tokens().straighten_grid.scale_alpha(0.4))
                 })
                 .into()
         };
@@ -486,9 +487,9 @@ impl Gallery {
                 let square: Element<'a, Message> = container(space().width(SIDE).height(SIDE))
                     .style(|_| {
                         container::Style::default()
-                            .background(theme::SELECTION_INNER)
+                            .background(theme::tokens().selection_inner)
                             .border(iced::Border {
-                                color: theme::INK,
+                                color: theme::tokens().photo_ink,
                                 width: 1.0,
                                 radius: 0.0.into(),
                             })

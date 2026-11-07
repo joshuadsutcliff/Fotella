@@ -525,7 +525,7 @@ pub fn sheet<'a, M: Clone + 'a>(m: &Metrics, body: Element<'a, M>, wide: f32) ->
                 .style(theme::popup),
         )
         .center(Length::Fill)
-        .style(|_| container::Style::default().background(theme::SCRIM)),
+        .style(|_| container::Style::default().background(theme::tokens().scrim)),
     )
 }
 
@@ -668,12 +668,16 @@ pub fn print_modal<'a, M: Clone + 'a>(
         print_row = print_row.push(
             text(format!("Print is off: {}", actions.print_reason))
                 .size(m.text.small)
-                .color(theme::WARN),
+                .color(theme::tokens().warn),
         );
     }
     body = body.push(print_row);
     if !d.notice.is_empty() {
-        body = body.push(text(d.notice.clone()).size(m.text.small).color(theme::WARN));
+        body = body.push(
+            text(d.notice.clone())
+                .size(m.text.small)
+                .color(theme::tokens().warn),
+        );
     }
     body = body.push(
         button(text("Close").size(m.text.body))
@@ -738,7 +742,7 @@ pub fn jobs_panel<'a, M: Clone + 'a>(
         list = list.push(item);
     }
     if !notice.is_empty() {
-        list = list.push(text(notice).size(m.text.small).color(theme::WARN));
+        list = list.push(text(notice).size(m.text.small).color(theme::tokens().warn));
     }
     list = list.push(
         button(text("Close").size(m.text.body))

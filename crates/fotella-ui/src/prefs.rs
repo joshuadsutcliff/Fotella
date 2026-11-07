@@ -1,6 +1,7 @@
 //! The presentation preferences the toolbar settings menu toggles: button
 //! labels and file-name captions. Both are off by default, as Josh asked on
-//! 2026-10-17: icons alone, no captions under the thumbnails.
+//! 2026-10-17: icons alone, no captions under the thumbnails. The settings
+//! panel adds the theme and reduced-motion choices.
 //!
 //! Stored in the ONE settings file, beside the performance settings, so the
 //! toolbar settings menu has a single file behind it. The `key=value` text form
@@ -16,6 +17,10 @@ pub struct Presentation {
     pub labels: bool,
     /// Show each photo's file name under its thumbnail.
     pub captions: bool,
+    /// The palette, Classic Light by default.
+    pub theme: fotella_core::ThemeChoice,
+    /// Whether to reduce motion, following the system by default.
+    pub reduced_motion: fotella_core::MotionChoice,
 }
 
 const LABELS: &str = "button_labels";
@@ -24,7 +29,8 @@ const CAPTIONS: &str = "filename_captions";
 impl Presentation {
     /// Read `text`. Unknown keys and malformed lines are ignored, and a key
     /// with a value other than on or off keeps its default, so an old or
-    /// hand-edited file never stops the app opening.
+    /// hand-edited file never stops the app opening. This older format has no
+    /// theme or motion keys, so both keep their defaults.
     pub fn parse(text: &str) -> Presentation {
         let mut p = Presentation::default();
         for line in text
@@ -67,6 +73,8 @@ impl Presentation {
         Presentation {
             labels: settings.presentation.button_labels,
             captions: settings.presentation.filename_captions,
+            theme: settings.presentation.theme,
+            reduced_motion: settings.presentation.reduced_motion,
         }
     }
 
@@ -76,6 +84,8 @@ impl Presentation {
         let mut settings = fotella_core::Settings::load(path);
         settings.presentation.button_labels = self.labels;
         settings.presentation.filename_captions = self.captions;
+        settings.presentation.theme = self.theme;
+        settings.presentation.reduced_motion = self.reduced_motion;
         settings.save(path)
     }
 
@@ -198,6 +208,7 @@ mod tests {
         let p = Presentation {
             labels: true,
             captions: true,
+            ..Presentation::default()
         };
         p.save(&path).unwrap();
         let s = Session {
@@ -324,12 +335,32 @@ mod tests {
         let p = Presentation {
             labels: true,
             captions: false,
+            ..Presentation::default()
         };
         assert_eq!(Presentation::parse(&p.to_text()), p);
         let junk = "garbage\nbutton_labels=maybe\nfilename_captions = on \n";
         let parsed = Presentation::parse(junk);
         assert!(!parsed.labels, "an unparseable value leaves the default");
         assert!(parsed.captions, "a padded on is still on");
+    }
+
+    #[test]
+    fn theme_and_motion_survive_a_save_and_other_saves() {
+        use fotella_core::{MotionChoice, ThemeChoice};
+        let dir = temp_dir("theme");
+        let path = dir.join("settings.json");
+        assert_eq!(Presentation::default().theme, ThemeChoice::ClassicLight);
+        assert_eq!(Presentation::default().reduced_motion, MotionChoice::Auto);
+        let p = Presentation {
+            theme: ThemeChoice::Pro,
+            reduced_motion: MotionChoice::Off,
+            ..Presentation::default()
+        };
+        p.save(&path).unwrap();
+        assert_eq!(Presentation::load(&path), p);
+        save_session(&path, &Session::default()).unwrap();
+        assert_eq!(Presentation::load(&path), p, "a session save keeps them");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -344,6 +375,7 @@ mod tests {
         let p = Presentation {
             labels: true,
             captions: true,
+            ..Presentation::default()
         };
         p.save(&path).unwrap();
         assert_eq!(Presentation::load(&path), p, "preferences round-trip");
@@ -376,6 +408,7 @@ mod tests {
         let want = Presentation {
             labels: true,
             captions: false,
+            ..Presentation::default()
         };
         assert_eq!(got, Some(want));
         assert_eq!(Presentation::load(&path), want);

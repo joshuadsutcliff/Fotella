@@ -483,7 +483,7 @@ fn draw_header<R: renderer::Renderer + text::Renderer<Font = Font>>(
     // the legacy app's folder icon: a tab over a body, tan edge on cream.
     let i = b.icon;
     let edge = Border {
-        color: theme::FOLDER_EDGE,
+        color: theme::tokens().folder_edge,
         width: 1.0,
         radius: 2.0.into(),
     };
@@ -499,8 +499,8 @@ fn draw_header<R: renderer::Renderer + text::Renderer<Font = Font>>(
         width: i.width,
         height: i.height * 0.82,
     };
-    quad(renderer, tab, edge, theme::FOLDER_FILL);
-    quad(renderer, body, edge, theme::FOLDER_FILL);
+    quad(renderer, tab, edge, theme::tokens().folder_fill);
+    quad(renderer, body, edge, theme::tokens().folder_fill);
     // The default face has no bold cut; a bold request falls back to a
     // monospace face, so the title is set larger instead, in the same face.
     label(
@@ -509,7 +509,7 @@ fn draw_header<R: renderer::Renderer + text::Renderer<Font = Font>>(
         Point::new(b.title.x, b.title.y),
         st.title,
         font,
-        theme::TITLE,
+        theme::tokens().title,
         band,
     );
     label(
@@ -518,11 +518,11 @@ fn draw_header<R: renderer::Renderer + text::Renderer<Font = Font>>(
         b.detail,
         st.small,
         font,
-        theme::DATE,
+        theme::tokens().date,
         band,
     );
     let off = Border {
-        color: theme::RULE,
+        color: theme::tokens().rule,
         width: 1.0,
         radius: 3.0.into(),
     };
@@ -549,7 +549,7 @@ fn draw_header<R: renderer::Renderer + text::Renderer<Font = Font>>(
                 Point::new(x, y),
                 st.small,
                 font,
-                theme::DISABLED,
+                theme::tokens().disabled,
                 band,
             );
         }
@@ -560,7 +560,7 @@ fn draw_header<R: renderer::Renderer + text::Renderer<Font = Font>>(
         Point::new(b.prompt.x, b.prompt.y),
         st.body,
         font,
-        theme::PROMPT,
+        theme::tokens().prompt,
         band,
     );
     if let Some(a) = &h.right {
@@ -571,7 +571,7 @@ fn draw_header<R: renderer::Renderer + text::Renderer<Font = Font>>(
             Point::new(r.x + st.pad, r.y),
             st.small,
             font,
-            theme::FAINT,
+            theme::tokens().faint,
             band,
         );
         let toggle = Rectangle {
@@ -580,7 +580,7 @@ fn draw_header<R: renderer::Renderer + text::Renderer<Font = Font>>(
             width: st.small * 3.2,
             height: st.small * 1.2,
         };
-        quad(renderer, toggle, off, theme::RAIL_ROW);
+        quad(renderer, toggle, off, theme::tokens().rail_row);
     }
 }
 
@@ -614,11 +614,11 @@ fn draw_tip<R: renderer::Renderer + text::Renderer<Font = Font>>(
         renderer,
         r,
         Border {
-            color: theme::RULE,
+            color: theme::tokens().rule,
             width: 1.0,
             radius: 2.0.into(),
         },
-        theme::MENU_BAR,
+        theme::tokens().menu_bar,
     );
     label(
         renderer,
@@ -626,7 +626,7 @@ fn draw_tip<R: renderer::Renderer + text::Renderer<Font = Font>>(
         Point::new(r.x + st.pad, r.y + st.pad * 0.5),
         st.small,
         font,
-        theme::INK,
+        theme::tokens().ink,
         r,
     );
 }
@@ -683,9 +683,9 @@ where
         for p in s.placed(b.width).filter(|p| p.end > top && p.y < bottom) {
             let lit = active == Some(p.section);
             let (head, body) = if lit {
-                (theme::ACTIVE_HEADER, theme::ACTIVE_BODY)
+                (theme::tokens().active_header, theme::tokens().active_body)
             } else {
-                (theme::HEADER_BAND, theme::CANVAS)
+                (theme::tokens().header_band, theme::tokens().canvas)
             };
             let band = Rectangle {
                 x: viewport.x,
@@ -760,24 +760,29 @@ where
                     shown
                 }
                 Tile::Loading => {
-                    quad(renderer, square, Border::default(), theme::PLACEHOLDER);
+                    quad(
+                        renderer,
+                        square,
+                        Border::default(),
+                        theme::tokens().placeholder,
+                    );
                     square
                 }
                 Tile::Failed => {
-                    quad(renderer, square, Border::default(), theme::FAILED);
+                    quad(renderer, square, Border::default(), theme::tokens().failed);
                     square
                 }
             };
             if self.selected == Some(i) || self.source.chosen(i) {
                 // the legacy app's outline: one white pixel, then two of blue.
                 let white = Border {
-                    color: theme::SELECTION_INNER,
+                    color: theme::tokens().selection_inner,
                     width: 1.0,
                     radius: 0.0.into(),
                 };
                 quad(renderer, picture.expand(1.0), white, Color::TRANSPARENT);
                 let blue = Border {
-                    color: theme::SELECTION,
+                    color: theme::tokens().selection,
                     width: 2.0,
                     radius: 1.0.into(),
                 };
@@ -785,7 +790,7 @@ where
             }
             if self.source.marked(i) {
                 let edge = Border {
-                    color: theme::STRIP_BADGE,
+                    color: theme::tokens().strip_badge,
                     width: 2.0,
                     radius: 0.0.into(),
                 };
@@ -800,7 +805,7 @@ where
                     renderer,
                     badge,
                     border::rounded((st.pad / 2.0).round()),
-                    theme::STRIP_BADGE,
+                    theme::tokens().strip_badge,
                 );
                 renderer.fill_text(
                     Text {
@@ -815,7 +820,7 @@ where
                         wrapping: text::Wrapping::None,
                     },
                     badge.center(),
-                    theme::ON_ACCENT,
+                    theme::tokens().on_accent,
                     badge,
                 );
             }
@@ -829,7 +834,7 @@ where
                         x + ((g.cell - w) / 2.0).max(0.0),
                         y + g.cell + (g.caption - px * 1.3) / 2.0,
                     ),
-                    theme::DATE,
+                    theme::tokens().date,
                     Rectangle {
                         x,
                         y: y + g.cell,

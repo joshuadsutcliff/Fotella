@@ -92,7 +92,37 @@ impl PerformanceSettings {
     }
 }
 
-/// Presentation preferences: the toolbar settings menu's two toggles.
+/// The palette the user chose. The default is Classic Light, so an upgrade
+/// does not change the app's look; the other palettes are opt-in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeChoice {
+    /// Follow the system appearance: Dark when it is dark, else Classic Light.
+    Auto,
+    #[default]
+    ClassicLight,
+    Dark,
+    /// Pro 18 percent grey.
+    Pro,
+    /// OLED Black.
+    Oled,
+}
+
+/// Whether to reduce motion.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MotionChoice {
+    /// Follow the system's accessibility setting.
+    #[default]
+    Auto,
+    /// Always reduce motion.
+    On,
+    /// Never reduce motion.
+    Off,
+}
+
+/// Presentation preferences: the toolbar settings menu's toggles and the
+/// settings panel's theme and motion choices.
 ///
 /// These used to live in their own `key=value` file in the ui crate. They are
 /// here, beside the performance settings, because the toolbar settings menu is
@@ -104,6 +134,12 @@ pub struct PresentationSettings {
     pub button_labels: bool,
     /// Show a file-name caption under every grid thumbnail.
     pub filename_captions: bool,
+    /// An unrecognised value reads as the default and keeps the rest of the file.
+    #[serde(deserialize_with = "lenient")]
+    pub theme: ThemeChoice,
+    /// An unrecognised value reads as the default and keeps the rest of the file.
+    #[serde(deserialize_with = "lenient")]
+    pub reduced_motion: MotionChoice,
 }
 
 /// The window's last windowed frame: top left and size in logical points.
@@ -423,6 +459,58 @@ mod tests {
         let after = Settings::try_load(&p).unwrap();
         assert_eq!(after.performance, faster);
         assert!(after.presentation.button_labels);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn theme_and_motion_default_when_absent_and_round_trip() {
+        let p = path("theme-absent");
+        std::fs::write(
+            &p,
+            br#"{"presentation":{"button_labels":true,"filename_captions":true}}"#,
+        )
+        .unwrap();
+        let read = Settings::try_load(&p).unwrap();
+        assert!(read.presentation.button_labels && read.presentation.filename_captions);
+        assert_eq!(read.presentation.theme, ThemeChoice::ClassicLight);
+        assert_eq!(read.presentation.reduced_motion, MotionChoice::Auto);
+
+        let mut s = read;
+        s.presentation.theme = ThemeChoice::Oled;
+        s.presentation.reduced_motion = MotionChoice::On;
+        s.save(&p).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains(r#""theme": "oled""#), "{text}");
+        assert!(text.contains(r#""reduced_motion": "on""#), "{text}");
+        let after = Settings::try_load(&p).unwrap();
+        assert_eq!(after.presentation.theme, ThemeChoice::Oled);
+        assert_eq!(after.presentation.reduced_motion, MotionChoice::On);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    /// An unknown value for either field costs only that field, as a damaged
+    /// session section does.
+    #[test]
+    fn an_unrecognised_theme_or_motion_keeps_the_rest_of_the_file() {
+        let p = path("theme-junk");
+        for junk in [
+            r#""theme":"neon","reduced_motion":"sometimes""#,
+            r#""theme":7,"reduced_motion":null"#,
+            r#""theme":{"a":1},"reduced_motion":[true]"#,
+        ] {
+            let file = format!(
+                r#"{{"performance":{{"backend":"cpu","memory_budget_mb":777,"worker_threads":2}},
+                "presentation":{{"button_labels":true,{junk}}},
+                "session":{{"fullscreen":true}}}}"#
+            );
+            std::fs::write(&p, file).unwrap();
+            let s = Settings::try_load(&p).unwrap();
+            assert_eq!(s.performance.memory_budget_mb, 777, "{junk}");
+            assert!(s.presentation.button_labels, "{junk}");
+            assert!(s.session.fullscreen, "{junk}");
+            assert_eq!(s.presentation.theme, ThemeChoice::ClassicLight, "{junk}");
+            assert_eq!(s.presentation.reduced_motion, MotionChoice::Auto, "{junk}");
+        }
         let _ = std::fs::remove_file(&p);
     }
 

@@ -156,16 +156,16 @@ type Mask = [&'static str; 16];
 /// transparent.
 fn colour(c: u8) -> Option<Color> {
     Some(match c {
-        b'#' => theme::GLYPH_INK,
-        b'b' => theme::GLYPH_BLUE,
-        b'l' => theme::GLYPH_BLUE_LIGHT,
-        b'g' => theme::SHARE,
-        b'r' => theme::GLYPH_RED,
-        b'y' => theme::GLYPH_YELLOW,
-        b'w' => theme::ON_ACCENT,
-        b'o' => theme::GLYPH_FOLDER_FRONT,
-        b'e' => theme::GLYPH_FOLDER_BACK,
-        b'd' => theme::GLYPH_FOLDER_EDGE,
+        b'#' => theme::tokens().glyph_ink,
+        b'b' => theme::tokens().glyph_blue,
+        b'l' => theme::tokens().glyph_blue_light,
+        b'g' => theme::tokens().share,
+        b'r' => theme::tokens().glyph_red,
+        b'y' => theme::tokens().glyph_yellow,
+        b'w' => theme::tokens().on_accent,
+        b'o' => theme::tokens().glyph_folder_front,
+        b'e' => theme::tokens().glyph_folder_back,
+        b'd' => theme::tokens().glyph_folder_edge,
         _ => return None,
     })
 }
@@ -744,6 +744,62 @@ const BRUSH: Mask = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A renderer that keeps the colour of every quad it is given.
+    #[derive(Default)]
+    struct Recording(Vec<Color>);
+
+    impl renderer::Renderer for Recording {
+        fn start_layer(&mut self, _: Rectangle) {}
+        fn end_layer(&mut self) {}
+        fn start_transformation(&mut self, _: iced::Transformation) {}
+        fn end_transformation(&mut self) {}
+        fn reset(&mut self, _: Rectangle) {}
+        fn fill_quad(&mut self, _: Quad, background: impl Into<iced::Background>) {
+            if let iced::Background::Color(c) = background.into() {
+                self.0.push(c);
+            }
+        }
+        fn allocate_image(
+            &mut self,
+            _: &iced::advanced::image::Handle,
+            _: impl FnOnce(Result<iced::advanced::image::Allocation, iced::advanced::image::Error>)
+                + Send
+                + 'static,
+        ) {
+        }
+    }
+
+    /// A real draw: the quads an icon paints carry the active preset's colours.
+    #[test]
+    fn a_painted_icon_carries_the_active_presets_colours() {
+        let _guard = theme::test_lock();
+        let at = Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: 16.0,
+            height: 16.0,
+        };
+        let mut drawn = Vec::new();
+        for preset in theme::Preset::ALL {
+            theme::set_active(preset);
+            let mut r = Recording::default();
+            for g in Glyph::ALL {
+                paint(&mut r, g, at, false);
+            }
+            let t = preset.tokens();
+            assert!(!r.0.is_empty());
+            assert!(r.0.contains(&t.glyph_ink), "{preset:?} ink");
+            assert!(r.0.contains(&t.glyph_blue), "{preset:?} blue");
+            drawn.push(r.0);
+        }
+        theme::set_active(theme::Preset::ClassicLight);
+        for (i, a) in drawn.iter().enumerate() {
+            for b in &drawn[i + 1..] {
+                assert_ne!(a, b, "two presets drew the same icons");
+            }
+        }
+    }
 
     #[test]
     fn every_mask_is_sixteen_square_and_uses_known_colours() {

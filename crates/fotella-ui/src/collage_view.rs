@@ -266,7 +266,11 @@ pub fn collage_workspace<'a, M: Clone + 'a>(
             .on_input(move |s| field(CollageField::Path(s))),
     );
     if !d.notice.is_empty() {
-        body = body.push(text(d.notice.clone()).size(m.text.small).color(theme::WARN));
+        body = body.push(
+            text(d.notice.clone())
+                .size(m.text.small)
+                .color(theme::tokens().warn),
+        );
     }
     body = body.push(
         row![

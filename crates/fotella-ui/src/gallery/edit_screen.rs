@@ -186,9 +186,9 @@ impl Gallery {
             let on = lb.compare == mode;
             self.hint(
                 button(text(label).size(m.text.small).color(if offered {
-                    theme::INK
+                    theme::tokens().ink
                 } else {
-                    theme::DISABLED
+                    theme::tokens().disabled
                 }))
                 .padding([m.pad * 0.25, m.pad])
                 .style(move |t, s| {
@@ -207,9 +207,9 @@ impl Gallery {
         // end it, and so does the window losing focus (the subscription).
         let hold_face = button(text("Hold Before").size(m.text.small).color(
             if lb.compare_offered() {
-                theme::INK
+                theme::tokens().ink
             } else {
-                theme::DISABLED
+                theme::tokens().disabled
             },
         ))
         .padding([m.pad * 0.25, m.pad])
@@ -284,7 +284,7 @@ impl Gallery {
         .padding([0.0, m.gutter])
         .height(m.toolbar_h)
         .align_y(Alignment::Center);
-        band(bar, theme::TOOLBAR)
+        band(bar, theme::tokens().toolbar)
     }
 
     /// Four shown photos around the open one, the open one outlined.
@@ -314,9 +314,9 @@ impl Gallery {
                     .style(move |_, _| button::Style {
                         border: iced::Border {
                             color: if current {
-                                theme::SELECTION
+                                theme::tokens().selection
                             } else {
-                                theme::RULE
+                                theme::tokens().rule
                             },
                             width: if current { 2.0 } else { 1.0 },
                             radius: 1.0.into(),
@@ -353,7 +353,7 @@ impl Gallery {
                     history,
                     text(lb.status.clone())
                         .size(m.text.small)
-                        .color(theme::HIST_TEXT)
+                        .color(theme::tokens().hist_text)
                 ]
                 .extend(self.unsaved_choice(lb))
                 .spacing(m.pad * 3.0)
@@ -370,9 +370,9 @@ impl Gallery {
         row![
             container(sidebar)
                 .height(Length::Fill)
-                .style(theme::fill(theme::TOOLBAR)),
+                .style(theme::fill(theme::tokens().toolbar)),
             container(space().width(m.hairline).height(Length::Fill))
-                .style(theme::fill(theme::RULE)),
+                .style(theme::fill(theme::tokens().rule)),
             stage,
         ]
         .height(Length::Fill)
@@ -482,13 +482,13 @@ impl Gallery {
                     container(icon).style(move |_| container::Style::default().border(
                         iced::Border {
                             width: if armed { 2.0 } else { 0.0 },
-                            color: theme::SELECTION,
+                            color: theme::tokens().selection,
                             radius: 0.0.into(),
                         }
                     )),
                     text(name)
                         .size(m.text.small)
-                        .color(theme::TOOL_TEXT)
+                        .color(theme::tokens().tool_text)
                         .center()
                 ]
                 .spacing(m.pad * 0.5)
@@ -523,7 +523,7 @@ impl Gallery {
                     icon,
                     text(name)
                         .size(m.text.small)
-                        .color(theme::TOOL_TEXT)
+                        .color(theme::tokens().tool_text)
                         .center()
                 ]
                 .spacing(m.pad * 0.5)
@@ -547,9 +547,9 @@ impl Gallery {
         let m = self.m();
         let enabled = on.is_some();
         let b = button(text(label).size(m.text.small).color(if enabled {
-            theme::INK
+            theme::tokens().ink
         } else {
-            theme::DISABLED
+            theme::tokens().disabled
         }))
         .padding([m.pad * 0.25, m.pad])
         .style(theme::raised)
@@ -599,7 +599,9 @@ impl Gallery {
             row![
                 text(name).size(m.text.body),
                 space().width(Length::Fill),
-                text(shown).size(m.text.small).color(theme::HIST_TEXT),
+                text(shown)
+                    .size(m.text.small)
+                    .color(theme::tokens().hist_text),
                 self.small_button(
                     "Reset",
                     reset,
@@ -642,7 +644,7 @@ impl Gallery {
                 space().width(Length::Fill),
                 text(format!("{v:.2}"))
                     .size(m.text.small)
-                    .color(theme::HIST_TEXT),
+                    .color(theme::tokens().hist_text),
             ]
             .align_y(Alignment::Center),
             control,
@@ -750,7 +752,7 @@ impl Gallery {
                     used.requested, used.used
                 ))
                 .size(m.text.small)
-                .color(theme::HIST_TEXT),
+                .color(theme::tokens().hist_text),
             );
         }
         let slide = |name: &'a str, shown: String, range, v: f32, step: f32, f: TextField| {
@@ -758,7 +760,9 @@ impl Gallery {
                 row![
                     text(name).size(m.text.body),
                     space().width(Length::Fill),
-                    text(shown).size(m.text.small).color(theme::HIST_TEXT),
+                    text(shown)
+                        .size(m.text.small)
+                        .color(theme::tokens().hist_text),
                 ]
                 .align_y(Alignment::Center),
                 slider(range, v, move |v| Message::TextSlide(f, v))
@@ -857,7 +861,7 @@ impl Gallery {
                     space().width(Length::Fill),
                     text(format!("{v:.2}"))
                         .size(m.text.small)
-                        .color(theme::HIST_TEXT),
+                        .color(theme::tokens().hist_text),
                 ]
                 .align_y(Alignment::Center),
                 slider(b.min..=b.max, v, move |v| Message::RetouchSlide(f, v)).step(0.001f32),
@@ -931,7 +935,7 @@ impl Gallery {
         col.push(
             text(format!("{} of {MAX_RETOUCH_PATCHES} patches", list.len()))
                 .size(m.text.small)
-                .color(theme::HIST_TEXT),
+                .color(theme::tokens().hist_text),
         )
         .push(self.small_button(
             "Remove all",
@@ -945,7 +949,7 @@ impl Gallery {
                  Other programs show the photo without retouching.",
             )
             .size(m.text.small)
-            .color(theme::HIST_TEXT),
+            .color(theme::tokens().hist_text),
         )
         .into()
     }
@@ -954,9 +958,9 @@ impl Gallery {
     fn small_button_owned<'a>(&self, label: String, on: Option<Message>) -> Element<'a, Message> {
         let m = self.m();
         button(text(label).size(m.text.small).color(if on.is_some() {
-            theme::INK
+            theme::tokens().ink
         } else {
-            theme::DISABLED
+            theme::tokens().disabled
         }))
         .padding([m.pad * 0.25, m.pad])
         .style(theme::raised)
@@ -989,7 +993,7 @@ impl Gallery {
                 pct(r.y)
             ))
             .size(m.text.small)
-            .color(theme::HIST_TEXT),
+            .color(theme::tokens().hist_text),
             presets,
             row![
                 self.small_button("Apply", Some(Message::CropApply), ""),
@@ -1019,7 +1023,7 @@ impl Gallery {
                 space().width(Length::Fill),
                 text(format!("{v:+.1} deg"))
                     .size(m.text.small)
-                    .color(theme::HIST_TEXT),
+                    .color(theme::tokens().hist_text),
                 self.small_button(
                     "Reset",
                     (v != b.identity).then_some(Message::Reset(OpKind::Straighten)),
@@ -1044,7 +1048,10 @@ impl Gallery {
             container(space())
                 .width(w.max(0.0))
                 .height(h.max(0.0))
-                .style(|_| container::Style::default().background(theme::INK.scale_alpha(0.55)))
+                .style(|_| {
+                    container::Style::default()
+                        .background(theme::tokens().photo_ink.scale_alpha(0.55))
+                })
         };
         // The rectangle goes through the same transform as the photo, then is
         // cut to the part of the frame the room shows.
@@ -1059,9 +1066,9 @@ impl Gallery {
         let grip = |hx: Horizontal, vy: Vertical| {
             container(container(space().width(8.0).height(8.0)).style(|_| {
                 container::Style::default()
-                    .background(theme::SELECTION_INNER)
+                    .background(theme::tokens().selection_inner)
                     .border(iced::Border {
-                        color: theme::INK,
+                        color: theme::tokens().photo_ink,
                         width: 1.0,
                         radius: 0.0.into(),
                     })
@@ -1074,7 +1081,7 @@ impl Gallery {
         let frame = stack![
             container(space().width(bw).height(bh)).style(|_| container::Style::default().border(
                 iced::Border {
-                    color: theme::SELECTION_INNER,
+                    color: theme::tokens().selection_inner,
                     width: 1.0,
                     radius: 0.0.into(),
                 }
@@ -1105,7 +1112,11 @@ impl Gallery {
                     .border(iced::Border {
                         radius: (size / 2.0).into(),
                         width: if ring { 2.0 } else { 1.0 },
-                        color: if ring { theme::SELECTION } else { theme::RULE },
+                        color: if ring {
+                            theme::tokens().selection
+                        } else {
+                            theme::tokens().rule
+                        },
                     })
             })
             .into()
@@ -1186,9 +1197,9 @@ impl Gallery {
                     text(name)
                         .size(m.text.small)
                         .color(if live {
-                            theme::TOOL_TEXT
+                            theme::tokens().tool_text
                         } else {
-                            theme::DISABLED
+                            theme::tokens().disabled
                         })
                         .center()
                 ]
@@ -1338,7 +1349,7 @@ impl Gallery {
                             }
                         ))
                         .size(m.text.small)
-                        .color(theme::HIST_TEXT),
+                        .color(theme::tokens().hist_text),
                     );
                 }
                 col.into()
@@ -1359,7 +1370,11 @@ impl Gallery {
                     .max()
                     .unwrap_or(1)
                     .max(1) as f32;
-                let colours = [theme::HIST_RED, theme::HIST_GREEN, theme::HIST_BLUE];
+                let colours = [
+                    theme::tokens().hist_red,
+                    theme::tokens().hist_green,
+                    theme::tokens().hist_blue,
+                ];
                 let layers = (0..3).map(|c| {
                     let colour = colours[c];
                     row((0..HIST_BINS).map(|b| {
@@ -1376,7 +1391,12 @@ impl Gallery {
             }
             None => space().height(hist_h).into(),
         };
-        let line = |s: String| text(s).size(m.text.small).color(theme::HIST_TEXT).into();
+        let line = |s: String| {
+            text(s)
+                .size(m.text.small)
+                .color(theme::tokens().hist_text)
+                .into()
+        };
         let camera: Vec<Element<'_, Message>> =
             match self.facts.as_ref().filter(|(i, _)| *i == lb.index) {
                 None => vec![line("Reading camera information".into())],
@@ -1403,9 +1423,9 @@ impl Gallery {
         .width(Length::Fill)
         .style(|_| {
             container::Style::default()
-                .background(theme::TOOLBAR)
+                .background(theme::tokens().toolbar)
                 .border(iced::Border {
-                    color: theme::RULE,
+                    color: theme::tokens().rule,
                     width: 1.0,
                     radius: 2.0.into(),
                 })
@@ -1446,7 +1466,7 @@ impl Gallery {
                 if lb.compare_on() {
                     return container(self.compare_stage(lb, layout))
                         .center(Length::Fill)
-                        .style(theme::fill(theme::STAGE))
+                        .style(theme::fill(theme::tokens().stage))
                         .into();
                 }
                 let (_, vis) = layout.visible();
@@ -1551,21 +1571,21 @@ impl Gallery {
                 };
                 container(img)
                     .padding(1)
-                    .style(theme::fill(theme::RULE))
+                    .style(theme::fill(theme::tokens().rule))
                     .into()
             }
             (Some(Err(e)), _) => text(format!("Could not open this photo: {e}"))
                 .size(m.text.body)
-                .color(theme::STAGE_TEXT)
+                .color(theme::tokens().stage_text)
                 .into(),
             (None, _) => text("Loading")
                 .size(m.text.body)
-                .color(theme::STAGE_TEXT)
+                .color(theme::tokens().stage_text)
                 .into(),
         };
         container(photo)
             .center(Length::Fill)
-            .style(theme::fill(theme::STAGE))
+            .style(theme::fill(theme::tokens().stage))
             .into()
     }
 
@@ -1574,7 +1594,7 @@ impl Gallery {
         let m = self.m();
         let field = |t: &iced::Theme, s: text_input::Status| {
             let mut st = text_input::default(t, s);
-            st.background = theme::CAPTION_FIELD.into();
+            st.background = theme::tokens().caption_field.into();
             st
         };
         let caption = self.hint(
@@ -1620,7 +1640,7 @@ impl Gallery {
         .padding([m.pad * 0.5, m.gutter])
         .height(m.caption_h)
         .align_y(Alignment::Center)
-        .style(theme::fill(theme::TOOLBAR))
+        .style(theme::fill(theme::tokens().toolbar))
         .into()
     }
 

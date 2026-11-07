@@ -321,7 +321,7 @@ impl Gallery {
                     .style(theme::popup),
             )
             .center(Length::Fill)
-            .style(|_| container::Style::default().background(theme::SCRIM)),
+            .style(|_| container::Style::default().background(theme::tokens().scrim)),
         )
     }
 }

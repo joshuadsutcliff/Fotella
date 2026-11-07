@@ -19,9 +19,9 @@ pub use memory::{
     MIB, THUMBNAIL_SHARE_DIVISOR,
 };
 pub use performance::{
-    default_path, load, resolve_backend, try_load, BackendSelection, ComputeBackend,
+    default_path, load, resolve_backend, try_load, BackendSelection, ComputeBackend, MotionChoice,
     PerformanceSettings, PresentationSettings, SessionSettings, SessionView, Settings,
-    SettingsLoadError, WindowFrame, GPU_UNAVAILABLE_REASON,
+    SettingsLoadError, ThemeChoice, WindowFrame, GPU_UNAVAILABLE_REASON,
 };
 pub use platform_capability::{
     AdapterClass, Capability, CapabilityReport, CapabilityStatus, CiFields, GpuAdapter,
