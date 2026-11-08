@@ -1760,10 +1760,12 @@ dependencies = [
  "fotella-print",
  "fotella-thumb",
  "fotella-ui",
+ "futures-executor",
  "iced",
  "image",
  "kamadak-exif",
  "rfd",
+ "wgpu 27.0.1",
 ]
 
 [[package]]

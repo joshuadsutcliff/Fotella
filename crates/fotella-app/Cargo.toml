@@ -40,6 +40,11 @@ image = { version = "=0.25.10", default-features = false, features = ["jpeg", "p
 # Native file and folder pickers. The approved default feature set uses the
 # XDG portal on Linux; the unapproved `gtk3` feature is not enabled.
 rfd = "=0.17.2"
+# The startup renderer probe (src/renderer_probe.rs). Same version and features
+# iced_wgpu 0.14.0 asks for, so the graph keeps one wgpu 27 copy.
+wgpu = { version = "=27.0.1", default-features = false, features = ["std", "wgsl"] }
+# Blocks on the probe's adapter request. Already in the lock via iced.
+futures-executor = "=0.3.34"
 
 [dev-dependencies]
 # The thumbnail bench (src/thumb_bench.rs) drives `fotella_ui::loader::Pipeline`,

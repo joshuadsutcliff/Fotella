@@ -1,4 +1,7 @@
-#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
 //! `fotella <folder>`: add a folder to the library, open the window, scan.
 //! `fotella <photo>`: open the photo's folder the same way, with that photo
 //! selected, and the chromeless viewer on it over the library.
@@ -53,6 +56,7 @@ mod library_ui;
 mod metadata;
 mod output_worker;
 mod raw;
+mod renderer_probe;
 mod sidecar;
 #[cfg(test)]
 mod thumb_bench;
@@ -246,6 +250,12 @@ fn main() -> Result<()> {
         };
         return run_album_check(&root, &index_path);
     }
+    // The window path only, before any thread starts (set_var). Under
+    // --log-file the relay never gets here; the child that opens the window does.
+    if !args.print_capabilities {
+        let decision = renderer_probe::probe();
+        println!("renderer probe: {decision:?}");
+    }
     // One library by default. The set of roots lives beside the database, so a
     // database per opened folder would share one roots file and index every
     // root into each of them.
@@ -287,7 +297,10 @@ fn main() -> Result<()> {
             }
             None => {
                 let (dir, pictures) = default_folder()?;
-                println!("launch: no persisted library roots, opening {}", dir.display());
+                println!(
+                    "launch: no persisted library roots, opening {}",
+                    dir.display()
+                );
                 (dir, pictures)
             }
         },
