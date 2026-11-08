@@ -6,6 +6,8 @@ Double-click a photo, or press Enter on it, to open the Edit screen. Edits are s
 
 ## Tabs
 
+![The Edit screen on a sample landscape with B&W applied: Effects tab, histogram and folder filmstrip](https://github.com/joshuadsutcliff/Fotella/blob/main/assets/screenshots/edit.png?raw=true)
+
 The Edit screen has three tabs (`EditTab` in `crates/fotella-ui/src/edit.rs:435`). The control lists below come from
 the tables in `crates/fotella-ui/src/gallery/edit_screen.rs`.
 
@@ -14,6 +16,8 @@ the tables in `crates/fotella-ui/src/gallery/edit_screen.rs`.
 | Basic Fixes | Crop, Straighten, Redeye, I'm Feeling Lucky, Auto Contrast, Auto Color, Retouch, Text, Fill Light | `crates/fotella-edit/tests/basicfixes.rs:111` (auto contrast), `:276` (auto colour), `:403` (red eye); `retouch.rs:186` |
 | Tuning | Fill Light, Highlights, Shadows, Color Temperature, Neutral Color Picker | `crates/fotella-edit/tests/round11.rs:90`, `:103` (generic neutral operations) |
 | Effects | Sharpen, Sepia, B&W, Warmify, Film Grain, Tint, Saturation, Soft Focus, Glow, Filtered B&W, Focal B&W, Graduated Tint | `crates/fotella-edit/tests/round11.rs` (several) |
+
+![The Effects tab with Sepia at 1.00 on a sample landscape](https://github.com/joshuadsutcliff/Fotella/blob/main/assets/screenshots/edit-sepia.png?raw=true)
 
 Disabled with a reason on hover: Auto Tuning ("No automatic tuning analysis yet") and Edit in Picnik.
 
@@ -31,6 +35,8 @@ Compare (AB), Compare (AA) and Hold Before show the photo before and after your 
 record with every non-geometry operation removed, so Rotate, Crop and Straighten stay in both panes
 (`crates/fotella-ui/src/gallery/compare.rs`). The controls are disabled while a tool is open or the photo is still
 rendering.
+
+![Compare (AB): the Before pane in colour and the After pane in black and white, side by side](https://github.com/joshuadsutcliff/Fotella/blob/main/assets/screenshots/compare.png?raw=true)
 
 ## Captions and keywords
 

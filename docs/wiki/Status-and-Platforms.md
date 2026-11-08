@@ -15,7 +15,10 @@ no Authenticode certificate, no GPG signatures.
 
 ## Platforms
 
-The three platforms are not at parity.
+The three platforms are not at parity. The screenshots on this wiki are macOS captures of 2026-11-07; the Windows and
+Linux sets are not captured yet.
+
+![macOS capture: the library in the Dark theme](https://github.com/joshuadsutcliff/Fotella/blob/main/assets/screenshots/theme-dark.png?raw=true)
 
 | Platform | Position | Evidence |
 |---|---|---|

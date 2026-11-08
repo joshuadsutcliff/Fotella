@@ -15,6 +15,8 @@ The exported file embeds an output profile that describes the pixels written (te
 
 ## Metadata
 
+![The File menu, with Keep Metadata on Export checked, Export Picture to Folder and Export Album (17)](https://github.com/joshuadsutcliff/Fotella/blob/main/assets/screenshots/file-menu.png?raw=true)
+
 - File > **Keep Metadata on Export** is on by default. Kept metadata carries EXIF, XMP and IPTC together
   (test `lib.rs:2311`).
 - Edit > **Mark to Strip Metadata** overrides the toggle for one photo. A stripped export keeps the output profile

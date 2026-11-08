@@ -40,19 +40,18 @@ open work is listed in [docs/TODO.md](docs/TODO.md), which was last changed on 2
 
 ## Screenshots
 
-> [!NOTE]
-> **These two images are out of date.** They were captured on 2026-11-02 at commit 4219a08, before albums, the
-> timeline, compare, print and collage were wired. The interface has changed since. They are kept so the page
-> shows the application, and they will be replaced by the set planned in
-> [Screenshot Plan](docs/wiki/Screenshot-Plan.md), which has the exact capture commands. Every image is drawn from
-> a generated sample library, never from personal photos.
+Every image is drawn from a generated sample library, never from personal photos. They are macOS captures made on
+2026-11-07; there are no Windows or Linux screenshots yet.
 
-![The library at commit 4219a08: folder rail and folder-grouped thumbnail grid](assets/screenshots/library.png)
+![The library: folder rail and folder-grouped thumbnail grid](assets/screenshots/library.png)
 
-![The Edit screen at commit 4219a08, black and white applied](assets/screenshots/edit.png)
+| Edit | Compare | Dark theme |
+|---|---|---|
+| ![B&W applied on the Edit screen](assets/screenshots/edit.png) | ![Before and After](assets/screenshots/compare.png) | ![The library in the Dark theme](assets/screenshots/theme-dark.png) |
 
-Still to be captured: Before and After compare, a dark theme, the capture-month timeline, the collage workspace
-and the File menu.
+| Timeline | Collage | File menu |
+|---|---|---|
+| ![Capture-month timeline](assets/screenshots/timeline.png) | ![The collage settings panel](assets/screenshots/collage.png) | ![The File menu](assets/screenshots/file-menu.png) |
 
 ## What it does today
 

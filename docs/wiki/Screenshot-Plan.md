@@ -5,11 +5,10 @@ the author.
 
 ## Why a plan
 
-The four images in `assets/screenshots/` (`library.png`, `edit.png`, `edit-sepia.png`, `file-menu.png`) were captured
-on 2026-11-02 at repository head 4219a08. The interface has changed since: the album, timeline, slideshow and compare
-modules and the print and collage views are absent from that commit (checked with `git ls-tree 4219a08`). Until this
-set is retaken, the front page shows `library.png` and `edit.png` under a caption that says they are out of date, and
-shows nothing else.
+The four images in `assets/screenshots/` (`library.png`, `edit.png`, `edit-sepia.png`, `file-menu.png`) were first
+captured on 2026-11-02 at repository head 4219a08, before the album, timeline, slideshow and compare modules and the
+print and collage views existed (checked with `git ls-tree 4219a08`). The macOS set was retaken on 2026-11-07 at head
+6d8a7f3 and now covers those views. The Windows and Linux sets are not captured.
 
 ## Rules for every image
 
@@ -82,14 +81,14 @@ Host: `sigmamini` (Apple silicon, live WindowServer).
 
 | File | OS | Host | Feature shown | Sample library | Capture command | State |
 |---|---|---|---|---|---|---|
-| `library.png` | macOS | `sigmamini` | Library, folder rail and grid | `/tmp/fotella-samples` | `FOTELLA_SKIP_BUILD=1 bash scripts/capture-screenshots.sh` | Scripted; script not verified end to end |
-| `edit.png` | macOS | `sigmamini` | Edit screen with B&W applied | `/tmp/fotella-samples` | `FOTELLA_SKIP_BUILD=1 bash scripts/capture-screenshots.sh` | Scripted; script not verified end to end |
-| `compare.png` | macOS | `sigmamini` | Before and After compare | `/tmp/fotella-samples` | Manual recipe (Manual images) | Manual; not run |
-| `theme-dark.png` | macOS | `sigmamini` | Library in the Dark theme | `/tmp/fotella-samples` | `FOTELLA_SKIP_BUILD=1 bash scripts/capture-screenshots.sh`, or the seeded `--prefs` launch above | Scripted with seeded prefs; unverified |
-| `timeline.png` | macOS | `sigmamini` | Capture-month timeline | `/tmp/fotella-samples` | Manual recipe (Manual images) | Manual; not run |
-| `collage.png` | macOS | `sigmamini` | Collage workspace | `/tmp/fotella-samples` | Manual recipe (Manual images) | Manual; not run |
-| `file-menu.png` | macOS | `sigmamini` | File menu open | `/tmp/fotella-samples` | `FOTELLA_SKIP_BUILD=1 bash scripts/capture-screenshots.sh` | Scripted; script not verified end to end |
-| `macos-trash-undo.png` | macOS | `sigmamini` | Delete moves a sample photo to the system Trash and Edit > Undo is offered (Trash with Undo exists only on macOS, `crates/fotella-ui/src/gallery/desk.rs:94-103`) | `/tmp/fotella-samples` | Manual recipe (Manual images), then Delete and open the Edit menu | Manual; not run |
+| `library.png` | macOS | `sigmamini` | Library, folder rail and grid | `/tmp/fotella-samples` | `FOTELLA_SKIP_BUILD=1 bash scripts/capture-screenshots.sh` | Captured 2026-11-07 on sigmamini (script) |
+| `edit.png` | macOS | `sigmamini` | Edit screen with B&W applied | `/tmp/fotella-samples` | `FOTELLA_SKIP_BUILD=1 bash scripts/capture-screenshots.sh` | Captured 2026-11-07 on sigmamini (script) |
+| `compare.png` | macOS | `sigmamini` | Before and After compare | `/tmp/fotella-samples` | Manual recipe (Manual images) | Captured 2026-11-07 on sigmamini. The edit script staged B&W and waited; `cliclick` clicked the A B button; the app's `screenshot=` step saved the frame |
+| `theme-dark.png` | macOS | `sigmamini` | Library in the Dark theme | `/tmp/fotella-samples` | `FOTELLA_SKIP_BUILD=1 bash scripts/capture-screenshots.sh`, or the seeded `--prefs` launch above | Captured 2026-11-07 on sigmamini (standalone launch with seeded prefs `{"presentation":{"theme":"dark"}}`) |
+| `timeline.png` | macOS | `sigmamini` | Capture-month timeline | `/tmp/fotella-samples` | Manual recipe (Manual images) | Captured 2026-11-07 on sigmamini. The script waited; `cliclick` sent Cmd+5; the app's `screenshot=` step saved the frame. One bucket (2026-11, 17 photos), no undated bucket |
+| `collage.png` | macOS | `sigmamini` | Collage workspace | `/tmp/fotella-samples` | Manual recipe (Manual images) | Captured 2026-11-07 on sigmamini. Four photos held with `hold`; `cliclick` clicked Create > Picture Collage...; shows the settings panel, Export not pressed, no PDF written |
+| `file-menu.png` | macOS | `sigmamini` | File menu open | `/tmp/fotella-samples` | `FOTELLA_SKIP_BUILD=1 bash scripts/capture-screenshots.sh` | Captured 2026-11-07 on sigmamini (script, `menu=file`) |
+| `macos-trash-undo.png` | macOS | `sigmamini` | Delete moves a sample photo to the system Trash and Edit > Undo is offered (Trash with Undo exists only on macOS, `crates/fotella-ui/src/gallery/desk.rs:94-103`) | `/tmp/fotella-samples` | Manual recipe (Manual images), then Delete and open the Edit menu | Captured 2026-11-07 on sigmamini. `cliclick` pressed forward-delete and clicked Move to Trash on `Patterns/05-squares.jpg`; the Edit menu was then opened by script |
 
 ### Windows
 
@@ -143,9 +142,10 @@ rendered:
 FOTELLA_SKIP_BUILD=1 bash scripts/capture-screenshots.sh
 ```
 
-Known caveat: the script header says it was written from the launches that produced the 2026-11-02 images and had
-not been run end to end. If it fails, run the launches in `assets/screenshots/README.md`, which did run, with
-`--window 1440x900` and `--edit-script ...,screenshot=assets/screenshots/<name>.png,wait=1000`.
+Known caveat: the script ran end to end on 2026-11-07 on macOS at 1x (exit 0) after a fix that makes the resize step
+downscale only when the width exceeds 2000. If it fails on another host, run the launches in
+`assets/screenshots/README.md`, with `--window 1440x900` and
+`--edit-script ...,screenshot=assets/screenshots/<name>.png,wait=1000`.
 
 Per image, the run is good when:
 

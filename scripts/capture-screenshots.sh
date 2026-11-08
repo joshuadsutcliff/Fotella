@@ -26,12 +26,13 @@
 # .fotella.ini sidecar beside the photo in /tmp/fotella-samples/Landscapes;
 # the script removes the sidecars before and after the run.
 #
-# Status: this script was written from the launches that produced the
-# committed images (2026-11-02), but was not itself executed end to end: the
-# agent session that made it could not run `bash`. The launches inside it
-# differ only in where the index lives (state dir instead of a top-level
-# /tmp file) and in removing the edit sidecar with `find -delete` instead of
-# an in-app `undo` run.
+# Status: this script ran end to end on 2026-11-07 on macOS (Apple M4, display
+# at scale 1, so 1440x900 frames) and exited 0, after a fix: the resize step
+# now downscales only when the width exceeds 2000, because `sips -Z` also
+# enlarges and had turned 1x 1440x900 frames into 2000x1250. The launches
+# differ from the 2026-11-02 ones only in where the index lives (state dir
+# instead of a top-level /tmp file) and in removing the edit sidecar with
+# `find -delete` instead of an in-app `undo` run.
 #
 # Not producible this way: a small-thumbnail grid. Scripted runs ignore the
 # saved session (gallery.rs session_of: "none for a scripted or smoke run"),
@@ -82,7 +83,13 @@ shoot() {
 
     grep -q '^EDIT done' "$log" || { echo "error: $view script did not finish; log: $log" >&2; exit 1; }
     grep '^EDIT screenshot' "$log"
-    sips -Z 2000 "$OUT/$view.png" >/dev/null
+    # Downscale only: sips -Z also upscales, which would blow a 1x 1440x900
+    # frame up to 2000x1250.
+    local w
+    w=$(sips -g pixelWidth "$OUT/$view.png" | awk '/pixelWidth/{print $2}')
+    if (( w > 2000 )); then
+        sips -Z 2000 "$OUT/$view.png" >/dev/null
+    fi
 }
 
 # Library: the app opens on the first photo in script mode, so go back first.

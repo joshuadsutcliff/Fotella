@@ -6,6 +6,8 @@ truth. Evidence: [docs/features.md](https://github.com/joshuadsutcliff/Fotella/b
 
 ## The window
 
+![The library: folder rail with Colour Studies, Patterns and Landscapes, and the folder-grouped thumbnail grid](https://github.com/joshuadsutcliff/Fotella/blob/main/assets/screenshots/library.png?raw=true)
+
 A menu bar, a toolbar, a folder rail beside a grid of thumbnails grouped by folder, and a status bar. Thumbnails are
 generated on worker threads and stored in a packed cache keyed by path, modification time and size, so rescanning
 unchanged files regenerates nothing. Right-click menus exist for thumbnails, folder headers and rail rows.
@@ -26,6 +28,10 @@ unchanged files regenerates nothing. Right-click menus exist for thumbnails, fol
 | Cut, Copy and Paste photos between folders | Edit menu; the clipboard is Fotella's own, not the system clipboard | `crates/fotella-ui/src/gallery/clipboard.rs` |
 | Delete to the system Trash, with Undo | File > Delete; macOS only | `crates/fotella-ui/src/gallery/desk.rs:90` |
 | Open one photo without the library | `fotella <photo>` opens the folder with that photo selected and a chromeless viewer over it | `crates/fotella-app/src/main.rs:1` |
+
+![The timeline over the sample library, with one capture-month bucket, 2026-11, holding 17 photos (every sample file carries its generation date)](https://github.com/joshuadsutcliff/Fotella/blob/main/assets/screenshots/timeline.png?raw=true)
+
+![macOS only: Edit > Undo Delete (1 photo) is offered after a photo is moved to the Trash, and the status bar says so](https://github.com/joshuadsutcliff/Fotella/blob/main/assets/screenshots/macos-trash-undo.png?raw=true)
 
 The shortcuts listed here are the Cmd bindings in `crates/fotella-ui/src/gallery/commands.rs`. Help > Keyboard
 Shortcuts shows the bound set. What the Cmd bindings map to on Linux and Windows is unverified, because no keyboard

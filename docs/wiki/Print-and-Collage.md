@@ -17,6 +17,8 @@ Letter, Legal, Tabloid, A4, A3, 4x6, 5x7, 8x10 and custom sizes (`crates/fotella
 templates are single, multi-up and contact sheet. Collage modes are grid, mosaic, frame mosaic and contact sheet
 (`crates/fotella-print/src/collage.rs:33`).
 
+![The collage settings panel for four held photos: mode, paper, DPI, spacing and output path, with Export and Close](https://github.com/joshuadsutcliff/Fotella/blob/main/assets/screenshots/collage.png?raw=true)
+
 ## Safety
 
 Jobs journal their intent before the spooler is called. An intent with no resolved outcome returns as `unknown` on
