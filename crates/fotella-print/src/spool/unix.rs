@@ -355,10 +355,9 @@ impl SpoolRunner for CupsRunner {
             let server = exec.run("lpstat", &["-H".into()]).map_err(|e| e.to_string())?;
             if !server.success { return Err(format!("lpstat -H failed: {}", server.stderr)); }
             let server = server.stdout.trim();
-            let host = if Path::new(server).is_absolute() { "localhost" } else { server };
-            if host.is_empty() || host.contains('/') || host.chars().any(char::is_whitespace) { return Err("invalid CUPS server".into()); }
+            let uri_host = cups_uri_host(server)?;
             if queue.is_empty() || !queue.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)) { return Err("invalid CUPS queue".into()); }
-            let uri = format!("ipp://{host}/printers/{queue}");
+            let uri = format!("ipp://{uri_host}/printers/{queue}");
             for which in ["not-completed", "completed"] {
                 let (test, mut file) = create_temp(&dir, "test").map_err(|e| e.to_string())?;
                 write!(file, "{{\n NAME \"jobs\"\n OPERATION Get-Jobs\n GROUP operation-attributes-tag\n ATTR charset attributes-charset utf-8\n ATTR naturalLanguage attributes-natural-language en\n ATTR uri printer-uri $uri\n ATTR name requesting-user-name $user\n ATTR boolean my-jobs true\n ATTR keyword which-jobs {which}\n ATTR keyword requested-attributes job-id,job-name,job-state\n STATUS successful-ok\n}}\n").map_err(|e| e.to_string())?;
@@ -374,6 +373,30 @@ impl SpoolRunner for CupsRunner {
             Ok(SpoolLookup::NotFound)
         }).unwrap_or_else(SpoolLookup::LookupFailed)
     }
+}
+/// Maps `lpstat -H` output to the host part of an `ipp://` URI.
+/// An absolute path is a CUPS domain socket: libcups reads a host starting
+/// with `%2F` as an AF_LOCAL path, so the path is percent-encoded rather than
+/// replaced by `localhost` (which would reach a different scheduler).
+fn cups_uri_host(server: &str) -> Result<String, String> {
+    if server.is_empty() || server.chars().any(char::is_whitespace) {
+        return Err("invalid CUPS server".into());
+    }
+    if Path::new(server).is_absolute() {
+        let mut out = String::with_capacity(server.len() * 3);
+        for b in server.bytes() {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                out.push(b as char);
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        return Ok(out);
+    }
+    if server.contains('/') {
+        return Err("invalid CUPS server".into());
+    }
+    Ok(server.to_owned())
 }
 fn parse_request_id(output: &str, queue: &str) -> Option<String> {
     let id = output
@@ -472,5 +495,39 @@ fn parse_ipp_jobs(output: &str, queue: &str, nonce: &str) -> Result<SpoolLookup,
             state: format!("ipp-state:{state}"),
         }),
         _ => Err("ambiguous nonce match".into()),
+    }
+}
+#[cfg(test)]
+mod cups_uri_tests {
+    use super::cups_uri_host;
+    #[test]
+    fn socket_path_is_percent_encoded() {
+        let host = cups_uri_host("/run/cups/cups.sock").unwrap();
+        assert_eq!(
+            format!("ipp://{host}/printers/q"),
+            "ipp://%2Frun%2Fcups%2Fcups.sock/printers/q"
+        );
+    }
+    #[test]
+    fn host_port_unchanged() {
+        let host = cups_uri_host("localhost:631").unwrap();
+        assert_eq!(
+            format!("ipp://{host}/printers/q"),
+            "ipp://localhost:631/printers/q"
+        );
+    }
+    #[test]
+    fn bare_hostname_unchanged() {
+        assert_eq!(
+            cups_uri_host("printsrv.example").unwrap(),
+            "printsrv.example"
+        );
+    }
+    #[test]
+    fn whitespace_path_rejected() {
+        assert!(cups_uri_host("/run/cups/my cups.sock").is_err());
+        assert!(cups_uri_host("/run/cups/cups\t.sock").is_err());
+        assert!(cups_uri_host("").is_err());
+        assert!(cups_uri_host("host/evil").is_err());
     }
 }

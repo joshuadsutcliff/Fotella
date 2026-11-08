@@ -229,7 +229,10 @@ fn submission_and_lookup_are_positive_only() {
         .find(|(program, _)| program == "ipptool")
         .unwrap();
     assert_eq!(ipp_call.1[0], "-X");
-    assert_eq!(ipp_call.1[1], "ipp://localhost/printers/queue");
+    assert_eq!(
+        ipp_call.1[1],
+        "ipp://%2Fprivate%2Fvar%2Frun%2Fcupsd/printers/queue"
+    );
     fake.push(FakeStep {
         gate: None,
         delay: Duration::ZERO,
