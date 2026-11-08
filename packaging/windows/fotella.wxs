@@ -2,15 +2,29 @@
 <!--
   Fotella WiX v5 installer source for Fotella-1.0.0-windows-x86_64.msi.
 
-  ASSUMED INSTALLER TOOL: WiX Toolset v5 (wix.exe). Its licence read is still OWED
-  before use: the layout note requires a licence read before using any packaging
-  tool, and Astra ruling 1 applies the same per-tool rule to Phase 7 J6 tools
-  including WiX. Josh / the licence-policy owner approves WiX under decision J6.
+  INSTALLER TOOL: WiX Toolset v5.0.2+aa65968c (wix.exe). Licence read 2026-11-08:
+  MS-RL, from LICENSE.TXT at wixtoolset/wix tag v5.0.2. The built MSI has no Binary
+  or CustomAction table and no WiX DLL in its File table, so it ships no WiX code
+  and carries no MS-RL obligation (rights record, TOOLS table).
+  ICE (2026-11-08): the earlier 17 errors are fixed. ICE38 x12: each component is
+  keyed on its own HKCU marker value under Software\Fotella\Installer. ICE64 x4:
+  RemoveFolder On="uninstall" for INSTALLFOLDER, LicensesFolder, ProgramsFolder and
+  AppShortcutFolder (RemoveFolder deletes only an empty folder, so the shared
+  %LOCALAPPDATA%\Programs stays when other apps use it). ICE50: Icon Id carries the
+  .ico extension and the Start Menu shortcut is non-advertised (an advertised
+  shortcut needs a file KeyPath, which conflicts with ICE38). ACCEPTED: ICE91 x12
+  warnings, one per file: Scope="perUser" fixes ALLUSERS, so the per-machine
+  profile path is unreachable.
+  Component GUIDs are explicit: WiX 5 rejects Guid="*" for a component with a
+  file plus a registry KeyPath (WIX0230). Keep each GUID fixed across all 1.x
+  releases while the component installs the same resources.
 
   perUser install (Fable/Astra ruling 24, layout note KL-14): a clean account
   installs without elevation under %LOCALAPPDATA%\Programs\Fotella. No user-data
   removal: there is NO RemoveFolder/RemoveFile pointing at %LOCALAPPDATA%\fotella,
   %APPDATA%\Fotella or %USERPROFILE%\Pictures, so uninstall keeps all user data.
+  The only HKCU writes are the installer marker values under
+  Software\Fotella\Installer; uninstall removes them and that key.
 
   build-msi.ps1 substitutes the preprocessor variables from bundle-identity.env:
     $(var.Version), $(var.Vendor), $(var.UpgradeCode), $(var.SourceDir).
@@ -32,8 +46,8 @@
 
     <MediaTemplate EmbedCab="yes" />
 
-    <Icon Id="FotellaIcon" SourceFile="$(var.SourceDir)\fotella.ico" />
-    <Property Id="ARPPRODUCTICON" Value="FotellaIcon" />
+    <Icon Id="FotellaIcon.ico" SourceFile="$(var.SourceDir)\fotella.ico" />
+    <Property Id="ARPPRODUCTICON" Value="FotellaIcon.ico" />
 
     <!-- Install root: %LOCALAPPDATA%\Programs\Fotella (perUser, no elevation). -->
     <StandardDirectory Id="LocalAppDataFolder">
@@ -50,51 +64,68 @@
     </StandardDirectory>
 
     <ComponentGroup Id="FotellaFiles" Directory="INSTALLFOLDER">
-      <Component Id="MainExe" Guid="*">
-        <File Id="fotella.exe" Source="$(var.SourceDir)\fotella.exe" KeyPath="yes">
+      <Component Id="MainExe" Guid="{22800E83-91CD-48A3-955F-A119FB048295}">
+        <RegistryValue Root="HKCU" Key="Software\Fotella\Installer" Name="MainExe" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryKey Root="HKCU" Key="Software\Fotella\Installer" ForceDeleteOnUninstall="yes" />
+        <RemoveFolder Id="RmInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <RemoveFolder Id="RmProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+        <RemoveFolder Id="RmAppShortcutFolder" Directory="AppShortcutFolder" On="uninstall" />
+        <File Id="fotella.exe" Source="$(var.SourceDir)\fotella.exe">
           <Shortcut Id="StartMenuShortcut"
                     Directory="AppShortcutFolder"
                     Name="Fotella"
                     WorkingDirectory="PersonalFolder"
-                    Icon="FotellaIcon"
-                    Advertise="yes" />
+                    Icon="FotellaIcon.ico"
+                    Advertise="no" />
         </File>
       </Component>
-      <Component Id="WorkerExe" Guid="*">
-        <File Id="fotella_raw_worker.exe" Source="$(var.SourceDir)\fotella-raw-worker.exe" KeyPath="yes" />
+      <Component Id="WorkerExe" Guid="{D86FF080-2242-4147-A0DD-9F84F33E959D}">
+        <RegistryValue Root="HKCU" Key="Software\Fotella\Installer" Name="WorkerExe" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="fotella_raw_worker.exe" Source="$(var.SourceDir)\fotella-raw-worker.exe" />
       </Component>
-      <Component Id="AppIcon" Guid="*">
-        <File Id="fotella.ico" Source="$(var.SourceDir)\fotella.ico" KeyPath="yes" />
+      <Component Id="AppIcon" Guid="{528A119A-5D8A-40C1-965A-03A3F4CCD0AB}">
+        <RegistryValue Root="HKCU" Key="Software\Fotella\Installer" Name="AppIcon" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="fotella.ico" Source="$(var.SourceDir)\fotella.ico" />
       </Component>
-      <Component Id="FirstRun" Guid="*">
-        <File Id="FIRST_RUN_UNSIGNED.txt" Source="$(var.SourceDir)\FIRST-RUN-UNSIGNED.txt" KeyPath="yes" />
+      <Component Id="FirstRun" Guid="{2AB292B2-9F44-4087-93CE-1072115F6BF1}">
+        <RegistryValue Root="HKCU" Key="Software\Fotella\Installer" Name="FirstRun" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="FIRST_RUN_UNSIGNED.txt" Source="$(var.SourceDir)\FIRST-RUN-UNSIGNED.txt" />
       </Component>
     </ComponentGroup>
 
     <ComponentGroup Id="FotellaLicenses" Directory="LicensesFolder">
-      <Component Id="Lic_MIT" Guid="*">
-        <File Source="$(var.SourceDir)\Licenses\LICENSE-MIT" KeyPath="yes" />
+      <Component Id="Lic_MIT" Guid="{8EEBB09A-C0FD-42A1-875D-EECEBD3D7182}">
+        <RegistryValue Root="HKCU" Key="Software\Fotella\Installer" Name="Lic_MIT" Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFolder Id="RmLicensesFolder" Directory="LicensesFolder" On="uninstall" />
+        <File Source="$(var.SourceDir)\Licenses\LICENSE-MIT" />
       </Component>
-      <Component Id="Lic_APACHE" Guid="*">
-        <File Source="$(var.SourceDir)\Licenses\LICENSE-APACHE" KeyPath="yes" />
+      <Component Id="Lic_APACHE" Guid="{20BDF961-303C-41F9-9333-6F4F1A37E269}">
+        <RegistryValue Root="HKCU" Key="Software\Fotella\Installer" Name="Lic_APACHE" Type="integer" Value="1" KeyPath="yes" />
+        <File Source="$(var.SourceDir)\Licenses\LICENSE-APACHE" />
       </Component>
-      <Component Id="Lic_ThirdParty" Guid="*">
-        <File Source="$(var.SourceDir)\Licenses\THIRD-PARTY-NOTICES.md" KeyPath="yes" />
+      <Component Id="Lic_ThirdParty" Guid="{65C91959-CEC4-4DC4-B1FD-4B8D76A0F1C1}">
+        <RegistryValue Root="HKCU" Key="Software\Fotella\Installer" Name="Lic_ThirdParty" Type="integer" Value="1" KeyPath="yes" />
+        <File Source="$(var.SourceDir)\Licenses\THIRD-PARTY-NOTICES.md" />
       </Component>
-      <Component Id="Lic_CrateNotices" Guid="*">
-        <File Source="$(var.SourceDir)\Licenses\THIRD-PARTY-CRATE-NOTICES.txt" KeyPath="yes" />
+      <Component Id="Lic_CrateNotices" Guid="{BBE067CD-9A86-414F-AE2A-D5F733CF4191}">
+        <RegistryValue Root="HKCU" Key="Software\Fotella\Installer" Name="Lic_CrateNotices" Type="integer" Value="1" KeyPath="yes" />
+        <File Source="$(var.SourceDir)\Licenses\THIRD-PARTY-CRATE-NOTICES.txt" />
       </Component>
-      <Component Id="Lic_LGPL" Guid="*">
-        <File Source="$(var.SourceDir)\Licenses\LICENSE-LGPL-2.1.txt" KeyPath="yes" />
+      <Component Id="Lic_LGPL" Guid="{0224BE6C-67DA-440A-BF7E-46CEF76F234B}">
+        <RegistryValue Root="HKCU" Key="Software\Fotella\Installer" Name="Lic_LGPL" Type="integer" Value="1" KeyPath="yes" />
+        <File Source="$(var.SourceDir)\Licenses\LICENSE-LGPL-2.1.txt" />
       </Component>
-      <Component Id="Lic_RawlerOffer" Guid="*">
-        <File Source="$(var.SourceDir)\Licenses\RAWLER-SOURCE-OFFER.txt" KeyPath="yes" />
+      <Component Id="Lic_RawlerOffer" Guid="{D1677898-E00E-4DCE-879C-0A78B17F20D9}">
+        <RegistryValue Root="HKCU" Key="Software\Fotella\Installer" Name="Lic_RawlerOffer" Type="integer" Value="1" KeyPath="yes" />
+        <File Source="$(var.SourceDir)\Licenses\RAWLER-SOURCE-OFFER.txt" />
       </Component>
-      <Component Id="Lic_Liberation" Guid="*">
-        <File Source="$(var.SourceDir)\Licenses\LICENSE-Liberation-OFL-1.1.txt" KeyPath="yes" />
+      <Component Id="Lic_Liberation" Guid="{EE647DAF-575D-410F-AB0E-2DF3C05C031E}">
+        <RegistryValue Root="HKCU" Key="Software\Fotella\Installer" Name="Lic_Liberation" Type="integer" Value="1" KeyPath="yes" />
+        <File Source="$(var.SourceDir)\Licenses\LICENSE-Liberation-OFL-1.1.txt" />
       </Component>
-      <Component Id="Lic_FirstRun" Guid="*">
-        <File Source="$(var.SourceDir)\Licenses\FIRST-RUN-UNSIGNED.txt" KeyPath="yes" />
+      <Component Id="Lic_FirstRun" Guid="{1717228D-BED4-4FF1-B1B8-459671827EB6}">
+        <RegistryValue Root="HKCU" Key="Software\Fotella\Installer" Name="Lic_FirstRun" Type="integer" Value="1" KeyPath="yes" />
+        <File Source="$(var.SourceDir)\Licenses\FIRST-RUN-UNSIGNED.txt" />
       </Component>
     </ComponentGroup>
 
