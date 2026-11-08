@@ -1,18 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Fotella.app Info.plist template.
+  Fotella.app Info.plist template, rendered by packaging/macos/build-app.sh from
+  packaging/bundle-identity.env. Tokens: the app id, the version, and the macOS
+  minimum version (the emitted LC_BUILD_VERSION minos read with otool -l, no
+  override; ruling 20).
 
-  Tokens substituted by packaging/macos/build-app.sh from packaging/bundle-identity.env:
-    @APP_ID@            -> FOTELLA_APP_ID            (com.joshuasutcliff.fotella)
-    @VERSION@           -> FOTELLA_VERSION           (1.0.0)
-    @MACOS_MIN_VERSION@ -> the emitted LC_BUILD_VERSION minos, read from the built
-                           binary via `otool -l` (Fable/Astra ruling 20: the floor
-                           is the emitted minos with no override).
-
-  No CFBundleDocumentTypes: document-type registration is removed for 1.0 because
-  macOS Finder "Open With" delivers files via Apple Events (application:openFiles:),
-  not argv, and the UI has no Apple Event open-file handler yet (layout note KL-8).
+  No document-type registration for 1.0: Finder "Open With" delivers files via
+  Apple Events, not argv, and the UI has no Apple Event open-file handler yet
+  (layout note KL-8). No application category: bundle-identity.env provides none.
 -->
 <plist version="1.0">
 <dict>

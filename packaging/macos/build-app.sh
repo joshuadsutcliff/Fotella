@@ -2,56 +2,89 @@
 # Stage Fotella.app for macOS (Apple silicon, aarch64-apple-darwin).
 #
 # Responsibilities:
-#   1. Build the release binaries via scripts/build-app.sh --release (does NOT
-#      re-implement the cargo build lines; the existing entry owns that).
+#   1. Build the release binaries via scripts/build-app.sh --release, unless
+#      --skip-build is given (then already-built binaries are consumed and the
+#      script fails closed if they are missing).
 #   2. Assemble Fotella.app/Contents/{MacOS,Resources,Info.plist}.
-#   3. Read the emitted LC_BUILD_VERSION minos from the built fotella binary and
-#      substitute it (with @APP_ID@ and @VERSION@) into Info.plist.
+#   3. Read the LC_BUILD_VERSION minos from BOTH binaries (higher wins, both are
+#      printed) and substitute it with @APP_ID@ and @VERSION@ into Info.plist.
 #   4. Sign inside-out with plain ad-hoc signatures (codesign --force --sign -,
 #      NO --options runtime in the shipped recipe; Fable/Astra ruling 22).
-#   5. Run the hardened-runtime variant as a SEPARATE recorded probe on a copy.
-#      The probe is recorded either way and is never a ship gate.
+#   5. Verify the signature in the ship-gate form (--strict) and the layout form
+#      (--deep --strict); both must pass.
 #
-# This script does not run git and does not invoke cargo directly (it delegates the
-# build to scripts/build-app.sh). It is safe to read without running.
+# The hardened-runtime probe is a separate script: probe-hardened-runtime.sh.
+# Binaries come from ${CARGO_TARGET_DIR:-<repo>/target}/release. Default output
+# is <that target dir>/release-artifacts/macos. Runs no git, no direct cargo.
 #
 # Usage:
-#   bash packaging/macos/build-app.sh [--root <repo-root>] [--out <staging-dir>]
+#   bash packaging/macos/build-app.sh [--root <repo-root>] [--out <dir>] [--skip-build]
 
-set -u
+set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
 out_dir=""
+skip_build=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --root) repo_root="${2:?}"; shift 2 ;;
         --out)  out_dir="${2:?}"; shift 2 ;;
-        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+        --skip-build) skip_build=1; shift ;;
+        -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
         *) echo "error: unknown option: $1" >&2; exit 2 ;;
     esac
 done
 
 id_env="$repo_root/packaging/bundle-identity.env"
 [ -f "$id_env" ] || { echo "error: $id_env not found" >&2; exit 2; }
-# shellcheck disable=SC1090
-. "$id_env"
+# shellcheck disable=SC1091
+. "$(dirname "$0")/load-identity.sh"
+load_identity "$id_env"
 
-: "${out_dir:=$repo_root/target/release-artifacts/macos}"
+target_dir="${CARGO_TARGET_DIR:-$repo_root/target}"
+: "${out_dir:=$target_dir/release-artifacts/macos}"
 app_dir="$out_dir/Fotella.app"
 contents="$app_dir/Contents"
 macos_dir="$contents/MacOS"
 res_dir="$contents/Resources"
 lic_dir="$res_dir/Licenses"
 
-# --- 1. Build the release binaries (delegated). -------------------------------
-echo "==> building release binaries via scripts/build-app.sh --release"
-bash "$repo_root/scripts/build-app.sh" --release
+# --- 1. Build (delegated) or consume. -----------------------------------------
+if [ "$skip_build" -eq 0 ]; then
+    echo "==> building release binaries via scripts/build-app.sh --release"
+    bash "$repo_root/scripts/build-app.sh" --release
+else
+    echo "==> --skip-build: consuming binaries from $target_dir/release"
+fi
 
-bin_src="$repo_root/target/release/$FOTELLA_BIN_NAME"
-worker_src="$repo_root/target/release/$FOTELLA_WORKER_NAME"
+bin_src="$target_dir/release/$FOTELLA_BIN_NAME"
+worker_src="$target_dir/release/$FOTELLA_WORKER_NAME"
 for f in "$bin_src" "$worker_src"; do
     [ -f "$f" ] || { echo "error: built binary missing: $f" >&2; exit 2; }
 done
+
+# --- Architecture assertion: arm64 only. --------------------------------------
+for f in "$bin_src" "$worker_src"; do
+    archs="$(lipo -archs "$f")"
+    if [ "$archs" != "arm64" ]; then
+        echo "error: $f archs are '$archs', expected exactly 'arm64'" >&2
+        exit 2
+    fi
+done
+echo "==> both binaries are arm64-only"
+
+read_minos() {
+    otool -l "$1" | awk '/LC_BUILD_VERSION/{found=1} found && $1=="minos"{print $2; exit}'
+}
+minos_app="$(read_minos "$bin_src")"
+minos_worker="$(read_minos "$worker_src")"
+if [ -z "$minos_app" ] || [ -z "$minos_worker" ]; then
+    echo "error: could not read LC_BUILD_VERSION minos (fotella='$minos_app' worker='$minos_worker')" >&2
+    exit 2
+fi
+echo "==> minos: fotella=$minos_app fotella-raw-worker=$minos_worker"
+minos="$(printf '%s\n%s\n' "$minos_app" "$minos_worker" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
+echo "==> emitted macOS minos floor (higher of the two): $minos"
 
 # --- 2. Assemble the bundle tree. ---------------------------------------------
 echo "==> staging $app_dir"
@@ -61,66 +94,50 @@ cp "$bin_src" "$macos_dir/fotella"
 cp "$worker_src" "$macos_dir/fotella-raw-worker"
 cp "$repo_root/assets/icon/fotella.icns" "$res_dir/fotella.icns"
 
-# Notice files. Each must exist; they are produced by P7-I1 (rights assembly).
-# FIRST-RUN-UNSIGNED.txt lives at packaging/FIRST-RUN-UNSIGNED.txt; the licence
-# texts live under packaging/licenses/. Copy all eight into Resources/Licenses,
-# and the first-run file also sits beside the .app on the dmg (see build-dmg.sh).
+# The eight canonical notices (layout note section 3, KL-7): "<source>|<name>".
 notice_src="$repo_root/packaging/licenses"
-cp "$repo_root/LICENSE-MIT"    "$lic_dir/LICENSE-MIT"
-cp "$repo_root/LICENSE-APACHE" "$lic_dir/LICENSE-APACHE"
-cp "$repo_root/THIRD-PARTY-NOTICES.md" "$lic_dir/THIRD-PARTY-NOTICES.md"
-cp "$notice_src/THIRD-PARTY-CRATE-NOTICES.txt"   "$lic_dir/THIRD-PARTY-CRATE-NOTICES.txt"
-cp "$notice_src/LICENSE-LGPL-2.1.txt"            "$lic_dir/LICENSE-LGPL-2.1.txt"
-cp "$notice_src/RAWLER-SOURCE-OFFER.txt"         "$lic_dir/RAWLER-SOURCE-OFFER.txt"
-cp "$notice_src/LICENSE-Liberation-OFL-1.1.txt"  "$lic_dir/LICENSE-Liberation-OFL-1.1.txt"
-cp "$repo_root/packaging/FIRST-RUN-UNSIGNED.txt" "$lic_dir/FIRST-RUN-UNSIGNED.txt"
+notices=(
+    "$repo_root/LICENSE-MIT|LICENSE-MIT"
+    "$repo_root/LICENSE-APACHE|LICENSE-APACHE"
+    "$repo_root/THIRD-PARTY-NOTICES.md|THIRD-PARTY-NOTICES.md"
+    "$notice_src/THIRD-PARTY-CRATE-NOTICES.txt|THIRD-PARTY-CRATE-NOTICES.txt"
+    "$notice_src/LICENSE-LGPL-2.1.txt|LICENSE-LGPL-2.1.txt"
+    "$notice_src/RAWLER-SOURCE-OFFER.txt|RAWLER-SOURCE-OFFER.txt"
+    "$notice_src/LICENSE-Liberation-OFL-1.1.txt|LICENSE-Liberation-OFL-1.1.txt"
+    "$repo_root/packaging/FIRST-RUN-UNSIGNED.txt|FIRST-RUN-UNSIGNED.txt"
+)
+for entry in "${notices[@]}"; do
+    src="${entry%%|*}"; name="${entry##*|}"
+    [ -f "$src" ] || { echo "error: notice source missing: $src" >&2; exit 2; }
+    cp "$src" "$lic_dir/$name"
+    cmp -s "$src" "$lic_dir/$name" || { echo "error: notice not byte-identical: $name" >&2; exit 2; }
+done
+count="$(find "$lic_dir" -type f | wc -l | tr -d ' ')"
+[ "$count" = "8" ] || { echo "error: expected exactly 8 notices in $lic_dir, found $count" >&2; exit 2; }
+echo "==> 8/8 notices copied and byte-identical"
 
-# --- 3. Read minos and render Info.plist. -------------------------------------
-# otool -l emits an LC_BUILD_VERSION load command with a "minos <version>" line.
-# The emitted minos is the floor, with no override (ruling 20).
-minos="$(otool -l "$macos_dir/fotella" \
-    | awk '/LC_BUILD_VERSION/{found=1} found && /minos/{print $2; exit}')"
-if [ -z "$minos" ]; then
-    echo "error: could not read LC_BUILD_VERSION minos from $macos_dir/fotella" >&2
-    exit 2
-fi
-echo "==> emitted macOS minos floor: $minos"
-
-plist_in="$repo_root/packaging/macos/Info.plist.in"
+# --- 3. Render Info.plist. ----------------------------------------------------
 sed -e "s|@APP_ID@|$FOTELLA_APP_ID|g" \
     -e "s|@VERSION@|$FOTELLA_VERSION|g" \
     -e "s|@MACOS_MIN_VERSION@|$minos|g" \
-    "$plist_in" > "$contents/Info.plist"
+    "$repo_root/packaging/macos/Info.plist.in" > "$contents/Info.plist"
+if grep -q '@[A-Z_]*@' "$contents/Info.plist"; then
+    echo "error: unsubstituted token left in Info.plist" >&2; exit 2
+fi
+if grep -q CFBundleDocumentTypes "$contents/Info.plist"; then
+    echo "error: CFBundleDocumentTypes must not be present" >&2; exit 2
+fi
+plutil -lint "$contents/Info.plist"
 
 # --- 4. Shipped recipe: inside-out plain ad-hoc signing, NO --options runtime. -
 echo "==> ad-hoc signing (shipped recipe: codesign --force --sign -, no runtime)"
 codesign --force --sign - "$macos_dir/fotella-raw-worker"
 codesign --force --sign - "$macos_dir/fotella"
 codesign --force --sign - "$app_dir"
-codesign --verify --deep --strict --verbose=2 "$app_dir"
 
-# --- 5. Hardened-runtime PROBE on a copy (recorded, never a ship gate). --------
-# This step signs a throwaway copy with --options runtime and records the result.
-# It must not alter the shipped Fotella.app and must not fail the build.
-probe_dir="$out_dir/hardened-runtime-probe"
-probe_log="$out_dir/hardened-runtime-probe.log"
-rm -rf "$probe_dir"
-mkdir -p "$probe_dir"
-cp -R "$app_dir" "$probe_dir/Fotella.app"
-{
-    echo "hardened-runtime probe (separate from shipped recipe, ruling 22)"
-    echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    echo "note: shipped app is plain ad-hoc; this probe signs a COPY with --options runtime"
-    if codesign --force --options runtime --sign - "$probe_dir/Fotella.app/Contents/MacOS/fotella-raw-worker" \
-        && codesign --force --options runtime --sign - "$probe_dir/Fotella.app/Contents/MacOS/fotella" \
-        && codesign --force --options runtime --sign - "$probe_dir/Fotella.app"; then
-        echo "probe-sign: ok"
-        codesign --verify --deep --strict --verbose=2 "$probe_dir/Fotella.app" 2>&1 \
-            && echo "probe-verify: ok" || echo "probe-verify: failed"
-    else
-        echo "probe-sign: failed"
-    fi
-} > "$probe_log" 2>&1
-echo "==> hardened-runtime probe recorded at $probe_log (not a ship gate)"
+# --- 5. Verification: ship-gate form and layout form; both must pass. ---------
+codesign --verify --strict --verbose=2 "$app_dir"
+codesign --verify --deep --strict --verbose=2 "$app_dir"
+echo "==> codesign verify (strict) and (deep strict) passed"
 
 echo "==> staged $app_dir"
