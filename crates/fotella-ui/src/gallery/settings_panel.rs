@@ -159,9 +159,7 @@ impl Gallery {
                 ]
                 .spacing(m.pad * 0.5)
                 .align_y(Alignment::Center),
-                small(
-                    "Slideshow transitions switch photos instantly instead of fading.".into()
-                ),
+                small("Slideshow transitions switch photos instantly instead of fading.".into()),
             ]
             .spacing(m.pad * 0.5)
             .into(),

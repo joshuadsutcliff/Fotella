@@ -3567,7 +3567,10 @@ impl Gallery {
             // opens no viewer. Either way the photo is selected.
             g.initial_photo = Some(file.clone());
             if g.config.smoke || !g.config.edit_script.is_empty() {
-                println!("EDIT viewer skipped=scripted-run photo={}", file_name(&file));
+                println!(
+                    "EDIT viewer skipped=scripted-run photo={}",
+                    file_name(&file)
+                );
             } else {
                 g.viewer = Some(viewer::Viewer::open(&file, g.pipeline.slide_loader()));
             }
@@ -3663,7 +3666,10 @@ impl Gallery {
             self.visible.top,
             self.visible.height,
         );
-        Task::batch([facts, operation::scroll_to(GRID_ID, AbsoluteOffset { x: 0.0, y })])
+        Task::batch([
+            facts,
+            operation::scroll_to(GRID_ID, AbsoluteOffset { x: 0.0, y }),
+        ])
     }
 
     /// Read each photo's stored rotation off the window's thread.
@@ -10621,7 +10627,11 @@ mod tests {
         let cmd = keyboard::Modifiers::COMMAND;
         assert!(shortcut_insertion("IMG", "IMG4", cmd));
         assert!(shortcut_insertion("IMG", "I4MG", cmd));
-        assert!(!shortcut_insertion("IMG", "IMG4", keyboard::Modifiers::empty()));
+        assert!(!shortcut_insertion(
+            "IMG",
+            "IMG4",
+            keyboard::Modifiers::empty()
+        ));
         // A paste of more than one character is text.
         assert!(!shortcut_insertion("IMG", "IMG44", cmd));
         // A character that is one of the field's own chords is not refused.

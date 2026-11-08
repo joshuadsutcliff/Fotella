@@ -1,4 +1,7 @@
-#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
 //! `fotella-raw-worker`: decodes one RAW file with rawler in its own process.
 //!
 //! Usage: `fotella-raw-worker decode <src> <out> <max_samples>`. On success the
