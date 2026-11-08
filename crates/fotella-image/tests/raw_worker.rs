@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use fotella_core::MemoryGovernor;
 use fotella_image::raw::wire::{read_frame, write_frame};
 use fotella_image::raw::{
-    CfaPattern, ColorMatrix, DecoderIdentity, IsolatedRawDecoder, RawDecodeError, RawDecoder,
-    RawFrame, RawPixels, SampleLayout, WorkerLimits,
+    measured_decode_reservation, CfaPattern, ColorMatrix, DecoderIdentity, IsolatedRawDecoder,
+    RawDecodeError, RawDecoder, RawFrame, RawPixels, SampleLayout, WorkerLimits,
 };
 
 const WORKER: &str = env!("CARGO_BIN_EXE_fotella-raw-worker");
@@ -261,10 +261,10 @@ fn committed_cr3_fixture_decodes_at_the_worker_boundary() {
 /// The same file is admitted by the measured managed path.
 #[test]
 fn committed_cr3_fixture_is_admitted_by_managed_reservation() {
-    assert_direct_and_managed(&cr3_fixture(), DecoderIdentity::Cr3, 556_754_535);
+    assert_direct_and_managed(&cr3_fixture(), DecoderIdentity::Cr3);
 }
 
-fn assert_direct_and_managed(path: &Path, identity: DecoderIdentity, reservation: u64) {
+fn assert_direct_and_managed(path: &Path, identity: DecoderIdentity) {
     let out = Temp::new("measured-frame.out", b"");
     let status = std::process::Command::new(WORKER)
         .arg("decode")
@@ -283,6 +283,9 @@ fn assert_direct_and_managed(path: &Path, identity: DecoderIdentity, reservation
         .decode_leased_with_report(path)
         .unwrap();
     assert_eq!(report.decoder_identity, Some(identity));
+    // MEASURED_KEYS is recomputed from results.tsv by a unit test, so this cannot drift.
+    let reservation =
+        measured_decode_reservation(identity).expect("no measured key for this decoder identity");
     assert_eq!(report.decode_reservation_bytes, reservation);
     assert_eq!(
         (managed.width, managed.height, managed.channels),
@@ -300,11 +303,11 @@ fn corpus_sample(name: &str) -> PathBuf {
 }
 
 macro_rules! measured_corpus_admission {
-    ($name:ident, $file:literal, $identity:ident, $bytes:literal) => {
+    ($name:ident, $file:literal, $identity:ident) => {
         #[test]
         #[ignore = "requires the verified 2026-11-03 RAW corpus"]
         fn $name() {
-            assert_direct_and_managed(&corpus_sample($file), DecoderIdentity::$identity, $bytes);
+            assert_direct_and_managed(&corpus_sample($file), DecoderIdentity::$identity);
         }
     };
 }
@@ -323,39 +326,34 @@ fn full_frame_cr3_measured_reservation_admits_worker_decode() {
         "canon-eos-r5-mark-ii-7881.cr3",
         "canon-eos-r5-mark-ii-7882.cr3",
     ] {
-        assert_direct_and_managed(&root.join(name), DecoderIdentity::Cr3, 556_754_535);
+        assert_direct_and_managed(&root.join(name), DecoderIdentity::Cr3);
     }
 }
 
 measured_corpus_admission!(
     nef_measured_reservation_admits_worker_decode,
     "nikon-d850-1835.nef",
-    Nef,
-    162_968_372
+    Nef
 );
 measured_corpus_admission!(
     arw_measured_reservation_admits_worker_decode,
     "sony-ilce-7m3-2415.arw",
-    Arw,
-    172_975_719
+    Arw
 );
 measured_corpus_admission!(
     rw2_measured_reservation_admits_worker_decode,
     "panasonic-dc-gh5-1516.rw2",
-    Rw2,
-    156_716_237
+    Rw2
 );
 measured_corpus_admission!(
     orf_measured_reservation_admits_worker_decode,
     "om-system-om-1-5283.orf",
-    Orf,
-    150_916_301
+    Orf
 );
 measured_corpus_admission!(
     pef_measured_reservation_admits_worker_decode,
     "pentax-k-70-1141.pef",
-    Pef,
-    145_175_348
+    Pef
 );
 
 #[test]

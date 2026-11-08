@@ -36,6 +36,15 @@ const MEASURED_KEYS: [(DecoderIdentity, u64, u64, u64); 7] = [
     (DecoderIdentity::Rw2, 587_661_312, 96_160_064, 140_763_136),
 ];
 
+/// The measured decode reservation in bytes for `identity`, straight from
+/// `MEASURED_KEYS`, or `None` when the format has no measured key.
+pub fn measured_decode_reservation(identity: DecoderIdentity) -> Option<u64> {
+    MEASURED_KEYS
+        .iter()
+        .find(|(id, ..)| *id == identity)
+        .map(|(_, reservation, ..)| *reservation)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecoderIdentity {
     Cr2,
