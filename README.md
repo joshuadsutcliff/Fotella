@@ -29,8 +29,9 @@ and runs without a network connection. It is a desktop application, not a server
 
 > [!IMPORTANT]
 > **Fotella is unreleased, and there is nothing to download.** There is no GitHub Release, no installer and no
-> package. The workspace version is 1.0.0 because the 1.0 feature set is on `main`; what remains before a download
-> exists is packaging and the release checks in [docs/releases/](docs/releases/). A first macOS disk image has been
+> package. The workspace version is 1.0.0 as a label only. The 1.0 release criteria in
+> `docs/reviews/2026-11-07-fotella-1.0-remediation-plan.md` are not met at this head, and there is nothing to
+> download. The release checks are in [docs/releases/](docs/releases/). A first macOS disk image has been
 > built on the development machine for those checks; it is ad-hoc signed and not notarised, has not passed them, and is not published. The
 > Windows and Linux packages are not built yet. To try Fotella today, build it from source (below).
 
@@ -117,8 +118,8 @@ The three platforms are not at parity. Details and evidence: [docs/features.md](
 | Platform | Position at this head |
 |---|---|
 | macOS | The daily development path. The window is seen here. Delete to the system Trash, with Undo, works only here. |
-| Linux | The workspace test suite (789 passed) and clippy passed on a headless Ubuntu 24.04 VM at commit 129c276 plus that round's fixes (2026-11-01 leg). No window has been opened on Linux; the GUI is unverified. |
-| Windows | The workspace test suite (775 passed) passed on a Windows Server 2022 VM (2026-11-01 leg). Clippy failed there with 18 `result_large_err` errors in `fotella-thumb`. On 2026-11-02 a window opened in a remote desktop session on a software display adapter and closed cleanly; what it drew was not inspected, so the GUI is otherwise unverified. |
+| Linux | The workspace test suite and clippy passed on a headless Ubuntu 24.04 VM at commit 129c276 plus that round's fixes (2026-11-01 leg). No window has been opened on Linux; the GUI is unverified. |
+| Windows | The workspace test suite passed on a Windows Server 2022 VM (2026-11-01 leg record). On that leg, clippy failed with 18 `result_large_err` errors in `fotella-thumb`, per the leg record. On 2026-11-02 a window opened in a remote desktop session on a software display adapter and closed cleanly; what it drew was not inspected, so the GUI is otherwise unverified. |
 
 Hosted CI is defined and runs only when triggered by hand; no green hosted run is on record.
 

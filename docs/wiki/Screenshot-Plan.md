@@ -133,6 +133,16 @@ Any image made that way is labelled "virtual display, software Vulkan, plex" in 
 `assets/screenshots/README.md`, and is not used as the front-page Linux image while the `sigmaGAMING` capture is
 possible. Whether `screenshot=` works under Xvfb at all is unverified.
 
+Update (2026-11-08, earlier finding, superseded later the same day): lavapipe was not a usable route, because on `plex`
+the app exited with code 101 on a wgpu shader validation error under `llvmpipe`, so a Linux capture seemed to need a
+hardware Vulkan GPU driver.
+
+Superseded 2026-11-08: the app now detects a software adapter at startup, switches to its tiny-skia CPU renderer, launches
+and runs the smoke checks on `plex` (see "Linux runtime libraries" in `docs/wiki/Status-and-Platforms.md`). So a
+virtual-display capture is possible again. The Linux gate is still FAIL (S04 needs host libraries, S07a is a product gap),
+the passes used a private `LD_LIBRARY_PATH` prefix, and the tiny-skia frames were not pixel-checked, so such an image
+still needs the "virtual display, software renderer, plex" caption and is not proof of a real desktop.
+
 ## Scripted images
 
 Run the capture script, which drives each view with the app's `--edit-script` and saves the frame the app just
