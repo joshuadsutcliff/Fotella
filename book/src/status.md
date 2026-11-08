@@ -1,3 +1,5 @@
+> **Out of date.** This page was written on 2026-10-15 and says there is no editing, albums, stars, export or print. All of those are wired at head 149c946. The current statement is `docs/features.md` in the repository, and the front page is `README.md`. [kiro 2026-11-07]
+
 # Status
 
 As of 2026-10-15, after two build rounds.

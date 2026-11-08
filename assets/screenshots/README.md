@@ -1,4 +1,10 @@
+> **Out of date, 2026-11-07.** These four images were captured on 2026-11-02 at head 4219a08. The albums, timeline, slideshow, compare, print and collage modules did not exist in that commit, and the interface has changed. The repository front page no longer shows them. The retake is planned in `docs/wiki/Screenshot-Plan.md`. This file records how the 2026-11-02 set was made.
+
 # Screenshots
+
+## Rules
+
+Every capture follows `docs/wiki/Screenshot-Plan.md`: sample library only, the licence line from `PROVENANCE.txt`, and a post-capture personal-content check recorded here.
 
 Screenshots of the running Fotella desktop app, for the project README.
 

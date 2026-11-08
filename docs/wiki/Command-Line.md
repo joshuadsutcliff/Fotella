@@ -1,0 +1,36 @@
+# Command Line
+
+`fotella --help` prints the usage line. This page groups what it lists. The usage text lives at
+`crates/fotella-app/src/main.rs` (`USAGE`).
+
+```
+fotella [<folder>|<photo>] [--version|-V] [--print-capabilities] [--log-file <file>]
+        [--index <file.sqlite>] [--thumbs <dir>] [--workers <n>] [--smoke] [--album-check]
+        [--prefs <file>] [--settings <file.json>] [--window <W>x<H>] [--edit-script <steps>]
+```
+
+| Argument | Effect |
+|---|---|
+| `<folder>` | Adds the folder to the library, opens the window and scans. |
+| `<photo>` | Opens the photo's folder with the photo selected and the chromeless viewer on it. Escape returns to the library. |
+| none | Opens the persisted library roots, or your Pictures folder, or your home folder. |
+| `--version`, `-V` | Prints `fotella 1.0.0` and exits without a window. |
+| `--print-capabilities` | Prints the platform capability report and exits without a window. |
+| `--log-file <file>` | Copies all output to the file. Meant for a Windows build that has no console. |
+| `--index`, `--thumbs`, `--settings` | Override where the index, thumbnail cache and settings live. |
+| `--prefs` | The file that holds presentation and session settings (theme, reduce motion, window layout); a `theme.toml` beside it is read as a colour overlay. Defaults to the `--settings` file. |
+| `--workers <n>` | Overrides the settings file's decode thread count for one run. |
+| `--window <W>x<H>` | Sets the window size; at least 320x240. |
+| `--album-check` | Runs without a window: exports the whole album twice and fails if an export was ever re-indexed. |
+| `--smoke` | Runs the gallery in smoke mode. A smoke or scripted run does not restore the saved session. |
+| `--edit-script <steps>` | A comma-separated list of steps that drive the interface, used for tests and screenshots. |
+
+## The edit script
+
+The script steps include `open=<n>`, `tab=basic|tuning|effects`, `effect=<name>`, `menu=<name>`, `wait=<ms>`,
+`screenshot=<file.png>` and the edit amounts (`sepia=<0..1>`, `saturation=<0..2>` and others). The authoritative
+vocabulary is the parser at `crates/fotella-ui/src/edit.rs` (`EditStep::parse_script`); the `--help` text of an older
+build can lag it. The script is how the [Screenshot Plan](Screenshot-Plan.md) captures images: the
+`screenshot=` step saves the frame the window just rendered, window content only.
+
+Indices count in the gallery's order: the newest folder's photos first, and for one folder, file name order.
