@@ -57,13 +57,109 @@ pub fn no_fault(_: Stage) -> Result<(), String> {
     Ok(())
 }
 
-/// The file's bytes, or `None` if it does not exist.
-pub fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+/// The most bytes of a sidecar (or legacy `.picasa.ini`, or album book) that
+/// Fotella will read: 16 MiB. This is the 1.0 contract value (WI-05). A
+/// sidecar of 5,000 photos with long journals is well under 1 MiB, so the
+/// bound is generous; a larger file is refused, never read and never changed.
+pub const MAX_SIDECAR_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Why a sidecar could not be read.
+#[derive(Debug)]
+pub enum SidecarReadError {
+    /// The file is larger than the limit. Its content was not used.
+    TooLarge {
+        path: PathBuf,
+        bytes: u64,
+        limit: u64,
+    },
+    /// Any other failure to open or read the file.
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}
+
+impl std::fmt::Display for SidecarReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLarge { path, bytes, limit } => write!(
+                f,
+                "{} is too large ({bytes} bytes, the limit is {limit}); leaving it untouched",
+                path.display()
+            ),
+            Self::Io { path, source } => {
+                write!(f, "cannot read {}: {source}", path.display())
+            }
+        }
     }
+}
+
+impl std::error::Error for SidecarReadError {}
+
+/// Read at most `limit` bytes from `reader`, given the length `stat_len` that
+/// a metadata call reported. A stat length over the limit is refused without
+/// reading; a reader that yields more than `limit` bytes (the file grew after
+/// the stat) is refused too.
+fn read_bounded<R: std::io::Read>(
+    path: &Path,
+    reader: R,
+    stat_len: u64,
+    limit: u64,
+) -> Result<Vec<u8>, SidecarReadError> {
+    use std::io::Read;
+    if stat_len > limit {
+        return Err(SidecarReadError::TooLarge {
+            path: path.to_path_buf(),
+            bytes: stat_len,
+            limit,
+        });
+    }
+    let mut bytes = Vec::new();
+    reader
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|source| SidecarReadError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    let got = bytes.len() as u64;
+    if got > limit {
+        return Err(SidecarReadError::TooLarge {
+            path: path.to_path_buf(),
+            bytes: got,
+            limit,
+        });
+    }
+    Ok(bytes)
+}
+
+/// The file's bytes, or `None` if it does not exist, refusing a file larger
+/// than `limit` bytes.
+fn read_optional_limited(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, SidecarReadError> {
+    let io = |source| SidecarReadError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io(e)),
+    };
+    let stat_len = file.metadata().map_err(io)?.len();
+    read_bounded(path, file, stat_len, limit).map(Some)
+}
+
+/// The file's bytes, or `None` if it does not exist. A file over
+/// [`MAX_SIDECAR_BYTES`] is an error and is left untouched.
+pub fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    read_optional_limited(path, MAX_SIDECAR_BYTES).map_err(|e| e.to_string())
+}
+
+/// The typed form of [`read_optional`].
+// Only tests drive the typed error today, so the binary target sees it unused.
+#[allow(dead_code)]
+pub fn read_optional_typed(path: &Path) -> Result<Option<Vec<u8>>, SidecarReadError> {
+    read_optional_limited(path, MAX_SIDECAR_BYTES)
 }
 
 /// The bytes as UTF-8 text; a sidecar is never guessed at.
@@ -252,6 +348,53 @@ mod tests {
             );
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    #[test]
+    fn read_optional_refuses_oversized_without_reading() {
+        let dir = tempdir("oversized");
+        let path = dir.join(FOTELLA_SIDECAR);
+        let f = std::fs::File::create(&path).unwrap();
+        f.set_len(MAX_SIDECAR_BYTES + 1).unwrap();
+        drop(f);
+        match read_optional_typed(&path) {
+            Err(SidecarReadError::TooLarge {
+                path: p,
+                bytes,
+                limit,
+            }) => {
+                assert_eq!(p, path);
+                assert_eq!(bytes, MAX_SIDECAR_BYTES + 1);
+                assert_eq!(limit, MAX_SIDECAR_BYTES);
+            }
+            other => panic!("expected TooLarge, got {other:?}"),
+        }
+        let text = read_optional(&path).unwrap_err();
+        assert!(text.contains(FOTELLA_SIDECAR), "{text}");
+        assert!(text.contains("untouched"), "{text}");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            MAX_SIDECAR_BYTES + 1
+        );
+        assert!(read_optional(&dir.join("absent.ini")).unwrap().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn read_optional_catches_growth_after_stat() {
+        use std::io::Read;
+        let path = Path::new("grown.ini");
+        // The stat said 4 bytes; the reader then yields 20, over a limit of 8.
+        let grown = std::io::repeat(b'x').take(20);
+        match read_bounded(path, grown, 4, 8) {
+            Err(SidecarReadError::TooLarge { bytes, limit, .. }) => {
+                assert_eq!(limit, 8);
+                assert_eq!(bytes, 9);
+            }
+            other => panic!("expected TooLarge, got {other:?}"),
+        }
+        let exact = std::io::repeat(b'y').take(8);
+        assert_eq!(read_bounded(path, exact, 8, 8).unwrap(), vec![b'y'; 8]);
     }
 
     #[test]

@@ -901,6 +901,28 @@ mod tests {
         p
     }
 
+    #[test]
+    fn oversized_sidecar_surfaces_library_error_and_is_untouched() {
+        let dir = tempdir("oversized-sidecar");
+        let p = photo(&dir, "a.png");
+        let sidecar = dir.join(FOTELLA_SIDECAR);
+        let f = std::fs::File::create(&sidecar).unwrap();
+        f.set_len(sidecar::MAX_SIDECAR_BYTES + 1).unwrap();
+        drop(f);
+        let before = std::fs::read(&sidecar).unwrap();
+        let err = SidecarEdits::new().load(&p).unwrap_err();
+        assert!(err.contains(FOTELLA_SIDECAR), "{err}");
+        assert!(err.contains("untouched"), "{err}");
+        let after = std::fs::read(&sidecar).unwrap();
+        assert_eq!(before.len(), after.len());
+        assert!(before == after, "the oversized sidecar changed");
+        assert_eq!(
+            std::fs::metadata(&sidecar).unwrap().len(),
+            sidecar::MAX_SIDECAR_BYTES + 1
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Marks a re-executed test binary as the child of the edit-path panic
     /// harness; its value is the mode. A child never spawns, so the harness
     /// cannot recurse. [claude-code 2026-10-31]

@@ -868,11 +868,7 @@ fn capture_edit_record(path: &Path) -> Result<Vec<u8>, String> {
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join(FOTELLA_SIDECAR);
-    match fs::read(&sidecar) {
-        Ok(bytes) => Ok(bytes),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(format!("cannot read {}: {e}", sidecar.display())),
-    }
+    crate::sidecar::read_optional(&sidecar).map(Option::unwrap_or_default)
 }
 
 fn capture_source(path: &Path, governor: &MemoryGovernor) -> Result<OutputSource, String> {
