@@ -131,6 +131,31 @@ if [ -z "$shlibdeps" ]; then
     exit 2
 fi
 
+# Clamp the libc6 term to the declared glibc floor. dpkg-shlibdeps (dpkg 1.22.6)
+# has no weak-symbol option and counts WEAK undefined references (rustc std's
+# pidfd_spawnp/pidfd_getpid, GLIBC_2.39) as hard needs, so it emits
+# "libc6 (>= 2.39)" although the ELF loads on the floor glibc. The release rule
+# (smoke S02, linux.sh; build-appimage.sh) counts only NON-WEAK GLIBC Vernaux
+# versions. So: verify that rule against both ELFs here, fail the build if either
+# needs a non-weak GLIBC above the floor, and only then lower libc6 to the floor.
+glibc_floor="${FOTELLA_LINUX_GLIBC_FLOOR:-}"
+[ -n "$glibc_floor" ] || { echo "error: FOTELLA_LINUX_GLIBC_FLOOR not set in bundle-identity.env" >&2; exit 2; }
+command -v readelf >/dev/null 2>&1 || { echo "error: readelf not found (install binutils)" >&2; exit 2; }
+for elf in "$deb_root/usr/lib/fotella/fotella" "$deb_root/usr/lib/fotella/fotella-raw-worker"; do
+    maxv="$(readelf -V "$elf" 2>/dev/null \
+        | awk '/Name: GLIBC_/ && !/Flags: .*WEAK/ {for(i=1;i<=NF;i++) if($i ~ /^GLIBC_[0-9.]+$/) print $i}' \
+        | sort -V | tail -1)"
+    if [ -n "$maxv" ] && [ "$(printf '%s\n%s\n' "GLIBC_$glibc_floor" "$maxv" | sort -V | tail -1)" != "GLIBC_$glibc_floor" ]; then
+        echo "error: $(basename "$elf") needs non-weak $maxv, above floor GLIBC_$glibc_floor; refusing to clamp libc6" >&2
+        exit 2
+    fi
+done
+libc_ver="$(printf '%s' "$shlibdeps" | sed -n -E 's/(^|.*, )libc6 \(>= ([0-9.]+)\).*/\2/p')"
+if [ -n "$libc_ver" ] && [ "$(printf '%s\n%s\n' "$glibc_floor" "$libc_ver" | sort -V | tail -1)" != "$glibc_floor" ]; then
+    echo "==> clamping libc6 (>= $libc_ver) to floor (>= $glibc_floor): the excess is WEAK-only (S02 rule)"
+    shlibdeps="$(printf '%s' "$shlibdeps" | sed -E "s/(^|, )libc6 \(>= $libc_ver\)/\1libc6 (>= $glibc_floor)/")"
+fi
+
 sed -e "s|@DEB_PKG_NAME@|$FOTELLA_DEB_PKG_NAME|g" \
     -e "s|@VERSION@|$FOTELLA_VERSION|g" \
     -e "s|@DEB_MAINTAINER@|$FOTELLA_DEB_MAINTAINER|g" \

@@ -35,6 +35,9 @@ foreach ($line in Get-Content $idEnvPath) {
     if ($eq -lt 1) { continue }
     $key = $trimmed.Substring(0, $eq).Trim()
     $val = $trimmed.Substring($eq + 1).Trim()
+    if ($val.Length -ge 2 -and $val.StartsWith('"') -and $val.EndsWith('"')) {
+        $val = $val.Substring(1, $val.Length - 2)
+    }
     $id[$key] = $val
 }
 

@@ -4,8 +4,8 @@ Section: graphics
 Priority: optional
 Architecture: amd64
 Maintainer: @DEB_MAINTAINER@
-Depends: @SHLIBDEPS@
-Recommends: libx11-6, libwayland-client0, libxkbcommon0, libvulkan1 | libgl1, cups-client, xdg-desktop-portal, colord
+Depends: @SHLIBDEPS@, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libegl1, libvulkan1 | libgl1
+Recommends: mesa-vulkan-drivers, libdbus-1-3, cups-client, xdg-desktop-portal, colord
 Description: Photo manager with isolated RAW decoding
  Fotella browses, edits and organises large photo libraries. RAW decoding runs
  in an isolated helper process (fotella-raw-worker) beside the main executable.
