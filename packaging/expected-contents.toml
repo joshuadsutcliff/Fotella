@@ -189,6 +189,10 @@ kind = "desktop"
 path = "usr/share/metainfo/com.joshuasutcliff.fotella.metainfo.xml"
 kind = "appstream"
 
+[[linux-appimage.entries]]
+path = "usr/share/doc/fotella/RUNTIME-SOURCE-AND-RELINK.txt"
+kind = "notice"
+
 # Icons: usr/share/icons/hicolor/<size>/apps/fotella.png for every size in icon_sizes.
 # Notices: usr/share/doc/fotella/<each canonical_notices entry>.
 

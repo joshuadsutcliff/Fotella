@@ -1,0 +1,90 @@
+FOTELLA 1.0.0: APPIMAGE RUNTIME, SOURCE OFFER AND RELINK STEPS
+
+This file applies to the Linux AppImage only (Fotella-1.0.0-linux-x86_64.AppImage).
+The first 944632 bytes of that file are the AppImage "runtime", a small program
+that mounts the rest of the file (a squashfs image) and starts Fotella. The
+runtime is not Fotella code. It statically links libfuse, which is licensed
+LGPL-2.1. This file gives you the source for the runtime and shows how to
+replace it with a runtime you built yourself.
+
+The runtime
+-----------
+Project:  type2-runtime, https://github.com/AppImage/type2-runtime
+Licence:  MIT, Copyright (c) 2004-23 probonopd
+Commit:   fedfad51acc2860b2916a1eef32ba4a500ff31ef
+Pinned binary: runtime-x86_64, 944632 bytes,
+          SHA-256 617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46
+          (the "continuous" build as fetched 2026-11-08; the Fotella build
+          verifies this pin and refuses to build or ship anything else)
+
+It statically links these libraries. Their licence texts are in
+THIRD-PARTY-NOTICES.md in this folder:
+  libfuse 3.15.0   LGPL-2.1 (lib/); full text in LICENSE-LGPL-2.1.txt
+  squashfuse 0.5.2 BSD-2-Clause
+  musl libc        MIT
+  zstd             BSD
+  zlib             zlib licence
+  mimalloc         MIT
+
+libfuse is built with one upstream patch, patches/libfuse/mount.c.diff from the
+type2-runtime source. It is included in the type2-runtime source asset below.
+
+Source assets
+-------------
+The corresponding source is published as release assets next to the AppImage:
+
+  type2-runtime-fedfad51.tar.gz   type2-runtime source at the commit above
+      SHA-256 e27ea3c837e9c660e1a9a2993b673ae93bbb53077330efba8654031e302d4e8e
+  fuse-3.15.0.tar.xz              libfuse 3.15.0 (unmodified upstream release;
+      SHA-256 70589cfd5e1cff7ccd6ac91c86c01be340b227285c5e200baa284e401eea2ca0
+      https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz)
+  squashfuse-0.5.2.tar.gz         squashfuse 0.5.2
+      SHA-256 db0238c5981dabbd80ee09ae15387f390091668ca060a7bc38047912491443d3
+      https://github.com/vasi/squashfuse/archive/0.5.2.tar.gz
+  SHA256SUMS                      checksums of the assets and of this file
+
+GitHub-generated tarballs (the type2-runtime and squashfuse archives) are not
+guaranteed to be byte-identical when GitHub regenerates them. The copy attached to
+the release is the canonical one; check it against SHA256SUMS.
+
+zstd, zlib and mimalloc are taken from Alpine Linux 3.21 packages in the runtime
+build; their sources are available from Alpine (https://pkgs.alpinelinux.org) and
+upstream (https://github.com/facebook/zstd, https://zlib.net,
+https://github.com/microsoft/mimalloc). musl is likewise the Alpine 3.21 package
+(https://musl.libc.org).
+
+Rebuilding the runtime
+----------------------
+Needs Docker. From an unpacked type2-runtime source tree:
+
+  1. Write a version string:  echo fotella-relink > src/runtime/version
+     (the tree ships the placeholder UNSUPPORTED_LOCAL_DEVELOPER_BUILD)
+  2. Run:  env ARCH=x86_64 scripts/docker/build-with-docker.sh
+     (see BUILD.md in that tree). The script builds an Alpine 3.21 image whose
+     scripts/common/install-dependencies.sh downloads libfuse 3.15.0 and
+     squashfuse 0.5.2 (each checked against the SHA-256 above), applies
+     patches/libfuse/mount.c.diff, and builds the runtime.
+  3. The result is a file named runtime-x86_64 in the current directory.
+
+Caveat: the Alpine 3.21 packages are not version-pinned, so a rebuild is
+functionally equivalent to the shipped runtime, not byte-identical. Its SHA-256
+will differ from the pin above. To modify libfuse, edit the unpacked
+fuse-3.15.0 source (or the patch) before step 2.
+
+Relinking: replace the runtime in your copy of Fotella
+------------------------------------------------------
+You need appimagetool (https://github.com/AppImage/appimagetool). Then:
+
+  chmod +x Fotella-1.0.0-linux-x86_64.AppImage
+  ./Fotella-1.0.0-linux-x86_64.AppImage --appimage-extract
+  chmod -R a+rX squashfs-root
+  ARCH=x86_64 appimagetool --runtime-file <your-runtime> squashfs-root Fotella-relinked.AppImage
+
+--appimage-extract writes the application files to ./squashfs-root, with
+directories that may be mode 0700; appimagetool refuses to repack until the
+chmod step above makes the tree readable. The new
+file Fotella-relinked.AppImage has the same application contents and your
+runtime. Fotella itself (MIT OR Apache-2.0) is unchanged by this process.
+
+The AppImage also carries RAWLER-SOURCE-OFFER.txt, which covers the separate
+LGPL-2.1 library rawler.
