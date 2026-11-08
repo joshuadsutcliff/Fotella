@@ -1,10 +1,11 @@
 # Phase 7 release artifact smoke wrapper: Windows. [kiro 2026-11-06]
 #
-# P7-I2 skeleton. Runs on sigmagamehostvm inside an interactive RDP session. It owns
-# the clean-host PATH refusal, the --list flag and the final RELEASE-SMOKE line, then
-# dispatches to scripts/release-smoke/windows.ps1. Every check is a stub today and
-# reports NOT-IMPLEMENTED, which the gate treats as FAIL. The checklist S01 to S12 is
-# Argon layout note section 6.2; signing_posture for Windows is NotSigned (Fable 21).
+# P7-I2 skeleton plus the P7-I5 leg. Runs on sigmagamehostvm inside an interactive RDP
+# session. It owns the clean-host PATH refusal, the -List flag and the final
+# RELEASE-SMOKE line, then dispatches to scripts/release-smoke/windows.ps1. A check the
+# leg does not implement (or a missing leg file) reports NOT-IMPLEMENTED, which the
+# gate treats as FAIL; -List asks the leg which IDs it implements. The checklist S01 to
+# S12 is Argon layout note section 6.2; signing_posture for Windows is NotSigned (Fable 21).
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts/release-artifact-smoke.ps1 -List
@@ -51,7 +52,22 @@ function Stub([string]$Id, [string]$Name) {
 }
 
 if ($List) {
-    foreach ($c in $Checks) { "{0,-5} {1,-34} {2}" -f $c.Id, $c.Name, "NOT-IMPLEMENTED" | Write-Output }
+    # Listing loads the leg only to ask which IDs it implements; no check runs and the
+    # clean-host PATH sanitise is skipped. A missing leg or missing function lists all
+    # checks as NOT-IMPLEMENTED.
+    $listLeg = Join-Path (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)) "scripts\release-smoke\windows.ps1"
+    $implemented = @()
+    if (Test-Path $listLeg) {
+        . $listLeg
+        if (Get-Command Get-ReleaseSmokeLegImplemented -ErrorAction SilentlyContinue) {
+            $implemented = @(Get-ReleaseSmokeLegImplemented)
+        }
+    }
+    foreach ($c in $Checks) {
+        $state = "NOT-IMPLEMENTED"
+        if ($implemented -contains $c.Id) { $state = "IMPLEMENTED" }
+        "{0,-5} {1,-34} {2}" -f $c.Id, $c.Name, $state | Write-Output
+    }
     exit 0
 }
 

@@ -211,7 +211,7 @@ m_s02() {
     m_ev S02 volume_name "$vol"
     expected="$(/usr/bin/awk -F'"' '/^\[macos\]/{s=1;next} /^\[[a-z]/&&!/^\[\[macos/{s=0} s&&/^volume_name/{print $2}' \
         "$m_repo/packaging/expected-contents.toml")"
-    if [ "$vol" != "$expected" ]; then ok=0; fails="$fails volume=$vol"; fi
+    if [ -z "$expected" ] || [ "$vol" != "$expected" ]; then ok=0; fails="$fails volume=$vol(expected='$expected')"; fi
     # Each [[macos.entries]] row: path<TAB>kind<TAB>target.
     /usr/bin/awk -F'"' '
         /^\[\[macos\.entries\]\]/ {if (p!="") print p "\t" k "\t" t; p=""; k=""; t=""; s=1; next}
@@ -261,6 +261,8 @@ m_s02() {
     for f in "$m_src_app/Contents/MacOS/fotella" "$m_src_app/Contents/MacOS/fotella-raw-worker"; do
         [ -f "$f" ] || continue
         /usr/bin/otool -L "$f" >> "$m_out/S02-dylibs.txt" 2>&1
+        # otool errors are discarded below: an empty listing must not read as "only system dylibs".
+        [ -n "$(/usr/bin/otool -L "$f" 2>/dev/null | /usr/bin/tail -n +2)" ] || { ok=0; fails="$fails otool-empty:$(basename "$f")"; }
         lib="$(/usr/bin/otool -L "$f" 2>/dev/null | /usr/bin/tail -n +2 | /usr/bin/awk '{print $1}' \
             | /usr/bin/grep -v -E '^(/usr/lib/|/System/Library/)')"
         [ -z "$lib" ] || { ok=0; fails="$fails non-system-dylib:$(printf '%s' "$lib" | /usr/bin/tr '\n' ',')"; }
@@ -695,7 +697,7 @@ m_s10() {
 # S11 panic-log-clean
 # ---------------------------------------------------------------------------
 m_s11() {
-    local t0 dir a w abort
+    local t0 dir a w abort launched
     t0=$(m_now)
     dir="$m_home/Library/Logs/Fotella"
     a="$( [ -f "$dir/fotella-panic.log" ] && /usr/bin/stat -f %z "$dir/fotella-panic.log" || echo 0)"
@@ -707,7 +709,12 @@ m_s11() {
     m_ev S11 abort_status "$abort"
     m_log S11 "app runs:"
     /bin/cat "$m_runs_log" >> "$m_out/S11.log"
-    if [ "$a" = "0" ] && [ "$w" = "0" ] && [ "$abort" = "did-not-reproduce" ]; then
+    # Empty panic logs prove nothing unless the app and worker really ran.
+    launched="$(/usr/bin/awk -F'\t' '($1=="S05" || $1=="S06") && $2=="PASS" {print $1}' "$m_out/results.tsv" 2>/dev/null | /usr/bin/tr '\n' ' ')"
+    m_ev S11 launch_evidence "${launched:-none (S05 and S06 not PASS)}"
+    if [ -z "$launched" ]; then
+        m_rec FAIL S11 "$t0" "precondition missing: no successful launch (S05/S06 not PASS); panic logs ${a}B/${w}B prove nothing"
+    elif [ "$a" = "0" ] && [ "$w" = "0" ] && [ "$abort" = "did-not-reproduce" ]; then
         m_rec PASS S11 "$t0" "0B panics, 2026-10-23 abort: did-not-reproduce"
     else
         m_rec FAIL S11 "$t0" "app panic log ${a}B, worker panic log ${w}B, abort: $abort"
@@ -775,6 +782,12 @@ PY
     else
         m_rec FAIL S12 "$t0" "tar failed for $bundle"
     fi
+}
+
+# leg_implemented: the check IDs this leg really runs, one per line. Pure: no side
+# effects, so the dispatcher may call it for --list. Keep in step with run_leg.
+leg_implemented() {
+    printf '%s\n' S01 S02 S03 S04 S05 S06 S07a S07b S08 S09 S10 S11 S12
 }
 
 run_leg() {
