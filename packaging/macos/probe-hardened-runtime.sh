@@ -64,33 +64,67 @@ trap 'rm -rf "$tmp"' EXIT
     echo "(a) stdout head: $(head -c 300 "$tmp/a.out")"
     echo "(a) stderr tail:"; tail -n 8 "$tmp/a.err"
 
-    # (b) app --smoke, sibling worker resolved by the app.
-    echo "--- (b) app --smoke"
-    mkdir -p "$tmp/home" "$tmp/raws"
+    # (b) app --smoke on a folder holding the RAW plus small PNGs (a RAW-only
+    # folder makes the app open the lightbox and never reach all_thumbs).
+    mkdir -p "$tmp/raws"
     cp "$raw" "$tmp/raws/"
-    # The smoke run opens a window; bound it (PROBE_TIMEOUT seconds, default 180)
-    # so a hang is recorded as a failure instead of blocking forever.
-    env -u FOTELLA_RAW_WORKER HOME="$tmp/home" \
-        "$m/fotella" "$tmp/raws" --smoke --log-file "$tmp/smoke.log" \
-        >"$tmp/b.out" 2>"$tmp/b.err" &
-    b_pid=$!
-    ( sleep "${PROBE_TIMEOUT:-180}"; pkill -P "$b_pid" 2>/dev/null; kill "$b_pid" 2>/dev/null ) &
-    wd_pid=$!
-    wait "$b_pid"; b_rc=$?
-    kill "$wd_pid" 2>/dev/null; wait "$wd_pid" 2>/dev/null
-    [ "$b_rc" -ge 128 ] && echo "(b) terminated by signal or timeout (rc=$b_rc)"
-    echo "(b) exit=$b_rc"
-    echo "(b) SMOKE all_thumbs: $(grep -h 'SMOKE all_thumbs' "$tmp/smoke.log" "$tmp/b.out" "$tmp/b.err" 2>/dev/null | head -n 1)"
-    echo "(b) SMOKE first_screen: $(grep -h 'SMOKE first_screen' "$tmp/smoke.log" 2>/dev/null | head -n 1)"
-    echo "(b) stderr tail:"; tail -n 8 "$tmp/b.err"
-    echo "(b) log tail:"; tail -n 8 "$tmp/smoke.log" 2>/dev/null
+    python3 -I - "$tmp/raws" <<'PY'
+import os, struct, sys, zlib
+out = sys.argv[1]
+def png(path, w, h, f):
+    raw = b"".join(b"\x00" + bytes(c for x in range(w) for c in f(x, y)) for y in range(h))
+    def chunk(t, d):
+        c = struct.pack(">I", len(d)) + t + d
+        return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    with open(path, "wb") as fh:
+        fh.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                 + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+png(os.path.join(out, "sample-1.png"), 96, 64, lambda x, y: (x * 2 % 256, y * 3 % 256, 128))
+png(os.path.join(out, "sample-2.png"), 96, 64, lambda x, y: (200, (x + y) % 256, x % 256))
+png(os.path.join(out, "sample-3.png"), 64, 96, lambda x, y: ((x * y) % 256, 90, y * 2 % 256))
+PY
+
+    # run_smoke <tag> <app-bundle>: sets smoke_ok=1 only on exit 0 and an
+    # all_thumbs line with failed=0 and ready equal to items. Bounded by
+    # PROBE_TIMEOUT seconds (default 180).
+    run_smoke() {
+        local tag="$1" bin="$2/Contents/MacOS/fotella" d="$tmp/run-$1" pid wd rc line items ready
+        mkdir -p "$d/home"
+        env -u FOTELLA_RAW_WORKER HOME="$d/home" \
+            "$bin" "$tmp/raws" --smoke --log-file "$d/smoke.log" >"$d/out" 2>"$d/err" &
+        pid=$!
+        ( sleep "${PROBE_TIMEOUT:-180}"; pkill -P "$pid" 2>/dev/null; kill "$pid" 2>/dev/null ) &
+        wd=$!
+        wait "$pid"; rc=$?
+        kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
+        [ "$rc" -ge 128 ] && echo "($tag) terminated by signal or timeout (rc=$rc)"
+        echo "($tag) exit=$rc"
+        line="$(grep -h 'SMOKE all_thumbs' "$d/smoke.log" "$d/out" "$d/err" 2>/dev/null | head -n 1)"
+        echo "($tag) SMOKE all_thumbs: $line"
+        echo "($tag) SMOKE first_screen: $(grep -h 'SMOKE first_screen' "$d/smoke.log" 2>/dev/null | head -n 1)"
+        echo "($tag) stderr tail:"; tail -n 8 "$d/err"
+        echo "($tag) log tail:"; tail -n 8 "$d/smoke.log" 2>/dev/null
+        items="$(printf '%s' "$line" | sed -n 's/.*items=\([0-9]*\).*/\1/p')"
+        ready="$(printf '%s' "$line" | sed -n 's/.*ready=\([0-9]*\).*/\1/p')"
+        smoke_ok=0
+        if [ "$rc" -eq 0 ] && [ -n "$items" ] && [ "$items" = "$ready" ] && [ "$items" -gt 0 ] \
+            && printf '%s' "$line" | grep -q 'failed=0'; then
+            smoke_ok=1
+        fi
+    }
+
+    echo "--- (b) hardened copy: app --smoke"
+    run_smoke b "$app"
+    b_ok=$smoke_ok
+
+    echo "--- (c) control: unhardened plain ad-hoc copy: app --smoke"
+    ditto "$app_src" "$tmp/control.app"
+    run_smoke c "$tmp/control.app"
+    c_ok=$smoke_ok
+    if [ "$c_ok" -eq 1 ]; then echo "CONTROL-UNHARDENED: ok"; else echo "CONTROL-UNHARDENED: failed"; fi
 
     verdict=decode-failed
-    if [ "$a_rc" -eq 0 ] && [ "$a_bytes" -gt 0 ] && [ "$b_rc" -eq 0 ] \
-        && grep -h 'SMOKE all_thumbs' "$tmp/smoke.log" "$tmp/b.out" "$tmp/b.err" 2>/dev/null \
-            | grep -q 'failed=0' \
-        && ! grep -h 'SMOKE all_thumbs' "$tmp/smoke.log" "$tmp/b.out" "$tmp/b.err" 2>/dev/null \
-            | grep -q 'ready=0 '; then
+    if [ "$a_rc" -eq 0 ] && [ "$a_bytes" -gt 0 ] && [ "$b_ok" -eq 1 ]; then
         verdict=decode-ok
     fi
     echo "HARDENED-RUNTIME-PROBE: $verdict"
