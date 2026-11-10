@@ -78,7 +78,17 @@ struct State {
     index_notice: Option<IndexNotice>,
     /// Startup lines for the banner area, such as refused move recoveries.
     startup_notices: Vec<String>,
+    /// Where second launches leave their file or folder (WI-40), if wired.
+    open_requests: Option<OpenRequestSource>,
+    /// When the request source was last read.
+    last_request_poll: Option<std::time::Instant>,
 }
+
+/// Reads and removes the files and folders second launches handed over.
+pub type OpenRequestSource = Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
+
+/// The request source is read at most this often.
+const REQUEST_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
 impl State {
     fn new(
@@ -108,6 +118,8 @@ impl State {
             load_failure,
             index_notice: None,
             startup_notices: Vec::new(),
+            open_requests: None,
+            last_request_poll: None,
         }
     }
 
@@ -294,6 +306,41 @@ impl LibraryController {
         let mut state = self.lock();
         state.startup_notices.extend(notices);
         state.bump();
+    }
+
+    /// Serve the files and folders second launches hand over (WI-40). `source`
+    /// reads and removes them. The window's snapshot tick calls it.
+    pub fn set_open_request_source(&self, source: OpenRequestSource) {
+        self.lock().open_requests = Some(source);
+    }
+
+    /// Open each handed-over path as a launch with that argument would. A
+    /// folder joins the library. A file is added as a single photo, and its
+    /// folder is not added (D38). Runs on the snapshot tick, off the state
+    /// lock, because the add calls take it.
+    fn serve_open_requests(&self) {
+        let source = {
+            let mut state = self.lock();
+            let due = state
+                .last_request_poll
+                .is_none_or(|at| at.elapsed() >= REQUEST_POLL);
+            if !due {
+                return;
+            }
+            state.last_request_poll = Some(std::time::Instant::now());
+            state.open_requests.clone()
+        };
+        let Some(source) = source else { return };
+        for path in source() {
+            let outcome = if path.is_dir() {
+                self.add_root_path(&path).map(|_| ())
+            } else {
+                self.add_file_path(&path)
+            };
+            if let Err(reason) = outcome {
+                eprintln!("open request {}: {reason}", path.display());
+            }
+        }
     }
 
     /// Whether a library is open (not parked).
@@ -687,6 +734,7 @@ impl LibraryController {
 
 impl LibrarySurface for LibraryController {
     fn snapshot(&self) -> LibrarySnapshot {
+        self.serve_open_requests();
         let mut state = self.lock();
         self.refresh(&mut state);
         if let Some(cached) = state

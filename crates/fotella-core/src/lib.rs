@@ -9,6 +9,7 @@ pub mod output;
 pub mod panic_log;
 mod performance;
 pub mod platform_capability;
+pub mod state;
 
 pub use cancel::CancelToken;
 pub use fs_ops::{rename_no_replace, rename_no_replace_with};
@@ -27,3 +28,4 @@ pub use platform_capability::{
     AdapterClass, Capability, CapabilityReport, CapabilityStatus, CiFields, GpuAdapter,
     Unavailable, UnavailableReason,
 };
+pub use state::state_dir;
