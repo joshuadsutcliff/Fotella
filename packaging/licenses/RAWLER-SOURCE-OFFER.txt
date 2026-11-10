@@ -17,16 +17,20 @@ What you can obtain
 
 Where the source is
 -------------------
-Repository: github.com/joshuadsutcliff/Fotella
+Repository: https://github.com/joshuadsutcliff/fotella
 Source tag: v1.0.0 (the commit the release artifact was built from)
+Release page: https://github.com/joshuadsutcliff/fotella/releases/tag/v1.0.0
 
-LIMIT OF THIS OFFER, stated plainly: that repository is PRIVATE today. No public
-URL exists, and the tag above is a private tag that the release step creates. The
-obligation to provide source arises when a copy of the program leaves the
-owner's machines. Release 1.0 does not do that. Before any copy is given to
-another person, this file must be revised to name a public location for the
-source, or the source must be delivered with the copy. Until then the offer
-names the private tag and the build command and nothing more.
+The Release page carries the source beside the binaries, as assets:
+
+    fotella-1.0.0-source.tar.gz   the Fotella source at tag v1.0.0, with Cargo.lock
+    rawler-0.8.0.crate            rawler 0.8.0 exactly as published on crates.io
+
+The Release also lists a SHA-256 manifest covering every asset.
+
+SHA-256 of rawler-0.8.0.crate, as recorded in the repository's Cargo.lock:
+
+    51cb9d46a5b34946878eb236d1180adec0806eee260738ce299517b083a232e8
 
 How to rebuild the worker against a modified rawler
 ---------------------------------------------------
