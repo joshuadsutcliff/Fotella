@@ -473,7 +473,10 @@ impl SidecarMetadata {
     /// move's order, and returns the new path.
     ///
     /// - File: at the destination only is the expected half-done state. At
-    ///   both, with equal bytes, the old name is removed. At the source only,
+    ///   both, with equal bytes, the old name is removed (`move_photo` moves
+    ///   the file with one rename and never produces this state; it is handled
+    ///   as defensive input, for example a tree left by an older build). At
+    ///   the source only,
     ///   the move never started and this REFUSES (call `move_photo`); it does
     ///   not complete a move that was not begun. At neither, or at both with
     ///   different bytes, it refuses.
@@ -570,7 +573,7 @@ impl SidecarMetadata {
             return Err(refuse(format!("{name} has no row in the library index")));
         }
 
-        // Step 1: the old name, only when the link already exists.
+        // Step 1: the old name, only when the file is at both names.
         if at_src {
             std::fs::remove_file(photo)
                 .map_err(|e| refuse(format!("removing the old name: {e}")))?;
@@ -813,14 +816,15 @@ impl MetadataStore for SidecarMetadata {
     }
 
     /// Move the photo into `folder`. Four things are touched, in this order:
-    /// the image file (a no-overwrite hard link, then removal of the old
-    /// name), the destination `.fotella.ini` (published first, so a crash
+    /// the image file (one atomic no-replace rename through
+    /// `fotella_core::rename_no_replace`, so the file is never at both names
+    /// and a cross-volume move fails with nothing moved), the destination `.fotella.ini` (published first, so a crash
     /// between the two sidecar writes duplicates the records rather than
     /// losing them), the source `.fotella.ini` (sections removed), and the
     /// index row (`move_path` keeps the row id, then the row is reprojected
     /// from the destination sidecar). Every refusal is checked before any
-    /// write. If removing the old name fails after the link, the new link is
-    /// removed (best effort) and the move is refused. A failure at any later
+    /// write. If the rename fails, nothing was moved and the move is refused.
+    /// A failure at any later
     /// step returns `Err` naming the step and leaves what was done in place;
     /// [`SidecarMetadata::recover_move`] finishes such a move. The test seam
     /// `with_move_fault` fires after each step that ran (steps 2 and 3 are
@@ -845,14 +849,8 @@ impl MetadataStore for SidecarMetadata {
         dst_ini = dst_next;
 
         // Step 1: the image file, never overwriting.
-        std::fs::hard_link(photo, &t.dest).map_err(|e| format!("cannot move {}: {e}", t.name))?;
-        if let Err(e) = std::fs::remove_file(photo) {
-            let _ = std::fs::remove_file(&t.dest);
-            return Err(format!(
-                "cannot move {}: removing the old name failed: {e}",
-                t.name
-            ));
-        }
+        fotella_core::rename_no_replace(photo, &t.dest)
+            .map_err(|e| format!("cannot move {}: {e}", t.name))?;
         self.after_step(&t.name, MoveStep::File)?;
         // Steps 2 and 3: destination sidecar first, then the source.
         if carried {
