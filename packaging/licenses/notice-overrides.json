@@ -1,0 +1,108 @@
+{
+ "block2 0.6.2": {
+  "elect": "MIT",
+  "holder_line": "Copyright (c) Mads Marquart",
+  "basis": "the upstream LICENSE.md is a pointer document that names MIT, Zlib and Apache-2.0 and links elsewhere without carrying any licence text; holder from the pinned workspace metadata authors of madsmtm/objc2 at the crate's published commit (Cargo.toml [workspace.package] authors = Mads Marquart); package metadata states no year"
+ },
+ "dispatch2 0.3.1": {
+  "elect": "MIT",
+  "holder_line": "Copyright (c) Mads Marquart",
+  "basis": "the upstream LICENSE.md is a pointer document that names MIT, Zlib and Apache-2.0 and links elsewhere without carrying any licence text; holder from the pinned workspace metadata authors of madsmtm/objc2 at the crate's published commit (Cargo.toml [workspace.package] authors = Mads Marquart); package metadata states no year"
+ },
+ "objc2 0.6.5": {
+  "elect": "MIT",
+  "holder_line": "Copyright (c) Mads Marquart",
+  "basis": "the upstream LICENSE.md is a pointer document that names MIT, Zlib and Apache-2.0 and links elsewhere without carrying any licence text; holder from the pinned workspace metadata authors of madsmtm/objc2 at the crate's published commit (Cargo.toml [workspace.package] authors = Mads Marquart); package metadata states no year"
+ },
+ "objc2-app-kit 0.3.2": {
+  "elect": "MIT",
+  "holder_line": "Copyright (c) Mads Marquart",
+  "basis": "the upstream LICENSE.md is a pointer document that names MIT, Zlib and Apache-2.0 and links elsewhere without carrying any licence text; holder from the pinned workspace metadata authors of madsmtm/objc2 at the crate's published commit (Cargo.toml [workspace.package] authors = Mads Marquart); package metadata states no year"
+ },
+ "objc2-cloud-kit 0.3.2": {
+  "elect": "MIT",
+  "holder_line": "Copyright (c) Mads Marquart",
+  "basis": "the upstream LICENSE.md is a pointer document that names MIT, Zlib and Apache-2.0 and links elsewhere without carrying any licence text; holder from the pinned workspace metadata authors of madsmtm/objc2 at the crate's published commit (Cargo.toml [workspace.package] authors = Mads Marquart); package metadata states no year"
+ },
+ "objc2-core-data 0.3.2": {
+  "elect": "MIT",
+  "holder_line": "Copyright (c) Mads Marquart",
+  "basis": "the upstream LICENSE.md is a pointer document that names MIT, Zlib and Apache-2.0 and links elsewhere without carrying any licence text; holder from the pinned workspace metadata authors of madsmtm/objc2 at the crate's published commit (Cargo.toml [workspace.package] authors = Mads Marquart); package metadata states no year"
+ },
+ "objc2-core-foundation 0.3.2": {
+  "elect": "MIT",
+  "holder_line": "Copyright (c) Mads Marquart",
+  "basis": "the upstream LICENSE.md is a pointer document that names MIT, Zlib and Apache-2.0 and links elsewhere without carrying any licence text; holder from the pinned workspace metadata authors of madsmtm/objc2 at the crate's published commit (Cargo.toml [workspace.package] authors = Mads Marquart); package metadata states no year"
+ },
+ "objc2-core-graphics 0.3.2": {
+  "elect": "MIT",
+  "holder_line": "Copyright (c) Mads Marquart",
+  "basis": "the upstream LICENSE.md is a pointer document that names MIT, Zlib and Apache-2.0 and links elsewhere without carrying any licence text; holder from the pinned workspace metadata authors of madsmtm/objc2 at the crate's published commit (Cargo.toml [workspace.package] authors = Mads Marquart); package metadata states no year"
+ },
+ "objc2-core-image 0.3.2": {
+  "elect": "MIT",
+  "holder_line": "Copyright (c) Mads Marquart",
+  "basis": "the upstream LICENSE.md is a pointer document that names MIT, Zlib and Apache-2.0 and links elsewhere without carrying any licence text; holder from the pinned workspace metadata authors of madsmtm/objc2 at the crate's published commit (Cargo.toml [workspace.package] authors = Mads Marquart); package metadata states no year"
+ },
+ "objc2-core-services 0.3.2": {
+  "elect": "MIT",
+  "holder_line": "Copyright (c) Mads Marquart",
+  "basis": "the upstream LICENSE.md is a pointer document that names MIT, Zlib and Apache-2.0 and links elsewhere without carrying any licence text; holder from the pinned workspace metadata authors of madsmtm/objc2 at the crate's published commit (Cargo.toml [workspace.package] authors = Mads Marquart); package metadata states no year"
+ },
+ "objc2-core-text 0.3.2": {
+  "elect": "MIT",
+  "holder_line": "Copyright (c) Mads Marquart",
+  "basis": "the upstream LICENSE.md is a pointer document that names MIT, Zlib and Apache-2.0 and links elsewhere without carrying any licence text; holder from the pinned workspace metadata authors of madsmtm/objc2 at the crate's published commit (Cargo.toml [workspace.package] authors = Mads Marquart); package metadata states no year"
+ },
+ "objc2-core-video 0.3.2": {
+  "elect": "MIT",
+  "holder_line": "Copyright (c) Mads Marquart",
+  "basis": "the upstream LICENSE.md is a pointer document that names MIT, Zlib and Apache-2.0 and links elsewhere without carrying any licence text; holder from the pinned workspace metadata authors of madsmtm/objc2 at the crate's published commit (Cargo.toml [workspace.package] authors = Mads Marquart); package metadata states no year"
+ },
+ "objc2-encode 4.1.0": {
+  "elect": "MIT",
+  "holder_line": "Copyright (c) Mads Marquart",
+  "basis": "the upstream LICENSE.md is a pointer document that names MIT, Zlib and Apache-2.0 and links elsewhere without carrying any licence text; holder from the pinned workspace metadata authors of madsmtm/objc2 at the crate's published commit (Cargo.toml [workspace.package] authors = Mads Marquart); package metadata states no year"
+ },
+ "objc2-foundation 0.3.2": {
+  "elect": "MIT",
+  "holder_line": "Copyright (c) Mads Marquart",
+  "basis": "the upstream LICENSE.md is a pointer document that names MIT, Zlib and Apache-2.0 and links elsewhere without carrying any licence text; holder from the pinned workspace metadata authors of madsmtm/objc2 at the crate's published commit (Cargo.toml [workspace.package] authors = Mads Marquart); package metadata states no year"
+ },
+ "objc2-quartz-core 0.3.2": {
+  "elect": "MIT",
+  "holder_line": "Copyright (c) Mads Marquart",
+  "basis": "the upstream LICENSE.md is a pointer document that names MIT, Zlib and Apache-2.0 and links elsewhere without carrying any licence text; holder from the pinned workspace metadata authors of madsmtm/objc2 at the crate's published commit (Cargo.toml [workspace.package] authors = Mads Marquart); package metadata states no year"
+ },
+ "block 0.1.6": {
+  "elect": "MIT",
+  "holder_line": "Copyright (c) Steven Sheldon",
+  "basis": "no licence file in the package or in upstream SSheldon/rust-block (published commit and default branch checked); declared MIT; holder from package metadata authors; package metadata states no year"
+ },
+ "dispatch 0.2.0": {
+  "elect": "MIT",
+  "holder_line": "Copyright (c) Steven Sheldon",
+  "basis": "no licence file in the package or in upstream SSheldon/rust-dispatch (published commit and default branch checked); declared MIT; holder from package metadata authors; package metadata states no year"
+ },
+ "hexf-parse 0.2.1": {
+  "elect": "CC0-1.0",
+  "holder_line": "Declared licensor from package metadata: Kang Seonghoon",
+  "basis": "declared CC0-1.0; the only upstream text (default branch, published commit not upstream) is a 0BSD-style permission notice that is the wrong text for that declaration and is removed; package metadata authors = Kang Seonghoon"
+ },
+ "kamadak-exif 0.6.1": {
+  "mode": "accept",
+  "basis": "BSD-2-Clause: holder 'KAMADA Ken'ichi' in place of <year> <owner>; 'author' replaces 'copyright holder(s)' and the quotes around AS IS differ; every other word of the SPDX text is present (word diff run against SPDX license-list-data 31846481)"
+ },
+ "mutate_once 0.1.2": {
+  "mode": "accept",
+  "basis": "BSD-2-Clause: holder 'KAMADA Ken'ichi' in place of <year> <owner>; 'author' replaces 'copyright holder(s)' and the quotes around AS IS differ; every other word of the SPDX text is present (word diff run against SPDX license-list-data 31846481)"
+ },
+ "tiny-skia 0.11.4": {
+  "mode": "accept",
+  "basis": "BSD-3-Clause: holders Google Inc. and Yevhenii Reizner in place of <year> <owner>; 'owner' replaces 'holder' in the disclaimer; every other word of the SPDX text is present (word diff run against SPDX license-list-data 31846481)"
+ },
+ "tiny-skia-path 0.11.4": {
+  "mode": "accept",
+  "basis": "BSD-3-Clause: holders Google Inc. and Yevhenii Reizner in place of <year> <owner>; 'owner' replaces 'holder' in the disclaimer; every other word of the SPDX text is present (word diff run against SPDX license-list-data 31846481)"
+ }
+}

@@ -12,27 +12,62 @@ are MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE).
 
 Licence elections for OR expressions (licence-gates gate 8) are recorded in
 THIRD-PARTY-NOTICES.md. Elected: self_cell Apache-2.0, bytemuck MIT (r-efi MIT is also elected there; r-efi is UEFI-only and outside this closure).
-rawler 0.8.0 is LGPL-2.1 and is linked only into fotella-raw-worker; see
-LICENSE-LGPL-2.1.txt and RAWLER-SOURCE-OFFER.txt.
+The objc2 family and block, dispatch declare MIT or 'Zlib OR Apache-2.0 OR MIT' and are
+elected MIT below. rawler 0.8.0 is LGPL-2.1 and is linked only into
+fotella-raw-worker; see LICENSE-LGPL-2.1.txt and RAWLER-SOURCE-OFFER.txt.
 
-Packages: 458. With text: 456. Without text: 2.
+ACCEPTANCE RULE: v2 (full-text fingerprint). A text counts only when it contains the full canonical text
+of a declared licence (SPDX license-list-data, packaging/licenses/spdx-canonical/).
+A text that names a licence or links to it does not count. Round 1 used a
+licence-name pattern (rule v1) and counted pointer documents as licence text.
+Rule v1 would pass 451 of 456 packages; rule v2 passes 436 of 456.
 
-NO LICENCE TEXT FOUND (2)
+Packages: 458.
+Rule v2 on the text found in the package or upstream: 436 pass, 20 fail, 2 have no text (22 unresolved before review).
+Resolved by reviewed override (canonical text of the declared licence): 18.
+Kept as the crate's own text after review (wording variant of BSD, holder in the text): 4.
+Unresolved after review: 0.
+Packages whose attributed text holds the canonical body of the declared licence: 454 of 458.
+Rule version: v2 (full-text fingerprint). Counts from any other rule version are not comparable.
+
+RESOLVED BY REVIEWED OVERRIDE (18)
 ------------------------------------------------------------------------
-These crates ship no licence file in their package and none was found upstream.
-Their declared licence is listed. No text is supplied for them.
-block 0.1.6 | MIT | http://github.com/SSheldon/rust-block | no licence file found in the package or upstream
-dispatch 0.2.0 | MIT | http://github.com/SSheldon/rust-dispatch | no licence file found in the package or upstream
+Reasons per crate are in packaging/licenses/notice-overrides.json. Each takes the
+unedited SPDX text of the elected or declared licence. The holder line comes from
+the crate's own package metadata or pinned workspace metadata, which states no year,
+so none is written. The objc2 family LICENSE.md is a pointer document: it names
+MIT, Zlib and Apache-2.0 and links elsewhere without carrying any licence text.
+block 0.1.6 | declared MIT | SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Steven Sheldon
+block2 0.6.2 | declared MIT | SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Mads Marquart
+dispatch 0.2.0 | declared MIT | SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Steven Sheldon
+dispatch2 0.3.1 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+hexf-parse 0.2.1 | declared CC0-1.0 | SPDX CC0-1.0 canonical text (reviewed override, elected from 'CC0-1.0'); label: Declared licensor from package metadata: Kang Seonghoon
+objc2 0.6.5 | declared MIT | SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Mads Marquart
+objc2-app-kit 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-cloud-kit 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-core-data 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-core-foundation 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-core-graphics 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-core-image 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-core-services 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-core-text 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-core-video 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-encode 4.1.0 | declared MIT | SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Mads Marquart
+objc2-foundation 0.3.2 | declared MIT | SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Mads Marquart
+objc2-quartz-core 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
 
-TEXT FOUND BUT DOES NOT MATCH THE DECLARED LICENCE (5)
+KEPT AS THE CRATE'S OWN TEXT AFTER REVIEW (4)
 ------------------------------------------------------------------------
-The text below is what the package or upstream carries. It does not contain the
-wording of any licence named in the crate's declared expression. Review needed.
-block2 0.6.2 | declared MIT | files LICENSE.md | upstream madsmtm/objc2 at published commit b4167b582b2f
-hexf-parse 0.2.1 | declared CC0-1.0 | files LICENSE | upstream lifthrasiir/hexf default branch at 0e69bc4f6389 (published commit not found upstream)
-objc2 0.6.5 | declared MIT | files LICENSE.md | upstream madsmtm/objc2 at published commit d7d2fa23ceaa
-objc2-encode 4.1.0 | declared MIT | files LICENSE.md | upstream madsmtm/objc2 at published commit 8d214f547736
-objc2-foundation 0.3.2 | declared MIT | files LICENSE.md | upstream madsmtm/objc2 at published commit 7b1abfd750a2
+The text is a full licence with the holder in place of the SPDX <year> <owner> field and
+one or two party-name words that differ from the SPDX wording. Reason per crate:
+kamadak-exif 0.6.1 | declared BSD-2-Clause | BSD-2-Clause: holder 'KAMADA Ken'ichi' in place of <year> <owner>; 'author' replaces 'copyright holder(s)' and the quotes around AS IS differ
+mutate_once 0.1.2 | declared BSD-2-Clause | BSD-2-Clause: holder 'KAMADA Ken'ichi' in place of <year> <owner>; 'author' replaces 'copyright holder(s)' and the quotes around AS IS differ
+tiny-skia 0.11.4 | declared BSD-3-Clause | BSD-3-Clause: holders Google Inc. and Yevhenii Reizner in place of <year> <owner>; 'owner' replaces 'holder' in the disclaimer
+tiny-skia-path 0.11.4 | declared BSD-3-Clause | BSD-3-Clause: holders Google Inc. and Yevhenii Reizner in place of <year> <owner>; 'owner' replaces 'holder' in the disclaimer
+
+UNRESOLVED AFTER REVIEW (0)
+------------------------------------------------------------------------
+none
 
 CRATE INDEX (name version | declared licence | repository | text source)
 ------------------------------------------------------------------------
@@ -78,9 +113,9 @@ bitflags 1.3.2 | MIT OR Apache-2.0 | https://github.com/bitflags/bitflags | pack
 bitflags 2.13.2 | MIT OR Apache-2.0 | https://github.com/bitflags/bitflags | packaged in the crate
 bitstream-io 4.10.0 | MIT OR Apache-2.0 | https://github.com/tuffy/bitstream-io | packaged in the crate
 blake3 1.8.7 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | https://github.com/BLAKE3-team/BLAKE3 | packaged in the crate
-block 0.1.6 | MIT | http://github.com/SSheldon/rust-block | NONE
+block 0.1.6 | MIT | http://github.com/SSheldon/rust-block | SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Steven Sheldon
 block2 0.5.1 | MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit 4fc083f1c6d6
-block2 0.6.2 | MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit b4167b582b2f
+block2 0.6.2 | MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Mads Marquart
 blocking 1.7.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/blocking | packaged in the crate
 brotli-decompressor 5.0.3 | BSD-3-Clause OR MIT | https://github.com/dropbox/rust-brotli-decompressor | packaged in the crate
 built 0.8.1 | MIT | https://github.com/lukaslueg/built | packaged in the crate
@@ -122,8 +157,8 @@ cryoglyph 0.1.0 | MIT OR Apache-2.0 OR Zlib | https://github.com/iced-rs/cryogly
 ctor 0.10.1 | Apache-2.0 OR MIT | https://github.com/mmastrac/rust-ctor | packaged in the crate
 cursor-icon 1.2.0 | MIT OR Apache-2.0 OR Zlib | https://github.com/rust-windowing/cursor-icon | packaged in the crate
 dary_heap 0.3.9 | MIT OR Apache-2.0 | https://github.com/hanmertens/dary_heap | packaged in the crate
-dispatch 0.2.0 | MIT | http://github.com/SSheldon/rust-dispatch | NONE
-dispatch2 0.3.1 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit 8852b424193c
+dispatch 0.2.0 | MIT | http://github.com/SSheldon/rust-dispatch | SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Steven Sheldon
+dispatch2 0.3.1 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
 dlib 0.5.3 | MIT | https://github.com/elinorbgr/dlib | packaged in the crate
 document-features 0.2.12 | MIT OR Apache-2.0 | https://github.com/slint-ui/document-features | packaged in the crate
 downcast-rs 1.2.1 | MIT OR Apache-2.0 | https://github.com/marcianx/downcast-rs | packaged in the crate
@@ -192,7 +227,7 @@ hashbrown 0.16.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown | 
 hashbrown 0.17.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown | packaged in the crate
 hashlink 0.12.2 | MIT OR Apache-2.0 | https://github.com/djc/hashlink | packaged in the crate
 hex 0.4.3 | MIT OR Apache-2.0 | https://github.com/KokaKiwi/rust-hex | packaged in the crate
-hexf-parse 0.2.1 | CC0-1.0 | https://github.com/lifthrasiir/hexf | upstream lifthrasiir/hexf default branch at 0e69bc4f6389 (published commit not found upstream)
+hexf-parse 0.2.1 | CC0-1.0 | https://github.com/lifthrasiir/hexf | SPDX CC0-1.0 canonical text (reviewed override, elected from 'CC0-1.0'); label: Declared licensor from package metadata: Kang Seonghoon
 iana-time-zone 0.1.65 | MIT OR Apache-2.0 | https://github.com/strawlab/iana-time-zone | packaged in the crate
 iced 0.14.0 | MIT | https://github.com/iced-rs/iced | packaged in the crate
 iced_core 0.14.0 | MIT | https://github.com/iced-rs/iced | upstream iced-rs/iced at published commit 3997291f318a
@@ -227,7 +262,7 @@ jxl-oxide-common 1.0.0 | MIT OR Apache-2.0 | https://github.com/tirr-c/jxl-oxide
 jxl-render 0.12.4 | MIT OR Apache-2.0 | https://github.com/tirr-c/jxl-oxide.git | packaged in the crate
 jxl-threadpool 1.0.0 | MIT OR Apache-2.0 | https://github.com/tirr-c/jxl-oxide.git | packaged in the crate
 jxl-vardct 0.11.1 | MIT OR Apache-2.0 | https://github.com/tirr-c/jxl-oxide.git | packaged in the crate
-kamadak-exif 0.6.1 | BSD-2-Clause | https://github.com/kamadak/exif-rs | packaged in the crate
+kamadak-exif 0.6.1 | BSD-2-Clause | https://github.com/kamadak/exif-rs | packaged in the crate; reviewed, kept as the crate's own text
 khronos-egl 6.0.0 | MIT OR Apache-2.0 | https://github.com/timothee-haudebourg/khronos-egl | packaged in the crate
 khronos_api 3.1.0 | Apache-2.0 | https://github.com/brendanzab/gl-rs/ | upstream brendanzab/gl-rs at published commit f150967b1c44
 kurbo 0.10.4 | MIT OR Apache-2.0 | https://github.com/linebender/kurbo | packaged in the crate
@@ -263,7 +298,7 @@ moxcms 0.8.1 | BSD-3-Clause OR Apache-2.0 | https://github.com/awxkee/moxcms.git
 multiversion 0.8.1 | MIT OR Apache-2.0 | https://github.com/calebzulawski/multiversion | packaged in the crate
 multiversion-macros 0.8.1 | MIT OR Apache-2.0 | https://github.com/calebzulawski/multiversion | packaged in the crate
 mundy 0.2.3 | Apache-2.0 | https://github.com/tautropfli/mundy | packaged in the crate
-mutate_once 0.1.2 | BSD-2-Clause | https://github.com/kamadak/mutate_once-rs | packaged in the crate
+mutate_once 0.1.2 | BSD-2-Clause | https://github.com/kamadak/mutate_once-rs | packaged in the crate; reviewed, kept as the crate's own text
 naga 27.0.3 | MIT OR Apache-2.0 | https://github.com/gfx-rs/wgpu | packaged in the crate
 new_debug_unreachable 1.0.6 | MIT | https://github.com/mbrubeck/rust-debug-unreachable | packaged in the crate
 no_std_io2 0.9.4 | Apache-2.0 OR MIT | https://github.com/wcampbell0x2a/no-std-io2 | packaged in the crate
@@ -284,21 +319,21 @@ num_enum_derive 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 | https://github.com/i
 objc 0.2.7 | MIT | http://github.com/SSheldon/rust-objc | packaged in the crate
 objc-sys 0.3.5 | MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit 4fc083f1c6d6
 objc2 0.5.3 | MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit 5237cbf081d0
-objc2 0.6.5 | MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit d7d2fa23ceaa
+objc2 0.6.5 | MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Mads Marquart
 objc2-app-kit 0.2.2 | MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit e282618be4c3
-objc2-app-kit 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit 7b1abfd750a2
-objc2-cloud-kit 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit 7b1abfd750a2
-objc2-core-data 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit 7b1abfd750a2
-objc2-core-foundation 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit 7b1abfd750a2
-objc2-core-graphics 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit 7b1abfd750a2
-objc2-core-image 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit 7b1abfd750a2
-objc2-core-services 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit 7b1abfd750a2
-objc2-core-text 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit 7b1abfd750a2
-objc2-core-video 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit 7b1abfd750a2
-objc2-encode 4.1.0 | MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit 8d214f547736
+objc2-app-kit 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-cloud-kit 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-core-data 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-core-foundation 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-core-graphics 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-core-image 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-core-services 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-core-text 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-core-video 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-encode 4.1.0 | MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Mads Marquart
 objc2-foundation 0.2.2 | MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit e282618be4c3
-objc2-foundation 0.3.2 | MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit 7b1abfd750a2
-objc2-quartz-core 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit 7b1abfd750a2
+objc2-foundation 0.3.2 | MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Mads Marquart
+objc2-quartz-core 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
 object 0.37.3 | Apache-2.0 OR MIT | https://github.com/gimli-rs/object | packaged in the crate
 once_cell 1.21.4 | MIT OR Apache-2.0 | https://github.com/matklad/once_cell | packaged in the crate
 ordered-float 5.5.0 | MIT | https://github.com/reem/rust-ordered-float | packaged in the crate
@@ -397,8 +432,8 @@ thiserror 2.0.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror | pa
 thiserror-impl 1.0.69 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror | packaged in the crate
 thiserror-impl 2.0.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror | packaged in the crate
 tiff 0.11.3 | MIT | https://github.com/image-rs/image-tiff | packaged in the crate
-tiny-skia 0.11.4 | BSD-3-Clause | https://github.com/RazrFalcon/tiny-skia | packaged in the crate
-tiny-skia-path 0.11.4 | BSD-3-Clause | https://github.com/RazrFalcon/tiny-skia/tree/master/path | packaged in the crate
+tiny-skia 0.11.4 | BSD-3-Clause | https://github.com/RazrFalcon/tiny-skia | packaged in the crate; reviewed, kept as the crate's own text
+tiny-skia-path 0.11.4 | BSD-3-Clause | https://github.com/RazrFalcon/tiny-skia/tree/master/path | packaged in the crate; reviewed, kept as the crate's own text
 tiny-xlib 0.2.5 | MIT OR Apache-2.0 OR Zlib | https://github.com/rust-windowing/tiny-xlib | packaged in the crate
 tinyvec 1.13.3 | Zlib OR Apache-2.0 OR MIT | https://github.com/Lokathor/tinyvec | packaged in the crate
 toml 0.8.23 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml | packaged in the crate
@@ -495,7 +530,7 @@ zvariant 5.15.0 | MIT | https://github.com/z-galaxy/zbus/ | packaged in the crat
 zvariant_derive 5.15.0 | MIT | https://github.com/z-galaxy/zbus/ | packaged in the crate
 zvariant_utils 4.2.0 | MIT | https://github.com/z-galaxy/zbus/ | packaged in the crate
 
-LICENCE AND NOTICE TEXTS (278 distinct texts)
+LICENCE AND NOTICE TEXTS (283 distinct texts)
 
 ========================================================================
 TEXT 1  sha256 a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9
@@ -4227,7 +4262,32 @@ express Statement of Purpose.
     this CC0 or use of the Work.
 
 ========================================================================
-TEXT 43  sha256 e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5
+TEXT 43  sha256 39f7ecdc0ebaaa00c1896bfe0efa0391981c1395cab700918ed11dba105f80d6
+Used by:
+  block 0.1.6 (canonical; SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Steven Sheldon)
+  dispatch 0.2.0 (canonical; SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Steven Sheldon)
+------------------------------------------------------------------------
+MIT License
+
+Copyright (c) Steven Sheldon
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
+following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial
+portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+========================================================================
+TEXT 44  sha256 e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5
 Used by:
   block2 0.5.1 (LICENSE.txt; upstream madsmtm/objc2 at published commit 4fc083f1c6d6)
   objc 0.2.7 (LICENSE.txt; packaged in the crate)
@@ -4259,61 +4319,45 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 44  sha256 7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54
+TEXT 45  sha256 340585b843bc251b8559e08ef87ba844c144f77bcf58ff796f7bc78e11d0008f
 Used by:
-  block2 0.6.2 (LICENSE.md; upstream madsmtm/objc2 at published commit b4167b582b2f)
-  dispatch2 0.3.1 (LICENSE.md; upstream madsmtm/objc2 at published commit 8852b424193c)
-  objc2 0.6.5 (LICENSE.md; upstream madsmtm/objc2 at published commit d7d2fa23ceaa)
-  objc2-app-kit 0.3.2 (LICENSE.md; upstream madsmtm/objc2 at published commit 7b1abfd750a2)
-  objc2-cloud-kit 0.3.2 (LICENSE.md; upstream madsmtm/objc2 at published commit 7b1abfd750a2)
-  objc2-core-data 0.3.2 (LICENSE.md; upstream madsmtm/objc2 at published commit 7b1abfd750a2)
-  objc2-core-foundation 0.3.2 (LICENSE.md; upstream madsmtm/objc2 at published commit 7b1abfd750a2)
-  objc2-core-graphics 0.3.2 (LICENSE.md; upstream madsmtm/objc2 at published commit 7b1abfd750a2)
-  objc2-core-image 0.3.2 (LICENSE.md; upstream madsmtm/objc2 at published commit 7b1abfd750a2)
-  objc2-core-services 0.3.2 (LICENSE.md; upstream madsmtm/objc2 at published commit 7b1abfd750a2)
-  objc2-core-text 0.3.2 (LICENSE.md; upstream madsmtm/objc2 at published commit 7b1abfd750a2)
-  objc2-core-video 0.3.2 (LICENSE.md; upstream madsmtm/objc2 at published commit 7b1abfd750a2)
-  objc2-encode 4.1.0 (LICENSE.md; upstream madsmtm/objc2 at published commit 8d214f547736)
-  objc2-foundation 0.3.2 (LICENSE.md; upstream madsmtm/objc2 at published commit 7b1abfd750a2)
-  objc2-quartz-core 0.3.2 (LICENSE.md; upstream madsmtm/objc2 at published commit 7b1abfd750a2)
+  block2 0.6.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Mads Marquart)
+  dispatch2 0.3.1 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
+  objc2 0.6.5 (canonical; SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Mads Marquart)
+  objc2-app-kit 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
+  objc2-cloud-kit 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
+  objc2-core-data 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
+  objc2-core-foundation 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
+  objc2-core-graphics 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
+  objc2-core-image 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
+  objc2-core-services 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
+  objc2-core-text 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
+  objc2-core-video 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
+  objc2-encode 4.1.0 (canonical; SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Mads Marquart)
+  objc2-foundation 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Mads Marquart)
+  objc2-quartz-core 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
 ------------------------------------------------------------------------
-# License
+MIT License
 
-The licensing of these crates is a bit complicated:
-- The crates `objc2`, `block2`, `objc2-foundation` and `objc2-encode` are
-  [currently][#23] licensed under [the MIT license][MIT].
-- All other crates are trio-licensed under the [Zlib], [Apache-2.0] or [MIT]
-  license, at your option.
+Copyright (c) Mads Marquart
 
-Furthermore, the crates are (usually automatically) derived from Apple SDKs,
-and that may have implications for licensing, see below for details.
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
+following conditions:
 
-[#23]: https://github.com/madsmtm/objc2/issues/23
-[MIT]: https://opensource.org/license/MIT
-[Zlib]: https://zlib.net/zlib_license.html
-[Apache-2.0]: https://www.apache.org/licenses/LICENSE-2.0
+The above copyright notice and this permission notice shall be included in all copies or substantial
+portions of the Software.
 
-
-## Apple SDKs
-
-These crates are derived from Apple SDKs shipped with Xcode. You can obtain a
-copy of the Xcode license at:
-
-https://www.apple.com/legal/sla/docs/xcode.pdf
-
-Or by typing `xcodebuild -license` in your terminal.
-
-From reading the license, it is unclear whether distributing derived works
-such as these crates are allowed?
-
-But in any case, to practically use these crates, you will have to link, and
-that only works when you have the correct Xcode SDK available to provide the
-required `.tbd` files, which is why we choose to still use the normal SPDX
-identifiers in the crates (Xcode is required to use the crates, and when using
-Xcode you have already agreed to the Xcode license).
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 45  sha256 09ae9a35173439c76fdbc953b5988d815715dc9bdc6191b88e9a393190bb62c4
+TEXT 46  sha256 09ae9a35173439c76fdbc953b5988d815715dc9bdc6191b88e9a393190bb62c4
 Used by:
   built 0.8.1 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -4340,7 +4384,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 46  sha256 e3ba223bb1423f0aad8c3dfce0fe3148db48926d41e6fbc3afbbf5ff9e1c89cb
+TEXT 47  sha256 e3ba223bb1423f0aad8c3dfce0fe3148db48926d41e6fbc3afbbf5ff9e1c89cb
 Used by:
   bytemuck 1.25.2 (LICENSE-APACHE; packaged in the crate)
   bytemuck_derive 1.12.1 (LICENSE-APACHE; packaged in the crate)
@@ -4408,7 +4452,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 47  sha256 9df9ba60a11af705f2e451b53762686e615d86f76b169cf075c3237730dbd7e2
+TEXT 48  sha256 9df9ba60a11af705f2e451b53762686e615d86f76b169cf075c3237730dbd7e2
 Used by:
   bytemuck 1.25.2 (LICENSE-MIT; packaged in the crate)
   bytemuck_derive 1.12.1 (LICENSE-MIT; packaged in the crate)
@@ -4424,7 +4468,7 @@ The above copyright notice and this permission notice (including the next paragr
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 48  sha256 84b34dd7608f7fb9b17bd588a6bf392bf7de504e2716f024a77d89f1b145a151
+TEXT 49  sha256 84b34dd7608f7fb9b17bd588a6bf392bf7de504e2716f024a77d89f1b145a151
 Used by:
   bytemuck 1.25.2 (LICENSE-ZLIB; packaged in the crate)
   bytemuck_derive 1.12.1 (LICENSE-ZLIB; packaged in the crate)
@@ -4443,7 +4487,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 
 ========================================================================
-TEXT 49  sha256 01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f
+TEXT 50  sha256 01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f
 Used by:
   byteorder 1.5.0 (COPYING; packaged in the crate)
   memchr 2.8.3 (COPYING; packaged in the crate)
@@ -4456,7 +4500,7 @@ This project is dual-licensed under the Unlicense and MIT licenses.
 You may use this code under the terms of either license.
 
 ========================================================================
-TEXT 50  sha256 0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f
+TEXT 51  sha256 0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f
 Used by:
   byteorder 1.5.0 (LICENSE-MIT; packaged in the crate)
   byteorder-lite 0.1.0 (LICENSE-MIT; packaged in the crate)
@@ -4486,7 +4530,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ========================================================================
-TEXT 51  sha256 7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c
+TEXT 52  sha256 7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c
 Used by:
   byteorder 1.5.0 (UNLICENSE; packaged in the crate)
   byteorder-lite 0.1.0 (UNLICENSE; packaged in the crate)
@@ -4521,7 +4565,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 For more information, please refer to <http://unlicense.org/>
 
 ========================================================================
-TEXT 52  sha256 45f522cacecb1023856e46df79ca625dfc550c94910078bd8aec6e02880b3d42
+TEXT 53  sha256 45f522cacecb1023856e46df79ca625dfc550c94910078bd8aec6e02880b3d42
 Used by:
   bytes 1.12.1 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -4552,7 +4596,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 53  sha256 4b71658d3410d813b6fc6ceb654ce2aa8c2d3094c944dc59c2041da6227810e3
+TEXT 54  sha256 4b71658d3410d813b6fc6ceb654ce2aa8c2d3094c944dc59c2041da6227810e3
 Used by:
   calloop 0.13.0 (LICENSE.txt; packaged in the crate)
   calloop 0.14.5 (LICENSE.txt; packaged in the crate)
@@ -4578,7 +4622,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ========================================================================
-TEXT 54  sha256 e7ed841a425ba764fd8599031dcf67c5b3d8de2d638779eb3e740a21d3d6eb1c
+TEXT 55  sha256 e7ed841a425ba764fd8599031dcf67c5b3d8de2d638779eb3e740a21d3d6eb1c
 Used by:
   calloop-wayland-source 0.3.0 (LICENSE.txt; packaged in the crate)
   calloop-wayland-source 0.4.1 (LICENSE.txt; packaged in the crate)
@@ -4604,7 +4648,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ========================================================================
-TEXT 55  sha256 31b94860253d8ec7b4529f51901044d3b459d6292d996504a36b1bae3a36a812
+TEXT 56  sha256 31b94860253d8ec7b4529f51901044d3b459d6292d996504a36b1bae3a36a812
 Used by:
   cfg_aliases 0.2.2 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -4619,7 +4663,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 56  sha256 1e2b7ade3fb228130408b9990cae6a7618eb314c75aa0b164bfe485d9d9756ee
+TEXT 57  sha256 1e2b7ade3fb228130408b9990cae6a7618eb314c75aa0b164bfe485d9d9756ee
 Used by:
   cfg_aliases 0.2.2 (NOTICES.md; packaged in the crate)
 ------------------------------------------------------------------------
@@ -4651,7 +4695,7 @@ The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::tar
 ---
 
 ========================================================================
-TEXT 57  sha256 946c9835d8034d24404f8cfec5f4654cee5dad17e944afc3d06d742cf2882831
+TEXT 58  sha256 946c9835d8034d24404f8cfec5f4654cee5dad17e944afc3d06d742cf2882831
 Used by:
   chrono 0.4.45 (LICENSE.txt; packaged in the crate)
 ------------------------------------------------------------------------
@@ -4896,7 +4940,7 @@ limitations under the License.
 ~~~~
 
 ========================================================================
-TEXT 58  sha256 c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566
+TEXT 59  sha256 c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566
 Used by:
   clipboard-win 5.4.1 (LICENSE; upstream DoumanAsh/clipboard-win at published commit 3b27cf2bfd1a)
   error-code 3.4.0 (LICENSE; packaged in the crate)
@@ -4926,7 +4970,7 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 59  sha256 a8ad31b1c3f40dca5a84119351b8fa8ddc868edd77fad8a8ebf6d8f2d16fa4ae
+TEXT 60  sha256 a8ad31b1c3f40dca5a84119351b8fa8ddc868edd77fad8a8ebf6d8f2d16fa4ae
 Used by:
   clipboard_macos 0.1.1 (LICENSE; packaged in the crate)
   clipboard_wayland 0.2.2 (LICENSE; packaged in the crate)
@@ -5135,7 +5179,7 @@ Apache License
    limitations under the License.
 
 ========================================================================
-TEXT 60  sha256 62a2ae7223731ef15c5c1060bf97f4874a955303acb1639d31272e27c369536d
+TEXT 61  sha256 62a2ae7223731ef15c5c1060bf97f4874a955303acb1639d31272e27c369536d
 Used by:
   clipboard_x11 0.4.3 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -5148,7 +5192,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 61  sha256 c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
+TEXT 62  sha256 c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
 Used by:
   codespan-reporting 0.12.0 (LICENSE; packaged in the crate)
   imgref 1.12.3 (LICENSE-APACHE; packaged in the crate)
@@ -5361,7 +5405,7 @@ Used by:
    limitations under the License.
 
 ========================================================================
-TEXT 62  sha256 592dc80f1a865d20d61a2006a2d29ce34a2bc28cd7e868ab300fdeed6da154ca
+TEXT 63  sha256 592dc80f1a865d20d61a2006a2d29ce34a2bc28cd7e868ab300fdeed6da154ca
 Used by:
   color_quant 1.1.0 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -5388,7 +5432,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 63  sha256 9a3aeb3f63659c4c6302d315e1d98784d1e8559858a47ff9562e091bb922d28d
+TEXT 64  sha256 9a3aeb3f63659c4c6302d315e1d98784d1e8559858a47ff9562e091bb922d28d
 Used by:
   constant_time_eq 0.4.2 (LICENSE-MIT0; packaged in the crate)
 ------------------------------------------------------------------------
@@ -5408,7 +5452,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 64  sha256 62065228e42caebca7e7d7db1204cbb867033de5982ca4009928915e4095f3a3
+TEXT 65  sha256 62065228e42caebca7e7d7db1204cbb867033de5982ca4009928915e4095f3a3
 Used by:
   core-foundation 0.10.1 (LICENSE-MIT; packaged in the crate)
   core-foundation 0.9.4 (LICENSE-MIT; packaged in the crate)
@@ -5445,7 +5489,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 65  sha256 ec82b96487e9e778ee610c7ab245162464782cfa1f555c2299333f8dbe5c036a
+TEXT 66  sha256 ec82b96487e9e778ee610c7ab245162464782cfa1f555c2299333f8dbe5c036a
 Used by:
   core-graphics 0.23.2 (COPYRIGHT; packaged in the crate)
   euclid 0.22.14 (COPYRIGHT; packaged in the crate)
@@ -5457,7 +5501,7 @@ option. All files in the project carrying such notice may not be
 copied, modified, or distributed except according to those terms.
 
 ========================================================================
-TEXT 66  sha256 9ebf8c4cc0b735ca13a766451f7b8097db3185975ceb2ba94b5abf439156a91f
+TEXT 67  sha256 9ebf8c4cc0b735ca13a766451f7b8097db3185975ceb2ba94b5abf439156a91f
 Used by:
   core_maths 0.1.1 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -5484,7 +5528,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 67  sha256 000b4962e6b27176a0ff89cce4be555b16472cafb5671eb2804a8fdac6854793
+TEXT 68  sha256 000b4962e6b27176a0ff89cce4be555b16472cafb5671eb2804a8fdac6854793
 Used by:
   cosmic-text 0.15.0 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -5691,7 +5735,7 @@ Used by:
    limitations under the License.
 
 ========================================================================
-TEXT 68  sha256 95557bafe728379e206f3b6d4aceeaa054d271c71d722411a6222e2dec01138c
+TEXT 69  sha256 95557bafe728379e206f3b6d4aceeaa054d271c71d722411a6222e2dec01138c
 Used by:
   cosmic-text 0.15.0 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -5718,7 +5762,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 69  sha256 a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5
+TEXT 70  sha256 a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5
 Used by:
   cpufeatures 0.3.1 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -5925,7 +5969,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 70  sha256 73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa
+TEXT 71  sha256 73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa
 Used by:
   cpufeatures 0.3.1 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -5956,7 +6000,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 71  sha256 c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08
+TEXT 72  sha256 c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08
 Used by:
   crc32fast 1.5.2 (LICENSE-APACHE; packaged in the crate)
   fallible-iterator 0.3.0 (LICENSE-APACHE; packaged in the crate)
@@ -6176,7 +6220,7 @@ Used by:
    limitations under the License.
 
 ========================================================================
-TEXT 72  sha256 61d383b05b87d78f94d2937e2580cce47226d17823c0430fbcad09596537efcf
+TEXT 73  sha256 61d383b05b87d78f94d2937e2580cce47226d17823c0430fbcad09596537efcf
 Used by:
   crc32fast 1.5.2 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -6203,7 +6247,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 73  sha256 5734ed989dfca1f625b40281ee9f4530f91b2411ec01cb748223e7eb87e201ab
+TEXT 74  sha256 5734ed989dfca1f625b40281ee9f4530f91b2411ec01cb748223e7eb87e201ab
 Used by:
   crossbeam-deque 0.8.8 (LICENSE-MIT; packaged in the crate)
   crossbeam-epoch 0.9.21 (LICENSE-MIT; packaged in the crate)
@@ -6238,7 +6282,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 74  sha256 b3ec01ad0869c5c50937bc68780cd0bb44e235ad858dfa54a7a381dced9b115a
+TEXT 75  sha256 b3ec01ad0869c5c50937bc68780cd0bb44e235ad858dfa54a7a381dced9b115a
 Used by:
   cryoglyph 0.1.0 (LICENSE-ZLIB; packaged in the crate)
 ------------------------------------------------------------------------
@@ -6259,7 +6303,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ========================================================================
-TEXT 75  sha256 bccaa8b6c09f94e81f06696e179dbe058464bbdfbc823b6d49cada1d71e84ac3
+TEXT 76  sha256 bccaa8b6c09f94e81f06696e179dbe058464bbdfbc823b6d49cada1d71e84ac3
 Used by:
   ctor 0.10.1 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -6270,7 +6314,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 76  sha256 b59affd015e517ed998dd735757f9a3693643cd389609947ed54074234a10784
+TEXT 77  sha256 b59affd015e517ed998dd735757f9a3693643cd389609947ed54074234a10784
 Used by:
   cursor-icon 1.2.0 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -6478,7 +6522,7 @@ Used by:
    limitations under the License.
 
 ========================================================================
-TEXT 77  sha256 c138726a726ac37bae09d0f8a48e74e8e3aa8a8952fcd10fae0fb224cc1c05f1
+TEXT 78  sha256 c138726a726ac37bae09d0f8a48e74e8e3aa8a8952fcd10fae0fb224cc1c05f1
 Used by:
   cursor-icon 1.2.0 (LICENSE-MIT; packaged in the crate)
   wayland-csd-frame 0.3.0 (LICENSE; packaged in the crate)
@@ -6504,7 +6548,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 78  sha256 01e533bd94e8f1c32b2c2531e2c398de7d35d7804add3d574b4e1fe581d53537
+TEXT 79  sha256 01e533bd94e8f1c32b2c2531e2c398de7d35d7804add3d574b4e1fe581d53537
 Used by:
   cursor-icon 1.2.0 (LICENSE-ZLIB; packaged in the crate)
 ------------------------------------------------------------------------
@@ -6521,7 +6565,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 
 ========================================================================
-TEXT 79  sha256 10e5daea68c3ab7da6468ea51860e9d4ac87ea6a9a2d34127beff17b7193b618
+TEXT 80  sha256 10e5daea68c3ab7da6468ea51860e9d4ac87ea6a9a2d34127beff17b7193b618
 Used by:
   dlib 0.5.3 (LICENSE.txt; packaged in the crate)
 ------------------------------------------------------------------------
@@ -6546,7 +6590,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ========================================================================
-TEXT 80  sha256 074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff
+TEXT 81  sha256 074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff
 Used by:
   document-features 0.2.12 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -6625,7 +6669,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 81  sha256 aa893340d14b9844625be6a50ac644169a01b52f0211cbf81b09e1874c8cd81d
+TEXT 82  sha256 aa893340d14b9844625be6a50ac644169a01b52f0211cbf81b09e1874c8cd81d
 Used by:
   document-features 0.2.12 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -6650,7 +6694,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 82  sha256 fb252fecf98d9af8f1d9201c5860319a514f5a8a24700dc84fc6ea287a7a4958
+TEXT 83  sha256 fb252fecf98d9af8f1d9201c5860319a514f5a8a24700dc84fc6ea287a7a4958
 Used by:
   downcast-rs 1.2.1 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -6681,7 +6725,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 83  sha256 9eff396a99bafd208e7126602420d6864f6066c08b84485a5b032320a9c01997
+TEXT 84  sha256 9eff396a99bafd208e7126602420d6864f6066c08b84485a5b032320a9c01997
 Used by:
   dpi 0.1.2 (LICENSE-LIBM-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -6738,7 +6782,7 @@ have been licensed under extremely permissive terms.
 ------------------------------------------------------------------------------
 
 ========================================================================
-TEXT 84  sha256 6dc0e068dcf3a5bc8e054205b85b7720e1d49265bbc64bf515d2cf79197df69a
+TEXT 85  sha256 6dc0e068dcf3a5bc8e054205b85b7720e1d49265bbc64bf515d2cf79197df69a
 Used by:
   dpi 0.1.2 (LICENSE; packaged in the crate)
   winit 0.30.13 (LICENSE; packaged in the crate)
@@ -6946,7 +6990,7 @@ Apache License
    limitations under the License.
 
 ========================================================================
-TEXT 85  sha256 7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545
+TEXT 86  sha256 7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545
 Used by:
   either 1.19.0 (LICENSE-MIT; packaged in the crate)
   itertools 0.14.0 (LICENSE-MIT; packaged in the crate)
@@ -6978,7 +7022,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 86  sha256 41ba8a366e4129d0b7551f8b98211f59635b2e30c0a3c7845e828e2a7ce42064
+TEXT 87  sha256 41ba8a366e4129d0b7551f8b98211f59635b2e30c0a3c7845e828e2a7ce42064
 Used by:
   enumflags2 0.7.12 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -7052,7 +7096,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 87  sha256 2e3edd2716fb15616e867bd53f724f0906732242e9ae76bb1faad1d88f7eeebd
+TEXT 88  sha256 2e3edd2716fb15616e867bd53f724f0906732242e9ae76bb1faad1d88f7eeebd
 Used by:
   enumflags2 0.7.12 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -7083,7 +7127,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 88  sha256 68d7c3ae5b131ec533fb33a9fd63753eb82fac77d7597bb5058a5af07adf9f06
+TEXT 89  sha256 68d7c3ae5b131ec533fb33a9fd63753eb82fac77d7597bb5058a5af07adf9f06
 Used by:
   enumflags2_derive 0.7.12 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -7157,7 +7201,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 89  sha256 d13669f0eaff9b7015bff0d8637297213b53d9f239826636c07a15633acf7052
+TEXT 90  sha256 d13669f0eaff9b7015bff0d8637297213b53d9f239826636c07a15633acf7052
 Used by:
   enumflags2_derive 0.7.12 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -7188,7 +7232,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 90  sha256 97d3424e347e8fa236806725ce9837bb453d4dfc9ce1d4733fd6023a8038000a
+TEXT 91  sha256 97d3424e347e8fa236806725ce9837bb453d4dfc9ce1d4733fd6023a8038000a
 Used by:
   equator 0.4.2 (LICENSE; packaged in the crate)
   equator-macro 0.4.2 (LICENSE; packaged in the crate)
@@ -7216,7 +7260,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 91  sha256 7365cc8878a1d7ce155a58c4ca09c3d7a6be413efa5334a80ea842912b669349
+TEXT 92  sha256 7365cc8878a1d7ce155a58c4ca09c3d7a6be413efa5334a80ea842912b669349
 Used by:
   equivalent 1.0.3 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -7247,7 +7291,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 92  sha256 8764a597675778ddfd4e25f81b08a05dbcf089ac05662df7613fe67f150e3aa2
+TEXT 93  sha256 8764a597675778ddfd4e25f81b08a05dbcf089ac05662df7613fe67f150e3aa2
 Used by:
   errno 0.3.14 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -7278,7 +7322,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 93  sha256 2d56a37f3d1e461f6b1539ab94e0e6bcc55443e376098aee85ac3b2890860290
+TEXT 94  sha256 2d56a37f3d1e461f6b1539ab94e0e6bcc55443e376098aee85ac3b2890860290
 Used by:
   etagere 0.2.15 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -7297,7 +7341,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 94  sha256 9cfc9c9a4608501b5da3746948d2be2dd709ad51f6bcb0c1c685760ee3dde31f
+TEXT 95  sha256 9cfc9c9a4608501b5da3746948d2be2dd709ad51f6bcb0c1c685760ee3dde31f
 Used by:
   etagere 0.2.15 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -7323,7 +7367,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 95  sha256 97e4d3aa7a9e8ac31979c16ca8bb2b628a9cb72c3362185ad2bf4ad77f43551f
+TEXT 96  sha256 97e4d3aa7a9e8ac31979c16ca8bb2b628a9cb72c3362185ad2bf4ad77f43551f
 Used by:
   exr 1.74.2 (LICENSE.md; packaged in the crate)
 ------------------------------------------------------------------------
@@ -7362,7 +7406,7 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-TEXT 96  sha256 0816e154b159ba255c563f7c8c7df5bbb8cc5fc96f5ab8cf9f4743b4f41fe7eb
+TEXT 97  sha256 0816e154b159ba255c563f7c8c7df5bbb8cc5fc96f5ab8cf9f4743b4f41fe7eb
 Used by:
   fallible-iterator 0.3.0 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -7387,7 +7431,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 97  sha256 8dcec5569a9be5b0e086c80faed6f1aefa670af0ec29cecc2f714303096887e0
+TEXT 98  sha256 8dcec5569a9be5b0e086c80faed6f1aefa670af0ec29cecc2f714303096887e0
 Used by:
   fallible-streaming-iterator 0.1.9 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -7412,7 +7456,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 98  sha256 7101390b4c8edd752f4c0de47f35d61b44d9cf0ee8dd032115e25644e277cfff
+TEXT 99  sha256 7101390b4c8edd752f4c0de47f35d61b44d9cf0ee8dd032115e25644e277cfff
 Used by:
   fax 0.2.7 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -7425,7 +7469,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 99  sha256 0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594
+TEXT 100  sha256 0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594
 Used by:
   fdeflate 0.3.7 (LICENSE-APACHE; packaged in the crate)
   image 0.25.10 (LICENSE-APACHE; packaged in the crate)
@@ -7615,7 +7659,7 @@ Used by:
    END OF TERMS AND CONDITIONS
 
 ========================================================================
-TEXT 100  sha256 c77a4cf9da729987d0fe7ccd811e3bd27393914ddf3d23467c18cc22954513b3
+TEXT 101  sha256 c77a4cf9da729987d0fe7ccd811e3bd27393914ddf3d23467c18cc22954513b3
 Used by:
   fdeflate 0.3.7 (LICENSE-MIT; packaged in the crate)
   image 0.25.10 (LICENSE-MIT; packaged in the crate)
@@ -7648,7 +7692,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 101  sha256 025436edff4cfcdde17a5811fdea78892d8482efd1abdec5a17872d07a4f2112
+TEXT 102  sha256 025436edff4cfcdde17a5811fdea78892d8482efd1abdec5a17872d07a4f2112
 Used by:
   flate2 1.1.10 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -7679,7 +7723,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 102  sha256 b1181a40b2a7b25cf66fd01481713bc1005df082c53ef73e851e55071b102744
+TEXT 103  sha256 b1181a40b2a7b25cf66fd01481713bc1005df082c53ef73e851e55071b102744
 Used by:
   foldhash 0.1.5 (LICENSE; packaged in the crate)
   foldhash 0.2.0 (LICENSE; packaged in the crate)
@@ -7705,7 +7749,7 @@ the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ========================================================================
-TEXT 103  sha256 a14f7d685a79c0f4fb64aee305527a6d5fa55f2401f4e6d688d7b1301868e6c0
+TEXT 104  sha256 a14f7d685a79c0f4fb64aee305527a6d5fa55f2401f4e6d688d7b1301868e6c0
 Used by:
   font-types 0.10.1 (LICENSE-APACHE; packaged in the crate)
   read-fonts 0.35.0 (LICENSE-APACHE; packaged in the crate)
@@ -7780,7 +7824,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 104  sha256 8a62fa27ffdccc3df19dce90f8bb3d572e27aecffc1a383d0c2601834dcec434
+TEXT 105  sha256 8a62fa27ffdccc3df19dce90f8bb3d572e27aecffc1a383d0c2601834dcec434
 Used by:
   font-types 0.10.1 (LICENSE-MIT; packaged in the crate)
   read-fonts 0.35.0 (LICENSE-MIT; packaged in the crate)
@@ -7813,7 +7857,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 105  sha256 eba684204073ed715c4abb48129acdfd2bff8ae48339e6a7da3b341d3027b7f0
+TEXT 106  sha256 eba684204073ed715c4abb48129acdfd2bff8ae48339e6a7da3b341d3027b7f0
 Used by:
   font-types 0.12.7 (LICENSE-APACHE; packaged in the crate)
   read-fonts 0.41.0 (LICENSE-APACHE; packaged in the crate)
@@ -7888,7 +7932,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 106  sha256 7b4c9a3946dfcea7967582760e963e27799e225dcf20565c8ef55324bb017427
+TEXT 107  sha256 7b4c9a3946dfcea7967582760e963e27799e225dcf20565c8ef55324bb017427
 Used by:
   font-types 0.12.7 (LICENSE-MIT; packaged in the crate)
   read-fonts 0.41.0 (LICENSE-MIT; packaged in the crate)
@@ -7921,7 +7965,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 107  sha256 1f90908c18012716ff9965086920050b7d31ad2a9da41e3473a6a5a46e9c908f
+TEXT 108  sha256 1f90908c18012716ff9965086920050b7d31ad2a9da41e3473a6a5a46e9c908f
 Used by:
   fontconfig-parser 0.5.8 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -7948,7 +7992,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 108  sha256 59a1fdac3bd550043599bd159fd70f09a1108c2b09e3751d39b11e1ff8e51f00
+TEXT 109  sha256 59a1fdac3bd550043599bd159fd70f09a1108c2b09e3751d39b11e1ff8e51f00
 Used by:
   fontdb 0.23.0 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -7975,7 +8019,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 109  sha256 333ea3aaa3cadb819f4acd9f9153f9feee060a995ca8710f32bc5bd9a4b91734
+TEXT 110  sha256 333ea3aaa3cadb819f4acd9f9153f9feee060a995ca8710f32bc5bd9a4b91734
 Used by:
   foreign-types 0.5.0 (LICENSE-MIT; packaged in the crate)
   foreign-types-macros 0.2.4 (LICENSE-MIT; packaged in the crate)
@@ -8002,7 +8046,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 110  sha256 275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427
+TEXT 111  sha256 275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427
 Used by:
   futures 0.3.34 (LICENSE-APACHE; packaged in the crate)
   futures-channel 0.3.34 (LICENSE-APACHE; packaged in the crate)
@@ -8218,7 +8262,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 111  sha256 6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd
+TEXT 112  sha256 6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd
 Used by:
   futures 0.3.34 (LICENSE-MIT; packaged in the crate)
   futures-channel 0.3.34 (LICENSE-MIT; packaged in the crate)
@@ -8258,7 +8302,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 112  sha256 aaff376532ea30a0cd5330b9502ad4a4c8bf769c539c87ffe78819d188a18ebf
+TEXT 113  sha256 aaff376532ea30a0cd5330b9502ad4a4c8bf769c539c87ffe78819d188a18ebf
 Used by:
   getrandom 0.3.4 (LICENSE-APACHE; packaged in the crate)
   getrandom 0.4.3 (LICENSE-APACHE; packaged in the crate)
@@ -8466,7 +8510,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 113  sha256 29e9fe5074bd27e0e5d5d110394fbbcd841baee2651a3c4b4560a632702cede4
+TEXT 114  sha256 29e9fe5074bd27e0e5d5d110394fbbcd841baee2651a3c4b4560a632702cede4
 Used by:
   getrandom 0.3.4 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -8498,7 +8542,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 114  sha256 523a42c25d245dde9c015f882cec7f4555aad883382a6cf19b4b7d9b2cd5419b
+TEXT 115  sha256 523a42c25d245dde9c015f882cec7f4555aad883382a6cf19b4b7d9b2cd5419b
 Used by:
   getrandom 0.4.3 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -8530,7 +8574,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 115  sha256 769f80b5bcb42ed0af4e4d2fd74e1ac9bf843cb80c5a29219d1ef3544428a6bb
+TEXT 116  sha256 769f80b5bcb42ed0af4e4d2fd74e1ac9bf843cb80c5a29219d1ef3544428a6bb
 Used by:
   gif 0.14.2 (LICENSE-APACHE; packaged in the crate)
   weezl 0.1.12 (LICENSE-APACHE; packaged in the crate)
@@ -8738,7 +8782,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 116  sha256 77257f3d2181236b1aee78920238062ae64efe13c5d858b2db126e79c9e1b14f
+TEXT 117  sha256 77257f3d2181236b1aee78920238062ae64efe13c5d858b2db126e79c9e1b14f
 Used by:
   gif 0.14.2 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -8765,7 +8809,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 117  sha256 7b63ecd5f1902af1b63729947373683c32745c16a10e8e6292e2e2dcd7e90ae0
+TEXT 118  sha256 7b63ecd5f1902af1b63729947373683c32745c16a10e8e6292e2e2dcd7e90ae0
 Used by:
   gimli 0.32.3 (LICENSE-MIT; packaged in the crate)
   unicode-bidi 0.3.18 (LICENSE-MIT; packaged in the crate)
@@ -8799,7 +8843,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 118  sha256 be33ddb87a30fd321ab100e2d922cba512e50ec7a63d8e62e5bfc0798dd4b585
+TEXT 119  sha256 be33ddb87a30fd321ab100e2d922cba512e50ec7a63d8e62e5bfc0798dd4b585
 Used by:
   glam 0.25.0 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -9006,7 +9050,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 119  sha256 636f644f1e149eb62961657c0e34953681eff64435653912e7bd19992666faa5
+TEXT 120  sha256 636f644f1e149eb62961657c0e34953681eff64435653912e7bd19992666faa5
 Used by:
   glow 0.16.0 (LICENSE-ZLIB; packaged in the crate)
 ------------------------------------------------------------------------
@@ -9027,7 +9071,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ========================================================================
-TEXT 120  sha256 a4445427440043e8ce6fadf7a43fb906cb0d7f6c573a560a9f142cf9f9bf8ff4
+TEXT 121  sha256 a4445427440043e8ce6fadf7a43fb906cb0d7f6c573a560a9f142cf9f9bf8ff4
 Used by:
   glutin_wgl_sys 0.6.1 (LICENSE; packaged in the crate)
   softbuffer 0.4.8 (LICENSE-APACHE; packaged in the crate)
@@ -9235,7 +9279,27 @@ Apache License
    limitations under the License.
 
 ========================================================================
-TEXT 121  sha256 12121dfa588677007848ab922a45a1e3248868f6ff063598fceb3141d7897314
+TEXT 122  sha256 58317934bf818c379e4215fad7e8dfb6812edff32c9557b8b039343f69711e08
+Used by:
+  gpu-alloc 0.6.2 (APACHE; upstream zakarumych/gpu-alloc at published commit 61020bdcb4eb)
+  gpu-alloc-types 0.3.1 (APACHE; upstream zakarumych/gpu-alloc at published commit 7ddd1fe576fc)
+------------------------------------------------------------------------
+Copyright 2020 The gpu-alloc project developers
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+========================================================================
+TEXT 123  sha256 12121dfa588677007848ab922a45a1e3248868f6ff063598fceb3141d7897314
 Used by:
   gpu-alloc 0.6.2 (COPYING; upstream zakarumych/gpu-alloc at published commit 61020bdcb4eb)
   gpu-alloc-types 0.3.1 (COPYING; upstream zakarumych/gpu-alloc at published commit 7ddd1fe576fc)
@@ -9248,7 +9312,39 @@ http://opensource.org/licenses/MIT>, at your option. This file may not be
 copied, modified, or distributed except according to those terms.
 
 ========================================================================
-TEXT 122  sha256 0178e21322b0e88aa3aeb3146f6a9611bc1f8df6d98bdfb34be28b9dd56a8107
+TEXT 124  sha256 f774bf68151714985324d90adbd59e8f271b7ba518608d871b6ba16464692879
+Used by:
+  gpu-alloc 0.6.2 (MIT; upstream zakarumych/gpu-alloc at published commit 61020bdcb4eb)
+  gpu-alloc-types 0.3.1 (MIT; upstream zakarumych/gpu-alloc at published commit 7ddd1fe576fc)
+------------------------------------------------------------------------
+Copyright (c) 2020 The gpu-alloc project developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+========================================================================
+TEXT 125  sha256 0178e21322b0e88aa3aeb3146f6a9611bc1f8df6d98bdfb34be28b9dd56a8107
 Used by:
   gpu-allocator 0.27.0 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -9455,7 +9551,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 123  sha256 ad41be6cc6538b29b9346648f41432b5e460bad6be073b5eeaa41320ea2921dc
+TEXT 126  sha256 ad41be6cc6538b29b9346648f41432b5e460bad6be073b5eeaa41320ea2921dc
 Used by:
   gpu-allocator 0.27.0 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -9468,7 +9564,27 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 124  sha256 f72143f7e9d9fb8bd336b139fa22f825a299591c29f2f7338c5566347b137613
+TEXT 127  sha256 6bec8c944a6d4251be50ac86bb4ca360bcce5aea472505dee2800e160bf1cdbf
+Used by:
+  gpu-descriptor 0.3.2 (APACHE; upstream zakarumych/gpu-descriptor at published commit bb28b4e55b74)
+  gpu-descriptor-types 0.2.0 (APACHE; upstream zakarumych/gpu-descriptor at published commit 9f2fb9546591)
+------------------------------------------------------------------------
+Copyright 2020 The gpu-descriptor project developers
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+========================================================================
+TEXT 128  sha256 f72143f7e9d9fb8bd336b139fa22f825a299591c29f2f7338c5566347b137613
 Used by:
   gpu-descriptor 0.3.2 (COPYING; upstream zakarumych/gpu-descriptor at published commit bb28b4e55b74)
   gpu-descriptor-types 0.2.0 (COPYING; upstream zakarumych/gpu-descriptor at published commit 9f2fb9546591)
@@ -9481,7 +9597,39 @@ http://opensource.org/licenses/MIT>, at your option. This file may not be
 copied, modified, or distributed except according to those terms.
 
 ========================================================================
-TEXT 125  sha256 7e98bed7f100747aaae7d82ab94fbe6b76fd6b84b09a3aaa413bff8196d0fbb1
+TEXT 129  sha256 5226e27d5fbc683db56c52853cdb9d15b69abadb525a60f95c862c2dbd77cdc8
+Used by:
+  gpu-descriptor 0.3.2 (MIT; upstream zakarumych/gpu-descriptor at published commit bb28b4e55b74)
+  gpu-descriptor-types 0.2.0 (MIT; upstream zakarumych/gpu-descriptor at published commit 9f2fb9546591)
+------------------------------------------------------------------------
+Copyright (c) 2020 The gpu-descriptor project developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+========================================================================
+TEXT 130  sha256 7e98bed7f100747aaae7d82ab94fbe6b76fd6b84b09a3aaa413bff8196d0fbb1
 Used by:
   guillotiere 0.6.2 (LICENSE; packaged in the crate)
   svg_fmt 0.4.5 (LICENSE; upstream nical/rust_debug at published commit 93f414cd572b)
@@ -9509,7 +9657,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 126  sha256 508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1
+TEXT 131  sha256 508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1
 Used by:
   half 2.7.1 (LICENSE-MIT; packaged in the crate)
   linebender_resource_handle 0.1.1 (LICENSE-MIT; packaged in the crate)
@@ -9535,7 +9683,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 127  sha256 7d43d2ef1ce976c7bfb423c696ad9938ccfc31e9ec5be752265e43fe9d29f697
+TEXT 132  sha256 7d43d2ef1ce976c7bfb423c696ad9938ccfc31e9ec5be752265e43fe9d29f697
 Used by:
   harfrust 0.3.2 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -9563,7 +9711,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 128  sha256 ff8f68cb076caf8cefe7a6430d4ac086ce6af2ca8ce2c4e5a2004d4552ef52a2
+TEXT 133  sha256 ff8f68cb076caf8cefe7a6430d4ac086ce6af2ca8ce2c4e5a2004d4552ef52a2
 Used by:
   hashbrown 0.15.5 (LICENSE-MIT; packaged in the crate)
   hashbrown 0.16.1 (LICENSE-MIT; packaged in the crate)
@@ -9596,7 +9744,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 129  sha256 c144680885b29e4719e2a51f0aab5439a1e02d980692b5aaf086cae12727f28b
+TEXT 134  sha256 c144680885b29e4719e2a51f0aab5439a1e02d980692b5aaf086cae12727f28b
 Used by:
   hashlink 0.12.2 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -9803,7 +9951,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 130  sha256 e915669a595b11a200873df8286561881b0e04932f6412a585db6297ba0bc97c
+TEXT 135  sha256 e915669a595b11a200873df8286561881b0e04932f6412a585db6297ba0bc97c
 Used by:
   hashlink 0.12.2 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -9835,7 +9983,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 131  sha256 f7bdb3426d045cd50efd4953026e3eb5a83d0199f458a075602611b9344da5b9
+TEXT 136  sha256 f7bdb3426d045cd50efd4953026e3eb5a83d0199f458a075602611b9344da5b9
 Used by:
   hex 0.4.3 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -9861,23 +10009,136 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 132  sha256 3662a9adfe6feddb077f96dfad3cb30408540a2a3eae5a656b7ff4375e622be0
+TEXT 137  sha256 cc3d0da1748fa2201b9ab7cc8e029bbb29ec3397f241f615fe32c67c9969b1ac
 Used by:
-  hexf-parse 0.2.1 (LICENSE; upstream lifthrasiir/hexf default branch at 0e69bc4f6389 (published commit not found upstream))
+  hexf-parse 0.2.1 (canonical; SPDX CC0-1.0 canonical text (reviewed override, elected from 'CC0-1.0'); label: Declared licensor from package metadata: Kang Seonghoon)
 ------------------------------------------------------------------------
-Permission to use, copy, modify, and/or distribute this software for any
-purpose with or without fee is hereby granted.
+Declared licensor from package metadata: Kang Seonghoon
 
-THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
-REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
-AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
-INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
-LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
-OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
-PERFORMANCE OF THIS SOFTWARE.
+Creative Commons Legal Code
+
+CC0 1.0 Universal
+
+    CREATIVE COMMONS CORPORATION IS NOT A LAW FIRM AND DOES NOT PROVIDE
+    LEGAL SERVICES. DISTRIBUTION OF THIS DOCUMENT DOES NOT CREATE AN
+    ATTORNEY-CLIENT RELATIONSHIP. CREATIVE COMMONS PROVIDES THIS
+    INFORMATION ON AN "AS-IS" BASIS. CREATIVE COMMONS MAKES NO WARRANTIES
+    REGARDING THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS
+    PROVIDED HEREUNDER, AND DISCLAIMS LIABILITY FOR DAMAGES RESULTING FROM
+    THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS PROVIDED
+    HEREUNDER.
+
+Statement of Purpose
+
+The laws of most jurisdictions throughout the world automatically confer
+exclusive Copyright and Related Rights (defined below) upon the creator
+and subsequent owner(s) (each and all, an "owner") of an original work of
+authorship and/or a database (each, a "Work").
+
+Certain owners wish to permanently relinquish those rights to a Work for
+the purpose of contributing to a commons of creative, cultural and
+scientific works ("Commons") that the public can reliably and without fear
+of later claims of infringement build upon, modify, incorporate in other
+works, reuse and redistribute as freely as possible in any form whatsoever
+and for any purposes, including without limitation commercial purposes.
+These owners may contribute to the Commons to promote the ideal of a free
+culture and the further production of creative, cultural and scientific
+works, or to gain reputation or greater distribution for their Work in
+part through the use and efforts of others.
+
+For these and/or other purposes and motivations, and without any
+expectation of additional consideration or compensation, the person
+associating CC0 with a Work (the "Affirmer"), to the extent that he or she
+is an owner of Copyright and Related Rights in the Work, voluntarily
+elects to apply CC0 to the Work and publicly distribute the Work under its
+terms, with knowledge of his or her Copyright and Related Rights in the
+Work and the meaning and intended legal effect of CC0 on those rights.
+
+1. Copyright and Related Rights. A Work made available under CC0 may be
+protected by copyright and related or neighboring rights ("Copyright and
+Related Rights"). Copyright and Related Rights include, but are not
+limited to, the following:
+
+  i. the right to reproduce, adapt, distribute, perform, display,
+     communicate, and translate a Work;
+ ii. moral rights retained by the original author(s) and/or performer(s);
+iii. publicity and privacy rights pertaining to a person's image or
+     likeness depicted in a Work;
+ iv. rights protecting against unfair competition in regards to a Work,
+     subject to the limitations in paragraph 4(a), below;
+  v. rights protecting the extraction, dissemination, use and reuse of data
+     in a Work;
+ vi. database rights (such as those arising under Directive 96/9/EC of the
+     European Parliament and of the Council of 11 March 1996 on the legal
+     protection of databases, and under any national implementation
+     thereof, including any amended or successor version of such
+     directive); and
+vii. other similar, equivalent or corresponding rights throughout the
+     world based on applicable law or treaty, and any national
+     implementations thereof.
+
+2. Waiver. To the greatest extent permitted by, but not in contravention
+of, applicable law, Affirmer hereby overtly, fully, permanently,
+irrevocably and unconditionally waives, abandons, and surrenders all of
+Affirmer's Copyright and Related Rights and associated claims and causes
+of action, whether now known or unknown (including existing as well as
+future claims and causes of action), in the Work (i) in all territories
+worldwide, (ii) for the maximum duration provided by applicable law or
+treaty (including future time extensions), (iii) in any current or future
+medium and for any number of copies, and (iv) for any purpose whatsoever,
+including without limitation commercial, advertising or promotional
+purposes (the "Waiver"). Affirmer makes the Waiver for the benefit of each
+member of the public at large and to the detriment of Affirmer's heirs and
+successors, fully intending that such Waiver shall not be subject to
+revocation, rescission, cancellation, termination, or any other legal or
+equitable action to disrupt the quiet enjoyment of the Work by the public
+as contemplated by Affirmer's express Statement of Purpose.
+
+3. Public License Fallback. Should any part of the Waiver for any reason
+be judged legally invalid or ineffective under applicable law, then the
+Waiver shall be preserved to the maximum extent permitted taking into
+account Affirmer's express Statement of Purpose. In addition, to the
+extent the Waiver is so judged Affirmer hereby grants to each affected
+person a royalty-free, non transferable, non sublicensable, non exclusive,
+irrevocable and unconditional license to exercise Affirmer's Copyright and
+Related Rights in the Work (i) in all territories worldwide, (ii) for the
+maximum duration provided by applicable law or treaty (including future
+time extensions), (iii) in any current or future medium and for any number
+of copies, and (iv) for any purpose whatsoever, including without
+limitation commercial, advertising or promotional purposes (the
+"License"). The License shall be deemed effective as of the date CC0 was
+applied by Affirmer to the Work. Should any part of the License for any
+reason be judged legally invalid or ineffective under applicable law, such
+partial invalidity or ineffectiveness shall not invalidate the remainder
+of the License, and in such case Affirmer hereby affirms that he or she
+will not (i) exercise any of his or her remaining Copyright and Related
+Rights in the Work or (ii) assert any associated claims and causes of
+action with respect to the Work, in either case contrary to Affirmer's
+express Statement of Purpose.
+
+4. Limitations and Disclaimers.
+
+ a. No trademark or patent rights held by Affirmer are waived, abandoned,
+    surrendered, licensed or otherwise affected by this document.
+ b. Affirmer offers the Work as-is and makes no representations or
+    warranties of any kind concerning the Work, express, implied,
+    statutory or otherwise, including without limitation warranties of
+    title, merchantability, fitness for a particular purpose, non
+    infringement, or the absence of latent or other defects, accuracy, or
+    the present or absence of errors, whether or not discoverable, all to
+    the greatest extent permissible under applicable law.
+ c. Affirmer disclaims responsibility for clearing rights of other persons
+    that may apply to the Work or any use thereof, including without
+    limitation any person's Copyright and Related Rights in the Work.
+    Further, Affirmer disclaims responsibility for obtaining any necessary
+    consents, permissions or other rights required for any use of the
+    Work.
+ d. Affirmer understands and acknowledges that Creative Commons is not a
+    party to this document and has no duty or obligation with respect to
+    this CC0 or use of the Work.
 
 ========================================================================
-TEXT 133  sha256 696759d65dfe558ff7d9f031c76db19ec5c0767470fb67c4e8d990820d1e99c9
+TEXT 138  sha256 696759d65dfe558ff7d9f031c76db19ec5c0767470fb67c4e8d990820d1e99c9
 Used by:
   iana-time-zone 0.1.65 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -10084,7 +10345,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 134  sha256 da28ccc6b158fc2d8cccc74e99794b1cff1d29bd7bbeb019442fcf0c04c6cad9
+TEXT 139  sha256 da28ccc6b158fc2d8cccc74e99794b1cff1d29bd7bbeb019442fcf0c04c6cad9
 Used by:
   iana-time-zone 0.1.65 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -10115,7 +10376,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 135  sha256 fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398
+TEXT 140  sha256 fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398
 Used by:
   iced 0.14.0 (LICENSE; packaged in the crate)
   iced_core 0.14.0 (LICENSE; upstream iced-rs/iced at published commit 3997291f318a)
@@ -10150,7 +10411,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 136  sha256 ecc269ef87fd38a1d98e30bfac9ba964a9dbd9315c3770fed98d4d7cb5882055
+TEXT 141  sha256 ecc269ef87fd38a1d98e30bfac9ba964a9dbd9315c3770fed98d4d7cb5882055
 Used by:
   indexmap 2.14.2 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -10181,7 +10442,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 137  sha256 7f78b31de4e7a3e2ac8de40e2b409eda313f03637aa62b8416fbde9bdc5ce4c9
+TEXT 142  sha256 7f78b31de4e7a3e2ac8de40e2b409eda313f03637aa62b8416fbde9bdc5ce4c9
 Used by:
   inotify 0.11.5 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -10200,7 +10461,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
 ========================================================================
-TEXT 138  sha256 f68878c9ca61b25d4b2c470de571cb85ce97804a62bb153607f7e0e0d2684c8a
+TEXT 143  sha256 f68878c9ca61b25d4b2c470de571cb85ce97804a62bb153607f7e0e0d2684c8a
 Used by:
   inotify-sys 0.1.8 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -10219,9 +10480,9 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
 ========================================================================
-TEXT 139  sha256 17c496a77909a1f26006427d27e58a1d1514baa6a332240aa5fc543e3fa7295d
+TEXT 144  sha256 17c496a77909a1f26006427d27e58a1d1514baa6a332240aa5fc543e3fa7295d
 Used by:
-  kamadak-exif 0.6.1 (LICENSE; packaged in the crate)
+  kamadak-exif 0.6.1 (LICENSE; packaged in the crate; reviewed, kept as the crate's own text)
 ------------------------------------------------------------------------
 Copyright (c) 2016-2023 KAMADA Ken'ichi.
 All rights reserved.
@@ -10248,7 +10509,7 @@ OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 SUCH DAMAGE.
 
 ========================================================================
-TEXT 140  sha256 23c23145f6eac25c28cdcc03d38506a5712a9a8cffb5bd5301457f6173ea696e
+TEXT 145  sha256 23c23145f6eac25c28cdcc03d38506a5712a9a8cffb5bd5301457f6173ea696e
 Used by:
   kurbo 0.10.4 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -10279,7 +10540,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 141  sha256 f1b2855ae21da69e0a02499e13f57f3be92db7abbbffe9a89f33e04e9e21ec81
+TEXT 146  sha256 f1b2855ae21da69e0a02499e13f57f3be92db7abbbffe9a89f33e04e9e21ec81
 Used by:
   lebe 0.5.3 (LICENSE-BSD-3-Clause; packaged in the crate)
 ------------------------------------------------------------------------
@@ -10311,7 +10572,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
 USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-TEXT 142  sha256 123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e
+TEXT 147  sha256 123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e
 Used by:
   libc 0.2.190 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -10342,7 +10603,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 143  sha256 aaa1a954b5800a30f2a932cfe6125936974144fe9611111a223ac49b70470ec5
+TEXT 148  sha256 aaa1a954b5800a30f2a932cfe6125936974144fe9611111a223ac49b70470ec5
 Used by:
   libflate 2.3.2 (LICENSE; packaged in the crate)
   libflate_lz77 2.3.0 (LICENSE; packaged in the crate)
@@ -10370,7 +10631,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ========================================================================
-TEXT 144  sha256 b29f8b01452350c20dd1af16ef83b598fea3053578ccc1c7a0ef40e57be2620f
+TEXT 149  sha256 b29f8b01452350c20dd1af16ef83b598fea3053578ccc1c7a0ef40e57be2620f
 Used by:
   libloading 0.8.9 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -10388,7 +10649,7 @@ NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE US
 THIS SOFTWARE.
 
 ========================================================================
-TEXT 145  sha256 3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7
+TEXT 150  sha256 3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7
 Used by:
   libm 0.2.16 (LICENSE.txt; packaged in the crate)
 ------------------------------------------------------------------------
@@ -10652,7 +10913,7 @@ have been licensed under extremely permissive terms.
 Copyright notices are retained in src/* files where relevant.
 
 ========================================================================
-TEXT 146  sha256 c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f
+TEXT 151  sha256 c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f
 Used by:
   libsqlite3-sys 0.38.2 (LICENSE; packaged in the crate)
   rusqlite 0.40.2 (LICENSE; packaged in the crate)
@@ -10678,7 +10939,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ========================================================================
-TEXT 147  sha256 120b2f21f9b9f98ef4159de09f9a55a3afb6733dd1c0b1d9eeec7f136465b2cd
+TEXT 152  sha256 120b2f21f9b9f98ef4159de09f9a55a3afb6733dd1c0b1d9eeec7f136465b2cd
 Used by:
   lilt 0.8.2 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -10705,7 +10966,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 148  sha256 3290ae0fbc9ddb77d2239121d710f0bb9d31b3b4744e6d97fe01e652b4c1870b
+TEXT 153  sha256 3290ae0fbc9ddb77d2239121d710f0bb9d31b3b4744e6d97fe01e652b4c1870b
 Used by:
   linux-raw-sys 0.12.1 (COPYRIGHT; packaged in the crate)
   linux-raw-sys 0.4.15 (COPYRIGHT; packaged in the crate)
@@ -10741,7 +11002,7 @@ is licensed under:
 at your option.
 
 ========================================================================
-TEXT 149  sha256 268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5
+TEXT 154  sha256 268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5
 Used by:
   linux-raw-sys 0.12.1 (LICENSE-Apache-2.0_WITH_LLVM-exception; packaged in the crate)
   linux-raw-sys 0.4.15 (LICENSE-Apache-2.0_WITH_LLVM-exception; packaged in the crate)
@@ -10969,7 +11230,7 @@ the License, but only in their entirety and only with respect to the Combined
 Software.
 
 ========================================================================
-TEXT 150  sha256 7dc1552e88f49132cb358b1b962fc5e79fa42d70bcbb88c526d33e45b8e98036
+TEXT 155  sha256 7dc1552e88f49132cb358b1b962fc5e79fa42d70bcbb88c526d33e45b8e98036
 Used by:
   litrs 1.0.1 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -11000,7 +11261,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 151  sha256 c9a75f18b9ab2927829a208fc6aa2cf4e63b8420887ba29cdb265d6619ae82d5
+TEXT 156  sha256 c9a75f18b9ab2927829a208fc6aa2cf4e63b8420887ba29cdb265d6619ae82d5
 Used by:
   lock_api 0.4.14 (LICENSE-MIT; packaged in the crate)
   parking_lot 0.12.5 (LICENSE-MIT; packaged in the crate)
@@ -11034,7 +11295,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 152  sha256 af8a1cdcbe552c0378784bdb3e2d427bdfd6fca5d3af58df875c5cafa7c5a58b
+TEXT 157  sha256 af8a1cdcbe552c0378784bdb3e2d427bdfd6fca5d3af58df875c5cafa7c5a58b
 Used by:
   loop9 0.1.5 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -11047,7 +11308,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 153  sha256 061dc50af2cd9340703daf61978af3200cf681b12ea67a323c33ba109a23a45e
+TEXT 158  sha256 061dc50af2cd9340703daf61978af3200cf681b12ea67a323c33ba109a23a45e
 Used by:
   lru 0.16.4 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -11074,7 +11335,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 154  sha256 044983df14c97f2f9570766aaf977b3cdfc4a06cf1f36b776331c5ff89b4fb89
+TEXT 159  sha256 044983df14c97f2f9570766aaf977b3cdfc4a06cf1f36b776331c5ff89b4fb89
 Used by:
   mach2 0.6.0 (LICENSE-BSD; packaged in the crate)
 ------------------------------------------------------------------------
@@ -11103,7 +11364,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-TEXT 155  sha256 3f9f0f7e5a5911a8042e32c83ff5d061ce1ffd02e8a207ec2135a44ad73b4191
+TEXT 160  sha256 3f9f0f7e5a5911a8042e32c83ff5d061ce1ffd02e8a207ec2135a44ad73b4191
 Used by:
   mach2 0.6.0 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -11134,7 +11395,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 156  sha256 aced7b57e474a63edb5a724954222bf7659c01ceef0e648a03af799582991db7
+TEXT 161  sha256 aced7b57e474a63edb5a724954222bf7659c01ceef0e648a03af799582991db7
 Used by:
   malloc_buf 0.0.6 (LICENSE; upstream SSheldon/malloc_buf default branch at d9a3e539642b (published commit not found upstream))
 ------------------------------------------------------------------------
@@ -11161,7 +11422,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 157  sha256 3b2dbf86845042813be71eecfea49de557bb4ea908b9b15f5b285259714fa183
+TEXT 162  sha256 3b2dbf86845042813be71eecfea49de557bb4ea908b9b15f5b285259714fa183
 Used by:
   maybe-rayon 0.1.1 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -11188,7 +11449,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 158  sha256 2096783a9b939ae2a3a4789d9696740cec1a72ac04ccf8a7972d436fd0e7b240
+TEXT 163  sha256 2096783a9b939ae2a3a4789d9696740cec1a72ac04ccf8a7972d436fd0e7b240
 Used by:
   md5 0.8.1 (LICENSE.md; packaged in the crate)
 ------------------------------------------------------------------------
@@ -11243,7 +11504,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
 ========================================================================
-TEXT 159  sha256 04ea4849dba9dcae07113850c6f1b1a69052c625210639914eee352023f750ad
+TEXT 164  sha256 04ea4849dba9dcae07113850c6f1b1a69052c625210639914eee352023f750ad
 Used by:
   memmap2 0.9.11 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -11450,7 +11711,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 160  sha256 0d25d03b5ab49576178ad0cae7a2648d12c17ad0452fe49c07e55e4b59aa5257
+TEXT 165  sha256 0d25d03b5ab49576178ad0cae7a2648d12c17ad0452fe49c07e55e4b59aa5257
 Used by:
   memmap2 0.9.11 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -11482,7 +11743,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 161  sha256 3234ac55816264ee7b6c7ee27efd61cf0a1fe775806870e3d9b4c41ea73c5cb1
+TEXT 166  sha256 3234ac55816264ee7b6c7ee27efd61cf0a1fe775806870e3d9b4c41ea73c5cb1
 Used by:
   memoffset 0.9.1 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -11507,7 +11768,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 162  sha256 0621878e61f0d0fda054bcbe02df75192c28bde1ecc8289cbd86aeba2dd72720
+TEXT 167  sha256 0621878e61f0d0fda054bcbe02df75192c28bde1ecc8289cbd86aeba2dd72720
 Used by:
   metal 0.32.0 (LICENSE-MIT; packaged in the crate)
   rayon 1.12.0 (LICENSE-MIT; packaged in the crate)
@@ -11540,7 +11801,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 163  sha256 799e9ca9d179295ef372f25d3769cdda7d25bb2668add6a6a1e22d1e4c678b8d
+TEXT 168  sha256 799e9ca9d179295ef372f25d3769cdda7d25bb2668add6a6a1e22d1e4c678b8d
 Used by:
   miniz_oxide 0.8.9 (LICENSE-MIT.md; packaged in the crate)
   miniz_oxide 0.9.1 (LICENSE-MIT.md; packaged in the crate)
@@ -11571,7 +11832,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 164  sha256 0a54e647fe54104658b5e563c04c6f9edf251710e47bce692e0bd990a4ddaa39
+TEXT 169  sha256 0a54e647fe54104658b5e563c04c6f9edf251710e47bce692e0bd990a4ddaa39
 Used by:
   miniz_oxide 0.8.9 (LICENSE-ZLIB.md; packaged in the crate)
   miniz_oxide 0.9.1 (LICENSE-ZLIB.md; packaged in the crate)
@@ -11592,7 +11853,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 
 ========================================================================
-TEXT 165  sha256 4108245a1f2df9d4e94df8abed5b4ba0759bb2f9b40a6b939f1be141077ae50b
+TEXT 170  sha256 4108245a1f2df9d4e94df8abed5b4ba0759bb2f9b40a6b939f1be141077ae50b
 Used by:
   miniz_oxide 0.8.9 (LICENSE; packaged in the crate)
   miniz_oxide 0.9.1 (LICENSE; packaged in the crate)
@@ -11624,7 +11885,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 166  sha256 07919255c7e04793d8ea760d6c2ce32d19f9ff02bdbdde3ce90b1e1880929a9b
+TEXT 171  sha256 07919255c7e04793d8ea760d6c2ce32d19f9ff02bdbdde3ce90b1e1880929a9b
 Used by:
   mio 1.2.4 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -11649,7 +11910,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ========================================================================
-TEXT 167  sha256 90bf2d659c43045111b65c733ab2a6d4cbcb422a098368c8c58a9ba3db4ed0c5
+TEXT 172  sha256 90bf2d659c43045111b65c733ab2a6d4cbcb422a098368c8c58a9ba3db4ed0c5
 Used by:
   moxcms 0.8.1 (LICENSE-APACHE.md; packaged in the crate)
   pxfm 0.1.30 (LICENSE-APACHE.md; packaged in the crate)
@@ -11857,7 +12118,7 @@ Used by:
    limitations under the License.
 
 ========================================================================
-TEXT 168  sha256 2aa92cada6431e75615e3fe6cb1a9082c98f777d48ae1c087c0da0e37f7b8bff
+TEXT 173  sha256 2aa92cada6431e75615e3fe6cb1a9082c98f777d48ae1c087c0da0e37f7b8bff
 Used by:
   moxcms 0.8.1 (LICENSE.md; packaged in the crate)
   pxfm 0.1.30 (LICENSE.md; packaged in the crate)
@@ -11890,7 +12151,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-TEXT 169  sha256 3c92a19e541755a97e51b4c963aa4335bbf93b64574dfbc36a5636c2899f3ab9
+TEXT 174  sha256 3c92a19e541755a97e51b4c963aa4335bbf93b64574dfbc36a5636c2899f3ab9
 Used by:
   multiversion 0.8.1 (LICENSE-MIT; packaged in the crate)
   multiversion-macros 0.8.1 (LICENSE-MIT; packaged in the crate)
@@ -11904,9 +12165,9 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 170  sha256 0c1b89e5705ae3a3f7275120e175c8ce7b1f82b1752594f8c513ae467f9e6b22
+TEXT 175  sha256 0c1b89e5705ae3a3f7275120e175c8ce7b1f82b1752594f8c513ae467f9e6b22
 Used by:
-  mutate_once 0.1.2 (LICENSE; packaged in the crate)
+  mutate_once 0.1.2 (LICENSE; packaged in the crate; reviewed, kept as the crate's own text)
 ------------------------------------------------------------------------
 Copyright (c) 2019 KAMADA Ken'ichi.
 All rights reserved.
@@ -11933,7 +12194,7 @@ OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 SUCH DAMAGE.
 
 ========================================================================
-TEXT 171  sha256 dc0d97139e8205818c703741c7be7cb3b96888bd5917b8d6fc6133731e403c21
+TEXT 176  sha256 dc0d97139e8205818c703741c7be7cb3b96888bd5917b8d6fc6133731e403c21
 Used by:
   naga 27.0.3 (LICENSE.MIT; packaged in the crate)
   wgpu 27.0.1 (LICENSE.MIT; packaged in the crate)
@@ -11966,7 +12227,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 172  sha256 f7715d38a3fa1b4ac97c5729740752505a39cb92ee83ab5b102aeb5eaa7cdea4
+TEXT 177  sha256 f7715d38a3fa1b4ac97c5729740752505a39cb92ee83ab5b102aeb5eaa7cdea4
 Used by:
   new_debug_unreachable 1.0.6 (LICENSE-MIT; packaged in the crate)
   ordered-float 5.5.0 (LICENSE-MIT; packaged in the crate)
@@ -11998,7 +12259,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 173  sha256 f21c3bfdc47749b5912eb55f0661b2b8fd9696b3e09e7d97a1fc78fb52c3eb1b
+TEXT 178  sha256 f21c3bfdc47749b5912eb55f0661b2b8fd9696b3e09e7d97a1fc78fb52c3eb1b
 Used by:
   no_std_io2 0.9.4 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -12023,7 +12284,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 174  sha256 4dbda04344456f09a7a588140455413a9ac59b6b26a1ef7cdf9c800c012d87f0
+TEXT 179  sha256 4dbda04344456f09a7a588140455413a9ac59b6b26a1ef7cdf9c800c012d87f0
 Used by:
   nom 8.0.0 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -12049,7 +12310,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 175  sha256 d69f24ad84ec2ade64c0b68bdb31b41170e997b158370342056918329cc9af1e
+TEXT 180  sha256 d69f24ad84ec2ade64c0b68bdb31b41170e997b158370342056918329cc9af1e
 Used by:
   noop_proc_macro 0.3.0 (LICENSE; packaged in the crate)
   simd_helpers 0.1.0 (LICENSE; upstream lu-zero/simd_helpers default branch at 82040194cd05 (published commit not found upstream))
@@ -12077,7 +12338,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 176  sha256 e0456cbab4f7b5e7203e678faff37eadbdfef02e822db3b7a52a1dd9d3dc514a
+TEXT 181  sha256 e0456cbab4f7b5e7203e678faff37eadbdfef02e822db3b7a52a1dd9d3dc514a
 Used by:
   notify 8.2.1 (LICENSE-CC0; packaged in the crate)
 ------------------------------------------------------------------------
@@ -12124,7 +12385,7 @@ For these and/or other purposes and motivations, and without any expectation of 
      d. Affirmer understands and acknowledges that Creative Commons is not a party to this document and has no duty or obligation with respect to this CC0 or use of the Work. 
 
 ========================================================================
-TEXT 177  sha256 b5b413d7421d728c14f33d78198d6e255a0018beef717d78c4c3f6188be3dfb4
+TEXT 182  sha256 b5b413d7421d728c14f33d78198d6e255a0018beef717d78c4c3f6188be3dfb4
 Used by:
   notify-types 2.2.0 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -12331,7 +12592,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 178  sha256 b63e167d61ced1d872a588c5ac764b0dda477d62209dc4f6b6bfea5517d0a24c
+TEXT 183  sha256 b63e167d61ced1d872a588c5ac764b0dda477d62209dc4f6b6bfea5517d0a24c
 Used by:
   notify-types 2.2.0 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -12362,7 +12623,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 179  sha256 0be96d891d00e0ae0df75d7f3289b12871c000a1f5ac744f3b570768d4bb277c
+TEXT 184  sha256 0be96d891d00e0ae0df75d7f3289b12871c000a1f5ac744f3b570768d4bb277c
 Used by:
   num_enum 0.7.6 (LICENSE-BSD; packaged in the crate)
   num_enum_derive 0.7.6 (LICENSE-BSD; packaged in the crate)
@@ -12396,7 +12657,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-TEXT 180  sha256 0b74dfa0bcee5c420c6b7f67b4b2658f9ab8388c97b8e733975f2cecbdd668a6
+TEXT 185  sha256 0b74dfa0bcee5c420c6b7f67b4b2658f9ab8388c97b8e733975f2cecbdd668a6
 Used by:
   object 0.37.3 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -12427,7 +12688,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 181  sha256 9a6d7a3c1b8edcc706c4b6c37f8dae9a77f02c7f9051df603f975db136b55419
+TEXT 186  sha256 9a6d7a3c1b8edcc706c4b6c37f8dae9a77f02c7f9051df603f975db136b55419
 Used by:
   parking 2.2.1 (LICENSE-THIRD-PARTY; packaged in the crate)
 ------------------------------------------------------------------------
@@ -12442,7 +12703,7 @@ option. All files in the project carrying such notice may not be
 copied, modified, or distributed except according to those terms.
 
 ========================================================================
-TEXT 182  sha256 b38f11f6096706e6de553dabe2a7ed142d59b6fa8c97e290c67496154745cdd5
+TEXT 187  sha256 b38f11f6096706e6de553dabe2a7ed142d59b6fa8c97e290c67496154745cdd5
 Used by:
   percent-encoding 2.3.2 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -12473,7 +12734,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 183  sha256 eaf40297c75da471f7cda1f3458e8d91b4b2ec866e609527a13acfa93b638652
+TEXT 188  sha256 eaf40297c75da471f7cda1f3458e8d91b4b2ec866e609527a13acfa93b638652
 Used by:
   png 0.18.1 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -12504,7 +12765,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 184  sha256 cc02a53316678ca2575cc69d12daa7b1833935d4b7742c31fbab7bd74a481077
+TEXT 189  sha256 cc02a53316678ca2575cc69d12daa7b1833935d4b7742c31fbab7bd74a481077
 Used by:
   pollster 0.4.0 (LICENSE-MIT; packaged in the crate)
   pollster 1.0.1 (LICENSE-MIT; packaged in the crate)
@@ -12536,7 +12797,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 185  sha256 090a294a492ab2f41388252312a65cf2f0e423330b721a68c6665ac64766753b
+TEXT 190  sha256 090a294a492ab2f41388252312a65cf2f0e423330b721a68c6665ac64766753b
 Used by:
   presser 0.3.1 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -12567,7 +12828,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 186  sha256 10d30a673cd5e9349bdc02aeb48f14b3386d27d0da32df8f0a555d4aa16aa551
+TEXT 191  sha256 10d30a673cd5e9349bdc02aeb48f14b3386d27d0da32df8f0a555d4aa16aa551
 Used by:
   profiling 1.0.18 (LICENSE-APACHE; upstream aclysma/profiling at published commit 8271551172eb)
   profiling-procmacros 1.0.18 (LICENSE-APACHE; upstream aclysma/profiling at published commit 8271551172eb)
@@ -12775,7 +13036,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 187  sha256 c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333
+TEXT 192  sha256 c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333
 Used by:
   profiling 1.0.18 (LICENSE-MIT; upstream aclysma/profiling at published commit 8271551172eb)
   profiling-procmacros 1.0.18 (LICENSE-MIT; upstream aclysma/profiling at published commit 8271551172eb)
@@ -12803,7 +13064,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 188  sha256 d64f878c89bd5f1e5ada7e4aad57690b122727cf5229b7b87ea1980c188da1d9
+TEXT 193  sha256 d64f878c89bd5f1e5ada7e4aad57690b122727cf5229b7b87ea1980c188da1d9
 Used by:
   pulp 0.22.3 (LICENSE; packaged in the crate)
   pulp-wasm-simd-flag 0.1.1 (LICENSE; upstream sarah-quinones/pulp at published commit 5eb07fd7b68e)
@@ -12831,7 +13092,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 189  sha256 45adbcb6d50e4b2875f22f2b997bbf6689c6825fbf7e8285a29ed35896dbfa21
+TEXT 194  sha256 45adbcb6d50e4b2875f22f2b997bbf6689c6825fbf7e8285a29ed35896dbfa21
 Used by:
   qoi 0.4.1 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -12862,7 +13123,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 190  sha256 058f01fe181608d027fcde7e528fc03ea3cf90f30903c407644b0a9bbc54f500
+TEXT 195  sha256 058f01fe181608d027fcde7e528fc03ea3cf90f30903c407644b0a9bbc54f500
 Used by:
   quick-error 2.0.1 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -12887,7 +13148,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 191  sha256 5b2c207dcf571267ebe0bbdd5bf321f561ddc22ff597e7b363e96f4539507a29
+TEXT 196  sha256 5b2c207dcf571267ebe0bbdd5bf321f561ddc22ff597e7b363e96f4539507a29
 Used by:
   quick-xml 0.41.0 (LICENSE-MIT.md; packaged in the crate)
 ------------------------------------------------------------------------
@@ -12916,7 +13177,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ========================================================================
-TEXT 192  sha256 ba00052102ed87948bb8822d6e1c496260c83042887b22bb5caad922ec025a60
+TEXT 197  sha256 ba00052102ed87948bb8822d6e1c496260c83042887b22bb5caad922ec025a60
 Used by:
   range-alloc 0.1.5 (LICENSE.MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -12943,7 +13204,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 193  sha256 1c7745cc26c7294bc9dbc883bcd50700b99a8c0f4859bfce84ec555098ce1ab5
+TEXT 198  sha256 1c7745cc26c7294bc9dbc883bcd50700b99a8c0f4859bfce84ec555098ce1ab5
 Used by:
   rangemap 1.8.0 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -13140,7 +13401,7 @@ Used by:
    limitations under the License.
 
 ========================================================================
-TEXT 194  sha256 29a4c3823ee29ee5a97c145574a1bac20629fd5e6708be1df0d25bab563e093c
+TEXT 199  sha256 29a4c3823ee29ee5a97c145574a1bac20629fd5e6708be1df0d25bab563e093c
 Used by:
   rangemap 1.8.0 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -13153,7 +13414,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 195  sha256 2dd0a109751e939dec3f80ddcfbc1ba91553f18c574399e85c159632182a2c0a
+TEXT 200  sha256 2dd0a109751e939dec3f80ddcfbc1ba91553f18c574399e85c159632182a2c0a
 Used by:
   rav1e 0.8.1 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -13184,7 +13445,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-TEXT 196  sha256 f78709143bb9643a3fd32071a371e261e14765cb69425831a4d1c586d2e72d0d
+TEXT 201  sha256 f78709143bb9643a3fd32071a371e261e14765cb69425831a4d1c586d2e72d0d
 Used by:
   ravif 0.13.0 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -13219,7 +13480,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-TEXT 197  sha256 cdd45f4d0c552c3a51725728215919e0dedb1e1af250f130e7c2d60eef6721fe
+TEXT 202  sha256 cdd45f4d0c552c3a51725728215919e0dedb1e1af250f130e7c2d60eef6721fe
 Used by:
   raw-cpuid 11.6.0 (LICENSE.md; packaged in the crate)
 ------------------------------------------------------------------------
@@ -13246,7 +13507,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ========================================================================
-TEXT 198  sha256 9c5a80639a57c1c945570e7ebbca0706305849ce3c098021325cca9db2f7acc4
+TEXT 203  sha256 9c5a80639a57c1c945570e7ebbca0706305849ce3c098021325cca9db2f7acc4
 Used by:
   raw-window-handle 0.6.2 (LICENSE-MIT.md; packaged in the crate)
 ------------------------------------------------------------------------
@@ -13273,7 +13534,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 199  sha256 ae895c8576e682f310fb70d93d9f99b1dd82872094c54a8f6cdfe2ca5c2d6ecb
+TEXT 204  sha256 ae895c8576e682f310fb70d93d9f99b1dd82872094c54a8f6cdfe2ca5c2d6ecb
 Used by:
   raw-window-handle 0.6.2 (LICENSE-ZLIB.md; packaged in the crate)
 ------------------------------------------------------------------------
@@ -13290,7 +13551,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 
 ========================================================================
-TEXT 200  sha256 4bb33cc4cd956b56b779b501f18cae46a9e26f8c8500cca86ed758b8bc5e1788
+TEXT 205  sha256 4bb33cc4cd956b56b779b501f18cae46a9e26f8c8500cca86ed758b8bc5e1788
 Used by:
   rawler 0.8.0 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -13800,7 +14061,7 @@ necessary.  Here is a sample; alter the names:
 That's all there is to it!
 
 ========================================================================
-TEXT 201  sha256 24b2f2eff5a7622e87162823e260f00c6dfbce0e26d585d3d28c785f1edc80ed
+TEXT 206  sha256 24b2f2eff5a7622e87162823e260f00c6dfbce0e26d585d3d28c785f1edc80ed
 Used by:
   renderdoc-sys 1.1.0 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -13831,7 +14092,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 202  sha256 65fc947f4bac882a2cd104ef73c246b1b037059df9f2b3a58b7f77f0b9e56071
+TEXT 207  sha256 65fc947f4bac882a2cd104ef73c246b1b037059df9f2b3a58b7f77f0b9e56071
 Used by:
   rfd 0.17.2 (LICENSE; packaged in the crate)
   sctk-adwaita 0.10.1 (LICENSE; packaged in the crate)
@@ -13859,7 +14120,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 203  sha256 457b464bc0fba8a3d67d2458569104f5611869f0c1563a1a12d9c51a0bca9261
+TEXT 208  sha256 457b464bc0fba8a3d67d2458569104f5611869f0c1563a1a12d9c51a0bca9261
 Used by:
   rgb 0.8.53 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -13886,7 +14147,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 204  sha256 5fb0cdde856297d655f32ef6417d58d32ef7931f4731f27117db32ea53f3d9d2
+TEXT 209  sha256 5fb0cdde856297d655f32ef6417d58d32ef7931f4731f27117db32ea53f3d9d2
 Used by:
   rle-decode-fast 1.0.3 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -13905,7 +14166,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 205  sha256 69780f2b66b1cc40966bc933773ddb3ab71071c85cc87331318d124e9fb22417
+TEXT 210  sha256 69780f2b66b1cc40966bc933773ddb3ab71071c85cc87331318d124e9fb22417
 Used by:
   rle-decode-fast 1.0.3 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -13930,7 +14191,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 206  sha256 fffe218c1e349e1d482a05677f2ce850502f88298174d77f6ac7c04821db7899
+TEXT 211  sha256 fffe218c1e349e1d482a05677f2ce850502f88298174d77f6ac7c04821db7899
 Used by:
   roxmltree 0.20.0 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -13957,7 +14218,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 207  sha256 95bd3988beee069fa2848f648dab43cc6e0b2add2ad6bcb17360caf749802bcc
+TEXT 212  sha256 95bd3988beee069fa2848f648dab43cc6e0b2add2ad6bcb17360caf749802bcc
 Used by:
   rustc-hash 2.1.3 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -14139,7 +14400,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 
 ========================================================================
-TEXT 208  sha256 30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652
+TEXT 213  sha256 30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652
 Used by:
   rustc-hash 2.1.3 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -14168,7 +14429,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 209  sha256 377c2e7c53250cc5905c0b0532d35973392af16ffb9596a41d99d202cf3617c9
+TEXT 214  sha256 377c2e7c53250cc5905c0b0532d35973392af16ffb9596a41d99d202cf3617c9
 Used by:
   rustix 0.38.44 (COPYRIGHT; packaged in the crate)
   rustix 1.1.5 (COPYRIGHT; packaged in the crate)
@@ -14204,7 +14465,7 @@ is licensed under:
 at your option.
 
 ========================================================================
-TEXT 210  sha256 cb3c929a05e6cbc9de9ab06a4c57eeb60ca8c724bef6c138c87d3a577e27aa14
+TEXT 215  sha256 cb3c929a05e6cbc9de9ab06a4c57eeb60ca8c724bef6c138c87d3a577e27aa14
 Used by:
   same-file 1.0.6 (LICENSE-MIT; packaged in the crate)
   winapi-util 0.1.11 (LICENSE-MIT; packaged in the crate)
@@ -14232,7 +14493,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ========================================================================
-TEXT 211  sha256 fb77f0a9c53e473abe5103c8632ef9f0f2874d4fb3f17cb2d8c661aab9cee9d7
+TEXT 216  sha256 fb77f0a9c53e473abe5103c8632ef9f0f2874d4fb3f17cb2d8c661aab9cee9d7
 Used by:
   scopeguard 1.2.0 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -14263,7 +14524,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 212  sha256 f9c375a1be4a41f7b70301dd83c91cb89e41567478859b77eef375a52d782505
+TEXT 217  sha256 f9c375a1be4a41f7b70301dd83c91cb89e41567478859b77eef375a52d782505
 Used by:
   self_cell 1.3.0 (LICENSE-GPLv2; packaged in the crate)
 ------------------------------------------------------------------------
@@ -14608,7 +14869,7 @@ library.  If this is what you want to do, use the GNU Lesser General
 Public License instead of this License.
 
 ========================================================================
-TEXT 213  sha256 6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6
+TEXT 218  sha256 6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6
 Used by:
   serde_spanned 0.6.9 (LICENSE-MIT; packaged in the crate)
   toml 0.8.23 (LICENSE-MIT; packaged in the crate)
@@ -14640,7 +14901,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 214  sha256 553fffcd9b1cb158bc3e9edc35da85ca5c3b3d7d2e61c883ebcfa8a65814b583
+TEXT 219  sha256 553fffcd9b1cb158bc3e9edc35da85ca5c3b3d7d2e61c883ebcfa8a65814b583
 Used by:
   shlex 2.0.1 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -14659,7 +14920,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 215  sha256 4455bf75a91154108304cb283e0fea9948c14f13e20d60887cf2552449dea3b1
+TEXT 220  sha256 4455bf75a91154108304cb283e0fea9948c14f13e20d60887cf2552449dea3b1
 Used by:
   shlex 2.0.1 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -14686,7 +14947,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ========================================================================
-TEXT 216  sha256 503558bfefe66ca15e4e3f7955b3cb0ec87fd52f29bf24b336af7bd00e946d5c
+TEXT 221  sha256 503558bfefe66ca15e4e3f7955b3cb0ec87fd52f29bf24b336af7bd00e946d5c
 Used by:
   signal-hook-registry 1.4.8 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -14717,7 +14978,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 217  sha256 42a35170233e83e18856792e748de4c1ce4a63b2afce9a370c89ef3fe23f9f2d
+TEXT 222  sha256 42a35170233e83e18856792e748de4c1ce4a63b2afce9a370c89ef3fe23f9f2d
 Used by:
   simd-adler32 0.3.10 (LICENSE.md; packaged in the crate)
 ------------------------------------------------------------------------
@@ -14744,7 +15005,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 218  sha256 8ce0830173fdac609dfb4ea603fdc002c2f4af0dc9b1a005653f5da9cf534b18
+TEXT 223  sha256 8ce0830173fdac609dfb4ea603fdc002c2f4af0dc9b1a005653f5da9cf534b18
 Used by:
   slab 0.4.12 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -14775,7 +15036,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 219  sha256 6cec81441b2ab2b5090954c1fb5d0bcca81b86487b5849061fa8952d20ef67d4
+TEXT 224  sha256 6cec81441b2ab2b5090954c1fb5d0bcca81b86487b5849061fa8952d20ef67d4
 Used by:
   slotmap 1.1.1 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -14800,7 +15061,7 @@ the following restrictions:
  3. This notice may not be removed or altered from any source distribution.
 
 ========================================================================
-TEXT 220  sha256 0b28172679e0009b655da42797c03fd163a3379d5cfa67ba1f1655e974a2a1a9
+TEXT 225  sha256 0b28172679e0009b655da42797c03fd163a3379d5cfa67ba1f1655e974a2a1a9
 Used by:
   smallvec 1.16.3 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -14831,7 +15092,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 221  sha256 13c0147abe1c7607fde840e2dffcde75bf925aea504b2845b7be4869a5af2afc
+TEXT 226  sha256 13c0147abe1c7607fde840e2dffcde75bf925aea504b2845b7be4869a5af2afc
 Used by:
   smithay-client-toolkit 0.19.2 (LICENSE.txt; packaged in the crate)
   smithay-client-toolkit 0.20.0 (LICENSE.txt; packaged in the crate)
@@ -14857,7 +15118,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ========================================================================
-TEXT 222  sha256 21c2bc064d4ad1bba2a66c6b6d111b859a616283687a11f7a32c1350814542c9
+TEXT 227  sha256 21c2bc064d4ad1bba2a66c6b6d111b859a616283687a11f7a32c1350814542c9
 Used by:
   smithay-clipboard 0.7.3 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -14882,7 +15143,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ========================================================================
-TEXT 223  sha256 0463bfa47d6d763d8c824333efb0e6d6df3946c13c3b077c78ed9f23ca50d0f2
+TEXT 228  sha256 0463bfa47d6d763d8c824333efb0e6d6df3946c13c3b077c78ed9f23ca50d0f2
 Used by:
   softbuffer 0.4.8 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -14907,7 +15168,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 224  sha256 5e05b024f653a5ce199e77cbbbd42fb5553562ec714b819421ed0c3e552a75d7
+TEXT 229  sha256 5e05b024f653a5ce199e77cbbbd42fb5553562ec714b819421ed0c3e552a75d7
 Used by:
   stable_deref_trait 1.2.1 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -14938,7 +15199,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 225  sha256 ea084a2373ebc1f0902c09266e7bf25a05ab3814c1805bb017ffa7308f90c061
+TEXT 230  sha256 ea084a2373ebc1f0902c09266e7bf25a05ab3814c1805bb017ffa7308f90c061
 Used by:
   static_assertions 1.1.0 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -14965,7 +15226,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 226  sha256 3085885678bb161f6c472bbd331f66a2550b555eb76128f7f8247779128199c0
+TEXT 231  sha256 3085885678bb161f6c472bbd331f66a2550b555eb76128f7f8247779128199c0
 Used by:
   strict-num 0.1.1 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -14990,7 +15251,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ========================================================================
-TEXT 227  sha256 122dadfc2eb4de0f4bafcd9eb4e7502cfe338a7965ebd1d18708cc5050f43f76
+TEXT 232  sha256 122dadfc2eb4de0f4bafcd9eb4e7502cfe338a7965ebd1d18708cc5050f43f76
 Used by:
   swash 0.2.10 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -15021,7 +15282,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 228  sha256 5cc390ab5e5e6507f467368cbab1297552d64bfd863f4b496c7928508bcfefd8
+TEXT 233  sha256 5cc390ab5e5e6507f467368cbab1297552d64bfd863f4b496c7928508bcfefd8
 Used by:
   sys-locale 0.3.2 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -15048,7 +15309,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 229  sha256 2d9146d8ad3f044cc003a4ec49b29965604ac55a210a69acea692d83b8659969
+TEXT 234  sha256 2d9146d8ad3f044cc003a4ec49b29965604ac55a210a69acea692d83b8659969
 Used by:
   system-memory 0.2.1 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -15075,7 +15336,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 230  sha256 6cfe51b21bd30814a17d34967ae9372bd7ec3ea043afafbf2f0ec0fc6371d7a1
+TEXT 235  sha256 6cfe51b21bd30814a17d34967ae9372bd7ec3ea043afafbf2f0ec0fc6371d7a1
 Used by:
   target-features 0.1.6 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -15088,7 +15349,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 231  sha256 8b427f5bc501764575e52ba4f9d95673cf8f6d80a86d0d06599852e1a9a20a36
+TEXT 236  sha256 8b427f5bc501764575e52ba4f9d95673cf8f6d80a86d0d06599852e1a9a20a36
 Used by:
   tempfile 3.27.0 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -15119,7 +15380,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 232  sha256 20c097d0de27e2adc179140a3d542091951a030699c7e1c78655f2a2d08d4e3e
+TEXT 237  sha256 20c097d0de27e2adc179140a3d542091951a030699c7e1c78655f2a2d08d4e3e
 Used by:
   tiff 0.11.3 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -15146,10 +15407,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 233  sha256 6d41e05f1d54fe726997cb0334ec539f1dff50600b1d5d90462ec2b392770ced
+TEXT 238  sha256 6d41e05f1d54fe726997cb0334ec539f1dff50600b1d5d90462ec2b392770ced
 Used by:
-  tiny-skia 0.11.4 (LICENSE; packaged in the crate)
-  tiny-skia-path 0.11.4 (LICENSE; packaged in the crate)
+  tiny-skia 0.11.4 (LICENSE; packaged in the crate; reviewed, kept as the crate's own text)
+  tiny-skia-path 0.11.4 (LICENSE; packaged in the crate; reviewed, kept as the crate's own text)
 ------------------------------------------------------------------------
 Copyright (c) 2011 Google Inc. All rights reserved.
 Copyright (c) 2020 Yevhenii Reizner All rights reserved.
@@ -15183,7 +15444,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-TEXT 234  sha256 62be8c740f627b009220443514d0069535e5e9a8384f61c24557d6e32fa4cfd0
+TEXT 239  sha256 62be8c740f627b009220443514d0069535e5e9a8384f61c24557d6e32fa4cfd0
 Used by:
   tiny-xlib 0.2.5 (LICENSE-MIT.md; packaged in the crate)
 ------------------------------------------------------------------------
@@ -15210,7 +15471,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 235  sha256 03aa2a4f2faa56793fed1045211ffbc8a70fe72ca346a5036489f800819bda10
+TEXT 240  sha256 03aa2a4f2faa56793fed1045211ffbc8a70fe72ca346a5036489f800819bda10
 Used by:
   tiny-xlib 0.2.5 (LICENSE-ZLIB.md; packaged in the crate)
 ------------------------------------------------------------------------
@@ -15227,7 +15488,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 
 ========================================================================
-TEXT 236  sha256 fd80a26fbb3f644af1fa994134446702932968519797227e07a1368dea80f0bc
+TEXT 241  sha256 fd80a26fbb3f644af1fa994134446702932968519797227e07a1368dea80f0bc
 Used by:
   tinyvec 1.13.3 (LICENSE-MIT.md; packaged in the crate)
 ------------------------------------------------------------------------
@@ -15238,7 +15499,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 237  sha256 249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe
+TEXT 242  sha256 249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe
 Used by:
   toml_datetime 1.1.2+spec-1.1.0 (LICENSE-APACHE; packaged in the crate)
   toml_edit 0.25.17+spec-1.1.0 (LICENSE-APACHE; packaged in the crate)
@@ -15447,7 +15708,7 @@ Used by:
    limitations under the License.
 
 ========================================================================
-TEXT 238  sha256 898b1ae9821e98daf8964c8d6c7f61641f5f5aa78ad500020771c0939ee0dea1
+TEXT 243  sha256 898b1ae9821e98daf8964c8d6c7f61641f5f5aa78ad500020771c0939ee0dea1
 Used by:
   tracing 0.1.44 (LICENSE; packaged in the crate)
   tracing-attributes 0.1.31 (LICENSE; packaged in the crate)
@@ -15480,7 +15741,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 239  sha256 f3c9fe731c701ed77fd5fbaac573872af04dc5869385eb9bd5e3c73c42713814
+TEXT 244  sha256 f3c9fe731c701ed77fd5fbaac573872af04dc5869385eb9bd5e3c73c42713814
 Used by:
   ttf-parser 0.25.1 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -15505,7 +15766,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ========================================================================
-TEXT 240  sha256 27ebda9d51f0a56b7e281ccd8230a27236dcb51c05f64b07869ecf6e965d68b0
+TEXT 245  sha256 27ebda9d51f0a56b7e281ccd8230a27236dcb51c05f64b07869ecf6e965d68b0
 Used by:
   uds_windows 1.2.1 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -15532,7 +15793,7 @@ Used by:
     SOFTWARE
 
 ========================================================================
-TEXT 241  sha256 edb20b474f6cbd4f4db066b54a9e0f687d0009d309412a63431189b59b8e2a07
+TEXT 246  sha256 edb20b474f6cbd4f4db066b54a9e0f687d0009d309412a63431189b59b8e2a07
 Used by:
   unicode-bidi 0.3.18 (COPYRIGHT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -15546,7 +15807,7 @@ carrying such notice may not be copied, modified, or distributed except
 according to those terms.
 
 ========================================================================
-TEXT 242  sha256 f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1
+TEXT 247  sha256 f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1
 Used by:
   unicode-ident 1.0.27 (LICENSE-UNICODE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -15591,7 +15852,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
 ========================================================================
-TEXT 243  sha256 7cbb56d1b5d83d735056b363ab20958524120afafc4ad8206e6be98cdec5d737
+TEXT 248  sha256 7cbb56d1b5d83d735056b363ab20958524120afafc4ad8206e6be98cdec5d737
 Used by:
   unicode-script 0.5.8 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -15798,7 +16059,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 244  sha256 7ad3ea8ca3caf894db98c3f31d5d4949173ffa93c883ef19a9e529ad48960f8c
+TEXT 249  sha256 7ad3ea8ca3caf894db98c3f31d5d4949173ffa93c883ef19a9e529ad48960f8c
 Used by:
   unicode-script 0.5.8 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -15831,7 +16092,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 245  sha256 23860c2a7b5d96b21569afedf033469bab9fe14a1b24a35068b8641c578ce24d
+TEXT 250  sha256 23860c2a7b5d96b21569afedf033469bab9fe14a1b24a35068b8641c578ce24d
 Used by:
   unicode-segmentation 1.13.3 (COPYRIGHT; packaged in the crate)
   unicode-width 0.2.2 (COPYRIGHT; packaged in the crate)
@@ -15845,7 +16106,7 @@ notice may not be copied, modified, or distributed except
 according to those terms.
 
 ========================================================================
-TEXT 246  sha256 436bc5a105d8e57dcd8778730f3754f7bf39c14d2f530e4cde4bd2d17a83ec3d
+TEXT 251  sha256 436bc5a105d8e57dcd8778730f3754f7bf39c14d2f530e4cde4bd2d17a83ec3d
 Used by:
   uuid 1.28.0 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -15877,7 +16138,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 247  sha256 02b80951ce6c1dd25d7278977222a91b2f61a883ca272b0238c52a60a03ae90a
+TEXT 252  sha256 02b80951ce6c1dd25d7278977222a91b2f61a883ca272b0238c52a60a03ae90a
 Used by:
   v_frame 0.3.9 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -15908,7 +16169,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-TEXT 248  sha256 60c93a31f490375aadf64098b75f10715010379541021e00261045d7800611d3
+TEXT 253  sha256 60c93a31f490375aadf64098b75f10715010379541021e00261045d7800611d3
 Used by:
   vcpkg 0.2.15 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -16116,7 +16377,7 @@ limitations under the License.
 
 
 ========================================================================
-TEXT 249  sha256 016d20f335060a70e79d9fcf8dfaa6201114d65d592211f4bdfb8ae9ca2bc1dc
+TEXT 254  sha256 016d20f335060a70e79d9fcf8dfaa6201114d65d592211f4bdfb8ae9ca2bc1dc
 Used by:
   vcpkg 0.2.15 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -16148,7 +16409,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 ========================================================================
-TEXT 250  sha256 b7e650f3fce5c53249d1cdc608b54df156a97edd636cf9d23498d0cfe7aec63e
+TEXT 255  sha256 b7e650f3fce5c53249d1cdc608b54df156a97edd636cf9d23498d0cfe7aec63e
 Used by:
   version_check 0.9.5 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -16173,7 +16434,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 251  sha256 1cb6f4dee8c649f175736380495f0af0c753c87f22d50931692968bb24bf2161
+TEXT 256  sha256 1cb6f4dee8c649f175736380495f0af0c753c87f22d50931692968bb24bf2161
 Used by:
   wayland-backend 0.3.17 (LICENSE.txt; packaged in the crate)
   wayland-client 0.31.15 (LICENSE.txt; packaged in the crate)
@@ -16207,7 +16468,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ========================================================================
-TEXT 252  sha256 54a744942eb3fa63a74d8d359989ed6962c04f3f10ff20cfa08ff8aa7efbe4e6
+TEXT 257  sha256 54a744942eb3fa63a74d8d359989ed6962c04f3f10ff20cfa08ff8aa7efbe4e6
 Used by:
   web-time 1.1.0 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -16414,7 +16675,7 @@ Used by:
    limitations under the License.
 
 ========================================================================
-TEXT 253  sha256 f428305bbf2e70fbd807af0f3c7ac1b7acfb95311640f451e9d2e48db6d7e96b
+TEXT 258  sha256 f428305bbf2e70fbd807af0f3c7ac1b7acfb95311640f451e9d2e48db6d7e96b
 Used by:
   web-time 1.1.0 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -16441,7 +16702,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 254  sha256 573f5227db835cd30bbdd3aed3f82615f80119a4d5c82b4daf642dbfe2b6afde
+TEXT 259  sha256 573f5227db835cd30bbdd3aed3f82615f80119a4d5c82b4daf642dbfe2b6afde
 Used by:
   weezl 0.1.12 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -16468,7 +16729,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 255  sha256 7faec985f3e9b1c4a1df646bfedc304ba67e409447f7ab7f4f591f68708d85dc
+TEXT 260  sha256 7faec985f3e9b1c4a1df646bfedc304ba67e409447f7ab7f4f591f68708d85dc
 Used by:
   window_clipboard 0.5.1 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -16492,7 +16753,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 256  sha256 c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b
+TEXT 261  sha256 c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b
 Used by:
   windows 0.58.0 (license-apache-2.0; packaged in the crate)
   windows 0.62.2 (license-apache-2.0; packaged in the crate)
@@ -16721,7 +16982,7 @@ Used by:
    limitations under the License.
 
 ========================================================================
-TEXT 257  sha256 c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383
+TEXT 262  sha256 c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383
 Used by:
   windows 0.58.0 (license-mit; packaged in the crate)
   windows 0.62.2 (license-mit; packaged in the crate)
@@ -16770,7 +17031,7 @@ Used by:
     SOFTWARE
 
 ========================================================================
-TEXT 258  sha256 cb5aedb296c5246d1f22e9099f925a65146f9f0d6b4eebba97fd27a6cdbbab2d
+TEXT 263  sha256 cb5aedb296c5246d1f22e9099f925a65146f9f0d6b4eebba97fd27a6cdbbab2d
 Used by:
   winnow 0.7.15 (LICENSE-MIT; packaged in the crate)
   winnow 1.0.4 (LICENSE-MIT; packaged in the crate)
@@ -16795,7 +17056,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 259  sha256 a72561f47c1f665535930f606739d9098a6186802d5e2e8ec491faf00f4add5b
+TEXT 264  sha256 a72561f47c1f665535930f606739d9098a6186802d5e2e8ec491faf00f4add5b
 Used by:
   x11rb 0.13.2 (LICENSE-MIT; packaged in the crate)
   x11rb-protocol 0.13.2 (LICENSE-MIT; packaged in the crate)
@@ -16827,7 +17088,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 260  sha256 31dc8e96da19f1bb02bb4b6cd18d35c50287fa778c4722efd349ae2f2d5938be
+TEXT 265  sha256 31dc8e96da19f1bb02bb4b6cd18d35c50287fa778c4722efd349ae2f2d5938be
 Used by:
   xcursor 0.3.11 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -16854,7 +17115,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 261  sha256 d1459611105ccc285fd21dec180864b33490d946150356599bd3105e40705861
+TEXT 266  sha256 d1459611105ccc285fd21dec180864b33490d946150356599bd3105e40705861
 Used by:
   xkbcommon-dl 0.4.2 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -16881,7 +17142,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 262  sha256 d4aca2f5936fa638b062f0585df37eec086ca8620d437b2d6be2c95f01199d1a
+TEXT 267  sha256 d4aca2f5936fa638b062f0585df37eec086ca8620d437b2d6be2c95f01199d1a
 Used by:
   xkeysym 0.2.1 (LICENSE-APACHE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -17089,7 +17350,7 @@ Used by:
    limitations under the License.
 
 ========================================================================
-TEXT 263  sha256 875e64a5df9f892ebd29c71ad0b58a765b5789d7e9142aa70ec07fae74a67686
+TEXT 268  sha256 875e64a5df9f892ebd29c71ad0b58a765b5789d7e9142aa70ec07fae74a67686
 Used by:
   xkeysym 0.2.1 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -17114,7 +17375,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 264  sha256 319736510aa7dbd6f49546f6ee57c787dbe2c7dfa0507dfbd543375f86a4416d
+TEXT 269  sha256 319736510aa7dbd6f49546f6ee57c787dbe2c7dfa0507dfbd543375f86a4416d
 Used by:
   xkeysym 0.2.1 (LICENSE-ZLIB; packaged in the crate)
 ------------------------------------------------------------------------
@@ -17131,7 +17392,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 
 ========================================================================
-TEXT 265  sha256 0dc18d924dc0a5f41172a393012843a5eaaef338e795b3645da9cc3b6068220b
+TEXT 270  sha256 0dc18d924dc0a5f41172a393012843a5eaaef338e795b3645da9cc3b6068220b
 Used by:
   xml-rs 0.8.29 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -17158,7 +17419,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 266  sha256 1327309babc5f34582ae4731b9022c75ff6fa9903eb17cfd113f4abae95b898b
+TEXT 271  sha256 1327309babc5f34582ae4731b9022c75ff6fa9903eb17cfd113f4abae95b898b
 Used by:
   y4m 0.8.0 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -17186,7 +17447,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 267  sha256 7cfd738c53d61c79f07e348f622bf7707c9084237054d37fbe07788a75f5881c
+TEXT 272  sha256 7cfd738c53d61c79f07e348f622bf7707c9084237054d37fbe07788a75f5881c
 Used by:
   yazi 0.2.1 (LICENSE-APACHE; packaged in the crate)
   zeno 0.3.3 (LICENSE-APACHE; packaged in the crate)
@@ -17394,7 +17655,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-TEXT 268  sha256 df62e3ef3f207c91073fedd78b4156a278681d0dd3f942379242c62c6a71a3ec
+TEXT 273  sha256 df62e3ef3f207c91073fedd78b4156a278681d0dd3f942379242c62c6a71a3ec
 Used by:
   yazi 0.2.1 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -17419,7 +17680,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ========================================================================
-TEXT 269  sha256 260e4ff3fc493695880c90774283eb1e3d018f898fabe655bbd52dd2cbd2fcad
+TEXT 274  sha256 260e4ff3fc493695880c90774283eb1e3d018f898fabe655bbd52dd2cbd2fcad
 Used by:
   zbus 5.19.0 (LICENSE; packaged in the crate)
   zbus_macros 5.19.0 (LICENSE; packaged in the crate)
@@ -17454,7 +17715,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 270  sha256 59871bb1612f8a0569655c10b995636827eceab42c6578cebdc45ad2922e0142
+TEXT 275  sha256 59871bb1612f8a0569655c10b995636827eceab42c6578cebdc45ad2922e0142
 Used by:
   zcheapstr 1.1.0 (LICENSE; packaged in the crate)
 ------------------------------------------------------------------------
@@ -17485,7 +17746,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 271  sha256 34dff8202d63e6df022f4f0ce88dab24f254c35ee0d5958b74dcf74d9eae21cc
+TEXT 276  sha256 34dff8202d63e6df022f4f0ce88dab24f254c35ee0d5958b74dcf74d9eae21cc
 Used by:
   zeno 0.3.3 (LICENSE-MIT; packaged in the crate)
 ------------------------------------------------------------------------
@@ -17516,7 +17777,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 272  sha256 9d185ac6703c4b0453974c0d85e9eee43e6941009296bb1f5eb0b54e2329e9f3
+TEXT 277  sha256 9d185ac6703c4b0453974c0d85e9eee43e6941009296bb1f5eb0b54e2329e9f3
 Used by:
   zerocopy 0.8.63 (LICENSE-APACHE; packaged in the crate)
   zerocopy-derive 0.8.63 (LICENSE-APACHE; packaged in the crate)
@@ -17724,7 +17985,7 @@ Used by:
    limitations under the License.
 
 ========================================================================
-TEXT 273  sha256 83c1763356e822adde0a2cae748d938a73fdc263849ccff6b27776dff213bd32
+TEXT 278  sha256 83c1763356e822adde0a2cae748d938a73fdc263849ccff6b27776dff213bd32
 Used by:
   zerocopy 0.8.63 (LICENSE-BSD; packaged in the crate)
   zerocopy-derive 0.8.63 (LICENSE-BSD; packaged in the crate)
@@ -17755,7 +18016,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-TEXT 274  sha256 1a2f5c12ddc934d58956aa5dbdd3255fe55fd957633ab7d0d39e4f0daa73f7df
+TEXT 279  sha256 1a2f5c12ddc934d58956aa5dbdd3255fe55fd957633ab7d0d39e4f0daa73f7df
 Used by:
   zerocopy 0.8.63 (LICENSE-MIT; packaged in the crate)
   zerocopy-derive 0.8.63 (LICENSE-MIT; packaged in the crate)
@@ -17787,7 +18048,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-TEXT 275  sha256 d30047bca3b516639339a3c279bb84c3483124fb5a9dafe3c75056a85090e745
+TEXT 280  sha256 d30047bca3b516639339a3c279bb84c3483124fb5a9dafe3c75056a85090e745
 Used by:
   zune-core 0.5.3 (LICENSE-MIT; packaged in the crate)
   zune-jpeg 0.5.15 (LICENSE-MIT; packaged in the crate)
@@ -17815,7 +18076,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-TEXT 276  sha256 d201d14804d3bcd3b944147173175e4abfbd838b7c8069b6bd3452496bf13e6c
+TEXT 281  sha256 d201d14804d3bcd3b944147173175e4abfbd838b7c8069b6bd3452496bf13e6c
 Used by:
   zune-core 0.5.3 (LICENSE-ZLIB; packaged in the crate)
   zune-jpeg 0.5.15 (LICENSE-ZLIB; packaged in the crate)
@@ -17841,7 +18102,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ========================================================================
-TEXT 277  sha256 7fa429541e55b1509909e058f2d21a37467e4958ec713b357f6e0cf9dc4ee352
+TEXT 282  sha256 7fa429541e55b1509909e058f2d21a37467e4958ec713b357f6e0cf9dc4ee352
 Used by:
   zune-inflate 0.2.54 (LICENSE-ZLIB; upstream etemesi254/zune-image at published commit 69502ce83fdf)
 ------------------------------------------------------------------------
@@ -17862,7 +18123,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ========================================================================
-TEXT 278  sha256 e870d7fd7819a9f0453c62798cb52ae95d148a8c91dc2de1d983f997143c72de
+TEXT 283  sha256 e870d7fd7819a9f0453c62798cb52ae95d148a8c91dc2de1d983f997143c72de
 Used by:
   zune-inflate 0.2.54 (LICENSE.md; upstream etemesi254/zune-image at published commit 69502ce83fdf)
 ------------------------------------------------------------------------
