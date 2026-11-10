@@ -20,6 +20,14 @@ fi
 target="${CARGO_TARGET_DIR:-$root/target}"
 out="$target/$profile"
 
+# Static C runtime on the Windows MSVC target only (F2, WI-31). Without it both
+# executables import VCRUNTIME140.dll, which the MSI does not ship, and the release
+# smoke fails S02. Cargo reads this variable as the rustflags of the
+# x86_64-pc-windows-msvc target alone, so macOS and Linux builds get no flag from it.
+# A RUSTFLAGS variable in the environment replaces it, so leave RUSTFLAGS unset for
+# a release build. A bare `cargo build` outside this script stays dynamic.
+export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
+
 cargo build --manifest-path "$root/Cargo.toml" ${flags[@]+"${flags[@]}"} -p fotella-app
 cargo build --manifest-path "$root/Cargo.toml" ${flags[@]+"${flags[@]}"} \
     -p fotella-image --features rawler --bin fotella-raw-worker
