@@ -11,8 +11,11 @@
 //! [`OutputSurface::retry_unknown`], which needs the dialog's proof.
 //!
 //! Journal file `output-journal.fojl`: the 8 byte header `FOTOUTJ` + version,
-//! then frames from `fotella_catalog::import::frame_payload` (u32 LE length,
-//! payload, 16 byte BLAKE3 check). A frame is torn only when the file ends
+//! then frames (u32 LE length, payload, 16 byte BLAKE3 check). The framing,
+//! the check and the rules below live in `fotella_core::journal::Journal`,
+//! which this module uses over its own [`Record`] payload. One writer holds
+//! `output-journal.fojl.lock` for the life of the worker: a second worker over
+//! the same directory is refused and changes nothing. A frame is torn only when the file ends
 //! before the length its header gives: that frame never happened, its bytes
 //! are copied to `<name>.torn-<seconds>`, and the file is truncated once
 //! before the first append of a session. A frame that fits and fails its
@@ -27,8 +30,8 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, VecDeque};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::num::NonZeroU32;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -36,16 +39,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fotella_catalog::import::{frame_payload, CHECK_LEN};
 use fotella_core::durable::{
-    file_key, flush_file, stat_source, sweep_output_stages, sync_dir, Durability,
-    PublishCheckpoint, PublishFault, SourceStat, UncachedReader, PUBLISH_SCRATCH_BYTES,
+    file_key, stat_source, sweep_output_stages, Durability, PublishCheckpoint, PublishFault,
+    SourceStat, UncachedReader, PUBLISH_SCRATCH_BYTES,
 };
+use fotella_core::journal::{CorruptKind, JournalCorrupt, JournalRecord};
 use fotella_core::output::{OutputJobId, OutputJobState, OutputProgress};
 use fotella_core::platform_capability::{
     CapabilityReport, CapabilityStatus, PrintOutcome, PrintSpool,
 };
-use fotella_core::{rename_no_replace, CancelToken, MemoryGovernor, MemoryKind};
+use fotella_core::{CancelToken, MemoryGovernor, MemoryKind};
 use fotella_image::{probe_source_file, DeclaredColour, SourceColour, SourceFamily};
 use fotella_print::collage::layout_collage;
 use fotella_print::layout::{
@@ -71,11 +74,6 @@ const SPOOL_FAILED: &str = "spool_failed";
 pub const JOURNAL_FILE: &str = "output-journal.fojl";
 /// Where spool artifacts live, under the journal directory.
 pub const ARTIFACT_DIR: &str = "output-artifacts";
-
-const JOURNAL_MAGIC: &[u8; 7] = b"FOTOUTJ";
-const JOURNAL_VERSION: u8 = 1;
-const HEADER_LEN: usize = 8;
-const MAX_RECORD: usize = 1 << 20;
 
 const SUBMIT_DEADLINE: Duration = Duration::from_secs(60);
 const LOOKUP_DEADLINE: Duration = Duration::from_secs(15);
@@ -105,15 +103,7 @@ pub trait OutputHook: Send + Sync {
 
 /// Test seam: how a journal append fails.
 #[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum JournalFault {
-    /// Half the frame reaches the file, then the write fails.
-    ShortWrite,
-    /// The whole frame reaches the file, then the sync fails.
-    SyncFails,
-    /// A short write whose repair fails too.
-    RepairFails,
-}
+pub use fotella_core::journal::AppendFault as JournalFault;
 
 /// The spool route that takes bands rather than a file (`spool/windows.rs`).
 /// Generic over nothing, so a fake `Gdi` runs it on every OS.
@@ -363,176 +353,16 @@ fn decode(payload: &[u8]) -> Option<Record> {
     c.0.is_empty().then_some(record)
 }
 
-/// What made a journal corrupt rather than torn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CorruptKind {
-    /// A frame whose length fits in the file failed its check.
-    ChecksumMismatch,
-    /// Fewer than four bytes follow the last whole frame, so no length can be
-    /// read.
-    ShortHeader,
-}
+impl JournalRecord for Record {
+    const LABEL: &'static str = "output journal";
 
-/// A journal that is damaged, not torn. `at` is the byte offset of the frame
-/// that does not read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct JournalCorrupt {
-    pub at: u64,
-    pub kind: CorruptKind,
-}
-
-/// A journal's bytes, read.
-#[derive(Debug, PartialEq, Eq)]
-enum Parsed {
-    /// Every frame checks. `valid_len` ends the last whole frame; anything
-    /// after it is a torn append.
-    Clean { records: Vec<Record>, valid_len: u64 },
-    /// A frame fails its check, or a frame header is short. `records` holds
-    /// every frame that still checks, before and after the bad one.
-    Corrupt {
-        records: Vec<Record>,
-        corrupt: JournalCorrupt,
-    },
-}
-
-/// The length field of the frame at the start of `rest`, if four bytes are
-/// there.
-fn frame_len_field(rest: &[u8]) -> Option<usize> {
-    let field: [u8; 4] = rest.get(..4)?.try_into().ok()?;
-    Some(u32::from_le_bytes(field) as usize)
-}
-
-/// The frames after a corrupt one that still check. Stops at the first frame
-/// that does not, since its length cannot be trusted to find the next.
-fn salvage_after(bytes: &[u8], mut at: usize, records: &mut Vec<Record>) {
-    while let Some(len) = bytes.get(at..).and_then(frame_len_field) {
-        if len > MAX_RECORD {
-            return;
-        }
-        let frame_len = 4 + len + CHECK_LEN;
-        let Some(frame) = bytes.get(at..at + frame_len) else {
-            return;
-        };
-        let payload = &frame[4..4 + len];
-        if frame_payload(payload) != frame {
-            return;
-        }
-        let Some(record) = decode(payload) else {
-            return;
-        };
-        records.push(record);
-        at += frame_len;
+    fn encode(&self) -> Vec<u8> {
+        encode(self)
     }
-}
 
-/// The records of a journal's bytes. A frame is torn only when the file ends
-/// before the length its header gives. A frame that fits and does not check
-/// is corrupt, last or not.
-fn parse_journal(bytes: &[u8]) -> Result<Parsed, String> {
-    if bytes.len() < HEADER_LEN {
-        // A torn creation. Only a prefix of the header can be here.
-        let mut full = JOURNAL_MAGIC.to_vec();
-        full.push(JOURNAL_VERSION);
-        if !full.starts_with(bytes) {
-            return Err("the output journal has a bad header".into());
-        }
-        return Ok(Parsed::Clean {
-            records: Vec::new(),
-            valid_len: 0,
-        });
+    fn decode(payload: &[u8]) -> Option<Self> {
+        decode(payload)
     }
-    if &bytes[..7] != JOURNAL_MAGIC {
-        return Err("this file is not an output journal".into());
-    }
-    if bytes[7] != JOURNAL_VERSION {
-        return Err(format!(
-            "the output journal has version {}, this build reads {JOURNAL_VERSION}",
-            bytes[7]
-        ));
-    }
-    let mut at = HEADER_LEN;
-    let mut records = Vec::new();
-    while at < bytes.len() {
-        let rest = &bytes[at..];
-        let Some(len) = frame_len_field(rest) else {
-            return Ok(Parsed::Corrupt {
-                records,
-                corrupt: JournalCorrupt {
-                    at: at as u64,
-                    kind: CorruptKind::ShortHeader,
-                },
-            });
-        };
-        if len > MAX_RECORD {
-            return Err(format!("the output journal is corrupt at byte {at}"));
-        }
-        let frame_len = 4 + len + CHECK_LEN;
-        if rest.len() < frame_len {
-            break; // Torn body.
-        }
-        let frame = &rest[..frame_len];
-        let payload = &frame[4..4 + len];
-        if frame_payload(payload) != frame {
-            salvage_after(bytes, at + frame_len, &mut records);
-            return Ok(Parsed::Corrupt {
-                records,
-                corrupt: JournalCorrupt {
-                    at: at as u64,
-                    kind: CorruptKind::ChecksumMismatch,
-                },
-            });
-        }
-        let record = decode(payload)
-            .ok_or_else(|| format!("the output journal has a bad record at byte {at}"))?;
-        records.push(record);
-        at += frame_len;
-    }
-    Ok(Parsed::Clean {
-        records,
-        valid_len: at as u64,
-    })
-}
-
-/// `<file name>.<tag>-<unix seconds>` beside `path`, with a counter when that
-/// name is taken, so nothing already kept is replaced.
-fn kept_path(path: &Path, tag: &str) -> PathBuf {
-    let name = path
-        .file_name()
-        .map_or_else(|| JOURNAL_FILE.to_owned(), |n| n.to_string_lossy().into_owned());
-    let stem = format!("{name}.{tag}-{}", now_secs());
-    let mut candidate = path.with_file_name(&stem);
-    let mut n = 1u32;
-    while candidate.symlink_metadata().is_ok() {
-        candidate = path.with_file_name(format!("{stem}-{n}"));
-        n += 1;
-    }
-    candidate
-}
-
-/// Copy the bytes after `from` to a new `.torn-<seconds>` file and sync it,
-/// so a truncation never drops bytes that no one can read again. A length
-/// field with a flipped bit looks the same as a torn append, and this copy is
-/// what keeps that case recoverable.
-fn keep_torn_tail(path: &Path, from: u64) -> io::Result<PathBuf> {
-    let bytes = fs::read(path)?;
-    let tail = bytes.get(from as usize..).unwrap_or_default();
-    let kept = kept_path(path, "torn");
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&kept)?;
-    file.write_all(tail)?;
-    flush_file(&file)?;
-    if let Some(parent) = path.parent() {
-        sync_dir(parent)?;
-    }
-    Ok(kept)
-}
-
-/// Cut the file to `len` and sync. This takes its own handle because an append
-/// handle on Windows has no `FILE_WRITE_DATA`, so `SetEndOfFile` on it is
-/// denied. An append handle already open still lands at the new end.
-fn truncate_to(path: &Path, len: u64) -> io::Result<()> {
-    let file = OpenOptions::new().write(true).open(path)?;
-    file.set_len(len)?;
-    flush_file(&file)
 }
 
 /// The one library-visible notice a corrupt journal leaves for this session.
@@ -566,195 +396,85 @@ impl JournalNotice {
     }
 }
 
-struct AppendFailure {
-    error: io::Error,
-    /// The file could not go back to its valid length.
-    unrepaired: Option<io::Error>,
-}
+/// The output journal: the shared [`fotella_core::journal::Journal`] over
+/// [`Record`].
+type Journal = fotella_core::journal::Journal<Record>;
 
-struct Journal {
-    path: PathBuf,
-    file: Option<File>,
-    valid_len: u64,
-}
-
-impl Journal {
-    /// The journal under `dir` and its records. A corrupt journal is renamed
-    /// to `<name>.corrupt-<seconds>`, never deleted or truncated, and a fresh
-    /// journal takes its place; the records that still check come back with
-    /// the [`JournalNotice`]. If the rename fails, the journal is refused and
-    /// left as it is.
-    fn open(dir: &Path) -> Result<(Journal, Vec<Record>, Option<JournalNotice>), String> {
-        let path = dir.join(JOURNAL_FILE);
-        let parsed = match fs::read(&path) {
-            Ok(bytes) => parse_journal(&bytes)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Parsed::Clean {
-                records: Vec::new(),
-                valid_len: 0,
-            },
-            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
-        };
-        let (records, valid_len, notice) = match parsed {
-            Parsed::Clean { records, valid_len } => (records, valid_len, None),
-            Parsed::Corrupt { records, corrupt } => {
-                let preserved = kept_path(&path, "corrupt");
-                rename_no_replace(&path, &preserved)
-                    .and_then(|()| sync_dir(dir))
-                    .map_err(|e| {
-                        format!(
-                            "the output journal is corrupt at byte {} and could not be set \
-                             aside: {e}",
-                            corrupt.at
-                        )
-                    })?;
-                let notice = JournalNotice::new(corrupt, preserved);
-                let mut fresh = Journal {
-                    path,
-                    file: None,
-                    valid_len: 0,
-                };
-                let records = fresh.carry_forward(records, &notice).map_err(|e| {
-                    format!(
-                        "the output journal was corrupt and is kept at {}, but the new journal \
-                         could not be written: {e}",
-                        notice.preserved.display()
-                    )
-                })?;
-                return Ok((fresh, records, Some(notice)));
-            }
-        };
-        Ok((
-            Journal {
-                path,
-                file: None,
-                valid_len,
-            },
-            records,
-            notice,
-        ))
-    }
-
-    /// Write the records that still check into this fresh journal, and mark
-    /// every job they leave unresolved as outcome unknown, journal preserved,
-    /// so the jobs stay listed after a restart. Returns what was written.
-    fn carry_forward(
-        &mut self,
-        salvaged: Vec<Record>,
-        notice: &JournalNotice,
-    ) -> io::Result<Vec<Record>> {
-        let mut last: BTreeMap<u64, Option<&Resolution>> = BTreeMap::new();
-        for record in &salvaged {
-            if let Record::Intent(i) = record {
-                last.insert(i.id, None);
-            }
-        }
-        for record in &salvaged {
-            if let Record::Outcome { id, resolution, .. } = record {
-                if let Some(slot) = last.get_mut(id) {
-                    *slot = Some(resolution);
-                }
-            }
-        }
-        let reason = format!(
-            "outcome unknown, journal preserved at {}",
+/// The journal under `dir` and its records. Takes the journal's lock first (a
+/// second opener is refused with the `JournalBusy` text and changes nothing).
+/// A corrupt journal is set aside by the shared type, never deleted or
+/// truncated, and the jobs it leaves unresolved are written into the fresh
+/// journal as outcome unknown, journal preserved.
+fn open_journal(dir: &Path) -> Result<(Journal, Vec<Record>, Option<JournalNotice>), String> {
+    let path = dir.join(JOURNAL_FILE);
+    let opened = Journal::open_for_append(&path).map_err(|e| e.to_string())?;
+    let Some(salvaged) = opened.corrupt else {
+        return Ok((opened.journal, opened.records, None));
+    };
+    let notice = JournalNotice::new(salvaged.corrupt, salvaged.preserved);
+    let mut fresh = opened.journal;
+    let records = carry_forward(&mut fresh, opened.records, &notice).map_err(|e| {
+        format!(
+            "the output journal was corrupt and is kept at {}, but the new journal could not be \
+             written: {e}",
             notice.preserved.display()
-        );
-        let marks: Vec<Record> = last
-            .iter()
-            .filter(|(_, r)| matches!(r, None | Some(Resolution::Unknown { .. })))
-            .map(|(id, _)| Record::Outcome {
-                id: *id,
-                utc_secs: now_secs(),
-                resolution: Resolution::Unknown {
-                    reason: reason.clone(),
-                },
-            })
-            .collect();
-        let intents: Vec<u64> = last.keys().copied().collect();
-        drop(last);
-        // An outcome whose intent was the bad frame is dropped: a later job
-        // can take that id in the fresh journal, and must not inherit it.
-        let mut written: Vec<Record> = salvaged
-            .into_iter()
-            .filter(|r| match r {
-                Record::Intent(_) => true,
-                Record::Outcome { id, .. } => intents.contains(id),
-            })
-            .collect();
-        written.extend(marks);
-        for record in &written {
-            self.append(record, None).map_err(|f| f.error)?;
-        }
-        Ok(written)
-    }
+        )
+    })?;
+    Ok((fresh, records, Some(notice)))
+}
 
-    fn handle(&mut self) -> io::Result<&mut File> {
-        if self.file.is_none() {
-            let mut file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.path)?;
-            let on_disk = file.metadata()?.len();
-            // The one truncation: a torn tail found at open, before the first
-            // append of this session. The dropped bytes are copied out first.
-            if on_disk > self.valid_len {
-                keep_torn_tail(&self.path, self.valid_len)?;
-                truncate_to(&self.path, self.valid_len)?;
-            }
-            if self.valid_len == 0 {
-                let mut header = JOURNAL_MAGIC.to_vec();
-                header.push(JOURNAL_VERSION);
-                file.write_all(&header)?;
-                flush_file(&file)?;
-                if let Some(parent) = self.path.parent() {
-                    sync_dir(parent)?;
-                }
-                self.valid_len = HEADER_LEN as u64;
-            }
-            self.file = Some(file);
+/// Write the records that still check into the fresh journal, and mark every
+/// job they leave unresolved as outcome unknown, journal preserved, so the
+/// jobs stay listed after a restart. Returns what was written.
+fn carry_forward(
+    journal: &mut Journal,
+    salvaged: Vec<Record>,
+    notice: &JournalNotice,
+) -> io::Result<Vec<Record>> {
+    let mut last: BTreeMap<u64, Option<&Resolution>> = BTreeMap::new();
+    for record in &salvaged {
+        if let Record::Intent(i) = record {
+            last.insert(i.id, None);
         }
-        Ok(self.file.as_mut().expect("the handle was just opened"))
     }
-
-    /// One `write` and one sync. On failure the record counts as not written
-    /// and the file goes back to its valid length, because a later record
-    /// after leftover bytes would make the whole journal unreadable.
-    fn append(
-        &mut self,
-        record: &Record,
-        fault: Option<JournalFault>,
-    ) -> Result<(), AppendFailure> {
-        let frame = frame_payload(&encode(record));
-        // The first append writes the header, so the valid length is read after.
-        self.handle().map_err(|e| AppendFailure {
-            error: e,
-            unrepaired: None,
-        })?;
-        let valid_len = self.valid_len;
-        let path = self.path.clone();
-        let file = self.file.as_mut().expect("the handle was just opened");
-        let injected = || io::Error::other("injected journal fault");
-        let written = match fault {
-            Some(JournalFault::ShortWrite | JournalFault::RepairFails) => file
-                .write_all(&frame[..frame.len() / 2])
-                .and_then(|()| Err(injected())),
-            Some(JournalFault::SyncFails) => file.write_all(&frame).and_then(|()| Err(injected())),
-            None => file.write_all(&frame).and_then(|()| flush_file(file)),
-        };
-        if let Err(error) = written {
-            let repaired = if fault == Some(JournalFault::RepairFails) {
-                Err(injected())
-            } else {
-                truncate_to(&path, valid_len)
-            };
-            return Err(AppendFailure {
-                error,
-                unrepaired: repaired.err(),
-            });
+    for record in &salvaged {
+        if let Record::Outcome { id, resolution, .. } = record {
+            if let Some(slot) = last.get_mut(id) {
+                *slot = Some(resolution);
+            }
         }
-        self.valid_len += frame.len() as u64;
-        Ok(())
     }
+    let reason = format!(
+        "outcome unknown, journal preserved at {}",
+        notice.preserved.display()
+    );
+    let marks: Vec<Record> = last
+        .iter()
+        .filter(|(_, r)| matches!(r, None | Some(Resolution::Unknown { .. })))
+        .map(|(id, _)| Record::Outcome {
+            id: *id,
+            utc_secs: now_secs(),
+            resolution: Resolution::Unknown {
+                reason: reason.clone(),
+            },
+        })
+        .collect();
+    let intents: Vec<u64> = last.keys().copied().collect();
+    drop(last);
+    // An outcome whose intent was the bad frame is dropped: a later job
+    // can take that id in the fresh journal, and must not inherit it.
+    let mut written: Vec<Record> = salvaged
+        .into_iter()
+        .filter(|r| match r {
+            Record::Intent(_) => true,
+            Record::Outcome { id, .. } => intents.contains(id),
+        })
+        .collect();
+    written.extend(marks);
+    for record in &written {
+        journal.append(record, None).map_err(|f| f.error)?;
+    }
+    Ok(written)
 }
 
 // ------------------------------------------------------------------ the table
@@ -937,7 +657,7 @@ impl OutputWorker {
         let mut notice = None;
         let journal = fs::create_dir_all(&options.journal_dir)
             .map_err(|e| format!("cannot create {}: {e}", options.journal_dir.display()))
-            .and_then(|()| Journal::open(&options.journal_dir))
+            .and_then(|()| open_journal(&options.journal_dir))
             .map(|(journal, records, found)| {
                 restore(&mut table, &records, &artifact_dir);
                 notice = found;
@@ -993,6 +713,10 @@ impl Drop for OutputWorker {
     fn drop(&mut self) {
         self.inner.closed.store(true, Ordering::SeqCst);
         self.inner.wake.notify_all();
+        // Let go of the journal's lock now. The worker thread holds `Inner`
+        // until it notices `closed`, and a job in flight writes nothing
+        // further, so the next opener must not wait for the thread.
+        *lock(&self.inner.journal) = Err("the output worker was closed".to_owned());
     }
 }
 
@@ -2216,6 +1940,7 @@ impl OutputSurface for OutputWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fotella_core::journal::{parse_journal, Parsed, JOURNAL_MAGIC, JOURNAL_VERSION};
     use std::sync::atomic::AtomicUsize;
 
     /// A runner that counts submits and lookups. Lookup finds the job only
@@ -2296,7 +2021,7 @@ mod tests {
         let mut starts = Vec::new();
         for record in records {
             starts.push(bytes.len());
-            bytes.extend_from_slice(&frame_payload(&encode(record)));
+            bytes.extend_from_slice(&fotella_catalog::import::frame_payload(&encode(record)));
         }
         (bytes, starts)
     }
@@ -2333,7 +2058,7 @@ mod tests {
         let (mut bytes, starts) = journal_of(&[intent(1), acknowledged(1)]);
         // A byte inside the final record's payload: the frame is whole.
         bytes[starts[1] + 6] ^= 0x01;
-        match parse_journal(&bytes).unwrap() {
+        match parse_journal::<Record>(&bytes).unwrap() {
             Parsed::Corrupt { records, corrupt } => {
                 assert_eq!(
                     corrupt,
@@ -2358,7 +2083,10 @@ mod tests {
         assert_eq!(jobs[0].state, "unknown");
         match &jobs[0].outcome {
             Some(OutputOutcome::Unknown { reason, .. }) => {
-                assert!(reason.starts_with("outcome unknown, journal preserved"), "{reason}");
+                assert!(
+                    reason.starts_with("outcome unknown, journal preserved"),
+                    "{reason}"
+                );
             }
             other => panic!("{other:?}"),
         }
@@ -2375,7 +2103,7 @@ mod tests {
         // A length that promises more than the file holds.
         bytes.extend_from_slice(&[200, 0, 0, 0, 1, 2, 3]);
         assert_eq!(
-            parse_journal(&bytes).unwrap(),
+            parse_journal::<Record>(&bytes).unwrap(),
             Parsed::Clean {
                 records: vec![intent(1)],
                 valid_len: good.len() as u64,
@@ -2385,14 +2113,17 @@ mod tests {
         let dir = tempdir("torn");
         let path = dir.join(JOURNAL_FILE);
         fs::write(&path, &bytes).unwrap();
-        let (mut journal, records, notice) = Journal::open(&dir).unwrap();
+        let (mut journal, records, notice) = open_journal(&dir).unwrap();
         assert_eq!(records, vec![intent(1)]);
         assert!(notice.is_none());
         journal.append(&acknowledged(1), None).ok().unwrap();
         let after = fs::read(&path).unwrap();
         assert_eq!(&after[..good.len()], &good[..]);
         let (expect, _) = journal_of(&[intent(1), acknowledged(1)]);
-        assert_eq!(after, expect, "the torn tail is gone and the new record follows");
+        assert_eq!(
+            after, expect,
+            "the torn tail is gone and the new record follows"
+        );
         assert!(kept(&dir, "corrupt").is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2406,12 +2137,20 @@ mod tests {
         let dir = tempdir("torn-kept");
         let path = dir.join(JOURNAL_FILE);
         fs::write(&path, &bytes).unwrap();
-        let (mut journal, _, _) = Journal::open(&dir).unwrap();
-        journal.handle().unwrap();
-        assert_eq!(fs::read(&path).unwrap(), good, "truncated to the valid prefix");
+        let (mut journal, _, _) = open_journal(&dir).unwrap();
+        journal.prepare().unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            good,
+            "truncated to the valid prefix"
+        );
         let torn = kept(&dir, "torn");
         assert_eq!(torn.len(), 1, "{torn:?}");
-        assert_eq!(fs::read(&torn[0]).unwrap(), tail, "the dropped bytes are kept");
+        assert_eq!(
+            fs::read(&torn[0]).unwrap(),
+            tail,
+            "the dropped bytes are kept"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2422,7 +2161,7 @@ mod tests {
             let mut bytes = good.clone();
             bytes.extend(std::iter::repeat_n(0xAB, extra));
             assert_eq!(
-                parse_journal(&bytes).unwrap(),
+                parse_journal::<Record>(&bytes).unwrap(),
                 Parsed::Corrupt {
                     records: vec![intent(1)],
                     corrupt: JournalCorrupt {
@@ -2452,7 +2191,9 @@ mod tests {
         let notice = w.journal_notice().expect("one notice");
         assert_eq!(notice.preserved, corrupt[0]);
         assert_eq!(notice.corrupt.at, starts[1] as u64);
-        assert!(notice.message.contains("outcome unknown, journal preserved"));
+        assert!(notice
+            .message
+            .contains("outcome unknown, journal preserved"));
         // Job 1 is unknown. Job 2's intent was the bad frame, and its outcome
         // after the bad frame still checks, so it is resolved and not shown.
         let ids: Vec<u64> = w.jobs().iter().map(|j| j.id.0).collect();
@@ -2469,7 +2210,10 @@ mod tests {
         assert_eq!(jobs.iter().map(|j| j.id.0).collect::<Vec<_>>(), vec![1]);
         match &jobs[0].outcome {
             Some(OutputOutcome::Unknown { reason, .. }) => {
-                assert!(reason.starts_with("outcome unknown, journal preserved"), "{reason}");
+                assert!(
+                    reason.starts_with("outcome unknown, journal preserved"),
+                    "{reason}"
+                );
             }
             other => panic!("{other:?}"),
         }
@@ -2503,7 +2247,7 @@ mod tests {
         bytes[starts[1] + 10] ^= 0x80;
         let dir = tempdir("orphan");
         fs::write(dir.join(JOURNAL_FILE), &bytes).unwrap();
-        let (mut journal, records, notice) = Journal::open(&dir).unwrap();
+        let (mut journal, records, notice) = open_journal(&dir).unwrap();
         assert!(notice.is_some());
         assert!(
             !records
@@ -2519,6 +2263,40 @@ mod tests {
         ids.sort();
         assert_eq!(ids, vec![(1, "unknown"), (2, "unknown")]);
         drop(w);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_second_worker_over_one_journal_is_refused_and_truncates_nothing() {
+        let (good, _) = journal_of(&[intent(1)]);
+        let mut bytes = good.clone();
+        bytes.extend_from_slice(&[200, 0, 0, 0, 9]);
+        let dir = tempdir("busy");
+        let path = dir.join(JOURNAL_FILE);
+        fs::write(&path, &bytes).unwrap();
+        let first = worker(&dir, Arc::default());
+        assert!(first.journal_error().is_none());
+        let second = worker(&dir, Arc::default());
+        let why = second
+            .journal_error()
+            .expect("the second worker is refused");
+        assert!(why.contains("another writer"), "{why}");
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            bytes,
+            "the second open changed nothing"
+        );
+        assert!(kept(&dir, "torn").is_empty());
+        // Closing the first worker frees the journal for the next one.
+        drop(first);
+        drop(second);
+        let third = worker(&dir, Arc::default());
+        assert!(
+            third.journal_error().is_none(),
+            "{:?}",
+            third.journal_error()
+        );
+        drop(third);
         let _ = fs::remove_dir_all(&dir);
     }
 }
