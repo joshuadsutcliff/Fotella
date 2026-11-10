@@ -1,7 +1,13 @@
 //! Bounded GDI raster submission. The worker owns the source until all calls return.
+//!
+//! GDI calls cannot be killed, so a call past its deadline is left to finish
+//! on its thread. Each such thread is counted until it returns. Its outcome
+//! is `Unknown`, and a second submit to the same queue is refused while one
+//! is still outstanding, so the caller looks the job up before any retry.
 use super::{SpoolAttempt, SpoolLookup};
 use crate::SpoolJobReceipt;
-use std::sync::{mpsc, Arc};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 pub struct RasterJob {
@@ -145,14 +151,79 @@ fn run<G: Gdi>(api: &G, mut job: RasterJob) -> SpoolAttempt {
         Err(reason) => SpoolAttempt::Refused { reason },
     }
 }
+/// Submits in flight, one entry per submit thread, keyed by the `Gdi`
+/// instance and the queue. An entry is removed when its thread returns,
+/// deadline or not. The thread holds the `Arc`, so the address in a live
+/// entry cannot be reused by another instance.
+static IN_FLIGHT: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
+/// Lookup threads still running, including any past their caller's deadline.
+static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+fn in_flight() -> MutexGuard<'static, Vec<(usize, String)>> {
+    IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Removes one in-flight entry when the submit thread ends.
+struct Flight((usize, String));
+impl Drop for Flight {
+    fn drop(&mut self) {
+        let mut queues = in_flight();
+        if let Some(at) = queues.iter().position(|q| *q == self.0) {
+            queues.swap_remove(at);
+        }
+    }
+}
+
+fn instance<G: Gdi>(api: &Arc<G>) -> usize {
+    Arc::as_ptr(api) as *const () as usize
+}
+
+/// Submit threads still running on `api` for `queue`. A deadline leaves the
+/// thread counted here until its GDI calls return.
+pub fn outstanding_submits<G: Gdi>(api: &Arc<G>, queue: &str) -> usize {
+    let key = instance(api);
+    in_flight()
+        .iter()
+        .filter(|(k, q)| *k == key && q == queue)
+        .count()
+}
+
+/// Lookup threads still running, including any past their caller's deadline.
+pub fn outstanding_lookups() -> usize {
+    LOOKUPS.load(Ordering::SeqCst)
+}
+
 pub fn submit<G: Gdi>(api: Arc<G>, job: RasterJob, deadline: Duration) -> SpoolAttempt {
+    let flight = {
+        let key = (instance(&api), job.queue.clone());
+        let mut queues = in_flight();
+        if queues.contains(&key) {
+            return SpoolAttempt::Refused {
+                reason: format!(
+                    "an earlier print to {} has not finished; check that job before sending \
+                     another",
+                    job.queue
+                ),
+            };
+        }
+        queues.push(key.clone());
+        Flight(key)
+    };
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
-        let _ = tx.send(run(&*api, job));
+        let attempt = run(&*api, job);
+        // Out of flight before the answer is sent, so a caller that has the
+        // answer can submit again at once.
+        drop(flight);
+        let _ = tx.send(attempt);
     });
     rx.recv_timeout(deadline)
         .unwrap_or_else(|e| SpoolAttempt::Unknown {
-            reason: format!("worker response unavailable: {e}"),
+            reason: format!(
+                "the print did not finish within {} s ({e}); it may still reach the queue, so \
+                 look it up before sending it again",
+                deadline.as_secs_f32()
+            ),
         })
 }
 pub fn lookup<G: Gdi>(
@@ -162,8 +233,10 @@ pub fn lookup<G: Gdi>(
     deadline: Duration,
 ) -> SpoolLookup {
     let (tx, rx) = mpsc::sync_channel(1);
+    LOOKUPS.fetch_add(1, Ordering::SeqCst);
     std::thread::spawn(move || {
         let _ = tx.send(api.lookup(&queue, &nonce));
+        LOOKUPS.fetch_sub(1, Ordering::SeqCst);
     });
     rx.recv_timeout(deadline)
         .unwrap_or_else(|e| SpoolLookup::LookupFailed(format!("worker response unavailable: {e}")))

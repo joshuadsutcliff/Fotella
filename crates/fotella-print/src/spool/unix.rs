@@ -1,4 +1,6 @@
-//! CUPS command adapter. A timed-out caller never takes resources from its worker.
+//! CUPS command adapter. Every command runs as a child the caller owns: at
+//! its deadline the child is killed and reaped, so a timed-out `lp` cannot
+//! submit later, and the spool copy is removed once the child is dead.
 
 use super::{SpoolAttempt, SpoolLookup, SpoolRequest, SpoolRunner};
 use crate::SpoolJobReceipt;
@@ -9,10 +11,11 @@ use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Discovery {
@@ -55,19 +58,109 @@ pub struct CommandResult {
     pub stdout: String,
     pub stderr: String,
 }
-pub trait CommandExecutor: Send + Sync + 'static {
-    fn run(&self, program: &str, args: &[String]) -> io::Result<CommandResult>;
+
+/// How a command ended without a result.
+#[derive(Debug)]
+pub enum RunError {
+    /// The command could not be started or waited on.
+    Io(io::Error),
+    /// The deadline passed first. `killed` is true when the child was killed;
+    /// it is reaped either way before this returns.
+    DeadlineExceeded { killed: bool },
 }
+
+impl std::fmt::Display for RunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RunError::Io(e) => write!(f, "{e}"),
+            RunError::DeadlineExceeded { killed: true } => {
+                write!(f, "the command missed its deadline and was stopped")
+            }
+            RunError::DeadlineExceeded { killed: false } => {
+                write!(f, "the command missed its deadline and had already ended")
+            }
+        }
+    }
+}
+
+/// Runs one command to completion or to its deadline. An implementation
+/// returns only once nothing it started is still running.
+pub trait CommandExecutor: Send + Sync + 'static {
+    fn run(
+        &self,
+        program: &str,
+        args: &[String],
+        deadline: Duration,
+    ) -> Result<CommandResult, RunError>;
+}
+
 #[derive(Default)]
 pub struct SystemExecutor;
+
+/// Read a pipe to its end on a thread, so a full pipe never stalls the child.
+fn drain(pipe: Option<impl io::Read + Send + 'static>) -> Option<JoinHandle<Vec<u8>>> {
+    let mut pipe = pipe?;
+    Some(std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = pipe.read_to_end(&mut bytes);
+        bytes
+    }))
+}
+
+fn collect(reader: Option<JoinHandle<Vec<u8>>>) -> String {
+    let bytes = reader.and_then(|r| r.join().ok()).unwrap_or_default();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Kill the child and wait for it, so no zombie is left. True when the kill
+/// was delivered; false when the child had already exited.
+fn kill_and_reap(child: &mut Child) -> bool {
+    let killed = child.kill().is_ok();
+    let _ = child.wait();
+    killed
+}
+
 impl CommandExecutor for SystemExecutor {
-    fn run(&self, program: &str, args: &[String]) -> io::Result<CommandResult> {
-        let out = Command::new(program).args(args).output()?;
-        Ok(CommandResult {
-            success: out.status.success(),
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-        })
+    fn run(
+        &self,
+        program: &str,
+        args: &[String],
+        deadline: Duration,
+    ) -> Result<CommandResult, RunError> {
+        let until = Instant::now() + deadline;
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(RunError::Io)?;
+        let stdout = drain(child.stdout.take());
+        let stderr = drain(child.stderr.take());
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    return Ok(CommandResult {
+                        success: status.success(),
+                        stdout: collect(stdout),
+                        stderr: collect(stderr),
+                    })
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    kill_and_reap(&mut child);
+                    return Err(RunError::Io(e));
+                }
+            }
+            let now = Instant::now();
+            if now >= until {
+                // The readers end when the pipes close; they are not joined,
+                // since a grandchild could hold a pipe open.
+                let killed = kill_and_reap(&mut child);
+                return Err(RunError::DeadlineExceeded { killed });
+            }
+            std::thread::sleep((until - now).min(Duration::from_millis(10)));
+        }
     }
 }
 
@@ -76,9 +169,10 @@ impl CommandExecutor for SystemExecutor {
 pub struct FakeExecutor {
     steps: Mutex<VecDeque<FakeStep>>,
     calls: Mutex<Vec<(String, Vec<String>)>>,
+    kills: Mutex<Vec<String>>,
     ipp_tests: Mutex<Vec<String>>,
 }
-/// A command stays blocked until the test explicitly releases it.
+/// A command stays blocked until the test releases it or its deadline passes.
 #[derive(Clone, Debug, Default)]
 pub struct FakeGate(Arc<(Mutex<bool>, Condvar)>);
 impl FakeGate {
@@ -87,14 +181,23 @@ impl FakeGate {
         *released.lock().unwrap() = true;
         changed.notify_all();
     }
-    fn wait(&self) {
+    /// True when released before `until`.
+    fn wait_until(&self, until: Instant) -> bool {
         let (released, changed) = &*self.0;
         let mut released = released.lock().unwrap();
         while !*released {
-            released = changed.wait(released).unwrap();
+            let now = Instant::now();
+            if now >= until {
+                return false;
+            }
+            released = changed.wait_timeout(released, until - now).unwrap().0;
         }
+        true
     }
 }
+/// One scripted command. A gate still closed at the deadline, or a delay
+/// longer than the deadline, ends as [`RunError::DeadlineExceeded`] with the
+/// kill recorded, on the caller's thread.
 #[derive(Clone, Debug)]
 pub struct FakeStep {
     pub gate: Option<FakeGate>,
@@ -108,12 +211,22 @@ impl FakeExecutor {
     pub fn calls(&self) -> Vec<(String, Vec<String>)> {
         self.calls.lock().unwrap().clone()
     }
+    /// The programs the fake killed at their deadline, in order.
+    pub fn kills(&self) -> Vec<String> {
+        self.kills.lock().unwrap().clone()
+    }
     pub fn ipp_tests(&self) -> Vec<String> {
         self.ipp_tests.lock().unwrap().clone()
     }
 }
 impl CommandExecutor for FakeExecutor {
-    fn run(&self, program: &str, args: &[String]) -> io::Result<CommandResult> {
+    fn run(
+        &self,
+        program: &str,
+        args: &[String],
+        deadline: Duration,
+    ) -> Result<CommandResult, RunError> {
+        let until = Instant::now() + deadline;
         self.calls
             .lock()
             .unwrap()
@@ -130,20 +243,32 @@ impl CommandExecutor for FakeExecutor {
             .lock()
             .unwrap()
             .pop_front()
-            .ok_or_else(|| io::Error::other("fake has no step"))?;
+            .ok_or_else(|| RunError::Io(io::Error::other("fake has no step")))?;
+        let killed = || {
+            self.kills.lock().unwrap().push(program.to_owned());
+            RunError::DeadlineExceeded { killed: true }
+        };
         if let Some(gate) = step.gate {
-            gate.wait();
+            if !gate.wait_until(until) {
+                return Err(killed());
+            }
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if step.delay > left {
+            std::thread::sleep(left);
+            return Err(killed());
         }
         std::thread::sleep(step.delay);
-        step.result.map_err(io::Error::other)
+        step.result.map_err(|e| RunError::Io(io::Error::other(e)))
     }
 }
 
+/// A submit in progress and the spool copy it owns. The record is removed
+/// when the submit returns, which is after its child is dead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkerOwnership {
     pub id: u64,
     pub temporary_file: Option<PathBuf>,
-    pub finished: bool,
 }
 #[derive(Clone)]
 pub struct CupsRunner {
@@ -186,6 +311,34 @@ impl Default for CupsRunner {
         Self::new(Arc::new(SystemExecutor), std::env::temp_dir())
     }
 }
+
+fn lock<V>(m: &Mutex<V>) -> MutexGuard<'_, V> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Removes a submit's ownership record when the submit returns.
+struct Owned {
+    workers: Arc<Mutex<Vec<WorkerOwnership>>>,
+    id: u64,
+}
+impl Owned {
+    fn set_temp(&self, path: PathBuf) {
+        if let Some(w) = lock(&self.workers).iter_mut().find(|w| w.id == self.id) {
+            w.temporary_file = Some(path);
+        }
+    }
+}
+impl Drop for Owned {
+    fn drop(&mut self) {
+        lock(&self.workers).retain(|w| w.id != self.id);
+    }
+}
+
+/// What is left of a deadline that started at `until - deadline`.
+fn left(until: Instant) -> Duration {
+    until.saturating_duration_since(Instant::now())
+}
+
 impl CupsRunner {
     pub fn new(executor: Arc<dyn CommandExecutor>, temp_dir: PathBuf) -> Self {
         Self {
@@ -194,50 +347,59 @@ impl CupsRunner {
             temp_dir,
         }
     }
+    /// Submits in progress. Empty once every submit has returned.
     pub fn workers(&self) -> Vec<WorkerOwnership> {
-        self.workers.lock().unwrap().clone()
+        lock(&self.workers).clone()
+    }
+    fn own(&self) -> Owned {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        lock(&self.workers).push(WorkerOwnership {
+            id,
+            temporary_file: None,
+        });
+        Owned {
+            workers: self.workers.clone(),
+            id,
+        }
+    }
+    /// One command against what is left of the deadline.
+    fn run(&self, program: &str, args: &[String], until: Instant) -> Result<CommandResult, String> {
+        let left = left(until);
+        if left.is_zero() {
+            return Err(format!("the deadline passed before {program} was started"));
+        }
+        self.executor
+            .run(program, args, left)
+            .map_err(|e| format!("{program}: {e}"))
     }
     /// Look up a known CUPS request id. Completed means listed by CUPS, not printed.
     pub fn lookup_id(&self, queue: &str, id: &str, deadline: Duration) -> SpoolLookup {
-        let queue = queue.to_owned();
-        let id = id.to_owned();
-        let exec = self.executor.clone();
-        bounded(deadline, move || {
+        let until = Instant::now() + deadline;
+        let found = (|| {
             for (which, state) in [
                 ("not-completed", "not-completed"),
                 ("completed", "completed-or-canceled"),
             ] {
-                let args = vec!["-W".into(), which.into(), "-o".into(), queue.clone()];
-                let out = exec.run("lpstat", &args).map_err(|e| e.to_string())?;
+                let args = vec!["-W".into(), which.into(), "-o".into(), queue.to_owned()];
+                let out = self.run("lpstat", &args, until)?;
                 if !out.success {
                     return Err(format!("lpstat failed: {}", out.stderr));
                 }
                 if out
                     .stdout
                     .lines()
-                    .any(|line| line.split_whitespace().next() == Some(id.as_str()))
+                    .any(|line| line.split_whitespace().next() == Some(id))
                 {
                     return Ok(SpoolLookup::Found {
-                        job_id: id,
+                        job_id: id.to_owned(),
                         state: state.into(),
                     });
                 }
             }
             Ok(SpoolLookup::NotFound)
-        })
-        .unwrap_or_else(SpoolLookup::LookupFailed)
+        })();
+        found.unwrap_or_else(SpoolLookup::LookupFailed)
     }
-}
-fn bounded<T: Send + 'static>(
-    deadline: Duration,
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    let (tx, rx) = mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        let _ = tx.send(work());
-    });
-    rx.recv_timeout(deadline)
-        .map_err(|e| format!("worker response unavailable: {e}"))?
 }
 struct TempFile(PathBuf);
 impl Drop for TempFile {
@@ -261,117 +423,131 @@ fn create_temp(dir: &Path, suffix: &str) -> io::Result<(TempFile, fs::File)> {
     ))
 }
 impl SpoolRunner for CupsRunner {
+    /// Runs on the caller's thread. `lp` is a child of this call; at the
+    /// deadline it is killed and reaped, and the outcome is `Unknown`, because
+    /// `lp` may have handed the job to the scheduler just before the kill. The
+    /// caller looks the nonce up before it offers a retry.
     fn submit(&self, job: &SpoolRequest, deadline: Duration) -> SpoolAttempt {
         if !valid_nonce(&job.nonce) {
             return SpoolAttempt::Refused {
                 reason: "invalid spool nonce".into(),
             };
         }
-        let job = job.clone();
-        let exec = self.executor.clone();
-        let dir = self.temp_dir.clone();
-        let workers = self.workers.clone();
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        workers.lock().unwrap().push(WorkerOwnership {
-            id,
-            temporary_file: None,
-            finished: false,
-        });
-        let result = bounded(deadline, move || {
-            let result = (|| {
-                let (temp, mut target) = match create_temp(&dir, "pdf") {
-                    Ok(value) => value,
-                    Err(e) => {
-                        return Ok(SpoolAttempt::Refused {
-                            reason: format!("cannot create spool copy: {e}"),
-                        })
-                    }
-                };
-                workers
-                    .lock()
-                    .unwrap()
-                    .iter_mut()
-                    .find(|w| w.id == id)
-                    .unwrap()
-                    .temporary_file = Some(temp.0.clone());
-                let mut source = match fs::File::open(&job.file) {
-                    Ok(file) => file,
-                    Err(e) => {
-                        return Ok(SpoolAttempt::Refused {
-                            reason: format!("cannot open spool source: {e}"),
-                        })
-                    }
-                };
-                if let Err(e) = io::copy(&mut source, &mut target) {
-                    return Ok(SpoolAttempt::Refused {
-                        reason: format!("cannot create spool copy: {e}"),
-                    });
+        let until = Instant::now() + deadline;
+        // Declared first, dropped last: the record goes after the copy.
+        let owned = self.own();
+        let (temp, mut target) = match create_temp(&self.temp_dir, "pdf") {
+            Ok(value) => value,
+            Err(e) => {
+                return SpoolAttempt::Refused {
+                    reason: format!("cannot create spool copy: {e}"),
                 }
-                drop(target);
-                let args = vec![
-                    "-d".into(),
-                    job.queue.clone(),
-                    "-t".into(),
-                    job.nonce.clone(),
-                    "-n".into(),
-                    job.copies.to_string(),
-                    temp.0.to_string_lossy().into_owned(),
-                ];
-                let out = exec.run("lp", &args).map_err(|e| e.to_string())?;
-                if !out.success {
-                    return Ok(SpoolAttempt::Refused {
-                        reason: format!("lp failed: {}", out.stderr),
-                    });
+            }
+        };
+        owned.set_temp(temp.0.clone());
+        let mut source = match fs::File::open(&job.file) {
+            Ok(file) => file,
+            Err(e) => {
+                return SpoolAttempt::Refused {
+                    reason: format!("cannot open spool source: {e}"),
                 }
-                let request_id = parse_request_id(&out.stdout, &job.queue)
-                    .ok_or_else(|| "lp returned no valid request id".to_owned())?;
-                Ok(SpoolAttempt::Acknowledged(SpoolJobReceipt {
-                    queue_name: job.queue,
-                    job_id: request_id,
-                    nonce: job.nonce,
-                }))
-            })();
-            workers
-                .lock()
-                .unwrap()
-                .iter_mut()
-                .find(|w| w.id == id)
-                .unwrap()
-                .finished = true;
-            result
-        });
-        result.unwrap_or_else(|reason| SpoolAttempt::Unknown { reason })
+            }
+        };
+        if let Err(e) = io::copy(&mut source, &mut target) {
+            return SpoolAttempt::Refused {
+                reason: format!("cannot create spool copy: {e}"),
+            };
+        }
+        drop(target);
+        let left = left(until);
+        if left.is_zero() {
+            return SpoolAttempt::Refused {
+                reason: "the print deadline passed before lp was started".into(),
+            };
+        }
+        let args = vec![
+            "-d".into(),
+            job.queue.clone(),
+            "-t".into(),
+            job.nonce.clone(),
+            "-n".into(),
+            job.copies.to_string(),
+            temp.0.to_string_lossy().into_owned(),
+        ];
+        let out = match self.executor.run("lp", &args, left) {
+            Ok(out) => out,
+            Err(RunError::DeadlineExceeded { killed }) => {
+                return SpoolAttempt::Unknown {
+                    reason: format!(
+                        "lp did not answer within {} s and was {}; the job may have reached \
+                         the print queue, so look it up before sending it again",
+                        deadline.as_secs_f32(),
+                        if killed { "stopped" } else { "already ending" }
+                    ),
+                }
+            }
+            Err(RunError::Io(e)) => {
+                return SpoolAttempt::Unknown {
+                    reason: format!("lp: {e}"),
+                }
+            }
+        };
+        if !out.success {
+            return SpoolAttempt::Refused {
+                reason: format!("lp failed: {}", out.stderr),
+            };
+        }
+        match parse_request_id(&out.stdout, &job.queue) {
+            Some(request_id) => SpoolAttempt::Acknowledged(SpoolJobReceipt {
+                queue_name: job.queue.clone(),
+                job_id: request_id,
+                nonce: job.nonce.clone(),
+            }),
+            None => SpoolAttempt::Unknown {
+                reason: "lp returned no valid request id".into(),
+            },
+        }
     }
     fn lookup(&self, queue: &str, nonce: &str, deadline: Duration) -> SpoolLookup {
         if !valid_nonce(nonce) {
             return SpoolLookup::LookupFailed("invalid spool nonce".into());
         }
-        let queue = queue.to_owned();
-        let nonce = nonce.to_owned();
-        let exec = self.executor.clone();
-        let dir = self.temp_dir.clone();
-        bounded(deadline, move || {
+        let until = Instant::now() + deadline;
+        let found = (|| {
             // Resolve the same server selected by CUPS, including CUPS_SERVER.
-            let server = exec.run("lpstat", &["-H".into()]).map_err(|e| e.to_string())?;
-            if !server.success { return Err(format!("lpstat -H failed: {}", server.stderr)); }
+            let server = self.run("lpstat", &["-H".into()], until)?;
+            if !server.success {
+                return Err(format!("lpstat -H failed: {}", server.stderr));
+            }
             let server = server.stdout.trim();
             let uri_host = cups_uri_host(server)?;
-            if queue.is_empty() || !queue.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)) { return Err("invalid CUPS queue".into()); }
+            if queue.is_empty()
+                || !queue
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+            {
+                return Err("invalid CUPS queue".into());
+            }
             let uri = format!("ipp://{uri_host}/printers/{queue}");
             for which in ["not-completed", "completed"] {
-                let (test, mut file) = create_temp(&dir, "test").map_err(|e| e.to_string())?;
+                let (test, mut file) =
+                    create_temp(&self.temp_dir, "test").map_err(|e| e.to_string())?;
                 write!(file, "{{\n NAME \"jobs\"\n OPERATION Get-Jobs\n GROUP operation-attributes-tag\n ATTR charset attributes-charset utf-8\n ATTR naturalLanguage attributes-natural-language en\n ATTR uri printer-uri $uri\n ATTR name requesting-user-name $user\n ATTR boolean my-jobs true\n ATTR keyword which-jobs {which}\n ATTR keyword requested-attributes job-id,job-name,job-state\n STATUS successful-ok\n}}\n").map_err(|e| e.to_string())?;
                 drop(file);
-                let out = exec.run("ipptool", &["-X".into(), uri.clone(), test.0.to_string_lossy().into_owned()]).map_err(|e| e.to_string())?;
-                if !out.success { return Err(format!("ipptool failed: {}", out.stderr)); }
-                match parse_ipp_jobs(&out.stdout, &queue, &nonce)? {
+                let args = ["-X".into(), uri.clone(), test.0.to_string_lossy().into_owned()];
+                let out = self.run("ipptool", &args, until)?;
+                if !out.success {
+                    return Err(format!("ipptool failed: {}", out.stderr));
+                }
+                match parse_ipp_jobs(&out.stdout, queue, nonce)? {
                     found @ SpoolLookup::Found { .. } => return Ok(found),
-                    SpoolLookup::NotFound => {},
+                    SpoolLookup::NotFound => {}
                     SpoolLookup::LookupFailed(reason) => return Err(reason),
                 }
             }
             Ok(SpoolLookup::NotFound)
-        }).unwrap_or_else(SpoolLookup::LookupFailed)
+        })();
+        found.unwrap_or_else(SpoolLookup::LookupFailed)
     }
 }
 /// Maps `lpstat -H` output to the host part of an `ipp://` URI.
