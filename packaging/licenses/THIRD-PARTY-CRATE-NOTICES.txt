@@ -16,23 +16,26 @@ The objc2 family and block, dispatch declare MIT or 'Zlib OR Apache-2.0 OR MIT' 
 elected MIT below. rawler 0.8.0 is LGPL-2.1 and is linked only into
 fotella-raw-worker; see LICENSE-LGPL-2.1.txt and RAWLER-SOURCE-OFFER.txt.
 
-ACCEPTANCE RULE: v2 (full-text fingerprint). A text counts only when it contains the full canonical text
+ACCEPTANCE RULE: v3 (ordered full-text fingerprint, bound overrides). A text counts only when it contains the full canonical text
 of a declared licence (SPDX license-list-data, packaging/licenses/spdx-canonical/).
 A text that names a licence or links to it does not count. Round 1 used a
 licence-name pattern (rule v1) and counted pointer documents as licence text.
-Rule v1 would pass 451 of 456 packages; rule v2 passes 436 of 456.
+Rule v1 would pass 451 of 456 packages; rule v2 (unordered paragraphs) passes 436; rule v3 (ordered) passes 436.
 
 Packages: 458.
-Rule v2 on the text found in the package or upstream: 436 pass, 20 fail, 2 have no text (22 unresolved before review).
+Rule v3 on the text found in the package or upstream: 436 pass, 20 fail, 2 have no text (22 unresolved before review).
 Resolved by reviewed override (canonical text of the declared licence): 18.
-Kept as the crate's own text after review (wording variant of BSD, holder in the text): 4.
+Kept as the crate's own text after review (wording variant of BSD, holder in the text; each bound to a SHA-256): 4.
 Unresolved after review: 0.
 Packages whose attributed text holds the canonical body of the declared licence: 454 of 458.
-Rule version: v2 (full-text fingerprint). Counts from any other rule version are not comparable.
+Of 458 packages, 454 attributed texts hold the canonical body of a declared licence under rule v3.
+The remaining 4 carry their own reviewed full BSD-2-Clause or BSD-3-Clause text. Unresolved after review: 0.
+The run stops before writing this file when any row is refused, unresolved or fails the self-check.
+Rule version: v3 (ordered full-text fingerprint, bound overrides). Counts from any other rule version are not comparable.
 
 RESOLVED BY REVIEWED OVERRIDE (18)
 ------------------------------------------------------------------------
-Reasons per crate are in packaging/licenses/notice-overrides.json. Each takes the
+Reasons per crate are in packaging/licenses/notice-overrides.json, each bound to the crate name, version, declared expression and a SHA-256 of the reviewed text. Each takes the
 unedited SPDX text of the elected or declared licence. The holder line comes from
 the crate's own package metadata or pinned workspace metadata, which states no year,
 so none is written. The objc2 family LICENSE.md is a pointer document: it names
