@@ -1009,21 +1009,6 @@ fn v2_record_renders_float_with_the_documented_contrast_formula() {
     assert!(image.pixels()[2][0] > 1.0);
 }
 
-#[test]
-#[ignore = "unreachable through the public API: float_kernel_available (render.rs:837-865) is an exhaustive match returning true for every Op variant, and ensure_float_kernels (render.rs:827-835) is private; inducing NotInRenderVersion needs a src change (the only existing check is the #[cfg(test)] unit test synthetic_unported_v2_op_is_rejected, render.rs:955-963)"]
-fn unported_v2_op_returns_not_in_render_version() {
-    // Intended assertion, once some Op variant has no float kernel:
-    //   let record = StackRecord::V2(FloatStack::from_ops([<unported op>]).unwrap());
-    //   assert_eq!(
-    //       render(&record, w, h, &rgba, id),
-    //       Err(EditError::NotInRenderVersion { op: "<sidecar key>", version: 2 }),
-    //   );
-    // and the same record as V1 must still render Rendered::Byte.
-    // No public input can make any variant unported today, so there is nothing
-    // to call. Fail loudly if someone un-ignores this without writing it.
-    panic!("no unported v2 op exists to exercise");
-}
-
 fn every_op() -> Vec<Op> {
     vec![
         Op::Rotate(Rotate::Cw90),
