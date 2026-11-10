@@ -56,8 +56,11 @@ fn terminal(worker: &OutputWorker, id: OutputJobId) -> OutputJobView {
 #[test]
 #[ignore = "submits real print jobs; run through scripts/print-smoke.sh or .ps1"]
 fn print_smoke_sample_photo_and_collage() {
-    let queue = std::env::var("FOTELLA_SMOKE_PRINTER")
-        .expect("FOTELLA_SMOKE_PRINTER names the queue to print to");
+    // A blanket `--ignored` run without a queue skips, and prints nothing.
+    let Ok(queue) = std::env::var("FOTELLA_SMOKE_PRINTER") else {
+        println!("PRINT_SMOKE skipped: FOTELLA_SMOKE_PRINTER is not set");
+        return;
+    };
     let dir = std::env::temp_dir().join(format!("fotella-print-smoke-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

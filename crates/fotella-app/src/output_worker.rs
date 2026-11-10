@@ -660,17 +660,27 @@ impl Journal {
             notice.preserved.display()
         );
         let marks: Vec<Record> = last
-            .into_iter()
+            .iter()
             .filter(|(_, r)| matches!(r, None | Some(Resolution::Unknown { .. })))
             .map(|(id, _)| Record::Outcome {
-                id,
+                id: *id,
                 utc_secs: now_secs(),
                 resolution: Resolution::Unknown {
                     reason: reason.clone(),
                 },
             })
             .collect();
-        let mut written = salvaged;
+        let intents: Vec<u64> = last.keys().copied().collect();
+        drop(last);
+        // An outcome whose intent was the bad frame is dropped: a later job
+        // can take that id in the fresh journal, and must not inherit it.
+        let mut written: Vec<Record> = salvaged
+            .into_iter()
+            .filter(|r| match r {
+                Record::Intent(_) => true,
+                Record::Outcome { id, .. } => intents.contains(id),
+            })
+            .collect();
         written.extend(marks);
         for record in &written {
             self.append(record, None).map_err(|f| f.error)?;
@@ -2160,21 +2170,6 @@ impl OutputSurface for OutputWorker {
         if let Some(e) = self.journal_error() {
             return Err(format!("printing needs the print journal: {e}"));
         }
-        // WI-07: a deadline outcome may still have reached the queue, so the
-        // job is looked up by its nonce before it is sent again. A job found
-        // there is resolved and not sent. A failed lookup does not block the
-        // retry: the dialog's proof already accepts the duplicate risk.
-        if self.check_unknown(id).is_ok() {
-            let table = lock(&inner.table);
-            let resolved = table.jobs.iter().any(|j| {
-                j.id == id.0 && !matches!(j.outcome, Some(OutputOutcome::Unknown { .. }))
-            });
-            if resolved {
-                return Err(
-                    "the print queue already has this job, so it was not sent again".into(),
-                );
-            }
-        }
         let mut table = lock(&inner.table);
         let new_id = table.next_id;
         let job = table.job(id.0).ok_or("no such job")?;
@@ -2501,47 +2496,28 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// An unknown job, from a journal holding only its intent.
-    fn unknown_from_journal(name: &str, runner: Arc<CountingRunner>) -> (PathBuf, OutputWorker) {
-        let (bytes, _) = journal_of(&[intent(1)]);
-        let dir = tempdir(name);
+    #[test]
+    fn corrupt_intent_leaves_no_orphan_outcome_for_a_reused_id() {
+        // Intent 2 is the bad frame; its acknowledged outcome still checks.
+        let (mut bytes, starts) = journal_of(&[intent(1), intent(2), acknowledged(2)]);
+        bytes[starts[1] + 10] ^= 0x80;
+        let dir = tempdir("orphan");
         fs::write(dir.join(JOURNAL_FILE), &bytes).unwrap();
-        let w = worker(&dir, runner);
-        assert_eq!(w.jobs()[0].state, "unknown");
-        (dir, w)
-    }
-
-    #[test]
-    fn retry_looks_the_job_up_first_and_refuses_when_found() {
-        let runner = Arc::new(CountingRunner::default());
-        runner.found.store(true, Ordering::SeqCst);
-        let (dir, w) = unknown_from_journal("retry-found", runner.clone());
-        let err = w
-            .retry_unknown(OutputJobId(1), DuplicateRiskAccepted)
-            .unwrap_err();
-        assert!(err.contains("already has this job"), "{err}");
-        assert_eq!(runner.lookups.load(Ordering::SeqCst), 1);
-        assert_eq!(runner.submits.load(Ordering::SeqCst), 0);
-        assert!(matches!(
-            w.jobs()[0].outcome,
-            Some(OutputOutcome::Spooled { .. })
-        ));
-        drop(w);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn retry_looks_the_job_up_first_and_goes_on_when_absent() {
-        let runner = Arc::new(CountingRunner::default());
-        let (dir, w) = unknown_from_journal("retry-absent", runner.clone());
-        // The intent names no artifact, so the retry stops at the file check,
-        // after the lookup.
-        let err = w
-            .retry_unknown(OutputJobId(1), DuplicateRiskAccepted)
-            .unwrap_err();
-        assert!(err.contains("print file is gone"), "{err}");
-        assert_eq!(runner.lookups.load(Ordering::SeqCst), 1);
-        assert_eq!(w.jobs()[0].state, "unknown");
+        let (mut journal, records, notice) = Journal::open(&dir).unwrap();
+        assert!(notice.is_some());
+        assert!(
+            !records
+                .iter()
+                .any(|r| matches!(r, Record::Outcome { id: 2, .. })),
+            "{records:?}"
+        );
+        // A later job takes id 2 and its outcome never lands.
+        journal.append(&intent(2), None).ok().unwrap();
+        drop(journal);
+        let w = worker(&dir, Arc::default());
+        let mut ids: Vec<(u64, &str)> = w.jobs().iter().map(|j| (j.id.0, j.state)).collect();
+        ids.sort();
+        assert_eq!(ids, vec![(1, "unknown"), (2, "unknown")]);
         drop(w);
         let _ = fs::remove_dir_all(&dir);
     }

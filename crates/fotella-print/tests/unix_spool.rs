@@ -196,6 +196,27 @@ fn deadline_kills_and_reaps_child() {
 }
 
 #[test]
+fn system_executor_returns_output_and_exit_status() {
+    let out = SystemExecutor
+        .run(
+            "/bin/sh",
+            &[
+                "-c".to_owned(),
+                "printf 'to stdout'; printf 'to stderr' >&2; exit 3".to_owned(),
+            ],
+            Duration::from_secs(30),
+        )
+        .unwrap();
+    assert!(!out.success);
+    assert_eq!(out.stdout, "to stdout");
+    assert_eq!(out.stderr, "to stderr");
+    let ok = SystemExecutor
+        .run("/bin/sh", &["-c".to_owned(), "exit 0".to_owned()], Duration::from_secs(30))
+        .unwrap();
+    assert!(ok.success);
+}
+
+#[test]
 fn deadline_outcome_triggers_lookup_before_retry() {
     // `lp` is held past the deadline. Its job may still have reached the
     // scheduler, so the outcome is unknown and says to look it up; the nonce
