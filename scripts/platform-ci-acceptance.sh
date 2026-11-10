@@ -182,7 +182,15 @@ else
     record FAIL licence-bans 0 "cargo-deny not installed; install with: cargo install cargo-deny --locked --version 0.20.2"
 fi
 
-# 5d. Hyphenation GPL gate: independent feature walk, so the ban above is not the
+# 5d. RustSec advisory database check. Exceptions require an advisory id and
+#     a reason in deny.toml [advisories].
+if cargo deny --version > /dev/null 2>&1; then
+    run_check advisories required cargo deny --locked check advisories
+else
+    record FAIL advisories 0 "cargo-deny not installed; install with: cargo install cargo-deny --locked --version 0.20.2"
+fi
+
+# 5e. Hyphenation GPL gate: independent feature walk, so the ban above is not the
 #     only line of defence. hyphenation_verdict LOGFILE EXIT_CODE echoes
 #     "PASS <detail>" or "FAIL <detail>".
 #       exit 0 with a line containing: hypher feature "slovak"  -> FAIL

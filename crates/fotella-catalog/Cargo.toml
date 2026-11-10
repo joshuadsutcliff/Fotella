@@ -9,7 +9,7 @@ rust-version.workspace = true
 # rusqlite with bundled SQLite: the ratified design calls SQLite a rebuildable
 # index only. "bundled" statically compiles SQLite so there is no system
 # libsqlite3 runtime dependency, which keeps the offline-first promise. Pinned.
-rusqlite = { version = "=0.40.2", features = ["bundled"] }
+rusqlite = { version = "=0.41.0", features = ["bundled"] }
 # walkdir: deterministic recursive directory traversal with symlink control and
 # a filter_entry hook used to implement the folder exclusion list. Pinned.
 walkdir = "=2.5.0"

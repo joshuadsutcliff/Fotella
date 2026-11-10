@@ -79,6 +79,21 @@ allow = [
 # Workspace crates are checked too (they carry MIT OR Apache-2.0).
 ignore = false
 
+[advisories]
+# These entries document paths that do not reach Fotella's supported runtime
+# surface, plus maintenance advisories with no safe dependency update.
+ignore = [
+    { id = "RUSTSEC-2026-0457", reason = "fotella-agent enables rmcp macros, server, and transport-io only, and serves stdio. The OAuth client path is disabled." },
+    { id = "RUSTSEC-2026-0461", reason = "fotella-agent enables rmcp macros, server, and transport-io only, and serves stdio. The Streamable HTTP server path is disabled." },
+    { id = "RUSTSEC-2026-0462", reason = "fotella-agent enables rmcp macros, server, and transport-io only, and serves stdio. The Streamable HTTP client path is disabled." },
+    { id = "RUSTSEC-2026-0441", reason = "pin-utils is reached through wasmtimer, which iced_futures declares for wasm32 only. Fotella's supported targets are desktop operating systems." },
+    { id = "RUSTSEC-2024-0436", reason = "paste is transitive through metal, wgpu, and image. RustSec reports no safe update. Retain the maintenance finding for dependency review." },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is transitive through cosmic-text. RustSec reports no safe update. Retain the maintenance finding for dependency review." },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names is transitive through the iced accessibility stack. RustSec reports no safe update. Retain the maintenance finding for dependency review." },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant is transitive through the iced accessibility stack. RustSec reports no safe update. Retain the maintenance finding for dependency review." },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is transitive through zvariant in the iced accessibility stack. RustSec reports no safe update. Retain the maintenance finding for dependency review." },
+]
+
 [bans]
 # wgpu 27 (iced_wgpu) and wgpu 30 (eframe dev-dependency) coexist by design.
 multiple-versions = "allow"
