@@ -1229,26 +1229,35 @@ fn e_a_torn_final_record_is_tolerated() {
 }
 
 #[test]
-fn e_a_corrupt_journal_refuses_spool_keeps_the_file_and_file_output_works() {
+fn e_a_corrupt_journal_is_set_aside_whole_and_file_output_works() {
+    // WI-06: a frame that fits and fails its check is corruption. The file is
+    // renamed and kept byte for byte, a fresh journal starts, and nothing is
+    // submitted on open.
     let rig = Rig::new("corrupt");
     intent_then_drop(&rig, FakeRunner::new());
     let path = rig.journal.join(JOURNAL_FILE);
     let mut bytes = std::fs::read(&path).unwrap();
     bytes[20] ^= 0xFF;
-    // A later record makes the bad one not final, so it cannot be a torn tail.
+    // A later record makes the bad one not final.
     let good = bytes.clone();
     bytes.extend_from_slice(&good[8..]);
     std::fs::write(&path, &bytes).unwrap();
 
     let runner = FakeRunner::new();
     let worker = rig.worker(runner.clone());
-    assert!(worker.journal_error().is_some());
-    assert!(worker.enqueue(rig.spool()).is_err());
+    assert!(worker.journal_error().is_none(), "{:?}", worker.journal_error());
+    let notice = worker.journal_notice().expect("one notice");
     assert_eq!(
-        std::fs::read(&path).unwrap(),
+        std::fs::read(&notice.preserved).unwrap(),
         bytes,
-        "the file is untouched"
+        "the corrupt file is kept untouched"
     );
+    assert!(notice
+        .preserved
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with(&format!("{JOURNAL_FILE}.corrupt-")));
     let out = rig.dir.join("still.pdf");
     let id = worker.enqueue(rig.pdf_request(&out)).unwrap();
     assert_eq!(terminal(&worker, id).state, "succeeded");

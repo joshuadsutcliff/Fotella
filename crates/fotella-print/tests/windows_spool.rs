@@ -1,4 +1,6 @@
-use fotella_print::spool::windows::{submit, BandSource, Gdi, RasterJob, RasterPage};
+use fotella_print::spool::windows::{
+    outstanding_submits, submit, BandSource, Gdi, RasterJob, RasterPage,
+};
 use fotella_print::spool::{SpoolAttempt, SpoolLookup};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -173,6 +175,53 @@ fn timeout_keeps_worker_alive() {
         std::thread::sleep(Duration::from_millis(5));
     }
     panic!("worker did not finish");
+}
+
+/// WI-07. The GDI calls cannot be killed, so a submit past its deadline is
+/// unknown, its thread is counted until it returns, and a second submit to
+/// the same queue on the same `Gdi` is refused meanwhile. Runs on every OS:
+/// `Gdi` is faked.
+#[test]
+fn windows_deadline_refuses_resubmit_while_outstanding() {
+    let api = Arc::new(Fake::default());
+    let queue = "q".to_owned();
+    let make = |api: &Arc<Fake>| RasterJob {
+        queue: queue.clone(),
+        nonce: "n".into(),
+        output: None,
+        band_rows: 1,
+        source: Box::new(Source {
+            api: api.clone(),
+            pages: 2,
+        }),
+    };
+    let first = submit(api.clone(), make(&api), Duration::from_millis(30));
+    match first {
+        SpoolAttempt::Unknown { reason } => assert!(reason.contains("look it up"), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(outstanding_submits(&api, &queue), 1);
+    let second = submit(api.clone(), make(&api), Duration::from_secs(2));
+    assert!(
+        matches!(second, SpoolAttempt::Refused { ref reason } if reason.contains("has not finished")),
+        "{second:?}"
+    );
+    assert_eq!(
+        api.calls.lock().unwrap().iter().filter(|c| *c == "create").count(),
+        1,
+        "the refused submit made no GDI call"
+    );
+    release(&api);
+    for _ in 0..400 {
+        if outstanding_submits(&api, &queue) == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(outstanding_submits(&api, &queue), 0, "the thread is reaped on return");
+    let third = submit(api.clone(), make(&api), Duration::from_secs(2));
+    assert!(matches!(third, SpoolAttempt::Acknowledged(_)), "{third:?}");
+    assert_eq!(outstanding_submits(&api, &queue), 0);
 }
 
 #[cfg(windows)]

@@ -10,6 +10,12 @@ Most files are converted to JPEG, and a few to TIFF, with macOS /usr/bin/sips;
 where sips is absent the PNG is kept instead.
 
 Usage: python3 scripts/make-sample-photos.py [out_dir]   (default /tmp/fotella-samples)
+
+Large JPEG fixtures (WI-35): python3 scripts/make-sample-photos.py --megapixels N [--megapixels M ...] out_dir
+writes large-<N>mp.jpg for each N (12, 24 and 48 are the recorded sizes) and nothing else. These are
+baseline JPEGs encoded by this file alone, so the bytes are the same on every host and every Python 3;
+their SHA-256 digests are recorded in ci/fixtures/large-jpeg.sha256. Check a run with:
+    (cd out_dir && sha256sum -c --ignore-missing <repo>/ci/fixtures/large-jpeg.sha256)
 """
 import colorsys, math, os, random, struct, subprocess, sys, time, zlib
 from math import atan2, hypot, isqrt, pi, sin
@@ -335,6 +341,120 @@ def colour_bands(w, h, rng):
     return rows
 
 
+# ---------------------------------------------------------------- large JPEG fixtures (WI-35)
+# A baseline JPEG written by hand, so the bytes depend on nothing but this
+# file: no codec, no sips, no Python version. Each 8x8 block holds one colour,
+# so every block is its DC coefficient alone and the encoder needs no DCT.
+# The picture is a seeded diagonal gradient with per-block jitter, at full
+# resolution: a decoder allocates and fills every pixel, which is what the
+# memory tests need.
+
+# Pixel sizes, divisible by 8, for the --megapixels values the tests use.
+LARGE_SIZES = {12: (4240, 2832), 24: (6000, 4000), 48: (8000, 6000)}
+LARGE_SEED = 20261110
+
+
+def large_size(mp):
+    """The pixel size for `mp` megapixels: a listed size, or 3:2 rounded to 8."""
+    if mp in LARGE_SIZES:
+        return LARGE_SIZES[mp]
+    h = max(8, round(math.sqrt(mp * 1_000_000 * 2 / 3) / 8) * 8)
+    w = max(8, round(h * 3 / 2 / 8) * 8)
+    return w, h
+
+
+class _Bits:
+    def __init__(self):
+        self.out = bytearray()
+        self.acc = 0
+        self.n = 0
+
+    def put(self, code, length):
+        self.acc = (self.acc << length) | code
+        self.n += length
+        while self.n >= 8:
+            self.n -= 8
+            byte = (self.acc >> self.n) & 0xFF
+            self.out.append(byte)
+            if byte == 0xFF:
+                self.out.append(0x00)
+        self.acc &= (1 << self.n) - 1
+
+    def flush(self):
+        if self.n:
+            self.put((1 << (8 - self.n)) - 1, 8 - self.n)
+
+
+def _segment(marker, payload):
+    return bytes((0xFF, marker)) + struct.pack(">H", len(payload) + 2) + payload
+
+
+# DC table: categories 0 to 11, every code 4 bits long (0000 to 1011, never
+# all ones). AC table: EOB (0x00) as the 2 bit code 00, and ZRL (0xF0) as
+# 01, which no block uses. Both are valid canonical Huffman tables.
+_DC_BITS = bytes([0, 0, 0, 12] + [0] * 12)
+_DC_VALS = bytes(range(12))
+_AC_BITS = bytes([0, 2] + [0] * 14)
+_AC_VALS = bytes([0x00, 0xF0])
+_EOB = (0b00, 2)
+
+
+def _splitmix(state):
+    state = (state + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+    z = state
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    return state, z ^ (z >> 31)
+
+
+def write_large_jpeg(path, w, h, seed=LARGE_SEED):
+    """A w x h baseline JPEG, 4:4:4, quality table all ones. Deterministic."""
+    if w % 8 or h % 8:
+        raise ValueError("width and height must be multiples of 8")
+    bw, bh = w // 8, h // 8
+    head = bytearray(b"\xFF\xD8")
+    head += _segment(0xE0, b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
+    head += _segment(0xDB, b"\x00" + bytes([1] * 64))
+    head += _segment(0xC0, struct.pack(">BHHB", 8, h, w, 3)
+                     + bytes((1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0)))
+    head += _segment(0xC4, b"\x00" + _DC_BITS + _DC_VALS + b"\x10" + _AC_BITS + _AC_VALS)
+    head += _segment(0xDA, bytes((3, 1, 0x00, 2, 0x00, 3, 0x00, 0, 63, 0)))
+    # DC code for each difference: (category, magnitude bits), precomputed.
+    dc_code = {}
+    for diff in range(-2040, 2041):
+        mag = abs(diff)
+        cat = mag.bit_length()
+        bits = diff if diff >= 0 else diff + (1 << cat) - 1
+        dc_code[diff] = ((cat << cat) | bits, 4 + cat)
+    eob_code, eob_len = _EOB
+    bits = _Bits()
+    pred = [0, 0, 0]
+    state = seed & 0xFFFFFFFFFFFFFFFF
+    span = bw + bh - 2 or 1
+    for by in range(bh):
+        for bx in range(bw):
+            state, r = _splitmix(state)
+            t = (bx + by) * 255 // span
+            jit = (r & 0x1F) - 16
+            # Y from the diagonal, Cb and Cr slowly across and down.
+            ycc = (
+                min(255, max(0, t + jit)),
+                min(255, max(0, 128 + (bx * 96 // max(bw - 1, 1)) - 48 + ((r >> 8) & 7) - 4)),
+                min(255, max(0, 128 + (by * 96 // max(bh - 1, 1)) - 48 + ((r >> 16) & 7) - 4)),
+            )
+            for c in range(3):
+                dc = 8 * (ycc[c] - 128)
+                code, length = dc_code[dc - pred[c]]
+                pred[c] = dc
+                bits.put(code, length)
+                bits.put(eob_code, eob_len)
+    bits.flush()
+    with open(path, "wb") as f:
+        f.write(head)
+        f.write(bits.out)
+        f.write(b"\xFF\xD9")
+
+
 # folder, stem, function, width, height, final format, noise amp
 PLAN = [
     ("Landscapes", "01-dawn-hills", landscape_dawn, 1500, 1000, "jpeg", 2),
@@ -357,7 +477,34 @@ PLAN = [
 ]
 
 
+def large_main(args):
+    """`--megapixels N` (repeatable) and one output directory."""
+    sizes, out, it = [], None, iter(args)
+    for a in it:
+        if a == "--megapixels":
+            v = next(it, None)
+            if v is None or not v.isdigit() or int(v) < 1:
+                sys.exit("--megapixels needs a whole number of megapixels")
+            sizes.append(int(v))
+        elif out is None and not a.startswith("--"):
+            out = a
+        else:
+            sys.exit(f"unexpected argument {a}")
+    if out is None:
+        sys.exit("usage: make-sample-photos.py --megapixels N [--megapixels M ...] out_dir")
+    os.makedirs(out, exist_ok=True)
+    for mp in sizes:
+        w, h = large_size(mp)
+        name = os.path.join(out, f"large-{mp}mp.jpg")
+        t0 = time.time()
+        write_large_jpeg(name, w, h)
+        print(f"{name} {w}x{h} JPEG ({time.time() - t0:.1f}s)", flush=True)
+
+
 def main():
+    if "--megapixels" in sys.argv[1:]:
+        large_main(sys.argv[1:])
+        return
     out = sys.argv[1] if len(sys.argv) > 1 else "/tmp/fotella-samples"
     have_sips = os.path.exists(SIPS)
     if not have_sips:
