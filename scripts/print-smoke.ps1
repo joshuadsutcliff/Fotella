@@ -1,31 +1,33 @@
-# WI-07 real-printer smoke test for Windows (spooler and GDI band route).
+# WI-07 print-path smoke test for Windows (spooler and GDI band route).
 #
 # Prints a generated sample photo and a two-photo collage through Fotella's
 # production print path to the queue named by FOTELLA_SMOKE_PRINTER, then
-# reads the spooler's record of each job. It passes only when every job is
-# recorded as printed on a queue whose port is a real printer: not loopback,
-# not a PDF or XPS writer, not a file or null port.
+# finds each job again with Get-PrintJob. The evidence rule (plan version 4,
+# decision D18) asks for a job accepted by the spooler through GDI on a queue
+# that needs no device, with the job id recorded and the job found again by
+# lookup. The Print to PDF and XPS writer queues qualify. No physical printer
+# is driven and no paper is needed. Where the queue finishes a job without a
+# device, the completed state is recorded as well (Get-PrintJob status, or the
+# event 307 record in the PrintService operational log). Jobs still in the
+# queue when the script ends are removed.
 #
 # Usage, from the repository root in the interactive session:
-#   $env:FOTELLA_SMOKE_PRINTER = '<queue>'; powershell -File scripts\print-smoke.ps1
+#   $env:FOTELLA_SMOKE_PRINTER = "<queue>" then run powershell -File scripts\print-smoke.ps1
 #
 # Discovery first, when no queue is known yet:
 #   Get-Printer | Format-Table Name,DriverName,PortName
 #
-# A printed job usually leaves the queue at once. The script reads it from the
-# queue while it is there, and otherwise from the PrintService operational log
-# (event 307), which must be enabled:
-#   wevtutil sl Microsoft-Windows-PrintService/Operational /e:true
+# Optional:
+#   FOTELLA_SMOKE_EVIDENCE file the evidence lines are appended to
 #
 # Last line of output, one of:
 #   PRINT-SMOKE: PASS
 #   PRINT-SMOKE: FAIL <reason>       exit 1
-#   PRINT-SMOKE: NOT RUN <reason>    exit 2 (no real printer on this host)
+#   PRINT-SMOKE: NOT RUN <reason>    exit 2 (no such queue)
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Queue = $env:FOTELLA_SMOKE_PRINTER
-$Timeout = if ($env:FOTELLA_SMOKE_TIMEOUT) { [int]$env:FOTELLA_SMOKE_TIMEOUT } else { 600 }
 $Evidence = $env:FOTELLA_SMOKE_EVIDENCE
 
 function Say([string]$Line) {
@@ -45,23 +47,6 @@ try { $Printer = Get-Printer -Name $Queue } catch { NotRun "no queue named $Queu
 $Port = $Printer.PortName
 $Driver = $Printer.DriverName
 Say "driver=$Driver port=$Port"
-
-$Lower = ("$Driver $Port").ToLowerInvariant()
-if ($Lower -match 'pdf|xps|onenote|fax') { NotRun "the queue $Queue is a document writer ($Driver, $Port)" }
-if ($Port -match '^(nul:?|file:|portprompt:)$' -or $Port -match '\.(prn|pdf|xps)$') {
-    NotRun "the port of $Queue is a file or null port ($Port)"
-}
-try {
-    $PortInfo = Get-PrinterPort -Name $Port
-    $Address = $PortInfo.PrinterHostAddress
-    if (-not $Address) { $Address = $PortInfo.HostName }
-    if ($Address) {
-        Say "port_address=$Address"
-        if ($Address -match '^(localhost|127\.|::1$)') { NotRun "the port of $Queue is loopback ($Address)" }
-    }
-} catch {
-    Say "port_address=unknown ($($_.Exception.Message))"
-}
 
 # Submit through Fotella's production output worker.
 Push-Location $Root
@@ -84,25 +69,31 @@ if ($Jobs.Count -ne 2) { Fail "expected 2 job ids from the driver, got $($Jobs.C
 
 $Since = (Get-Date).AddMinutes(-30)
 foreach ($Job in $Jobs) {
-    $Deadline = (Get-Date).AddSeconds($Timeout)
-    while ($true) {
+    # Lookup: the job is in the queue, or the spooler already logged it as printed.
+    $Entry = $null
+    $Printed = $null
+    foreach ($Try in 1..5) {
         $Entry = Get-PrintJob -PrinterName $Queue -ID $Job -ErrorAction SilentlyContinue
-        if ($Entry) {
-            $Status = "$($Entry.JobStatus)"
-            if ($Status -match 'Printed') { Say "job=$Job status=$Status"; break }
-            if ($Status -match 'Error|Deleted|Offline|PaperOut|Blocked') { Fail "job $Job status $Status" }
-        } else {
-            $Printed = Get-WinEvent -FilterHashtable @{
-                LogName = 'Microsoft-Windows-PrintService/Operational'; Id = 307; StartTime = $Since
-            } -ErrorAction SilentlyContinue | Where-Object {
-                $_.Properties.Count -gt 0 -and "$($_.Properties[0].Value)" -eq "$Job" -and $_.Message -match [regex]::Escape($Queue)
-            } | Select-Object -First 1
-            if ($Printed) { Say "job=$Job event307=$($Printed.TimeCreated.ToUniversalTime().ToString('o'))"; break }
-        }
-        if ((Get-Date) -ge $Deadline) {
-            Fail "job $Job has no Printed status and no event 307 within ${Timeout}s (enable the PrintService operational log)"
-        }
-        Start-Sleep -Seconds 5
+        if ($Entry) { break }
+        $Printed = Get-WinEvent -FilterHashtable @{
+            LogName = 'Microsoft-Windows-PrintService/Operational'; Id = 307; StartTime = $Since
+        } -ErrorAction SilentlyContinue | Where-Object {
+            $_.Properties.Count -gt 0 -and "$($_.Properties[0].Value)" -eq "$Job" -and $_.Message -match [regex]::Escape($Queue)
+        } | Select-Object -First 1
+        if ($Printed) { break }
+        Start-Sleep -Seconds 1
+    }
+    if ($Entry) {
+        $Status = "$($Entry.JobStatus)"
+        Say "lookup job=$Job found in queue status=$Status"
+        if ($Status -match 'Printed') { Say "completed job=$Job status=$Status" }
+        if ($Status -match 'Error|Deleted|Offline|PaperOut|Blocked') { Fail "job $Job status $Status" }
+        Remove-PrintJob -PrinterName $Queue -ID $Job -ErrorAction SilentlyContinue
+    } elseif ($Printed) {
+        Say "lookup job=$Job found in log event307=$($Printed.TimeCreated.ToUniversalTime().ToString('o'))"
+        Say "completed job=$Job"
+    } else {
+        Fail "job $Job was accepted but lookup (Get-PrintJob, event 307) did not find it"
     }
 }
 
