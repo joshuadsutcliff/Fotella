@@ -29,6 +29,10 @@ pub mod fixtures;
 #[cfg(not(any(test, doctest)))]
 #[doc(hidden)]
 pub mod import;
+// Built in the library's unit-test build too: it reaches only the catalog and
+// core crates, and its unit tests run under `cargo test --lib`.
+#[doc(hidden)]
+pub mod index_recovery;
 #[cfg(not(any(test, doctest)))]
 #[doc(hidden)]
 pub mod library;

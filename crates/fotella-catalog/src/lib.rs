@@ -52,8 +52,8 @@ pub use import::{
     TornTail, JOURNAL_MAGIC, JOURNAL_VERSION, MAX_PAYLOAD,
 };
 pub use index::{
-    CatalogIndex, HiddenFilter, MediaFacts, PendingHash, PhotoRow, Query, RelinkReport, SortKey,
-    Step, SCHEMA_VERSION,
+    integrity_check_file, probe_index, CatalogIndex, HiddenFilter, MediaFacts, PendingHash,
+    PhotoRow, Query, RelinkReport, SortKey, Step, SCHEMA_VERSION,
 };
 pub use ini::{LosslessIni, Section};
 pub use journal::{ImportJournal, StoreError};

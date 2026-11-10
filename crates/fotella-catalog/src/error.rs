@@ -96,6 +96,19 @@ pub enum CatalogError {
 }
 
 impl CatalogError {
+    /// Whether SQLite reported the file as damaged or as not a database at
+    /// all (`SQLITE_CORRUPT` or `SQLITE_NOTADB`).
+    pub fn is_corruption(&self) -> bool {
+        matches!(
+            self,
+            CatalogError::Sqlite(rusqlite::Error::SqliteFailure(e, _))
+                if matches!(
+                    e.code,
+                    rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
+                )
+        )
+    }
+
     /// Build an [`CatalogError::Io`] that remembers the path.
     pub fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
         CatalogError::Io {

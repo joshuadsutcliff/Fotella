@@ -1141,15 +1141,76 @@ pub(crate) fn file_absent(path: &str) -> bool {
     }
 }
 
+/// Read-only inspection of the index file at `path`, as [`CatalogIndex::open`]
+/// does before any write. A missing or empty file passes: open creates it.
+pub fn probe_index(path: &Path) -> Result<()> {
+    match std::fs::metadata(path) {
+        Ok(m) if m.len() == 0 => Ok(()),
+        Ok(_) => probe_connection(open_immutable(path)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(CatalogError::io(path, e)),
+    }
+}
+
+/// `PRAGMA integrity_check` on the index file at `path`, opened immutable.
+/// Returns the check's rows joined by newlines: exactly `ok` for a sound file.
+pub fn integrity_check_file(path: &Path) -> Result<String> {
+    let conn = open_immutable(path)?;
+    let mut stmt = conn.prepare("PRAGMA integrity_check")?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    let lines = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(lines.join("\n"))
+}
+
+/// The `file:` URI for `path` with `immutable=1`. `%`, `?` and `#` are
+/// percent-encoded, and so are spaces and every non-ASCII byte.
+fn immutable_uri(path: &Path) -> String {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = absolute.to_string_lossy().replace('\\', "/");
+    let mut uri = String::from("file:");
+    if !text.starts_with('/') {
+        // A Windows drive path: file:/C:/...
+        uri.push('/');
+    }
+    for b in text.bytes() {
+        match b {
+            b'%' | b'?' | b'#' | b' ' | 0x80..=0xff | 0..=0x1f => {
+                uri.push_str(&format!("%{b:02X}"));
+            }
+            _ => uri.push(b as char),
+        }
+    }
+    uri.push_str("?immutable=1");
+    uri
+}
+
+/// Open `path` read-only as an immutable file: SQLite takes no locks and
+/// never creates a `-wal` or `-shm` beside it.
+fn open_immutable(path: &Path) -> rusqlite::Result<Connection> {
+    Connection::open_with_flags(
+        immutable_uri(path),
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+}
+
 /// Read-only inspection of an existing index file, before any write. Refuses
 /// a newer version, a negative version, and a version-0 file whose content is
 /// not a `photos` table.
 fn probe_existing(path: &Path) -> Result<()> {
+    probe_connection(Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ))
+}
+
+/// [`probe_existing`] over an already attempted read-only open.
+fn probe_connection(opened: rusqlite::Result<Connection>) -> Result<()> {
     let unusable = |e: rusqlite::Error| CatalogError::SchemaUnusable {
         reason: format!("cannot read as a SQLite index: {e}"),
     };
-    let conn =
-        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(unusable)?;
+    let conn = opened.map_err(unusable)?;
     let version: i32 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(unusable)?;
@@ -1688,6 +1749,31 @@ mod tests {
         ] {
             assert!(cols.iter().any(|x| x == c), "missing {c}");
         }
+    }
+
+    #[test]
+    fn immutable_probe_handles_awkward_paths_and_creates_no_side_files() {
+        let dir = TempDir::new("immutable");
+        let sub = dir.0.join("a dir # with ? and %20");
+        std::fs::create_dir_all(&sub).unwrap();
+        let db = sub.join("library index.sqlite");
+        drop(CatalogIndex::open(&db).unwrap());
+        let uri = immutable_uri(&db);
+        assert!(uri.starts_with("file:") && uri.ends_with("?immutable=1"));
+        assert!(!uri.contains(' ') && !uri.contains('#'));
+        assert_eq!(uri.matches('?').count(), 1);
+        let before = std::fs::read(&db).unwrap();
+        probe_index(&db).unwrap();
+        assert_eq!(integrity_check_file(&db).unwrap(), "ok");
+        let names: Vec<_> = std::fs::read_dir(&sub)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            names,
+            vec![std::ffi::OsString::from("library index.sqlite")]
+        );
+        assert_eq!(std::fs::read(&db).unwrap(), before);
     }
 
     #[test]

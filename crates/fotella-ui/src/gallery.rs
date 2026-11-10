@@ -97,6 +97,8 @@ mod commands;
 mod compare;
 mod desk;
 mod edit_screen;
+mod index_notice;
+pub use index_notice::IndexNotice;
 mod meta;
 mod properties;
 mod settings_panel;
@@ -430,6 +432,8 @@ pub struct LibrarySnapshot {
     pub progress: String,
     /// The last milestone or refusal, for the status line.
     pub status: String,
+    /// A persistent banner or choice about the library index.
+    pub index_notice: Option<IndexNotice>,
 }
 
 /// Operations owned by the application. The UI names user intent and renders
@@ -448,6 +452,11 @@ pub trait LibrarySurface: Send + Sync {
     fn refresh_sources(&self) -> Result<(), String>;
     fn import_folder(&self, folder: &std::path::Path, erase: bool) -> Result<(), String>;
     fn erase_shoot(&self, shoot: &str) -> Result<(), String>;
+    /// Move the library index aside and build a fresh one (the index notice's
+    /// Rebuild action).
+    fn rebuild_index(&self) -> Result<(), String> {
+        Err("This library cannot rebuild its index".into())
+    }
 }
 
 /// Everything the gallery needs to run.
@@ -666,7 +675,7 @@ pub fn run(config: Config) -> iced::Result {
     let app = iced::application(
         move || Gallery::new(config.clone()),
         Gallery::update,
-        Gallery::view,
+        Gallery::view_with_index_notice,
     )
     .title(Gallery::window_title)
     .theme(Gallery::theme)
@@ -2809,6 +2818,8 @@ enum Message {
     LibraryRefreshSources,
     LibraryImport(PathBuf, bool),
     LibraryErase(String),
+    /// The Rebuild action of the index notice.
+    LibraryRebuildIndex,
     Visible(Visible),
     Zoom(f32),
     /// A press on a grid position, not an entry index.
@@ -4686,6 +4697,7 @@ impl Gallery {
                 self.library_op(|surface| surface.import_folder(&folder, erase))
             }
             Message::LibraryErase(shoot) => self.library_op(|surface| surface.erase_shoot(&shoot)),
+            Message::LibraryRebuildIndex => self.library_op(|surface| surface.rebuild_index()),
             Message::Visible(v) => {
                 self.visible = v;
                 self.request_visible();

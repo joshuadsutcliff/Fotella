@@ -50,6 +50,8 @@ mod fixtures;
 #[allow(dead_code)]
 mod import;
 #[allow(dead_code)]
+mod index_recovery;
+#[allow(dead_code)]
 mod library;
 #[allow(dead_code)]
 mod library_ui;
@@ -270,13 +272,22 @@ fn main() -> Result<()> {
     // be read, or a folder it refuses, is shown in the window rather than
     // stopping it from opening. `--print-capabilities` opens no window, so it
     // reads and writes no library.
+    // The index is checked once, before the library opens: a damaged one is
+    // moved aside and rebuilt, a newer one waits for the user's choice, and
+    // either way the window opens and says so.
     let library = if args.print_capabilities {
         None
     } else {
-        Some(Arc::new(library_ui::LibraryController::open(
+        let startup =
+            index_recovery::open_or_rebuild_index(&index_path, std::time::SystemTime::now());
+        if startup != index_recovery::IndexStartup::Healthy {
+            eprintln!("library index: {startup:?}");
+        }
+        Some(Arc::new(library_ui::LibraryController::open_after_startup(
             &index_path,
             index_path.with_file_name("import-journal"),
-        )?))
+            &startup,
+        )))
     };
     let persisted: Vec<PathBuf> = library
         .as_ref()
@@ -329,17 +340,27 @@ fn main() -> Result<()> {
     // The legacy courtesy file name stays None: the real name is a retired
     // spelling the records cannot confirm (contract section 3 of the Phase 2
     // authority and migration document).
-    let meta_store: Arc<dyn fotella_ui::metadata::MetadataStore> = if library.is_none() {
-        Arc::new(fotella_ui::metadata::NoMetadata)
-    } else {
-        let meta_index = CatalogIndex::open(&index_path)
-            .with_context(|| format!("cannot open index {}", index_path.display()))?;
-        // The album titles live beside the index database, in one file.
-        Arc::new(
-            metadata::SidecarMetadata::new(meta_index, None)
-                .with_album_book(index_path.with_file_name("fotella-albums.ini")),
-        )
-    };
+    // A parked library (an index that is newer or could not be rebuilt) gets
+    // no metadata store, so this never opens a refused index. After an
+    // in-window Rebuild the store stays off until the next launch.
+    let meta_store: Arc<dyn fotella_ui::metadata::MetadataStore> =
+        match library.as_ref().filter(|l| l.is_open()) {
+            None => Arc::new(fotella_ui::metadata::NoMetadata),
+            Some(_) => match CatalogIndex::open(&index_path) {
+                // The album titles live beside the index database, in one file.
+                Ok(meta_index) => Arc::new(
+                    metadata::SidecarMetadata::new(meta_index, None)
+                        .with_album_book(index_path.with_file_name("fotella-albums.ini")),
+                ),
+                Err(error) => {
+                    eprintln!(
+                        "cannot open index {} for metadata: {error}; metadata is off",
+                        index_path.display()
+                    );
+                    Arc::new(fotella_ui::metadata::NoMetadata)
+                }
+            },
+        };
     let settings_path = args.settings.unwrap_or_else(fotella_core::default_path);
     let settings_path_for_prefs = settings_path.clone();
     let (settings, settings_error) = read_settings(&settings_path);

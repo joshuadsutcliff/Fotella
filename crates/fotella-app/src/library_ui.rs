@@ -18,11 +18,12 @@ use fotella_catalog::{
     Scanner, ShootId, VolumeSource,
 };
 use fotella_ui::gallery::{
-    Entry, Folder, ImportProgressView, ImportSourceView, LibraryRootStatus, LibraryRootView,
-    LibrarySnapshot, LibrarySurface,
+    Entry, Folder, ImportProgressView, ImportSourceView, IndexNotice, LibraryRootStatus,
+    LibraryRootView, LibrarySnapshot, LibrarySurface,
 };
 
 use crate::import::{EraseReport, ImportPlan, Importer};
+use crate::index_recovery::{rebuild_after_newer, IndexStartup};
 use crate::library::{AppLibrary, AppScanHandle};
 use crate::metadata::SidecarMetadata;
 
@@ -73,6 +74,8 @@ struct State {
     cached: Option<LibrarySnapshot>,
     status: String,
     load_failure: Option<LibraryRootStatus>,
+    /// The banner or choice the index startup left for the window.
+    index_notice: Option<IndexNotice>,
 }
 
 impl State {
@@ -101,6 +104,7 @@ impl State {
             cached: None,
             status,
             load_failure,
+            index_notice: None,
         }
     }
 
@@ -130,6 +134,7 @@ impl State {
 pub struct LibraryController {
     db_path: PathBuf,
     journal_dir: PathBuf,
+    source: Arc<dyn VolumeSource>,
     state: Mutex<State>,
 }
 
@@ -149,7 +154,7 @@ impl LibraryController {
     ) -> Result<LibraryController, LibraryError> {
         let db_path = db_path.as_ref().to_path_buf();
         let journal_dir = journal_dir.as_ref().to_path_buf();
-        let state = match AppLibrary::open_with_source(&db_path, source) {
+        let state = match AppLibrary::open_with_source(&db_path, Arc::clone(&source)) {
             Ok(app) => State::new(Some(app), String::new(), None),
             Err(error @ LibraryError::Corrupt { .. }) => {
                 State::new(None, error.to_string(), Some(LibraryRootStatus::Corrupt))
@@ -159,11 +164,21 @@ impl LibraryController {
                 error.to_string(),
                 Some(LibraryRootStatus::VersionTooNew),
             ),
-            Err(error) => return Err(error),
+            // Any other failure, an index the startup check did not catch
+            // included, parks the library with a banner instead of stopping
+            // the window from opening.
+            Err(error) => {
+                let mut state = State::new(None, error.to_string(), None);
+                state.index_notice = Some(IndexNotice::Failed {
+                    reason: error.to_string(),
+                });
+                state
+            }
         };
         let controller = LibraryController {
             db_path,
             journal_dir,
+            source,
             state: Mutex::new(state),
         };
         // The index only, read once before the window: this is what the first
@@ -179,6 +194,147 @@ impl LibraryController {
             );
         }
         Ok(controller)
+    }
+
+    /// Open the library after [`crate::index_recovery::open_or_rebuild_index`]
+    /// ran on `db_path`, carrying its outcome to the window. Never fails: a
+    /// library that cannot open is parked with a banner saying why.
+    pub fn open_after_startup(
+        db_path: impl AsRef<Path>,
+        journal_dir: impl AsRef<Path>,
+        startup: &IndexStartup,
+    ) -> LibraryController {
+        Self::open_after_startup_with_source(
+            db_path,
+            journal_dir,
+            startup,
+            Arc::new(fotella_catalog::OsVolumes),
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn open_after_startup_with_source(
+        db_path: impl AsRef<Path>,
+        journal_dir: impl AsRef<Path>,
+        startup: &IndexStartup,
+        source: Arc<dyn VolumeSource>,
+    ) -> LibraryController {
+        let notice = match startup {
+            IndexStartup::Healthy => None,
+            IndexStartup::Rebuilt { quarantined, .. } => Some(IndexNotice::Rebuilt {
+                kept: quarantined.first().cloned().unwrap_or_default(),
+            }),
+            IndexStartup::NewerSchema { .. } => {
+                return Self::parked(db_path, journal_dir, source, IndexNotice::NewerSchema)
+            }
+            IndexStartup::RebuildFailed { reason } => {
+                return Self::parked(
+                    db_path,
+                    journal_dir,
+                    source,
+                    IndexNotice::Failed {
+                        reason: reason.clone(),
+                    },
+                )
+            }
+        };
+        let controller = match Self::open_with_source(&db_path, &journal_dir, source) {
+            Ok(controller) => controller,
+            // Unreachable today (the open parks instead), kept so a future
+            // error path still opens a window.
+            Err(error) => {
+                return Self::parked(
+                    db_path,
+                    journal_dir,
+                    Arc::new(fotella_catalog::OsVolumes),
+                    IndexNotice::Failed {
+                        reason: error.to_string(),
+                    },
+                )
+            }
+        };
+        if let Some(notice) = notice {
+            let mut state = controller.lock();
+            // A failure banner from the open itself wins over the rebuilt one.
+            if state.index_notice.is_none() {
+                state.index_notice = Some(notice);
+            }
+            state.bump();
+        }
+        controller
+    }
+
+    /// A controller with no library open, showing `notice`. Reads nothing.
+    pub fn parked(
+        db_path: impl AsRef<Path>,
+        journal_dir: impl AsRef<Path>,
+        source: Arc<dyn VolumeSource>,
+        notice: IndexNotice,
+    ) -> LibraryController {
+        let status = notice.message();
+        let mut state = State::new(None, status, None);
+        state.index_notice = Some(notice);
+        LibraryController {
+            db_path: db_path.as_ref().to_path_buf(),
+            journal_dir: journal_dir.as_ref().to_path_buf(),
+            source,
+            state: Mutex::new(state),
+        }
+    }
+
+    /// Whether a library is open (not parked).
+    pub fn is_open(&self) -> bool {
+        self.lock().app.is_some()
+    }
+
+    /// The Rebuild action: move the parked index aside, keeping it, open a
+    /// fresh one and owe the scan that fills it.
+    pub fn rebuild_index_now(&self) -> Result<(), String> {
+        let mut state = self.lock();
+        if state.app.is_some() {
+            return Err("The library index is already open".into());
+        }
+        // Only the newer-index choice offers Rebuild; a parked library for
+        // another reason (a damaged roots file) is not this action's to move.
+        if state.index_notice != Some(IndexNotice::NewerSchema) {
+            return Err("Rebuild is offered only for an index written by a newer Fotella".into());
+        }
+        let outcome = rebuild_after_newer(&self.db_path, SystemTime::now());
+        let result = match outcome {
+            IndexStartup::Rebuilt { quarantined, .. } => {
+                match AppLibrary::open_with_source(&self.db_path, Arc::clone(&self.source)) {
+                    Ok(app) => {
+                        let kept = quarantined.first().cloned().unwrap_or_default();
+                        state.app = Some(app);
+                        state.load_failure = None;
+                        state.scan_wanted = true;
+                        state.stale = true;
+                        state.status = format!(
+                            "Rebuilt the library index; the old file is kept at {}",
+                            kept.display()
+                        );
+                        state.index_notice = Some(IndexNotice::Rebuilt { kept });
+                        Ok(())
+                    }
+                    Err(error) => Err(error.to_string()),
+                }
+            }
+            IndexStartup::RebuildFailed { reason } => Err(reason),
+            other => Err(format!("unexpected rebuild outcome: {other:?}")),
+        };
+        if let Err(reason) = &result {
+            state.status = format!("Rebuild failed: {reason}");
+            state.index_notice = Some(IndexNotice::Failed {
+                reason: reason.clone(),
+            });
+        }
+        state.bump();
+        result
+    }
+
+    /// The index notice the window shows, for tests.
+    pub fn index_notice(&self) -> Option<IndexNotice> {
+        self.lock().index_notice.clone()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -509,6 +665,7 @@ impl LibraryController {
                 || (state.scan_wanted && state.app.is_some()),
             progress,
             status: state.status.clone(),
+            index_notice: state.index_notice.clone(),
         }
     }
 }
@@ -623,6 +780,10 @@ impl LibrarySurface for LibraryController {
         state.status = format!("Importing {}", folder.display());
         state.bump();
         Ok(())
+    }
+
+    fn rebuild_index(&self) -> Result<(), String> {
+        self.rebuild_index_now()
     }
 
     fn erase_shoot(&self, shoot: &str) -> Result<(), String> {
