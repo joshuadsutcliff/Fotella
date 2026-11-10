@@ -1076,7 +1076,15 @@ mod tests {
         // On disk: two originals, four exports, two export markers and the root
         // marker (contract section 8). Nothing else beside the originals,
         // nothing exported twice.
-        let all = files(&root);
+        // WI-08: the sidecar lock file persists by design; leave it out.
+        let all: Vec<PathBuf> = files(&root)
+            .into_iter()
+            .filter(|f| {
+                !f.file_name().is_some_and(|n| {
+                    n == ".fotella.ini.lock" || n == "fotella-albums.ini.lock"
+                })
+            })
+            .collect();
         assert!(
             all.iter()
                 .all(|f| !f.to_string_lossy().contains("-fotella-fotella")),

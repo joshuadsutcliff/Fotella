@@ -950,6 +950,16 @@ fn scan_status(report: &LibraryScanReport, refused: &[(PathBuf, String)]) -> Str
     if !refused.is_empty() {
         status += &format!(", {} sidecars refused", refused.len());
     }
+    // WI-08: volumes whose file system refused the sidecar lock file's
+    // advisory lock; there only this process's writes are serialized.
+    let unlocked = crate::sidecar::cross_process_unsupported_roots();
+    if !unlocked.is_empty() {
+        let names: Vec<String> = unlocked.iter().map(|r| r.display().to_string()).collect();
+        status += &format!(
+            "; sidecar writes are not safe against another Fotella process on {}",
+            names.join(", ")
+        );
+    }
     status
 }
 

@@ -32,7 +32,10 @@ use fotella_ui::metadata::{
 };
 
 use crate::albums::{checked_title, AlbumBook};
-use crate::sidecar::{publish_with, read_optional, FaultHook, Stage, FOTELLA_SIDECAR};
+use crate::sidecar::{
+    read_optional, with_folder_lock, with_two_folder_locks, FaultHook, FileGuard, Stage,
+    FOTELLA_SIDECAR,
+};
 
 /// What [`SidecarMetadata::project_all`] did.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -138,13 +141,14 @@ impl SidecarMetadata {
         self
     }
 
-    /// Publish `text` to `path` durably, through the fault hook if installed.
-    fn publish(&self, path: &Path, text: &str) -> Result<(), String> {
+    /// Write `ini` to the guarded `.fotella.ini` durably, through the fault
+    /// hook if installed. The guard is the only way to write the file.
+    fn commit(&self, guard: &FileGuard, ini: &LosslessIni) -> Result<(), String> {
         let hook = |stage: Stage| match &self.fault {
             Some(fault) => fault(stage),
             None => Ok(()),
         };
-        publish_with(path, text, &hook)
+        guard.commit(&ini.to_string_lossless(), &hook)
     }
 
     /// Fire the move hook for a completed `step`.
@@ -218,40 +222,37 @@ impl SidecarMetadata {
         }
         let mut report = ProjectReport::default();
         for (folder, members) in by_folder {
-            let mut ini = match load_sidecar(folder) {
-                Ok(ini) => ini,
-                Err(reason) => {
-                    report.refused.push((folder.to_path_buf(), reason));
-                    continue;
-                }
-            };
-            let legacy = self.load_legacy(folder);
-            if let Some(legacy) = &legacy {
-                let mut seeded = false;
-                for photo in &members {
-                    let (_, name) = folder_and_name(photo)?;
-                    if !seed_metadata_from_legacy(&mut ini, legacy, name).is_empty() {
-                        seeded = true;
-                    }
-                }
-                if seeded {
-                    match self.publish(&folder.join(FOTELLA_SIDECAR), &ini.to_string_lossless()) {
-                        Ok(()) => report.seeded_folders += 1,
-                        Err(reason) => {
-                            report.refused.push((folder.to_path_buf(), reason));
-                            continue;
+            // The load, the seed, its publish and the projection all hold the
+            // folder lock, so no concurrent writer's change is lost.
+            let folder_pass = with_folder_lock(folder, |guard| {
+                let mut ini = load_sidecar(folder)?;
+                let legacy = self.load_legacy(folder);
+                if let Some(legacy) = &legacy {
+                    let mut seeded = false;
+                    for photo in &members {
+                        let (_, name) = folder_and_name(photo)?;
+                        if !seed_metadata_from_legacy(&mut ini, legacy, name).is_empty() {
+                            seeded = true;
                         }
                     }
+                    if seeded {
+                        self.commit(guard, &ini)?;
+                        report.seeded_folders += 1;
+                    }
                 }
-            }
-            for photo in members {
-                let outcome = folder_and_name(photo)
-                    .and_then(|(_, name)| self.project_one(photo, &ini, legacy.as_ref(), name));
-                match outcome {
-                    Ok(true) => report.projected += 1,
-                    Ok(false) => {}
-                    Err(reason) => report.refused.push((photo.to_path_buf(), reason)),
+                for photo in &members {
+                    let outcome = folder_and_name(photo)
+                        .and_then(|(_, name)| self.project_one(photo, &ini, legacy.as_ref(), name));
+                    match outcome {
+                        Ok(true) => report.projected += 1,
+                        Ok(false) => {}
+                        Err(reason) => report.refused.push((photo.to_path_buf(), reason)),
+                    }
                 }
+                Ok(())
+            });
+            if let Err(reason) = folder_pass {
+                report.refused.push((folder.to_path_buf(), reason));
             }
         }
         Ok(report)
@@ -269,12 +270,28 @@ impl SidecarMetadata {
 
     /// Write the `Some` fields of `change` to the sidecar, then reproject the
     /// row. Never seeds and never touches the legacy INI.
+    /// The load, change, publish and reprojection hold the folder lock.
     pub fn write(&self, photo: &Path, change: &DurableMetadata) -> Result<(), String> {
         let (folder, name) = folder_and_name(photo)?;
+        with_folder_lock(folder, |guard| {
+            self.write_locked(guard, photo, folder, name, change)
+        })
+    }
+
+    /// The body of [`SidecarMetadata::write`], for a caller already holding
+    /// the folder's lock.
+    fn write_locked(
+        &self,
+        guard: &FileGuard,
+        photo: &Path,
+        folder: &Path,
+        name: &str,
+        change: &DurableMetadata,
+    ) -> Result<(), String> {
         let mut ini = load_sidecar(folder)?;
         write_metadata(&mut ini, name, change)
             .map_err(|e| format!("{}: refused, nothing written: {e}", photo.display()))?;
-        self.publish(&folder.join(FOTELLA_SIDECAR), &ini.to_string_lossless())?;
+        self.commit(guard, &ini)?;
         let legacy = self.load_legacy(folder);
         self.project_one(photo, &ini, legacy.as_ref(), name)?;
         Ok(())
@@ -282,17 +299,19 @@ impl SidecarMetadata {
 
     /// Remove `keys` from the photo's sidecar section, then reproject the row.
     /// When none of the keys is present nothing is published (contract
-    /// section 3).
+    /// section 3). Holds the folder lock throughout.
     pub fn clear(&self, photo: &Path, keys: &[&str]) -> Result<(), String> {
         let (folder, name) = folder_and_name(photo)?;
-        let mut ini = load_sidecar(folder)?;
-        if clear_metadata(&mut ini, name, keys).is_empty() {
-            return Ok(());
-        }
-        self.publish(&folder.join(FOTELLA_SIDECAR), &ini.to_string_lossless())?;
-        let legacy = self.load_legacy(folder);
-        self.project_one(photo, &ini, legacy.as_ref(), name)?;
-        Ok(())
+        with_folder_lock(folder, |guard| {
+            let mut ini = load_sidecar(folder)?;
+            if clear_metadata(&mut ini, name, keys).is_empty() {
+                return Ok(());
+            }
+            self.commit(guard, &ini)?;
+            let legacy = self.load_legacy(folder);
+            self.project_one(photo, &ini, legacy.as_ref(), name)?;
+            Ok(())
+        })
     }
 
     /// Every indexed photo, hidden included, by capture date ascending,
@@ -345,23 +364,36 @@ impl SidecarMetadata {
     /// publish and reproject path as a keywords save.
     fn change_membership(&self, photo: &Path, token: &str, add: bool) -> Result<(), String> {
         self.require_album(token)?;
-        let mut list = self.read(photo)?.albums.unwrap_or_default();
-        let present = list.iter().any(|t| t == token);
-        if add == present {
-            return Ok(());
-        }
-        if add {
-            list.push(token.to_string());
-        } else {
-            list.retain(|t| t != token);
-        }
-        self.write(
-            photo,
-            &DurableMetadata {
-                albums: Some(list),
-                ..DurableMetadata::default()
-            },
-        )
+        let (folder, name) = folder_and_name(photo)?;
+        // The list is read under the same lock as its write.
+        with_folder_lock(folder, |guard| {
+            let ini = load_sidecar(folder)?;
+            let legacy = self.load_legacy(folder);
+            let mut list = read_metadata(&ini, legacy.as_ref(), name)
+                .map_err(|e| format!("{}: {e}", photo.display()))?
+                .metadata
+                .albums
+                .unwrap_or_default();
+            let present = list.iter().any(|t| t == token);
+            if add == present {
+                return Ok(());
+            }
+            if add {
+                list.push(token.to_string());
+            } else {
+                list.retain(|t| t != token);
+            }
+            self.write_locked(
+                guard,
+                photo,
+                folder,
+                name,
+                &DurableMetadata {
+                    albums: Some(list),
+                    ..DurableMetadata::default()
+                },
+            )
+        })
     }
 
     /// Rows matching `q`.
@@ -492,8 +524,26 @@ impl SidecarMetadata {
     /// Idempotent: on a converged tree a second call writes no sidecar and
     /// moves no row. Nothing is overwritten. The legacy INI is never opened
     /// for write.
+    ///
+    /// Both folders' locks are held, taken in canonical path order, from the
+    /// first read to the reprojection.
     #[allow(dead_code)] // no binary caller yet, see records_text
     pub fn recover_move(&self, photo: &Path, folder: &Path) -> Result<PathBuf, String> {
+        let (src_folder, _) = folder_and_name(photo)?;
+        with_two_folder_locks(src_folder, folder, |src_guard, dst_guard| {
+            self.recover_move_locked(photo, folder, src_guard, dst_guard)
+        })
+    }
+
+    /// The body of [`SidecarMetadata::recover_move`], under both locks.
+    #[allow(dead_code)] // no binary caller yet, see records_text
+    fn recover_move_locked(
+        &self,
+        photo: &Path,
+        folder: &Path,
+        src_guard: &FileGuard,
+        dst_guard: &FileGuard,
+    ) -> Result<PathBuf, String> {
         let (src_folder, name) = folder_and_name(photo)?;
         if canon(src_folder) == canon(folder) {
             return Err(format!("{name} is already in {}", folder.display()));
@@ -580,18 +630,12 @@ impl SidecarMetadata {
         }
         // Steps 2 and 3.
         if publish_dest {
-            self.publish(
-                &folder.join(FOTELLA_SIDECAR),
-                &dst_next.to_string_lossless(),
-            )
-            .map_err(|e| format!("{name}: destination sidecar step failed: {e}"))?;
+            self.commit(dst_guard, &dst_next)
+                .map_err(|e| format!("{name}: destination sidecar step failed: {e}"))?;
         }
         if publish_src {
-            self.publish(
-                &src_folder.join(FOTELLA_SIDECAR),
-                &src_next.to_string_lossless(),
-            )
-            .map_err(|e| format!("{name}: source sidecar step failed: {e}"))?;
+            self.commit(src_guard, &src_next)
+                .map_err(|e| format!("{name}: source sidecar step failed: {e}"))?;
         }
         // Step 4 and the reprojection. The reprojection is skipped only when
         // the row was already at the new path and the sidecars needed nothing.
@@ -604,6 +648,112 @@ impl SidecarMetadata {
         self.project_one(&dest, &dst_next, legacy.as_ref(), name)
             .map_err(|e| format!("{name}: reprojection step failed: {e}"))?;
         Ok(dest)
+    }
+
+    /// The body of `move_photo`, under both folders' locks.
+    fn move_photo_locked(
+        &self,
+        photo: &Path,
+        folder: &Path,
+        t: Transfer,
+        src_guard: &FileGuard,
+        dst_guard: &FileGuard,
+    ) -> Result<PathBuf, String> {
+        let mut src_ini = load_sidecar(&t.src_folder)?;
+        let mut dst_ini = load_sidecar(folder)?;
+        let dst_before = dst_ini.to_string_lossless();
+        let mut src_next = src_ini.clone();
+        let mut dst_next = dst_ini.clone();
+        move_records(&mut src_next, &mut dst_next, &t.name, &t.name)
+            .map_err(|e| format!("cannot move {}: {e}", t.name))?;
+        self.require_unindexed(&t, "move")?;
+        let indexed = self.photo(photo)?.is_some();
+        if !indexed {
+            return Err(format!("{} is not in the library index", t.name));
+        }
+        let carried = dst_next.to_string_lossless() != dst_before;
+        src_ini = src_next;
+        dst_ini = dst_next;
+
+        // Step 1: the image file, never overwriting.
+        fotella_core::rename_no_replace(photo, &t.dest)
+            .map_err(|e| format!("cannot move {}: {e}", t.name))?;
+        self.after_step(&t.name, MoveStep::File)?;
+        // Steps 2 and 3: destination sidecar first, then the source.
+        if carried {
+            self.commit(dst_guard, &dst_ini)
+                .map_err(|e| format!("{}: destination sidecar step failed: {e}", t.name))?;
+            self.after_step(&t.name, MoveStep::DestSidecar)?;
+            if src_guard.target().exists() {
+                self.commit(src_guard, &src_ini)
+                    .map_err(|e| format!("{}: source sidecar step failed: {e}", t.name))?;
+                self.after_step(&t.name, MoveStep::SrcSidecar)?;
+            }
+        }
+        // Step 4: the index row.
+        self.lock()
+            .move_path(photo, &t.dest)
+            .map_err(|e| format!("{}: index step failed: {e}", t.name))?;
+        self.after_step(&t.name, MoveStep::IndexRow)?;
+        let legacy = self.load_legacy(folder);
+        self.project_one(&t.dest, &dst_ini, legacy.as_ref(), &t.name)
+            .map_err(|e| format!("{}: reprojection step failed: {e}", t.name))?;
+        Ok(t.dest)
+    }
+
+    /// The body of `copy_photo`, under both folders' locks (the source read
+    /// feeds the destination write).
+    fn copy_photo_locked(
+        &self,
+        photo: &Path,
+        folder: &Path,
+        t: Transfer,
+        dst_guard: &FileGuard,
+    ) -> Result<PathBuf, String> {
+        let src_ini = load_sidecar(&t.src_folder)?;
+        let mut dst_ini = load_sidecar(folder)?;
+        let dst_before = dst_ini.to_string_lossless();
+        copy_records(&src_ini, &mut dst_ini, &t.name, &t.name)
+            .map_err(|e| format!("cannot copy {}: {e}", t.name))?;
+        self.require_unindexed(&t, "copy")?;
+        let carried = dst_ini.to_string_lossless() != dst_before;
+
+        let copy_bytes = || -> std::io::Result<()> {
+            let mut from = std::fs::File::open(photo)?;
+            let mut to = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&t.dest)?;
+            std::io::copy(&mut from, &mut to)?;
+            to.sync_all()
+        };
+        if let Err(e) = copy_bytes() {
+            return Err(format!("cannot copy {}: {e}", t.name));
+        }
+        if carried {
+            self.commit(dst_guard, &dst_ini)
+                .map_err(|e| format!("{}: destination sidecar step failed: {e}", t.name))?;
+        }
+        let meta = std::fs::metadata(&t.dest)
+            .map_err(|e| format!("{}: index step failed: {e}", t.name))?;
+        let extension = t
+            .dest
+            .extension()
+            .and_then(|x| x.to_str())
+            .unwrap_or_default()
+            .to_lowercase();
+        self.lock()
+            .upsert(&ScannedPhoto {
+                path: t.dest.clone(),
+                size: meta.len(),
+                modified: meta.modified().ok(),
+                extension,
+            })
+            .map_err(|e| format!("{}: index step failed: {e}", t.name))?;
+        let legacy = self.load_legacy(folder);
+        self.project_one(&t.dest, &dst_ini, legacy.as_ref(), &t.name)
+            .map_err(|e| format!("{}: reprojection step failed: {e}", t.name))?;
+        Ok(t.dest)
     }
 }
 
@@ -830,51 +980,15 @@ impl MetadataStore for SidecarMetadata {
     /// `with_move_fault` fires after each step that ran (steps 2 and 3 are
     /// skipped, and fire nothing, for a photo with no sections). The legacy
     /// INI is never opened for write.
+    ///
+    /// Both folders' locks are held, taken in canonical path order, from the
+    /// sidecar reads to the reprojection.
     fn move_photo(&self, photo: &Path, folder: &Path) -> Result<PathBuf, String> {
         let t = self.check_transfer(photo, folder, "move")?;
-        let mut src_ini = load_sidecar(&t.src_folder)?;
-        let mut dst_ini = load_sidecar(folder)?;
-        let dst_before = dst_ini.to_string_lossless();
-        let mut src_next = src_ini.clone();
-        let mut dst_next = dst_ini.clone();
-        move_records(&mut src_next, &mut dst_next, &t.name, &t.name)
-            .map_err(|e| format!("cannot move {}: {e}", t.name))?;
-        self.require_unindexed(&t, "move")?;
-        let indexed = self.photo(photo)?.is_some();
-        if !indexed {
-            return Err(format!("{} is not in the library index", t.name));
-        }
-        let carried = dst_next.to_string_lossless() != dst_before;
-        src_ini = src_next;
-        dst_ini = dst_next;
-
-        // Step 1: the image file, never overwriting.
-        fotella_core::rename_no_replace(photo, &t.dest)
-            .map_err(|e| format!("cannot move {}: {e}", t.name))?;
-        self.after_step(&t.name, MoveStep::File)?;
-        // Steps 2 and 3: destination sidecar first, then the source.
-        if carried {
-            self.publish(&folder.join(FOTELLA_SIDECAR), &dst_ini.to_string_lossless())
-                .map_err(|e| format!("{}: destination sidecar step failed: {e}", t.name))?;
-            self.after_step(&t.name, MoveStep::DestSidecar)?;
-            if t.src_folder.join(FOTELLA_SIDECAR).exists() {
-                self.publish(
-                    &t.src_folder.join(FOTELLA_SIDECAR),
-                    &src_ini.to_string_lossless(),
-                )
-                .map_err(|e| format!("{}: source sidecar step failed: {e}", t.name))?;
-                self.after_step(&t.name, MoveStep::SrcSidecar)?;
-            }
-        }
-        // Step 4: the index row.
-        self.lock()
-            .move_path(photo, &t.dest)
-            .map_err(|e| format!("{}: index step failed: {e}", t.name))?;
-        self.after_step(&t.name, MoveStep::IndexRow)?;
-        let legacy = self.load_legacy(folder);
-        self.project_one(&t.dest, &dst_ini, legacy.as_ref(), &t.name)
-            .map_err(|e| format!("{}: reprojection step failed: {e}", t.name))?;
-        Ok(t.dest)
+        let src_folder = t.src_folder.clone();
+        with_two_folder_locks(&src_folder, folder, |src_guard, dst_guard| {
+            self.move_photo_locked(photo, folder, t, src_guard, dst_guard)
+        })
     }
 
     fn duplicates(&self) -> Result<Option<Vec<Vec<PathBuf>>>, String> {
@@ -919,49 +1033,9 @@ impl MetadataStore for SidecarMetadata {
     /// when any section was carried, then the new row and its projection.
     fn copy_photo(&self, photo: &Path, folder: &Path) -> Result<PathBuf, String> {
         let t = self.check_transfer(photo, folder, "copy")?;
-        let src_ini = load_sidecar(&t.src_folder)?;
-        let mut dst_ini = load_sidecar(folder)?;
-        let dst_before = dst_ini.to_string_lossless();
-        copy_records(&src_ini, &mut dst_ini, &t.name, &t.name)
-            .map_err(|e| format!("cannot copy {}: {e}", t.name))?;
-        self.require_unindexed(&t, "copy")?;
-        let carried = dst_ini.to_string_lossless() != dst_before;
-
-        let copy_bytes = || -> std::io::Result<()> {
-            let mut from = std::fs::File::open(photo)?;
-            let mut to = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&t.dest)?;
-            std::io::copy(&mut from, &mut to)?;
-            to.sync_all()
-        };
-        if let Err(e) = copy_bytes() {
-            return Err(format!("cannot copy {}: {e}", t.name));
-        }
-        if carried {
-            self.publish(&folder.join(FOTELLA_SIDECAR), &dst_ini.to_string_lossless())
-                .map_err(|e| format!("{}: destination sidecar step failed: {e}", t.name))?;
-        }
-        let meta = std::fs::metadata(&t.dest)
-            .map_err(|e| format!("{}: index step failed: {e}", t.name))?;
-        let extension = t
-            .dest
-            .extension()
-            .and_then(|x| x.to_str())
-            .unwrap_or_default()
-            .to_lowercase();
-        self.lock()
-            .upsert(&ScannedPhoto {
-                path: t.dest.clone(),
-                size: meta.len(),
-                modified: meta.modified().ok(),
-                extension,
-            })
-            .map_err(|e| format!("{}: index step failed: {e}", t.name))?;
-        let legacy = self.load_legacy(folder);
-        self.project_one(&t.dest, &dst_ini, legacy.as_ref(), &t.name)
-            .map_err(|e| format!("{}: reprojection step failed: {e}", t.name))?;
-        Ok(t.dest)
+        let src_folder = t.src_folder.clone();
+        with_two_folder_locks(&src_folder, folder, |_src_guard, dst_guard| {
+            self.copy_photo_locked(photo, folder, t, dst_guard)
+        })
     }
 }

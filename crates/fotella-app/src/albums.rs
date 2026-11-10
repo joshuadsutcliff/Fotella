@@ -10,26 +10,26 @@
 //! read or written.
 //!
 //! Every read goes to disk; nothing is cached. An unreadable or unparseable
-//! book refuses every read and write and is left untouched. Writes use the
-//! sidecar's durable publish.
+//! book refuses every read and write and is left untouched. Every write is a
+//! read-modify-write under the sidecar module's lock on the book file
+//! (`sidecar::with_file_lock`, lock file `fotella-albums.ini.lock`), which
+//! serializes it within this process and across processes, and uses the
+//! sidecar's durable write.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fotella_catalog::{decode_text, encode_text, hash_bytes, LosslessIni};
 
-use crate::sidecar::{publish, read_optional};
+use crate::sidecar::{no_fault, read_optional, with_file_lock, FileGuard};
 
 /// The section name prefix of an album record.
 const SECTION_PREFIX: &str = "fotella.album:";
 const KEY_TITLE: &str = "title";
 const KEY_DESCRIPTION: &str = "description";
 
-/// Serializes the book's read-modify-write within this process.
-static WRITE_LOCK: Mutex<()> = Mutex::new(());
 /// Mixed into every minted token so two calls in one nanosecond differ.
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -110,9 +110,21 @@ impl AlbumBook {
             .map_err(|e| format!("album book {}: {e}; left untouched", self.path.display()))
     }
 
-    fn store(&self, ini: &LosslessIni) -> Result<(), String> {
-        publish(&self.path, &ini.to_string_lossless())
+    fn store(&self, guard: &FileGuard, ini: &LosslessIni) -> Result<(), String> {
+        guard
+            .commit(&ini.to_string_lossless(), &no_fault)
             .map_err(|e| format!("album book {}: {e}", self.path.display()))
+    }
+
+    /// Run the read-modify-write `f` under the book's lock.
+    fn locked<R>(&self, f: impl FnOnce(&FileGuard) -> Result<R, String>) -> Result<R, String> {
+        with_file_lock(&self.path, f).map_err(|e| {
+            if e.starts_with("album book") {
+                e
+            } else {
+                format!("album book {}: {e}", self.path.display())
+            }
+        })
     }
 
     /// Every record, in file order.
@@ -140,16 +152,18 @@ impl AlbumBook {
         indexed: &BTreeSet<String>,
     ) -> Result<AlbumRecord, String> {
         let title = checked_title(title)?;
-        let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut ini = self.load()?;
-        let mut token = mint_token(title, description);
-        while indexed.contains(&token) || record_of(&ini, &token).is_some() {
-            token = mint_token(title, description);
-        }
-        let name = section_name(&token);
-        ini.set(&name, KEY_TITLE, &encode_text(title));
-        ini.set(&name, KEY_DESCRIPTION, &encode_text(description));
-        self.store(&ini)?;
+        let token = self.locked(|guard| {
+            let mut ini = self.load()?;
+            let mut token = mint_token(title, description);
+            while indexed.contains(&token) || record_of(&ini, &token).is_some() {
+                token = mint_token(title, description);
+            }
+            let name = section_name(&token);
+            ini.set(&name, KEY_TITLE, &encode_text(title));
+            ini.set(&name, KEY_DESCRIPTION, &encode_text(description));
+            self.store(guard, &ini)?;
+            Ok(token)
+        })?;
         Ok(AlbumRecord {
             token,
             title: title.to_string(),
@@ -167,12 +181,13 @@ impl AlbumBook {
         description: &str,
     ) -> Result<AlbumRecord, String> {
         let title = checked_title(title)?;
-        let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut ini = self.load()?;
-        let name = section_name(token);
-        ini.set(&name, KEY_TITLE, &encode_text(title));
-        ini.set(&name, KEY_DESCRIPTION, &encode_text(description));
-        self.store(&ini)?;
+        self.locked(|guard| {
+            let mut ini = self.load()?;
+            let name = section_name(token);
+            ini.set(&name, KEY_TITLE, &encode_text(title));
+            ini.set(&name, KEY_DESCRIPTION, &encode_text(description));
+            self.store(guard, &ini)
+        })?;
         Ok(AlbumRecord {
             token: token.to_string(),
             title: title.to_string(),

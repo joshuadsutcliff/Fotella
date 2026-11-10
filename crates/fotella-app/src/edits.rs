@@ -4,7 +4,9 @@
 //! `fotella_edit::{read_record, write_record}` into the `.fotella.ini` beside
 //! the photo, keyed by the photo's file name. Records are read and written
 //! only in `.fotella.ini` (src/sidecar.rs); Fotella creates and modifies no
-//! other file in the folder, and a folder with no `.fotella.ini` has an empty
+//! other file in the folder except its lock file `.fotella.ini.lock`, which
+//! stays after the first write, and a
+//! folder with no `.fotella.ini` has an empty
 //! store. Every write is the durable publish: a same-folder temp file,
 //! fsynced, renamed over, and the folder fsynced.
 //!
@@ -13,8 +15,12 @@
 //! an outside write of the same length and mtime is still seen. A save applies
 //! its change to the bytes on disk at that moment, so an outside change to
 //! another photo since the cached read is kept, and the store keeps the ini it
-//! just published. Inference, not tested: a second process writing between
-//! that read and the rename is still lost; there is no cross-process lock.
+//! just published. The read, the change and the publish all happen under the
+//! sidecar module's folder lock, which every writer of `.fotella.ini` shares
+//! (stars and captions in src/metadata.rs too), in this process and, through
+//! the advisory lock file `.fotella.ini.lock`, in other Fotella processes;
+//! so no writer's change is lost between another's read and rename. On a
+//! file system without advisory locks only the in-process half applies.
 //!
 //! Export decodes the original at full resolution, applies the stack and
 //! writes `<stem>-fotella.<ext>` into the album's marked export directory,
@@ -530,8 +536,9 @@ impl SidecarEdits {
         Ok(ini)
     }
 
-    /// Write `photo`'s record with `write` under the folder's slot lock. A
-    /// temp file an interrupted earlier save left is removed first. The
+    /// Write `photo`'s record with `write` under the folder lock
+    /// (`sidecar::with_folder_lock`) and then the folder's slot lock. A
+    /// stale temp file an interrupted earlier save left is removed first. The
     /// change is applied to `.fotella.ini` as it is on disk now, so an outside
     /// change since the cached read is kept rather than replaced, then
     /// published durably and kept as the entry. A failure clears the entry.
@@ -541,26 +548,29 @@ impl SidecarEdits {
         write: impl FnOnce(&mut LosslessIni, &str),
     ) -> Result<(), String> {
         let (dir, name) = locate(photo)?;
-        let slot = self.slot(&dir);
-        let mut entry = slot.lock().unwrap_or_else(|e| e.into_inner());
-        let target = dir.join(FOTELLA_SIDECAR);
-        let ini = self.current(&dir, &mut entry)?;
-        let mut ini = (*ini).clone();
-        write(&mut ini, name);
-        let text = ini.to_string_lossless();
-        *entry = None;
-        sidecar::remove_stale_temps(&dir)?;
-        let hook = |stage: Stage| match &self.fault {
-            Some(fault) => fault(stage),
-            None => Ok(()),
-        };
-        sidecar::publish_with(&target, &text, &hook)?;
-        *entry = Some(Entry {
-            ini: Arc::new(ini),
-            hash: content_hash(text.as_bytes()),
-            len: text.len(),
-        });
-        Ok(())
+        // Lock order: the folder lock (shared with every other writer of this
+        // `.fotella.ini`, in this process and others), then this store's slot.
+        sidecar::with_folder_lock(&dir, |guard| {
+            let slot = self.slot(&dir);
+            let mut entry = slot.lock().unwrap_or_else(|e| e.into_inner());
+            let ini = self.current(&dir, &mut entry)?;
+            let mut ini = (*ini).clone();
+            write(&mut ini, name);
+            let text = ini.to_string_lossless();
+            *entry = None;
+            guard.remove_stale_temps()?;
+            let hook = |stage: Stage| match &self.fault {
+                Some(fault) => fault(stage),
+                None => Ok(()),
+            };
+            guard.commit(&text, &hook)?;
+            *entry = Some(Entry {
+                ini: Arc::new(ini),
+                hash: content_hash(text.as_bytes()),
+                len: text.len(),
+            });
+            Ok(())
+        })
     }
 }
 
@@ -1431,6 +1441,10 @@ mod tests {
         assert!(out.is_file(), "{}", out.display());
         for e in dir.read_dir().unwrap() {
             let name = e.unwrap().file_name();
+            // WI-08: the sidecar lock file persists by design; leave it out.
+            if name == ".fotella.ini.lock" || name == "fotella-albums.ini.lock" {
+                continue;
+            }
             assert!(
                 [
                     OsStr::new("eos20d-raw.cr2"),

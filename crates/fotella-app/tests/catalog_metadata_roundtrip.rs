@@ -149,6 +149,11 @@ fn names(rows: &[PhotoRow]) -> Vec<String> {
         .collect()
 }
 
+/// WI-08: the lock files the sidecar and album writers keep beside their file.
+fn is_lock_file(name: &str) -> bool {
+    name == ".fotella.ini.lock" || name == "fotella-albums.ini.lock"
+}
+
 fn listing(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
@@ -689,7 +694,11 @@ fn stars_captions_keywords_hidden_through_the_app_store() {
     assert_eq!(again, metas);
     assert_legacy_untouched(&dir);
     assert_eq!(
-        listing(&dir),
+        // WI-08: the sidecar lock file persists by design.
+        listing(&dir)
+            .into_iter()
+            .filter(|n| !is_lock_file(n))
+            .collect::<Vec<_>>(),
         vec![".fotella.ini", ".legacy.ini", "a.jpg", "b.jpg", "c.jpg"]
     );
     drop(store);
@@ -1640,10 +1649,30 @@ fn recovery_refuses_what_it_cannot_do_safely() {
     decorate_b(&store, &dir, &b);
 
     // The move never started: refused, nothing changed.
-    let snap = tree_snapshot(&store, &[&dir, &moved], &[&b]);
+    // WI-08: the sidecar lock file persists by design; drop its name from
+    // the folder listings a snapshot carries before comparing.
+    let unlocked = |(bytes, rows): (Vec<Option<Vec<u8>>>, Vec<PhotoRow>)| {
+        let bytes = bytes
+            .into_iter()
+            .map(|b| {
+                b.map(|b| match String::from_utf8(b) {
+                    Ok(s) if s.split('|').any(is_lock_file) => s
+                        .split('|')
+                        .filter(|n| !is_lock_file(n))
+                        .collect::<Vec<_>>()
+                        .join("|")
+                        .into_bytes(),
+                    Ok(s) => s.into_bytes(),
+                    Err(e) => e.into_bytes(),
+                })
+            })
+            .collect::<Vec<_>>();
+        (bytes, rows)
+    };
+    let snap = unlocked(tree_snapshot(&store, &[&dir, &moved], &[&b]));
     let err = store.recover_move(&b, &moved).unwrap_err();
     assert!(err.contains("has not started"), "{err}");
-    assert_eq!(tree_snapshot(&store, &[&dir, &moved], &[&b]), snap);
+    assert_eq!(unlocked(tree_snapshot(&store, &[&dir, &moved], &[&b])), snap);
 
     // The file is at neither path.
     let gone = dir.join("gone.jpg");
@@ -1663,11 +1692,11 @@ fn recovery_refuses_what_it_cannot_do_safely() {
     let mut dst = load_sidecar(&moved);
     dst.set("fotella.meta:b.jpg", "caption", "someone else");
     save_sidecar(&moved, &dst);
-    let snap = tree_snapshot(&store, &[&dir, &moved], &[&b, &moved.join("b.jpg")]);
+    let snap = unlocked(tree_snapshot(&store, &[&dir, &moved], &[&b, &moved.join("b.jpg")]));
     let err = store.recover_move(&b, &moved).unwrap_err();
     assert!(err.contains("never merged"), "{err}");
     assert_eq!(
-        tree_snapshot(&store, &[&dir, &moved], &[&b, &moved.join("b.jpg")]),
+        unlocked(tree_snapshot(&store, &[&dir, &moved], &[&b, &moved.join("b.jpg")])),
         snap
     );
     assert_legacy_untouched(&dir);
