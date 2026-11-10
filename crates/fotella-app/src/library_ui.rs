@@ -76,6 +76,8 @@ struct State {
     load_failure: Option<LibraryRootStatus>,
     /// The banner or choice the index startup left for the window.
     index_notice: Option<IndexNotice>,
+    /// Startup lines for the banner area, such as refused move recoveries.
+    startup_notices: Vec<String>,
 }
 
 impl State {
@@ -105,6 +107,7 @@ impl State {
             status,
             load_failure,
             index_notice: None,
+            startup_notices: Vec::new(),
         }
     }
 
@@ -280,6 +283,17 @@ impl LibraryController {
             source,
             state: Mutex::new(state),
         }
+    }
+
+    /// Show `notices` in the window's banner area, one line each, such as the
+    /// moves startup recovery refused (see `crate::moves`).
+    pub fn add_startup_notices(&self, notices: Vec<String>) {
+        if notices.is_empty() {
+            return;
+        }
+        let mut state = self.lock();
+        state.startup_notices.extend(notices);
+        state.bump();
     }
 
     /// Whether a library is open (not parked).
@@ -666,6 +680,7 @@ impl LibraryController {
             progress,
             status: state.status.clone(),
             index_notice: state.index_notice.clone(),
+            startup_notices: state.startup_notices.clone(),
         }
     }
 }

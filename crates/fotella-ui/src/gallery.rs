@@ -434,6 +434,9 @@ pub struct LibrarySnapshot {
     pub status: String,
     /// A persistent banner or choice about the library index.
     pub index_notice: Option<IndexNotice>,
+    /// Startup lines shown in the same banner area, one each (for example a
+    /// move a crash interrupted that recovery refused to finish).
+    pub startup_notices: Vec<String>,
 }
 
 /// Operations owned by the application. The UI names user intent and renders

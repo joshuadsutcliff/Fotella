@@ -56,6 +56,7 @@ mod library;
 #[allow(dead_code)]
 mod library_ui;
 mod metadata;
+mod moves;
 mod output_worker;
 mod raw;
 mod renderer_probe;
@@ -283,11 +284,29 @@ fn main() -> Result<()> {
         if startup != index_recovery::IndexStartup::Healthy {
             eprintln!("library index: {startup:?}");
         }
-        Some(Arc::new(library_ui::LibraryController::open_after_startup(
+        // Moves a crash interrupted are finished next, before the library
+        // opens, so its first scan never sees a half-moved tree. An unusable
+        // index (newer, or not rebuilt) skips this and leaves the journal.
+        let move_notices = match startup {
+            index_recovery::IndexStartup::NewerSchema { .. }
+            | index_recovery::IndexStartup::RebuildFailed { .. } => Vec::new(),
+            _ => moves::recover_pending_moves(
+                &index_path,
+                &moves::journal_path(&index_path),
+                matches!(startup, index_recovery::IndexStartup::Rebuilt { .. }),
+            )
+            .notices,
+        };
+        for notice in &move_notices {
+            eprintln!("move recovery: {notice}");
+        }
+        let controller = library_ui::LibraryController::open_after_startup(
             &index_path,
             index_path.with_file_name("import-journal"),
             &startup,
-        )))
+        );
+        controller.add_startup_notices(move_notices);
+        Some(Arc::new(controller))
     };
     let persisted: Vec<PathBuf> = library
         .as_ref()
@@ -350,7 +369,8 @@ fn main() -> Result<()> {
                 // The album titles live beside the index database, in one file.
                 Ok(meta_index) => Arc::new(
                     metadata::SidecarMetadata::new(meta_index, None)
-                        .with_album_book(index_path.with_file_name("fotella-albums.ini")),
+                        .with_album_book(index_path.with_file_name("fotella-albums.ini"))
+                        .with_move_journal(moves::journal_path(&index_path)),
                 ),
                 Err(error) => {
                     eprintln!(

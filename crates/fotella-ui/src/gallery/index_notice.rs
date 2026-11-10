@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use iced::widget::{button, column, container, opaque, row, stack, text};
+use iced::widget::{button, column, container, opaque, row, stack, text, Column};
 use iced::{Element, Length};
 
 use super::{Gallery, Message};
@@ -45,12 +45,16 @@ impl IndexNotice {
 impl Gallery {
     /// [`Gallery::view`] with the library's index notice, if any, over it.
     pub(super) fn view_with_index_notice(&self) -> Element<'_, Message> {
-        let notice = self
-            .library_snapshot
-            .as_ref()
-            .and_then(|s| s.index_notice.clone());
+        let snapshot = self.library_snapshot.as_ref();
+        let notice = snapshot.and_then(|s| s.index_notice.clone());
+        let startup: Vec<String> = snapshot
+            .map(|s| s.startup_notices.clone())
+            .unwrap_or_default();
         let Some(notice) = notice else {
-            return self.view();
+            if startup.is_empty() {
+                return self.view();
+            }
+            return self.view_with_banners(startup);
         };
         let m = self.m();
         let line = text(notice.message()).size(m.text.body);
@@ -78,20 +82,37 @@ impl Gallery {
                 let scrim = container(choice)
                     .center(Length::Fill)
                     .style(|_| container::Style::default().background(theme::tokens().scrim));
-                stack![self.view(), opaque(scrim)]
+                let base = if startup.is_empty() {
+                    self.view()
+                } else {
+                    self.view_with_banners(startup)
+                };
+                stack![base, opaque(scrim)]
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .into()
             }
-            _ => column![
-                container(line)
+            other => {
+                let mut lines = vec![other.message()];
+                lines.extend(startup);
+                self.view_with_banners(lines)
+            }
+        }
+    }
+
+    /// [`Gallery::view`] under one persistent banner per line.
+    fn view_with_banners(&self, lines: Vec<String>) -> Element<'_, Message> {
+        let m = self.m();
+        let mut col = Column::new();
+        for line in lines {
+            col = col.push(
+                container(text(line).size(m.text.body))
                     .width(Length::Fill)
                     .padding(m.pad)
                     .style(theme::popup),
-                self.view()
-            ]
-            .into(),
+            );
         }
+        col.push(self.view()).into()
     }
 }
 

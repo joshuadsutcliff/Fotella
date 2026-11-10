@@ -23,7 +23,7 @@ use fotella_catalog::{
     Query, SortKey,
 };
 use fotella_edit::{
-    clear_metadata, copy_records, edit_section, move_records, read_metadata,
+    clear_metadata, copy_records, edit_section, move_records, move_records_within, read_metadata,
     seed_metadata_from_legacy, write_metadata,
 };
 use fotella_ui::metadata::{
@@ -32,6 +32,7 @@ use fotella_ui::metadata::{
 };
 
 use crate::albums::{checked_title, AlbumBook};
+use crate::moves::MoveJournal;
 use crate::sidecar::{
     read_optional, with_folder_lock, with_two_folder_locks, FaultHook, FileGuard, Stage,
     FOTELLA_SIDECAR,
@@ -85,7 +86,15 @@ pub struct SidecarMetadata {
     fault: Option<Arc<FaultHook>>,
     /// Test seam: fired after each completed step of a move.
     move_fault: Option<Arc<MoveHook>>,
+    /// Test seam: fired after a move's intent is journaled, before step 1.
+    intent_fault: Option<Arc<IntentHook>>,
+    /// The move-intent journal every move appends to, when installed.
+    journal: Option<MoveJournal>,
 }
+
+/// A hook fired after a move's intent is journaled. An `Err` stops the move
+/// there, before the image step.
+pub type IntentHook = dyn Fn() -> Result<(), String> + Send + Sync;
 
 fn folder_and_name(photo: &Path) -> Result<(&Path, &str), String> {
     let folder = photo
@@ -115,7 +124,26 @@ impl SidecarMetadata {
             albums: None,
             fault: None,
             move_fault: None,
+            intent_fault: None,
+            journal: None,
         }
+    }
+
+    /// Journal every move to the move-intent journal at `path` (see
+    /// `crate::moves`), so a move a crash interrupts is finished at startup.
+    pub fn with_move_journal(mut self, path: PathBuf) -> Self {
+        self.journal = Some(MoveJournal::new(path));
+        self
+    }
+
+    /// Test seam: fire `hook` after a move's intent is journaled, before the
+    /// image step. An `Err` stops the move there, as a crash would.
+    // Only tests call this, as with `with_fault`.
+    #[allow(dead_code)]
+    #[doc(hidden)]
+    pub fn with_intent_fault(mut self, hook: Arc<IntentHook>) -> Self {
+        self.intent_fault = Some(hook);
+        self
     }
 
     /// Test seam: route every sidecar publish through `hook`, called at each
@@ -413,8 +441,12 @@ impl SidecarMetadata {
 
 /// What the shared refusal checks of a move or a copy settled on.
 struct Transfer {
+    /// The source file name.
     name: String,
     src_folder: PathBuf,
+    /// The destination file name (the source name unless renamed).
+    dst_name: String,
+    dst_folder: PathBuf,
     dest: PathBuf,
 }
 
@@ -436,8 +468,17 @@ impl SidecarMetadata {
     /// Every refusal check shared by a move and a copy, in order, before any
     /// write. `verb` names the operation in the messages.
     fn check_transfer(&self, photo: &Path, folder: &Path, verb: &str) -> Result<Transfer, String> {
+        let (_, name) = folder_and_name(photo)?;
+        self.check_transfer_to(photo, &folder.join(name), verb)
+    }
+
+    /// [`SidecarMetadata::check_transfer`] to the full destination path
+    /// `dest`. The same folder under a new name (a rename) is allowed; the
+    /// same folder and the same name is refused.
+    fn check_transfer_to(&self, photo: &Path, dest: &Path, verb: &str) -> Result<Transfer, String> {
         let (src_folder, name) = folder_and_name(photo)?;
-        if canon(src_folder) == canon(folder) {
+        let (folder, dst_name) = folder_and_name(dest)?;
+        if canon(src_folder) == canon(folder) && name == dst_name {
             return Err(format!("{name} is already in {}", folder.display()));
         }
         if !folder.is_dir() {
@@ -455,8 +496,7 @@ impl SidecarMetadata {
                 photo.display()
             ));
         }
-        let dest = folder.join(name);
-        if std::fs::symlink_metadata(&dest).is_ok() {
+        if std::fs::symlink_metadata(dest).is_ok() {
             return Err(format!(
                 "cannot {verb} {name}: {} already exists",
                 dest.display()
@@ -465,7 +505,9 @@ impl SidecarMetadata {
         Ok(Transfer {
             name: name.to_string(),
             src_folder: src_folder.to_path_buf(),
-            dest,
+            dst_name: dst_name.to_string(),
+            dst_folder: folder.to_path_buf(),
+            dest: dest.to_path_buf(),
         })
     }
 
@@ -485,17 +527,49 @@ impl SidecarMetadata {
     }
 }
 
-// [claude-code 2026-11-03] No binary caller yet (recovery is caller-invoked and
-// the UI does not offer it in this increment); tests reach it through lib.rs.
-#[allow(dead_code)]
 /// The record sections for `name` in `ini`, normalised to the current prefixes
 /// and read in a fixed order, as one lossless text. Empty when there are none.
 /// `ini` itself is not changed.
 fn records_text(ini: &LosslessIni, name: &str) -> Result<String, String> {
-    let mut from = ini.clone();
+    records_text_as(ini, name, name)
+}
+
+/// [`records_text`] for the records of `from`, written as if named `to`, so
+/// records under two names compare.
+fn records_text_as(ini: &LosslessIni, from: &str, to: &str) -> Result<String, String> {
+    let mut source = ini.clone();
     let mut carried = LosslessIni::parse_bytes(None).map_err(|e| e.to_string())?;
-    move_records(&mut from, &mut carried, name, name).map_err(|e| e.to_string())?;
+    move_records(&mut source, &mut carried, from, to).map_err(|e| e.to_string())?;
     Ok(carried.to_string_lossless())
+}
+
+/// Whether the file at `p` has `len` bytes and the BLAKE3 hex `hash`. The
+/// size is checked first; the hash is streamed.
+fn file_matches(p: &Path, len: u64, hash: &str) -> Result<bool, String> {
+    let size = std::fs::metadata(p)
+        .map_err(|e| format!("{}: {e}", p.display()))?
+        .len();
+    if size != len {
+        return Ok(false);
+    }
+    let h = fotella_catalog::hash_file(p).map_err(|e| e.to_string())?;
+    Ok(h.as_str() == hash)
+}
+
+/// Whether the files at `a` and `b` hold the same bytes: sizes, then
+/// streamed hashes.
+fn files_equal(a: &Path, b: &Path) -> Result<bool, String> {
+    let size = |p: &Path| {
+        std::fs::metadata(p)
+            .map(|m| m.len())
+            .map_err(|e| format!("{}: {e}", p.display()))
+    };
+    let len = size(a)?;
+    if len != size(b)? {
+        return Ok(false);
+    }
+    let h = fotella_catalog::hash_file(a).map_err(|e| e.to_string())?;
+    file_matches(b, len, h.as_str())
 }
 
 impl SidecarMetadata {
@@ -527,54 +601,112 @@ impl SidecarMetadata {
     ///
     /// Both folders' locks are held, taken in canonical path order, from the
     /// first read to the reprojection.
-    #[allow(dead_code)] // no binary caller yet, see records_text
+    // The binary recovers through `recover_move_expecting` (crate::moves);
+    // this wrapper and `recover_move_to` are the test-facing entry points.
+    #[allow(dead_code)]
     pub fn recover_move(&self, photo: &Path, folder: &Path) -> Result<PathBuf, String> {
+        let (_, name) = folder_and_name(photo)?;
+        self.recover_move_to(photo, &folder.join(name))
+    }
+
+    /// [`SidecarMetadata::recover_move`] for a move of `photo` to the full
+    /// path `dest`, which may be in the same folder under a new name (a
+    /// rename). With no journal data, a file at both names is compared by
+    /// size and streamed hash.
+    #[allow(dead_code)] // see recover_move
+    pub fn recover_move_to(&self, photo: &Path, dest: &Path) -> Result<PathBuf, String> {
+        self.recover_move_expecting(photo, dest, None, false)
+    }
+
+    /// [`SidecarMetadata::recover_move_to`] with the journaled source length
+    /// and BLAKE3, when recovery runs from the move journal: a file at both
+    /// names, or at the destination only, must match them. With
+    /// `index_was_rebuilt`, a row absent at both paths is not a refusal: the
+    /// file and sidecar steps finish and the index step is skipped, because
+    /// the first scan projects the row from the tree.
+    pub(crate) fn recover_move_expecting(
+        &self,
+        photo: &Path,
+        dest: &Path,
+        expect: Option<(u64, &str)>,
+        index_was_rebuilt: bool,
+    ) -> Result<PathBuf, String> {
         let (src_folder, _) = folder_and_name(photo)?;
+        let (folder, _) = folder_and_name(dest)?;
         with_two_folder_locks(src_folder, folder, |src_guard, dst_guard| {
-            self.recover_move_locked(photo, folder, src_guard, dst_guard)
+            self.recover_move_locked(
+                photo,
+                dest,
+                expect,
+                index_was_rebuilt,
+                src_guard,
+                dst_guard,
+            )
         })
     }
 
-    /// The body of [`SidecarMetadata::recover_move`], under both locks.
-    #[allow(dead_code)] // no binary caller yet, see records_text
+    /// The body of [`SidecarMetadata::recover_move_to`], under both locks
+    /// (one guard twice for a rename within a folder).
     fn recover_move_locked(
         &self,
         photo: &Path,
-        folder: &Path,
+        dest: &Path,
+        expect: Option<(u64, &str)>,
+        index_was_rebuilt: bool,
         src_guard: &FileGuard,
         dst_guard: &FileGuard,
     ) -> Result<PathBuf, String> {
         let (src_folder, name) = folder_and_name(photo)?;
-        if canon(src_folder) == canon(folder) {
+        let (folder, dst_name) = folder_and_name(dest)?;
+        let same_folder = canon(src_folder) == canon(folder);
+        if same_folder && name == dst_name {
             return Err(format!("{name} is already in {}", folder.display()));
         }
-        let dest = folder.join(name);
+        let dest = dest.to_path_buf();
         let is_file = |p: &Path| std::fs::metadata(p).map(|m| m.is_file()).unwrap_or(false);
         let refuse = |why: String| format!("cannot recover the move of {name}: {why}");
 
-        // Everything is inspected before anything is written.
+        // Everything is inspected before anything is written. Within one
+        // folder there is one sidecar: `dst_next` carries the whole change
+        // and `src_next` is unused.
         let src_ini = load_sidecar(src_folder)?;
-        let dst_ini = load_sidecar(folder)?;
-        let src_records = records_text(&src_ini, name)?;
-        let dst_records = records_text(&dst_ini, name)?;
+        let dst_ini = if same_folder {
+            src_ini.clone()
+        } else {
+            load_sidecar(folder)?
+        };
+        let src_records = records_text_as(&src_ini, name, dst_name)?;
+        let dst_records = records_text(&dst_ini, dst_name)?;
         let mut src_next = src_ini.clone();
         let mut dst_next = dst_ini.clone();
         let (publish_dest, publish_src) = if src_records.is_empty() {
             (false, false)
         } else if dst_records.is_empty() {
-            move_records(&mut src_next, &mut dst_next, name, name)
-                .map_err(|e| refuse(e.to_string()))?;
-            (true, true)
+            if same_folder {
+                move_records_within(&mut dst_next, name, dst_name)
+                    .map_err(|e| refuse(e.to_string()))?;
+                (true, false)
+            } else {
+                move_records(&mut src_next, &mut dst_next, name, dst_name)
+                    .map_err(|e| refuse(e.to_string()))?;
+                (true, true)
+            }
         } else if src_records == dst_records {
             let mut sink = LosslessIni::parse_bytes(None).map_err(|e| e.to_string())?;
-            move_records(&mut src_next, &mut sink, name, name)
-                .map_err(|e| refuse(e.to_string()))?;
-            (false, true)
+            if same_folder {
+                move_records(&mut dst_next, &mut sink, name, name)
+                    .map_err(|e| refuse(e.to_string()))?;
+                (true, false)
+            } else {
+                move_records(&mut src_next, &mut sink, name, name)
+                    .map_err(|e| refuse(e.to_string()))?;
+                (false, true)
+            }
         } else {
             return Err(refuse(format!(
                 "the records for {name} differ between {} and {}; they are never merged",
-                src_folder.display(),
-                folder.display()
+                photo.display(),
+                dest.display()
             )));
         };
         let (at_src, at_dest) = (is_file(photo), is_file(&dest));
@@ -593,8 +725,13 @@ impl SidecarMetadata {
                 )))
             }
             (true, true) => {
-                let same = std::fs::read(photo).map_err(|e| refuse(e.to_string()))?
-                    == std::fs::read(&dest).map_err(|e| refuse(e.to_string()))?;
+                let same = match expect {
+                    Some((len, hash)) => {
+                        file_matches(photo, len, hash).map_err(refuse)?
+                            && file_matches(&dest, len, hash).map_err(refuse)?
+                    }
+                    None => files_equal(photo, &dest).map_err(refuse)?,
+                };
                 if !same {
                     return Err(refuse(format!(
                         "{} and {} both exist with different bytes",
@@ -603,7 +740,17 @@ impl SidecarMetadata {
                     )));
                 }
             }
-            (false, true) => {}
+            (false, true) => {
+                if let Some((len, hash)) = expect {
+                    if !file_matches(&dest, len, hash).map_err(refuse)? {
+                        return Err(refuse(format!(
+                            "{} does not hold the bytes journaled for {}",
+                            dest.display(),
+                            photo.display()
+                        )));
+                    }
+                }
+            }
         }
         let (old_id, new_id) = {
             let index = self.lock();
@@ -619,10 +766,12 @@ impl SidecarMetadata {
                 dest.display()
             )));
         }
-        if old_id.is_none() && new_id.is_none() {
+        // After a rebuild the fresh index has no rows yet; the first scan
+        // projects this one from the finished tree.
+        let rowless = old_id.is_none() && new_id.is_none();
+        if rowless && !index_was_rebuilt {
             return Err(refuse(format!("{name} has no row in the library index")));
         }
-
         // Step 1: the old name, only when the file is at both names.
         if at_src {
             std::fs::remove_file(photo)
@@ -644,8 +793,11 @@ impl SidecarMetadata {
                 .move_path(photo, &dest)
                 .map_err(|e| format!("{name}: index step failed: {e}"))?;
         }
+        if rowless {
+            return Ok(dest);
+        }
         let legacy = self.load_legacy(folder);
-        self.project_one(&dest, &dst_next, legacy.as_ref(), name)
+        self.project_one(&dest, &dst_next, legacy.as_ref(), dst_name)
             .map_err(|e| format!("{name}: reprojection step failed: {e}"))?;
         Ok(dest)
     }
@@ -654,40 +806,79 @@ impl SidecarMetadata {
     fn move_photo_locked(
         &self,
         photo: &Path,
-        folder: &Path,
         t: Transfer,
         src_guard: &FileGuard,
         dst_guard: &FileGuard,
     ) -> Result<PathBuf, String> {
-        let mut src_ini = load_sidecar(&t.src_folder)?;
-        let mut dst_ini = load_sidecar(folder)?;
-        let dst_before = dst_ini.to_string_lossless();
-        let mut src_next = src_ini.clone();
-        let mut dst_next = dst_ini.clone();
-        move_records(&mut src_next, &mut dst_next, &t.name, &t.name)
-            .map_err(|e| format!("cannot move {}: {e}", t.name))?;
+        let same_folder = canon(&t.src_folder) == canon(&t.dst_folder);
+        let src_ini = load_sidecar(&t.src_folder)?;
+        // Within one folder there is one sidecar: `dst_ini` carries the whole
+        // change and there is no separate source write.
+        let (src_ini, dst_ini, carried) = if same_folder {
+            let before = src_ini.to_string_lossless();
+            let mut next = src_ini;
+            move_records_within(&mut next, &t.name, &t.dst_name)
+                .map_err(|e| format!("cannot move {}: {e}", t.name))?;
+            let carried = next.to_string_lossless() != before;
+            (None, next, carried)
+        } else {
+            let mut dst_ini = load_sidecar(&t.dst_folder)?;
+            let dst_before = dst_ini.to_string_lossless();
+            let mut src_next = src_ini;
+            move_records(&mut src_next, &mut dst_ini, &t.name, &t.dst_name)
+                .map_err(|e| format!("cannot move {}: {e}", t.name))?;
+            let carried = dst_ini.to_string_lossless() != dst_before;
+            (Some(src_next), dst_ini, carried)
+        };
         self.require_unindexed(&t, "move")?;
         let indexed = self.photo(photo)?.is_some();
         if !indexed {
             return Err(format!("{} is not in the library index", t.name));
         }
-        let carried = dst_next.to_string_lossless() != dst_before;
-        src_ini = src_next;
-        dst_ini = dst_next;
 
-        // Step 1: the image file, never overwriting.
-        fotella_core::rename_no_replace(photo, &t.dest)
-            .map_err(|e| format!("cannot move {}: {e}", t.name))?;
+        // The intent, journaled and synced before the first step.
+        let journaled = match &self.journal {
+            Some(journal) => {
+                let len = std::fs::metadata(photo)
+                    .map_err(|e| format!("cannot move {}: {e}", t.name))?
+                    .len();
+                let hash = fotella_catalog::hash_file(photo)
+                    .map_err(|e| format!("cannot move {}: {e}", t.name))?;
+                let id = journal
+                    .append_intent(photo, &t.dest, len, hash.as_str())
+                    .map_err(|e| format!("cannot move {}: {e}", t.name))?;
+                Some((journal, id))
+            }
+            None => None,
+        };
+        if let Some(hook) = &self.intent_fault {
+            hook().map_err(|reason| {
+                format!("{}: move stopped after the intent was journaled: {reason}", t.name)
+            })?;
+        }
+
+        // Step 1: the image file, never overwriting. When it fails nothing
+        // was moved, so the intent is closed at once.
+        if let Err(e) = fotella_core::rename_no_replace(photo, &t.dest) {
+            if let Some((journal, id)) = journaled {
+                if let Err(j) = journal.append_done(id) {
+                    eprintln!("{}: {j}", t.name);
+                }
+            }
+            return Err(format!("cannot move {}: {e}", t.name));
+        }
         self.after_step(&t.name, MoveStep::File)?;
         // Steps 2 and 3: destination sidecar first, then the source.
         if carried {
             self.commit(dst_guard, &dst_ini)
                 .map_err(|e| format!("{}: destination sidecar step failed: {e}", t.name))?;
             self.after_step(&t.name, MoveStep::DestSidecar)?;
-            if src_guard.target().exists() {
-                self.commit(src_guard, &src_ini)
-                    .map_err(|e| format!("{}: source sidecar step failed: {e}", t.name))?;
-                self.after_step(&t.name, MoveStep::SrcSidecar)?;
+            if let Some(src_ini) = &src_ini {
+                if src_guard.target().exists() {
+                    self.commit(src_guard, src_ini)
+                        .map_err(|e| format!("{}: source sidecar step failed: {e}", t.name))?;
+                    self.after_step(&t.name, MoveStep::SrcSidecar)?;
+                }
             }
         }
         // Step 4: the index row.
@@ -695,10 +886,29 @@ impl SidecarMetadata {
             .move_path(photo, &t.dest)
             .map_err(|e| format!("{}: index step failed: {e}", t.name))?;
         self.after_step(&t.name, MoveStep::IndexRow)?;
-        let legacy = self.load_legacy(folder);
-        self.project_one(&t.dest, &dst_ini, legacy.as_ref(), &t.name)
+        let legacy = self.load_legacy(&t.dst_folder);
+        self.project_one(&t.dest, &dst_ini, legacy.as_ref(), &t.dst_name)
             .map_err(|e| format!("{}: reprojection step failed: {e}", t.name))?;
+        // Done, before the locks are released. The move itself succeeded, so
+        // a failed append is reported, not returned: startup recovery finds
+        // the converged tree and closes the intent.
+        if let Some((journal, id)) = journaled {
+            if let Err(e) = journal.append_done(id) {
+                eprintln!("{}: {e}", t.name);
+            }
+        }
         Ok(t.dest)
+    }
+
+    /// Move `photo` to the full path `dest`, which may be in the same folder
+    /// under a new name (a rename). See `MetadataStore::move_photo` for the
+    /// steps; the same folder and the same name is refused.
+    pub fn move_photo_to(&self, photo: &Path, dest: &Path) -> Result<PathBuf, String> {
+        let t = self.check_transfer_to(photo, dest, "move")?;
+        let (src_folder, dst_folder) = (t.src_folder.clone(), t.dst_folder.clone());
+        with_two_folder_locks(&src_folder, &dst_folder, |src_guard, dst_guard| {
+            self.move_photo_locked(photo, t, src_guard, dst_guard)
+        })
     }
 
     /// The body of `copy_photo`, under both folders' locks (the source read
@@ -982,13 +1192,14 @@ impl MetadataStore for SidecarMetadata {
     /// INI is never opened for write.
     ///
     /// Both folders' locks are held, taken in canonical path order, from the
-    /// sidecar reads to the reprojection.
+    /// sidecar reads to the reprojection. With a move journal installed, the
+    /// intent (paths, byte length, BLAKE3) is appended under the locks before
+    /// step 1 and `done` after the last step, so `crate::moves` can finish an
+    /// interrupted move at startup. This is a thin call to
+    /// [`SidecarMetadata::move_photo_to`] with `dest = folder.join(name)`.
     fn move_photo(&self, photo: &Path, folder: &Path) -> Result<PathBuf, String> {
-        let t = self.check_transfer(photo, folder, "move")?;
-        let src_folder = t.src_folder.clone();
-        with_two_folder_locks(&src_folder, folder, |src_guard, dst_guard| {
-            self.move_photo_locked(photo, folder, t, src_guard, dst_guard)
-        })
+        let (_, name) = folder_and_name(photo)?;
+        self.move_photo_to(photo, &folder.join(name))
     }
 
     fn duplicates(&self) -> Result<Option<Vec<Vec<PathBuf>>>, String> {
