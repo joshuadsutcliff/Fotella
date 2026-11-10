@@ -4,6 +4,7 @@ pub mod backend;
 pub mod cancel;
 pub mod durable;
 pub mod fs_ops;
+pub mod journal;
 mod memory;
 pub mod output;
 pub mod panic_log;
