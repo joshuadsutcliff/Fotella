@@ -51,6 +51,7 @@ mod fixtures;
 mod import;
 #[allow(dead_code)]
 mod index_recovery;
+mod instance;
 #[allow(dead_code)]
 mod library;
 #[allow(dead_code)]
@@ -197,6 +198,54 @@ fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), Str
         .map_err(|e| e.to_string())
 }
 
+/// Take the instance lock for this launch's state scope, or end the process.
+///
+/// A second process in the scope writes `opened` (the file or folder the
+/// launch names) to the first and exits 0. A lock the state directory cannot
+/// hold refuses to start and exits 1, with nothing else opened.
+fn take_instance_lock(index: Option<&Path>, opened: Option<&Path>) -> instance::InstanceGuard {
+    let Some(dir) = fotella_core::state_dir(index) else {
+        instance::refuse(
+            "Fotella cannot start: it found no home directory to keep its state in. Give --index a \
+             directory on a local disk.",
+        );
+        std::process::exit(1);
+    };
+    match instance::acquire(&dir, instance::LockProbe::from_env()) {
+        Ok(instance::Acquire::Held(guard)) => {
+            instance::checkpoint("lock-held");
+            guard
+        }
+        Ok(instance::Acquire::Busy { owner_pid }) => {
+            match instance::hand_off(&dir, opened, std::time::SystemTime::now()) {
+                Ok(instance::HandOff::Written(_) | instance::HandOff::NothingToSend) => {
+                    std::process::exit(0)
+                }
+                Ok(instance::HandOff::Stuck) => {
+                    instance::refuse(&instance::stuck_message(owner_pid));
+                    std::process::exit(1);
+                }
+                Err(error) => {
+                    instance::refuse(&format!(
+                        "Fotella is already running, and its request folder in {} cannot take \
+                         this launch ({error}).",
+                        dir.display()
+                    ));
+                    std::process::exit(1);
+                }
+            }
+        }
+        Ok(instance::Acquire::Unsupported) => {
+            instance::refuse(&instance::unsupported_message(&dir));
+            std::process::exit(1);
+        }
+        Err(error) => {
+            instance::refuse(&instance::lock_failed_message(&dir, &error));
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() -> Result<()> {
     // Before anything prints: with `--log-file` this process only relays a
     // second run of itself, so that run's every line reaches the file.
@@ -253,6 +302,18 @@ fn main() -> Result<()> {
         };
         return run_album_check(&root, &index_path);
     }
+    // WI-40: the instance lock comes first, before the renderer probe, the
+    // index, any recovery and any journal. A second process in this scope
+    // hands its argument over and exits here; an unsupported lock refuses to
+    // start. `--print-capabilities` opens no library and takes no lock.
+    let instance_guard = if args.print_capabilities {
+        None
+    } else {
+        Some(take_instance_lock(
+            args.index.as_deref(),
+            selected.as_deref().or(named.as_deref()),
+        ))
+    };
     // The window path only, before any thread starts (set_var). Under
     // --log-file the relay never gets here; the child that opens the window does.
     if !args.print_capabilities {
@@ -279,6 +340,7 @@ fn main() -> Result<()> {
     let library = if args.print_capabilities {
         None
     } else {
+        instance::checkpoint("index-open");
         let startup =
             index_recovery::open_or_rebuild_index(&index_path, std::time::SystemTime::now());
         if startup != index_recovery::IndexStartup::Healthy {
@@ -287,6 +349,7 @@ fn main() -> Result<()> {
         // Moves a crash interrupted are finished next, before the library
         // opens, so its first scan never sees a half-moved tree. An unusable
         // index (newer, or not rebuilt) skips this and leaves the journal.
+        instance::checkpoint("move-recovery");
         let move_notices = match startup {
             index_recovery::IndexStartup::NewerSchema { .. }
             | index_recovery::IndexStartup::RebuildFailed { .. } => Vec::new(),
@@ -306,8 +369,22 @@ fn main() -> Result<()> {
             &startup,
         );
         controller.add_startup_notices(move_notices);
+        instance::checkpoint("library-open");
+        // The first process serves the requests second processes leave.
+        if let Some(guard) = &instance_guard {
+            let dir = guard.state_dir().to_path_buf();
+            controller.set_open_request_source(Arc::new(move || instance::take_requests(&dir)));
+        }
         Some(Arc::new(controller))
     };
+    // Test seam (see `instance`): stop with the lock held and the library
+    // open, before the thumbnail cache, the output journal and the window.
+    if instance::stop_after_startup() {
+        if let Some(library) = &library {
+            library.shutdown();
+        }
+        return Ok(());
+    }
     let persisted: Vec<PathBuf> = library
         .as_ref()
         .map(|l| l.snapshot().roots.into_iter().map(|r| r.path).collect())
@@ -486,6 +563,7 @@ fn main() -> Result<()> {
     );
     // Beside library.sqlite. The journal is app-owned and no catalog step.
     let output = library.as_ref().map(|_| {
+        instance::checkpoint("journal-open");
         Arc::new(output_worker::OutputWorker::production(
             index_path.parent().unwrap_or(Path::new(".")),
             memory_governor.clone(),
