@@ -1,0 +1,48 @@
+# cargo-about 0.9.3 (MIT OR Apache-2.0) configuration used to compute the
+# shipped crate closure for THIRD-PARTY-CRATE-NOTICES.txt. See
+# collate-crate-notices.py for how the file is assembled and what it checks.
+#
+# Run, once per shipping root, from the repository root:
+#   cargo about generate --locked --all-features \
+#     -c packaging/licenses/about.toml -m crates/fotella-app/Cargo.toml \
+#     --format json -o <dir>/fotella-app.json
+#   (same with crates/fotella-image/Cargo.toml -> <dir>/fotella-image.json)
+
+accepted = [
+  "Apache-2.0",
+  "MIT",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "Unicode-DFS-2016",
+  "MPL-2.0",
+  "CC0-1.0",
+  "0BSD",
+  "BSL-1.0",
+  "LGPL-2.1",
+  "OFL-1.1",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-1-Clause",
+  "Unlicense",
+  "CDLA-Permissive-2.0",
+  "OpenSSL",
+  "LGPL-2.1-only",
+  "MIT-0",
+  "bzip2-1.0.6",
+  "NCSA",
+  "Ubuntu-font-1.0",
+]
+
+ignore-dev-dependencies = true
+ignore-build-dependencies = false
+
+# The platforms that ship: macOS (arm64, x86_64), Windows x86_64, Linux (x86_64, arm64).
+targets = [
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "x86_64-pc-windows-msvc",
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+]

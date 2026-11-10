@@ -14,13 +14,18 @@ import tarfile
 from typing import BinaryIO, Iterable
 
 
-CORPUS_TAG = "raw-corpus-2026-11-03"
-ASSET_NAME = "fotella-raw-corpus-2026-11-03.tar"
-CREATED = "2026-11-03"
+CORPUS_TAG = "raw-corpus-2026-11-10"
+ASSET_NAME = "fotella-raw-corpus-2026-11-10.tar"
+CREATED = "2026-11-10"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MANIFEST = REPO_ROOT / "ci" / "raw-corpus" / "manifest.json"
 SETS = {
     "cc0": {
+        "licence": "CC0 1.0 Universal",
+        "source": "raw.pixls.us",
+        "source_url": "https://raw.pixls.us/",
+    },
+    "fullframe": {
         "licence": "CC0 1.0 Universal",
         "source": "raw.pixls.us",
         "source_url": "https://raw.pixls.us/",
@@ -81,7 +86,7 @@ def corpus_files(corpus: Path) -> list[tuple[str, Path]]:
         relative = path.relative_to(corpus).as_posix()
         set_name = relative.split("/", 1)[0]
         if set_name not in SETS or "/" not in relative:
-            raise ValueError(f"file is outside the cc0 and josh sets: {relative}")
+            raise ValueError(f"file is outside the cc0, fullframe and josh sets: {relative}")
         files.append((relative, path))
     files.sort(key=lambda item: item[0])
     return files

@@ -45,3 +45,27 @@ The harvest's decode check used the worker's plain `decode` subcommand. It does 
 app admits these files: the admission table holds keys for CR2, DNG and RAF only.
 
 [claude 2026-11-03]
+
+## 2026-11-10 full-frame addition
+
+Release tag `raw-corpus-2026-11-10`, asset `fotella-raw-corpus-2026-11-10.tar`, holds the 48 files of
+`raw-corpus-2026-11-03` unchanged plus four full-frame Canon CR3 files in a new top-level
+`fullframe/` set. The 2026-11-03 release stays published and unchanged. Its manifest is kept as
+`manifest-2026-11-03.json` and verifies the older tar. `manifest.json` now describes the 2026-11-10
+release (52 files).
+
+All four files are CC0 ("Creative Commons 0 - Public Domain") from [raw.pixls.us](https://raw.pixls.us/).
+Each SHA-256 matches the `#sample` row of
+`crates/fotella-image/measurements/raw-reservations/results.tsv`. The manifest entries carry the
+source URL and site id; they do not carry the `metadata_*` and `rawler_*` fields that the 2026-11-03
+entries have, because those were not re-measured.
+
+- `fullframe/canon-eos-r5-4693.cr3`: sample 4693, EOS R5, mode 3:2, results.tsv lines 9 and 182.
+- `fullframe/canon-eos-r5-4698.cr3`: sample 4698, EOS R5, mode 3:2, results.tsv lines 12 and 200.
+- `fullframe/canon-eos-r5-mark-ii-7881.cr3`: sample 7881, EOS R5 Mark II, mode RAW (3:2), results.tsv lines 13 and 206.
+- `fullframe/canon-eos-r5-mark-ii-7882.cr3`: sample 7882, EOS R5 Mark II, mode CRAW (3:2), results.tsv lines 14 and 212.
+
+`FOTELLA_RAW_CORPUS` points at the restored root (it contains `cc0/`). `FOTELLA_RAW_FULLFRAME`
+points at `<root>/fullframe`.
+
+[kiro 2026-11-10]

@@ -1,0 +1,20 @@
+Canonical licence texts, fetched 2026-11-10 from the SPDX license-list-data repository
+(https://github.com/spdx/license-list-data), main at commit 31846481de7ea17d92f2f46fad76abe58b2e9bb0.
+The SPDX page https://spdx.org/licenses/MIT.html opens with the same permission grant (checked for MIT only).
+Each file is the licenseText (or licenseExceptionText) field, unedited except for a trailing newline.
+
+0BSD.txt  https://raw.githubusercontent.com/spdx/license-list-data/main/json/details/0BSD.json  field licenseText
+Apache-2.0.txt  https://raw.githubusercontent.com/spdx/license-list-data/main/json/details/Apache-2.0.json  field licenseText
+BSD-2-Clause.txt  https://raw.githubusercontent.com/spdx/license-list-data/main/json/details/BSD-2-Clause.json  field licenseText
+BSD-3-Clause.txt  https://raw.githubusercontent.com/spdx/license-list-data/main/json/details/BSD-3-Clause.json  field licenseText
+BSL-1.0.txt  https://raw.githubusercontent.com/spdx/license-list-data/main/json/details/BSL-1.0.json  field licenseText
+CC0-1.0.txt  https://raw.githubusercontent.com/spdx/license-list-data/main/json/details/CC0-1.0.json  field licenseText
+GPL-2.0-only.txt  https://raw.githubusercontent.com/spdx/license-list-data/main/json/details/GPL-2.0-only.json  field licenseText
+ISC.txt  https://raw.githubusercontent.com/spdx/license-list-data/main/json/details/ISC.json  field licenseText
+LGPL-2.1.txt  https://raw.githubusercontent.com/spdx/license-list-data/main/json/details/LGPL-2.1.json  field licenseText
+LLVM-exception.txt  https://raw.githubusercontent.com/spdx/license-list-data/main/json/exceptions/LLVM-exception.json  field licenseExceptionText
+MIT-0.txt  https://raw.githubusercontent.com/spdx/license-list-data/main/json/details/MIT-0.json  field licenseText
+MIT.txt  https://raw.githubusercontent.com/spdx/license-list-data/main/json/details/MIT.json  field licenseText
+Unicode-3.0.txt  https://raw.githubusercontent.com/spdx/license-list-data/main/json/details/Unicode-3.0.json  field licenseText
+Unlicense.txt  https://raw.githubusercontent.com/spdx/license-list-data/main/json/details/Unlicense.json  field licenseText
+Zlib.txt  https://raw.githubusercontent.com/spdx/license-list-data/main/json/details/Zlib.json  field licenseText
