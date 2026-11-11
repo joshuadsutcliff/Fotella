@@ -1,0 +1,10 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s
+     Running tests/publisher.rs (/Volumes/Scratch/fotella-wt/target-laneR-2026-11-11/debug/deps/publisher-12bb27c10b0bc68d)
+
+running 1 test
+EXFAT: published, durability Confirmed, sweep SweepReport { removed: [], left: [] }
+test exfat_publish_succeeds_or_is_typed ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 0.08s
+
+exit 0

@@ -1,0 +1,14 @@
+   Compiling fotella-app v1.0.0 (/Volumes/Scratch/fotella-wt/laneR-2026-11-11/crates/fotella-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.49s
+warning: the following packages contain code that will be rejected by a future version of Rust: block v0.1.6
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running tests/print_smoke.rs (/Volumes/Scratch/fotella-wt/target-laneR-2026-11-11/debug/deps/print_smoke-053e74d709a9df35)
+
+running 1 test
+PRINT_SMOKE kind=photo queue=fotella-hold job=fotella-hold-25 nonce=fotella-1-15fd9-18e6fbd5123f8968-0 state=succeeded
+PRINT_SMOKE kind=collage queue=fotella-hold job=fotella-hold-26 nonce=fotella-2-15fd9-18e6fbd5fcf4f498-1 state=succeeded
+test print_smoke_sample_photo_and_collage ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.29s
+
+exit 0
