@@ -135,3 +135,17 @@ fn tree_and_flat_mirror_toolbar_menu_and_shortcut() {
     let _ = g.update(msg.unwrap());
     assert!(!g.tree.on);
 }
+
+#[test]
+fn a_picked_folder_that_leaves_the_library_is_dropped() {
+    let (c, dir) = tree_config("laneg-tree-gone");
+    let (mut g, _) = Gallery::new(c);
+    let _ = g.update(Message::Tree(TreeMsg::Mode(true)));
+    let _ = g.update(Message::Tree(TreeMsg::Pick(dir.join("trip/day2"))));
+    g.folders.retain(|f| !f.path.ends_with("day2"));
+    g.tree_reconcile();
+    assert_eq!(g.tree.node, None);
+    let _ = g.update(Message::Tree(TreeMsg::Pick(dir.join("trip"))));
+    g.tree_reconcile();
+    assert!(g.tree.node.is_some(), "a node with folders under it stays");
+}

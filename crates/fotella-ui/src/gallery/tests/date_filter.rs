@@ -57,8 +57,9 @@ fn dated_gallery() -> Gallery {
     let mut config = three_photos(store);
     config.metadata = Arc::new(DatedMeta);
     let mut g = Gallery::new(config).0;
-    let days = read_capture_days(&DatedMeta).unwrap().unwrap();
-    let _ = g.update(Message::Date(DateMsg::Loaded(days)));
+    let days = read_capture_days(&DatedMeta).unwrap();
+    let serial = g.date.serial;
+    let _ = g.update(Message::Date(DateMsg::Loaded(serial, days)));
     g
 }
 
@@ -127,4 +128,24 @@ fn date_filter_reset() {
     let _ = g.update(Message::Date(DateMsg::From(day("2024-01-03"))));
     let _ = g.update(Message::Date(DateMsg::Reset));
     assert_eq!(names(&g).len(), 3);
+}
+
+#[test]
+fn date_filter_keeps_a_renamed_photo_and_drops_stale_reads() {
+    let mut g = dated_gallery();
+    let _ = g.update(Message::Date(DateMsg::To(day("2024-01-04"))));
+    assert_eq!(names(&g), ["a.png"]);
+    // A rename moves the day with the photo, so it stays in range.
+    g.renamed(0, PathBuf::from("z.png"));
+    g.refilter();
+    assert_eq!(names(&g), ["z.png"]);
+    // An answer to an older read is dropped. A failed read keeps the range.
+    let old = g.date.serial;
+    let _ = g.read_dates();
+    let _ = g.update(Message::Date(DateMsg::Loaded(old, Some(Vec::new()))));
+    assert_eq!(names(&g), ["z.png"], "the stale empty answer is ignored");
+    let now = g.date.serial;
+    let _ = g.update(Message::Date(DateMsg::Failed(now, "index busy".into())));
+    assert_eq!(names(&g), ["z.png"]);
+    assert!(g.date.off.as_deref().unwrap().contains("index busy"));
 }

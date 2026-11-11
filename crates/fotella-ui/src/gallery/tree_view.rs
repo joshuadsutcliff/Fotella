@@ -85,6 +85,19 @@ impl Gallery {
         }
     }
 
+    /// Drop the picked node when no folder of the library is under it any
+    /// more, so a reload that removed it does not leave the grid empty.
+    pub(super) fn tree_reconcile(&mut self) {
+        let gone = self
+            .tree
+            .node
+            .as_ref()
+            .is_some_and(|node| !self.folders.iter().any(|f| in_subtree(node, &f.path)));
+        if gone {
+            self.tree.node = None;
+        }
+    }
+
     /// Whether Left and Right drive the tree: tree mode, a node picked and no
     /// photo focused, so the grid's own arrows are not taken.
     pub(super) fn tree_keys_active(&self) -> bool {

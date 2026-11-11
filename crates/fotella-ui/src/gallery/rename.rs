@@ -203,6 +203,7 @@ impl Gallery {
     pub(super) fn renamed(&mut self, i: usize, at: PathBuf) {
         let old = std::mem::replace(&mut self.config.entries[i].path, at.clone());
         self.config.entries[i].caption = file_name(&at);
+        self.date.rekey(&old, &at);
         self.pipeline.set_path(i, at.clone());
         if self.facts.as_ref().is_some_and(|(f, _)| *f == i) {
             self.facts = None;

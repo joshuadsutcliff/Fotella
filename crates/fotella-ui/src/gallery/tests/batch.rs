@@ -7,7 +7,7 @@ use crate::gallery::batch_rename_view::BatchRenameMsg;
 use crate::metadata::MetaField;
 
 /// A store whose rename moves the file on disk, refuses a taken name, and
-/// refuses any base name listed in `refuse`. It counts the renames.
+/// refuses each base name listed in `refuse` once. It counts the renames.
 #[derive(Default)]
 struct DiskMeta {
     refuse: std::sync::Mutex<Vec<String>>,
@@ -25,9 +25,13 @@ impl MetadataStore for DiskMeta {
         Ok(None)
     }
     fn rename_photo(&self, photo: &std::path::Path, base: &str) -> Result<PathBuf, String> {
-        if self.refuse.lock().unwrap().iter().any(|r| r == base) {
+        // Each listed name is refused once, as a passing fault would be.
+        let mut refuse = self.refuse.lock().unwrap();
+        if let Some(at) = refuse.iter().position(|r| r == base) {
+            refuse.remove(at);
             return Err(format!("{base} is refused by the store"));
         }
+        drop(refuse);
         let name = check_photo_name(&file_name(photo), base)?;
         let to = photo.with_file_name(&name);
         if to.exists() {
@@ -197,4 +201,41 @@ fn batch_rename_failure_stops_and_reports_renamed_n_of_m() {
     assert!(g.status.starts_with("Renamed 1 of 3: "), "{}", g.status);
     assert_eq!(disk_names(&dir), ["a-x.png", "b.png", "c.png"], "the done rename stays");
     assert!(g.revert_offer().1.is_none(), "a part-done batch has no revert");
+}
+
+#[test]
+fn batch_rename_failure_mid_chain_puts_temporary_names_back() {
+    // 1 becomes 2 and 2 becomes 3 through temporary names. The store refuses
+    // the first final name, so both photos go back to their own names.
+    let (mut g, store, dir) = batch_gallery("laneg-batch-unpark", &["1.png", "2.png"]);
+    store.refuse.lock().unwrap().push("2".into());
+    let _ = g.update(Message::BatchRename(BatchRenameMsg::Open));
+    let _ = g.update(Message::BatchRename(BatchRenameMsg::Text("{counter}".into())));
+    let _ = g.update(Message::BatchRename(BatchRenameMsg::Start("2".into())));
+    let _ = g.update(Message::BatchRename(BatchRenameMsg::Width("1".into())));
+    let _ = g.update(Message::BatchRename(BatchRenameMsg::Apply));
+    assert!(g.status.starts_with("Renamed 0 of 2: "), "{}", g.status);
+    assert!(!g.status.contains("temporary"), "{}", g.status);
+    assert_eq!(disk_names(&dir), ["1.png", "2.png"]);
+    assert_eq!(std::fs::read_to_string(dir.join("1.png")).unwrap(), "1.png");
+    assert_eq!(entry_names(&g), ["1.png", "2.png"]);
+}
+
+#[test]
+fn revert_refuses_when_an_original_name_is_taken() {
+    let (mut g, store, dir) = batch_gallery("laneg-batch-taken", &["a.png", "b.png"]);
+    let _ = g.update(Message::BatchRename(BatchRenameMsg::Open));
+    let _ = g.update(Message::BatchRename(BatchRenameMsg::Text("{name}-x".into())));
+    let _ = g.update(Message::BatchRename(BatchRenameMsg::Apply));
+    std::fs::write(dir.join("a.png"), "newcomer").unwrap();
+    let before = store.renames.lock().unwrap().len();
+    let _ = g.update(Message::BatchRename(BatchRenameMsg::RevertAsk));
+    let why = g.batch_rename.as_ref().unwrap().error.clone().unwrap();
+    assert!(why.contains("a.png is now held by another file"), "{why}");
+    let _ = g.update(Message::BatchRename(BatchRenameMsg::RevertConfirm));
+    assert_eq!(store.renames.lock().unwrap().len(), before, "nothing moved");
+    // Esc closes the dialog and no key reaches the grid behind it.
+    let _ = g.update(Message::BatchRename(BatchRenameMsg::RevertAsk));
+    let _ = g.update(press(Key::Named(Named::Escape), false));
+    assert!(g.batch_rename.is_none());
 }

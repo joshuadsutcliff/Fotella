@@ -1159,7 +1159,10 @@ impl Gallery {
                     Some((slider, tip)) => self.hint(slider, tip, Position::Bottom),
                     None => self.hint(
                         off_slider(0.0, m.icon * 5.5, m),
-                        self.date.off.unwrap_or(super::date_view::NO_DATED_PHOTOS),
+                        self.date
+                            .off
+                            .clone()
+                            .unwrap_or_else(|| super::date_view::NO_DATED_PHOTOS.into()),
                         Position::Bottom,
                     ),
                 },

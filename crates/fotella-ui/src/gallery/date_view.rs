@@ -20,8 +20,11 @@ use crate::metadata::MetadataStore;
 /// What the date filter does.
 #[derive(Debug, Clone)]
 pub(crate) enum DateMsg {
-    /// The capture days, read off the window's thread.
-    Loaded(CaptureDays),
+    /// The capture days, read off the window's thread, for read `serial`.
+    /// `None` means the store keeps no dates.
+    Loaded(u64, Option<CaptureDays>),
+    /// The read for `serial` failed, with the reason.
+    Failed(u64, String),
     /// The from handle moved, to this day.
     From(i64),
     /// The to handle moved, to this day.
@@ -38,12 +41,26 @@ pub(super) struct DateState {
     pub span: Option<DateSpan>,
     /// The active range. `None` shows every photo, dated or not.
     pub filter: Option<DateFilter>,
-    /// The store gave no dates, so the slider says why it is off.
-    pub off: Option<&'static str>,
+    /// Why the slider is off: dates are loading, there are none, or the
+    /// read failed.
+    pub off: Option<String>,
+    /// The newest read asked for. An older answer is dropped.
+    pub serial: u64,
+}
+
+impl DateState {
+    /// A photo moved from `old` to `at` keeps its capture day.
+    pub fn rekey(&mut self, old: &std::path::Path, at: &std::path::Path) {
+        if let Some(day) = self.days.remove(old) {
+            self.days.insert(at.to_path_buf(), day);
+        }
+    }
 }
 
 /// Why the slider is off while dates are read.
 pub(super) const DATES_LOADING: &str = "Date filter: reading capture dates";
+/// Why the slider is off in a library whose store keeps no dates.
+pub(super) const NO_DATES_KEPT: &str = "Date filter: this library keeps no capture dates";
 /// Why the slider is off in a library with no dated photo.
 pub(super) const NO_DATED_PHOTOS: &str = "Date filter: no photo in this library has a capture date";
 
@@ -61,16 +78,20 @@ pub(super) fn read_capture_days(store: &dyn MetadataStore) -> Result<Option<Capt
 }
 
 impl Gallery {
-    /// Read the capture days off the window's thread.
-    pub(super) fn read_dates(&self) -> Task<Message> {
+    /// Read the capture days off the window's thread. Only the newest
+    /// read's answer is kept.
+    pub(super) fn read_dates(&mut self) -> Task<Message> {
+        self.date.serial += 1;
+        let serial = self.date.serial;
         let store = self.config.metadata.clone();
         let (tx, rx) = iced::futures::channel::oneshot::channel();
         std::thread::spawn(move || {
             let _ = tx.send(read_capture_days(store.as_ref()));
         });
-        Task::perform(rx, |r| match r {
-            Ok(Ok(Some(days))) => Message::Date(DateMsg::Loaded(days)),
-            _ => Message::Date(DateMsg::Loaded(Vec::new())),
+        Task::perform(rx, move |r| match r {
+            Ok(Ok(days)) => Message::Date(DateMsg::Loaded(serial, days)),
+            Ok(Err(e)) => Message::Date(DateMsg::Failed(serial, e)),
+            Err(_) => Message::Date(DateMsg::Failed(serial, "the read stopped".into())),
         })
     }
 
@@ -90,11 +111,31 @@ impl Gallery {
 
     pub(super) fn date_update(&mut self, msg: DateMsg) -> Task<Message> {
         match msg {
-            DateMsg::Loaded(days) => {
+            DateMsg::Failed(serial, e) => {
+                // The last good days and range stay. The slider says why.
+                if serial == self.date.serial {
+                    self.date.off = Some(format!("Date filter: the capture dates could not be read: {e}"));
+                }
+                Task::none()
+            }
+            DateMsg::Loaded(serial, days) => {
+                if serial != self.date.serial {
+                    return Task::none();
+                }
+                let Some(days) = days else {
+                    self.date = DateState {
+                        off: Some(NO_DATES_KEPT.into()),
+                        serial,
+                        ..DateState::default()
+                    };
+                    self.refilter();
+                    self.request_visible();
+                    return Task::none();
+                };
                 let span = DateSpan::of(days.iter().map(|(_, d)| *d));
                 self.date.days = days.into_iter().collect();
                 self.date.span = span;
-                self.date.off = span.is_none().then_some(NO_DATED_PHOTOS);
+                self.date.off = span.is_none().then(|| NO_DATED_PHOTOS.to_owned());
                 // A range outside the new span is held inside it.
                 self.date.filter = match (self.date.filter, span) {
                     (Some(f), Some(s)) => Some(f.with_from(f.from, s).with_to(f.to, s)),

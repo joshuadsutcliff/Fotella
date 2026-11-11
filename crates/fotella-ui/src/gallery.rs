@@ -3678,7 +3678,7 @@ impl Gallery {
             ),
             picasa_import: None,
             date: date_view::DateState {
-                off: Some(date_view::DATES_LOADING),
+                off: Some(date_view::DATES_LOADING.into()),
                 ..Default::default()
             },
             tree: session.as_ref().map_or_else(Default::default, |s| {
@@ -4058,6 +4058,7 @@ impl Gallery {
         // stale row for a photo still in the Trash stays hidden.
         self.mark_pending_trashed();
         self.load_duplicates();
+        self.tree_reconcile();
         self.refilter();
         let _ = self.apply_meta_filter();
         self.request_visible();
@@ -9202,6 +9203,15 @@ impl Gallery {
                 Named::Delete => return self.discard_unsaved(),
                 _ => {}
             }
+        }
+        // The Batch Rename dialog and the Delete Album confirmation are
+        // modal: Esc closes them and no other key reaches the grid.
+        if self.batch_rename.is_some() || self.album_delete.is_some() {
+            if *named == Named::Escape {
+                self.batch_rename = None;
+                self.album_delete = None;
+            }
+            return Task::none();
         }
         // An open menu is consulted first: it takes Escape, the arrows and
         // Enter before the open photo or the grid does.

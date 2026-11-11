@@ -56,6 +56,9 @@ pub(super) struct BatchRenameDialog {
     pub error: Option<String>,
 }
 
+/// The mark in a temporary batch name, as `batch_rename::steps` writes it.
+const TEMP_MARK: &str = ".fotella-batch-";
+
 /// The last completed batch: (original path, renamed path) per member.
 pub(super) type BatchRecord = Vec<(PathBuf, PathBuf)>;
 
@@ -185,7 +188,7 @@ impl Gallery {
                 let Some(batch) = self.last_batch.clone() else {
                     return Task::none();
                 };
-                let error = revert_refusal(&batch, |p| self.batch_member_current(p));
+                let error = self.revert_blocked(&batch);
                 let rows = batch
                     .iter()
                     .map(|(old, new)| PlanRow {
@@ -211,7 +214,7 @@ impl Gallery {
                 let Some(batch) = self.last_batch.clone() else {
                     return Task::none();
                 };
-                if let Some(why) = revert_refusal(&batch, |p| self.batch_member_current(p)) {
+                if let Some(why) = self.revert_blocked(&batch) {
                     self.say(why);
                     return Task::none();
                 }
@@ -231,6 +234,20 @@ impl Gallery {
         Task::none()
     }
 
+    /// Why the revert must refuse: a member renamed or moved since the
+    /// batch, or a name the revert needs that a file outside the batch now
+    /// holds. Checked before anything moves.
+    fn revert_blocked(&self, batch: &BatchRecord) -> Option<String> {
+        revert_refusal(batch, |p| self.batch_member_current(p)).or_else(|| {
+            let lower = |p: &Path| p.to_string_lossy().to_lowercase();
+            let renamed: Vec<String> = batch.iter().map(|(_, n)| lower(n)).collect();
+            batch
+                .iter()
+                .find(|(old, _)| old.exists() && !renamed.contains(&lower(old)))
+                .map(|(old, _)| format!("{} is now held by another file", file_name(old)))
+        })
+    }
+
     fn batch_field(&mut self, f: impl FnOnce(&mut BatchRenameDialog)) {
         if let Some(d) = self.batch_rename.as_mut() {
             f(d);
@@ -247,27 +264,63 @@ impl Gallery {
     /// Run each (from, to) step through the store's rename and re-key the
     /// entry. On the first failure stop, and say how many members finished.
     /// A member finishes when it reaches a name that is not a temporary one.
+    /// A member left on a temporary name by the failure is renamed back to
+    /// its name before the batch, so no photo keeps a temporary name unless
+    /// that rename also fails, and the reason then names it.
     fn run_renames(&mut self, run: Vec<(PathBuf, PathBuf)>) -> Result<(), (usize, String)> {
         let mut done = 0;
+        // Temporary path to the member's name before the batch.
+        let mut parked: Vec<(PathBuf, PathBuf)> = Vec::new();
         for (from, to) in run {
-            let Some(i) = self.config.entries.iter().position(|e| e.path == from) else {
-                return Err((done, format!("{} is no longer in the library", file_name(&from))));
-            };
             let base = base_name(&file_name(&to));
-            match self.config.metadata.rename_photo(&from, &base) {
-                Ok(at) => {
-                    if let Some(day) = self.date.days.remove(&from) {
-                        self.date.days.insert(at.clone(), day);
-                    }
-                    self.renamed(i, at);
-                    if !base.contains(".fotella-batch-") {
-                        done += 1;
-                    }
-                }
-                Err(e) => return Err((done, e)),
+            let step = match self.config.entries.iter().position(|e| e.path == from) {
+                None => Err(format!("{} is no longer in the library", file_name(&from))),
+                Some(i) => self
+                    .config
+                    .metadata
+                    .rename_photo(&from, &base)
+                    .map(|at| self.renamed(i, at)),
+            };
+            if let Err(why) = step {
+                return Err((done, self.unpark(parked, why)));
+            }
+            if base.contains(TEMP_MARK) {
+                parked.push((to, from));
+            } else {
+                parked.retain(|(temp, _)| *temp != from);
+                done += 1;
             }
         }
         Ok(())
+    }
+
+    /// Put each member still on a temporary name back to its name before the
+    /// batch, and add what could not go back to `why`.
+    fn unpark(&mut self, parked: Vec<(PathBuf, PathBuf)>, mut why: String) -> String {
+        let mut stuck = Vec::new();
+        for (temp, original) in parked {
+            let back = self
+                .config
+                .entries
+                .iter()
+                .position(|e| e.path == temp)
+                .ok_or_else(|| "it is no longer in the library".to_string())
+                .and_then(|i| {
+                    let at = self
+                        .config
+                        .metadata
+                        .rename_photo(&temp, &base_name(&file_name(&original)))?;
+                    self.renamed(i, at);
+                    Ok(())
+                });
+            if back.is_err() {
+                stuck.push(file_name(&temp));
+            }
+        }
+        if !stuck.is_empty() {
+            why.push_str(&format!(". Still on a temporary name: {}", stuck.join(", ")));
+        }
+        why
     }
 
     /// The dialog: pattern fields, the old to new table with the offending
