@@ -1,0 +1,68 @@
+# fotella platform acceptance, 2026-11-11T11:36:02Z
+# host Darwin 27.0.0 arm64, repo /Volumes/Scratch/fotella-wt/laneR-2026-11-11
+# cargo 1.99.1 (5f94df478 2026-08-27), rustc 1.99.1 (58cf8f9c3 2026-10-13)
+# logs /Volumes/Scratch/fotella-wt/laneR-scratch/accept
+# switches: display_e2e=0 thumb_bench=0 corpus=0
+
+==> build-binaries: bash scripts/build-app.sh
+PASS          build-binaries            25s  exit 0 (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/build-binaries.log)
+==> workspace-suite: cargo test --workspace --no-fail-fast
+PASS          workspace-suite         1108s  exit 0 (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/workspace-suite.log)
+==> panic-log: cargo test -p fotella-core --test panic_log --test edit_path_panic_log
+PASS          panic-log                  1s  exit 0 (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/panic-log.log)
+==> clippy: cargo clippy --workspace --all-targets -- -D warnings
+PASS          clippy                    45s  exit 0 (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/clippy.log)
+==> fmt-check: cargo fmt --all -- --check
+ADVISORY-FAIL fmt-check                  2s  exit 1, not required (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/fmt-check.log)
+# cargo-deny 0.20.2
+==> licences: cargo deny --locked check licenses
+PASS          licences                   0s  exit 0 (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/licences.log)
+==> licence-scope: cargo tree -p fotella-app -e normal --prefix none --target all
+PASS          licence-scope              1s  rawler absent from fotella-app normal deps (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/licence-scope.log)
+==> licence-bans: cargo deny --locked check bans
+PASS          licence-bans               0s  exit 0 (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/licence-bans.log)
+==> advisories: cargo deny --locked check advisories
+PASS          advisories                 1s  exit 0 (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/advisories.log)
+==> hyphenation-gpl: cargo tree --workspace -e features -i hypher --target all
+PASS          hyphenation-gpl            0s  hypher absent from the graph (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/hyphenation-gpl.log)
+==> raw-worker-budget: cargo test -p fotella-image --test raw_worker -- --exact worker_memory_ceiling_is_enforced
+PASS          raw-worker-budget          3s  exit 0, 1 passed (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/raw-worker-budget.log)
+==> capability-probes: cargo test -p fotella-app --bin fotella -- --exact --nocapture --test-threads=1 capabilities::tests::the_aggregated_set_leaves_nothing_not_probed
+PASS          capability-probes          7s  exit 0, 1 passed (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/capability-probes.log)
+SKIP          display-e2e                0s  not requested (--display-e2e or FOTELLA_ACCEPT_DISPLAY_E2E=1); needs a window server and a display, so it is not run headless
+SKIP          thumb-bench                0s  not requested (--thumb-bench or FOTELLA_ACCEPT_THUMB_BENCH=1)
+SKIP          raw-corpus                 0s  not requested (--corpus, FOTELLA_ACCEPT_CORPUS=1 or FOTELLA_RAW_CORPUS); corpus rows are NOT proven by this run
+
+== capability summary (from crates/fotella-app/src/capabilities.rs probe_all) ==
+display    display_icc      os=macos status=available display=1 profile_bytes=3372 profile_name=Display
+display    display_bounds   os=macos status=available display=1 x=0 y=0 width=2560 height=1440 scale_milli=1000
+graphics   gpu_adapter      os=macos status=available class=hardware backend=Metal vendor=- device=- name=Apple_M4
+desktop    trash            os=macos status=available mechanism=finder
+desktop    open             os=macos status=available mechanism=open
+desktop    reveal           os=macos status=available mechanism=open_-R
+print      print_spool      os=macos status=available outcome=reachable destinations=2 default=- endpoint=/usr/bin/lpstat
+worker-mem worker_rss       os=macos status=available ceiling_bytes=2149580800 measured_bytes=33980416 source=proc_pidinfo
+cache      thumbnail_cache  os=macos status=available free_bytes=181403643904
+disk       free_disk        os=macos status=available free_bytes=181403643904
+graphics adapter class: hardware (counts toward real-hardware GPU checks)
+note: unavailable lines carry reason=<unsupported|denied|failed|not_probed>; the app has no headless --capabilities flag, so this summary comes from the probe test's output.
+
+== results ==
+PASS          build-binaries            25s  exit 0 (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/build-binaries.log)
+PASS          workspace-suite         1108s  exit 0 (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/workspace-suite.log)
+PASS          panic-log                  1s  exit 0 (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/panic-log.log)
+PASS          clippy                    45s  exit 0 (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/clippy.log)
+ADVISORY-FAIL fmt-check                  2s  exit 1, not required (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/fmt-check.log)
+PASS          licences                   0s  exit 0 (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/licences.log)
+PASS          licence-scope              1s  rawler absent from fotella-app normal deps (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/licence-scope.log)
+PASS          licence-bans               0s  exit 0 (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/licence-bans.log)
+PASS          advisories                 1s  exit 0 (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/advisories.log)
+PASS          hyphenation-gpl            0s  hypher absent from the graph (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/hyphenation-gpl.log)
+PASS          raw-worker-budget          3s  exit 0, 1 passed (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/raw-worker-budget.log)
+PASS          capability-probes          7s  exit 0, 1 passed (/Volumes/Scratch/fotella-wt/laneR-scratch/accept/capability-probes.log)
+SKIP          display-e2e                0s  not requested (--display-e2e or FOTELLA_ACCEPT_DISPLAY_E2E=1); needs a window server and a display, so it is not run headless
+SKIP          thumb-bench                0s  not requested (--thumb-bench or FOTELLA_ACCEPT_THUMB_BENCH=1)
+SKIP          raw-corpus                 0s  not requested (--corpus, FOTELLA_ACCEPT_CORPUS=1 or FOTELLA_RAW_CORPUS); corpus rows are NOT proven by this run
+
+ACCEPTANCE: PASS (every required check passed; SKIP lines are not proven)
+exit 0
