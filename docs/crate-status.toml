@@ -1,0 +1,38 @@
+# Fotella 1.0 crate status (plan WI-21).
+#
+# Every workspace crate is listed once, as "shipped" or "reserved".
+# shipped:  the crate is in the normal dependency closure of fotella-app, the
+#           binary Fotella 1.0 ships.
+# reserved: the crate stays in the workspace for 1.0.1 or later. It is not in
+#           the fotella-app closure and no statement about what the product
+#           does names it.
+#
+# scripts/check-crate-reachability.sh reads this file. It fails when a
+# shipped crate is absent from the closure, when a reserved crate is present,
+# or when a workspace crate is missing from this list.
+
+[crates]
+fotella-app = "shipped"
+fotella-catalog = "shipped"
+fotella-core = "shipped"
+fotella-edit = "shipped"
+fotella-export = "shipped"
+fotella-gpu = "shipped"
+fotella-image = "shipped"
+fotella-legacy = "shipped"
+fotella-print = "shipped"
+fotella-thumb = "shipped"
+fotella-ui = "shipped"
+
+# Tested crates with no caller in the app, kept for 1.0.1 and later.
+fotella-agent = "reserved"
+fotella-ai-core = "reserved"
+fotella-video = "reserved"
+
+# Stubs: version 0.0.0, publish = false, "Reserved. Not part of Fotella 1.0."
+fotella-ai-cloud = "reserved"
+fotella-ai-local = "reserved"
+fotella-cloud = "reserved"
+fotella-faces = "reserved"
+fotella-fen = "reserved"
+fotella-geo = "reserved"

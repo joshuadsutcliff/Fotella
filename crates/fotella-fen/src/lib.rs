@@ -1,3 +1,5 @@
+//! Reserved. Not part of Fotella 1.0.
+//!
 //! `fotella-fen` is not implemented yet.
 //!
 //! See the ratified design in the vault at
