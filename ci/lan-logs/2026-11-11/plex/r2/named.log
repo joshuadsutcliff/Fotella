@@ -1,0 +1,15 @@
+host: plex  head: 3cb2977
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+env: RUSTUP_TOOLCHAIN=1.99.1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
++ cargo test -p fotella-app --bin fotella -- read_optional_refuses_oversized_without_reading read_optional_catches_growth_after_stat oversized_sidecar_surfaces_library_error_and_is_untouched
+    Finished `test` profile [unoptimized] target(s) in 0.84s
+     Running unittests src/main.rs (/home/josh/fotella-ci/target-3cb2977-r2/debug/deps/fotella-084ad5c1765c7f38)
+
+running 3 tests
+test sidecar::tests::read_optional_catches_growth_after_stat ... ok
+test sidecar::tests::read_optional_refuses_oversized_without_reading ... ok
+test edits::tests::oversized_sidecar_surfaces_library_error_and_is_untouched ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 86 filtered out; finished in 0.05s
+
+named_exit=0

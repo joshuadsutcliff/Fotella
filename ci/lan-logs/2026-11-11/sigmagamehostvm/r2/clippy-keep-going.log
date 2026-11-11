@@ -1,0 +1,54 @@
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
++ cargo clippy --workspace --all-targets --keep-going -- -D warnings
+   Compiling fotella-app v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-app)
+    Checking gpu-allocator v0.28.0
+    Checking accesskit_windows v0.35.1
+    Checking fontique v0.11.1
+    Checking fotella-agent v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-agent)
+    Checking fotella-core v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-core)
+    Checking wgpu-hal v30.0.1
+    Checking accesskit_winit v0.34.1
+    Checking egui_system_font_provider v0.37.0
+    Checking egui-winit v0.37.0
+error: unneeded `return` statement
+   --> crates\fotella-core\src\fs_ops.rs:251:13
+    |
+251 |             return;
+    |             ^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#needless_return
+    = note: `-D clippy::needless-return` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::needless_return)]`
+help: remove `return`
+    |
+250 -             println!("SKIP rename_no_replace_falls_back_on_exfat_image: needs macOS hdiutil");
+251 -             return;
+250 +             println!("SKIP rename_no_replace_falls_back_on_exfat_image: needs macOS hdiutil");
+    |
+System.Management.Automation.RemoteException
+error: could not compile `fotella-core` (lib test) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: unneeded `return` statement
+    --> crates\fotella-app\tests\import_crash_resume.rs:2551:9
+     |
+2551 |         return;
+     |         ^^^^^^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#needless_return
+     = note: `-D clippy::needless-return` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::needless_return)]`
+help: remove `return`
+     |
+2550 -         println!("NOT RUN erase_on_exfat_volume_quarantines_and_unlinks: needs macOS hdiutil");
+2551 -         return;
+2550 +         println!("NOT RUN erase_on_exfat_volume_quarantines_and_unlinks: needs macOS hdiutil");
+     |
+System.Management.Automation.RemoteException
+error: could not compile `fotella-app` (test "import_crash_resume") due to 1 previous error
+    Checking wgpu-core-deps-windows-linux-android v30.0.1
+    Checking wgpu-core v30.0.1
+    Checking wgpu v30.0.1
+    Checking egui-wgpu v0.37.0
+    Checking eframe v0.37.0
+    Checking fotella-ui v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-ui)
+clippy-keep-going_exit=101

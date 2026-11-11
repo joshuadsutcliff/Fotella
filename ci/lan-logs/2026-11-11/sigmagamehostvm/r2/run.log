@@ -1,0 +1,14 @@
+== sidecar 2026-11-11T11:29:48Z free_bytes=80998875136
+sidecar_exit=0
+== named 2026-11-11T11:35:42Z free_bytes=78017990656
+named_exit=0
+== build 2026-11-11T11:35:45Z free_bytes=78017986560
+build_exit=0
+== test 2026-11-11T11:38:52Z free_bytes=77216178176
+test_exit=124
+== clippy 2026-11-11T12:08:58Z free_bytes=69855531008
+clippy_exit=101
+== deny 2026-11-11T12:11:05Z free_bytes=69404303360
+deny_exit=0
+== done 2026-11-11T12:11:21Z free_bytes=69404299264
+target_bytes=9722307454

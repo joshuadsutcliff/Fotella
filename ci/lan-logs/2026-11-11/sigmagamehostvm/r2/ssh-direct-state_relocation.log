@@ -1,0 +1,47 @@
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
++ cargo test -p fotella-app --test state_relocation (direct SSH session, not WMI)
+   Compiling fotella-app v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-app)
+    Finished `test` profile [unoptimized] target(s) in 31.90s
+     Running tests\state_relocation.rs (C:\fotella-ci\target-3cb2977-r2\debug\deps\state_relocation-ab31a80d35f98caa.exe)
+
+running 5 tests
+test migration_killed_between_copy_and_rename_converges ... FAILED
+test albums_and_roots_move_once_and_survive_a_cache_clean ... FAILED
+test cache_clean_between_launches_loses_nothing_irrecoverable ... FAILED
+test both_present_and_different_keeps_the_settings_copy_and_the_cache_copy ... FAILED
+test roots_and_albums_stay_beside_an_explicit_index ... ok
+
+failures:
+
+---- migration_killed_between_copy_and_rename_converges stdout ----
+
+thread 'migration_killed_between_copy_and_rename_converges' (5344) panicked at crates\fotella-app\tests\state_relocation.rs:194:68:
+called `Result::unwrap()` on an `Err` value: Os { code: 5, kind: PermissionDenied, message: "Access is denied." }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- albums_and_roots_move_once_and_survive_a_cache_clean stdout ----
+
+thread 'albums_and_roots_move_once_and_survive_a_cache_clean' (6972) panicked at crates\fotella-app\tests\state_relocation.rs:132:46:
+called `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }
+
+---- cache_clean_between_launches_loses_nothing_irrecoverable stdout ----
+
+thread 'cache_clean_between_launches_loses_nothing_irrecoverable' (6152) panicked at crates\fotella-app\tests\state_relocation.rs:289:53:
+called `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: "The system cannot find the file specified." }
+
+---- both_present_and_different_keeps_the_settings_copy_and_the_cache_copy stdout ----
+
+thread 'both_present_and_different_keeps_the_settings_copy_and_the_cache_copy' (3420) panicked at crates\fotella-app\tests\state_relocation.rs:255:5:
+assertion failed: home.settings().join(ROOTS).is_file()
+
+
+failures:
+    albums_and_roots_move_once_and_survive_a_cache_clean
+    both_present_and_different_keeps_the_settings_copy_and_the_cache_copy
+    cache_clean_between_launches_loses_nothing_irrecoverable
+    migration_killed_between_copy_and_rename_converges
+
+test result: FAILED. 1 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.30s
+
+error: test failed, to rerun pass `-p fotella-app --test state_relocation`
+exit=101

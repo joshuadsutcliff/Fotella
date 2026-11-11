@@ -1,0 +1,108 @@
+host: SIGMAGAMEHOSTVM  head: 3cb2977
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
++ cargo build --workspace
+   Compiling serde_core v1.0.229
+   Compiling syn v3.0.9
+   Compiling serde v1.0.229
+   Compiling futures-core v0.3.34
+   Compiling futures-sink v0.3.34
+   Compiling serde_json v1.0.154
+   Compiling strsim v0.11.1
+   Compiling futures-channel v0.3.34
+   Compiling ident_case v1.0.1
+   Compiling rustversion v1.0.23
+   Compiling ref-cast v1.0.27
+   Compiling getrandom v0.4.3
+   Compiling memchr v2.8.3
+   Compiling dyn-clone v1.0.20
+   Compiling rmcp v3.5.1
+   Compiling pastey v0.2.3
+   Compiling uuid v1.28.0
+   Compiling fotella-cloud v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-cloud)
+   Compiling fotella-ai-cloud v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-ai-cloud)
+   Compiling fotella-ai-local v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-ai-local)
+   Compiling fotella-faces v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-faces)
+   Compiling fotella-fen v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-fen)
+   Compiling fotella-geo v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-geo)
+   Compiling arc-swap v1.9.2
+   Compiling indexmap v2.14.2
+   Compiling darling_core v0.24.1
+   Compiling serde_derive_internals v0.30.0
+   Compiling bytemuck_derive v1.12.1
+   Compiling thiserror-impl v2.0.21
+   Compiling serde_derive v1.0.229
+   Compiling futures-macro v0.3.34
+   Compiling tokio-macros v2.7.2
+   Compiling ref-cast-impl v1.0.27
+   Compiling schemars_derive v1.2.3
+   Compiling tokio v1.53.3
+   Compiling futures-util v0.3.34
+   Compiling bytemuck v1.25.2
+   Compiling thiserror v2.0.21
+   Compiling num-complex v0.4.6
+   Compiling av-scenechange v0.14.1
+   Compiling qoi v0.4.1
+   Compiling font-types v0.10.1
+   Compiling font-types v0.12.7
+   Compiling rav1e v0.8.1
+   Compiling pulp v0.22.3
+   Compiling read-fonts v0.41.0
+   Compiling read-fonts v0.35.0
+   Compiling futures-executor v0.3.34
+   Compiling iced_core v0.14.0
+   Compiling futures v0.3.34
+   Compiling fotella-core v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-core)
+   Compiling wgpu-types v27.0.1
+   Compiling exr v1.74.2
+   Compiling iced_futures v0.14.0
+   Compiling ravif v0.13.0
+   Compiling naga v27.0.3
+   Compiling iced_debug v0.14.0
+   Compiling tiny-skia-path v0.11.4
+   Compiling image v0.25.10
+   Compiling skrifa v0.44.0
+   Compiling skrifa v0.37.0
+   Compiling harfrust v0.3.2
+   Compiling swash v0.2.10
+   Compiling fotella-image v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-image)
+   Compiling tiny-skia v0.11.4
+   Compiling iced_runtime v0.14.0
+   Compiling wgpu-hal v27.0.4
+   Compiling serde_spanned v0.6.9
+   Compiling toml_datetime v0.6.11
+   Compiling darling_macro v0.24.1
+   Compiling window_clipboard v0.5.1
+   Compiling toml_edit v0.22.27
+   Compiling darling v0.24.1
+   Compiling cosmic-text v0.15.0
+   Compiling fotella-catalog v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-catalog)
+   Compiling iced_graphics v0.14.0
+   Compiling wgpu-core-deps-windows-linux-android v27.0.0
+   Compiling wgpu-core v27.0.3
+   Compiling iced_tiny_skia v0.14.1
+   Compiling iced_program v0.14.0
+   Compiling fotella-export v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-export)
+   Compiling fotella-edit v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-edit)
+   Compiling iced_winit v0.14.1
+   Compiling chrono v0.4.45
+   Compiling fotella-print v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-print)
+   Compiling toml v0.8.23
+   Compiling rmcp-macros v3.5.1
+   Compiling schemars v1.2.3
+   Compiling tokio-util v0.7.20
+   Compiling fotella-thumb v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-thumb)
+   Compiling wgpu v27.0.1
+   Compiling fotella-ai-core v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-ai-core)
+   Compiling fotella-video v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-video)
+   Compiling cryoglyph v0.1.0
+   Compiling fotella-gpu v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-gpu)
+   Compiling iced_wgpu v0.14.0
+   Compiling fotella-legacy v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-legacy)
+   Compiling iced_renderer v0.14.0
+   Compiling iced_widget v0.14.2
+   Compiling iced v0.14.0
+   Compiling fotella-ui v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-ui)
+   Compiling fotella-agent v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-agent)
+   Compiling fotella-app v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3m 31s
+build_exit=0

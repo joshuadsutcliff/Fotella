@@ -1,0 +1,5 @@
+host: plex  head: 3cb2977
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
++ rustup component add clippy --toolchain 1.99.1
+info: downloading component clippy
+clippy-install_exit=0

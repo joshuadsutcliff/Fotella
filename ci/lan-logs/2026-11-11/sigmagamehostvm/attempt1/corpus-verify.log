@@ -1,0 +1,8 @@
++ python scripts/raw-corpus.py verify --corpus C:\fotella-ci\lan\corpus\raw-2026-11-10 --manifest ci/raw-corpus/manifest.json
+verified 52 files with C:\fotella-ci\src-3cb2977\ci\raw-corpus\manifest.json
+exit=0
++ Get-FileHash -Algorithm SHA256 C:\fotella-ci\lan\corpus\fullframe-2026-11-08\*
+d52fca2f9233211d7912632f0f27b7284807ed3262627bfce7e4f12cf343820e  fullframe-2026-11-08/canon-eos-r5-4693.cr3
+2deae46b816e56ba91ae7a3892ca121290e12d5b22afb11f5b05a3d8f09f759f  fullframe-2026-11-08/canon-eos-r5-4698.cr3
+d6e6aa3b493ea8936dff0efb0cc17c87471437e7317bce37c8c82ba08b9cab7b  fullframe-2026-11-08/canon-eos-r5-mark-ii-7881.cr3
+b3c08a5c7a97299dfd58896a12b939e7b43ec78682761812524825e6e5d087be  fullframe-2026-11-08/canon-eos-r5-mark-ii-7882.cr3

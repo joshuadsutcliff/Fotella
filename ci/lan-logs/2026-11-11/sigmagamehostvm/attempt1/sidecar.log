@@ -1,0 +1,472 @@
+host: SIGMAGAMEHOSTVM  head: 3cb2977
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
++ cargo test -p fotella-app sidecar
+ Downloading crates ...
+  Downloaded libsqlite3-sys v0.39.1
+  Downloaded rusqlite v0.41.0
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling libm v0.2.16
+   Compiling autocfg v1.5.1
+   Compiling bitflags v2.13.2
+   Compiling log v0.4.34
+   Compiling cfg-if v1.0.5
+   Compiling thiserror v2.0.21
+   Compiling windows-link v0.2.1
+   Compiling arrayvec v0.7.8
+   Compiling memchr v2.8.3
+   Compiling smallvec v1.16.3
+   Compiling num-traits v0.2.19
+   Compiling crossbeam-utils v0.8.23
+   Compiling zerocopy v0.8.63
+   Compiling libc v0.2.190
+   Compiling crossbeam-epoch v0.9.21
+   Compiling version_check v0.9.5
+   Compiling once_cell v1.21.4
+   Compiling crossbeam-deque v0.8.8
+   Compiling rayon-core v1.13.0
+   Compiling simd-adler32 v0.3.10
+   Compiling cfg_aliases v0.2.2
+   Compiling anyhow v1.0.104
+   Compiling adler2 v2.0.1
+   Compiling paste v1.0.15
+   Compiling either v1.19.0
+   Compiling syn v3.0.9
+   Compiling syn v2.0.119
+   Compiling windows_x86_64_msvc v0.52.6
+   Compiling foldhash v0.2.0
+   Compiling stable_deref_trait v1.2.1
+   Compiling crc32fast v1.5.2
+   Compiling as-slice v0.2.1
+   Compiling windows-sys v0.61.2
+   Compiling built v0.8.1
+   Compiling av-scenechange v0.14.1
+   Compiling rayon v1.12.0
+   Compiling rav1e v0.8.1
+   Compiling aligned v0.4.3
+   Compiling hashbrown v0.17.1
+   Compiling miniz_oxide v0.9.1
+   Compiling pulp v0.22.3
+   Compiling num-integer v0.1.47
+   Compiling nom v8.0.0
+   Compiling num-bigint v0.4.8
+   Compiling no_std_io2 v0.9.4
+   Compiling raw-window-handle v0.6.2
+   Compiling thiserror v1.0.69
+   Compiling pastey v0.1.1
+   Compiling y4m v0.8.0
+   Compiling quick-error v2.0.1
+   Compiling bitstream-io v4.10.0
+   Compiling flate2 v1.1.10
+   Compiling num-rational v0.4.2
+   Compiling maybe-rayon v0.1.1
+   Compiling windows-targets v0.52.6
+   Compiling simd_helpers v0.1.0
+   Compiling itertools v0.14.0
+   Compiling miniz_oxide v0.8.9
+   Compiling raw-cpuid v11.6.0
+   Compiling bytemuck_derive v1.12.1
+   Compiling thiserror-impl v2.0.21
+   Compiling imgref v1.12.3
+   Compiling reborrow v0.5.5
+   Compiling rustc-hash v1.1.0
+   Compiling weezl v0.1.12
+   Compiling new_debug_unreachable v1.0.6
+   Compiling zune-core v0.5.3
+   Compiling bytemuck v1.25.2
+   Compiling zerocopy-derive v0.8.63
+   Compiling profiling-procmacros v1.0.18
+   Compiling equator-macro v0.4.2
+   Compiling arg_enum_proc_macro v0.3.4
+   Compiling profiling v1.0.18
+   Compiling num-complex v0.4.6
+   Compiling thiserror-impl v1.0.69
+   Compiling num-derive v0.4.2
+   Compiling pulp-wasm-simd-flag v0.1.1
+   Compiling noop_proc_macro v0.3.0
+   Compiling zune-jpeg v0.5.15
+   Compiling equator v0.4.2
+   Compiling loop9 v0.1.5
+   Compiling core_maths v0.1.1
+   Compiling fdeflate v0.3.7
+   Compiling aligned-vec v0.6.4
+   Compiling zune-inflate v0.2.54
+   Compiling v_frame v0.3.9
+   Compiling avif-serialize v0.8.9
+   Compiling av1-grain v0.2.5
+   Compiling bit_field v0.10.3
+   Compiling pin-project-lite v0.2.17
+   Compiling smol_str v0.2.2
+   Compiling rgb v0.8.53
+   Compiling color_quant v1.1.0
+   Compiling lebe v0.5.3
+   Compiling pxfm v0.1.30
+   Compiling byteorder-lite v0.1.0
+   Compiling fax v0.2.7
+   Compiling image-webp v0.2.4
+   Compiling gif v0.14.2
+   Compiling png v0.18.1
+   Compiling qoi v0.4.1
+   Compiling serde_core v1.0.229
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.14
+   Compiling khronos_api v3.1.0
+   Compiling cc v1.8.0
+   Compiling font-types v0.10.1
+   Compiling font-types v0.12.7
+   Compiling slotmap v1.1.1
+   Compiling futures-sink v0.3.34
+   Compiling futures-core v0.3.34
+   Compiling read-fonts v0.41.0
+   Compiling futures-channel v0.3.34
+   Compiling read-fonts v0.35.0
+   Compiling futures-macro v0.3.34
+   Compiling windows-result v0.2.0
+   Compiling half v2.7.1
+   Compiling xml-rs v0.8.29
+   Compiling moxcms v0.8.1
+   Compiling exr v1.74.2
+   Compiling ravif v0.13.0
+   Compiling tiff v0.11.3
+   Compiling slab v0.4.12
+   Compiling futures-io v0.3.34
+   Compiling futures-task v0.3.34
+   Compiling serde v1.0.229
+   Compiling equivalent v1.0.3
+   Compiling indexmap v2.14.2
+   Compiling futures-util v0.3.34
+   Compiling gl_generator v0.14.0
+   Compiling windows-strings v0.1.0
+   Compiling ttf-parser v0.25.1
+   Compiling windows-interface v0.58.0
+   Compiling image v0.25.10
+   Compiling windows-implement v0.58.0
+   Compiling skrifa v0.44.0
+   Compiling serde_derive v1.0.229
+   Compiling rustc-hash v2.1.3
+   Compiling zeno v0.3.3
+   Compiling unicode-segmentation v1.13.3
+   Compiling parking_lot_core v0.9.12
+   Compiling memmap2 v0.9.11
+   Compiling tinyvec v1.13.3
+   Compiling web-time v1.1.0
+   Compiling yazi v0.2.1
+   Compiling fontdb v0.23.0
+   Compiling swash v0.2.10
+   Compiling lilt v0.8.2
+   Compiling windows-core v0.58.0
+   Compiling futures-executor v0.3.34
+   Compiling skrifa v0.37.0
+   Compiling harfrust v0.3.2
+   Compiling glutin_wgl_sys v0.6.1
+   Compiling naga v27.0.3
+   Compiling libloading v0.8.9
+   Compiling bit-vec v0.8.0
+   Compiling unicode-script v0.5.8
+   Compiling unicode-bidi v0.3.18
+   Compiling unicode-width v0.2.2
+   Compiling semver v1.0.28
+   Compiling unicode-linebreak v0.1.5
+   Compiling sys-locale v0.3.2
+   Compiling rangemap v1.8.0
+   Compiling self_cell v1.3.0
+   Compiling scopeguard v1.2.0
+   Compiling foldhash v0.1.5
+   Compiling bytes v1.12.1
+   Compiling khronos-egl v6.0.0
+   Compiling linebender_resource_handle v0.1.1
+   Compiling ash v0.38.0+1.3.281
+   Compiling glam v0.25.0
+   Compiling hashbrown v0.15.5
+   Compiling lock_api v0.4.14
+   Compiling rustc_version v0.4.1
+   Compiling codespan-reporting v0.12.0
+   Compiling bit-set v0.8.0
+   Compiling windows v0.58.0
+   Compiling cosmic-text v0.15.0
+   Compiling futures v0.3.34
+   Compiling hashbrown v0.16.1
+   Compiling wgpu-hal v27.0.4
+   Compiling gpu-descriptor-types v0.2.0
+   Compiling spirv v0.3.0+sdk-1.3.268.0
+   Compiling gpu-alloc-types v0.3.1
+   Compiling hexf-parse v0.2.1
+   Compiling zmij v1.0.23
+   Compiling presser v0.3.1
+   Compiling iced_core v0.14.0
+   Compiling gpu-alloc v0.6.2
+   Compiling gpu-descriptor v0.3.2
+   Compiling parking_lot v0.12.5
+   Compiling system-memory v0.2.1
+   Compiling blake3 v1.8.7
+   Compiling wgpu-types v27.0.1
+   Compiling ordered-float v5.5.0
+   Compiling renderdoc-sys v1.1.0
+   Compiling range-alloc v0.1.5
+   Compiling serde_json v1.0.154
+   Compiling glow v0.16.0
+   Compiling errno v0.3.14
+   Compiling iced_futures v0.14.0
+   Compiling wgpu-core v27.0.3
+   Compiling itoa v1.0.18
+   Compiling litrs v1.0.1
+   Compiling mutate_once v0.1.2
+   Compiling constant_time_eq v0.4.2
+   Compiling cpufeatures v0.3.1
+   Compiling kamadak-exif v0.6.1
+   Compiling document-features v0.2.12
+   Compiling tracing-attributes v0.1.31
+   Compiling wgpu v27.0.1
+   Compiling tracing-core v0.1.36
+   Compiling fotella-core v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-core)
+   Compiling iced_graphics v0.14.0
+   Compiling euclid v0.22.14
+   Compiling vcpkg v0.2.15
+   Compiling tracing v0.1.44
+   Compiling svg_fmt v0.4.5
+   Compiling static_assertions v1.1.0
+   Compiling pkg-config v0.3.34
+   Compiling fotella-image v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-image)
+   Compiling iced_debug v0.14.0
+   Compiling winapi-util v0.1.11
+   Compiling libsqlite3-sys v0.39.1
+   Compiling arrayref v0.3.9
+   Compiling strict-num v0.1.1
+   Compiling tiny-skia-path v0.11.4
+   Compiling gpu-allocator v0.27.0
+   Compiling same-file v1.0.6
+   Compiling etagere v0.2.15
+   Compiling lru v0.16.4
+   Compiling walkdir v2.5.0
+   Compiling tiny-skia v0.11.4
+   Compiling guillotiere v0.6.2
+   Compiling softbuffer v0.4.8
+   Compiling hashlink v0.12.2
+   Compiling winit v0.30.13
+   Compiling kurbo v0.10.4
+   Compiling notify-types v2.2.0
+   Compiling fallible-streaming-iterator v0.1.9
+   Compiling error-code v3.4.0
+   Compiling fallible-iterator v0.3.0
+   Compiling notify v8.2.1
+   Compiling clipboard-win v5.4.1
+   Compiling rusqlite v0.41.0
+   Compiling iced_tiny_skia v0.14.1
+   Compiling iced_runtime v0.14.0
+   Compiling windows-sys v0.52.0
+   Compiling dpi v0.1.2
+   Compiling cursor-icon v1.2.0
+   Compiling iced_program v0.14.0
+   Compiling fotella-catalog v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-catalog)
+   Compiling window_clipboard v0.5.1
+   Compiling fotella-export v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-export)
+   Compiling serde_spanned v0.6.9
+   Compiling toml_datetime v0.6.11
+   Compiling winnow v0.7.15
+   Compiling toml_write v0.1.2
+   Compiling pollster v1.0.1
+   Compiling rfd v0.17.2
+   Compiling fotella-app v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-app)
+   Compiling fotella-edit v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-edit)
+   Compiling toml_edit v0.22.27
+   Compiling fotella-thumb v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-thumb)
+   Compiling wgpu-core-deps-windows-linux-android v27.0.0
+   Compiling iced_winit v0.14.1
+   Compiling toml v0.8.23
+   Compiling fotella-print v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-print)
+   Compiling cryoglyph v0.1.0
+   Compiling fotella-gpu v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-gpu)
+   Compiling iced_wgpu v0.14.0
+   Compiling iced_renderer v0.14.0
+   Compiling iced_widget v0.14.2
+   Compiling iced v0.14.0
+   Compiling fotella-ui v1.0.0 (C:\fotella-ci\src-3cb2977\crates\fotella-ui)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 9m 08s
+     Running unittests src\lib.rs (C:\fotella-ci\target-3cb2977\debug\deps\fotella_app-6d24b07f9def4e0e.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (C:\fotella-ci\target-3cb2977\debug\deps\fotella-0b6ce16ac1081992.exe)
+
+running 9 tests
+test sidecar::tests::read_optional_catches_growth_after_stat ... ok
+test sidecar::tests::stale_temp_removal_touches_only_its_own_temp_files ... ok
+test sidecar::tests::read_optional_refuses_oversized_without_reading ... ok
+test edits::tests::a_non_utf8_sidecar_is_an_error_and_is_not_rewritten ... ok
+test sidecar::tests::a_publish_writes_only_its_own_file_and_leaves_no_temp ... ok
+test edits::tests::record_hash_reads_the_current_sidecar_and_returns_none_when_missing ... ok
+test sidecar::tests::a_publish_stopped_at_each_stage_leaves_other_files_identical ... ok
+test edits::tests::oversized_sidecar_surfaces_library_error_and_is_untouched ... ok
+test edits::tests::a_folder_of_photos_parses_its_sidecar_once ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 80 filtered out; finished in 2.26s
+
+     Running tests\catalog_metadata_roundtrip.rs (C:\fotella-ci\target-3cb2977\debug\deps\catalog_metadata_roundtrip-ca96ec6cd44da1d6.exe)
+
+running 4 tests
+test unreadable_sidecar_is_refused_untouched ... ok
+test sidecar_wins_over_stale_index ... ok
+test sidecar_and_index_disagreement_resolves_to_the_sidecar ... ok
+test cache_rebuild_from_sidecars_through_the_store ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.48s
+
+     Running tests\display_e2e.rs (C:\fotella-ci\target-3cb2977\debug\deps\display_e2e-9176da776a562801.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\editor_viewer_e2e.rs (C:\fotella-ci\target-3cb2977\debug\deps\editor_viewer_e2e-b79d5bb205abc0c8.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests\import_crash_resume.rs (C:\fotella-ci\target-3cb2977\debug\deps\import_crash_resume-1c35f776f4e1703b.exe)
+
+running 2 tests
+test ui_refused_sidecar_keeps_the_report_and_does_not_respawn_the_scan ... ok
+test crash_at_sidecar_write ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.95s
+
+     Running tests\index_recovery.rs (C:\fotella-ci\target-3cb2977\debug\deps\index_recovery-4aefbaecb9e44916.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests\instance_guard.rs (C:\fotella-ci\target-3cb2977\debug\deps\instance_guard-16da72be2c09fa32.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+
+     Running tests\launch_gates.rs (C:\fotella-ci\target-3cb2977\debug\deps\launch_gates-302153604051314b.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests\move_recovery.rs (C:\fotella-ci\target-3cb2977\debug\deps\move_recovery-a43e4688837eae4a.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s
+
+     Running tests\output_media_e2e.rs (C:\fotella-ci\target-3cb2977\debug\deps\output_media_e2e-4cdc51e053a79e3f.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 31 filtered out; finished in 0.00s
+
+     Running tests\p4_i2_first_commit.rs (C:\fotella-ci\target-3cb2977\debug\deps\p4_i2_first_commit-da362f79d4bce3e2.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.00s
+
+     Running tests\p4_i2_part2.rs (C:\fotella-ci\target-3cb2977\debug\deps\p4_i2_part2-acabd5352eee77cc.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.00s
+
+     Running tests\p4_i2_part3.rs (C:\fotella-ci\target-3cb2977\debug\deps\p4_i2_part3-b8f070a401175cd1.exe)
+
+running 1 test
+test option_b_load_record_on_a_raw_with_no_sidecar_is_an_empty_v3_with_no_decode ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.01s
+
+     Running tests\p4_i3.rs (C:\fotella-ci\target-3cb2977\debug\deps\p4_i3-97b655feab1b9455.exe)
+
+running 1 test
+test outside_sidecar_write_and_normal_save_each_invalidate_rendered_thumbnail ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.16s
+
+     Running tests\p4_i4.rs (C:\fotella-ci\target-3cb2977\debug\deps\p4_i4-dce4fb3d1ec055db.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 0.00s
+
+     Running tests\p4_i5.rs (C:\fotella-ci\target-3cb2977\debug\deps\p4_i5-f66b7bde2442325f.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\p4_i6.rs (C:\fotella-ci\target-3cb2977\debug\deps\p4_i6-714d1b946d112ed0.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 31 filtered out; finished in 0.00s
+
+     Running tests\p4_i7.rs (C:\fotella-ci\target-3cb2977\debug\deps\p4_i7-737c896406e0f869.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.00s
+
+     Running tests\p4_i8.rs (C:\fotella-ci\target-3cb2977\debug\deps\p4_i8-bd7d846b2e4d4fce.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+     Running tests\p4_i8b.rs (C:\fotella-ci\target-3cb2977\debug\deps\p4_i8b-cf5b5026df635226.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\p6a_i3.rs (C:\fotella-ci\target-3cb2977\debug\deps\p6a_i3-85ee52a5c35dd16f.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 0.00s
+
+     Running tests\phase0_integrity_e2e.rs (C:\fotella-ci\target-3cb2977\debug\deps\phase0_integrity_e2e-ad71fcc02b0207e3.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.00s
+
+     Running tests\print_smoke.rs (C:\fotella-ci\target-3cb2977\debug\deps\print_smoke-6265390f44351a8d.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\raw_output.rs (C:\fotella-ci\target-3cb2977\debug\deps\raw_output-09f6d60be8038a88.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests\sidecar_concurrency.rs (C:\fotella-ci\target-3cb2977\debug\deps\sidecar_concurrency-1727af9ba7e52030.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+     Running tests\state_relocation.rs (C:\fotella-ci\target-3cb2977\debug\deps\state_relocation-179c2620b07be389.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests\watcher_wiring.rs (C:\fotella-ci\target-3cb2977\debug\deps\watcher_wiring-54d0652b0239a228.exe)
+
+running 1 test
+test watcher_wiring::sidecar_and_temp_files_never_reindex ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1.40s
+
+sidecar_exit=0
