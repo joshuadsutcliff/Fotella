@@ -498,7 +498,12 @@ impl FileGuard {
         text: &str,
         fault: &dyn Fn(Stage) -> Result<(), String>,
     ) -> Result<(), String> {
-        write_atomic_with(&self.target, text, fault)
+        write_atomic_with(&self.target, text, fault)?;
+        // WI-11 change 4. Every sidecar publish ends here, so the watcher
+        // can tell it is Fotella's own. A sidecar is not a photo, and the
+        // watcher drops it before it makes an event. This is the backstop.
+        fotella_catalog::note_own_write(&self.target);
+        Ok(())
     }
 
     /// Remove the target's temp files that an interrupted write left: see

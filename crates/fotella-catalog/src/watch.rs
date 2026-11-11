@@ -1121,3 +1121,95 @@ fn deliver(out: &SyncSender<WatchEvent>, event: WatchEvent, stop: &AtomicBool) -
         }
     }
 }
+
+/// How long an own write stays registered at most (WI-11 change 4). The match
+/// is by path and identity, and this bound is only a backstop, so a busy
+/// machine that delivers an event late still matches it within the bound.
+pub const OWN_WRITE_WINDOW: Duration = Duration::from_secs(2);
+
+/// Entries the own-write registry keeps before the oldest go.
+const OWN_WRITE_MAX: usize = 4_096;
+
+/// What a path looked like right after Fotella's own write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnIdentity {
+    /// Fotella moved the file away. The path should be absent.
+    Absent,
+    /// Fotella wrote or moved a file here: its length and mtime after the write.
+    File {
+        len: u64,
+        modified: Option<std::time::SystemTime>,
+    },
+}
+
+fn identity_of(path: &Path) -> OwnIdentity {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() => OwnIdentity::File {
+            len: m.len(),
+            modified: m.modified().ok(),
+        },
+        _ => OwnIdentity::Absent,
+    }
+}
+
+type OwnWrites = Mutex<HashMap<PathBuf, (OwnIdentity, Instant)>>;
+
+fn own_writes() -> &'static OwnWrites {
+    static REGISTRY: std::sync::OnceLock<OwnWrites> = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Record that Fotella itself just wrote, moved or removed `path` (WI-11
+/// change 4): a move or rename registers both its paths, an export or a
+/// sidecar publish its output. Call after the write, so the identity read
+/// here (length and mtime, or absence) is what the write left. An event for
+/// the path matches only while the disk still shows that identity, so a
+/// later external change to the same path is never taken for an echo.
+pub fn note_own_write(path: &Path) {
+    let identity = identity_of(path);
+    let now = Instant::now();
+    let mut map = own_writes().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, (_, at)| now.duration_since(*at) < OWN_WRITE_WINDOW);
+    if map.len() >= OWN_WRITE_MAX {
+        if let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, (_, at))| *at)
+            .map(|(p, _)| p.clone())
+        {
+            map.remove(&oldest);
+        }
+    }
+    map.insert(path.to_path_buf(), (identity, now));
+}
+
+/// Whether an event at `path` is the echo of Fotella's own write: the path
+/// was registered by [`note_own_write`] within [`OWN_WRITE_WINDOW`] and the
+/// disk still shows the identity the write left.
+pub fn is_own_write(path: &Path) -> bool {
+    let now = Instant::now();
+    let registered = {
+        let map = own_writes().lock().unwrap_or_else(|e| e.into_inner());
+        map.get(path).copied()
+    };
+    match registered {
+        Some((identity, at)) if now.duration_since(at) < OWN_WRITE_WINDOW => {
+            identity_of(path) == identity
+        }
+        _ => false,
+    }
+}
+
+/// Whether `event` only echoes Fotella's own writes: every path it names is
+/// [`is_own_write`]. Root events (`Overflow`, `RootLost`, `RootFound`) never
+/// are.
+pub fn is_own_echo(event: &WatchEvent) -> bool {
+    match &event.kind {
+        WatchKind::Created { path }
+        | WatchKind::Modified { path }
+        | WatchKind::Removed { path }
+        | WatchKind::RenamedFrom { path }
+        | WatchKind::RenamedTo { path } => is_own_write(path),
+        WatchKind::Renamed { from, to } => is_own_write(from) && is_own_write(to),
+        WatchKind::Overflow | WatchKind::RootLost | WatchKind::RootFound { .. } => false,
+    }
+}

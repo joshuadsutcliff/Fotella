@@ -11,13 +11,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use fotella_app::metadata::{IntentHook, MoveHook, MoveStep, SidecarMetadata};
 use fotella_app::moves::{
-    journal_path, read_journal, recover_pending_moves, MoveJournal, MoveOutcome, Record,
+    journal_path, legacy_journal_path, recover_pending_moves, MoveJournal, MoveOutcome, Record,
 };
+use fotella_app::recovery_seam::read_journal;
 use fotella_app::sidecar::{read_optional, FOTELLA_SIDECAR};
 use fotella_catalog::{CatalogIndex, DurableMetadata, HiddenFilter, LosslessIni, Query, Scanner};
 use fotella_ui::metadata::MetadataStore;
 
-const HEADER: &[u8] = b"FTMV\x01";
+/// An empty journal: the shared `Journal` header with the move magic.
+const HEADER: &[u8] = b"FOTMOVJ\x01";
 
 /// The test entry points. They sit in a module named after the file so that
 /// `cargo test -p fotella-app move_recovery` selects them (the filter matches
@@ -58,6 +60,18 @@ mod move_recovery {
     #[test]
     fn rebuilt_index_still_finishes_a_pending_move() {
         super::rebuilt_index_still_finishes_a_pending_move();
+    }
+    #[test]
+    fn journal_resolves_under_state_dir() {
+        super::journal_resolves_under_state_dir();
+    }
+    #[test]
+    fn legacy_journal_beside_index_is_read_once() {
+        super::legacy_journal_beside_index_is_read_once();
+    }
+    #[test]
+    fn legacy_journal_at_own_path_is_adopted() {
+        super::legacy_journal_at_own_path_is_adopted();
     }
 }
 
@@ -147,7 +161,8 @@ impl Lib {
         std::fs::write(&a, b"photo a bytes").unwrap();
         std::fs::write(&b, b"photo b bytes").unwrap();
         let db = root.join("library.sqlite");
-        let journal = journal_path(&db);
+        // The `--index` scope: state is the index directory.
+        let journal = journal_path(&root);
         let lib = Lib {
             root,
             dir,
@@ -441,31 +456,36 @@ fn torn_tail_is_preserved_then_truncated() {
         .unwrap();
     drop(journal);
     let whole = std::fs::read(&lib.journal).unwrap();
-    // A frame declaring 32 payload bytes, cut off after 3 of them.
+    // A frame declaring 32 payload bytes, cut off after 11 of them.
     let tail: Vec<u8> = [32u8, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9].to_vec();
     let mut torn = whole.clone();
     torn.extend_from_slice(&tail);
     std::fs::write(&lib.journal, &torn).unwrap();
 
+    // Reading changes nothing and sees the one whole record.
     let read = read_journal(&lib.journal).unwrap();
     assert_eq!(read.records.len(), 1);
-    let kept = read.torn_kept.expect("the torn tail is kept");
-    assert!(kept
-        .file_name()
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .starts_with("moves.journal.torn-"));
-    assert_eq!(std::fs::read(&kept).unwrap(), tail);
-    assert_eq!(std::fs::read(&lib.journal).unwrap(), whole);
+    assert_eq!(read.corrupt_at, None);
+    assert_eq!(std::fs::read(&lib.journal).unwrap(), torn);
 
-    // Startup over a torn journal keeps the tail and carries on.
-    std::fs::write(&lib.journal, &torn).unwrap();
+    // Startup keeps the tail in a `.torn-` file, cuts it and carries on.
     let report = recover_pending_moves(&lib.db, &lib.journal, false);
     assert_eq!(report.outcomes.len(), 1);
     assert_eq!(report.outcomes[0].1, MoveOutcome::Pending);
-    assert_eq!(named(&lib.root, "moves.journal.torn-").len(), 2);
+    let kept = named(&lib.root, "moves.journal.torn-");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(std::fs::read(&kept[0]).unwrap(), tail);
     assert_eq!(std::fs::read(&lib.journal).unwrap(), whole);
+
+    // The next append after a torn tail lands on a whole journal.
+    std::fs::write(&lib.journal, &torn).unwrap();
+    let journal = MoveJournal::new(lib.journal.clone());
+    let id = journal
+        .append_intent(&lib.a, &lib.moved.join("a.jpg"), 1, &"0".repeat(64))
+        .unwrap();
+    journal.append_done(id).unwrap();
+    assert_eq!(named(&lib.root, "moves.journal.torn-").len(), 2);
+    assert_eq!(read_journal(&lib.journal).unwrap().records.len(), 3);
     lib.cleanup();
 }
 
@@ -496,11 +516,11 @@ fn corrupt_frame_renames_journal_and_does_not_recover() {
     assert_eq!(lib.row_at(&lib.b), id_before);
 
     // A newer version is left untouched with a notice.
-    std::fs::write(&lib.journal, b"FTMV\x09").unwrap();
+    std::fs::write(&lib.journal, b"FOTMOVJ\x09").unwrap();
     let newer = recover_pending_moves(&lib.db, &lib.journal, false);
     assert!(newer.outcomes.is_empty());
     assert_eq!(newer.notices.len(), 1);
-    assert_eq!(std::fs::read(&lib.journal).unwrap(), b"FTMV\x09");
+    assert_eq!(std::fs::read(&lib.journal).unwrap(), b"FOTMOVJ\x09");
     assert_eq!(named(&lib.root, "moves.journal.corrupt-").len(), 1);
     lib.cleanup();
 }
@@ -539,4 +559,129 @@ fn same_folder_rename_moves_records_within_and_recovers() {
         assert_eq!(std::fs::read(&lib.journal).unwrap(), HEADER);
         lib.cleanup();
     }
+}
+
+fn journal_resolves_under_state_dir() {
+    let state = Path::new("/var/state/fotella");
+    assert_eq!(journal_path(state), state.join("moves.journal"));
+    // Under `--index`, state is the index directory, so the path the earlier
+    // build used beside the index does not move.
+    let index = Path::new("/scripted/run/library.sqlite");
+    let scoped = fotella_core::state_dir(Some(index)).unwrap();
+    assert_eq!(journal_path(&scoped), legacy_journal_path(index));
+}
+
+/// The earlier build's journal format: `FTMV`, version 1, then frames of a
+/// `u32` length, the first 8 bytes of the payload's BLAKE3 and the payload.
+fn legacy_bytes(records: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = b"FTMV\x01".to_vec();
+    for payload in records {
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&hex32(fotella_catalog::hash_bytes(payload).as_str())[..8]);
+        out.extend_from_slice(payload);
+    }
+    out
+}
+
+fn hex32(hex: &str) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap();
+    }
+    out
+}
+
+fn legacy_intent(id: u64, src: &Path, dst: &Path, len: u64, hash: &[u8; 32]) -> Vec<u8> {
+    let mut p = vec![1u8];
+    p.extend_from_slice(&id.to_le_bytes());
+    p.extend_from_slice(&len.to_le_bytes());
+    p.extend_from_slice(hash);
+    for path in [src, dst] {
+        let b = path.to_str().unwrap().as_bytes();
+        p.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        p.extend_from_slice(b);
+    }
+    p
+}
+
+fn legacy_done(id: u64) -> Vec<u8> {
+    let mut p = vec![2u8];
+    p.extend_from_slice(&id.to_le_bytes());
+    p
+}
+
+/// A library whose move of b.jpg stopped after the image step under the
+/// earlier build: a legacy journal holds its intent, and one closed intent.
+fn half_moved_under_legacy(name: &str, legacy_at: impl Fn(&Lib) -> PathBuf) -> (Lib, PathBuf) {
+    let lib = Lib::new(name);
+    let bytes = std::fs::read(&lib.b).unwrap();
+    let hash = hex32(fotella_catalog::hash_bytes(&bytes).as_str());
+    let store = lib.store().with_move_fault(stop_at(MoveStep::File));
+    store.move_photo(&lib.b, &lib.moved).unwrap_err();
+    drop(store);
+    // That run's journal was the new one. Replace it with the earlier format.
+    std::fs::remove_file(&lib.journal).unwrap();
+    let new_b = lib.moved.join("b.jpg");
+    let legacy = legacy_bytes(&[
+        legacy_intent(7, &lib.a, &lib.moved.join("a.jpg"), 1, &[0; 32]),
+        legacy_done(7),
+        legacy_intent(8, &lib.b, &new_b, bytes.len() as u64, &hash),
+    ]);
+    let at = legacy_at(&lib);
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::write(&at, &legacy).unwrap();
+    (lib, at)
+}
+
+fn legacy_journal_beside_index_is_read_once() {
+    // A default-scope machine: the state directory is not the index's.
+    let (lib, old) = half_moved_under_legacy("legacy-beside", |lib| legacy_journal_path(&lib.db));
+    let state = lib.root.join("state");
+    let journal = journal_path(&state);
+    assert_ne!(journal, old);
+    let report = recover_pending_moves(&lib.db, &journal, false);
+    assert!(report.notices.is_empty(), "{:?}", report.notices);
+    assert_eq!(report.outcomes.len(), 1, "{:?}", report.outcomes);
+    assert_eq!(report.outcomes[0].0.id, 8);
+    assert_eq!(report.outcomes[0].1, MoveOutcome::Completed);
+    let new_b = lib.moved.join("b.jpg");
+    assert!(new_b.is_file() && !lib.b.exists());
+    assert!(has_records(&lib.moved, "b.jpg") && !has_records(&lib.dir, "b.jpg"));
+    assert!(lib.row_at(&new_b).is_some());
+    // The old file is kept, renamed, and the new journal took over.
+    assert!(!old.exists());
+    assert_eq!(named(&lib.root, "moves.journal.legacy-").len(), 1);
+    assert_eq!(std::fs::read(&journal).unwrap(), HEADER);
+    // Read once: a second start finds nothing to adopt or recover.
+    let again = recover_pending_moves(&lib.db, &journal, false);
+    assert!(again.outcomes.is_empty() && again.notices.is_empty());
+    assert_eq!(named(&lib.root, "moves.journal.legacy-").len(), 1);
+    lib.cleanup();
+}
+
+fn legacy_journal_at_own_path_is_adopted() {
+    // An `--index` scope: the earlier file sits at the new journal's path.
+    let (lib, old) = half_moved_under_legacy("legacy-own", |lib| lib.journal.clone());
+    assert_eq!(old, lib.journal);
+    let report = recover_pending_moves(&lib.db, &lib.journal, false);
+    assert!(report.notices.is_empty(), "{:?}", report.notices);
+    assert_eq!(report.outcomes.len(), 1, "{:?}", report.outcomes);
+    assert_eq!(report.outcomes[0].1, MoveOutcome::Completed);
+    assert!(lib.moved.join("b.jpg").is_file() && !lib.b.exists());
+    assert_eq!(std::fs::read(&lib.journal).unwrap(), HEADER);
+    assert_eq!(named(&lib.root, "moves.journal.legacy-").len(), 1);
+    assert!(named(&lib.root, "moves.journal.adopting").is_empty());
+
+    // A crash after the old file was set aside and before it was carried
+    // over: the next start reads the `.adopting` file and finishes the job.
+    let (lib2, _) = half_moved_under_legacy("legacy-crash", |lib| lib.journal.clone());
+    let adopting = PathBuf::from(format!("{}.adopting", lib2.journal.display()));
+    std::fs::rename(&lib2.journal, &adopting).unwrap();
+    let report = recover_pending_moves(&lib2.db, &lib2.journal, false);
+    assert_eq!(report.outcomes.len(), 1, "{:?}", report.outcomes);
+    assert_eq!(report.outcomes[0].1, MoveOutcome::Completed);
+    assert!(!adopting.exists());
+    assert_eq!(named(&lib2.root, "moves.journal.legacy-").len(), 1);
+    lib.cleanup();
+    lib2.cleanup();
 }

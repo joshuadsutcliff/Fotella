@@ -828,10 +828,14 @@ fn write_export(
         let out = exports.join(format!("{stem}-fotella{suffix}.{ext}"));
         match write(&out, format, policy) {
             Ok(durability) => {
+                // WI-11 change 4: the watcher must not take the export for an
+                // outside change. (An export directory is never watched
+                // today, so this is the backstop for a later layout.)
+                fotella_catalog::note_own_write(&out);
                 return Ok(ExportedFile {
                     path: out,
                     durability,
-                })
+                });
             }
             Err(Attempt::Exists) => continue,
             Err(Attempt::Failed(message)) => {

@@ -3,50 +3,66 @@
 //! A move (`SidecarMetadata::move_photo_to`) touches four things in order: the
 //! image file, the destination sidecar, the source sidecar and the index row.
 //! Before the first step it appends an intent record here, and after the last
-//! step a `done` record, each append fsynced. At startup,
+//! step a `done` record, each append synced. At startup,
 //! [`recover_pending_moves`] finishes every intent without a `done`, before
 //! the library opens, so the first scan never sees a half-moved tree.
 //!
-//! File format: a 5-byte header (the magic `FTMV` and a version byte, 1),
-//! then frames. A frame is a little-endian `u32` payload length, the first 8
-//! bytes of the payload's BLAKE3 hash, then the payload. A payload is a tag
-//! byte (1 intent, 2 done, 3 refused) and a little-endian `u64` id; an intent
-//! then carries the source byte length (`u64`), the source BLAKE3 (32 bytes)
-//! and the source and destination paths (each a `u32` length and the bytes).
+//! The journal is `state_dir()/moves.journal` (see [`journal_path`]). With
+//! `--index`, state is the index directory, so the path is the one an earlier
+//! build used. The file is the shared [`fotella_core::journal::Journal`] with
+//! the magic `FOTMOVJ`, so the framing, the check, torn versus corrupt, the
+//! `.torn-` copy and the `.corrupt-` quarantine are that type's rules and not
+//! a copy of them. A payload is a tag byte (1 intent, 2 done, 3 refused) and a
+//! little-endian `u64` id. An intent then carries the source byte length
+//! (`u64`), the source BLAKE3 (32 bytes) and the source and destination paths
+//! (each a `u32` length and the bytes).
 //!
-//! Damage rules: a frame is torn only when the file ends before the frame's
-//! declared end. A torn tail is copied to `<journal>.torn-<unix-seconds>` and
-//! then truncated away. A complete frame whose checksum fails, a frame that
-//! does not parse, or a short or wrong header is corrupt: the journal is
-//! renamed to `<journal>.corrupt-<unix-seconds>` (never deleted), a fresh
-//! journal is started, one notice is shown, and its intents are not
-//! recovered. A newer version is a hard error that leaves the file untouched.
+//! A corrupt journal is renamed to `moves.journal.corrupt-<seconds>`, never
+//! deleted or truncated. The records that still check are written again to
+//! the fresh journal, so an intent whose own frame checks never vanishes. One
+//! notice names the kept file.
+//!
+//! The earlier build wrote a journal in its own format (the 5 byte header
+//! `FTMV` and version 1) beside the index. [`recover_pending_moves`] reads such
+//! a file once: its open intents and refusals are written to the new journal,
+//! and the old file is kept as `<name>.legacy-<seconds>`.
 
-use std::fs::{File, OpenOptions};
+use std::collections::BTreeSet;
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fotella_catalog::CatalogIndex;
+use fotella_core::journal::{
+    frame_record, Journal, JournalError, JournalRecord, Opened, JOURNAL_VERSION,
+};
 
 use crate::metadata::SidecarMetadata;
 
-const MAGIC: &[u8; 4] = b"FTMV";
-const VERSION: u8 = 1;
-const HEADER_LEN: usize = 5;
-const FRAME_HEAD: usize = 12;
-/// No real frame comes near this; a larger declared length is corrupt.
-const MAX_FRAME: usize = 1 << 20;
+/// The journal's 7 byte magic.
+pub const MOVE_JOURNAL_MAGIC: [u8; 7] = *b"FOTMOVJ";
+/// The file name, in the state directory.
+pub const JOURNAL_NAME: &str = "moves.journal";
 
 const TAG_INTENT: u8 = 1;
 const TAG_DONE: u8 = 2;
 const TAG_REFUSED: u8 = 3;
 
-/// The journal beside the library index.
-pub fn journal_path(index_path: &Path) -> PathBuf {
-    index_path.with_file_name("moves.journal")
+/// How long an append waits for another handle on the same journal.
+const BUSY_WAIT: Duration = Duration::from_secs(5);
+const BUSY_STEP: Duration = Duration::from_millis(10);
+
+/// The journal in the state directory `state_dir` (`fotella_core::state_dir`).
+pub fn journal_path(state_dir: &Path) -> PathBuf {
+    state_dir.join(JOURNAL_NAME)
+}
+
+/// Where an earlier build kept the journal: beside the index.
+pub fn legacy_journal_path(index_path: &Path) -> PathBuf {
+    index_path.with_file_name(JOURNAL_NAME)
 }
 
 /// One move, as journaled before its first step.
@@ -66,55 +82,33 @@ pub struct MoveIntent {
 pub enum Record {
     Intent(MoveIntent),
     Done(u64),
-    /// Recovery refused this intent; it was shown once and is kept as is.
+    /// Recovery refused this intent. It was shown once and is kept as is.
     Refused(u64),
 }
 
-/// Why a journal could not be read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum JournalError {
-    /// A complete frame failed its checksum or did not parse, or the header
-    /// is short or wrong.
-    Corrupt { reason: String },
-    /// Written by a newer Fotella.
-    NewerVersion { found: u8 },
-    Io { reason: String },
-}
-
-impl std::fmt::Display for JournalError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Record {
+    fn id(&self) -> u64 {
         match self {
-            JournalError::Corrupt { reason } => write!(f, "corrupt: {reason}"),
-            JournalError::NewerVersion { found } => write!(
-                f,
-                "written by a newer Fotella (version {found}, this one reads {VERSION})"
-            ),
-            JournalError::Io { reason } => f.write_str(reason),
+            Record::Intent(i) => i.id,
+            Record::Done(id) | Record::Refused(id) => *id,
         }
     }
 }
 
-/// What reading the journal found.
-#[derive(Debug, Default)]
-pub struct JournalRead {
-    pub records: Vec<Record>,
-    /// Where a torn tail was kept before it was truncated away.
-    pub torn_kept: Option<PathBuf>,
-}
+impl JournalRecord for Record {
+    const LABEL: &'static str = "move journal";
+    const MAGIC: [u8; 7] = MOVE_JOURNAL_MAGIC;
 
-fn io_err(path: &Path, e: impl std::fmt::Display) -> JournalError {
-    JournalError::Io {
-        reason: format!("{}: {e}", path.display()),
+    fn encode(&self) -> Vec<u8> {
+        // A record that cannot encode (a path that is not UTF-8 on Windows, or
+        // a hash that is not hex) is refused before it reaches the journal,
+        // in `MoveJournal::append`, so this never sees one.
+        encode_payload(self).unwrap_or_default()
     }
-}
 
-fn checksum(payload: &[u8]) -> [u8; 8] {
-    let hex = fotella_catalog::hash_bytes(payload);
-    let mut out = [0u8; 8];
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&hex.as_str()[i * 2..i * 2 + 2], 16).unwrap_or(0);
+    fn decode(payload: &[u8]) -> Option<Record> {
+        decode_payload(payload)
     }
-    out
 }
 
 fn hex_to_bytes(hex: &str) -> Option<[u8; 32]> {
@@ -156,7 +150,8 @@ fn path_from(bytes: &[u8]) -> Option<PathBuf> {
     std::str::from_utf8(bytes).ok().map(PathBuf::from)
 }
 
-fn encode(record: &Record) -> Result<Vec<u8>, String> {
+/// The payload of `record`. The same bytes the earlier build framed.
+fn encode_payload(record: &Record) -> Result<Vec<u8>, String> {
     let mut payload = Vec::new();
     match record {
         Record::Intent(i) => {
@@ -182,15 +177,10 @@ fn encode(record: &Record) -> Result<Vec<u8>, String> {
             payload.extend_from_slice(&id.to_le_bytes());
         }
     }
-    let n = u32::try_from(payload.len()).map_err(|_| "frame too long".to_string())?;
-    let mut frame = Vec::with_capacity(FRAME_HEAD + payload.len());
-    frame.extend_from_slice(&n.to_le_bytes());
-    frame.extend_from_slice(&checksum(&payload));
-    frame.extend_from_slice(&payload);
-    Ok(frame)
+    Ok(payload)
 }
 
-fn decode(payload: &[u8]) -> Option<Record> {
+fn decode_payload(payload: &[u8]) -> Option<Record> {
     let take = |pos: &mut usize, n: usize| -> Option<&[u8]> {
         let out = payload.get(*pos..pos.checked_add(n)?)?;
         *pos += n;
@@ -229,12 +219,6 @@ fn decode(payload: &[u8]) -> Option<Record> {
     (pos == payload.len()).then_some(record)
 }
 
-fn header() -> Vec<u8> {
-    let mut h = MAGIC.to_vec();
-    h.push(VERSION);
-    h
-}
-
 fn unix_seconds() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -242,9 +226,9 @@ fn unix_seconds() -> u64 {
         .unwrap_or_default()
 }
 
-/// `<path><tag><unix-seconds>`, with `-N` added when that name is taken.
-fn aside_name(path: &Path, tag: &str) -> PathBuf {
-    let base = format!("{}{tag}{}", path.display(), unix_seconds());
+/// `<path>.<tag>-<unix-seconds>`, with `-N` added when that name is taken.
+fn kept_name(path: &Path, tag: &str) -> PathBuf {
+    let base = format!("{}.{tag}-{}", path.display(), unix_seconds());
     let mut candidate = PathBuf::from(&base);
     let mut n = 1;
     while std::fs::symlink_metadata(&candidate).is_ok() {
@@ -256,111 +240,83 @@ fn aside_name(path: &Path, tag: &str) -> PathBuf {
 
 /// Sync the directory holding `path`, so a create or rename in it is durable.
 fn sync_parent(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        let dir = match path.parent() {
-            Some(d) if !d.as_os_str().is_empty() => d,
-            _ => Path::new("."),
-        };
-        File::open(dir)?.sync_all()?;
+    match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => fotella_core::durable::sync_dir(d),
+        _ => Ok(()),
     }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
 }
 
-/// Read the journal at `path`. A missing or empty file has no records. A torn
-/// tail is kept beside the journal and truncated away (the only write this
-/// does); corruption and a newer version change nothing.
-pub fn read_journal(path: &Path) -> Result<JournalRead, JournalError> {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(JournalRead::default()),
-        Err(e) => return Err(io_err(path, e)),
+/// An open journal handle and what opening it found.
+struct OpenJournal {
+    journal: Journal<Record>,
+    records: Vec<Record>,
+    /// One line for the notice area when the journal was corrupt.
+    notice: Option<String>,
+}
+
+/// Open the journal at `path` for append, waiting up to [`BUSY_WAIT`] for
+/// another handle on it. A corrupt journal is set aside by the shared type,
+/// and the records that still check are written to the fresh one, in order.
+fn open_journal(path: &Path) -> Result<OpenJournal, String> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("move journal {}: {e}", path.display()))?;
+    }
+    let started = std::time::Instant::now();
+    let Opened {
+        mut journal,
+        records,
+        corrupt,
+    } = loop {
+        match Journal::<Record>::open_for_append(path) {
+            Ok(opened) => break opened,
+            Err(JournalError::Busy(_)) if started.elapsed() < BUSY_WAIT => {
+                std::thread::sleep(BUSY_STEP);
+            }
+            Err(e) => return Err(format!("move journal {}: {e}", path.display())),
+        }
     };
-    if bytes.is_empty() {
-        return Ok(JournalRead::default());
-    }
-    if bytes.len() < HEADER_LEN {
-        return Err(JournalError::Corrupt {
-            reason: format!("the header is {} bytes, short of {HEADER_LEN}", bytes.len()),
-        });
-    }
-    if &bytes[..4] != MAGIC {
-        return Err(JournalError::Corrupt {
-            reason: "the header is not a Fotella move journal".into(),
-        });
-    }
-    match bytes[4] {
-        VERSION => {}
-        v if v > VERSION => return Err(JournalError::NewerVersion { found: v }),
-        v => {
-            return Err(JournalError::Corrupt {
-                reason: format!("unknown version {v}"),
-            })
-        }
-    }
-    let mut out = JournalRead::default();
-    let mut pos = HEADER_LEN;
-    while pos < bytes.len() {
-        let rest = bytes.len() - pos;
-        let torn = if rest < FRAME_HEAD {
-            true
-        } else {
-            let n = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap_or([0; 4])) as usize;
-            if n > MAX_FRAME {
-                return Err(JournalError::Corrupt {
-                    reason: format!("the frame at byte {pos} declares {n} bytes"),
-                });
-            }
-            if rest < FRAME_HEAD + n {
-                true
-            } else {
-                let payload = &bytes[pos + FRAME_HEAD..pos + FRAME_HEAD + n];
-                if bytes[pos + 4..pos + FRAME_HEAD] != checksum(payload) {
-                    return Err(JournalError::Corrupt {
-                        reason: format!("the frame at byte {pos} fails its checksum"),
-                    });
-                }
-                let record = decode(payload).ok_or_else(|| JournalError::Corrupt {
-                    reason: format!("the frame at byte {pos} does not parse"),
+    let notice = match corrupt {
+        None => None,
+        Some(salvaged) => {
+            for r in &records {
+                journal.append(r, None).map_err(|f| {
+                    format!(
+                        "move journal {}: a kept record could not be written again: {}",
+                        path.display(),
+                        f.error
+                    )
                 })?;
-                out.records.push(record);
-                pos += FRAME_HEAD + n;
-                false
             }
-        };
-        if torn {
-            let kept = aside_name(path, ".torn-");
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&kept)
-                .map_err(|e| io_err(&kept, e))?;
-            f.write_all(&bytes[pos..]).map_err(|e| io_err(&kept, e))?;
-            f.sync_all().map_err(|e| io_err(&kept, e))?;
-            sync_parent(&kept).map_err(|e| io_err(&kept, e))?;
-            let j = OpenOptions::new()
-                .write(true)
-                .open(path)
-                .map_err(|e| io_err(path, e))?;
-            j.set_len(pos as u64).map_err(|e| io_err(path, e))?;
-            j.sync_all().map_err(|e| io_err(path, e))?;
-            out.torn_kept = Some(kept);
-            break;
+            Some(format!(
+                "The move journal was damaged at byte {}. It is kept at {} and the {} records \
+                 that still check were carried forward",
+                salvaged.corrupt.at,
+                salvaged.preserved.display(),
+                records.len()
+            ))
         }
-    }
-    Ok(out)
+    };
+    Ok(OpenJournal {
+        journal,
+        records,
+        notice,
+    })
 }
 
-/// Replace the journal with `records`, atomically (temp file, sync, rename,
-/// directory sync). Writes nothing when the bytes would not change.
-fn rewrite(path: &Path, records: &[Record]) -> Result<(), String> {
-    let mut bytes = header();
+/// Replace the journal under `held` with `records`: temp file, sync, rename,
+/// directory sync. The caller holds the journal's lock. Writes nothing when
+/// the bytes would not change. A torn tail is kept first by `prepare`.
+fn compact(held: &mut Journal<Record>, records: &[Record]) -> Result<(), String> {
+    let path = held.path().to_path_buf();
+    let named = |e: std::io::Error| format!("{}: {e}", path.display());
+    held.prepare().map_err(named)?;
+    let mut bytes = MOVE_JOURNAL_MAGIC.to_vec();
+    bytes.push(JOURNAL_VERSION);
     for r in records {
-        bytes.extend(encode(r)?);
+        bytes.extend(frame_record(&encode_payload(r)?));
     }
-    if std::fs::read(path).ok().as_deref() == Some(bytes.as_slice()) {
+    if std::fs::read(&path).ok().as_deref() == Some(bytes.as_slice()) {
         return Ok(());
     }
     let tmp = PathBuf::from(format!("{}.tmp", path.display()));
@@ -371,14 +327,16 @@ fn rewrite(path: &Path, records: &[Record]) -> Result<(), String> {
             .truncate(true)
             .open(&tmp)?;
         f.write_all(&bytes)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)?;
-        sync_parent(path)
+        fotella_core::durable::flush_file(&f)?;
+        std::fs::rename(&tmp, &path)?;
+        sync_parent(&path)
     };
-    write().map_err(|e| format!("{}: {e}", path.display()))
+    write().map_err(named)
 }
 
-/// The append side of the journal, held by the metadata store.
+/// The append side of the journal, held by the metadata store. Each append
+/// opens the shared journal, takes its lock, appends one record and lets go,
+/// so a second store on the same journal waits for the lock and never fails.
 pub struct MoveJournal {
     path: PathBuf,
     lock: Mutex<()>,
@@ -398,51 +356,21 @@ impl MoveJournal {
         }
     }
 
-    /// Append `record`, fsynced. A new journal gets its header first and its
-    /// directory synced. A journal whose header is not this version's is
-    /// refused, never appended to.
+    /// Append `record`, synced. A record that cannot encode is refused and
+    /// the journal is not opened.
     fn append(&self, record: &Record) -> Result<(), String> {
-        let frame = encode(record)?;
+        encode_payload(record).map_err(|e| format!("move journal: {e}"))?;
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let named = |e: std::io::Error| format!("move journal {}: {e}", self.path.display());
-        let (mut f, created) = match OpenOptions::new()
-            .append(true)
-            .create_new(true)
-            .open(&self.path)
-        {
-            Ok(f) => (f, true),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let f = OpenOptions::new()
-                    .read(true)
-                    .append(true)
-                    .open(&self.path)
-                    .map_err(named)?;
-                (f, false)
-            }
-            Err(e) => return Err(named(e)),
-        };
-        let len = f.metadata().map_err(named)?.len();
-        if len == 0 {
-            f.write_all(&header()).map_err(named)?;
-        } else {
-            let mut head = [0u8; HEADER_LEN];
-            let read = std::io::Read::read_exact(&mut (&f), &mut head);
-            if read.is_err() || &head[..4] != MAGIC || head[4] != VERSION {
-                return Err(format!(
-                    "move journal {} is not one this Fotella writes; the move is refused",
-                    self.path.display()
-                ));
-            }
+        let mut open = open_journal(&self.path)?;
+        if let Some(notice) = &open.notice {
+            eprintln!("{notice}");
         }
-        f.write_all(&frame).map_err(named)?;
-        f.sync_data().map_err(named)?;
-        if created {
-            sync_parent(&self.path).map_err(named)?;
-        }
-        Ok(())
+        open.journal.append(record, None).map_err(|f| {
+            format!("move journal {}: {}", self.path.display(), f.error)
+        })
     }
 
-    /// Journal the intent to move `src` to `dst`; returns its id.
+    /// Journal the intent to move `src` to `dst`. Returns its id.
     pub fn append_intent(
         &self,
         src: &Path,
@@ -464,10 +392,6 @@ impl MoveJournal {
     pub fn append_done(&self, id: u64) -> Result<(), String> {
         self.append(&Record::Done(id))
     }
-
-    fn append_refused(&self, id: u64) -> Result<(), String> {
-        self.append(&Record::Refused(id))
-    }
 }
 
 /// What startup recovery did with one intent.
@@ -475,9 +399,9 @@ impl MoveJournal {
 pub enum MoveOutcome {
     /// The move was finished.
     Completed,
-    /// The move never reached its image step; marked done, nothing written.
+    /// The move never reached its image step. Marked done, nothing written.
     NotStarted,
-    /// A folder of the move is absent (its volume is not mounted); kept.
+    /// A folder of the move is absent (its volume is not mounted). Kept.
     Pending,
     /// Recovery could not finish it safely. Shown once, never resolved.
     Refused { reason: String },
@@ -501,59 +425,251 @@ pub fn refusal_notice(intent: &MoveIntent, reason: &str) -> String {
     )
 }
 
-/// Finish the moves the journal at `journal_path` holds without a `done`,
-/// in order, on a store over the index at `index_path` that is dropped
-/// before this returns. Then compact the journal: only intents still pending
-/// or refused survive. Never fails; what went wrong is in the notices.
-/// Call after the index startup check and before the library opens, and not
-/// at all when the index is unusable. `index_was_rebuilt` is true when the
-/// startup check replaced the index with a fresh one: a move whose row is
-/// then absent at both paths is still finished (file and sidecar steps), and
-/// the first scan projects its row.
+/// The earlier build's journal format, read only to adopt its intents.
+mod legacy {
+    use super::{decode_payload, Record};
+
+    pub const MAGIC: &[u8; 4] = b"FTMV";
+    const VERSION: u8 = 1;
+    const HEADER_LEN: usize = 5;
+    const FRAME_HEAD: usize = 12;
+    const MAX_FRAME: usize = 1 << 20;
+
+    pub enum Read {
+        Records(Vec<Record>),
+        Corrupt(String),
+        Newer(u8),
+    }
+
+    fn checksum(payload: &[u8]) -> [u8; 8] {
+        let hex = fotella_catalog::hash_bytes(payload);
+        let mut out = [0u8; 8];
+        for (i, b) in out.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&hex.as_str()[i * 2..i * 2 + 2], 16).unwrap_or(0);
+        }
+        out
+    }
+
+    /// Whether `bytes` start with the earlier build's magic.
+    pub fn is_legacy(bytes: &[u8]) -> bool {
+        bytes.starts_with(MAGIC)
+    }
+
+    /// The records of an earlier build's journal. A torn tail is ignored: the
+    /// whole file is kept aside after adoption, tail and all.
+    pub fn parse(bytes: &[u8]) -> Read {
+        if bytes.len() < HEADER_LEN || !is_legacy(bytes) {
+            return Read::Corrupt("the header is short or wrong".into());
+        }
+        match bytes[4] {
+            VERSION => {}
+            v if v > VERSION => return Read::Newer(v),
+            v => return Read::Corrupt(format!("unknown version {v}")),
+        }
+        let mut records = Vec::new();
+        let mut pos = HEADER_LEN;
+        while bytes.len() - pos >= FRAME_HEAD {
+            let n = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap_or([0; 4])) as usize;
+            if n > MAX_FRAME {
+                return Read::Corrupt(format!("the frame at byte {pos} declares {n} bytes"));
+            }
+            if bytes.len() - pos < FRAME_HEAD + n {
+                break;
+            }
+            let payload = &bytes[pos + FRAME_HEAD..pos + FRAME_HEAD + n];
+            if bytes[pos + 4..pos + FRAME_HEAD] != checksum(payload) {
+                return Read::Corrupt(format!("the frame at byte {pos} fails its checksum"));
+            }
+            match decode_payload(payload) {
+                Some(r) => records.push(r),
+                None => return Read::Corrupt(format!("the frame at byte {pos} does not parse")),
+            }
+            pos += FRAME_HEAD + n;
+        }
+        Read::Records(records)
+    }
+}
+
+/// The intents an earlier build's journal leaves open, and their refusals.
+fn open_records(records: &[Record]) -> Vec<Record> {
+    let done: BTreeSet<u64> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Done(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let refused: BTreeSet<u64> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Refused(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let mut out = Vec::new();
+    for r in records {
+        if let Record::Intent(i) = r {
+            if !done.contains(&i.id) {
+                out.push(r.clone());
+                if refused.contains(&i.id) {
+                    out.push(Record::Refused(i.id));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Adopt the earlier build's journal at `old`, if one is there: its open
+/// intents and refusals are appended to `open` (skipping ids it already
+/// holds), then the old file is kept as `<old>.legacy-<seconds>`. A crash
+/// between the two steps repeats the adoption, and the id check makes the
+/// repeat write nothing new.
+///
+/// When `old` is the new journal's own path (an `--index` scope), the caller
+/// has already moved it to `<old>.adopting` so the new journal can open, and
+/// this reads that file.
+fn adopt_legacy(old: &Path, open: &mut OpenJournal, notices: &mut Vec<String>) {
+    let adopting = PathBuf::from(format!("{}.adopting", old.display()));
+    let source = if adopting.exists() { adopting } else { old.to_path_buf() };
+    let bytes = match std::fs::read(&source) {
+        Ok(b) if legacy::is_legacy(&b) => b,
+        _ => return,
+    };
+    let records = match legacy::parse(&bytes) {
+        legacy::Read::Records(records) => records,
+        legacy::Read::Newer(v) => {
+            notices.push(format!(
+                "The earlier move journal {} was written by a newer Fotella (version {v}). Its \
+                 moves were not recovered and the file is left as is",
+                source.display()
+            ));
+            return;
+        }
+        legacy::Read::Corrupt(reason) => {
+            let aside = kept_name(old, "corrupt");
+            let moved = std::fs::rename(&source, &aside).and_then(|()| sync_parent(&aside));
+            notices.push(match moved {
+                Ok(()) => format!(
+                    "The earlier move journal was damaged ({reason}). It is kept at {} and its \
+                     moves were not recovered",
+                    aside.display()
+                ),
+                Err(e) => format!(
+                    "The earlier move journal {} was damaged ({reason}) and could not be set \
+                     aside: {e}",
+                    source.display()
+                ),
+            });
+            return;
+        }
+    };
+    let held: BTreeSet<(u8, u64)> = open.records.iter().map(record_key).collect();
+    for r in open_records(&records) {
+        if held.contains(&record_key(&r)) {
+            continue;
+        }
+        if let Err(f) = open.journal.append(&r, None) {
+            notices.push(format!(
+                "The earlier move journal {} could not be carried over: {}. It is left in place \
+                 and read again at the next start",
+                source.display(),
+                f.error
+            ));
+            return;
+        }
+        open.records.push(r);
+    }
+    let kept = kept_name(old, "legacy");
+    if let Err(e) = std::fs::rename(&source, &kept).and_then(|()| sync_parent(&kept)) {
+        notices.push(format!(
+            "The earlier move journal {} was carried over but could not be renamed: {e}",
+            source.display()
+        ));
+    }
+}
+
+fn record_key(r: &Record) -> (u8, u64) {
+    let tag = match r {
+        Record::Intent(_) => TAG_INTENT,
+        Record::Done(_) => TAG_DONE,
+        Record::Refused(_) => TAG_REFUSED,
+    };
+    (tag, r.id())
+}
+
+/// Move an earlier build's file at the new journal's own path to
+/// `<path>.adopting`, so the shared type can open a fresh journal there.
+fn clear_own_path(journal_path: &Path) -> Result<(), String> {
+    let adopting = PathBuf::from(format!("{}.adopting", journal_path.display()));
+    let is_old = std::fs::read(journal_path)
+        .map(|b| legacy::is_legacy(&b))
+        .unwrap_or(false);
+    if !is_old || adopting.exists() {
+        return Ok(());
+    }
+    fotella_core::rename_no_replace(journal_path, &adopting)
+        .and_then(|()| sync_parent(&adopting))
+        .map_err(|e| {
+            format!(
+                "The earlier move journal {} could not be set aside to start the new one: {e}",
+                journal_path.display()
+            )
+        })
+}
+
+/// Finish the moves the journal at `journal_path` holds without a `done`, in
+/// order, on a store over the index at `index_path` that is dropped before
+/// this returns. Then compact the journal: only intents still pending or
+/// refused survive. Never fails. What went wrong is in the notices.
+///
+/// `journal_path` is [`journal_path`] of the state directory. An earlier
+/// build's journal beside the index ([`legacy_journal_path`]), or in the old
+/// format at `journal_path` itself, is read once and its open intents join
+/// the new journal before recovery runs.
+///
+/// Call after the instance lock and the index startup check, before the
+/// library opens, and not at all when the index is unusable.
+/// `index_was_rebuilt` is true when the startup check replaced the index with
+/// a fresh one: a move whose row is then absent at both paths is still
+/// finished (file and sidecar steps), and the first scan projects its row.
 pub fn recover_pending_moves(
     index_path: &Path,
     journal_path: &Path,
     index_was_rebuilt: bool,
 ) -> StartupMoves {
     let mut out = StartupMoves::default();
-    let read = match read_journal(journal_path) {
-        Ok(read) => read,
-        Err(JournalError::NewerVersion { found }) => {
+    if let Err(notice) = clear_own_path(journal_path) {
+        out.notices.push(notice);
+        return out;
+    }
+    let mut open = match open_journal(journal_path) {
+        Ok(open) => open,
+        Err(reason) => {
             out.notices.push(format!(
-                "The move journal {} was written by a newer Fotella (version {found}); \
-                 interrupted moves were not recovered and the file is left as is",
-                journal_path.display()
+                "Interrupted moves were not recovered: {reason}. The journal is left as is"
             ));
             return out;
         }
-        Err(JournalError::Corrupt { reason }) => {
-            let aside = aside_name(journal_path, ".corrupt-");
-            let moved = std::fs::rename(journal_path, &aside)
-                .and_then(|()| sync_parent(&aside))
-                .map_err(|e| e.to_string())
-                .and_then(|()| rewrite(journal_path, &[]));
-            out.notices.push(match moved {
-                Ok(()) => format!(
-                    "The move journal was damaged ({reason}); it is kept at {} and its \
-                     moves were not recovered",
-                    aside.display()
-                ),
-                Err(e) => format!(
-                    "The move journal {} was damaged ({reason}) and could not be set aside: {e}",
-                    journal_path.display()
-                ),
-            });
-            return out;
-        }
-        Err(JournalError::Io { reason }) => {
-            out.notices
-                .push(format!("The move journal could not be read: {reason}"));
-            return out;
-        }
     };
-    let mut done = std::collections::BTreeSet::new();
-    let mut refused = std::collections::BTreeSet::new();
-    for r in &read.records {
+    // A corrupt journal was set aside: a fresh one is written even when no
+    // record survived, so the next start reads a whole journal.
+    let set_aside = open.notice.is_some();
+    if let Some(notice) = open.notice.take() {
+        out.notices.push(notice);
+    }
+    let mut olds = vec![journal_path.to_path_buf()];
+    let beside_index = legacy_journal_path(index_path);
+    if beside_index != journal_path {
+        olds.push(beside_index);
+    }
+    for old in &olds {
+        adopt_legacy(old, &mut open, &mut out.notices);
+    }
+
+    let mut done = BTreeSet::new();
+    let mut refused = BTreeSet::new();
+    for r in &open.records {
         match r {
             Record::Done(id) => {
                 done.insert(*id);
@@ -564,7 +680,7 @@ pub fn recover_pending_moves(
             Record::Intent(_) => {}
         }
     }
-    let open: Vec<MoveIntent> = read
+    let pending: Vec<MoveIntent> = open
         .records
         .iter()
         .filter_map(|r| match r {
@@ -574,7 +690,7 @@ pub fn recover_pending_moves(
             _ => None,
         })
         .collect();
-    if !open.is_empty() {
+    if !pending.is_empty() {
         let index = match CatalogIndex::open(index_path) {
             Ok(index) => index,
             Err(e) => {
@@ -586,25 +702,28 @@ pub fn recover_pending_moves(
             }
         };
         let store = SidecarMetadata::new(index, None);
-        let journal = MoveJournal::new(journal_path.to_path_buf());
-        for intent in open {
+        for intent in pending {
             let outcome = recover_one(&store, &intent, index_was_rebuilt);
-            let recorded = match &outcome {
-                MoveOutcome::Completed | MoveOutcome::NotStarted => {
-                    journal.append_done(intent.id).map(|()| {
-                        done.insert(intent.id);
-                    })
-                }
+            let mark = match &outcome {
+                MoveOutcome::Completed | MoveOutcome::NotStarted => Some(Record::Done(intent.id)),
                 MoveOutcome::Refused { reason } => {
                     out.notices.push(refusal_notice(&intent, reason));
-                    journal.append_refused(intent.id).map(|()| {
-                        refused.insert(intent.id);
-                    })
+                    Some(Record::Refused(intent.id))
                 }
-                MoveOutcome::Pending => Ok(()),
+                MoveOutcome::Pending => None,
             };
-            if let Err(e) = recorded {
-                out.notices.push(e);
+            if let Some(mark) = mark {
+                match open.journal.append(&mark, None) {
+                    Ok(()) => {
+                        match mark {
+                            Record::Done(id) => done.insert(id),
+                            _ => refused.insert(intent.id),
+                        };
+                    }
+                    Err(f) => out
+                        .notices
+                        .push(format!("move journal {}: {}", journal_path.display(), f.error)),
+                }
             }
             out.outcomes.push((intent, outcome));
         }
@@ -612,7 +731,7 @@ pub fn recover_pending_moves(
     }
     // Compaction: keep each intent not done, and its refused marker.
     let mut kept = Vec::new();
-    for r in &read.records {
+    for r in &open.records {
         if let Record::Intent(i) = r {
             if !done.contains(&i.id) {
                 kept.push(r.clone());
@@ -622,9 +741,8 @@ pub fn recover_pending_moves(
             }
         }
     }
-    let exists = std::fs::symlink_metadata(journal_path).is_ok();
-    if exists {
-        if let Err(e) = rewrite(journal_path, &kept) {
+    if set_aside || std::fs::symlink_metadata(journal_path).is_ok() {
+        if let Err(e) = compact(&mut open.journal, &kept) {
             out.notices
                 .push(format!("The move journal could not be compacted: {e}"));
         }
