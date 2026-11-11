@@ -114,6 +114,8 @@ impl Gallery {
                     let source = self.entry_at(path);
                     match clip.mode {
                         ClipMode::Cut => {
+                            // WI-25: a move after a batch ends its revert offer.
+                            self.last_batch = None;
                             if let Some(i) = source {
                                 self.moved(i, at, dest_folder);
                             }

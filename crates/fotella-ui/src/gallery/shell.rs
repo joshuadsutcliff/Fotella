@@ -163,6 +163,9 @@ impl Gallery {
         if let Some(r) = &self.rename {
             layers = layers.push(self.rename_panel(r));
         }
+        if let Some(d) = &self.batch_rename {
+            layers = layers.push(self.batch_rename_panel(d));
+        }
         if self.shortcuts {
             layers = layers.push(self.shortcuts_window());
         }
@@ -825,6 +828,10 @@ impl Gallery {
                     let (label, on, why) = self.undo_delete();
                     item(&label, on, why)
                 },
+                {
+                    let (label, on, why) = self.revert_offer();
+                    item(&label, on, why)
+                },
                 sep(),
                 cmd(Cmd::Cut),
                 cmd(Cmd::Copy),
@@ -954,6 +961,12 @@ impl Gallery {
                 item("Rotate Counter-Clockwise", rotate(RotateDir::Left), rotate_why),
                 sep(),
                 item("Batch Edit", None, "No batch editor yet"),
+                item(
+                    "Batch Rename...",
+                    (!in_edit && !self.targets().is_empty())
+                        .then_some(Message::BatchRename(super::BatchRenameMsg::Open)),
+                    if in_edit { "Go back to the library first" } else { "Select the photos to rename first" },
+                ),
                 item(
                     &format!("{}Star", check(self.star_on())),
                     current.map(|_| Message::ToggleStar),

@@ -94,6 +94,9 @@ pub use viewport::{ScaleMode, Viewport, RELATIVE_MAX, RELATIVE_MIN};
 
 mod albums;
 mod batch;
+mod batch_rename;
+mod batch_rename_view;
+pub(crate) use batch_rename_view::BatchRenameMsg;
 mod civil;
 mod clipboard;
 mod commands;
@@ -2982,6 +2985,8 @@ enum Message {
     Tree(TreeMsg),
     /// The toolbar date filter (WI-24).
     Date(DateMsg),
+    /// Tools > Batch Rename and Edit > Revert Last Batch Rename (WI-25).
+    BatchRename(BatchRenameMsg),
     LibraryErase(String),
     /// File > Import Picasa Library...: pick a `db3` folder, then preview.
     PicasaImportPick,
@@ -3408,6 +3413,10 @@ struct Gallery {
     album_dialog: Option<albums::AlbumDialog>,
     /// The rename field, while open (WI-22).
     rename: Option<rename::RenameField>,
+    /// The Batch Rename dialog, or the revert's pre-check (WI-25).
+    batch_rename: Option<batch_rename_view::BatchRenameDialog>,
+    /// The last completed batch rename, for Revert Last Batch Rename.
+    last_batch: Option<batch_rename_view::BatchRecord>,
     /// The last library action was a rename, so Undo says why it has nothing.
     renamed_last: bool,
     /// Per photo: its display rank, the order the grid shows it in. It
@@ -3711,6 +3720,8 @@ impl Gallery {
             found: None,
             album_dialog: None,
             rename: None,
+            batch_rename: None,
+            last_batch: None,
             renamed_last: false,
             rank: (0..n).collect(),
             shown: Vec::new(),
@@ -4996,6 +5007,7 @@ impl Gallery {
             Message::Import(msg) => self.import_update(msg),
             Message::Tree(msg) => self.tree_update(msg),
             Message::Date(msg) => self.date_update(msg),
+            Message::BatchRename(msg) => self.batch_rename_update(msg),
             // Reached only from the erase confirmation (WI-16 point 5).
             Message::LibraryErase(shoot) => {
                 self.import.erase_ask = None;
@@ -19240,4 +19252,5 @@ mod tests {
     mod import;
     mod folder_tree;
     mod date_filter;
+    mod batch;
 }

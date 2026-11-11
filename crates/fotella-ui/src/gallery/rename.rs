@@ -178,6 +178,8 @@ impl Gallery {
         match self.config.metadata.rename_photo(&path, &field.base) {
             Ok(at) => {
                 self.rename = None;
+                // WI-25: a rename after a batch ends its revert offer.
+                self.last_batch = None;
                 self.renamed(i, at);
                 self.set_status(format!("Renamed {old} to {new_name}"));
                 self.refilter();
