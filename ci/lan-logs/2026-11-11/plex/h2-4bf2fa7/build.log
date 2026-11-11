@@ -1,0 +1,27 @@
+host: plex  head: 4bf2fa7
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+env: RUSTUP_TOOLCHAIN=1.99.1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
++ timeout 1800 cargo build --workspace
+   Compiling fotella-core v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-core)
+   Compiling fotella-ai-core v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-ai-core)
+   Compiling fotella-legacy v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-legacy)
+   Compiling fotella-ai-local v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-ai-local)
+   Compiling fotella-fen v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-fen)
+   Compiling fotella-cloud v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-cloud)
+   Compiling fotella-ai-cloud v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-ai-cloud)
+   Compiling fotella-geo v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-geo)
+   Compiling fotella-faces v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-faces)
+   Compiling fotella-image v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-image)
+   Compiling fotella-catalog v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-catalog)
+   Compiling fotella-export v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-export)
+   Compiling fotella-gpu v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-gpu)
+   Compiling fotella-thumb v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-thumb)
+   Compiling fotella-video v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-video)
+   Compiling fotella-edit v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-edit)
+   Compiling fotella-agent v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-agent)
+   Compiling fotella-print v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-print)
+   Compiling fotella-ui v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-ui)
+   Compiling fotella-app v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-app)
+    Finished `dev` profile [unoptimized] target(s) in 42.61s
+elapsed_s=50
+build_exit=0

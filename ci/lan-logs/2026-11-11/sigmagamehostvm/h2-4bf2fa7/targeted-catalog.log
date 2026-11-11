@@ -1,0 +1,18 @@
+host: SIGMAGAMEHOSTVM  head: 4bf2fa7
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+env: RUSTUP_TOOLCHAIN=1.99.1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
++ timeout 1800 cargo test -p fotella-catalog --lib -- immutable_probe uri_drops
+   Compiling fotella-core v1.0.0 (C:\fotella-ci\src-4bf2fa7\crates\fotella-core)
+   Compiling fotella-image v1.0.0 (C:\fotella-ci\src-4bf2fa7\crates\fotella-image)
+   Compiling fotella-catalog v1.0.0 (C:\fotella-ci\src-4bf2fa7\crates\fotella-catalog)
+    Finished `test` profile [unoptimized] target(s) in 21.71s
+     Running unittests src\lib.rs (C:\fotella-ci\target-h2\debug\deps\fotella_catalog-ceab804fe8b23895.exe)
+
+running 2 tests
+test index::tests::uri_drops_the_windows_verbatim_prefix ... ok
+test index::tests::immutable_probe_handles_awkward_paths_and_creates_no_side_files ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 49 filtered out; finished in 0.07s
+
+elapsed_s=23
+targeted-catalog_exit=0

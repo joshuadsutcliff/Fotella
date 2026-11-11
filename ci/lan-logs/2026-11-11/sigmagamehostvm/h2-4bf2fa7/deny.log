@@ -1,0 +1,43 @@
+host: SIGMAGAMEHOSTVM  head: 4bf2fa7
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+env: RUSTUP_TOOLCHAIN=1.99.1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
++ timeout 300 cargo deny --locked check licenses bans
+warning[parse-error]: error parsing SPDX license expression
+   ┌─ C:\Users\josh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\rawler-0.8.0\Cargo.toml:35:12
+   │
+35 │ license = "LGPL-2.1"
+   │            ──────── a deprecated license identifier was used
+   │
+   ├ rawler v0.8.0
+     └── fotella-image v1.0.0
+         ├── fotella-app v1.0.0
+         ├── fotella-catalog v1.0.0
+         │   ├── fotella-agent v1.0.0
+         │   ├── fotella-app v1.0.0 (*)
+         │   └── fotella-edit v1.0.0
+         │       ├── fotella-app v1.0.0 (*)
+         │       ├── fotella-print v1.0.0
+         │       │   ├── fotella-app v1.0.0 (*)
+         │       │   └── fotella-ui v1.0.0
+         │       │       └── fotella-app v1.0.0 (*)
+         │       ├── fotella-ui v1.0.0 (*)
+         │       └── (dev) fotella-video v1.0.0
+         ├── fotella-edit v1.0.0 (*)
+         ├── fotella-export v1.0.0
+         │   ├── fotella-app v1.0.0 (*)
+         │   ├── fotella-edit v1.0.0 (*)
+         │   ├── fotella-print v1.0.0 (*)
+         │   └── (dev) fotella-ui v1.0.0 (*)
+         ├── fotella-gpu v1.0.0
+         │   ├── fotella-app v1.0.0 (*)
+         │   └── fotella-ui v1.0.0 (*)
+         ├── (dev) fotella-image v1.0.0 (*)
+         ├── fotella-print v1.0.0 (*)
+         ├── fotella-thumb v1.0.0
+         │   └── fotella-app v1.0.0 (*)
+         ├── fotella-ui v1.0.0 (*)
+         └── fotella-video v1.0.0 (*)
+
+bans ok, licenses ok
+elapsed_s=6
+deny_exit=0
