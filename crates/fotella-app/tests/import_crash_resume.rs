@@ -4282,10 +4282,10 @@ fn kill_during_import_resumes_without_duplicates() {
     let fx = Fx::new("wi16-kill");
     let sources = fx.sources(&["a.jpg", "b.jpg", "c.jpg"]);
     // a.jpg is already in the library from an earlier import.
-    {
+    let earlier = {
         let mut first = fx.importer();
-        first.run(&fx.plan(vec![sources[0].clone()])).unwrap();
-    }
+        first.run(&fx.plan(vec![sources[0].clone()])).unwrap()
+    };
     let hook = FaultHook::new().arm(Checkpoint::StagedAppend { entry: 1 }, Fault::Crash);
     let mut imp = fx.importer().with_fault_hook(hook);
     // Erase is off so recovery leaves the states for the assertions.
@@ -4296,16 +4296,17 @@ fn kill_during_import_resumes_without_duplicates() {
     drop(imp);
     let mut resumed = fx.importer();
     resumed.recover().unwrap();
-    let shoot = {
-        let mut ids: Vec<_> = fs::read_dir(&fx.journal)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        ids.sort();
-        let newest = ids.pop().unwrap();
-        let stem = newest.file_stem().unwrap().to_string_lossy().into_owned();
-        ShootId::parse_hex(&stem).unwrap()
-    };
+    // Shoot ids are random, so the crashed shoot is the one that is not the
+    // earlier import.
+    let shoot = fs::read_dir(&fx.journal)
+        .unwrap()
+        .filter_map(|e| {
+            let path = e.unwrap().path();
+            let stem = path.file_stem()?.to_string_lossy().into_owned();
+            ShootId::parse_hex(&stem)
+        })
+        .find(|id| *id != earlier)
+        .expect("the crashed shoot has a journal file");
     let states = dup_states(&resumed, shoot, 3);
     assert!(matches!(states[0], StateDetail::Duplicate { .. }), "{states:?}");
     assert!(matches!(states[1], StateDetail::Cataloged { .. }), "{states:?}");
