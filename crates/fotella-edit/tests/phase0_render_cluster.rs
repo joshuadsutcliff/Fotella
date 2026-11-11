@@ -21,9 +21,16 @@ fn fixture() -> (u32, u32, Vec<u8>) {
 #[test]
 fn governed_v1_render_refuses_before_allocation() {
     let (width, height, rgba) = fixture();
-    let governor = MemoryGovernor::new((rgba.len() as u64 * 16) - 1).unwrap();
+    let plan = fotella_edit::render::plan_v1_apply(&EditStack::new(), width, height).unwrap();
+    let governor = MemoryGovernor::new(plan.peak_bytes - 1).unwrap();
     let result = apply_v1_export_governed(&EditStack::new(), width, height, &rgba, 7, &governor);
-    assert!(matches!(result, Err(MemoryError::BudgetExceeded { .. })));
+    assert!(matches!(
+        result,
+        Err(fotella_edit::render::V1RenderError::Refused {
+            cause: MemoryError::BudgetExceeded { .. },
+            ..
+        })
+    ));
     assert_eq!(governor.snapshot().active_bytes, 0);
 }
 
@@ -37,7 +44,8 @@ fn governed_v1_render_matches_frozen_apply() {
     let rendered = apply_v1_export_governed(&stack, width, height, &rgba, 19, &governor).unwrap();
     assert_eq!((rendered.width, rendered.height), (expected.0, expected.1));
     assert_eq!(rendered.rgba, expected.2);
-    assert_eq!(governor.snapshot().active_bytes, rgba.len() as u64 * 16);
+    // Only the output frame stays leased once `apply` has returned.
+    assert_eq!(governor.snapshot().active_bytes, rgba.len() as u64);
     drop(rendered);
     assert_eq!(governor.snapshot().active_bytes, 0);
 }

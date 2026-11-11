@@ -60,8 +60,9 @@ use crate::op::{Band, CropRect, Op, OpKind, Patch, RetouchStack, Rotate};
 use crate::record::EditStack;
 use crate::version::{RenderVersion, StackRecord};
 use fotella_core::backend::{BackendRecord, ExecutedNode, GpuMemory, NodeStage, Ran};
+use fotella_core::cancel::{AdmissionError, AdmissionMode, AdmissionRequest};
 use fotella_core::ComputeBackend;
-use fotella_core::{MemoryError, MemoryGovernor, MemoryKind, MemoryLease};
+use fotella_core::{CancelToken, MemoryError, MemoryGovernor, MemoryKind, MemoryLease};
 use fotella_image::float::{composite, effects, geometry, tone};
 use fotella_image::linear::LinearImage;
 use fotella_image::ops as pixel;
@@ -204,6 +205,9 @@ pub fn apply(
 }
 
 /// A frozen V1 render whose memory grant stays live through output encoding.
+///
+/// The grant is the output frame alone (`4 * width * height` bytes). The
+/// larger lease that covered `apply` is given back before this value returns.
 pub struct LeasedV1Render {
     pub width: u32,
     pub height: u32,
@@ -211,13 +215,178 @@ pub struct LeasedV1Render {
     _lease: MemoryLease,
 }
 
-/// Run the frozen V1 byte renderer only after its conservative resident peak
-/// has been admitted by the shared governor.
+/// Safety margin on the measured `apply` peak, as a fraction: 5 over 4 is 25
+/// percent. The harness read kernel peak resident memory on one machine
+/// (see `docs/reviews/2026-11-10-wi12-apply-rss-ledger.md`). Allocator and
+/// platform differences move that figure, so the margin sits on the whole peak.
+const V1_APPLY_MARGIN: (u64, u64) = (5, 4);
+
+/// Peak charge of a stack that holds a blur-class op (Soft Focus or Glow), in
+/// tenths of the frame bytes `P` (`4 * w * h` after geometry). Measured at
+/// 10.0 P alone and 11.5 P in the mixed stack, so 12.0 P.
+const V1_BLUR_TENTHS: u64 = 120;
+
+/// Peak charge of Sharpen, in tenths of `P`. Two linear planes of twelve bytes
+/// a pixel plus the frame is 7.0 P by construction and 6.5 to 7.0 P measured.
+const V1_SHARPEN_TENTHS: u64 = 80;
+
+/// Peak charge of a Text op, in tenths of `P`. Measured at 1.1 to 1.2 P for a
+/// default box. The masks are bounded by the frame: a frame-sized window holds
+/// at most about 2.5 P of masks (`text::mask_bytes`), so 4.0 P covers it.
+const V1_TEXT_TENTHS: u64 = 40;
+
+/// What the frozen V1 renderer needs to run one stack on one frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct V1ApplyPlan {
+    /// The peak of `apply` above the input buffer the caller already holds,
+    /// with the safety margin. The caller leases this for the duration.
+    pub peak_bytes: u64,
+    /// The size of the frame `apply` returns.
+    pub output_width: u32,
+    pub output_height: u32,
+    /// `4 * output_width * output_height`: what stays resident afterwards.
+    pub output_bytes: u64,
+}
+
+fn rgba_bytes(width: u32, height: u32) -> std::result::Result<u64, MemoryError> {
+    u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or(MemoryError::ArithmeticOverflow {
+            context: "V1 render frame bytes",
+        })
+}
+
+/// Plan the peak resident memory of [`apply`] for `stack` on a `width` by
+/// `height` frame, charging only the buffers the stack uses.
 ///
-/// Sixteen source-sized buffers conservatively cover the input clone, the
-/// largest straighten output, replacement geometry, whole-frame blur scratch,
-/// and bounded text masks. The lease remains in the returned value, so
-/// encoding cannot overlap the render with an unaccounted resident output.
+/// `apply` clones its input, then runs each geometry op into a new buffer
+/// (input and output live together), then runs the pixel ops in place. A blur,
+/// Sharpen or Text op adds scratch on top of the post-geometry frame. The peak
+/// is the largest of those phases, not their sum, because each buffer drops
+/// before the next phase. The input the caller passes is not counted.
+pub fn plan_v1_apply(
+    stack: &EditStack,
+    width: u32,
+    height: u32,
+) -> std::result::Result<V1ApplyPlan, MemoryError> {
+    let overflow = || MemoryError::ArithmeticOverflow {
+        context: "V1 render conservative peak",
+    };
+    let (mut w, mut h) = (width, height);
+    let mut live = rgba_bytes(w, h)?;
+    // The clone `apply` makes first.
+    let mut peak = live;
+    if width == 0 || height == 0 {
+        return Ok(V1ApplyPlan {
+            peak_bytes: peak,
+            output_width: w,
+            output_height: h,
+            output_bytes: live,
+        });
+    }
+    for op in stack.ops() {
+        let (nw, nh) = match op {
+            Op::Rotate(r) => match r {
+                Rotate::Cw90 | Rotate::Cw270 => (h, w),
+                Rotate::None | Rotate::Cw180 => (w, h),
+            },
+            Op::Crop(rect) => {
+                let (_, _, cw, ch) = crop_bounds(w, h, rect);
+                (cw as u32, ch as u32)
+            }
+            Op::Straighten(deg) if deg != 0.0 => {
+                let (sin, cos) = (deg as f64).to_radians().sin_cos();
+                straighten_size(w, h, sin, cos)
+            }
+            Op::Straighten(_) => (w, h),
+            _ => continue,
+        };
+        let next = rgba_bytes(nw, nh)?;
+        peak = peak.max(live.checked_add(next).ok_or_else(overflow)?);
+        live = next;
+        w = nw;
+        h = nh;
+    }
+    let scaled = |tenths: u64| -> std::result::Result<u64, MemoryError> {
+        Ok(live.checked_mul(tenths).ok_or_else(overflow)? / 10)
+    };
+    for op in stack.ops() {
+        let tenths = match op {
+            Op::SoftFocus(_) | Op::Glow(_) => V1_BLUR_TENTHS,
+            Op::Sharpen(_) => V1_SHARPEN_TENTHS,
+            Op::Text(_) => V1_TEXT_TENTHS,
+            _ => continue,
+        };
+        peak = peak.max(scaled(tenths)?);
+    }
+    let (num, den) = V1_APPLY_MARGIN;
+    let peak_bytes = peak.checked_mul(num).ok_or_else(overflow)?.div_ceil(den);
+    Ok(V1ApplyPlan {
+        peak_bytes,
+        output_width: w,
+        output_height: h,
+        output_bytes: live,
+    })
+}
+
+/// Why a governed V1 render did not run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum V1RenderError {
+    /// The render does not fit the memory budget even after the governor
+    /// released cached thumbnails and previews.
+    Refused {
+        width: u32,
+        height: u32,
+        needed_bytes: u64,
+        budget_bytes: u64,
+        cause: MemoryError,
+    },
+    /// The wait for memory or for the job gate ended without an answer.
+    Wait(String),
+    /// A byte calculation overflowed.
+    Memory(MemoryError),
+}
+
+impl std::fmt::Display for V1RenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused {
+                width,
+                height,
+                needed_bytes,
+                budget_bytes,
+                ..
+            } => write!(
+                f,
+                "This photo is {width} by {height} pixels. Rendering it needs {needed_bytes} bytes ({} MiB) of memory, and the memory budget is {budget_bytes} bytes ({} MiB). To export it, raise the memory budget in Settings.",
+                needed_bytes.div_ceil(1 << 20),
+                budget_bytes / (1 << 20),
+            ),
+            Self::Wait(reason) => write!(f, "the render could not start: {reason}"),
+            Self::Memory(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for V1RenderError {}
+
+impl From<MemoryError> for V1RenderError {
+    fn from(error: MemoryError) -> Self {
+        Self::Memory(error)
+    }
+}
+
+/// Run the frozen V1 byte renderer only after its op-aware peak has been
+/// admitted by the governor.
+///
+/// Admission goes through [`MemoryGovernor::admit`], so a shortfall first asks
+/// the registered caches to release (`relieve_pressure`), then takes exclusivity
+/// and relieves again, before it refuses. The peak lease from
+/// [`plan_v1_apply`] covers `apply` alone. When `apply` returns, the lease
+/// shrinks to the output frame (`4 * width * height`) and stays in the returned
+/// value, so encoding cannot overlap the render with an unaccounted resident
+/// output. The output bytes are the bytes `apply` returns, unchanged.
 pub fn apply_v1_export_governed(
     stack: &EditStack,
     width: u32,
@@ -225,17 +394,39 @@ pub fn apply_v1_export_governed(
     rgba: &[u8],
     source_id: u64,
     governor: &MemoryGovernor,
-) -> std::result::Result<LeasedV1Render, MemoryError> {
-    let source_bytes = u64::try_from(rgba.len()).map_err(|_| MemoryError::ArithmeticOverflow {
-        context: "V1 render source bytes",
-    })?;
-    let peak = source_bytes
-        .checked_mul(16)
-        .ok_or(MemoryError::ArithmeticOverflow {
-            context: "V1 render conservative peak",
+) -> std::result::Result<LeasedV1Render, V1RenderError> {
+    let plan = plan_v1_apply(stack, width, height)?;
+    let cancel = CancelToken::new();
+    let permit = governor
+        .admit(
+            AdmissionRequest {
+                peak_bytes: plan.peak_bytes,
+                mode: AdmissionMode::Shared,
+            },
+            &cancel,
+        )
+        .map_err(|error| match error {
+            AdmissionError::Refused(cause) => V1RenderError::Refused {
+                width,
+                height,
+                needed_bytes: plan.peak_bytes,
+                budget_bytes: governor.budget_bytes(),
+                cause,
+            },
+            other => V1RenderError::Wait(other.to_string()),
         })?;
-    let lease = governor.try_acquire(MemoryKind::CpuPixels, peak)?;
-    let (width, height, rgba) = apply(stack, width, height, rgba, source_id);
+    let mut lease = permit.lease(MemoryKind::CpuPixels, plan.peak_bytes)?;
+    let (width, height, rgba) = {
+        let _unit = permit
+            .unit(&cancel)
+            .map_err(|error| V1RenderError::Wait(error.to_string()))?;
+        apply(stack, width, height, rgba, source_id)
+    };
+    // `apply` has dropped its scratch. Only the output frame stays resident.
+    lease.shrink_to(plan.output_bytes.min(lease.bytes()));
+    // Dropping the permit seals it: the parent keeps reserved only what the
+    // output lease still holds.
+    drop(permit);
     Ok(LeasedV1Render {
         width,
         height,

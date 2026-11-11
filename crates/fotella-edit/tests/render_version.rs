@@ -212,6 +212,42 @@ fn render_v1_goldens_remain_byte_exact() {
     }
 }
 
+/// WI-12 (step 23): the memory route changed, the pixels did not. Every frozen
+/// golden is rendered through the governed export, as the app and the print
+/// path call it, and compared byte for byte.
+#[test]
+fn v1_export_bytes_unchanged() {
+    let src = source();
+    for (name, stack) in cases() {
+        if needs_text(name) {
+            guard_text_font();
+        }
+        let governor = fotella_core::MemoryGovernor::new(64 << 20).unwrap();
+        let rendered = fotella_edit::render::apply_v1_export_governed(
+            &stack, W, H, &src, SOURCE_ID, &governor,
+        )
+        .unwrap_or_else(|e| panic!("case {name}: refused: {e}"));
+        let stored = std::fs::read(golden_path(name))
+            .unwrap_or_else(|e| panic!("missing v1 golden for {name}: {e}"));
+        let (gw, gh, gpx) = decode(&stored);
+        assert_eq!(
+            (rendered.width, rendered.height),
+            (gw, gh),
+            "case {name}: dimensions changed"
+        );
+        assert!(
+            rendered.rgba == gpx,
+            "case {name}: the governed export differs from the v1 golden"
+        );
+        drop(rendered);
+        assert_eq!(
+            governor.snapshot().active_bytes,
+            0,
+            "case {name}: the output lease returned"
+        );
+    }
+}
+
 #[test]
 fn golden_cases_are_not_vacuous() {
     let src = source();
