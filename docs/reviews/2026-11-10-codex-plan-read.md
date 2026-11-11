@@ -36,4 +36,4 @@ The repair lands at these locations:
 - `scripts/tests/fixtures/release-workflow/unauthorized-build-script-job.yml:25` adds an unauthorised release-script job.
 - `scripts/tests/fixtures/release-workflow/malformed.yml:1` proves that a parse error fails closed.
 
-The runtime value of `GITHUB_WORKFLOW_REF` remains `unverified` until the branch probe runs.
+The runtime value of `GITHUB_WORKFLOW_REF` remains `unverified`. Run `42950379772` targeted branch `p1-seat-2026-11-10` at `b1fc53d`. GitHub failed the job before any step ran and returned no job log.
