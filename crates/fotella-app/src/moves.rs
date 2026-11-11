@@ -289,7 +289,7 @@ fn open_journal(path: &Path) -> Result<OpenJournal, String> {
                 })?;
             }
             Some(format!(
-                "The move journal was damaged at byte {}; it is kept at {} and the {} records \
+                "The move journal was damaged at byte {}. It is kept at {} and the {} records \
                  that still check were carried forward",
                 salvaged.corrupt.at,
                 salvaged.preserved.display(),
@@ -540,7 +540,7 @@ fn adopt_legacy(old: &Path, open: &mut OpenJournal, notices: &mut Vec<String>) {
         legacy::Read::Records(records) => records,
         legacy::Read::Newer(v) => {
             notices.push(format!(
-                "The earlier move journal {} was written by a newer Fotella (version {v}); its \
+                "The earlier move journal {} was written by a newer Fotella (version {v}). Its \
                  moves were not recovered and the file is left as is",
                 source.display()
             ));
@@ -551,7 +551,7 @@ fn adopt_legacy(old: &Path, open: &mut OpenJournal, notices: &mut Vec<String>) {
             let moved = std::fs::rename(&source, &aside).and_then(|()| sync_parent(&aside));
             notices.push(match moved {
                 Ok(()) => format!(
-                    "The earlier move journal was damaged ({reason}); it is kept at {} and its \
+                    "The earlier move journal was damaged ({reason}). It is kept at {} and its \
                      moves were not recovered",
                     aside.display()
                 ),
@@ -571,7 +571,7 @@ fn adopt_legacy(old: &Path, open: &mut OpenJournal, notices: &mut Vec<String>) {
         }
         if let Err(f) = open.journal.append(&r, None) {
             notices.push(format!(
-                "The earlier move journal {} could not be carried over: {}; it is left in place \
+                "The earlier move journal {} could not be carried over: {}. It is left in place \
                  and read again at the next start",
                 source.display(),
                 f.error
@@ -647,7 +647,7 @@ pub fn recover_pending_moves(
         Ok(open) => open,
         Err(reason) => {
             out.notices.push(format!(
-                "Interrupted moves were not recovered: {reason}; the journal is left as is"
+                "Interrupted moves were not recovered: {reason}. The journal is left as is"
             ));
             return out;
         }

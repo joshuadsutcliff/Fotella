@@ -71,10 +71,10 @@ pub use timestamp::{
     CAPTURE_SOURCE_MTIME,
 };
 pub use watch::{
-    apply_rename, is_watch_ignored, is_watch_ignored_path, watch_admits, RenameApplied,
-    RootWatchState, WatchAction, WatchError, WatchEvent, WatchKind, WatchService,
-    DIR_EXPAND_MAX_ENTRIES, ENGINE_TICK, RAW_QUEUE_EVENTS, RENAME_PAIR_WINDOW, ROOT_PROBE_INTERVAL,
-    WATCH_QUEUE_EVENTS,
+    apply_rename, is_own_echo, is_own_write, is_watch_ignored, is_watch_ignored_path,
+    note_own_write, watch_admits, RenameApplied, RootWatchState, WatchAction, WatchError,
+    WatchEvent, WatchKind, WatchService, DIR_EXPAND_MAX_ENTRIES, ENGINE_TICK, OWN_WRITE_WINDOW,
+    RAW_QUEUE_EVENTS, RENAME_PAIR_WINDOW, ROOT_PROBE_INTERVAL, WATCH_QUEUE_EVENTS,
 };
 
 /// File extensions fotella treats as photos during an in-place scan.

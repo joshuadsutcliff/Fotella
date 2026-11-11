@@ -858,6 +858,10 @@ impl SidecarMetadata {
             }
             return Err(format!("cannot move {}: {e}", t.name));
         }
+        // WI-11 change 4: the watcher sees this rename as Fotella's own, by
+        // path and identity (the old name absent, the new one this file).
+        fotella_catalog::note_own_write(photo);
+        fotella_catalog::note_own_write(&t.dest);
         self.after_step(&t.name, MoveStep::File)?;
         // Steps 2 and 3: destination sidecar first, then the source.
         if carried {
