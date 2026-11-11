@@ -1,0 +1,324 @@
+host: SIGMAGAMEHOSTVM  head: 0900980
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+env: RUSTUP_TOOLCHAIN=1.99.1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
++ timeout 1800 cargo test -p fotella-app --test index_recovery --test instance_guard --test sidecar_concurrency --test state_relocation --test watcher_wiring --no-fail-fast
+   Compiling bitflags v2.13.2
+   Compiling cfg-if v1.0.5
+   Compiling windows-link v0.2.1
+   Compiling libm v0.2.16
+   Compiling arrayvec v0.7.8
+   Compiling syn v3.0.9
+   Compiling syn v2.0.119
+   Compiling memchr v2.8.3
+   Compiling smallvec v1.16.3
+   Compiling libc v0.2.190
+   Compiling crossbeam-utils v0.8.23
+   Compiling once_cell v1.21.4
+   Compiling simd-adler32 v0.3.10
+   Compiling adler2 v2.0.1
+   Compiling either v1.19.0
+   Compiling foldhash v0.2.0
+   Compiling stable_deref_trait v1.2.1
+   Compiling as-slice v0.2.1
+   Compiling anyhow v1.0.104
+   Compiling windows-sys v0.61.2
+   Compiling crossbeam-epoch v0.9.21
+   Compiling aligned v0.4.3
+   Compiling crc32fast v1.5.2
+   Compiling windows_x86_64_msvc v0.52.6
+   Compiling crossbeam-deque v0.8.8
+   Compiling hashbrown v0.17.1
+   Compiling nom v8.0.0
+   Compiling num-traits v0.2.19
+   Compiling rayon-core v1.13.0
+   Compiling rayon v1.12.0
+   Compiling no_std_io2 v0.9.4
+   Compiling miniz_oxide v0.9.1
+   Compiling num-integer v0.1.47
+   Compiling y4m v0.8.0
+   Compiling num-bigint v0.4.8
+   Compiling quick-error v2.0.1
+   Compiling raw-window-handle v0.6.2
+   Compiling flate2 v1.1.10
+   Compiling bitstream-io v4.10.0
+   Compiling windows-targets v0.52.6
+   Compiling itertools v0.14.0
+   Compiling miniz_oxide v0.8.9
+   Compiling num-rational v0.4.2
+   Compiling maybe-rayon v0.1.1
+   Compiling raw-cpuid v11.6.0
+   Compiling weezl v0.1.12
+   Compiling new_debug_unreachable v1.0.6
+   Compiling pulp-wasm-simd-flag v0.1.1
+   Compiling reborrow v0.5.5
+   Compiling imgref v1.12.3
+   Compiling bytemuck_derive v1.12.1
+   Compiling thiserror-impl v2.0.21
+   Compiling zune-core v0.5.3
+   Compiling rustc-hash v1.1.0
+   Compiling loop9 v0.1.5
+   Compiling zune-jpeg v0.5.15
+   Compiling core_maths v0.1.1
+   Compiling fdeflate v0.3.7
+   Compiling zune-inflate v0.2.54
+   Compiling avif-serialize v0.8.9
+   Compiling color_quant v1.1.0
+   Compiling bit_field v0.10.3
+   Compiling lebe v0.5.3
+   Compiling smol_str v0.2.2
+   Compiling pin-project-lite v0.2.17
+   Compiling fax v0.2.7
+   Compiling byteorder-lite v0.1.0
+   Compiling zerocopy-derive v0.8.63
+   Compiling bytemuck v1.25.2
+   Compiling profiling-procmacros v1.0.18
+   Compiling equator-macro v0.4.2
+   Compiling thiserror v2.0.21
+   Compiling arg_enum_proc_macro v0.3.4
+   Compiling thiserror-impl v1.0.69
+   Compiling num-derive v0.4.2
+   Compiling profiling v1.0.18
+   Compiling num-complex v0.4.6
+   Compiling pxfm v0.1.30
+   Compiling rgb v0.8.53
+   Compiling equator v0.4.2
+   Compiling pulp v0.22.3
+   Compiling qoi v0.4.1
+   Compiling aligned-vec v0.6.4
+   Compiling image-webp v0.2.4
+   Compiling gif v0.14.2
+   Compiling v_frame v0.3.9
+   Compiling png v0.18.1
+   Compiling av-scenechange v0.14.1
+   Compiling av1-grain v0.2.5
+   Compiling thiserror v1.0.69
+   Compiling font-types v0.10.1
+   Compiling zerocopy v0.8.63
+   Compiling rav1e v0.8.1
+   Compiling font-types v0.12.7
+   Compiling futures-sink v0.3.34
+   Compiling futures-core v0.3.34
+   Compiling read-fonts v0.35.0
+   Compiling futures-macro v0.3.34
+   Compiling futures-channel v0.3.34
+   Compiling moxcms v0.8.1
+   Compiling read-fonts v0.41.0
+   Compiling windows-result v0.2.0
+   Compiling futures-task v0.3.34
+   Compiling slab v0.4.12
+   Compiling serde v1.0.229
+   Compiling futures-io v0.3.34
+   Compiling indexmap v2.14.2
+   Compiling futures-util v0.3.34
+   Compiling windows-strings v0.1.0
+   Compiling slotmap v1.1.1
+   Compiling windows-implement v0.58.0
+   Compiling windows-interface v0.58.0
+   Compiling ttf-parser v0.25.1
+   Compiling serde_derive v1.0.229
+   Compiling half v2.7.1
+   Compiling exr v1.74.2
+   Compiling tiff v0.11.3
+   Compiling ravif v0.13.0
+   Compiling yazi v0.2.1
+   Compiling tinyvec v1.13.3
+   Compiling unicode-segmentation v1.13.3
+   Compiling zeno v0.3.3
+   Compiling memmap2 v0.9.11
+   Compiling web-time v1.1.0
+   Compiling rustc-hash v2.1.3
+   Compiling fontdb v0.23.0
+   Compiling lilt v0.8.2
+   Compiling skrifa v0.44.0
+   Compiling image v0.25.10
+   Compiling skrifa v0.37.0
+   Compiling harfrust v0.3.2
+   Compiling futures-executor v0.3.34
+   Compiling windows-core v0.58.0
+   Compiling swash v0.2.10
+   Compiling libloading v0.8.9
+   Compiling foldhash v0.1.5
+   Compiling unicode-width v0.2.2
+   Compiling bytes v1.12.1
+   Compiling unicode-script v0.5.8
+   Compiling sys-locale v0.3.2
+   Compiling unicode-linebreak v0.1.5
+   Compiling scopeguard v1.2.0
+   Compiling unicode-bidi v0.3.18
+   Compiling glam v0.25.0
+   Compiling bit-vec v0.8.0
+   Compiling rangemap v1.8.0
+   Compiling self_cell v1.3.0
+   Compiling linebender_resource_handle v0.1.1
+   Compiling bit-set v0.8.0
+   Compiling lock_api v0.4.14
+   Compiling codespan-reporting v0.12.0
+   Compiling hashbrown v0.15.5
+   Compiling windows v0.58.0
+   Compiling futures v0.3.34
+   Compiling parking_lot_core v0.9.12
+   Compiling cosmic-text v0.15.0
+   Compiling hashbrown v0.16.1
+   Compiling spirv v0.3.0+sdk-1.3.268.0
+   Compiling gpu-alloc-types v0.3.1
+   Compiling gpu-descriptor-types v0.2.0
+   Compiling presser v0.3.1
+   Compiling hexf-parse v0.2.1
+   Compiling naga v27.0.3
+   Compiling gpu-alloc v0.6.2
+   Compiling gpu-descriptor v0.3.2
+   Compiling parking_lot v0.12.5
+   Compiling glutin_wgl_sys v0.6.1
+   Compiling ash v0.38.0+1.3.281
+   Compiling khronos-egl v6.0.0
+   Compiling iced_core v0.14.0
+   Compiling wgpu-types v27.0.1
+   Compiling ordered-float v5.5.0
+   Compiling renderdoc-sys v1.1.0
+   Compiling glow v0.16.0
+   Compiling range-alloc v0.1.5
+   Compiling errno v0.3.14
+   Compiling mutate_once v0.1.2
+   Compiling cpufeatures v0.3.1
+   Compiling constant_time_eq v0.4.2
+   Compiling blake3 v1.8.7
+   Compiling iced_futures v0.14.0
+   Compiling kamadak-exif v0.6.1
+   Compiling serde_json v1.0.154
+   Compiling system-memory v0.2.1
+   Compiling tracing-attributes v0.1.31
+   Compiling tracing-core v0.1.36
+   Compiling euclid v0.22.14
+   Compiling iced_graphics v0.14.0
+   Compiling svg_fmt v0.4.5
+   Compiling fotella-core v1.0.0 (C:\fotella-ci\src-0900980\crates\fotella-core)
+   Compiling static_assertions v1.1.0
+   Compiling iced_debug v0.14.0
+   Compiling winapi-util v0.1.11
+   Compiling arrayref v0.3.9
+   Compiling strict-num v0.1.1
+   Compiling same-file v1.0.6
+   Compiling tiny-skia-path v0.11.4
+   Compiling tracing v0.1.44
+   Compiling etagere v0.2.15
+   Compiling lru v0.16.4
+   Compiling softbuffer v0.4.8
+   Compiling tiny-skia v0.11.4
+   Compiling fotella-image v1.0.0 (C:\fotella-ci\src-0900980\crates\fotella-image)
+   Compiling libsqlite3-sys v0.39.1
+   Compiling walkdir v2.5.0
+   Compiling guillotiere v0.6.2
+   Compiling hashlink v0.12.2
+   Compiling winit v0.30.13
+   Compiling kurbo v0.10.4
+   Compiling notify-types v2.2.0
+   Compiling fallible-iterator v0.3.0
+   Compiling fallible-streaming-iterator v0.1.9
+   Compiling error-code v3.4.0
+   Compiling clipboard-win v5.4.1
+   Compiling notify v8.2.1
+   Compiling rusqlite v0.41.0
+   Compiling iced_tiny_skia v0.14.1
+   Compiling iced_runtime v0.14.0
+   Compiling windows-sys v0.52.0
+   Compiling cursor-icon v1.2.0
+   Compiling dpi v0.1.2
+   Compiling iced_program v0.14.0
+   Compiling fotella-catalog v1.0.0 (C:\fotella-ci\src-0900980\crates\fotella-catalog)
+   Compiling fotella-export v1.0.0 (C:\fotella-ci\src-0900980\crates\fotella-export)
+   Compiling window_clipboard v0.5.1
+   Compiling serde_spanned v0.6.9
+   Compiling toml_datetime v0.6.11
+   Compiling toml_edit v0.22.27
+   Compiling gpu-allocator v0.27.0
+   Compiling fotella-edit v1.0.0 (C:\fotella-ci\src-0900980\crates\fotella-edit)
+   Compiling pollster v1.0.1
+   Compiling fotella-app v1.0.0 (C:\fotella-ci\src-0900980\crates\fotella-app)
+   Compiling toml v0.8.23
+   Compiling fotella-print v1.0.0 (C:\fotella-ci\src-0900980\crates\fotella-print)
+   Compiling rfd v0.17.2
+   Compiling fotella-thumb v1.0.0 (C:\fotella-ci\src-0900980\crates\fotella-thumb)
+   Compiling wgpu-hal v27.0.4
+   Compiling iced_winit v0.14.1
+   Compiling wgpu-core-deps-windows-linux-android v27.0.0
+   Compiling wgpu-core v27.0.3
+   Compiling wgpu v27.0.1
+   Compiling cryoglyph v0.1.0
+   Compiling fotella-gpu v1.0.0 (C:\fotella-ci\src-0900980\crates\fotella-gpu)
+   Compiling iced_wgpu v0.14.0
+   Compiling iced_renderer v0.14.0
+   Compiling iced_widget v0.14.2
+   Compiling iced v0.14.0
+   Compiling fotella-ui v1.0.0 (C:\fotella-ci\src-0900980\crates\fotella-ui)
+    Finished `test` profile [unoptimized] target(s) in 3m 53s
+     Running tests\index_recovery.rs (C:\fotella-ci\target-h2\debug\deps\index_recovery-cbb54b04bb4b3dea.exe)
+
+running 11 tests
+test rebuild_failure_still_opens_a_window ... ok
+test integrity_seam_and_collision_add_a_counter ... ok
+test settings_lists_quarantined_index_files_older_than_retention ... ok
+test settings_never_offers_the_live_index_file ... ok
+test garbage_file_at_index_path_opens_window_and_rebuilds ... ok
+test integrity_failure_quarantines_wal_and_shm ... ok
+test settings_quarantine_list_is_empty_without_quarantine_files ... ok
+test healthy_index_is_left_alone ... ok
+test newer_schema_prompts_and_rebuild_keeps_old_file ... ok
+test settings_remove_quarantined_deletes_only_the_chosen_file ... ok
+test newer_schema_rebuild_action_opens_the_library ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+
+     Running tests\instance_guard.rs (C:\fotella-ci\target-h2\debug\deps\instance_guard-d3511206fa2f9ca3.exe)
+
+running 10 tests
+test lock_holder_child ... ok
+test journals::recovery_over_a_live_shoot_is_recorded ... ok
+test the_request_tick_opens_a_handed_over_folder ... ok
+test journals::two_output_workers_over_one_journal_dir_cannot_share_job_ids ... ok
+test lock_is_released_when_the_first_process_is_killed ... ok
+test an_unanswered_request_makes_the_next_launch_name_the_holder ... ok
+test unsupported_lock_refuses_to_start_and_runs_nothing ... ok
+test second_process_same_scope_hands_off_and_exits_zero ... ok
+test second_process_different_index_dir_runs_alongside ... ok
+test no_recovery_runs_before_the_lock_is_held ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.56s
+
+     Running tests\sidecar_concurrency.rs (C:\fotella-ci\target-h2\debug\deps\sidecar_concurrency-985454dee17610c9.exe)
+
+running 8 tests
+test child_role_sleeper ... ok
+test child_role_writer ... ok
+test exfat_without_advisory_lock_falls_back_to_in_process ... ok
+test stale_temp_cleanup_spares_a_live_peer ... ok
+test a_waiting_writer_is_not_starved_by_a_busy_peer ... ok
+test lock_timeout_returns_folder_busy_and_writes_nothing ... ok
+test star_and_edit_interleaved_both_survive ... ok
+test two_processes_save_different_photos_in_one_folder ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.37s
+
+     Running tests\state_relocation.rs (C:\fotella-ci\target-h2\debug\deps\state_relocation-ab31a80d35f98caa.exe)
+
+running 5 tests
+test migration_killed_between_copy_and_rename_converges ... ok
+test both_present_and_different_keeps_the_settings_copy_and_the_cache_copy ... ok
+test roots_and_albums_stay_beside_an_explicit_index ... ok
+test cache_clean_between_launches_loses_nothing_irrecoverable ... ok
+test albums_and_roots_move_once_and_survive_a_cache_clean ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+
+     Running tests\watcher_wiring.rs (C:\fotella-ci\target-h2\debug\deps\watcher_wiring-db6a51919469b2dd.exe)
+
+running 5 tests
+test watcher_wiring::unmount_marks_offline_remount_rescans ... ok
+test watcher_wiring::overflow_triggers_rescan ... ok
+test watcher_wiring::watcher_running_app_sees_external_add_rename_delete ... ok
+test watcher_wiring::sidecar_and_temp_files_never_reindex ... ok
+test watcher_wiring::own_writes_do_not_echo ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.86s
+
+elapsed_s=259
+targeted-app_exit=0
