@@ -16216,19 +16216,16 @@ mod tests {
         );
         check(&g, commands::PHOTO_CONTEXT, false);
         let delete = g.command(commands::Cmd::DeleteFromDisk);
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
             assert!(
                 matches!(delete.1, Some(Message::TrashAsk(ref t)) if *t == vec![2]),
                 "{delete:?}"
             );
         } else {
-            // Moving to the Trash is macOS-only in this build: the entry is
-            // present but disabled, with its reason.
+            // Moving to the Trash is macOS and Linux only in this build: the
+            // entry is present but disabled, with its reason.
             assert!(delete.1.is_none(), "{delete:?}");
-            assert_eq!(
-                delete.2,
-                "Moving to the Trash is supported on macOS only in this build"
-            );
+            assert_eq!(delete.2, desk::NO_TRASH_REASON);
         }
         // Left and Right do not walk a right-click menu onto the menu bar.
         let _ = g.update(press(Key::Named(Named::ArrowRight), false));
@@ -16648,10 +16645,7 @@ mod tests {
         g.selected = Some(0);
         let (_, on, why) = g.command(commands::Cmd::DeleteFromDisk);
         assert!(on.is_none());
-        assert_eq!(
-            why,
-            "Moving to the Trash is supported on macOS only in this build"
-        );
+        assert_eq!(why, desk::NO_TRASH_REASON);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

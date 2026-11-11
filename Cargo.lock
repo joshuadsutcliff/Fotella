@@ -1909,6 +1909,7 @@ dependencies = [
  "objc2 0.6.5",
  "raw-window-handle",
  "toml",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

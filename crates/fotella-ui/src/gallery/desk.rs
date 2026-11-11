@@ -298,8 +298,22 @@ pub(super) trait Desk: Send + Sync {
     }
 }
 
-/// The real desktop: Finder and the default applications through `open`,
-/// and NSFileManager's trash on macOS; `xdg-open` elsewhere, with no trash.
+/// Why Delete from Disk is off on a platform with no Trash in this build.
+pub const NO_TRASH_REASON: &str =
+    "Moving to the Trash is supported on macOS and Linux only in this build";
+
+/// The real desktop.
+///
+/// - macOS: Finder and the default applications through `open`, and
+///   NSFileManager's trash.
+/// - Linux: Reveal asks the file manager over D-Bus
+///   (`org.freedesktop.FileManager1.ShowItems` through `gdbus`) and falls
+///   back to `xdg-open` on the folder. Open uses `xdg-open`. Delete follows
+///   the freedesktop Trash specification in the home Trash.
+/// - Windows: Reveal runs `explorer.exe /select,<path>`. Open calls
+///   `ShellExecuteW` with the `open` verb, never `cmd.exe /c start`. No
+///   `xdg-open` call is compiled. Delete to the Recycle Bin is not built yet,
+///   so `can_trash` is false there.
 pub(super) struct SystemDesk;
 
 fn run(program: &str, args: &[&std::ffi::OsStr]) -> Result<(), String> {
@@ -320,34 +334,66 @@ fn run(program: &str, args: &[&std::ffi::OsStr]) -> Result<(), String> {
 }
 
 impl Desk for SystemDesk {
+    #[cfg(target_os = "macos")]
     fn reveal(&self, paths: &[PathBuf]) -> Result<(), String> {
-        if cfg!(target_os = "macos") {
-            let mut args: Vec<&std::ffi::OsStr> = vec!["-R".as_ref()];
-            args.extend(paths.iter().map(|p| p.as_os_str()));
-            run("/usr/bin/open", &args)
-        } else {
-            // xdg-open has no select-the-file form: open the folder it is in.
-            for p in paths {
+        let mut args: Vec<&std::ffi::OsStr> = vec!["-R".as_ref()];
+        args.extend(paths.iter().map(|p| p.as_os_str()));
+        run("/usr/bin/open", &args)
+    }
+
+    #[cfg(windows)]
+    fn reveal(&self, paths: &[PathBuf]) -> Result<(), String> {
+        paths.iter().try_for_each(|p| windows::reveal(p))
+    }
+
+    #[cfg(not(any(target_os = "macos", windows)))]
+    fn reveal(&self, paths: &[PathBuf]) -> Result<(), String> {
+        for p in paths {
+            let uri = file_uri(p);
+            let shown = run(
+                "gdbus",
+                &[
+                    "call".as_ref(),
+                    "--session".as_ref(),
+                    "--dest".as_ref(),
+                    "org.freedesktop.FileManager1".as_ref(),
+                    "--object-path".as_ref(),
+                    "/org/freedesktop/FileManager1".as_ref(),
+                    "--method".as_ref(),
+                    "org.freedesktop.FileManager1.ShowItems".as_ref(),
+                    format!("['{uri}']").as_ref(),
+                    "".as_ref(),
+                ],
+            );
+            if shown.is_err() {
+                // No file manager on the bus: open the folder it is in.
                 let dir = p.parent().unwrap_or(p);
                 run("xdg-open", &[dir.as_os_str()])?;
             }
-            Ok(())
         }
+        Ok(())
     }
 
+    #[cfg(target_os = "macos")]
     fn open(&self, paths: &[PathBuf]) -> Result<(), String> {
-        if cfg!(target_os = "macos") {
-            let args: Vec<&std::ffi::OsStr> = paths.iter().map(|p| p.as_os_str()).collect();
-            run("/usr/bin/open", &args)
-        } else {
-            paths
-                .iter()
-                .try_for_each(|p| run("xdg-open", &[p.as_os_str()]))
-        }
+        let args: Vec<&std::ffi::OsStr> = paths.iter().map(|p| p.as_os_str()).collect();
+        run("/usr/bin/open", &args)
+    }
+
+    #[cfg(windows)]
+    fn open(&self, paths: &[PathBuf]) -> Result<(), String> {
+        paths.iter().try_for_each(|p| windows::open(p))
+    }
+
+    #[cfg(not(any(target_os = "macos", windows)))]
+    fn open(&self, paths: &[PathBuf]) -> Result<(), String> {
+        paths
+            .iter()
+            .try_for_each(|p| run("xdg-open", &[p.as_os_str()]))
     }
 
     fn can_trash(&self) -> bool {
-        cfg!(target_os = "macos")
+        cfg!(any(target_os = "macos", target_os = "linux"))
     }
 
     #[cfg(target_os = "macos")]
@@ -355,9 +401,229 @@ impl Desk for SystemDesk {
         macos::trash(path)
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    fn trash(&self, path: &Path) -> Result<PathBuf, String> {
+        let home = data_home().ok_or("no home directory for the Trash")?;
+        freedesktop::trash(path, &home, std::time::SystemTime::now())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     fn trash(&self, _path: &Path) -> Result<PathBuf, String> {
-        Err("moving to the Trash is supported on macOS only in this build".into())
+        Err(NO_TRASH_REASON.into())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn restore(&self, from: &Path, to: &Path) -> Result<(), String> {
+        freedesktop::restore(from, to)
+    }
+}
+
+/// `$XDG_DATA_HOME`, else `$HOME/.local/share`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn data_home() -> Option<PathBuf> {
+    match std::env::var_os("XDG_DATA_HOME") {
+        Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
+        _ => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")),
+    }
+}
+
+/// Percent-encode `s` as RFC 3986 path text: unreserved bytes and `/` pass.
+fn percent_path(s: &[u8]) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn os_bytes(p: &Path) -> Vec<u8> {
+    path_bytes(p)
+}
+
+/// The `file://` URI of an absolute path.
+#[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
+fn file_uri(p: &Path) -> String {
+    format!("file://{}", percent_path(&os_bytes(p)))
+}
+
+/// The freedesktop Trash specification, home Trash only: the photo moves to
+/// `<data home>/Trash/files/<name>` beside `info/<name>.trashinfo`, which
+/// records its original path and deletion date. Cfg-free, with the data home
+/// passed in, so it is tested on every host. A photo on another volume is
+/// refused, because the per-volume `$topdir/.Trash-$uid` is not built.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(super) mod freedesktop {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::time::SystemTime;
+
+    /// `YYYY-MM-DDThh:mm:ss` for `t`, in UTC.
+    pub fn deletion_date(t: SystemTime) -> String {
+        let secs = t
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let (days, rem) = (secs / 86_400, secs % 86_400);
+        // Days to civil date (Howard Hinnant's algorithm).
+        let z = days as i64 + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + i64::from(month <= 2);
+        format!(
+            "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}",
+            rem / 3600,
+            rem % 3600 / 60,
+            rem % 60
+        )
+    }
+
+    fn make_dir(dir: &Path) -> Result<(), String> {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+        Ok(())
+    }
+
+    /// Move `path` into the home Trash under `data_home`; the path it now
+    /// has there. The `.trashinfo` is created first, exclusively, so two
+    /// trashes never take one name. If the move fails it is removed again.
+    pub fn trash(path: &Path, data_home: &Path, now: SystemTime) -> Result<PathBuf, String> {
+        let original = std::path::absolute(path).map_err(|e| e.to_string())?;
+        let name = original
+            .file_name()
+            .ok_or("the path names no file")?
+            .to_os_string();
+        let trash = data_home.join("Trash");
+        let (files, info) = (trash.join("files"), trash.join("info"));
+        make_dir(&files)?;
+        make_dir(&info)?;
+        let body = format!(
+            "[Trash Info]\nPath={}\nDeletionDate={}\n",
+            super::percent_path(&super::os_bytes(&original)),
+            deletion_date(now)
+        );
+        for n in 1..10_000u32 {
+            let mut entry = name.clone();
+            if n > 1 {
+                entry.push(format!(" {n}"));
+            }
+            let mut info_name = entry.clone();
+            info_name.push(".trashinfo");
+            let info_path = info.join(&info_name);
+            let target = files.join(&entry);
+            let mut file = match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&info_path)
+            {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("{}: {e}", info_path.display())),
+            };
+            if target.exists() {
+                drop(file);
+                let _ = std::fs::remove_file(&info_path);
+                continue;
+            }
+            let written = file
+                .write_all(body.as_bytes())
+                .and_then(|()| file.sync_all());
+            drop(file);
+            let moved = written.and_then(|()| std::fs::rename(&original, &target));
+            return match moved {
+                Ok(()) => Ok(target),
+                Err(e) => {
+                    let _ = std::fs::remove_file(&info_path);
+                    Err(if e.kind() == std::io::ErrorKind::CrossesDevices {
+                        "the photo is on another volume, and only the home Trash is supported in this build".to_string()
+                    } else {
+                        e.to_string()
+                    })
+                }
+            };
+        }
+        Err("the Trash has no free name for this photo".into())
+    }
+
+    /// Move a trashed photo at `from` back to `to`, never over a file there,
+    /// then remove its `.trashinfo`.
+    pub fn restore(from: &Path, to: &Path) -> Result<(), String> {
+        super::restore_no_replace(from, to)?;
+        if let (Some(files), Some(name)) = (from.parent(), from.file_name()) {
+            if files.file_name().is_some_and(|f| f == "files") {
+                if let Some(trash) = files.parent() {
+                    let mut info_name = name.to_os_string();
+                    info_name.push(".trashinfo");
+                    let _ = std::fs::remove_file(trash.join("info").join(info_name));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Reveal and Open through the Windows shell. Never `cmd.exe /c start`,
+/// which reads shell metacharacters in file names.
+#[cfg(windows)]
+mod windows {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    /// Explorer with the file selected. Explorer's exit code is not a
+    /// result (it exits 1 on success), so only a failure to start counts.
+    pub fn reveal(path: &Path) -> Result<(), String> {
+        let mut arg = std::ffi::OsString::from("/select,");
+        arg.push(path.as_os_str());
+        std::process::Command::new("explorer.exe")
+            .arg(arg)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("explorer.exe did not start: {e}"))
+    }
+
+    /// The shell's default verb for the file.
+    pub fn open(path: &Path) -> Result<(), String> {
+        let verb = wide("open".as_ref());
+        let file = wide(path.as_os_str());
+        // SAFETY: both strings are NUL-terminated UTF-16 buffers that live
+        // across the call, the parameter, directory and window arguments are
+        // null as the function allows, and the call returns a value only.
+        let code = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        } as isize;
+        // A value above 32 is success (ShellExecuteW documentation).
+        if code > 32 {
+            Ok(())
+        } else {
+            Err(format!("the shell could not open {} (code {code})", path.display()))
+        }
     }
 }
 
@@ -550,6 +816,100 @@ pub(super) mod tests {
         let (_, pending, _) = TrashJournal::open(&path).unwrap();
         assert_eq!(pending, vec![vec![rec(3)]]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// WI-18 Linux half, cfg-free: the freedesktop Trash takes the photo into
+    /// `files/` beside a valid `info/*.trashinfo`, a second photo of the same
+    /// name gets its own entry, and restore puts it back and removes the info.
+    #[test]
+    fn freedesktop_trash_roundtrip_writes_valid_trashinfo() {
+        let dir = scratch("freedesktop-trash");
+        let home = dir.join("data");
+        let photo = dir.join("a photo%.jpg");
+        std::fs::write(&photo, b"bytes").unwrap();
+        // 2023-11-14T22:13:20 UTC.
+        let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let landed = freedesktop::trash(&photo, &home, when).unwrap();
+        assert_eq!(landed, home.join("Trash/files/a photo%.jpg"));
+        assert!(!photo.exists());
+        let info =
+            std::fs::read_to_string(home.join("Trash/info/a photo%.jpg.trashinfo")).unwrap();
+        let abs = std::path::absolute(&photo).unwrap();
+        let want_path = percent_path(&path_bytes(&abs));
+        assert_eq!(
+            info,
+            format!("[Trash Info]\nPath={want_path}\nDeletionDate=2023-11-14T22:13:20\n")
+        );
+        assert!(want_path.contains("a%20photo%25.jpg"), "{want_path}");
+
+        std::fs::write(&photo, b"second").unwrap();
+        let second = freedesktop::trash(&photo, &home, when).unwrap();
+        assert_eq!(second, home.join("Trash/files/a photo%.jpg 2"));
+        assert!(home.join("Trash/info/a photo%.jpg 2.trashinfo").exists());
+
+        freedesktop::restore(&landed, &photo).unwrap();
+        assert_eq!(std::fs::read(&photo).unwrap(), b"bytes");
+        assert!(!home.join("Trash/info/a photo%.jpg.trashinfo").exists());
+        assert!(
+            freedesktop::restore(&second, &photo).is_err(),
+            "never over a file"
+        );
+        assert!(second.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn deletion_dates_are_civil_utc() {
+        let at = |s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
+        assert_eq!(freedesktop::deletion_date(at(0)), "1970-01-01T00:00:00");
+        assert_eq!(freedesktop::deletion_date(at(951_782_400)), "2000-02-29T00:00:00");
+        assert_eq!(freedesktop::deletion_date(at(4_102_444_799)), "2099-12-31T23:59:59");
+    }
+
+    /// WI-18 Linux half on the host: the system desk trashes into the user's
+    /// home Trash with a valid `.trashinfo` and restores. Runs on `plex`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_trash_roundtrip_writes_valid_trashinfo() {
+        let dir = scratch("linux-system-trash");
+        let file = dir.join(format!("fotella-trash-test-{}.txt", std::process::id()));
+        std::fs::write(&file, b"fotella").unwrap();
+        let landed = SystemDesk.trash(&file).expect("the Trash takes it");
+        let name = landed.file_name().unwrap().to_os_string();
+        let mut info_name = name.clone();
+        info_name.push(".trashinfo");
+        let info = landed.parent().unwrap().parent().unwrap().join("info").join(info_name);
+        let text = std::fs::read_to_string(&info).unwrap_or_default();
+        let restored = SystemDesk.restore(&landed, &file);
+        assert!(restored.is_ok(), "restore: {restored:?}");
+        assert!(text.starts_with("[Trash Info]\nPath=/"), "{text}");
+        assert!(text.contains("\nDeletionDate="), "{text}");
+        assert!(!info.exists(), "restore removes the trashinfo");
+        assert_eq!(std::fs::read(&file).unwrap(), b"fotella");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// WI-18 macOS half, the plan's name for the system round trip.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_trash_roundtrip() {
+        let dir = scratch("macos-trash-roundtrip");
+        let file = dir.join(format!("fotella-roundtrip-{}.txt", std::process::id()));
+        std::fs::write(&file, b"roundtrip").unwrap();
+        let landed = SystemDesk.trash(&file).expect("the Trash takes it");
+        let restored = SystemDesk.restore(&landed, &file);
+        assert!(restored.is_ok(), "restore: {restored:?}");
+        assert!(!landed.exists());
+        assert_eq!(std::fs::read(&file).unwrap(), b"roundtrip");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn file_uris_percent_encode_the_path() {
+        assert_eq!(
+            file_uri(Path::new("/home/j/a b#.jpg")),
+            "file:///home/j/a%20b%23.jpg"
+        );
     }
 
     /// C7: a launch that fails reports why instead of returning success.

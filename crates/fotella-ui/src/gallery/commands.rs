@@ -442,7 +442,7 @@ impl Gallery {
                 let why = if in_edit {
                     "Go back to the library first"
                 } else if !self.desk.can_trash() {
-                    "Moving to the Trash is supported on macOS only in this build"
+                    super::desk::NO_TRASH_REASON
                 } else {
                     no_pick
                 };
