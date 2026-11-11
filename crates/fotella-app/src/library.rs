@@ -5,13 +5,15 @@
 //! mutation and its query through the application rather than through the
 //! catalog. The watcher consumer lives here because its typed actions combine
 //! the catalog library, index and metadata projection. The window reaches this
-//! seam through `library_ui`; it does not start the watcher yet.
+//! seam through `library_ui`, whose watch worker starts one watch per root and
+//! applies each event here, off the window's thread (WI-11).
 //!
 //! A mutation uses the store's one connection, and [`AppLibrary::scan`] holds
 //! that connection's lock for the whole pass, so its progress callback must not
 //! call the store. Only [`AppLibrary::spawn_scan`] opens its own connection
 //! (contract section 17.5).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -69,6 +71,9 @@ pub struct AppLibrary {
     store: SidecarMetadata,
     watcher: WatchService,
     devices: DeviceInterface,
+    /// Roots whose watch reported them lost (`HoldRoot`). Their rows stay in
+    /// the index, and nothing under them is pruned, until they come back.
+    held: BTreeSet<RootId>,
 }
 
 /// A spawned scan whose completed rows are projected from sidecars before
@@ -167,7 +172,20 @@ impl AppLibrary {
             store,
             watcher: WatchService::with_source(ScanOptions::library_default(), Arc::clone(&source)),
             devices: DeviceInterface::with_source(source),
+            held: BTreeSet::new(),
         })
+    }
+
+    /// Read the roots file again. Another `AppLibrary` on the same database
+    /// (the window's, or the watch worker's) may have changed it.
+    pub fn reload_roots(&mut self) -> Result<(), LibraryError> {
+        self.library = Library::open(roots_file_path(&self.db_path))?;
+        Ok(())
+    }
+
+    /// Whether the root's watch reported it lost and it has not come back.
+    pub fn is_held(&self, id: &RootId) -> bool {
+        self.held.contains(id)
     }
 
     /// The application store, the query path for every assertion.
@@ -314,7 +332,21 @@ impl AppLibrary {
                 self.upsert_watch_path(&path)?;
                 Ok(None)
             }
-            WatchAction::MarkMissing { .. } | WatchAction::HoldRoot => Ok(None),
+            // Delete nothing (contract section 9): an absent file is hidden
+            // on read, and the next complete pass relinks or prunes its row.
+            // A file that came back before this ran is upserted.
+            WatchAction::MarkMissing { path } => {
+                if path.is_file() {
+                    self.upsert_watch_path(&path)?;
+                }
+                Ok(None)
+            }
+            // The root is offline. Its rows stay in the index as unavailable,
+            // and no rescan runs under it until `RootFound`.
+            WatchAction::HoldRoot => {
+                self.held.insert(event.root.clone());
+                Ok(None)
+            }
             WatchAction::Move { from, to } => {
                 let moved = self
                     .store
@@ -336,7 +368,9 @@ impl AppLibrary {
                 self.store
                     .with_index(|index| self.library.add_root(path, index))
                     .map_err(|e| e.to_string())?;
-                self.rescan_watch_root(&event.root).map(Some)
+                let report = self.rescan_watch_root(&event.root)?;
+                self.held.remove(&event.root);
+                Ok(Some(report))
             }
         }
     }

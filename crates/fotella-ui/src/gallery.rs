@@ -315,6 +315,8 @@ const SMALL_EDGE: u32 = 400;
 
 /// How often the window polls the library while something is running.
 const LIBRARY_POLL_EVERY: Duration = Duration::from_millis(150);
+/// How often an idle window asks the library for the watcher's changes.
+const LIBRARY_WATCH_EVERY: Duration = Duration::from_millis(500);
 /// How often a running output job is read again.
 const OUTPUT_POLL_EVERY: Duration = Duration::from_millis(100);
 /// How often a running scan's rows are adopted into the grid.
@@ -437,6 +439,10 @@ pub struct LibrarySnapshot {
     /// Startup lines shown in the same banner area, one each (for example a
     /// move a crash interrupted that recovery refused to finish).
     pub startup_notices: Vec<String>,
+    /// The folder watcher is running for at least one root (WI-11). While it
+    /// is, the window asks for a library tick on a timer even when nothing
+    /// is busy, so a change made outside Fotella is picked up.
+    pub watching: bool,
 }
 
 /// Operations owned by the application. The UI names user intent and renders
@@ -3884,6 +3890,16 @@ impl Gallery {
             self.say(error);
         }
         self.library_tick()
+    }
+
+    /// Whether the window asks for a library tick on a timer (WI-11): a
+    /// folder is watched and the frame tick is not already polling.
+    fn library_watch_ticking(&self) -> bool {
+        !self.library_polling()
+            && self
+                .library_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.watching)
     }
 
     /// Whether the window has to keep polling the library.
@@ -9300,6 +9316,12 @@ impl Gallery {
         {
             subs.push(window::frames().map(|_| Message::Frame));
         }
+        // WI-11: the frame tick runs only while the library is busy, so an
+        // idle library would never see the watcher's changes. A timer asks
+        // for a library tick while any folder is watched.
+        if self.library_watch_ticking() {
+            subs.push(Subscription::run(watch_ticks).map(|()| Message::LibraryTick));
+        }
         if self.resizing {
             subs.push(event::listen_with(|e, _, _| match e {
                 Event::Mouse(mouse::Event::CursorMoved { position }) => {
@@ -9313,6 +9335,25 @@ impl Gallery {
         }
         Subscription::batch(subs)
     }
+}
+
+/// One unit every [`LIBRARY_WATCH_EVERY`], from a plain thread: the default
+/// executor has no timer. The thread ends at the first tick after the
+/// subscription drops the stream.
+fn watch_ticks() -> impl iced::futures::Stream<Item = ()> {
+    let (tx, rx) = mpsc::unbounded();
+    let spawned = std::thread::Builder::new()
+        .name("fotella-watch-tick".into())
+        .spawn(move || loop {
+            std::thread::sleep(LIBRARY_WATCH_EVERY);
+            if tx.unbounded_send(()).is_err() {
+                break;
+            }
+        });
+    if let Err(error) = spawned {
+        eprintln!("library: the watch timer did not start: {error}");
+    }
+    rx
 }
 
 /// The grid's cells are positions in [`Gallery::shown`], not entry indices.
@@ -12875,6 +12916,30 @@ mod tests {
         library.set(2, &["a.png", "b.png", "c.png"], false);
         let _ = g.library_tick();
         assert!(!g.library_polling(), "an idle window asks for no frames");
+    }
+
+    #[test]
+    fn an_idle_watched_library_ticks_on_a_timer_and_a_busy_one_on_frames() {
+        let library = Arc::new(FakeLibrary::default());
+        let mut g = library_gallery(&library);
+        library.set(5, &["a.png", "b.png", "c.png"], false);
+        let _ = g.library_tick();
+        let _ = g.library_tick();
+        assert!(!g.library_polling());
+        assert!(!g.library_watch_ticking(), "nothing is watched");
+
+        library.0.lock().unwrap().watching = true;
+        library.0.lock().unwrap().revision = 6;
+        let _ = g.library_tick();
+        assert!(!g.library_polling(), "idle, so no frames");
+        assert!(g.library_watch_ticking(), "an idle watched library ticks on the timer");
+
+        // Busy: the frame tick polls, and the timer is not also asked for.
+        library.0.lock().unwrap().busy = true;
+        library.0.lock().unwrap().revision = 7;
+        let _ = g.library_tick();
+        assert!(g.library_polling());
+        assert!(!g.library_watch_ticking());
     }
 
     #[test]

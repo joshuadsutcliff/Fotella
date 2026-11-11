@@ -6,16 +6,17 @@
 //! projection after a scan, every import and every erase. A snapshot is rebuilt
 //! only when the revision moves.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use fotella_catalog::{
-    AddOutcome, CatalogIndex, DirectProtocol, Discovery, ImportJournal, ImportState, LibraryError,
-    LibraryScanReport, RootId, RootScanResult, RootStatus, ScanOptions, ScanProgress, ScanStop,
-    Scanner, ShootId, VolumeSource,
+    is_own_echo, AddOutcome, CatalogIndex, DirectProtocol, Discovery, ImportJournal, ImportState,
+    LibraryError, LibraryScanReport, RootId, RootScanResult, RootStatus, ScanOptions, ScanProgress,
+    ScanStop, Scanner, ShootId, VolumeSource, WatchEvent, WatchKind,
 };
 use fotella_ui::gallery::{
     Entry, Folder, ImportProgressView, ImportSourceView, IndexNotice, LibraryRootStatus,
@@ -82,6 +83,8 @@ struct State {
     open_requests: Option<OpenRequestSource>,
     /// When the request source was last read.
     last_request_poll: Option<std::time::Instant>,
+    /// The folder watcher's worker thread (WI-11), while a library is open.
+    watch: Option<WatchWorker>,
 }
 
 /// Reads and removes the files and folders second launches handed over.
@@ -89,6 +92,301 @@ pub type OpenRequestSource = Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
 
 /// The request source is read at most this often.
 const REQUEST_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Banner lines kept. The oldest go first.
+const MAX_NOTICES: usize = 32;
+
+/// Events the watch worker applies before it reports back, so a burst is
+/// shown in steps and a stop command is never far away.
+const WATCH_BATCH: usize = 256;
+
+/// How long the watch worker waits for an event before it reads its commands.
+const WATCH_WAIT: Duration = Duration::from_millis(100);
+
+/// What the controller asks of the watch worker.
+enum WatchCommand {
+    /// Read the roots file again, then (re)start this root's watch.
+    Watch(RootId),
+    /// Stop this root's watch.
+    Unwatch(RootId),
+    /// Apply this event as if the watcher had delivered it (test seam).
+    Inject(WatchEvent),
+    /// Stop every watch and end the thread.
+    Stop,
+}
+
+/// What the watch worker did since the controller last looked.
+#[derive(Debug, Default)]
+struct WatchDelta {
+    /// The index changed: the projection is stale.
+    changed: bool,
+    /// A root was lost or found: the roots and their status changed.
+    roots_changed: bool,
+    /// Lines for the banner area.
+    banners: Vec<String>,
+}
+
+/// What the watch worker has done since it started, for tests and the log.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WatchStats {
+    /// Events applied to the index.
+    pub applied: u64,
+    /// Events dropped as the echo of Fotella's own writes.
+    pub echoes: u64,
+    /// Root rescans run (overflow, a rename collision, a found root).
+    pub rescans: u64,
+    /// Roots whose watch was lost and has not come back.
+    pub offline: usize,
+    /// Roots being watched.
+    pub watching: usize,
+}
+
+#[derive(Default)]
+struct WatchShared {
+    delta: WatchDelta,
+    stats: WatchStats,
+}
+
+/// The folder watcher's worker thread (WI-11 change 2). It owns its own
+/// [`AppLibrary`], whose `WatchService` runs one watch per root, drains the
+/// events in bounded batches and applies each with
+/// [`AppLibrary::apply_watch_event`]. That call stats files, writes SQLite,
+/// parses sidecars and can rescan a whole root, so none of it runs on the
+/// window's thread or under the controller's lock. The controller reads the
+/// outcome on its snapshot tick.
+struct WatchWorker {
+    commands: mpsc::Sender<WatchCommand>,
+    shared: Arc<Mutex<WatchShared>>,
+    watched: BTreeSet<RootId>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl WatchWorker {
+    fn spawn(db_path: PathBuf, source: Arc<dyn VolumeSource>) -> WatchWorker {
+        let (commands, rx) = mpsc::channel();
+        let shared = Arc::new(Mutex::new(WatchShared::default()));
+        let thread = {
+            let shared = Arc::clone(&shared);
+            std::thread::Builder::new()
+                .name("fotella-watch".into())
+                .spawn(move || run_watch_worker(&db_path, source, &rx, &shared))
+        };
+        let thread = match thread {
+            Ok(thread) => Some(thread),
+            Err(error) => {
+                lock_shared(&shared).delta.banners.push(format!(
+                    "The folder watcher did not start: {error}. Changes made outside \
+                     Fotella show after a rescan."
+                ));
+                None
+            }
+        };
+        WatchWorker {
+            commands,
+            shared,
+            watched: BTreeSet::new(),
+            thread,
+        }
+    }
+
+    fn send(&self, command: WatchCommand) {
+        // A worker that ended has said why in its banner.
+        let _ = self.commands.send(command);
+    }
+
+    fn watch(&mut self, id: RootId) {
+        self.watched.insert(id.clone());
+        self.send(WatchCommand::Watch(id));
+    }
+
+    fn unwatch(&mut self, id: RootId) {
+        self.watched.remove(&id);
+        self.send(WatchCommand::Unwatch(id));
+    }
+
+    fn take(&self) -> WatchDelta {
+        std::mem::take(&mut lock_shared(&self.shared).delta)
+    }
+
+    fn stats(&self) -> WatchStats {
+        lock_shared(&self.shared).stats
+    }
+
+    /// Stop every watch. Does not wait for a thread stuck on a hung mount.
+    fn stop(&mut self) {
+        self.send(WatchCommand::Stop);
+        self.watched.clear();
+        self.thread.take();
+    }
+}
+
+impl Drop for WatchWorker {
+    fn drop(&mut self) {
+        self.send(WatchCommand::Stop);
+    }
+}
+
+fn lock_shared(shared: &Mutex<WatchShared>) -> std::sync::MutexGuard<'_, WatchShared> {
+    shared.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// The last component of the root's path, for a banner line.
+fn root_name(app: &AppLibrary, id: &RootId) -> String {
+    app.roots()
+        .iter()
+        .find(|root| &root.id == id)
+        .map(|root| {
+            root.path.file_name().map_or_else(
+                || root.path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+        })
+        .unwrap_or_else(|| id.to_string())
+}
+
+fn run_watch_worker(
+    db_path: &Path,
+    source: Arc<dyn VolumeSource>,
+    commands: &mpsc::Receiver<WatchCommand>,
+    shared: &Mutex<WatchShared>,
+) {
+    let mut app = match AppLibrary::open_with_source(db_path, source) {
+        Ok(app) => app,
+        Err(error) => {
+            lock_shared(shared).delta.banners.push(format!(
+                "The folder watcher did not start: {error}. Changes made outside Fotella show \
+                 after a rescan."
+            ));
+            return;
+        }
+    };
+    let mut watched: BTreeSet<RootId> = BTreeSet::new();
+    loop {
+        let mut batch = Vec::new();
+        loop {
+            match commands.try_recv() {
+                Ok(WatchCommand::Watch(id)) => {
+                    if let Err(error) = app.reload_roots() {
+                        lock_shared(shared)
+                            .delta
+                            .banners
+                            .push(format!("The folder watcher cannot read the folders: {error}"));
+                        continue;
+                    }
+                    // A watch already running may be on an old path (a
+                    // relocated or picked root): start it again.
+                    if app.watch_state(&id).is_some() {
+                        app.stop_watch(&id);
+                    }
+                    match app.start_watch(&id) {
+                        Ok(()) => {
+                            watched.insert(id);
+                        }
+                        Err(reason) => {
+                            let name = root_name(&app, &id);
+                            lock_shared(shared)
+                                .delta
+                                .banners
+                                .push(format!("Folder {name} is not watched: {reason}"));
+                        }
+                    }
+                }
+                Ok(WatchCommand::Unwatch(id)) => {
+                    app.stop_watch(&id);
+                    watched.remove(&id);
+                    let _ = app.reload_roots();
+                }
+                Ok(WatchCommand::Inject(event)) => batch.push(event),
+                Ok(WatchCommand::Stop) | Err(mpsc::TryRecvError::Disconnected) => return,
+                Err(mpsc::TryRecvError::Empty) => break,
+            }
+        }
+        if batch.is_empty() {
+            if let Some(event) = app.receive_watch_event(WATCH_WAIT) {
+                batch.push(event);
+            }
+        }
+        while batch.len() < WATCH_BATCH {
+            match app.receive_watch_event(Duration::ZERO) {
+                Some(event) => batch.push(event),
+                None => break,
+            }
+        }
+        let mut delta = WatchDelta::default();
+        let mut stats = WatchStats::default();
+        for event in &batch {
+            apply_watch(&mut app, event, &mut delta, &mut stats);
+        }
+        let mut out = lock_shared(shared);
+        out.delta.changed |= delta.changed;
+        out.delta.roots_changed |= delta.roots_changed;
+        out.delta.banners.extend(delta.banners);
+        out.stats.applied += stats.applied;
+        out.stats.echoes += stats.echoes;
+        out.stats.rescans += stats.rescans;
+        out.stats.watching = watched.len();
+        out.stats.offline = watched.iter().filter(|id| app.is_held(id)).count();
+    }
+}
+
+/// Apply one event on the worker's library (WI-11 changes 2 to 5). An echo of
+/// Fotella's own write is dropped. Sidecars, temporaries and staging files
+/// never arrive here: the catalog's `watch_admits` and
+/// `is_watch_ignored_path` drop them before an event is made.
+fn apply_watch(
+    app: &mut AppLibrary,
+    event: &WatchEvent,
+    delta: &mut WatchDelta,
+    stats: &mut WatchStats,
+) {
+    if is_own_echo(event) {
+        stats.echoes += 1;
+        return;
+    }
+    // A found root rewrites the roots file. Read it first, so a folder the
+    // window added or removed since the last command is not undone.
+    if matches!(event.kind, WatchKind::RootFound { .. }) {
+        if let Err(error) = app.reload_roots() {
+            delta
+                .banners
+                .push(format!("The folder watcher cannot read the folders: {error}"));
+            return;
+        }
+    }
+    let name = root_name(app, &event.root);
+    match app.apply_watch_event(event) {
+        Ok(report) => {
+            stats.applied += 1;
+            delta.changed = true;
+            if report.is_some() {
+                stats.rescans += 1;
+            }
+            match &event.kind {
+                WatchKind::Overflow => delta.banners.push(format!("Folder {name} was rescanned")),
+                WatchKind::RootLost => {
+                    delta.roots_changed = true;
+                    delta.banners.push(format!(
+                        "Folder {name} is offline. Its photos are kept in the library as \
+                         unavailable."
+                    ));
+                }
+                WatchKind::RootFound { .. } => {
+                    delta.roots_changed = true;
+                    delta
+                        .banners
+                        .push(format!("Folder {name} is back and was rescanned"));
+                }
+                _ => {}
+            }
+        }
+        Err(reason) => {
+            delta.changed = true;
+            delta
+                .banners
+                .push(format!("Folder {name}: a change could not be applied: {reason}"));
+        }
+    }
+}
 
 impl State {
     fn new(
@@ -120,6 +418,46 @@ impl State {
             startup_notices: Vec::new(),
             open_requests: None,
             last_request_poll: None,
+            watch: None,
+        }
+    }
+
+    /// Start the watch worker over `db_path` and watch every root, once a
+    /// library is open. A second call does nothing.
+    fn start_watching(&mut self, db_path: &Path, source: &Arc<dyn VolumeSource>) {
+        if self.watch.is_some() {
+            return;
+        }
+        let Some(app) = &self.app else { return };
+        let ids: Vec<RootId> = app.roots().iter().map(|root| root.id.clone()).collect();
+        let mut worker = WatchWorker::spawn(db_path.to_path_buf(), Arc::clone(source));
+        for id in ids {
+            worker.watch(id);
+        }
+        self.watch = Some(worker);
+    }
+
+    /// Take what the watch worker did since the last call: a change marks
+    /// the projection stale, a root it found or lost reloads the roots, and
+    /// its banner lines join the notices.
+    fn take_watch_feedback(&mut self) {
+        let Some(worker) = &self.watch else { return };
+        let delta = worker.take();
+        if delta.roots_changed {
+            if let Some(app) = self.app.as_mut() {
+                if let Err(error) = app.reload_roots() {
+                    self.status = format!("Cannot read the library folders: {error}");
+                }
+            }
+        }
+        if !delta.banners.is_empty() {
+            self.startup_notices.extend(delta.banners);
+            let over = self.startup_notices.len().saturating_sub(MAX_NOTICES);
+            self.startup_notices.drain(..over);
+        }
+        if delta.changed || delta.roots_changed {
+            self.stale = true;
+            self.bump();
         }
     }
 
@@ -200,6 +538,7 @@ impl LibraryController {
         // frame shows while the spawned scan catches up.
         {
             let mut state = controller.lock();
+            state.start_watching(&controller.db_path, &controller.source);
             let roots = state.root_paths();
             state.projection = read_projection(
                 &controller.db_path,
@@ -367,6 +706,7 @@ impl LibraryController {
                     Ok(app) => {
                         let kept = quarantined.first().cloned().unwrap_or_default();
                         state.app = Some(app);
+                        state.start_watching(&self.db_path, &self.source);
                         state.load_failure = None;
                         state.scan_wanted = true;
                         state.stale = true;
@@ -404,6 +744,9 @@ impl LibraryController {
 
     pub fn add_root_path(&self, path: impl AsRef<Path>) -> Result<AddOutcome, String> {
         let mut state = self.lock();
+        // A root the watch worker relocated is read before this changes the
+        // roots file, so the write does not undo it.
+        state.take_watch_feedback();
         state.quiesce();
         let unavailable = state.status.clone();
         let app = state.app.as_mut().ok_or(unavailable)?;
@@ -434,6 +777,17 @@ impl LibraryController {
                 )
             }
         };
+        // WI-11: watch the folder that joined, or start again on a moved one.
+        // A clone is watched once the user picks the surviving path.
+        let watched = match &outcome {
+            AddOutcome::Added(root)
+            | AddOutcome::AlreadyPresent(root)
+            | AddOutcome::Relocated { root, .. } => Some(root.id.clone()),
+            AddOutcome::Cloned { .. } => None,
+        };
+        if let (Some(id), Some(worker)) = (watched, state.watch.as_mut()) {
+            worker.watch(id);
+        }
         state.scan_wanted = true;
         state.stale = true;
         state.bump();
@@ -462,10 +816,16 @@ impl LibraryController {
     pub fn remove_root_id(&self, id: &str) -> Result<Vec<String>, String> {
         let id = RootId::parse(id).ok_or_else(|| "Invalid root id".to_owned())?;
         let mut state = self.lock();
+        // A root the watch worker relocated is read before this changes the
+        // roots file, so the write does not undo it.
+        state.take_watch_feedback();
         state.quiesce();
         let unavailable = state.status.clone();
         let app = state.app.as_mut().ok_or(unavailable)?;
         let removed = app.remove_root(&id).map_err(|error| error.to_string())?;
+        if let Some(worker) = state.watch.as_mut() {
+            worker.unwatch(id.clone());
+        }
         state.status = format!(
             "Removed the folder and {} index rows; the files were kept",
             removed.len()
@@ -479,11 +839,17 @@ impl LibraryController {
     pub fn pick_root_path(&self, id: &str, path: impl AsRef<Path>) -> Result<(), String> {
         let id = RootId::parse(id).ok_or_else(|| "Invalid root id".to_owned())?;
         let mut state = self.lock();
+        // A root the watch worker relocated is read before this changes the
+        // roots file, so the write does not undo it.
+        state.take_watch_feedback();
         state.quiesce();
         let unavailable = state.status.clone();
         let app = state.app.as_mut().ok_or(unavailable)?;
         app.pick_root(&id, path)
             .map_err(|error| error.to_string())?;
+        if let Some(worker) = state.watch.as_mut() {
+            worker.watch(id.clone());
+        }
         state.scan_wanted = true;
         state.stale = true;
         state.status = "Selected the surviving clone path".into();
@@ -523,6 +889,34 @@ impl LibraryController {
         if let Some(scan) = state.walking.take() {
             scan.abandon();
         }
+        if let Some(mut worker) = state.watch.take() {
+            worker.stop();
+        }
+    }
+
+    /// What the folder watcher has done so far. Test seam.
+    #[doc(hidden)]
+    pub fn watch_stats(&self) -> WatchStats {
+        self.lock()
+            .watch
+            .as_ref()
+            .map(WatchWorker::stats)
+            .unwrap_or_default()
+    }
+
+    /// Hand the watch worker `kind` for the root `id` as if the watcher had
+    /// reported it, for a case no test can make the OS produce on demand
+    /// (an event queue overflow). Test seam.
+    #[doc(hidden)]
+    pub fn inject_watch_event(&self, id: &str, kind: WatchKind) -> Result<(), String> {
+        let root = RootId::parse(id).ok_or_else(|| "Invalid root id".to_owned())?;
+        let state = self.lock();
+        let worker = state
+            .watch
+            .as_ref()
+            .ok_or_else(|| "No folder watcher is running".to_owned())?;
+        worker.send(WatchCommand::Inject(WatchEvent { root, kind }));
+        Ok(())
     }
 
     /// Synchronous acceptance seam for one mounted-volume folder.
@@ -566,6 +960,7 @@ impl LibraryController {
 
     /// Collect what finished since the last call and start the next read.
     fn refresh(&self, state: &mut State) {
+        state.take_watch_feedback();
         if let Some(scan) = state.walking.as_ref() {
             let mut latest = None;
             while let Some(progress) = scan.try_progress() {
@@ -726,6 +1121,10 @@ impl LibraryController {
             status: state.status.clone(),
             index_notice: state.index_notice.clone(),
             startup_notices: state.startup_notices.clone(),
+            watching: state
+                .watch
+                .as_ref()
+                .is_some_and(|worker| !worker.watched.is_empty()),
         }
     }
 }
