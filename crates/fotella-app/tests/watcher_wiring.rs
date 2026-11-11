@@ -4,6 +4,17 @@
 //! first scan settle, then changes the tree from outside and polls the
 //! controller's snapshot as the window does, with a deadline. The watch
 //! worker, not a rescan the test asks for, must bring the change in.
+//!
+//! Host precondition on macOS: the folder that holds this test binary must
+//! stay small. When `target/<profile>/deps` holds about 160,000 entries, as a
+//! long-lived target folder does after many builds, `fseventsd` registers and
+//! serves this process slowly. Each `FSEventStreamStart` then waits 0.2 to 0.6
+//! seconds in its registration call, and an outside change can miss the 5
+//! second deadline. The same binary passes from a small folder. The cause is
+//! the host, not the watcher, so the deadline stays. Each deadline message
+//! prints the entry count of that folder (`exe_folder_entries`), so a failure
+//! of this kind names itself. Prune the target folder (`cargo clean`) and run
+//! again. Found by lane F2 on 2026-11-11.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -121,11 +132,12 @@ impl Lib {
             assert!(
                 Instant::now() < deadline,
                 "{what}: not seen within {limit:?}. Shown {:?}, status {:?}, notices {:?}, \
-                 watch {:?}",
+                 watch {:?}, {}",
                 shown(&snapshot),
                 snapshot.status,
                 snapshot.startup_notices,
-                self.ui.watch_stats()
+                self.ui.watch_stats(),
+                exe_folder_entries()
             );
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -159,6 +171,23 @@ impl Lib {
     fn cleanup(self) {
         self.ui.shutdown();
         let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// The entry count of the folder that holds this test binary, for a deadline
+/// message. See the host precondition at the top of this file.
+fn exe_folder_entries() -> String {
+    let folder = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    match folder.map(|f| std::fs::read_dir(&f).map(|entries| (f, entries.count()))) {
+        Some(Ok((folder, count))) => format!(
+            "test binary folder {} holds {count} entries (a deadline miss with a count \
+             near 160000 is the host precondition, not the watcher)",
+            folder.display()
+        ),
+        Some(Err(error)) => format!("test binary folder not counted: {error}"),
+        None => "test binary folder not found".to_string(),
     }
 }
 
@@ -304,8 +333,9 @@ fn own_writes_do_not_echo() {
     while lib.ui.watch_stats().echoes == before.echoes {
         assert!(
             Instant::now() < deadline,
-            "no echo was recognised: {:?}",
-            lib.ui.watch_stats()
+            "no echo was recognised: {:?}, {}",
+            lib.ui.watch_stats(),
+            exe_folder_entries()
         );
         lib.ui.snapshot();
         std::thread::sleep(Duration::from_millis(20));
@@ -331,8 +361,9 @@ fn own_writes_do_not_echo() {
     while lib.ui.watch_stats().applied == after.applied {
         assert!(
             Instant::now() < deadline,
-            "the outside change was taken for an echo: {:?}",
-            lib.ui.watch_stats()
+            "the outside change was taken for an echo: {:?}, {}",
+            lib.ui.watch_stats(),
+            exe_folder_entries()
         );
         lib.ui.snapshot();
         std::thread::sleep(Duration::from_millis(20));
