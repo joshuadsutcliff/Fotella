@@ -183,12 +183,17 @@ pub fn migrate_state_file(
         );
         // A temporary file a killed run left behind is replaced.
         std::fs::copy(old, &tmp)?;
-        // A write handle: Windows FlushFileBuffers refuses a read-only one
-        // with os error 5, which failed every migration there.
+        // Windows FlushFileBuffers refuses a read-only handle with os error 5,
+        // which failed every migration there, so Windows opens for write.
+        // Unix keeps a read handle: fsync accepts one, and `fs::copy` carries
+        // a read-only source's mode to the copy, which a write open refuses.
+        #[cfg(windows)]
         std::fs::OpenOptions::new()
             .write(true)
             .open(&tmp)?
             .sync_all()?;
+        #[cfg(not(windows))]
+        std::fs::File::open(&tmp)?.sync_all()?;
         seam(MigrationStep::Copied)?;
         if file_hash(&tmp)? != file_hash(old)? {
             let _ = std::fs::remove_file(&tmp);
@@ -226,6 +231,25 @@ pub fn migrate_state_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A read-only state file still moves. `fs::copy` carries its mode to
+    /// the temporary copy, so the flush must not need a write handle here.
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_state_file_still_moves() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("fotella-state-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let old = dir.join("cache").join("book.ini");
+        let new = dir.join("settings").join("book.ini");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, b"book").unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let got = migrate_state_file(&old, &new, 100, &mut |_| Ok(())).unwrap();
+        assert_eq!(got, Migration::Moved);
+        assert_eq!(std::fs::read(&new).unwrap(), b"book");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn env() -> Env {
         Env {
