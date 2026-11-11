@@ -541,19 +541,25 @@ fn main() -> Result<()> {
         .map_err(|error| anyhow::anyhow!(error))?;
     // RAW photos decode once each in the isolated worker, under the same
     // governor, and that one decode feeds the thumbnail, preview and export.
+    // WI-34: startup asks the worker for its version. A missing or
+    // different worker turns RAW support off with the reason: the library
+    // shows a persistent notice and every RAW row says why. The app still
+    // starts. An app-only developer build (`cargo build -p fotella-app`)
+    // has no worker. scripts/build-app.sh builds and places it.
     let worker = raw::worker_path();
-    if worker.is_file() {
-        println!("RAW worker: {}", worker.display());
-    } else {
-        // An app-only developer build (`cargo build -p fotella-app`) has no
-        // worker; scripts/build-app.sh builds and places it.
-        eprintln!(
-            "warning: RAW support unavailable: fotella-raw-worker not found at {}; build with \
-             scripts/build-app.sh",
-            worker.display()
-        );
-    }
-    let raw_sources = Arc::new(raw::RawSources::new(worker, memory_governor.clone()));
+    let raw_off = match raw::handshake(&worker, raw::HANDSHAKE_TIMEOUT) {
+        Ok(()) => {
+            println!("RAW worker: {}", worker.display());
+            None
+        }
+        Err(why) => {
+            eprintln!("warning: {}: {why}", raw::RAW_UNAVAILABLE);
+            Some(why)
+        }
+    };
+    let raw_sources = Arc::new(
+        raw::RawSources::new(worker, memory_governor.clone()).with_unavailable(raw_off),
+    );
     let loader = Arc::new(
         ThumbLoader::open_with_governor(&thumbs_dir, THUMB_EDGE, memory_governor.clone())
             .with_context(|| format!("cannot open thumbnail cache {}", thumbs_dir.display()))?

@@ -189,8 +189,88 @@ type Slot = Arc<Mutex<Option<Arc<RawShared>>>>;
 
 /// The application's RAW decodes: the isolated decoder under the one
 /// governor, and the few decodes the routes are sharing.
+/// The start of the library notice and of every RAW row's reason when the
+/// worker failed its startup handshake (WI-34).
+pub const RAW_UNAVAILABLE: &str = "RAW support unavailable";
+
+/// How long startup waits for the worker's version answer.
+pub const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Compare the worker's answer to `version` with the line this build
+/// expects. Pure, so every platform tests the mismatch without a worker.
+pub fn compare_handshake(answer: &str) -> Result<(), String> {
+    let got = answer.trim();
+    let want = fotella_image::RAW_WORKER_HANDSHAKE;
+    if got == want {
+        Ok(())
+    } else if got.is_empty() {
+        Err("the RAW worker gave no version answer".into())
+    } else {
+        Err(format!(
+            "the RAW worker is a different version: it answered \"{got}\", this Fotella expects \"{want}\""
+        ))
+    }
+}
+
+/// Ask `worker` for its version and compare the answer. A missing file, a
+/// worker that refuses the `version` command (one built before the
+/// handshake), a hang past `timeout` and a different version each return
+/// the reason in words.
+pub fn handshake(worker: &Path, timeout: std::time::Duration) -> Result<(), String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    if !worker.is_file() {
+        return Err(format!(
+            "fotella-raw-worker not found at {}",
+            worker.display()
+        ));
+    }
+    let mut child = Command::new(worker)
+        .arg("version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot start the RAW worker {}: {e}", worker.display()))?;
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "the RAW worker did not answer the version handshake within {} ms",
+                    timeout.as_millis()
+                ));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(e) => return Err(format!("cannot wait for the RAW worker: {e}")),
+        }
+    };
+    let read = |pipe: Option<&mut dyn Read>| {
+        let mut text = String::new();
+        if let Some(p) = pipe {
+            let _ = p.read_to_string(&mut text);
+        }
+        text
+    };
+    let out = read(child.stdout.as_mut().map(|p| p as &mut dyn Read));
+    if !status.success() {
+        let err = read(child.stderr.as_mut().map(|p| p as &mut dyn Read));
+        return Err(format!(
+            "the RAW worker refused the version handshake ({status}): {}. It is older than this Fotella",
+            err.trim()
+        ));
+    }
+    compare_handshake(&out)
+}
+
 pub struct RawSources {
     worker: PathBuf,
+    /// Why RAW support is off, from the startup handshake. Every RAW
+    /// decode then refuses with it.
+    unavailable: Option<String>,
     decoder: IsolatedRawDecoder,
     governor: MemoryGovernor,
     slots: Mutex<Slots>,
@@ -208,6 +288,7 @@ impl RawSources {
     pub fn new(worker: PathBuf, governor: MemoryGovernor) -> RawSources {
         RawSources {
             worker: worker.clone(),
+            unavailable: None,
             decoder: IsolatedRawDecoder::with_governor(
                 worker,
                 WorkerLimits::default(),
@@ -215,6 +296,31 @@ impl RawSources {
             ),
             governor,
             slots: Mutex::default(),
+        }
+    }
+
+    /// Turn RAW support off with `reason`, the startup handshake's
+    /// failure. Every RAW decode then refuses with the notice.
+    pub fn with_unavailable(mut self, reason: Option<String>) -> RawSources {
+        self.unavailable = reason;
+        self
+    }
+
+    /// `RAW support unavailable: <reason>`, when the handshake failed.
+    pub fn unavailable(&self) -> Option<String> {
+        self.unavailable
+            .as_ref()
+            .map(|r| format!("{RAW_UNAVAILABLE}: {r}"))
+    }
+
+    /// The refusal for `path` when RAW support is off.
+    fn refuse(&self, path: &Path) -> Result<(), RawDecodeError> {
+        match self.unavailable() {
+            Some(message) => Err(RawDecodeError::Decode {
+                path: path.to_path_buf(),
+                message,
+            }),
+            None => Ok(()),
         }
     }
 
@@ -236,6 +342,9 @@ impl RawSources {
     /// The photo's shared decode, decoding it in the worker only when no kept
     /// decode matches the file's modification time and length.
     pub fn shared(&self, path: &Path) -> Result<Arc<RawShared>, String> {
+        if let Some(why) = self.unavailable() {
+            return Err(why);
+        }
         let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let stat = (meta.modified().ok(), meta.len());
         let slot = {
@@ -287,6 +396,7 @@ impl RawSources {
     /// calls this once per photo before it asks for its permit, so no worker
     /// runs on the application governor while the permit holds memory.
     pub fn output_probe(&self, path: &Path) -> Result<RawOutputProbe, RawDecodeError> {
+        self.refuse(path)?;
         let attempt = || self.decoder.decode_source(path);
         let (source, report) = match attempt() {
             // A refusal waits once for the jobs in flight, as `shared` does.
@@ -329,6 +439,7 @@ impl RawSources {
         path: &Path,
         governor: &MemoryGovernor,
     ) -> Result<Arc<RawShared>, RawDecodeError> {
+        self.refuse(path)?;
         let meta = std::fs::metadata(path).map_err(|source| RawDecodeError::Io {
             path: path.to_path_buf(),
             source,
@@ -434,6 +545,59 @@ mod tests {
 
     use crate::edits::SidecarEdits;
     use crate::thumbs::ThumbLoader;
+
+    /// WI-34 acceptance: a missing worker fails the handshake, the loader
+    /// carries one persistent notice, every RAW row refuses with it, and a
+    /// JPEG row is not touched.
+    #[test]
+    fn missing_worker_shows_notice_and_raw_rows_say_why() {
+        use fotella_ui::loader::Loader;
+        let dir = std::env::temp_dir().join(format!("fotella-wi34-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("no-worker");
+        let why = handshake(&missing, HANDSHAKE_TIMEOUT).expect_err("no worker, no handshake");
+        assert!(why.contains("not found"), "{why}");
+        let governor = MemoryGovernor::new(64 << 20).unwrap();
+        let raw = Arc::new(RawSources::new(missing, governor.clone()).with_unavailable(Some(why.clone())));
+        let loader = ThumbLoader::open_with_governor(&dir.join("thumbs"), 64, governor)
+            .unwrap()
+            .with_raw(raw.clone());
+        let notice = format!("{RAW_UNAVAILABLE}: {why}");
+        assert_eq!(loader.notices(), vec![notice.clone()]);
+        for name in ["a.CR2", "b.nef", "c.dng", "d.ARW"] {
+            let p = dir.join(name);
+            std::fs::write(&p, b"not a real raw").unwrap();
+            assert_eq!(loader.refusal(&p), Some(notice.clone()), "{name}");
+            let err = loader.load(&p, 64).expect_err("a refused RAW does not decode");
+            assert!(err.contains(RAW_UNAVAILABLE), "{err}");
+            let err = raw.output_probe(&p).expect_err("print refuses too").to_string();
+            assert!(err.contains(RAW_UNAVAILABLE), "{err}");
+        }
+        assert_eq!(loader.refusal(&dir.join("e.jpg")), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn raw_handshake_compare_matches_only_this_build() {
+        assert_eq!(compare_handshake(fotella_image::RAW_WORKER_HANDSHAKE), Ok(()));
+        assert_eq!(
+            compare_handshake(&format!("{}\n", fotella_image::RAW_WORKER_HANDSHAKE)),
+            Ok(())
+        );
+        let other = compare_handshake("fotella-raw-worker 0.9.0 protocol 1").unwrap_err();
+        assert!(other.contains("different version"), "{other}");
+        assert!(compare_handshake("").unwrap_err().contains("no version answer"));
+    }
+
+    /// A worker older than the handshake answers `version` with its usage
+    /// error. `false` stands in for it: it exits non-zero with no answer.
+    #[cfg(unix)]
+    #[test]
+    fn raw_handshake_refused_by_an_old_worker() {
+        let why = handshake(Path::new("/usr/bin/false"), HANDSHAKE_TIMEOUT).unwrap_err();
+        assert!(why.contains("refused the version handshake"), "{why}");
+    }
 
     /// The corpus variable, in the `FOTELLA_RAW_*` family the real-file
     /// tests use, and where the corpus lives on the build machine.

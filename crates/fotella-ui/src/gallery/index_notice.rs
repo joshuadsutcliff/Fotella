@@ -47,9 +47,14 @@ impl Gallery {
     pub(super) fn view_with_index_notice(&self) -> Element<'_, Message> {
         let snapshot = self.library_snapshot.as_ref();
         let notice = snapshot.and_then(|s| s.index_notice.clone());
-        let startup: Vec<String> = snapshot
-            .map(|s| s.startup_notices.clone())
-            .unwrap_or_default();
+        // The loader's persistent notices (WI-34, RAW support unavailable)
+        // come first, then the library's own startup lines.
+        let mut startup: Vec<String> = self.config.loader.notices();
+        startup.extend(
+            snapshot
+                .map(|s| s.startup_notices.clone())
+                .unwrap_or_default(),
+        );
         let Some(notice) = notice else {
             if startup.is_empty() {
                 return self.view();

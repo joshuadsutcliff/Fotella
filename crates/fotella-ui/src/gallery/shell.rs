@@ -1320,6 +1320,8 @@ impl Gallery {
             self.folders[self.folder_of[i]].name,
             file_name(&self.config.entries[i].path)
         )];
+        // WI-34: a photo the loader refuses outright says why on its row.
+        parts.extend(self.config.loader.refusal(&self.config.entries[i].path));
         if let Some((_, f)) = self.facts.as_ref().filter(|(f, _)| *f == i) {
             parts.extend(f.modified.map(|m| date_label(Some(m))));
             parts.extend(f.info.dimensions.map(|(w, h)| format!("{w}x{h} pixels")));

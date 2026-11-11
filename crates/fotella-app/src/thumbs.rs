@@ -255,6 +255,24 @@ impl Loader for ThumbLoader {
         Some(status(&self.lock()))
     }
 
+    /// WI-34: a RAW file cannot be opened when the worker failed its
+    /// startup handshake, and the row says why.
+    fn refusal(&self, path: &Path) -> Option<String> {
+        if !is_raw(path) {
+            return None;
+        }
+        self.raw.as_ref().and_then(|raw| raw.unavailable())
+    }
+
+    /// WI-34: the persistent `RAW support unavailable: <reason>` notice.
+    fn notices(&self) -> Vec<String> {
+        self.raw
+            .as_ref()
+            .and_then(|raw| raw.unavailable())
+            .into_iter()
+            .collect()
+    }
+
     /// Flush, then reopen the same directory with the new ceiling. Opening
     /// evicts least recently used thumbnails until the pack fits, and the old
     /// handle is dropped only once the new one is open, so a failed reopen

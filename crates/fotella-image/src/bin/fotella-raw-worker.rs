@@ -10,6 +10,9 @@
 //! status (a panic is 101, an abort is a signal) is a crash from the parent's
 //! point of view.
 //!
+//! `fotella-raw-worker version` prints [`fotella_image::RAW_WORKER_HANDSHAKE`]
+//! and exits 0. The app asks for it at startup.
+//!
 //! The `probe` subcommands let tests prove containment against the real worker
 //! executable and measure rawler's pixel-free metadata path. They are inert
 //! unless `FOTELLA_RAW_WORKER_PROBES=1` is set.
@@ -251,7 +254,14 @@ fn main() -> ExitCode {
             decode_managed(&args[1], &args[2], max_samples)
         }
         Some("probe") => probe(&args[1..]),
-        _ => fail("usage: fotella-raw-worker decode|decode-managed <src> <out> <max_samples>"),
+        // WI-34: the app's startup handshake.
+        Some("version") if args.len() == 1 => {
+            println!("{}", fotella_image::RAW_WORKER_HANDSHAKE);
+            ExitCode::SUCCESS
+        }
+        _ => fail(
+            "usage: fotella-raw-worker decode|decode-managed <src> <out> <max_samples>, or version",
+        ),
     };
     // The example opts in. Ordinary worker protocols and stderr remain unchanged.
     if std::env::var("FOTELLA_RAW_WORKER_REPORT_RSS").as_deref() == Ok("1") {
