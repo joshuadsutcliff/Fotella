@@ -1,0 +1,130 @@
+//! WI-24: the toolbar date filter in the gallery. The pure range tests sit
+//! in `gallery::date_filter::tests`.
+
+use super::*;
+use crate::gallery::date_view::{read_capture_days, DateMsg};
+use crate::metadata::{CaptureDate, CaptureSource, MetaField};
+
+/// A store with dates: `a.png` has an override on 2024-01-01 over EXIF in
+/// another month, `b.png` has EXIF 2024-01-05, `c.png` has no date. Only
+/// `a.png` is starred.
+struct DatedMeta;
+
+impl MetadataStore for DatedMeta {
+    fn load(&self, photo: &std::path::Path) -> Result<PhotoMeta, String> {
+        let capture = match photo.to_str() {
+            Some("a.png") => Some(CaptureDate {
+                value: "2024-01-01T09:00:00".into(),
+                source: CaptureSource::Fotella,
+            }),
+            Some("b.png") => Some(CaptureDate {
+                value: "2024-01-05T10:00:00".into(),
+                source: CaptureSource::Exif,
+            }),
+            _ => None,
+        };
+        Ok(PhotoMeta {
+            star: photo.to_str() == Some("a.png"),
+            capture,
+            ..PhotoMeta::default()
+        })
+    }
+    fn save(&self, _: &std::path::Path, _: MetaField, _: &PhotoMeta) -> Result<(), String> {
+        Ok(())
+    }
+    fn matching(&self, filter: MetaFilter) -> Result<Option<Vec<PathBuf>>, String> {
+        Ok(Some(
+            ["a.png", "b.png", "c.png"]
+                .iter()
+                .map(PathBuf::from)
+                .filter(|p| filter.admits(&self.load(p).unwrap()))
+                .collect(),
+        ))
+    }
+    fn capture_months(&self) -> Result<Option<Vec<(PathBuf, Option<String>)>>, String> {
+        // The month index holds the photo's EXIF month, which the override
+        // replaced; the day must come from the effective date.
+        Ok(Some(vec![
+            ("a.png".into(), Some("2023-12".into())),
+            ("b.png".into(), Some("2024-01".into())),
+            ("c.png".into(), None),
+        ]))
+    }
+}
+
+fn dated_gallery() -> Gallery {
+    let store: Arc<dyn EditStore> = Arc::new(Memory(Default::default()));
+    let mut config = three_photos(store);
+    config.metadata = Arc::new(DatedMeta);
+    let mut g = Gallery::new(config).0;
+    let days = read_capture_days(&DatedMeta).unwrap().unwrap();
+    let _ = g.update(Message::Date(DateMsg::Loaded(days)));
+    g
+}
+
+fn names(g: &Gallery) -> Vec<String> {
+    g.shown
+        .iter()
+        .map(|&i| file_name(&g.config.entries[i].path))
+        .collect()
+}
+
+fn day(s: &str) -> i64 {
+    crate::gallery::date_filter::capture_day(s).unwrap()
+}
+
+#[test]
+fn date_filter_uses_effective_capture_date() {
+    let days: std::collections::HashMap<_, _> =
+        read_capture_days(&DatedMeta).unwrap().unwrap().into_iter().collect();
+    assert_eq!(days[&PathBuf::from("a.png")], Some(day("2024-01-01")), "the override wins");
+    assert_eq!(days[&PathBuf::from("b.png")], Some(day("2024-01-05")));
+    assert_eq!(days[&PathBuf::from("c.png")], None);
+    // A store with no dates gives none, and the slider stays off.
+    assert_eq!(read_capture_days(&crate::metadata::NoMetadata).unwrap(), None);
+}
+
+#[test]
+fn date_filter_spans_the_library_and_hides_undated() {
+    let mut g = dated_gallery();
+    let span = g.date.span.unwrap();
+    assert_eq!((span.first, span.last), (day("2024-01-01"), day("2024-01-05")));
+    assert_eq!(names(&g), ["a.png", "b.png", "c.png"], "no filter shows all");
+    let _ = g.update(Message::Date(DateMsg::To(day("2024-01-04"))));
+    assert_eq!(names(&g), ["a.png"]);
+    let banner = g.date_banner().unwrap();
+    assert!(banner.contains("2024-01-01 to 2024-01-04"), "{banner}");
+    assert!(banner.contains("1 photo has no date"), "{banner}");
+    let _ = g.update(Message::Date(DateMsg::To(day("2024-01-05"))));
+    assert_eq!(names(&g), ["a.png", "b.png"], "the boundary day is in");
+}
+
+#[test]
+fn date_filter_composes_with_star_and_search() {
+    let mut g = dated_gallery();
+    let _ = g.update(Message::Date(DateMsg::From(day("2024-01-01"))));
+    assert_eq!(names(&g), ["a.png", "b.png"]);
+    let _ = g.update(Message::Search("b".into()));
+    assert_eq!(names(&g), ["b.png"], "date AND search");
+    let _ = g.update(Message::Search(String::new()));
+    let _ = g.update(Message::StarredOnly(true));
+    assert_eq!(names(&g), ["a.png"], "date AND star");
+    let _ = g.update(Message::Date(DateMsg::From(day("2024-01-02"))));
+    assert!(names(&g).is_empty(), "nothing is both starred and in range");
+}
+
+#[test]
+fn date_filter_reset() {
+    let mut g = dated_gallery();
+    let _ = g.update(Message::Date(DateMsg::From(day("2024-01-03"))));
+    assert_eq!(names(&g), ["b.png"]);
+    // Esc in the library resets it.
+    let _ = g.update(press(Key::Named(Named::Escape), false));
+    assert_eq!(g.date.filter, None);
+    assert_eq!(names(&g), ["a.png", "b.png", "c.png"]);
+    assert_eq!(g.date_banner(), None);
+    // The double-click and the status line's button send Reset.
+    let _ = g.update(Message::Date(DateMsg::From(day("2024-01-03"))));
+    let _ = g.update(Message::Date(DateMsg::Reset));
+    assert_eq!(names(&g).len(), 3);
+}

@@ -156,6 +156,33 @@ pub trait MetadataStore: Send + Sync + 'static {
     fn capture_months(&self) -> Result<Option<Vec<(PathBuf, Option<String>)>>, String> {
         Ok(None)
     }
+    /// Every indexed photo, hidden included, with its effective capture date
+    /// (override, then EXIF, then file time) in the canonical
+    /// `YYYY-MM-DDTHH:MM:SS` form, or `None` when it has no date (WI-24).
+    /// The toolbar date filter reads only the `YYYY-MM-DD` prefix. `None`
+    /// means the store keeps no dates, and the filter is off.
+    ///
+    /// The default asks [`MetadataStore::capture_months`] for the photos
+    /// and [`MetadataStore::load`] for each dated photo's full date, so a
+    /// store that keeps months gives days too. A store with an index may
+    /// answer in one query.
+    #[allow(clippy::type_complexity)]
+    fn capture_days(&self) -> Result<Option<Vec<(PathBuf, Option<String>)>>, String> {
+        let Some(months) = self.capture_months()? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            months
+                .into_iter()
+                .map(|(photo, month)| {
+                    let day = month
+                        .and_then(|_| self.load(&photo).ok()?.capture)
+                        .map(|c| c.value);
+                    (photo, day)
+                })
+                .collect(),
+        ))
+    }
 
     fn albums(&self) -> Result<Vec<AlbumInfo>, String> {
         Ok(Vec::new())

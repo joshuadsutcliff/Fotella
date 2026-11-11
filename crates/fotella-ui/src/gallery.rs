@@ -98,6 +98,9 @@ mod civil;
 mod clipboard;
 mod commands;
 mod compare;
+mod date_filter;
+mod date_view;
+pub(crate) use date_view::DateMsg;
 mod desk;
 pub use desk::TRASH_UNDO_JOURNAL;
 mod edit_screen;
@@ -2977,6 +2980,8 @@ enum Message {
     Import(ImportMsg),
     /// The rail's folder view, tree or flat (WI-23).
     Tree(TreeMsg),
+    /// The toolbar date filter (WI-24).
+    Date(DateMsg),
     LibraryErase(String),
     /// File > Import Picasa Library...: pick a `db3` folder, then preview.
     PicasaImportPick,
@@ -3321,6 +3326,8 @@ struct Gallery {
     import: import_panel::ImportState,
     /// The rail's folder view: tree or flat, and the tree's expansion.
     tree: tree_view::TreeState,
+    /// The toolbar date filter: each photo's capture day and the range.
+    date: date_view::DateState,
     /// The Picasa import panel: the report, and whether it is applied.
     pub(crate) picasa_import: Option<(crate::metadata::PicasaImportReport, bool)>,
     /// Whether the render job keeps a copy of its stage image. Only
@@ -3655,6 +3662,10 @@ impl Gallery {
                 session.as_ref().and_then(|s| s.import_pattern.as_deref()),
             ),
             picasa_import: None,
+            date: date_view::DateState {
+                off: Some(date_view::DATES_LOADING),
+                ..Default::default()
+            },
             tree: session.as_ref().map_or_else(Default::default, |s| {
                 tree_view::TreeState::restored(s.folder_view_tree, &s.expanded_folders)
             }),
@@ -3823,7 +3834,7 @@ impl Gallery {
         let scale = window::latest()
             .and_then(window::scale_factor)
             .map(Message::ScaleFactor);
-        let turns = g.read_rotations(paths.to_vec());
+        let turns = Task::batch([g.read_rotations(paths.to_vec()), g.read_dates()]);
         let library = if g.config.library.is_some() {
             Task::done(Message::LibraryTick)
         } else {
@@ -4032,7 +4043,7 @@ impl Gallery {
         self.refilter();
         let _ = self.apply_meta_filter();
         self.request_visible();
-        self.read_rotations(unread)
+        Task::batch([self.read_rotations(unread), self.read_dates()])
     }
 
     /// One poll of the library: start what is owed, adopt what arrived, and
@@ -4751,6 +4762,7 @@ impl Gallery {
                 !self.trashed[i]
                     && self.admitted[i]
                     && self.tree_admits(i)
+                    && self.date_admits(i)
                     && (self.show_small || !self.too_small(&e.path))
                     && (!self.dupes_only
                         || self.dupes.as_ref().is_some_and(|d| d.contains(&e.path)))
@@ -4983,6 +4995,7 @@ impl Gallery {
             Message::LibraryCancelImport => self.library_op(|surface| surface.cancel_import()),
             Message::Import(msg) => self.import_update(msg),
             Message::Tree(msg) => self.tree_update(msg),
+            Message::Date(msg) => self.date_update(msg),
             // Reached only from the erase confirmation (WI-16 point 5).
             Message::LibraryErase(shoot) => {
                 self.import.erase_ask = None;
@@ -9198,6 +9211,10 @@ impl Gallery {
                 Task::none()
             }
             (Named::Escape, true) => self.close(),
+            // WI-24: Esc with no menu open resets an active date filter.
+            (Named::Escape, false) if self.menu.is_none() && self.date.filter.is_some() => {
+                self.date_update(DateMsg::Reset)
+            }
             (Named::Escape, false) => {
                 self.menu = None;
                 Task::none()
@@ -19222,4 +19239,5 @@ mod tests {
     // filter selects them by module path.
     mod import;
     mod folder_tree;
+    mod date_filter;
 }

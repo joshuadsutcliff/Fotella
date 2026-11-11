@@ -1139,11 +1139,14 @@ impl Gallery {
                 self.icon_button(Glyph::People, None, NO_PEOPLE),
                 self.text_tool("\u{25a4}", "Movies", None, "Movies are not supported yet"),
                 self.icon_button(Glyph::Places, None, NO_PLACES),
-                self.hint(
-                    off_slider(0.0, m.icon * 5.5, m),
-                    "Date filter: no photo dates are read yet, so there is nothing to filter by",
-                    Position::Bottom
-                ),
+                match self.date_slider(m.icon * 5.5) {
+                    Some((slider, tip)) => self.hint(slider, tip, Position::Bottom),
+                    None => self.hint(
+                        off_slider(0.0, m.icon * 5.5, m),
+                        self.date.off.unwrap_or(super::date_view::NO_DATED_PHOTOS),
+                        Position::Bottom,
+                    ),
+                },
             ]
             .spacing(m.hairline)
             .align_y(Alignment::Center),
@@ -1382,6 +1385,24 @@ impl Gallery {
                             .padding([m.pad * 0.25, m.pad])
                             .style(theme::raised)
                             .on_press(Message::ShowAll),
+                    ]
+                    .spacing(m.pad * 2.0)
+                    .align_y(Alignment::Center),
+                )
+                .padding([m.pad * 0.5, m.gutter])
+                .width(Length::Fill)
+                .style(theme::fill(theme::tokens().toolbar)),
+            );
+        }
+        if let Some(banner) = self.date_banner() {
+            area = area.push(
+                container(
+                    row![
+                        text(banner).size(m.text.body),
+                        button(text("Show all dates").size(m.text.body))
+                            .padding([m.pad * 0.25, m.pad])
+                            .style(theme::raised)
+                            .on_press(Message::Date(super::DateMsg::Reset)),
                     ]
                     .spacing(m.pad * 2.0)
                     .align_y(Alignment::Center),
