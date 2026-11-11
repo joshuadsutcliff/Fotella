@@ -220,6 +220,10 @@ const EFFECTS: [(&str, Effect); 12] = [
 ];
 
 /// The Tint effect's colour choices, the legacy app's sepia brown first.
+/// WI-15: the one status note when a version 1 photo moves to version 3
+/// because an edit combined Straighten and Crop.
+const PROMOTED_NOTE: &str = "This photo now uses the newer edit engine";
+
 pub(super) const TINT_SWATCHES: [[u8; 3]; 7] = [
     [112, 66, 20],
     [190, 60, 50],
@@ -2691,7 +2695,14 @@ impl Lightbox {
         match candidate {
             Candidate::V1(s) => self.stack = Ok(s),
             Candidate::V2(f) => self.v2 = Some(fotella_edit::StackRecord::V2(f)),
-            Candidate::V3(f) => self.v2 = Some(fotella_edit::StackRecord::V3(f)),
+            Candidate::V3(f) => {
+                self.v2 = Some(fotella_edit::StackRecord::V3(f));
+                // WI-15: a version 1 photo promoted to version 3 has no
+                // version 1 stack left to edit.
+                if self.stack.is_ok() {
+                    self.stack = Err(PROMOTED_NOTE.into());
+                }
+            }
         }
         self.edited = true;
         self.unsaved = None;
@@ -7108,6 +7119,21 @@ impl Gallery {
         let announces_final_crop = matches!(candidate, Candidate::V3(_))
             && kind == OpKind::Straighten
             && candidate.get(OpKind::Crop).is_some();
+        // WI-15: a version 1 stack draws crop before straighten, so an edit
+        // that combines the two moves the record to version 3 first. The
+        // other ops keep their values. A record that is not edited this way
+        // keeps rendering through the frozen version 1 kernels.
+        let mut promoted = false;
+        if let (Candidate::V1(stack), Some(base)) = (&candidate, lb.base.as_ref()) {
+            if fotella_edit::combines_straighten_and_crop(stack, &op) {
+                if let Ok(fotella_edit::StackRecord::V3(f)) =
+                    fotella_edit::promote_v1_to_final_crop(stack, base.width, base.height)
+                {
+                    candidate = Candidate::V3(f);
+                    promoted = true;
+                }
+            }
+        }
         // The change is made on a clone and the live stack is replaced only
         // when the store has saved it.
         match candidate.set(op) {
@@ -7117,7 +7143,9 @@ impl Gallery {
                     self.config.edits.as_ref(),
                     path,
                     candidate,
-                    if announces_final_crop {
+                    if promoted {
+                        format!("{PROMOTED_NOTE}. Saved {label}")
+                    } else if announces_final_crop {
                         format!("Saved {label}; crop stays in the straightened frame")
                     } else {
                         format!("Saved {label}")
@@ -14305,6 +14333,39 @@ mod tests {
             Some(Op::Rotate(Rotate::Cw180)),
             "the turn did not survive the restart"
         );
+    }
+
+    /// WI-15: Straighten on a cropped version 1 photo moves the record to
+    /// version 3 once, keeps the other ops, and says so once.
+    #[test]
+    fn straighten_on_a_cropped_v1_photo_migrates_once() {
+        let crop = CropRect {
+            x: 0.1,
+            y: 0.1,
+            w: 0.8,
+            h: 0.8,
+        };
+        let store = HeldRecord::new(fotella_edit::StackRecord::V1(
+            EditStack::from_ops([Op::Crop(crop), Op::Exposure(0.5)]).unwrap(),
+        ));
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        g.lightbox.as_mut().unwrap().base = tiny_base();
+        let _ = g.update(Message::Slide(OpKind::Straighten, 8.0));
+        let _ = g.update(Message::Commit);
+        let status = g.lightbox.as_ref().unwrap().status.clone();
+        assert!(status.starts_with(PROMOTED_NOTE), "no note: {status}");
+        assert!(matches!(store.held(), fotella_edit::StackRecord::V3(_)));
+        assert_eq!(store.get(OpKind::Exposure), Some(Op::Exposure(0.5)));
+        assert_eq!(store.get(OpKind::Straighten), Some(Op::Straighten(8.0)));
+        assert!(store.get(OpKind::Crop).is_some(), "the crop was kept");
+        let lb = g.lightbox.as_ref().unwrap();
+        assert!(lb.stack.is_err() && lb.v3().is_some(), "the lightbox edits version 3");
+        let _ = g.update(Message::Slide(OpKind::Straighten, 5.0));
+        let _ = g.update(Message::Commit);
+        let status = g.lightbox.as_ref().unwrap().status.clone();
+        assert!(!status.contains(PROMOTED_NOTE), "the note came twice: {status}");
+        assert_eq!(store.get(OpKind::Straighten), Some(Op::Straighten(5.0)));
     }
 
     /// WI-14a acceptance: the colour swatches of Tint, Filtered B&W and

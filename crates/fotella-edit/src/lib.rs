@@ -76,6 +76,6 @@ pub use sidecar::{
 };
 pub use text::{font_families, resolve_family, FontResolution};
 pub use version::{
-    migrate_final_crop, FinalCropStack, FloatStack, RenderVersion, StackRecord, RENDER_VERSION_KEY,
-    SCHEMA_VERSION_KEY,
+    combines_straighten_and_crop, migrate_final_crop, promote_v1_to_final_crop, FinalCropStack,
+    FloatStack, RenderVersion, StackRecord, RENDER_VERSION_KEY, SCHEMA_VERSION_KEY,
 };

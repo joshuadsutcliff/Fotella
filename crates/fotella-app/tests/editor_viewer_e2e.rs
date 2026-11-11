@@ -379,14 +379,15 @@ fn a_fresh_photo_edits_as_v1_and_reopens_byte_identical() {
     h.open(0);
     h.flush_render().unwrap();
     h.set_exposure(0.7);
-    h.set_straighten(2.0);
+    // WI-15 (step 26): Straighten combined with Crop moves the record to
+    // version 3, so this version 1 test crops without straightening.
     drag_crop_corner(&mut h, (0.1, 0.1));
     let record = h.saved_record().unwrap();
     let StackRecord::V1(stack) = &record else {
         panic!("a fresh PNG saves as V1, found {record:?}");
     };
     assert_eq!(stack.get(OpKind::Exposure), Some(Op::Exposure(0.7)));
-    assert_eq!(stack.get(OpKind::Straighten), Some(Op::Straighten(2.0)));
+    assert_eq!(stack.get(OpKind::Straighten), None);
     assert!(stack.get(OpKind::Crop).is_some());
 
     let (pw, ph, proxy) = h.stage_proxy().unwrap();
