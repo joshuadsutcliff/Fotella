@@ -1,0 +1,15 @@
+host: SIGMAGAMEHOSTVM  head: 0900980
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+env: RUSTUP_TOOLCHAIN=1.99.1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
++ timeout 1800 cargo test -p fotella-app --bin fotella -- capture_order
+   Compiling fotella-app v1.0.0 (C:\fotella-ci\src-0900980\crates\fotella-app)
+    Finished `test` profile [unoptimized] target(s) in 15.34s
+     Running unittests src\main.rs (C:\fotella-ci\target-h2\debug\deps\fotella-5fa3429a2ce6cd9d.exe)
+
+running 1 test
+test tests::photos_within_a_folder_follow_the_capture_order ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 90 filtered out; finished in 0.16s
+
+elapsed_s=18
+targeted-bin_exit=0

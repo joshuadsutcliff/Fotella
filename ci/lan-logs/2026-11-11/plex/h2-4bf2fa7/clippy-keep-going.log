@@ -1,0 +1,27 @@
+host: plex  head: 4bf2fa7
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+env: RUSTUP_TOOLCHAIN=1.99.1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
++ timeout 1800 cargo clippy --workspace --all-targets --keep-going -- -D warnings
+    Checking fotella-core v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-core)
+   Compiling fotella-app v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-app)
+    Checking fotella-ai-core v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-ai-core)
+    Checking fotella-legacy v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-legacy)
+    Checking fotella-ai-local v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-ai-local)
+    Checking fotella-ai-cloud v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-ai-cloud)
+    Checking fotella-geo v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-geo)
+    Checking fotella-fen v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-fen)
+    Checking fotella-cloud v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-cloud)
+    Checking fotella-faces v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-faces)
+    Checking fotella-image v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-image)
+    Checking fotella-catalog v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-catalog)
+    Checking fotella-export v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-export)
+    Checking fotella-gpu v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-gpu)
+    Checking fotella-thumb v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-thumb)
+    Checking fotella-video v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-video)
+    Checking fotella-edit v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-edit)
+    Checking fotella-agent v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-agent)
+    Checking fotella-print v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-print)
+    Checking fotella-ui v1.0.0 (/home/josh/fotella-ci/src-4bf2fa7/crates/fotella-ui)
+    Finished `dev` profile [unoptimized] target(s) in 31.67s
+elapsed_s=40
+clippy-keep-going_exit=0

@@ -1372,6 +1372,8 @@ mod tests {
         let (entries, _) = library_ordered(&root, scan_and_index(&root, &index).unwrap(), &[]);
         let names: Vec<_> = entries.iter().map(|e| e.caption.as_str()).collect();
         assert_eq!(names, ["a.jpg", "b.jpg", "c.jpg", "d.png"]);
+        // Close the index first: Windows refuses to delete an open file.
+        drop(store);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

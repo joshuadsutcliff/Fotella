@@ -168,7 +168,13 @@ fn lock_is_released_when_the_first_process_is_killed() {
     };
     assert_eq!(pid, child.id());
     match instance::acquire(&scope, LockProbe::Real).unwrap() {
-        Acquire::Busy { owner_pid } => assert_eq!(owner_pid, Some(pid)),
+        Acquire::Busy { owner_pid } => {
+            // Windows locks the whole file for the holder, so a second
+            // process cannot read the PID line. `Acquire::Busy` documents
+            // `None` there, and the refusal message has a form for it.
+            let expected = if cfg!(windows) { None } else { Some(pid) };
+            assert_eq!(owner_pid, expected);
+        }
         other => panic!("the child's lock was not held: {other:?}"),
     }
     // SIGKILL on unix, TerminateProcess on Windows: no destructor runs.
