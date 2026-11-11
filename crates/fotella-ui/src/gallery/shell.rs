@@ -166,6 +166,9 @@ impl Gallery {
         if let Some(d) = &self.batch_rename {
             layers = layers.push(self.batch_rename_panel(d));
         }
+        if let Some(token) = &self.album_delete {
+            layers = layers.push(self.album_delete_panel(token));
+        }
         if self.shortcuts {
             layers = layers.push(self.shortcuts_window());
         }

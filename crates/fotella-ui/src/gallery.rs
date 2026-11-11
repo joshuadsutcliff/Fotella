@@ -92,6 +92,8 @@ use fotella_print::layout::{PaperSize, PrintTemplate};
 #[doc(hidden)]
 pub use viewport::{ScaleMode, Viewport, RELATIVE_MAX, RELATIVE_MIN};
 
+mod album_delete;
+pub(crate) use album_delete::AlbumDeleteMsg;
 mod albums;
 mod batch;
 mod batch_rename;
@@ -2987,6 +2989,8 @@ enum Message {
     Date(DateMsg),
     /// Tools > Batch Rename and Edit > Revert Last Batch Rename (WI-25).
     BatchRename(BatchRenameMsg),
+    /// Delete Album... and its confirmation (WI-36).
+    AlbumDelete(AlbumDeleteMsg),
     LibraryErase(String),
     /// File > Import Picasa Library...: pick a `db3` folder, then preview.
     PicasaImportPick,
@@ -3417,6 +3421,8 @@ struct Gallery {
     batch_rename: Option<batch_rename_view::BatchRenameDialog>,
     /// The last completed batch rename, for Revert Last Batch Rename.
     last_batch: Option<batch_rename_view::BatchRecord>,
+    /// The album whose deletion waits for the user's confirmation (WI-36).
+    album_delete: Option<String>,
     /// The last library action was a rename, so Undo says why it has nothing.
     renamed_last: bool,
     /// Per photo: its display rank, the order the grid shows it in. It
@@ -3722,6 +3728,7 @@ impl Gallery {
             rename: None,
             batch_rename: None,
             last_batch: None,
+            album_delete: None,
             renamed_last: false,
             rank: (0..n).collect(),
             shown: Vec::new(),
@@ -5008,6 +5015,7 @@ impl Gallery {
             Message::Tree(msg) => self.tree_update(msg),
             Message::Date(msg) => self.date_update(msg),
             Message::BatchRename(msg) => self.batch_rename_update(msg),
+            Message::AlbumDelete(msg) => self.album_delete_update(msg),
             // Reached only from the erase confirmation (WI-16 point 5).
             Message::LibraryErase(shoot) => {
                 self.import.erase_ask = None;
@@ -19253,4 +19261,5 @@ mod tests {
     mod folder_tree;
     mod date_filter;
     mod batch;
+    mod delete_album;
 }

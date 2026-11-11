@@ -117,6 +117,10 @@ pub struct SearchQuery {
     pub filter: MetaFilter,
 }
 
+/// Why Delete Album is refused by a store without the WI-36 album backend.
+pub const ALBUM_DELETE_OFF: &str =
+    "Deleting albums needs the WI-36 album backend, which this build does not have yet";
+
 /// Where the gallery reads and writes durable metadata. The app implements it over the folder sidecar and the catalog index.
 pub trait MetadataStore: Send + Sync + 'static {
     /// The photo's four fields, read from storage.
@@ -199,6 +203,14 @@ pub trait MetadataStore: Send + Sync + 'static {
         _description: &str,
     ) -> Result<AlbumInfo, String> {
         Err("albums are not stored in this session".to_string())
+    }
+    /// Delete the album with `token` (WI-36): its title record, the token in
+    /// every member's sidecar and the index membership rows, under the write
+    /// lock. Photos are never touched. A token with no record (an "Unnamed
+    /// album") is removed the same way. A second run after a crash finishes
+    /// the job.
+    fn delete_album(&self, _token: &str) -> Result<(), String> {
+        Err(ALBUM_DELETE_OFF.to_string())
     }
     /// Add the photo to the album with `token`.
     fn add_to_album(&self, _photo: &Path, _token: &str) -> Result<(), String> {
