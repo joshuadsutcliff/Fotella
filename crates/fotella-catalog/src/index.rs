@@ -24,7 +24,7 @@
 //! no write at all.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
@@ -892,6 +892,29 @@ impl CatalogIndex {
             rusqlite::params![hash.as_str(), size as i64, mtime_unix, id],
         )?;
         Ok(n == 1)
+    }
+
+    /// A catalog path whose recorded content hash equals `hash`.
+    ///
+    /// When duplicate rows exist, prefer a path that still names a regular
+    /// file. Return the first row when every matching path is absent so the
+    /// caller can report the stale catalog identity.
+    pub fn has_photo_with_hash(&self, hash: &ContentHash) -> Result<Option<PathBuf>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path FROM photos WHERE content_hash = ?1 ORDER BY id")?;
+        let rows = stmt.query_map([hash.as_str()], |row| row.get::<_, String>(0))?;
+        let mut first = None;
+        for row in rows {
+            let path = PathBuf::from(row?);
+            if first.is_none() {
+                first = Some(path.clone());
+            }
+            if std::fs::metadata(&path).is_ok_and(|meta| meta.is_file()) {
+                return Ok(Some(path));
+            }
+        }
+        Ok(first)
     }
 
     /// Hash one bounded batch of pending rows synchronously (package :46).
@@ -1892,6 +1915,32 @@ mod tests {
             .content_hash
             .is_none());
         assert_eq!(idx.pending_hashes(10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn hash_lookup_prefers_a_path_that_is_still_a_regular_file() {
+        let dir = TempDir::new("hash-lookup");
+        let absent = dir.0.join("absent.jpg");
+        let present = dir.0.join("present.jpg");
+        std::fs::write(&present, b"same bytes").unwrap();
+        let idx = CatalogIndex::open_in_memory().unwrap();
+        idx.upsert(&fake(&absent.to_string_lossy(), 10, 100))
+            .unwrap();
+        idx.upsert(&real(&present)).unwrap();
+        let hash = crate::hash::hash_bytes(b"same bytes");
+        let absent_id = idx.id_for(&absent).unwrap().unwrap();
+        let present_id = idx.id_for(&present).unwrap().unwrap();
+        assert!(idx.record_hash(absent_id, &hash, 10, Some(100)).unwrap());
+        let stat = real(&present);
+        assert!(idx
+            .record_hash(
+                present_id,
+                &hash,
+                stat.size,
+                stat.modified.and_then(system_time_to_unix),
+            )
+            .unwrap());
+        assert_eq!(idx.has_photo_with_hash(&hash).unwrap(), Some(present));
     }
 
     #[test]

@@ -462,10 +462,13 @@ impl ImportJournal {
                 to,
             });
         }
-        // Section 2: a `cataloged` entry fails for one reason only.
+        // Erase verification can refuse a cataloged entry for these reasons.
         if from == ImportState::Cataloged
             && matches!(&detail, StateDetail::Failed { reason, .. }
-                if *reason != FailReason::EraseSourceChanged)
+                if !matches!(reason,
+                    FailReason::EraseSourceChanged
+                        | FailReason::EraseDestinationMissing
+                        | FailReason::EraseDestinationChanged))
         {
             return Err(StoreError::IllegalTransition {
                 shoot,
@@ -486,8 +489,7 @@ impl ImportJournal {
 
     /// Fail an entry (contract section 4): `advance` to `failed`, allowed from
     /// `intent`, `staged`, `published` or `verified`, and from `cataloged` with
-    /// reason `erase_source_changed` only, idempotent for the same reason and
-    /// text.
+    /// an erase refusal reason, idempotent for the same reason and text.
     pub fn fail(
         &mut self,
         shoot: ShootId,

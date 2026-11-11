@@ -149,11 +149,21 @@ pub enum Checkpoint {
     CancelStagingRemove { entry: u32 },
     /// `cancel`.
     CancelAppend,
+    /// Erase: `metadata` of the resolved destination.
+    EraseDestinationStat { entry: u32 },
+    /// Erase: `hash_file` of the resolved destination.
+    EraseDestinationContentCheck { entry: u32 },
     /// Erase: `stat_source` of the source immediately before its unlink.
     EraseSourceRestat { entry: u32 },
     /// Erase: `hash_file` of the source on `NeedsContentCheck`.
     EraseContentCheck { entry: u32 },
-    /// Erase: `remove_file` of the source.
+    /// Erase: `rename_no_replace` of the source into quarantine.
+    SourceQuarantine { entry: u32 },
+    /// Erase: `stat_source` of the quarantined source.
+    QuarantineSourceRestat { entry: u32 },
+    /// Erase: `hash_file` of the quarantined source.
+    QuarantineContentCheck { entry: u32 },
+    /// Erase: `remove_file` of the quarantined source.
     SourceUnlink { entry: u32 },
     /// Erase: `sync_parent` of the source.
     SourceParentSync { entry: u32 },
@@ -248,10 +258,20 @@ pub enum CheckpointKind {
     CancelStagingRemove,
     /// See [`Checkpoint::CancelAppend`].
     CancelAppend,
+    /// See [`Checkpoint::EraseDestinationStat`].
+    EraseDestinationStat,
+    /// See [`Checkpoint::EraseDestinationContentCheck`].
+    EraseDestinationContentCheck,
     /// See [`Checkpoint::EraseSourceRestat`].
     EraseSourceRestat,
     /// See [`Checkpoint::EraseContentCheck`].
     EraseContentCheck,
+    /// See [`Checkpoint::SourceQuarantine`].
+    SourceQuarantine,
+    /// See [`Checkpoint::QuarantineSourceRestat`].
+    QuarantineSourceRestat,
+    /// See [`Checkpoint::QuarantineContentCheck`].
+    QuarantineContentCheck,
     /// See [`Checkpoint::SourceUnlink`].
     SourceUnlink,
     /// See [`Checkpoint::SourceParentSync`].
@@ -307,8 +327,13 @@ impl CheckpointKind {
         CheckpointKind::FailedAppend,
         CheckpointKind::CancelStagingRemove,
         CheckpointKind::CancelAppend,
+        CheckpointKind::EraseDestinationStat,
+        CheckpointKind::EraseDestinationContentCheck,
         CheckpointKind::EraseSourceRestat,
         CheckpointKind::EraseContentCheck,
+        CheckpointKind::SourceQuarantine,
+        CheckpointKind::QuarantineSourceRestat,
+        CheckpointKind::QuarantineContentCheck,
         CheckpointKind::SourceUnlink,
         CheckpointKind::SourceParentSync,
         CheckpointKind::ErasedAppend,
@@ -367,8 +392,15 @@ impl Checkpoint {
             Checkpoint::FailedAppend { .. } => CheckpointKind::FailedAppend,
             Checkpoint::CancelStagingRemove { .. } => CheckpointKind::CancelStagingRemove,
             Checkpoint::CancelAppend => CheckpointKind::CancelAppend,
+            Checkpoint::EraseDestinationStat { .. } => CheckpointKind::EraseDestinationStat,
+            Checkpoint::EraseDestinationContentCheck { .. } => {
+                CheckpointKind::EraseDestinationContentCheck
+            }
             Checkpoint::EraseSourceRestat { .. } => CheckpointKind::EraseSourceRestat,
             Checkpoint::EraseContentCheck { .. } => CheckpointKind::EraseContentCheck,
+            Checkpoint::SourceQuarantine { .. } => CheckpointKind::SourceQuarantine,
+            Checkpoint::QuarantineSourceRestat { .. } => CheckpointKind::QuarantineSourceRestat,
+            Checkpoint::QuarantineContentCheck { .. } => CheckpointKind::QuarantineContentCheck,
             Checkpoint::SourceUnlink { .. } => CheckpointKind::SourceUnlink,
             Checkpoint::SourceParentSync { .. } => CheckpointKind::SourceParentSync,
             Checkpoint::ErasedAppend { .. } => CheckpointKind::ErasedAppend,
@@ -421,8 +453,13 @@ impl Checkpoint {
             | Checkpoint::EntryCataloged { entry }
             | Checkpoint::FailedAppend { entry }
             | Checkpoint::CancelStagingRemove { entry }
+            | Checkpoint::EraseDestinationStat { entry }
+            | Checkpoint::EraseDestinationContentCheck { entry }
             | Checkpoint::EraseSourceRestat { entry }
             | Checkpoint::EraseContentCheck { entry }
+            | Checkpoint::SourceQuarantine { entry }
+            | Checkpoint::QuarantineSourceRestat { entry }
+            | Checkpoint::QuarantineContentCheck { entry }
             | Checkpoint::SourceUnlink { entry }
             | Checkpoint::SourceParentSync { entry }
             | Checkpoint::ErasedAppend { entry }
@@ -768,6 +805,20 @@ fn exists(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok()
 }
 
+fn quarantine_path(source: &Path, shoot: ShootId, entry: u32) -> Result<PathBuf, ImportError> {
+    let name = source
+        .file_name()
+        .ok_or_else(|| ImportError::Store(format!("{} has no file name", source.display())))?;
+    let mut quarantine = name.to_os_string();
+    quarantine.push(format!(".fotella-erase-{shoot}-{entry}"));
+    Ok(source.with_file_name(quarantine))
+}
+
+fn restore_quarantine(source: &Path, quarantine: &Path) -> io::Result<()> {
+    rename_no_replace(quarantine, source)?;
+    durable::sync_parent(source)
+}
+
 /// Erase has a stronger content proof available than the import-copy gate.
 /// Keep the global identity comparison strict, while treating a remount's
 /// device-only change as a request for that proof.
@@ -791,6 +842,18 @@ fn erase_source_match(recorded: &SourceIdentity, fresh: &SourceIdentity) -> Sour
 /// The outcome of one engine step: proceed to the next, or the entry stopped
 /// (failed, or left for a later call).
 type Flow = Result<bool, ImportError>;
+
+enum EraseDestinationCheck {
+    Verified(PathBuf),
+    Refused(FailReason, String),
+    Unconfirmed(String),
+}
+
+enum QuarantineCheck {
+    Match,
+    Changed,
+    Unconfirmed(String),
+}
 
 impl Importer {
     /// An engine over `journal`, the sidecar store `metadata` and a second
@@ -1506,14 +1569,10 @@ impl Importer {
     /// and the shoot is eligible. Eligibility is checked once, here, and the
     /// pass continues over the other entries after a refusal.
     ///
-    /// Each `cataloged` source is re-stated and compared with its recorded
-    /// identity immediately before its unlink. A device-only identity change
-    /// falls through to the content check. A source with different bytes is
-    /// recorded `failed(erase_source_changed)` and reported in `refused`, and
-    /// is not unlinked. A source already gone counts as unlinked.
-    /// A failed re-stat, content read, unlink or parent sync leaves the entry
-    /// `cataloged` and reported in `failed`. A gap remains between the
-    /// comparison and the unlink.
+    /// Each `cataloged` entry resolves and re-hashes its imported copy first.
+    /// The source then moves to a deterministic same-folder quarantine name,
+    /// where its identity and bytes are checked again before removal. A crash
+    /// leaves the entry `cataloged`, and recovery can locate the quarantine.
     pub fn erase(&mut self, shoot: ShootId) -> Result<EraseReport, ImportError> {
         let view = self.journal.view(shoot)?;
         let mut report = EraseReport::default();
@@ -1530,54 +1589,154 @@ impl Importer {
             if *state != ImportState::Cataloged {
                 continue;
             }
-            let (source, _) = self.intent_of(shoot, entry)?;
-            let restat = self
-                .io_at(Checkpoint::EraseSourceRestat { entry })?
-                .map_or_else(|| durable::stat_source(&source.path), Err);
-            let present = match restat {
-                Ok(st) => {
-                    let same = match erase_source_match(&source, &identity(&st)) {
-                        SourceMatch::Same => true,
-                        SourceMatch::Changed => false,
-                        SourceMatch::NeedsContentCheck => {
-                            match self.erase_content_matches(shoot, entry, &source.path)? {
-                                Ok(same) => same,
-                                Err(text) => {
-                                    report.failed.push((entry, text));
-                                    continue;
+            let (source, stored_dest) = self.intent_of(shoot, entry)?;
+            let quarantine = quarantine_path(&source.path, shoot, entry)?;
+            match self.verify_erase_destination(shoot, entry, &stored_dest)? {
+                EraseDestinationCheck::Verified(_resolved) => {}
+                EraseDestinationCheck::Refused(reason, text) => {
+                    if !exists(&source.path) && exists(&quarantine) {
+                        if let Err(e) = restore_quarantine(&source.path, &quarantine) {
+                            report.failed.push((
+                                entry,
+                                format!(
+                                    "cannot restore {} to {}: {e}",
+                                    quarantine.display(),
+                                    source.path.display()
+                                ),
+                            ));
+                            continue;
+                        }
+                    }
+                    self.fail(shoot, entry, reason, Some(text))?;
+                    report.refused.push(entry);
+                    continue;
+                }
+                EraseDestinationCheck::Unconfirmed(text) => {
+                    if !exists(&source.path) && exists(&quarantine) {
+                        if let Err(e) = restore_quarantine(&source.path, &quarantine) {
+                            report.failed.push((
+                                entry,
+                                format!(
+                                    "{text}. Cannot restore {} to {}: {e}",
+                                    quarantine.display(),
+                                    source.path.display()
+                                ),
+                            ));
+                            continue;
+                        }
+                    }
+                    report.failed.push((entry, text));
+                    continue;
+                }
+            }
+
+            let quarantined = if exists(&quarantine) {
+                true
+            } else {
+                let restat = self
+                    .io_at(Checkpoint::EraseSourceRestat { entry })?
+                    .map_or_else(|| durable::stat_source(&source.path), Err);
+                match restat {
+                    Ok(st) => {
+                        let same = match erase_source_match(&source, &identity(&st)) {
+                            SourceMatch::Same => true,
+                            SourceMatch::Changed => false,
+                            SourceMatch::NeedsContentCheck => {
+                                match self.erase_content_matches(shoot, entry, &source.path)? {
+                                    Ok(same) => same,
+                                    Err(text) => {
+                                        report.failed.push((entry, text));
+                                        continue;
+                                    }
                                 }
                             }
+                        };
+                        if !same {
+                            let text = format!(
+                                "{} no longer matches its recorded identity",
+                                source.path.display()
+                            );
+                            let reason = FailReason::EraseSourceChanged;
+                            self.fail(shoot, entry, reason, Some(text))?;
+                            report.refused.push(entry);
+                            continue;
                         }
-                    };
-                    if !same {
+                        let moved = self
+                            .io_at(Checkpoint::SourceQuarantine { entry })?
+                            .map_or_else(|| rename_no_replace(&source.path, &quarantine), Err);
+                        if let Err(e) = moved {
+                            report.failed.push((
+                                entry,
+                                format!(
+                                    "cannot quarantine {} as {}: {e}",
+                                    source.path.display(),
+                                    quarantine.display()
+                                ),
+                            ));
+                            continue;
+                        }
+                        true
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                    Err(e) => {
+                        report
+                            .failed
+                            .push((entry, format!("cannot stat source: {e}")));
+                        continue;
+                    }
+                }
+            };
+
+            if quarantined {
+                match self.verify_quarantined_source(shoot, entry, &source, &quarantine)? {
+                    QuarantineCheck::Match => {}
+                    QuarantineCheck::Changed => {
+                        if let Err(e) = restore_quarantine(&source.path, &quarantine) {
+                            report.failed.push((
+                                entry,
+                                format!(
+                                    "quarantined source changed and cannot be restored from {} to {}: {e}",
+                                    quarantine.display(),
+                                    source.path.display()
+                                ),
+                            ));
+                            continue;
+                        }
                         let text = format!(
-                            "{} no longer matches its recorded identity",
+                            "{} no longer matches its recorded identity or staged hash",
                             source.path.display()
                         );
-                        let reason = FailReason::EraseSourceChanged;
-                        self.fail(shoot, entry, reason, Some(text))?;
+                        self.fail(shoot, entry, FailReason::EraseSourceChanged, Some(text))?;
                         report.refused.push(entry);
                         continue;
                     }
-                    true
+                    QuarantineCheck::Unconfirmed(text) => {
+                        if let Err(e) = restore_quarantine(&source.path, &quarantine) {
+                            report.failed.push((
+                                entry,
+                                format!(
+                                    "{text}. Cannot restore {} to {}: {e}",
+                                    quarantine.display(),
+                                    source.path.display()
+                                ),
+                            ));
+                            continue;
+                        }
+                        report.failed.push((entry, text));
+                        continue;
+                    }
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-                Err(e) => {
-                    report
-                        .failed
-                        .push((entry, format!("cannot stat source: {e}")));
-                    continue;
-                }
-            };
-            if present {
                 let unlinked = self
                     .io_at(Checkpoint::SourceUnlink { entry })?
-                    .map_or_else(|| fs::remove_file(&source.path), Err);
+                    .map_or_else(|| fs::remove_file(&quarantine), Err);
                 match unlinked {
                     Ok(()) => {}
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                     Err(e) => {
-                        report.failed.push((entry, format!("cannot unlink: {e}")));
+                        report.failed.push((
+                            entry,
+                            format!("cannot unlink {}: {e}", quarantine.display()),
+                        ));
                         continue;
                     }
                 }
@@ -1601,6 +1760,83 @@ impl Importer {
         Ok(report)
     }
 
+    fn verify_erase_destination(
+        &mut self,
+        shoot: ShootId,
+        entry: u32,
+        stored_dest: &Path,
+    ) -> Result<EraseDestinationCheck, ImportError> {
+        let (recorded_len, blake3) = self.staged_of(shoot, entry)?;
+        let expected = ContentHash::parse(&hex32(&blake3)).ok_or_else(|| {
+            ImportError::Store(format!(
+                "shoot {shoot} entry {entry} has an invalid staged hash"
+            ))
+        })?;
+        let resolved = match self.index.has_photo_with_hash(&expected) {
+            Ok(Some(path)) => path,
+            Ok(None) => stored_dest.to_path_buf(),
+            Err(e) => {
+                return Ok(EraseDestinationCheck::Unconfirmed(format!(
+                    "cannot query the catalog for the staged hash: {e}"
+                )))
+            }
+        };
+        let metadata = self
+            .io_at(Checkpoint::EraseDestinationStat { entry })?
+            .map_or_else(|| fs::metadata(&resolved), Err);
+        let metadata = match metadata {
+            Ok(metadata) => metadata,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(EraseDestinationCheck::Refused(
+                    FailReason::EraseDestinationMissing,
+                    format!("{} is missing", resolved.display()),
+                ))
+            }
+            Err(e) => {
+                return Ok(EraseDestinationCheck::Unconfirmed(format!(
+                    "cannot stat erase destination {}: {e}",
+                    resolved.display()
+                )))
+            }
+        };
+        if !metadata.is_file() {
+            return Ok(EraseDestinationCheck::Refused(
+                FailReason::EraseDestinationChanged,
+                format!("{} is not a regular file", resolved.display()),
+            ));
+        }
+        if metadata.len() != recorded_len {
+            return Ok(EraseDestinationCheck::Refused(
+                FailReason::EraseDestinationChanged,
+                format!(
+                    "{} has size {}, expected {recorded_len}",
+                    resolved.display(),
+                    metadata.len()
+                ),
+            ));
+        }
+        let hash = match self.io_at(Checkpoint::EraseDestinationContentCheck { entry })? {
+            Some(e) => Err(e.to_string()),
+            None => hash_file(&resolved).map_err(|e| e.to_string()),
+        };
+        let hash = match hash {
+            Ok(hash) => hash,
+            Err(e) => {
+                return Ok(EraseDestinationCheck::Unconfirmed(format!(
+                    "cannot read erase destination {}: {e}",
+                    resolved.display()
+                )))
+            }
+        };
+        if hash != expected {
+            return Ok(EraseDestinationCheck::Refused(
+                FailReason::EraseDestinationChanged,
+                format!("{} does not match the staged hash", resolved.display()),
+            ));
+        }
+        Ok(EraseDestinationCheck::Verified(resolved))
+    }
+
     /// Whether a source's BLAKE3 equals the entry's staged hash. The outer
     /// error is a crash; the inner one is an inability to tell, with the text
     /// to report, and is never treated as a match.
@@ -1621,6 +1857,45 @@ impl Importer {
             Ok(h) => Ok(h.as_str() == hex32(&blake3)),
             Err(e) => Err(format!("cannot read source: {e}")),
         })
+    }
+
+    fn verify_quarantined_source(
+        &mut self,
+        shoot: ShootId,
+        entry: u32,
+        source: &SourceIdentity,
+        quarantine: &Path,
+    ) -> Result<QuarantineCheck, ImportError> {
+        let restat = self
+            .io_at(Checkpoint::QuarantineSourceRestat { entry })?
+            .map_or_else(|| durable::stat_source(quarantine), Err);
+        let st = match restat {
+            Ok(st) => st,
+            Err(e) => {
+                return Ok(QuarantineCheck::Unconfirmed(format!(
+                    "cannot stat quarantined source {}: {e}",
+                    quarantine.display()
+                )))
+            }
+        };
+        let mut fresh = identity(&st);
+        fresh.path = source.path.clone();
+        let identity_matches = erase_source_match(source, &fresh) != SourceMatch::Changed;
+        let (_, blake3) = self.staged_of(shoot, entry)?;
+        let hashed = match self.io_at(Checkpoint::QuarantineContentCheck { entry })? {
+            Some(e) => Err(e.to_string()),
+            None => hash_file(quarantine).map_err(|e| e.to_string()),
+        };
+        match hashed {
+            Ok(hash) if identity_matches && hash.as_str() == hex32(&blake3) => {
+                Ok(QuarantineCheck::Match)
+            }
+            Ok(_) => Ok(QuarantineCheck::Changed),
+            Err(e) => Ok(QuarantineCheck::Unconfirmed(format!(
+                "cannot read quarantined source {}: {e}",
+                quarantine.display()
+            ))),
+        }
     }
 
     /// Recover every shoot in the journal (contract section 3). Converges: a
@@ -1686,6 +1961,16 @@ impl Importer {
                         continue;
                     }
                     let (source, _) = self.intent_of(shoot, entry)?;
+                    let quarantine = quarantine_path(&source.path, shoot, entry)?;
+                    if !exists(&source.path) && exists(&quarantine) {
+                        restore_quarantine(&source.path, &quarantine).map_err(|e| {
+                            ImportError::Store(format!(
+                                "cannot restore {} to {}: {e}",
+                                quarantine.display(),
+                                source.path.display()
+                            ))
+                        })?;
+                    }
                     if !exists(&source.path) {
                         report.source_missing.push((shoot, entry));
                     }

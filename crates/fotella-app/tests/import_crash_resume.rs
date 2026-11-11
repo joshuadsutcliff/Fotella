@@ -17,6 +17,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+use std::process::Command;
+
 use fotella_app::fixtures;
 use fotella_app::import::{
     Checkpoint, CheckpointKind, EraseNoticeKind, Fault, FaultHook, ImportError, ImportPlan,
@@ -34,6 +37,19 @@ use fotella_core::durable::{self, UncachedRead, VerifyRead};
 use fotella_ui::metadata::MetadataStore;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_os = "macos")]
+struct MountedExfat(PathBuf);
+
+#[cfg(target_os = "macos")]
+impl Drop for MountedExfat {
+    fn drop(&mut self) {
+        let _ = Command::new("/usr/bin/hdiutil")
+            .args(["detach", "-force"])
+            .arg(&self.0)
+            .output();
+    }
+}
 
 /// A fresh layout: a card source dir, a library root with a dest subdir, and
 /// an app-data dir holding the journal and the catalog database.
@@ -566,6 +582,14 @@ impl Scene {
         self.fx
             .dest
             .join(fotella_catalog::staging_name(shoot, entry))
+    }
+
+    fn quarantine(&self, entry: usize) -> PathBuf {
+        self.sources[entry].with_file_name(format!(
+            "{}.fotella-erase-{}-{entry}",
+            NAMES[entry],
+            self.shoot().unwrap()
+        ))
     }
 
     fn run(&self, hook: FaultHook) -> Result<ShootId, ImportError> {
@@ -1105,6 +1129,10 @@ crash_cases! {
     crash_at_cancel_append, CancelAppend => scripted(
         Checkpoint::CancelAppend, cancel_at_staged,
         at_entry1(St, false, false), ROW_STAGED_NEITHER, Post::Done);
+    crash_at_erase_destination_stat, EraseDestinationStat => erasing(
+        Checkpoint::EraseDestinationStat { entry: 1 }, [Er, C, C], true);
+    crash_at_erase_destination_content_check, EraseDestinationContentCheck => erasing(
+        Checkpoint::EraseDestinationContentCheck { entry: 1 }, [Er, C, C], true);
     crash_at_erase_source_restat, EraseSourceRestat => erasing(
         Checkpoint::EraseSourceRestat { entry: 1 }, [Er, C, C], true);
     crash_at_erase_content_check, EraseContentCheck => Case {
@@ -1116,8 +1144,14 @@ crash_cases! {
         row: "cataloged, erase requested, eligible: the hash decides",
         post: Post::Done,
     };
+    crash_at_source_quarantine, SourceQuarantine => erasing(
+        Checkpoint::SourceQuarantine { entry: 1 }, [Er, C, C], true);
+    crash_at_quarantine_source_restat, QuarantineSourceRestat => erasing(
+        Checkpoint::QuarantineSourceRestat { entry: 1 }, [Er, C, C], false);
+    crash_at_quarantine_content_check, QuarantineContentCheck => erasing(
+        Checkpoint::QuarantineContentCheck { entry: 1 }, [Er, C, C], false);
     crash_at_source_unlink, SourceUnlink => erasing(
-        Checkpoint::SourceUnlink { entry: 1 }, [Er, C, C], true);
+        Checkpoint::SourceUnlink { entry: 1 }, [Er, C, C], false);
     crash_at_source_parent_sync, SourceParentSync => erasing(
         Checkpoint::SourceParentSync { entry: 1 }, [Er, C, C], false);
     crash_at_erased_append, ErasedAppend => erasing(
@@ -2184,7 +2218,8 @@ fn recover_failed_unlink_leaves_cataloged() {
     assert_eq!(report.failed[0].0, 1);
     drop(imp);
     assert_eq!(sc.states(), vec![Some(Er), Some(C), Some(Er)]);
-    assert_eq!(fs::read(&sc.sources[1]).unwrap(), sc.originals[1]);
+    assert!(!sc.sources[1].exists());
+    assert_eq!(fs::read(sc.quarantine(1)).unwrap(), sc.originals[1]);
     recovered(&sc, Post::Done);
     sc.cleanup();
 }
@@ -2359,6 +2394,240 @@ fn erase_of_an_unchanged_source_still_erases() {
     assert!(report.failed.is_empty());
     sc.check(&Post::Done);
     sc.cleanup();
+}
+
+fn assert_destination_refusal(
+    sc: &Scene,
+    reason: FailReason,
+    report: &fotella_app::import::EraseReport,
+) {
+    assert_eq!(report.erased, vec![0, 2]);
+    assert_eq!(report.refused, vec![1]);
+    assert!(report.failed.is_empty());
+    assert_eq!(sc.reason(1), reason);
+    assert_eq!(fs::read(&sc.sources[1]).unwrap(), sc.originals[1]);
+    assert!(!sc.sources[0].exists());
+    assert!(!sc.sources[2].exists());
+}
+
+#[test]
+fn erase_refuses_when_destination_deleted() {
+    let sc = Scene::new("erase-destination-deleted", true);
+    let shoot = sc.finish();
+    fs::remove_file(sc.dest(1)).unwrap();
+    let report = sc.fx.importer().erase(shoot).unwrap();
+    assert_destination_refusal(&sc, FailReason::EraseDestinationMissing, &report);
+    sc.cleanup();
+}
+
+#[test]
+fn erase_refuses_when_destination_truncated() {
+    let sc = Scene::new("erase-destination-truncated", true);
+    let shoot = sc.finish();
+    fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(sc.dest(1))
+        .unwrap();
+    let report = sc.fx.importer().erase(shoot).unwrap();
+    assert_destination_refusal(&sc, FailReason::EraseDestinationChanged, &report);
+    sc.cleanup();
+}
+
+#[test]
+fn erase_refuses_when_destination_bytes_differ() {
+    let sc = Scene::new("erase-destination-different", true);
+    let shoot = sc.finish();
+    fs::write(sc.dest(1), same_length_replacement(&sc.originals[1])).unwrap();
+    let report = sc.fx.importer().erase(shoot).unwrap();
+    assert_destination_refusal(&sc, FailReason::EraseDestinationChanged, &report);
+    sc.cleanup();
+}
+
+#[test]
+fn erase_leaves_source_when_destination_unreadable() {
+    let sc = Scene::new("erase-destination-unreadable", true);
+    let shoot = sc.finish();
+    let hook = FaultHook::new().arm(
+        Checkpoint::EraseDestinationContentCheck { entry: 1 },
+        Fault::Io(std::io::ErrorKind::PermissionDenied),
+    );
+    let report = sc.fx.importer().with_fault_hook(hook).erase(shoot).unwrap();
+    assert_eq!(report.erased, vec![0, 2]);
+    assert!(report.refused.is_empty());
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].0, 1);
+    assert!(report.failed[0].1.contains("cannot read erase destination"));
+    assert_eq!(sc.detail(1).state(), ImportState::Cataloged);
+    assert_eq!(fs::read(&sc.sources[1]).unwrap(), sc.originals[1]);
+    assert!(!has_failed_record(&sc));
+    sc.cleanup();
+}
+
+#[test]
+fn erase_source_swapped_between_compare_and_quarantine_is_not_deleted() {
+    let sc = Scene::new("erase-source-swap", true);
+    let shoot = sc.finish();
+    let source = sc.sources[1].clone();
+    let hook = FaultHook::new().observe(Box::new(move |checkpoint| {
+        if *checkpoint == (Checkpoint::SourceQuarantine { entry: 1 }) {
+            fs::write(&source, REPLACEMENT).unwrap();
+        }
+    }));
+    let report = sc.fx.importer().with_fault_hook(hook).erase(shoot).unwrap();
+    assert_eq!(report.erased, vec![0, 2]);
+    assert_eq!(report.refused, vec![1]);
+    assert!(report.failed.is_empty());
+    assert_eq!(sc.reason(1), FailReason::EraseSourceChanged);
+    assert_eq!(fs::read(&sc.sources[1]).unwrap(), REPLACEMENT);
+    assert!(!sc.quarantine(1).exists());
+    sc.cleanup();
+}
+
+#[test]
+fn erase_crash_after_quarantine_keeps_both_copies_recoverable() {
+    let sc = Scene::new("erase-quarantine-crash-copies", true);
+    let shoot = sc.finish();
+    let at = Checkpoint::QuarantineSourceRestat { entry: 1 };
+    let got = sc
+        .fx
+        .importer()
+        .with_fault_hook(FaultHook::new().arm(at.clone(), Fault::Crash))
+        .erase(shoot);
+    assert_eq!(got, Err(ImportError::Crashed(at)));
+    assert!(!sc.sources[1].exists());
+    assert_eq!(fs::read(sc.quarantine(1)).unwrap(), sc.originals[1]);
+    assert_eq!(fs::read(sc.dest(1)).unwrap(), sc.originals[1]);
+    recovered(&sc, Post::Done);
+    sc.cleanup();
+}
+
+#[test]
+fn erase_after_destination_renamed_finds_it_and_proceeds() {
+    let sc = Scene::new("erase-destination-renamed", true);
+    let shoot = sc.finish();
+    let old = sc.dest(1);
+    let renamed = sc.fx.dest.join("renamed-b.jpg");
+    fs::rename(&old, &renamed).unwrap();
+    let mut index = CatalogIndex::open(&sc.fx.db).unwrap();
+    assert!(index.move_path(&old, &renamed).unwrap());
+    drop(index);
+    let report = sc.fx.importer().erase(shoot).unwrap();
+    assert_eq!(report.erased, vec![0, 1, 2]);
+    assert!(report.refused.is_empty());
+    assert!(report.failed.is_empty());
+    assert_eq!(fs::read(renamed).unwrap(), sc.originals[1]);
+    assert!(sc.sources.iter().all(|source| !source.exists()));
+    sc.cleanup();
+}
+
+#[test]
+fn erase_crash_after_quarantine_recover_finds_deterministic_name() {
+    let sc = Scene::new("erase-quarantine-crash-name", true);
+    let shoot = sc.finish();
+    let at = Checkpoint::SourceUnlink { entry: 1 };
+    let got = sc
+        .fx
+        .importer()
+        .with_fault_hook(FaultHook::new().arm(at.clone(), Fault::Crash))
+        .erase(shoot);
+    assert_eq!(got, Err(ImportError::Crashed(at)));
+    let quarantine = sc.quarantine(1);
+    let expected = sc.sources[1].with_file_name(format!("{}.fotella-erase-{shoot}-1", NAMES[1]));
+    assert_eq!(quarantine, expected);
+    assert_eq!(fs::read(&quarantine).unwrap(), sc.originals[1]);
+    let mut recovered = sc.fx.importer();
+    recovered.recover().unwrap();
+    drop(recovered);
+    assert!(!quarantine.exists());
+    assert_eq!(sc.detail(1), StateDetail::Erased);
+    sc.cleanup();
+}
+
+#[test]
+fn erase_on_exfat_volume_quarantines_and_unlinks() {
+    if !cfg!(target_os = "macos") || !Path::new("/usr/bin/hdiutil").is_file() {
+        println!("NOT RUN erase_on_exfat_volume_quarantines_and_unlinks: needs macOS hdiutil");
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let fx = Fx::new("erase-exfat");
+        let image = fx.base.join("erase-exfat.dmg");
+        let mount = fx.base.join("erase-exfat-mount");
+        fs::create_dir_all(&mount).unwrap();
+        let made = Command::new("/usr/bin/hdiutil")
+            .args([
+                "create", "-size", "20m", "-fs", "ExFAT", "-volname", "FOTERASE",
+            ])
+            .arg(&image)
+            .output();
+        let made = match made {
+            Ok(output) if output.status.success() => output,
+            Ok(output) => {
+                println!(
+                    "NOT RUN erase_on_exfat_volume_quarantines_and_unlinks: hdiutil create exited {}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
+                fx.cleanup();
+                return;
+            }
+            Err(error) => {
+                println!(
+                    "NOT RUN erase_on_exfat_volume_quarantines_and_unlinks: hdiutil create failed: {error}"
+                );
+                fx.cleanup();
+                return;
+            }
+        };
+        assert!(made.status.success());
+        let attached = Command::new("/usr/bin/hdiutil")
+            .args(["attach", "-nobrowse", "-mountpoint"])
+            .arg(&mount)
+            .arg(&image)
+            .output();
+        match attached {
+            Ok(output) if output.status.success() => {}
+            Ok(output) => {
+                println!(
+                    "NOT RUN erase_on_exfat_volume_quarantines_and_unlinks: hdiutil attach exited {}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
+                fx.cleanup();
+                return;
+            }
+            Err(error) => {
+                println!(
+                    "NOT RUN erase_on_exfat_volume_quarantines_and_unlinks: hdiutil attach failed: {error}"
+                );
+                fx.cleanup();
+                return;
+            }
+        }
+        let mounted = MountedExfat(mount.clone());
+        let source = fixtures::write_photo(&mount, "exfat.jpg").unwrap();
+        let original = fs::read(&source).unwrap();
+        let mut importer = fx.importer();
+        let shoot = importer.run(&fx.plan(vec![source.clone()])).unwrap();
+        let report = importer.erase(shoot).unwrap();
+        assert_eq!(report.erased, vec![0]);
+        assert!(report.refused.is_empty());
+        assert!(report.failed.is_empty());
+        assert!(!source.exists());
+        assert_eq!(fs::read(fx.dest.join("exfat.jpg")).unwrap(), original);
+        assert!(fs::read_dir(&mount).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains(".fotella-erase-")
+        }));
+        drop(importer);
+        drop(mounted);
+        fx.cleanup();
+    }
 }
 
 #[test]
@@ -2566,37 +2835,48 @@ fn crash_at_failed_append_on_erase_refusal() {
     sc.cleanup();
 }
 
-/// Crash `erase` at `at` (entry 1), then put a replacement in place and recover.
-fn crash_then_replace(name: &str, at: Checkpoint, unlinked: bool) {
+/// Crash after entry 1 moved to quarantine, put a replacement at the source
+/// path, and recover without touching the replacement.
+fn crash_at_quarantine_unlink_then_replace(name: &str) {
     let sc = Scene::new(name, true);
     let shoot = sc.finish();
+    let at = Checkpoint::SourceUnlink { entry: 1 };
     let hook = FaultHook::new().arm(at.clone(), Fault::Crash);
     let got = sc.fx.importer().with_fault_hook(hook).erase(shoot);
     assert_eq!(got, Err(ImportError::Crashed(at)));
     assert_eq!(sc.states(), vec![Some(Er), Some(C), Some(C)]);
-    assert_eq!(!sc.sources[1].exists(), unlinked);
+    assert!(!sc.sources[1].exists());
+    assert_eq!(fs::read(sc.quarantine(1)).unwrap(), sc.originals[1]);
     fs::write(&sc.sources[1], REPLACEMENT).unwrap();
     converge(&sc.fx, |_, _| {});
-    assert_refused_entry1(&sc, REPLACEMENT);
+    assert_eq!(fs::read(&sc.sources[1]).unwrap(), REPLACEMENT);
+    assert!(!sc.quarantine(1).exists());
+    assert_eq!(sc.detail(1), StateDetail::Erased);
     sc.cleanup();
 }
 
 #[test]
-fn replacement_after_a_crash_at_the_unlink_is_refused_on_recovery() {
-    crash_then_replace(
-        "erase-crash-replace-unlink",
-        Checkpoint::SourceUnlink { entry: 1 },
-        false,
-    );
+fn replacement_after_a_crash_at_the_unlink_is_left_untouched() {
+    crash_at_quarantine_unlink_then_replace("erase-crash-replace-unlink");
 }
 
 #[test]
-fn replacement_after_a_crash_at_the_parent_sync_is_refused_on_recovery() {
-    crash_then_replace(
-        "erase-crash-replace-sync",
-        Checkpoint::SourceParentSync { entry: 1 },
-        true,
-    );
+fn replacement_after_a_crash_at_the_parent_sync_is_left_untouched() {
+    let sc = Scene::new("erase-crash-replace-sync", true);
+    let shoot = sc.finish();
+    let at = Checkpoint::SourceParentSync { entry: 1 };
+    let got = sc
+        .fx
+        .importer()
+        .with_fault_hook(FaultHook::new().arm(at.clone(), Fault::Crash))
+        .erase(shoot);
+    assert_eq!(got, Err(ImportError::Crashed(at)));
+    assert!(!sc.sources[1].exists());
+    assert!(!sc.quarantine(1).exists());
+    fs::write(&sc.sources[1], REPLACEMENT).unwrap();
+    converge(&sc.fx, |_, _| {});
+    assert_refused_entry1(&sc, REPLACEMENT);
+    sc.cleanup();
 }
 
 #[test]

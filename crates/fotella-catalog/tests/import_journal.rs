@@ -385,14 +385,16 @@ fn fail_reason_codes_and_tokens() {
         (5, "io"),
         (6, "source_missing"),
         (7, "erase_source_changed"),
+        (8, "erase_destination_missing"),
+        (9, "erase_destination_changed"),
     ];
     for (r, (code, token)) in FailReason::ALL.iter().zip(want) {
         assert_eq!((r.code(), r.token()), (code, token));
         assert_eq!(FailReason::from_code(code), Some(*r));
     }
     assert_eq!(FailReason::from_code(0), None);
-    assert_eq!(FailReason::from_code(8), None);
-    assert_eq!(FailReason::ALL.len(), 7);
+    assert_eq!(FailReason::from_code(10), None);
+    assert_eq!(FailReason::ALL.len(), 9);
 }
 
 #[test]
