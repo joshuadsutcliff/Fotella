@@ -98,6 +98,7 @@ mod clipboard;
 mod commands;
 mod compare;
 mod desk;
+pub use desk::TRASH_UNDO_JOURNAL;
 mod edit_screen;
 mod index_notice;
 pub use index_notice::IndexNotice;
@@ -524,6 +525,11 @@ pub trait LibrarySurface: Send + Sync {
     /// Whether a Picasa import is there to undo.
     fn picasa_undo_available(&self) -> bool {
         false
+    }
+    /// Where Undo Delete keeps its journal, `state_dir()/trash-undo.journal`
+    /// (WI-18). `None` keeps undo in memory for the session.
+    fn trash_journal_path(&self) -> Option<PathBuf> {
+        None
     }
 }
 
@@ -3380,8 +3386,12 @@ struct Gallery {
     trashed: Vec<bool>,
     /// The photos a Delete from Disk asks about, as stated in its dialog.
     confirm_trash: Option<Vec<usize>>,
-    /// Each delete that moved photos, oldest first: entry and Trash path.
-    trash_undo: Vec<Vec<(usize, PathBuf)>>,
+    /// Each delete that moved photos, oldest first, keyed by path, so a
+    /// library reload or a restart keeps it (WI-18).
+    trash_undo: Vec<Vec<desk::TrashRecord>>,
+    /// The journal `trash_undo` is read from at start and written through.
+    /// `None` keeps undo in memory for the session.
+    trash_journal: Option<desk::TrashJournal>,
     /// Edit > Cut or Copy's photos, held in the app (not the OS clipboard).
     clipboard: Option<clipboard::Clipboard>,
     /// Copied adjustments and text, which survive moving between photos.
@@ -3640,6 +3650,7 @@ impl Gallery {
             trashed: vec![false; n],
             confirm_trash: None,
             trash_undo: Vec::new(),
+            trash_journal: None,
             clipboard: None,
             held_edits: batch::HeldEdits::default(),
             dupes: None,
@@ -3712,6 +3723,9 @@ impl Gallery {
         // Asked once: a store that keeps no dates never will this session.
         if let Ok(None) = g.config.metadata.capture_months() {
             g.timeline_off = Some(timeline::NO_DATES);
+        }
+        if let Some(path) = g.config.library.as_ref().and_then(|l| l.trash_journal_path()) {
+            g.attach_trash_journal(&path);
         }
         g.load_duplicates();
         g.refilter();
@@ -3927,12 +3941,9 @@ impl Gallery {
         self.facts = None;
         self.picked = None;
         self.reveal = None;
-        // Each undo names an entry index, and a photo in the Trash has no row
-        // in the new projection, so its undo cannot be carried across.
-        if !self.trash_undo.is_empty() {
-            self.trash_undo.clear();
-            self.say("The library updated, so earlier deletes can no longer be undone here".into());
-        }
+        // Undo Delete is keyed by path, so it survives the new projection. A
+        // stale row for a photo still in the Trash stays hidden.
+        self.mark_pending_trashed();
         self.load_duplicates();
         self.refilter();
         let _ = self.apply_meta_filter();
@@ -6565,18 +6576,25 @@ impl Gallery {
     /// the grid and the tray; the status line names any that did not move,
     /// and Edit > Undo Delete puts the moved ones back.
     fn trash(&mut self, items: &[usize]) {
-        let (mut moved, mut failed) = (Vec::new(), Vec::new());
+        let (mut moved, mut gone, mut failed) = (Vec::new(), Vec::new(), Vec::new());
         for &i in items {
             let path = self.config.entries[i].path.clone();
+            let (size, mtime) = desk::record_before_trash(&path);
             match self.desk.trash(&path) {
                 Ok(at) => {
                     self.trashed[i] = true;
-                    moved.push((i, at));
+                    gone.push(i);
+                    moved.push(desk::TrashRecord {
+                        original: path,
+                        trashed: at,
+                        deleted_at: desk::now_secs(),
+                        size,
+                        mtime,
+                    });
                 }
                 Err(e) => failed.push(format!("{} ({e})", file_name(&path))),
             }
         }
-        let gone: Vec<usize> = moved.iter().map(|(i, _)| *i).collect();
         self.held.retain(|i| !gone.contains(i));
         self.status = if failed.is_empty() {
             format!(
@@ -6597,47 +6615,133 @@ impl Gallery {
             )
         };
         if !moved.is_empty() {
+            if let Some(journal) = self.trash_journal.as_mut() {
+                if let Err(e) = journal.trashed(&moved) {
+                    self.status = format!("{}. Undo Delete may not survive a restart: {e}", self.status);
+                }
+            }
             self.trash_undo.push(moved);
         }
         self.refilter();
         self.request_visible();
     }
 
-    /// Put the last delete's photos back at their own paths. One that
-    /// cannot go back stays in the Trash and in the undo, named.
+    /// Open the trash undo journal at `path`: its pending deletes become
+    /// Undo Delete's stack, and a library row whose photo is still in the
+    /// Trash stays hidden. A journal that does not open leaves undo in
+    /// memory and says why.
+    pub(crate) fn attach_trash_journal(&mut self, path: &std::path::Path) {
+        match desk::TrashJournal::open(path) {
+            Ok((journal, pending, note)) => {
+                self.trash_journal = Some(journal);
+                self.trash_undo = pending;
+                if let Some(note) = note {
+                    self.say(note);
+                }
+                self.mark_pending_trashed();
+            }
+            Err(e) => self.say(format!("Undo Delete is kept for this session only: {e}")),
+        }
+    }
+
+    /// Hide each row whose photo an undoable delete moved and that is not
+    /// back on disk.
+    fn mark_pending_trashed(&mut self) {
+        let gone: std::collections::HashSet<&std::path::Path> = self
+            .trash_undo
+            .iter()
+            .flatten()
+            .filter(|r| !r.original.exists())
+            .map(|r| r.original.as_path())
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
+        for (i, entry) in self.config.entries.iter().enumerate() {
+            if gone.contains(entry.path.as_path()) {
+                self.trashed[i] = true;
+            }
+        }
+    }
+
+    /// Put the last delete's photos back at their own paths, never over a
+    /// file there. One that cannot go back stays in the Trash and in the
+    /// undo, named. One no longer in the Trash leaves the undo, named. A
+    /// photo the grid no longer lists comes back through a library rescan.
     fn untrash(&mut self) {
         let Some(batch) = self.trash_undo.pop() else {
             return;
         };
-        let (mut back, mut left, mut failed) = (Vec::new(), Vec::new(), Vec::new());
-        for (i, at) in batch {
-            let to = self.config.entries[i].path.clone();
-            match self.desk.restore(&at, &to) {
+        let (mut back, mut left, mut failed) = (0, Vec::new(), Vec::new());
+        let mut rescan = false;
+        for rec in batch {
+            let name = file_name(&rec.original);
+            if !rec.trashed.exists() {
+                failed.push(format!("{name} (no longer in the Trash)"));
+                self.settle(&rec);
+                continue;
+            }
+            if rec.original.exists() {
+                failed.push(format!(
+                    "{name} (a file is already at {}; both are left as they are)",
+                    rec.original.display()
+                ));
+                left.push(rec);
+                continue;
+            }
+            match self.desk.restore(&rec.trashed, &rec.original) {
                 Ok(()) => {
-                    self.trashed[i] = false;
-                    self.drop_thumb(i);
-                    back.push(i);
+                    back += 1;
+                    match self
+                        .config
+                        .entries
+                        .iter()
+                        .position(|e| e.path == rec.original)
+                    {
+                        Some(i) => {
+                            self.trashed[i] = false;
+                            self.drop_thumb(i);
+                        }
+                        None => rescan = true,
+                    }
+                    self.settle(&rec);
                 }
                 Err(e) => {
-                    failed.push(format!("{} ({e})", file_name(&to)));
-                    left.push((i, at));
+                    failed.push(format!("{name} ({e})"));
+                    left.push(rec);
                 }
             }
         }
         self.status = if failed.is_empty() {
-            format!("Put {} back from the Trash", photos(back.len()))
+            format!("Put {} back from the Trash", photos(back))
         } else {
             format!(
-                "Put {} back; still in the Trash: {}",
-                photos(back.len()),
+                "Put {} back; not put back: {}",
+                photos(back),
                 failed.join(", ")
             )
         };
         if !left.is_empty() {
             self.trash_undo.push(left);
         }
+        if rescan {
+            if let Some(surface) = self.config.library.clone() {
+                if let Err(e) = surface.start_scan() {
+                    self.say(format!("{}. The library did not rescan: {e}", self.status));
+                }
+            }
+        }
         self.refilter();
         self.request_visible();
+    }
+
+    /// Write that `rec` is back or gone to the journal, if there is one.
+    fn settle(&mut self, rec: &desk::TrashRecord) {
+        if let Some(journal) = self.trash_journal.as_mut() {
+            if let Err(e) = journal.settled(rec) {
+                self.status = format!("{}. {e}", self.status);
+            }
+        }
     }
 
     /// Hold every selected photo in the tray that is not held already.
@@ -16548,6 +16652,92 @@ mod tests {
             why,
             "Moving to the Trash is supported on macOS only in this build"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A gallery over the files already in `dir`, `0.png` to `n - 1`, with
+    /// the fake Trash `dir/bin` and the journal `dir/trash-undo.journal`, as
+    /// a fresh launch would build it.
+    fn journal_gallery(dir: &std::path::Path, n: usize) -> (Gallery, Arc<desk::tests::FakeDesk>) {
+        let (mut g, fake) = desk_gallery(n, Some(dir.join("bin")));
+        for (i, e) in g.config.entries.iter_mut().enumerate() {
+            e.path = dir.join(format!("{i}.png"));
+        }
+        g.trashed = vec![false; n];
+        g.attach_trash_journal(&dir.join(desk::TRASH_UNDO_JOURNAL));
+        g.refilter();
+        (g, fake)
+    }
+
+    /// WI-18: a delete written to the journal is undone after a restart.
+    /// The second gallery reads the journal, hides the trashed photo, and
+    /// Undo Delete puts it back at its own path.
+    #[test]
+    fn trash_undo_survives_restart() {
+        let (g, _fake, dir) = file_gallery("trash-undo-restart", 3);
+        drop(g);
+        let (mut g, _fake) = journal_gallery(&dir, 3);
+        let _ = g.update(Message::TrashAsk(vec![1]));
+        let _ = g.update(Message::TrashConfirm(vec![1]));
+        assert!(!dir.join("1.png").exists());
+        assert_eq!(g.trash_undo.len(), 1);
+        drop(g);
+
+        let (mut g, _fake) = journal_gallery(&dir, 3);
+        assert_eq!(g.trash_undo.len(), 1, "the undo came back from the journal");
+        assert_eq!(g.shown, vec![0, 2], "the trashed photo stays hidden");
+        assert_eq!(g.undo_delete().0, "Undo Delete (1 photo)");
+        let _ = g.update(Message::UndoTrash);
+        assert_eq!(std::fs::read(dir.join("1.png")).unwrap(), b"photo 1");
+        assert!(g.trash_undo.is_empty());
+        assert_eq!(g.shown, vec![0, 1, 2]);
+        drop(g);
+
+        let (g, _fake) = journal_gallery(&dir, 3);
+        assert!(g.trash_undo.is_empty(), "a settled delete is not offered again");
+        drop(g);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// WI-18: when a file is already at the original path, Undo Delete
+    /// refuses, says so, and leaves both files and the undo as they are.
+    #[test]
+    fn undo_refuses_when_original_occupied() {
+        let (g, _fake, dir) = file_gallery("trash-undo-occupied", 2);
+        drop(g);
+        let (mut g, _fake) = journal_gallery(&dir, 2);
+        let _ = g.update(Message::TrashAsk(vec![0]));
+        let _ = g.update(Message::TrashConfirm(vec![0]));
+        std::fs::write(dir.join("0.png"), b"a new file").unwrap();
+        let _ = g.update(Message::UndoTrash);
+        assert!(g.status.contains("a file is already at"), "{}", g.status);
+        assert_eq!(std::fs::read(dir.join("0.png")).unwrap(), b"a new file");
+        assert_eq!(std::fs::read(dir.join("bin/0.png")).unwrap(), b"photo 0");
+        assert_eq!(g.trash_undo.len(), 1, "the undo is kept");
+        drop(g);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// WI-18: a library reload keeps Undo Delete. The new projection has no
+    /// row for the trashed photo, and undo still puts it back.
+    #[test]
+    fn replace_library_does_not_clear_undo() {
+        let (mut g, _fake, dir) = file_gallery("trash-undo-reload", 3);
+        let _ = g.update(Message::TrashAsk(vec![1]));
+        let _ = g.update(Message::TrashConfirm(vec![1]));
+        let rows: Vec<Entry> = [0, 2]
+            .iter()
+            .map(|i| Entry {
+                path: dir.join(format!("{i}.png")),
+                caption: format!("{i}.png"),
+            })
+            .collect();
+        let _ = g.replace_library(rows, Vec::new());
+        assert_eq!(g.trash_undo.len(), 1, "the reload kept the undo");
+        let _ = g.update(Message::UndoTrash);
+        assert_eq!(std::fs::read(dir.join("1.png")).unwrap(), b"photo 1");
+        assert!(g.trash_undo.is_empty());
+        assert!(g.status.starts_with("Put 1 photo back"), "{}", g.status);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

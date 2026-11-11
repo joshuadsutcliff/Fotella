@@ -23,6 +23,265 @@ fn restore_no_replace_with(
     fotella_core::rename_no_replace_with(from, to, before_move).map_err(|e| e.to_string())
 }
 
+/// The trash undo journal's file name, in the state directory (WI-18, WI-41).
+pub const TRASH_UNDO_JOURNAL: &str = "trash-undo.journal";
+
+/// The trash undo journal's 7 byte magic.
+const TRASH_JOURNAL_MAGIC: [u8; 7] = *b"FOTTRSH";
+
+/// One photo moved to the Trash, keyed by path. It survives a restart and a
+/// library reload, because nothing in it is an index into the grid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrashRecord {
+    /// Where the photo was.
+    pub original: PathBuf,
+    /// Where the system's Trash put it, as the system reported.
+    pub trashed: PathBuf,
+    /// Seconds since the Unix epoch when it moved.
+    pub deleted_at: u64,
+    /// Its byte length when it moved.
+    pub size: u64,
+    /// Its modification time when it moved, in seconds since the epoch.
+    pub mtime: u64,
+}
+
+/// One journal record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TrashEntry {
+    /// A photo moved to the Trash as part of delete `batch`.
+    Trashed { batch: u64, rec: TrashRecord },
+    /// The photo of a `Trashed` record is back, or can no longer come back.
+    /// Undo forgets it.
+    Settled { original: PathBuf, trashed: PathBuf },
+}
+
+const TAG_TRASHED: u8 = 1;
+const TAG_SETTLED: u8 = 2;
+
+#[cfg(unix)]
+fn path_bytes(p: &Path) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    p.as_os_str().as_bytes().to_vec()
+}
+
+#[cfg(not(unix))]
+fn path_bytes(p: &Path) -> Vec<u8> {
+    p.to_string_lossy().into_owned().into_bytes()
+}
+
+#[cfg(unix)]
+fn path_from(bytes: &[u8]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
+}
+
+#[cfg(not(unix))]
+fn path_from(bytes: &[u8]) -> Option<PathBuf> {
+    std::str::from_utf8(bytes).ok().map(PathBuf::from)
+}
+
+fn put_path(out: &mut Vec<u8>, p: &Path) {
+    let b = path_bytes(p);
+    out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+    out.extend_from_slice(&b);
+}
+
+impl fotella_core::journal::JournalRecord for TrashEntry {
+    const LABEL: &'static str = "trash undo journal";
+    const MAGIC: [u8; 7] = TRASH_JOURNAL_MAGIC;
+
+    fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        match self {
+            TrashEntry::Trashed { batch, rec } => {
+                out.push(TAG_TRASHED);
+                for n in [*batch, rec.deleted_at, rec.size, rec.mtime] {
+                    out.extend_from_slice(&n.to_le_bytes());
+                }
+                put_path(&mut out, &rec.original);
+                put_path(&mut out, &rec.trashed);
+            }
+            TrashEntry::Settled { original, trashed } => {
+                out.push(TAG_SETTLED);
+                put_path(&mut out, original);
+                put_path(&mut out, trashed);
+            }
+        }
+        out
+    }
+
+    fn decode(payload: &[u8]) -> Option<Self> {
+        let mut c = Cursor { b: payload, pos: 0 };
+        let entry = match c.take(1)?[0] {
+            TAG_TRASHED => {
+                let batch = c.u64()?;
+                let deleted_at = c.u64()?;
+                let size = c.u64()?;
+                let mtime = c.u64()?;
+                let original = c.path()?;
+                let trashed = c.path()?;
+                TrashEntry::Trashed {
+                    batch,
+                    rec: TrashRecord {
+                        original,
+                        trashed,
+                        deleted_at,
+                        size,
+                        mtime,
+                    },
+                }
+            }
+            TAG_SETTLED => TrashEntry::Settled {
+                original: c.path()?,
+                trashed: c.path()?,
+            },
+            _ => return None,
+        };
+        // A payload with bytes left over is not one this build wrote.
+        (c.pos == payload.len()).then_some(entry)
+    }
+}
+
+/// A read position in a record payload.
+struct Cursor<'a> {
+    b: &'a [u8],
+    pos: usize,
+}
+
+impl Cursor<'_> {
+    fn take(&mut self, n: usize) -> Option<&[u8]> {
+        let out = self.b.get(self.pos..self.pos.checked_add(n)?)?;
+        self.pos += n;
+        Some(out)
+    }
+
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+
+    fn path(&mut self) -> Option<PathBuf> {
+        let n = u32::from_le_bytes(self.take(4)?.try_into().ok()?) as usize;
+        path_from(self.take(n)?)
+    }
+}
+
+/// The deletes Undo Delete can still put back, oldest first, from the
+/// journal's records: every `Trashed` record with no later `Settled` record
+/// for the same paths, grouped by batch.
+fn pending(entries: &[TrashEntry]) -> Vec<(u64, Vec<TrashRecord>)> {
+    let mut batches: Vec<(u64, Vec<TrashRecord>)> = Vec::new();
+    for entry in entries {
+        match entry {
+            TrashEntry::Trashed { batch, rec } => match batches.last_mut() {
+                Some((b, recs)) if b == batch => recs.push(rec.clone()),
+                _ => batches.push((*batch, vec![rec.clone()])),
+            },
+            TrashEntry::Settled { original, trashed } => {
+                for (_, recs) in &mut batches {
+                    recs.retain(|r| !(&r.original == original && &r.trashed == trashed));
+                }
+            }
+        }
+    }
+    batches.retain(|(_, recs)| !recs.is_empty());
+    batches
+}
+
+/// A journal opened: the handle, the deletes it can still undo oldest first,
+/// and a note when a damaged journal was set aside.
+pub type OpenedTrashJournal = (TrashJournal, Vec<Vec<TrashRecord>>, Option<String>);
+
+/// The trash undo journal: the shared `Journal` type of WI-06 at
+/// `state_dir()/trash-undo.journal`. One handle per process holds its lock.
+pub struct TrashJournal {
+    journal: fotella_core::journal::Journal<TrashEntry>,
+    next_batch: u64,
+}
+
+impl TrashJournal {
+    /// Open the journal at `path`, and the deletes it can still undo, oldest
+    /// first. A corrupt journal is set aside, never truncated, and the second
+    /// value says so.
+    pub fn open(path: &Path) -> Result<OpenedTrashJournal, String> {
+        let opened = fotella_core::journal::Journal::<TrashEntry>::open_for_append(path)
+            .map_err(|e| e.to_string())?;
+        let note = opened.corrupt.map(|s| {
+            format!(
+                "The trash undo journal was damaged and was set aside at {}",
+                s.preserved.display()
+            )
+        });
+        let next_batch = opened
+            .records
+            .iter()
+            .filter_map(|e| match e {
+                TrashEntry::Trashed { batch, .. } => Some(batch + 1),
+                TrashEntry::Settled { .. } => None,
+            })
+            .max()
+            .unwrap_or(0);
+        let batches = pending(&opened.records)
+            .into_iter()
+            .map(|(_, recs)| recs)
+            .collect();
+        Ok((
+            TrashJournal {
+                journal: opened.journal,
+                next_batch,
+            },
+            batches,
+            note,
+        ))
+    }
+
+    fn append(&mut self, entry: &TrashEntry) -> Result<(), String> {
+        self.journal
+            .append(entry, None)
+            .map_err(|f| format!("trash undo journal: {}", f.error))
+    }
+
+    /// Record one delete. Each record is written before the call returns.
+    pub fn trashed(&mut self, recs: &[TrashRecord]) -> Result<(), String> {
+        let batch = self.next_batch;
+        self.next_batch += 1;
+        for rec in recs {
+            self.append(&TrashEntry::Trashed {
+                batch,
+                rec: rec.clone(),
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Record that `rec` is back, or can no longer come back.
+    pub fn settled(&mut self, rec: &TrashRecord) -> Result<(), String> {
+        self.append(&TrashEntry::Settled {
+            original: rec.original.clone(),
+            trashed: rec.trashed.clone(),
+        })
+    }
+}
+
+/// The record of `path` about to move to the Trash: its size and mtime now.
+pub fn record_before_trash(path: &Path) -> (u64, u64) {
+    let meta = std::fs::metadata(path).ok();
+    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let mtime = meta
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    (size, mtime)
+}
+
+/// Seconds since the Unix epoch now.
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 /// The desktop operations the gallery uses.
 pub(super) trait Desk: Send + Sync {
     /// Show these files selected in the file manager.
@@ -257,6 +516,39 @@ pub(super) mod tests {
             "back at its path"
         );
         assert!(!landed.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// WI-18: the journal's records read back, and a settled record leaves
+    /// the pending undo while the rest of its batch stays.
+    #[test]
+    fn trash_journal_records_round_trip_and_settle() {
+        let dir = scratch("trash-journal-records");
+        let path = dir.join(TRASH_UNDO_JOURNAL);
+        let rec = |n: u64| TrashRecord {
+            original: dir.join(format!("p{n}.jpg")),
+            trashed: dir.join(format!("bin/p{n}.jpg")),
+            deleted_at: 1_700_000_000 + n,
+            size: 10 * n,
+            mtime: 5 * n,
+        };
+        {
+            let (mut j, pending, note) = TrashJournal::open(&path).unwrap();
+            assert!(pending.is_empty() && note.is_none());
+            j.trashed(&[rec(1), rec(2)]).unwrap();
+            j.trashed(&[rec(3)]).unwrap();
+            j.settled(&rec(2)).unwrap();
+        }
+        let (mut j, pending, _) = TrashJournal::open(&path).unwrap();
+        assert_eq!(pending, vec![vec![rec(1)], vec![rec(3)]]);
+        assert!(
+            TrashJournal::open(&path).is_err(),
+            "a second handle is refused while one is open"
+        );
+        j.settled(&rec(1)).unwrap();
+        drop(j);
+        let (_, pending, _) = TrashJournal::open(&path).unwrap();
+        assert_eq!(pending, vec![vec![rec(3)]]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

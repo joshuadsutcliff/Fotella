@@ -1239,6 +1239,10 @@ impl LibrarySurface for LibraryController {
         ))
     }
 
+    fn trash_journal_path(&self) -> Option<PathBuf> {
+        Some(self.state_dir().join(fotella_ui::gallery::TRASH_UNDO_JOURNAL))
+    }
+
     fn picasa_undo_available(&self) -> bool {
         crate::picasa::has_import(&self.picasa_log())
     }
