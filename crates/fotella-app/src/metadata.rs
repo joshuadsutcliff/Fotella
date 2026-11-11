@@ -601,29 +601,20 @@ impl SidecarMetadata {
     ///
     /// Both folders' locks are held, taken in canonical path order, from the
     /// first read to the reprojection.
-    // The binary recovers through `recover_move_expecting` (crate::moves);
-    // this wrapper and `recover_move_to` are the test-facing entry points.
-    #[allow(dead_code)]
-    pub fn recover_move(&self, photo: &Path, folder: &Path) -> Result<PathBuf, String> {
-        let (_, name) = folder_and_name(photo)?;
-        self.recover_move_to(photo, &folder.join(name))
-    }
-
-    /// [`SidecarMetadata::recover_move`] for a move of `photo` to the full
-    /// path `dest`, which may be in the same folder under a new name (a
-    /// rename). With no journal data, a file at both names is compared by
-    /// size and streamed hash.
-    #[allow(dead_code)] // see recover_move
-    pub fn recover_move_to(&self, photo: &Path, dest: &Path) -> Result<PathBuf, String> {
-        self.recover_move_expecting(photo, dest, None, false)
-    }
-
-    /// [`SidecarMetadata::recover_move_to`] with the journaled source length
-    /// and BLAKE3, when recovery runs from the move journal: a file at both
-    /// names, or at the destination only, must match them. With
-    /// `index_was_rebuilt`, a row absent at both paths is not a refusal: the
-    /// file and sidecar steps finish and the index step is skipped, because
-    /// the first scan projects the row from the tree.
+    ///
+    /// `dest` is the full new path, which may be in the same folder under a
+    /// new name (a rename). With `expect`, the journaled source length and
+    /// BLAKE3, a file at both names, or at the destination only, must match
+    /// them. With no journal data, a file at both names is compared by size
+    /// and streamed hash. With `index_was_rebuilt`, a row absent at both
+    /// paths is not a refusal: the file and sidecar steps finish and the
+    /// index step is skipped, because the first scan projects the row from
+    /// the tree.
+    ///
+    /// The binary calls this from `crate::moves` at startup. The test-facing
+    /// wrappers `recover_move` and `recover_move_to` live in
+    /// `crate::recovery_seam`, which only the library target compiles, so the
+    /// binary carries no unused entry point.
     pub(crate) fn recover_move_expecting(
         &self,
         photo: &Path,
@@ -1186,7 +1177,7 @@ impl MetadataStore for SidecarMetadata {
     /// write. If the rename fails, nothing was moved and the move is refused.
     /// A failure at any later
     /// step returns `Err` naming the step and leaves what was done in place;
-    /// [`SidecarMetadata::recover_move`] finishes such a move. The test seam
+    /// startup recovery (`crate::moves`) finishes such a move. The test seam
     /// `with_move_fault` fires after each step that ran (steps 2 and 3 are
     /// skipped, and fire nothing, for a photo with no sections). The legacy
     /// INI is never opened for write.

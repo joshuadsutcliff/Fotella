@@ -338,6 +338,14 @@ fn main() -> Result<()> {
     if let Some(dir) = &settings_dir {
         library::set_settings_scope(dir.clone());
     }
+    // WI-09: the move journal is state, so it lives in the state directory
+    // the instance lock holds. Under `--index` that is the index directory,
+    // the path an earlier build used. With no lock (`--print-capabilities`)
+    // no move runs, and the path beside the index is only a placeholder.
+    let move_journal = match &instance_guard {
+        Some(guard) => moves::journal_path(guard.state_dir()),
+        None => moves::legacy_journal_path(&index_path),
+    };
 
     // Open the persisted library without walking it: the window opens on what
     // the index already holds, its first tick spawns the bounded scan, and
@@ -373,7 +381,7 @@ fn main() -> Result<()> {
             _ => {
                 moves::recover_pending_moves(
                     &index_path,
-                    &moves::journal_path(&index_path),
+                    &move_journal,
                     matches!(startup, index_recovery::IndexStartup::Rebuilt { .. }),
                 )
                 .notices
@@ -468,7 +476,7 @@ fn main() -> Result<()> {
                 Ok(meta_index) => Arc::new(
                     metadata::SidecarMetadata::new(meta_index, None)
                         .with_album_book(library::album_book_path(&index_path))
-                        .with_move_journal(moves::journal_path(&index_path)),
+                        .with_move_journal(move_journal.clone()),
                 ),
                 Err(error) => {
                     eprintln!(

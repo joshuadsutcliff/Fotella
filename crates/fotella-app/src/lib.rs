@@ -51,6 +51,11 @@ pub mod output_worker;
 #[cfg(not(any(test, doctest)))]
 #[doc(hidden)]
 pub mod raw;
+// The test-facing move recovery wrappers. The binary does not declare this
+// module, so it carries no unused entry point (WI-09 change 6).
+#[cfg(not(any(test, doctest)))]
+#[doc(hidden)]
+pub mod recovery_seam;
 #[cfg(not(any(test, doctest)))]
 #[doc(hidden)]
 pub mod sidecar;
