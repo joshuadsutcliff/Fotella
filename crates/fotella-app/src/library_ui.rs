@@ -1246,6 +1246,24 @@ impl LibrarySurface for LibraryController {
         self.rebuild_index_now()
     }
 
+    fn quarantined_index_files(&self) -> Vec<fotella_ui::gallery::QuarantinedIndexFile> {
+        let now = SystemTime::now();
+        crate::index_recovery::list_quarantined(&self.db_path)
+            .into_iter()
+            .map(|(path, age)| fotella_ui::gallery::QuarantinedIndexFile {
+                name: path
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+                date: crate::index_recovery::quarantine_date(now, age),
+                path,
+            })
+            .collect()
+    }
+
+    fn remove_quarantined_index_file(&self, path: &Path) -> Result<(), String> {
+        crate::index_recovery::remove_quarantined(&self.db_path, path).map_err(|e| e.to_string())
+    }
+
     fn erase_shoot(&self, shoot: &str) -> Result<(), String> {
         let shoot = ShootId::parse_hex(shoot).ok_or_else(|| "Invalid shoot id".to_owned())?;
         let mut state = self.lock();

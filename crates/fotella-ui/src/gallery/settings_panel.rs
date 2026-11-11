@@ -315,6 +315,39 @@ impl Gallery {
             }));
         }
 
+        // Quarantined index files past retention: listed here, removed only
+        // by the button on their row. An empty list is a normal state.
+        let mut quarantine = column![].spacing(m.pad * 0.25);
+        if self.quarantine.is_empty() {
+            quarantine = quarantine.push(small("No old quarantined index files.".into()));
+        }
+        for file in &self.quarantine {
+            quarantine = quarantine.push(
+                row![
+                    text(format!("{} (set aside {})", file.name, file.date))
+                        .size(m.text.small)
+                        .color(theme::tokens().hist_text)
+                        .width(Length::Fill),
+                    button(text("Remove").size(m.text.small))
+                        .padding([m.pad * 0.25, m.pad])
+                        .style(theme::raised)
+                        .on_press(Message::QuarantineRemove(file.path.clone())),
+                ]
+                .spacing(m.pad * 0.5)
+                .align_y(Alignment::Center),
+            );
+        }
+        if !self.quarantine_note.is_empty() {
+            quarantine = quarantine.push(
+                text(self.quarantine_note.clone())
+                    .size(m.text.small)
+                    .color(if self.quarantine_note.starts_with("Could not") {
+                        theme::tokens().warn
+                    } else {
+                        theme::tokens().ink
+                    }),
+            );
+        }
         let saved_to = |what: &str, p: Option<&std::path::PathBuf>| match p {
             Some(p) => format!("{what} are saved to {}.", p.display()),
             None => format!("{what} are kept for this session only."),
@@ -342,6 +375,13 @@ impl Gallery {
             backends,
             heading("Display"),
             display,
+            heading("Old index files"),
+            small(
+                "Damaged library indexes are set aside and kept. Those older than 30 days are listed here. \
+                 Fotella removes one only when you press Remove."
+                    .into()
+            ),
+            quarantine,
         ]
         .spacing(m.pad);
         // The last change's outcome. A backend change is already spelled out

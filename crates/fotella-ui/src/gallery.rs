@@ -445,6 +445,16 @@ pub struct LibrarySnapshot {
     pub watching: bool,
 }
 
+/// One quarantined library index file, as the Settings panel lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuarantinedIndexFile {
+    pub path: PathBuf,
+    /// The file name, for the row.
+    pub name: String,
+    /// The day the file was set aside, YYYY-MM-DD.
+    pub date: String,
+}
+
 /// Operations owned by the application. The UI names user intent and renders
 /// the resulting snapshot; catalog and native-dialog types stay out of this
 /// crate.
@@ -465,6 +475,16 @@ pub trait LibrarySurface: Send + Sync {
     /// Rebuild action).
     fn rebuild_index(&self) -> Result<(), String> {
         Err("This library cannot rebuild its index".into())
+    }
+    /// Quarantined index files past the retention window, oldest first. The
+    /// Settings panel lists them. Nothing is removed by listing.
+    fn quarantined_index_files(&self) -> Vec<QuarantinedIndexFile> {
+        Vec::new()
+    }
+    /// Remove one quarantined index file the user picked. The error says why
+    /// a path was refused.
+    fn remove_quarantined_index_file(&self, _path: &std::path::Path) -> Result<(), String> {
+        Err("This library keeps no quarantined index files".into())
     }
 }
 
@@ -3115,6 +3135,8 @@ enum Message {
     OsTheme(theme::OsMode),
     /// Open the settings panel, or close it.
     Panel(bool),
+    /// Settings: remove the quarantined index file the user picked.
+    QuarantineRemove(PathBuf),
     /// Move the panel's keyboard focus to this row.
     PanelFocus(PanelRow),
     /// A performance setting changed in the panel: apply it and save it.
@@ -3325,6 +3347,10 @@ struct Gallery {
     perf_default: PerformanceSettings,
     /// The settings panel's focused row, while the panel is open.
     panel: Option<PanelRow>,
+    /// Quarantined index files past retention, read when Settings opens.
+    quarantine: Vec<QuarantinedIndexFile>,
+    /// The outcome of the last removal, or why it was refused.
+    quarantine_note: String,
     /// What the last performance change did, or why the file was unreadable.
     perf_note: String,
     /// Why `theme.toml` was refused at startup, empty otherwise.
@@ -3542,6 +3568,8 @@ impl Gallery {
             perf,
             perf_default: PerformanceSettings::default(),
             panel: None,
+            quarantine: Vec::new(),
+            quarantine_note: String::new(),
             status: perf_note.clone(),
             meta: vec![None; n],
             meta_filter: MetaFilter::default(),
@@ -3878,6 +3906,16 @@ impl Gallery {
     /// Run one library operation. A refusal goes to the status line; on success
     /// the controller's own status says what happened, including nothing at
     /// all for a cancelled picker.
+    /// Read the quarantine list again from the library.
+    fn refresh_quarantine(&mut self) {
+        self.quarantine = self
+            .config
+            .library
+            .as_ref()
+            .map(|surface| surface.quarantined_index_files())
+            .unwrap_or_default();
+    }
+
     fn library_op(
         &mut self,
         op: impl FnOnce(&dyn LibrarySurface) -> Result<(), String>,
@@ -6048,6 +6086,26 @@ impl Gallery {
             Message::Panel(open) => {
                 self.menu = None;
                 self.panel = open.then_some(self.panel.unwrap_or(PanelRow::Labels));
+                if open {
+                    self.quarantine_note.clear();
+                    self.refresh_quarantine();
+                }
+                Task::none()
+            }
+            Message::QuarantineRemove(path) => {
+                self.quarantine_note = match self.config.library.clone() {
+                    Some(surface) => match surface.remove_quarantined_index_file(&path) {
+                        Ok(()) => format!(
+                            "Removed {}.",
+                            path.file_name().map_or_else(String::new, |n| n
+                                .to_string_lossy()
+                                .into_owned())
+                        ),
+                        Err(error) => format!("Could not remove: {error}"),
+                    },
+                    None => "Could not remove: no library is open".into(),
+                };
+                self.refresh_quarantine();
                 Task::none()
             }
             Message::PanelFocus(row) => {
@@ -11091,6 +11149,21 @@ mod tests {
         assert_eq!(g.status, g.theme_note);
         assert_eq!(theme::tokens(), before);
         let _ = g.update(Message::Panel(true));
+        drop(g.view());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A refused quarantine removal shows its reason in the panel.
+    #[test]
+    fn settings_quarantine_removal_error_shows_in_the_panel() {
+        let dir = std::env::temp_dir().join(format!("fotella-quarantine-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut g = prefs_gallery(&dir.join("settings.json"));
+        let _ = g.update(Message::Panel(true));
+        assert!(g.quarantine.is_empty());
+        let _ = g.update(Message::QuarantineRemove(dir.join("x")));
+        assert!(g.quarantine_note.starts_with("Could not remove"), "{}", g.quarantine_note);
         drop(g.view());
         let _ = std::fs::remove_dir_all(&dir);
     }
