@@ -127,7 +127,7 @@ pub enum MotionChoice {
 /// These used to live in their own `key=value` file in the ui crate. They are
 /// here, beside the performance settings, because the toolbar settings menu is
 /// one place and a user expects one file behind it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct PresentationSettings {
     /// Show a text label beside every icon button.
@@ -140,6 +140,21 @@ pub struct PresentationSettings {
     /// An unrecognised value reads as the default and keeps the rest of the file.
     #[serde(deserialize_with = "lenient")]
     pub reduced_motion: MotionChoice,
+    /// View > Use Color Management. On by default. It has an effect only on
+    /// a surface a retained compositor observation proves.
+    pub color_management: bool,
+}
+
+impl Default for PresentationSettings {
+    fn default() -> Self {
+        Self {
+            button_labels: false,
+            filename_captions: false,
+            theme: ThemeChoice::default(),
+            reduced_motion: MotionChoice::default(),
+            color_management: true,
+        }
+    }
 }
 
 /// The window's last windowed frame: top left and size in logical points.
@@ -363,6 +378,17 @@ pub fn default_path() -> PathBuf {
 /// backends through [`crate::backend::BackendRecord`].
 pub const GPU_UNAVAILABLE_REASON: &str = "thumbnail decode and scaling have no GPU implementation";
 
+/// The face of the disabled GPU choice in Settings. Fotella 1.0 builds no GPU
+/// render kernels into any user path, so the choice cannot be taken.
+pub const GPU_CHOICE_FACE: &str = "GPU (not available in this build)";
+
+/// Why the GPU choice is disabled, shown under it in Settings.
+pub const GPU_NOT_IN_BUILD_REASON: &str =
+    "this build runs every render node, export and thumbnail on the CPU. GPU kernels are planned for a later release";
+
+/// What a request runs on, as Settings says it.
+pub const USING_CPU: &str = "Using CPU";
+
 /// Requested and active compute backends, plus a user-presentable fallback
 /// reason when the request cannot be honoured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -387,6 +413,18 @@ pub fn resolve_backend(requested: ComputeBackend) -> BackendSelection {
             active: ComputeBackend::Cpu,
             fallback_reason: None,
         },
+    }
+}
+
+impl BackendSelection {
+    /// The line Settings shows for this selection. Every request runs on the
+    /// CPU in this build. A GPU request, kept from an older settings file,
+    /// says so and names why.
+    pub fn status_line(&self) -> String {
+        match self.requested {
+            ComputeBackend::Gpu => format!("{USING_CPU}. {GPU_CHOICE_FACE}: {GPU_NOT_IN_BUILD_REASON}."),
+            ComputeBackend::Auto | ComputeBackend::Cpu => format!("{USING_CPU}."),
+        }
     }
 }
 
@@ -582,6 +620,38 @@ mod tests {
         ));
         assert_eq!(load(&path), PerformanceSettings::default());
         std::fs::remove_file(path).ok();
+    }
+
+    /// The Settings gate, `cargo test -p fotella-core settings`, matches this
+    /// module's path.
+    mod settings {
+        use super::*;
+
+        #[test]
+        fn persisted_gpu_setting_loads_without_error() {
+            let p = path("persisted-gpu");
+            std::fs::write(
+                &p,
+                br#"{"performance":{"backend":"gpu","memory_budget_mb":512,"worker_threads":2}}"#,
+            )
+            .unwrap();
+            let read = Settings::try_load(&p).expect("a saved GPU choice loads");
+            assert_eq!(read.performance.backend, ComputeBackend::Gpu, "the value is kept");
+            let sel = read.performance.backend_selection();
+            assert_eq!(sel.active, ComputeBackend::Cpu);
+            assert!(sel.status_line().starts_with(USING_CPU), "{}", sel.status_line());
+            assert!(sel.status_line().contains(GPU_CHOICE_FACE));
+            let _ = std::fs::remove_file(&p);
+        }
+
+        #[test]
+        fn every_choice_says_using_cpu() {
+            for b in [ComputeBackend::Auto, ComputeBackend::Cpu, ComputeBackend::Gpu] {
+                let sel = resolve_backend(b);
+                assert_eq!(sel.active, ComputeBackend::Cpu);
+                assert!(sel.status_line().starts_with(USING_CPU));
+            }
+        }
     }
 
     #[test]

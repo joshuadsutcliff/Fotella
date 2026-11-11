@@ -43,7 +43,9 @@
 //! holds the two presentation toggles and the performance settings. The
 //! decode thread count and the thumbnail cache's memory budget apply at once:
 //! the [`Pipeline`] resizes and the [`Loader`] reopens its cache. The backend
-//! choice is saved, but every operation runs on the CPU; choosing GPU says so.
+//! choice is saved, but every operation runs on the CPU. The GPU choice is
+//! drawn disabled as not available in this build, and a saved GPU value
+//! reads as Using CPU.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -3164,6 +3166,9 @@ enum Message {
     /// The toolbar settings menu's two toggles, applied live and saved.
     Labels(bool),
     Captions(bool),
+    /// View > Use Color Management, flipped, applied live and saved. It
+    /// changes the display path only on a proven surface.
+    ToggleColorManagement,
     /// The settings panel's palette choice, applied live and saved.
     ThemeChoice(ThemeChoice),
     /// The settings panel's motion choice, applied live and saved.
@@ -3506,6 +3511,9 @@ impl Gallery {
         let display = config.display.clone().map(|c| {
             let mut d = crate::display::DisplayRuntime::new(c);
             d.set_request(perf.backend);
+            // The saved View > Use Color Management choice, kept across
+            // restarts. It acts once the live surface is proven.
+            d.set_color_management(prefs.color_management);
             d
         });
         config.edits.set_backend(perf.backend);
@@ -4287,16 +4295,10 @@ impl Gallery {
                     d.set_request(b);
                 }
                 let sel = next.backend_selection();
-                let thumbs = match sel.fallback_reason {
-                    Some(why) => format!(
-                        " Thumbnails run on the {}: {why}.",
-                        backend_name(sel.active)
-                    ),
-                    None => format!(" Thumbnails run on the {}.", backend_name(sel.active)),
-                };
                 format!(
-                    "{} requested.{thumbs} The backend report lists what each render node ran on, and why.",
-                    backend_name(b)
+                    "{} requested. {} The backend report lists each render node as CPU.",
+                    backend_name(b),
+                    sel.status_line()
                 )
             }
             PerfSet::Budget(mb) => {
@@ -4371,17 +4373,15 @@ impl Gallery {
                 Message::MotionChoice(ORDER[to])
             }
             PanelRow::Backend => {
-                const ORDER: [ComputeBackend; 3] = [
-                    ComputeBackend::Auto,
-                    ComputeBackend::Cpu,
-                    ComputeBackend::Gpu,
-                ];
+                // GPU is not available in this build, so the keys move
+                // between the two real choices only.
+                const ORDER: [ComputeBackend; 2] = [ComputeBackend::Auto, ComputeBackend::Cpu];
                 let at = ORDER
                     .iter()
                     .position(|&b| b == self.perf.backend)
                     .unwrap_or(0);
-                let to = if up { (at + 1) % 3 } else { (at + 2) % 3 };
-                Message::Perf(PerfSet::Backend(ORDER[to]))
+                // Two choices: either direction flips to the other one.
+                Message::Perf(PerfSet::Backend(ORDER[(at + 1) % 2]))
             }
             PanelRow::Budget => Message::Perf(PerfSet::Budget(Some(budget_step(
                 self.perf.memory_budget_mb,
@@ -6099,6 +6099,29 @@ impl Gallery {
                 captions: on,
                 ..self.prefs
             }),
+            Message::ToggleColorManagement => {
+                let on = !self.prefs.color_management;
+                let saved = self.set_prefs(Presentation {
+                    color_management: on,
+                    ..self.prefs
+                });
+                let changed = self
+                    .display
+                    .as_mut()
+                    .is_some_and(|d| d.set_color_management(on));
+                if let Some(d) = self.display.as_ref() {
+                    if self.script.is_some() {
+                        println!("EDIT color_management={}", on_off(on));
+                        for row in d.rows() {
+                            println!("EDIT display {row}");
+                        }
+                    }
+                }
+                if changed && self.lightbox.is_some() {
+                    return Task::batch([saved, self.render()]);
+                }
+                saved
+            }
             Message::ThemeChoice(choice) => {
                 theme::set_active(theme::resolve(choice, self.os_mode));
                 self.set_prefs(Presentation {
@@ -10994,6 +11017,93 @@ mod tests {
     }
 
     /// A gallery over no photos whose preferences live at `prefs`.
+    /// The WI-19 Settings tests. The gate, `cargo test -p fotella-ui
+    /// settings`, matches this module's path.
+    mod settings {
+        use super::*;
+
+        #[test]
+        fn gpu_choice_resolves_to_cpu_and_says_so() {
+            let dir = std::env::temp_dir().join(format!("gf-gpu-choice-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut g = prefs_gallery(&dir.join("settings.json"));
+            // A GPU request, as an older settings file or the edit script
+            // makes it, runs on the CPU and says so.
+            let _ = g.update(Message::Perf(PerfSet::Backend(ComputeBackend::Gpu)));
+            assert_eq!(g.perf.backend_selection().active, ComputeBackend::Cpu);
+            assert!(g.perf_note.contains(fotella_core::USING_CPU), "{}", g.perf_note);
+            assert!(
+                g.perf_note.contains(fotella_core::GPU_CHOICE_FACE),
+                "{}",
+                g.perf_note
+            );
+            // The per-node report lists the thumbnail pipeline on the CPU and
+            // no row on the GPU.
+            let rows = g.backend_rows();
+            assert!(
+                rows.last().is_some_and(|r| r.starts_with("Thumbnails: CPU")),
+                "{rows:#?}"
+            );
+            assert!(
+                !rows.iter().any(|r| r.contains(": GPU") || r.contains("on GPU")),
+                "{rows:#?}"
+            );
+            // The panel builds with the disabled GPU face.
+            let _ = g.update(Message::Panel(true));
+            let _ = g.view();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn persisted_gpu_setting_loads_without_error() {
+            let (g, _) = Gallery::new(Config {
+                performance: Performance {
+                    settings: PerformanceSettings {
+                        backend: ComputeBackend::Gpu,
+                        ..PerformanceSettings::default()
+                    },
+                    path: None,
+                    load_error: None,
+                },
+                ..prefs_config(None)
+            });
+            assert_eq!(g.perf.backend, ComputeBackend::Gpu, "the saved value is kept");
+            assert_eq!(g.perf.backend_selection().active, ComputeBackend::Cpu);
+            assert!(g
+                .perf
+                .backend_selection()
+                .status_line()
+                .starts_with(fotella_core::USING_CPU));
+        }
+    }
+
+    fn prefs_config(prefs: Option<std::path::PathBuf>) -> Config {
+        Config {
+            title: String::new(),
+            entries: Vec::new(),
+            folders: Vec::new(),
+            loader: Arc::new(Budgeted(std::sync::Mutex::new(64))),
+            edits: Arc::new(NoEdits),
+            workers: 1,
+            smoke: false,
+            root: None,
+            edit_script: Vec::new(),
+            prefs_path: prefs,
+            performance: Performance {
+                settings: PerformanceSettings::default(),
+                path: None,
+                load_error: None,
+            },
+            window: None,
+            snapshot: None,
+            display: None,
+            metadata: Arc::new(crate::metadata::NoMetadata),
+            library: None,
+            output: None,
+            viewer: None,
+        }
+    }
+
     fn prefs_gallery(prefs: &std::path::Path) -> Gallery {
         Gallery::new(Config {
             title: String::new(),
@@ -11069,6 +11179,137 @@ mod tests {
     /// the retained table, which is empty, so every row here is a fallback.
     /// What would make it managed is stated as a key, which is not evidence:
     /// a retained observation for this platform and pixel format.
+    /// WI-20: View > Use Color Management.
+    mod color_management {
+        use super::*;
+        use crate::display::{DisplayConfig, DisplayRuntime, NOT_VERIFIED_HERE, TURNED_OFF};
+        use fotella_image::display::DisplayTarget;
+        use super::shell::MenuEntry;
+
+        fn declared() -> crate::surface::SurfaceDeclaration {
+            crate::surface::SurfaceDeclaration {
+                layer_class: "CAMetalLayer".into(),
+                pixel_format: 80,
+                colorspace: None,
+                extended_dynamic_range: false,
+                window_colorspace: None,
+                display: Some(1),
+            }
+        }
+
+        fn runtime() -> DisplayRuntime {
+            DisplayRuntime::new(DisplayConfig {
+                governor: fotella_core::MemoryGovernor::new(16 << 20).unwrap(),
+                source: Arc::new(TwoDisplays),
+                gpu: Err(NO_TEST_GPU.into()),
+            })
+        }
+
+        fn view_item(g: &Gallery) -> (String, bool, &'static str) {
+            g.menu_entries(MenuId::View)
+                .into_iter()
+                .find_map(|e| match e {
+                    MenuEntry::Item(label, on, why, _) if label.ends_with("Use Color Management") => {
+                        Some((label, on.is_some(), why))
+                    }
+                    _ => None,
+                })
+                .expect("View has Use Color Management")
+        }
+
+        #[test]
+        fn toggle_enabled_only_when_managed() {
+            let mut d = runtime();
+            // Before the surface is read, and on a surface no observation
+            // covers, the toggle is disabled and says why.
+            assert!(!d.color_management_available());
+            let _ = d.set_surface(Ok(declared()));
+            let proven = declared().observed().is_some();
+            assert_eq!(d.color_management_available(), proven);
+            if !proven {
+                assert_eq!(d.color_management_disabled_reason(), Some(NOT_VERIFIED_HERE));
+            }
+            // A colour-matched layer is never proven.
+            let _ = d.set_surface(Ok(crate::surface::SurfaceDeclaration {
+                colorspace: Some("kCGColorSpaceSRGB".into()),
+                ..declared()
+            }));
+            assert!(!d.color_management_available());
+            assert!(d.color_management_disabled_reason().is_some());
+
+            // The menu item follows the runtime: no message when disabled.
+            let mut g = prefs_gallery(&std::env::temp_dir().join(format!(
+                "gf-cm-menu-{}/settings.json",
+                std::process::id()
+            )));
+            let (label, enabled, why) = view_item(&g);
+            assert!(!enabled, "no display runtime: disabled");
+            assert_eq!(why, NOT_VERIFIED_HERE);
+            assert!(label.contains("Use Color Management"));
+            g.display = Some(runtime());
+            let _ = g.display.as_mut().unwrap().set_surface(Ok(declared()));
+            let (_, enabled, why) = view_item(&g);
+            assert_eq!(enabled, proven, "{why}");
+        }
+
+        #[test]
+        fn toggle_off_reports_srgb_fallback_reason() {
+            let mut d = runtime();
+            let _ = d.set_surface(Ok(declared()));
+            let before = d.transform().target().clone();
+            let changed = d.set_color_management(false);
+            let after = d.transform().target().clone();
+            if declared().observed().is_some() {
+                // A proven surface: off falls back to sRGB and says why.
+                assert!(changed);
+                match &after {
+                    DisplayTarget::SrgbFallback { reason } => {
+                        assert!(reason.contains(TURNED_OFF), "{reason}")
+                    }
+                    other => panic!("off must fall back: {other:?}"),
+                }
+                assert!(d.rows()[0].contains(TURNED_OFF), "{:?}", d.rows());
+                assert!(d.set_color_management(true));
+                assert!(matches!(d.transform().target(), DisplayTarget::Managed { .. }));
+            } else {
+                // No observation covers this platform: the path is already
+                // the fallback, and its own reason stays.
+                assert!(!changed);
+                assert_eq!(before, after);
+                assert!(!d.rows()[0].contains(TURNED_OFF), "{:?}", d.rows());
+            }
+            assert!(!d.color_management());
+        }
+
+        #[test]
+        fn toggle_choice_persists() {
+            let dir = std::env::temp_dir().join(format!("gf-cm-persist-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let path = dir.join("settings.json");
+            assert!(Presentation::load(&path).color_management, "on by default");
+            let mut g = prefs_gallery(&path);
+            assert!(g.prefs.color_management);
+            let _ = g.update(Message::ToggleColorManagement);
+            assert!(!g.prefs.color_management);
+            assert!(!Presentation::load(&path).color_management, "saved off");
+            // The next launch reads it and hands it to the display runtime.
+            let (g2, _) = Gallery::new(Config {
+                display: Some(DisplayConfig {
+                    governor: fotella_core::MemoryGovernor::new(16 << 20).unwrap(),
+                    source: Arc::new(TwoDisplays),
+                    gpu: Err(NO_TEST_GPU.into()),
+                }),
+                ..prefs_config(Some(path.clone()))
+            });
+            assert!(!g2.prefs.color_management);
+            assert!(!g2.display.as_ref().unwrap().color_management());
+            // The rest of the settings file is untouched by the toggle.
+            let s = fotella_core::Settings::load(&path);
+            assert!(!s.presentation.color_management);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     #[test]
     fn the_display_path_follows_the_surface_and_the_monitor() {
         let declared = |colorspace: Option<&str>| crate::surface::SurfaceDeclaration {
@@ -11461,17 +11702,21 @@ mod tests {
         let _ = g.update(press(named(Named::ArrowDown), false));
         assert_eq!(g.panel, Some(PanelRow::Motion));
 
-        // Backend: Right from Auto is CPU, again is GPU, which stays on the CPU.
+        // Backend: Right from Auto is CPU, again is Auto. GPU is not
+        // available in this build, so the keys never reach it.
         let _ = g.update(press(named(Named::ArrowDown), false));
         let _ = g.update(press(named(Named::ArrowRight), false));
+        assert_eq!(g.perf.backend, ComputeBackend::Cpu);
         let _ = g.update(press(named(Named::ArrowRight), false));
-        assert_eq!(g.perf.backend, ComputeBackend::Gpu);
+        assert_eq!(g.perf.backend, ComputeBackend::Auto);
         assert_eq!(g.perf.backend_selection().active, ComputeBackend::Cpu);
         assert!(
-            g.perf_note.contains(fotella_core::GPU_UNAVAILABLE_REASON),
+            g.perf_note.contains(fotella_core::USING_CPU),
             "{}",
             g.perf_note
         );
+        let _ = g.update(press(named(Named::ArrowRight), false));
+        assert_eq!(g.perf.backend, ComputeBackend::Cpu);
 
         // Budget: Right doubles it, and the loader's cache is told at once.
         let _ = g.update(press(named(Named::ArrowDown), false));
@@ -11504,7 +11749,7 @@ mod tests {
                 .unwrap()
                 .performance,
             PerformanceSettings {
-                backend: ComputeBackend::Gpu,
+                backend: ComputeBackend::Cpu,
                 memory_budget_mb: 128,
                 worker_threads: 2
             }

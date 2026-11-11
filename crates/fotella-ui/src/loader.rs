@@ -90,6 +90,20 @@ pub trait Loader: Send + Sync + 'static {
     fn set_memory_budget_mb(&self, _mb: u64) -> Result<(), String> {
         Err("this loader has no thumbnail cache".into())
     }
+
+    /// Why `path` cannot be opened at all, before any decode is tried: for
+    /// example a RAW file when the RAW worker failed its startup handshake
+    /// (WI-34). The grid row and the lightbox say this. The default refuses
+    /// nothing.
+    fn refusal(&self, _path: &Path) -> Option<String> {
+        None
+    }
+
+    /// Persistent notices the library window shows in its banner area, one
+    /// line each. The default has none.
+    fn notices(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// A thumbnail cache's state against its ceiling.

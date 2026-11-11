@@ -462,9 +462,9 @@ fn main() -> Result<()> {
     let entries = initial.entries.as_ref().clone();
     let folders = initial.folders.as_ref().clone();
 
-    // The legacy courtesy file name stays None: the real name is a retired
-    // spelling the records cannot confirm (contract section 3 of the Phase 2
-    // authority and migration document).
+    // WI-17: Picasa courtesy seeding is on. The store reads `.picasa.ini`,
+    // then `Picasa.ini`, beside each folder and seeds absent fields once.
+    // It never writes either file.
     // A parked library (an index that is newer or could not be rebuilt) gets
     // no metadata store, so this never opens a refused index. After an
     // in-window Rebuild the store stays off until the next launch.
@@ -474,7 +474,7 @@ fn main() -> Result<()> {
             Some(_) => match CatalogIndex::open(&index_path) {
                 // The album titles live beside the index database, in one file.
                 Ok(meta_index) => Arc::new(
-                    metadata::SidecarMetadata::new(meta_index, None)
+                    metadata::SidecarMetadata::production(meta_index)
                         .with_album_book(library::album_book_path(&index_path))
                         .with_move_journal(move_journal.clone()),
                 ),
@@ -511,8 +511,11 @@ fn main() -> Result<()> {
             .map_or(String::new(), |r| format!(" ({r})"))
     );
     // The display lookup table's device. It is armed only for a managed
-    // display, which needs a recorded compositor observation; until then
+    // display, which needs a recorded compositor observation. Until then
     // the device is open and the table refuses with the fallback's reason.
+    // WI-19: no render node runs on this device in 1.0. The open stays at
+    // startup, not lazy, because the display runtime takes the device when
+    // the window's surface arrives, before any Settings panel is shown.
     let display_gpu = match settings.backend {
         fotella_core::ComputeBackend::Cpu => {
             Err("the app started with the CPU backend, so it opened no GPU device".to_string())
@@ -538,19 +541,25 @@ fn main() -> Result<()> {
         .map_err(|error| anyhow::anyhow!(error))?;
     // RAW photos decode once each in the isolated worker, under the same
     // governor, and that one decode feeds the thumbnail, preview and export.
+    // WI-34: startup asks the worker for its version. A missing or
+    // different worker turns RAW support off with the reason: the library
+    // shows a persistent notice and every RAW row says why. The app still
+    // starts. An app-only developer build (`cargo build -p fotella-app`)
+    // has no worker. scripts/build-app.sh builds and places it.
     let worker = raw::worker_path();
-    if worker.is_file() {
-        println!("RAW worker: {}", worker.display());
-    } else {
-        // An app-only developer build (`cargo build -p fotella-app`) has no
-        // worker; scripts/build-app.sh builds and places it.
-        eprintln!(
-            "warning: RAW support unavailable: fotella-raw-worker not found at {}; build with \
-             scripts/build-app.sh",
-            worker.display()
-        );
-    }
-    let raw_sources = Arc::new(raw::RawSources::new(worker, memory_governor.clone()));
+    let raw_off = match raw::handshake(&worker, raw::HANDSHAKE_TIMEOUT) {
+        Ok(()) => {
+            println!("RAW worker: {}", worker.display());
+            None
+        }
+        Err(why) => {
+            eprintln!("warning: {}: {why}", raw::RAW_UNAVAILABLE);
+            Some(why)
+        }
+    };
+    let raw_sources = Arc::new(
+        raw::RawSources::new(worker, memory_governor.clone()).with_unavailable(raw_off),
+    );
     let loader = Arc::new(
         ThumbLoader::open_with_governor(&thumbs_dir, THUMB_EDGE, memory_governor.clone())
             .with_context(|| format!("cannot open thumbnail cache {}", thumbs_dir.display()))?

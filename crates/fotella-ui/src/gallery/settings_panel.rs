@@ -5,22 +5,22 @@
 //! The panel says what each setting really does. The decode threads and the
 //! memory budget apply at once, and the panel shows what is running and what
 //! the cache holds so that can be checked. The budget caps the thumbnail
-//! cache only, not the whole program, and the panel says that too. A GPU or
-//! Automatic choice says under the row where a GPU can run. The Backends
-//! section lists every node of the last preview and the last export, as the
-//! executors recorded them, with the reason for each that ran on the CPU
-//! when a GPU was requested. The Display section reports the display path:
+//! cache only, not the whole program, and the panel says that too. The GPU
+//! choice is drawn disabled as "GPU (not available in this build)" with the
+//! reason, and a GPU value kept from an older settings file reads as Using
+//! CPU. The Backends section lists every node of the last preview and the
+//! last export, as the executors recorded them, each on the CPU. The Display section reports the display path:
 //! managed or the sRGB fallback with its reason, the transform that runs,
 //! and the surface the window declares.
 
 use iced::widget::{button, column, container, mouse_area, opaque, row, scrollable, space, text};
 use iced::{Alignment, Color, Element, Length};
 
-use fotella_core::{ComputeBackend, MotionChoice, ThemeChoice, GPU_UNAVAILABLE_REASON};
-
-use super::{
-    backend_name, budget_step, Gallery, Message, PanelRow, BUDGET_MAX, BUDGET_MIN, WORKERS_MAX,
+use fotella_core::{
+    ComputeBackend, MotionChoice, ThemeChoice, GPU_CHOICE_FACE, GPU_NOT_IN_BUILD_REASON,
 };
+
+use super::{budget_step, Gallery, Message, PanelRow, BUDGET_MAX, BUDGET_MIN, WORKERS_MAX};
 use crate::edit::PerfSet;
 use crate::theme;
 
@@ -165,42 +165,44 @@ impl Gallery {
             .into(),
         );
 
-        // The backend: Automatic and CPU are real choices; GPU names why it
-        // does nothing in its own face, and a chosen GPU is called out below.
+        // The backend: Automatic and CPU are real choices. GPU is drawn
+        // disabled with the reason, since this build has no GPU path. A GPU
+        // value kept from an older settings file reads as Using CPU.
         let sel = self.perf.backend_selection();
         let choice = |b: ComputeBackend, face: String| {
             let chosen = self.perf.backend == b;
-            button(
-                text(face)
-                    .size(m.text.small)
-                    .color(if b == ComputeBackend::Gpu {
-                        theme::tokens().warn
-                    } else {
-                        theme::tokens().ink
-                    }),
-            )
+            let gpu = b == ComputeBackend::Gpu;
+            let face = button(text(face).size(m.text.small).color(if gpu {
+                theme::tokens().hist_text
+            } else {
+                theme::tokens().ink
+            }))
             .padding([m.pad * 0.25, m.pad])
             .style(if chosen {
                 theme::tool_on
             } else {
                 theme::raised
-            })
-            .on_press(Message::Perf(PerfSet::Backend(b)))
+            });
+            if gpu {
+                face
+            } else {
+                face.on_press(Message::Perf(PerfSet::Backend(b)))
+            }
         };
-        let gpu_face = "GPU where a node has a kernel".to_string();
-        let backend_line = match (self.perf.backend, sel.fallback_reason) {
-            (ComputeBackend::Cpu, _) => small(
-                "Every render node runs on the CPU. The Backends section lists each node.".into(),
-            ),
-            (b, why) => text(format!(
-                "{} chosen. Version 2 preview nodes with a GPU kernel can run on the GPU; the Edit screen \
-                 previews version 1 stacks, which run only on the CPU, and export runs on the CPU in year \
-                 one. Thumbnails: {}. The Backends section lists what each node ran on.",
-                backend_name(b),
-                why.unwrap_or(GPU_UNAVAILABLE_REASON)
+        let gpu_face = GPU_CHOICE_FACE.to_string();
+        let backend_line = match self.perf.backend {
+            ComputeBackend::Gpu => text(format!(
+                "{} The Backends section lists each node as CPU.",
+                sel.status_line()
             ))
             .size(m.text.small)
             .color(theme::tokens().warn),
+            _ => small(format!(
+                "{} Every render node, export and thumbnail runs on the CPU. GPU: {}. The Backends \
+                 section lists each node.",
+                sel.status_line(),
+                GPU_NOT_IN_BUILD_REASON
+            )),
         };
         let backend = framed(
             PanelRow::Backend,

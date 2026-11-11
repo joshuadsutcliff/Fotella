@@ -115,6 +115,11 @@ fn load_sidecar(folder: &Path) -> Result<LosslessIni, String> {
 }
 
 impl SidecarMetadata {
+    /// The store the running app uses: Picasa courtesy seeding on (WI-17).
+    pub fn production(index: CatalogIndex) -> Self {
+        Self::new(index, Some(PICASA_COURTESY_FILE.to_string()))
+    }
+
     /// A store over `index`. `legacy_file` is the legacy app's per-folder INI
     /// file name, or `None` for no courtesy read.
     pub fn new(index: CatalogIndex, legacy_file: Option<String>) -> Self {
@@ -212,10 +217,12 @@ impl SidecarMetadata {
     }
 
     /// The legacy INI beside `folder`, read only. `None` when not configured,
-    /// absent or unparseable.
+    /// absent or unparseable. For the Picasa courtesy file the exact names
+    /// are probed in [`legacy_names`] order, so `.picasa.ini` wins when both
+    /// exist. A case-insensitive match is tried only when no exact name
+    /// exists, because `folder.join(name)` is case-sensitive on Linux.
     fn load_legacy(&self, folder: &Path) -> Option<LosslessIni> {
-        let name = self.legacy_file.as_deref()?;
-        let bytes = read_optional(&folder.join(name)).ok()??;
+        let bytes = read_optional(&legacy_path(folder, self.legacy_file.as_deref()?)?).ok()??;
         LosslessIni::parse_bytes(Some(&bytes)).ok()
     }
 
@@ -1244,4 +1251,42 @@ impl MetadataStore for SidecarMetadata {
             self.copy_photo_locked(photo, folder, t, dst_guard)
         })
     }
+}
+
+/// Picasa 3's per-folder courtesy file. Fotella reads it to seed absent
+/// fields once and never writes it (WI-17).
+pub const PICASA_COURTESY_FILE: &str = ".picasa.ini";
+
+/// The spelling earlier Picasa versions wrote.
+pub const PICASA_OLDER_FILE: &str = "Picasa.ini";
+
+/// The exact names probed for `name`, in order.
+pub fn legacy_names(name: &str) -> Vec<&str> {
+    if name == PICASA_COURTESY_FILE {
+        vec![PICASA_COURTESY_FILE, PICASA_OLDER_FILE]
+    } else {
+        vec![name]
+    }
+}
+
+/// The legacy file beside `folder` for the configured `name`: the first
+/// exact name that is a file, else a case-insensitive match of any name,
+/// ranked by the same order. `None` when there is none.
+pub fn legacy_path(folder: &Path, name: &str) -> Option<PathBuf> {
+    let names = legacy_names(name);
+    if let Some(p) = names.iter().map(|n| folder.join(n)).find(|p| p.is_file()) {
+        return Some(p);
+    }
+    let rank = |p: &Path| {
+        let f = p.file_name()?.to_str()?;
+        names.iter().position(|n| f.eq_ignore_ascii_case(n))
+    };
+    let mut hits: Vec<(usize, PathBuf)> = std::fs::read_dir(folder)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_file())
+        .filter_map(|p| rank(&p).map(|r| (r, p)))
+        .collect();
+    hits.sort();
+    hits.into_iter().next().map(|(_, p)| p)
 }

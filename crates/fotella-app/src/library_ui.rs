@@ -1291,9 +1291,8 @@ impl LibrarySurface for LibraryController {
 
 fn importer(db_path: &Path, journal_dir: &Path) -> Result<Importer, String> {
     let journal = ImportJournal::open(journal_dir).map_err(|error| error.to_string())?;
-    let metadata = SidecarMetadata::new(
+    let metadata = SidecarMetadata::production(
         CatalogIndex::open(db_path).map_err(|error| error.to_string())?,
-        None,
     )
     .with_album_book(crate::library::album_book_path(db_path));
     let index = CatalogIndex::open(db_path).map_err(|error| error.to_string())?;
@@ -1481,7 +1480,7 @@ fn project_index(db_path: &Path, roots: &[PathBuf]) -> (Vec<Entry>, Vec<Folder>)
         return (Vec::new(), Vec::new());
     };
     let store = match CatalogIndex::open(db_path) {
-        Ok(index) => SidecarMetadata::new(index, None),
+        Ok(index) => SidecarMetadata::production(index),
         Err(error) => {
             eprintln!("cannot open index {}: {error}", db_path.display());
             return (Vec::new(), Vec::new());
