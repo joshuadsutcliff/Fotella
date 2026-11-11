@@ -267,7 +267,16 @@ impl RawSources {
     /// calls this once per photo before it asks for its permit, so no worker
     /// runs on the application governor while the permit holds memory.
     pub fn output_probe(&self, path: &Path) -> Result<RawOutputProbe, RawDecodeError> {
-        let (source, report) = self.decoder.decode_source(path)?;
+        let attempt = || self.decoder.decode_source(path);
+        let (source, report) = match attempt() {
+            // A refusal waits once for the jobs in flight, as `shared` does.
+            // This runs before the job's admission, so no permit is held.
+            Err(RawDecodeError::Admission { .. }) => {
+                drop(self.governor.exclusive_job());
+                attempt()
+            }
+            other => other,
+        }?;
         let frame = source
             .raw_frame()
             .ok_or_else(|| RawDecodeError::Contract("the worker returned no RAW frame".into()))?;

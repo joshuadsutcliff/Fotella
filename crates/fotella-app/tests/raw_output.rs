@@ -9,8 +9,13 @@
 //! `tests/fixtures/raw/eos20d-raw.cr2`. The DNG row needs
 //! `leica-q2-14bit.dng` anywhere under the directory named by
 //! `FOTELLA_RAW_CORPUS`. The PDF oracle runs under `FOTELLA_ORACLE_PYTHON`
-//! (pypdfium2 5.15.0). A missing variable or file panics. No test returns
-//! early, so an absent corpus is a failure and never a pass.
+//! (pypdfium2 5.15.0).
+//!
+//! `FOTELLA_RAW_CORPUS` switches the corpus and oracle rows on. When it is
+//! unset, those tests print a `RAW_OUTPUT ... NOT RUN` line and return, as
+//! WI-13 rules for an absent corpus, so a plain workspace run stays green
+//! and never reports them as run. When it is set, a missing oracle, worker
+//! or file panics.
 //!
 //! The worker executable must exist beside the test binary or one directory
 //! up, or at `FOTELLA_RAW_WORKER`. Build it first with
@@ -62,6 +67,15 @@ fn scratch(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// Whether the corpus and oracle rows run. Prints the NOT RUN line when not.
+fn corpus_rows(test: &str) -> bool {
+    if std::env::var_os("FOTELLA_RAW_CORPUS").is_some() {
+        return true;
+    }
+    println!("RAW_OUTPUT test={test} NOT RUN: FOTELLA_RAW_CORPUS is not set");
+    false
 }
 
 fn cr2_fixture() -> PathBuf {
@@ -215,6 +229,9 @@ fn ink(rgb: &[u8]) -> (f64, usize) {
 
 #[test]
 fn print_pdf_with_raw_photo_embeds_developed_raster() {
+    if !corpus_rows("print_pdf_with_raw_photo_embeds_developed_raster") {
+        return;
+    }
     let _serial = serial();
     worker_exe();
     for (row, input) in [
@@ -252,6 +269,9 @@ fn print_pdf_with_raw_photo_embeds_developed_raster() {
 
 #[test]
 fn collage_with_raw_photo_composes() {
+    if !corpus_rows("collage_with_raw_photo_composes") {
+        return;
+    }
     let _serial = serial();
     worker_exe();
     let dir = scratch("collage");
@@ -290,6 +310,34 @@ fn collage_with_raw_photo_composes() {
     assert!(left > 0.1, "the RAW cell is blank ({left:.3})");
     assert!(left_colours > 32, "the RAW cell is flat ({left_colours} colours)");
     assert!(right > 0.1, "the PNG cell is blank ({right:.3})");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The raster route plans three times (before admission, then twice under
+/// the permit). The RAW probe must run once, before admission, and the
+/// develop once under the permit: two worker runs, never more.
+#[test]
+fn raster_file_with_raw_photo_probes_once_before_admission() {
+    let _serial = serial();
+    worker_exe();
+    let dir = scratch("raster");
+    let photo = staged(&dir, &cr2_fixture());
+    let out = dir.join("print.png");
+    let request = OutputRequest {
+        sources: vec![photo],
+        content: single(1),
+        target: OutputTarget::RasterFile {
+            path: out.clone(),
+            format: fotella_export::ExportFormat::Png,
+        },
+    };
+    let before = fotella_image::raw::last_decode_run();
+    let outcome = run(&dir, request);
+    let runs = fotella_image::raw::last_decode_run() - before;
+    println!("RAW_OUTPUT row=raster worker_runs={runs} outcome={outcome:?}");
+    let path = published(&outcome);
+    assert!(path.is_file(), "no raster at {}", path.display());
+    assert_eq!(runs, 2, "the worker ran {runs} times, not probe plus develop");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
