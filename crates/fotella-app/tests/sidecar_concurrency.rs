@@ -342,23 +342,14 @@ fn a_waiting_writer_is_not_starved_by_a_busy_peer() {
     assert!(failure.is_none(), "{}", failure.unwrap_or_default());
 }
 
+
 /// Busy peers in `a_waiting_writer_is_not_starved_by_a_busy_peer`.
 const HOLDERS: usize = 1;
 
-/// Detaches the exFAT image when the test ends, panics included.
-struct Detach(PathBuf);
-
-impl Drop for Detach {
-    fn drop(&mut self) {
-        let _ = Command::new("hdiutil")
-            .args(["detach", "-force"])
-            .arg(&self.0)
-            .output();
-    }
-}
-
-/// The fallback, forced through the test seam on every platform, then on a
-/// real exFAT volume on macOS, where what `File::try_lock` returns is printed.
+/// The fallback, forced through the test seam, on every platform. On a host
+/// whose exFAT driver honours the advisory lock (macOS 27), this seam is the
+/// only way to drive the fallback at all. The real volume runs in
+/// `real_exfat_volume_locks_or_falls_back_with_one_notice`.
 #[test]
 fn exfat_without_advisory_lock_falls_back_to_in_process() {
     let dir = scratch("fallback");
@@ -377,76 +368,182 @@ fn exfat_without_advisory_lock_falls_back_to_in_process() {
         "the fallback is recorded for its root"
     );
     std::fs::remove_dir_all(&dir).unwrap();
+}
 
-    if !cfg!(target_os = "macos") {
-        println!("SKIP: the exFAT image needs hdiutil (macOS)");
-        return;
-    }
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-scratch");
-    std::fs::create_dir_all(&base).unwrap();
-    let base = base.canonicalize().unwrap();
-    let image = base.join(format!("wi08-exfat-{}.dmg", std::process::id()));
-    let mount = base.join(format!("wi08-exfat-{}", std::process::id()));
-    let _ = std::fs::remove_file(&image);
-    std::fs::create_dir_all(&mount).unwrap();
-    let made = Command::new("hdiutil")
-        .args(["create", "-size", "20m", "-fs", "ExFAT", "-volname", "FOTWI08"])
-        .arg(&image)
-        .output();
-    match &made {
-        Ok(o) if o.status.success() => {}
-        other => {
-            println!("SKIP: hdiutil create failed: {other:?}");
-            return;
-        }
-    }
-    let attached = Command::new("hdiutil")
-        .args(["attach", "-nobrowse", "-mountpoint"])
-        .arg(&mount)
-        .arg(&image)
-        .output();
-    match &attached {
-        Ok(o) if o.status.success() => {}
-        other => {
-            println!("SKIP: hdiutil attach failed: {other:?}");
-            let _ = std::fs::remove_file(&image);
-            return;
-        }
-    }
-    let _detach = Detach(mount.clone());
+/// The system disk image tool. The full path, so a stray `hdiutil` on PATH
+/// is never run.
+#[cfg(target_os = "macos")]
+const HDIUTIL: &str = "/usr/bin/hdiutil";
 
+/// A blank ExFAT disk image attached under the temp directory. Dropping it
+/// detaches the volume and deletes the image, panics included.
+#[cfg(target_os = "macos")]
+struct ExfatImage {
+    base: PathBuf,
+    mount: PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+impl ExfatImage {
+    /// Create and attach the image. A failure panics: on macOS this test
+    /// proves a real volume, so it never passes by skipping.
+    fn attach(name: &str) -> Self {
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("fotella-wi08-{name}-{}", std::process::id()));
+        let mount = base.join("mnt");
+        let image = base.join("volume.dmg");
+        let _ = Command::new(HDIUTIL).args(["detach", "-force"]).arg(&mount).output();
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&mount).unwrap();
+        let run = |args: &[&std::ffi::OsStr]| {
+            let out = Command::new(HDIUTIL).args(args).output().unwrap();
+            assert!(
+                out.status.success(),
+                "{HDIUTIL} {args:?} exited {}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&[
+            "create".as_ref(),
+            "-size".as_ref(),
+            "20m".as_ref(),
+            "-fs".as_ref(),
+            "ExFAT".as_ref(),
+            "-volname".as_ref(),
+            "FOTWI08".as_ref(),
+            image.as_os_str(),
+        ]);
+        let attached = Self { base, mount };
+        run(&[
+            "attach".as_ref(),
+            "-nobrowse".as_ref(),
+            "-mountpoint".as_ref(),
+            attached.mount.as_os_str(),
+            image.as_os_str(),
+        ]);
+        attached
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for ExfatImage {
+    fn drop(&mut self) {
+        let _ = Command::new(HDIUTIL)
+            .args(["detach", "-force"])
+            .arg(&self.mount)
+            .output();
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+/// Fold (e) of WI-08 on a real ExFAT volume made with `hdiutil`.
+///
+/// If the volume refuses the advisory lock, the test asserts the natural
+/// fallback. If the volume honours it (macOS 27 does), the test asserts that
+/// the lock is cross-process and excludes a peer there, and then forces the
+/// fallback through the seam on the same real volume. Either way it asserts
+/// that the fallback lists the volume root once, which is the source of the
+/// library notice, and that a second write through the same path succeeds.
+#[cfg(target_os = "macos")]
+#[test]
+fn real_exfat_volume_locks_or_falls_back_with_one_notice() {
+    let volume = ExfatImage::attach("exfat-real");
+    let mount = volume.mount.canonicalize().unwrap();
+    let mounted = Command::new("/sbin/mount").output().unwrap();
+    let mounted = String::from_utf8_lossy(&mounted.stdout);
+    let line = mounted
+        .lines()
+        .find(|l| l.contains(&format!(" on {} (", mount.display())))
+        .unwrap_or_else(|| panic!("{} is not mounted:\n{mounted}", mount.display()));
+    println!("mount: {line}");
+    assert!(line.contains("(exfat"), "the volume is ExFAT: {line}");
+
+    let folder = mount.join("photos");
+    std::fs::create_dir_all(&folder).unwrap();
+    let target = folder.join(FOTELLA_SIDECAR);
+    let index_dir = scratch("exfat-real-index");
+    let meta = metadata(&index_dir);
+    let store = edits();
+    let a = photo(&folder, "a.jpg");
+    let b = photo(&folder, "b.jpg");
+    let listed = || {
+        sidecar::cross_process_unsupported_roots()
+            .iter()
+            .filter(|r| **r == mount)
+            .count()
+    };
+
+    // What the file system itself answers to the advisory lock.
     let probe = std::fs::File::create(mount.join("probe.lock")).unwrap();
     let raw = probe.try_lock();
     println!("exFAT File::try_lock returned: {raw:?}");
-    let unsupported = matches!(&raw, Err(std::fs::TryLockError::Error(_)));
+    let refused = matches!(&raw, Err(std::fs::TryLockError::Error(_)));
     drop(probe);
 
-    let index_dir = scratch("exfat-index");
-    let meta = metadata(&index_dir);
-    let a = photo(&mount, "a.jpg");
-    let b = photo(&mount, "b.jpg");
-    meta.write(
-        &a,
-        &DurableMetadata {
-            star: Some(true),
-            ..DurableMetadata::default()
-        },
-    )
-    .unwrap();
-    let store = edits();
-    store.save(&b, &stack_of(0.5)).unwrap();
-    assert_eq!(meta.read(&a).unwrap().star, Some(true));
-    assert!(close(exposure_on_disk(&store, &b), 0.5));
-    let cross = sidecar::try_with_file_lock(&mount.join(FOTELLA_SIDECAR), |g| g.cross_process())
+    // The fallback: a first write, the root listed once, a second write
+    // through the same path, the root still listed once, both values read
+    // back from the volume.
+    let fallback = || {
+        meta.write(
+            &a,
+            &DurableMetadata {
+                star: Some(true),
+                ..DurableMetadata::default()
+            },
+        )
         .unwrap();
-    println!("exFAT folder lock cross_process = {cross}");
-    assert_eq!(cross, !unsupported);
-    if unsupported {
-        let roots = sidecar::cross_process_unsupported_roots();
-        assert!(roots.iter().any(|r| mount.starts_with(r)), "{roots:?}");
+        let cross = sidecar::try_with_file_lock(&target, |g| g.cross_process()).unwrap();
+        assert!(!cross, "the fallback holds the in-process lock only");
+        assert_eq!(listed(), 1, "the volume root is listed for the notice");
+        store.save(&b, &stack_of(0.5)).unwrap();
+        meta.write(
+            &a,
+            &DurableMetadata {
+                star: Some(true),
+                caption: Some("second".into()),
+                ..DurableMetadata::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(listed(), 1, "one notice for the root, not one per write");
+    };
+
+    if refused {
+        println!("this exFAT driver refuses the advisory lock: natural fallback");
+        fallback();
+    } else {
+        println!("this exFAT driver honours the advisory lock: fallback forced by the seam");
+        let cross = sidecar::try_with_file_lock(&target, |g| g.cross_process()).unwrap();
+        assert!(cross, "the advisory lock holds on this volume");
+        assert_eq!(listed(), 0, "no notice while the lock holds");
+        // A peer handle on the lock file excludes the writer on this volume.
+        let held = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(folder.join(format!("{FOTELLA_SIDECAR}.lock")))
+            .unwrap();
+        held.lock().unwrap();
+        let busy = sidecar::with_lock_deadline(Duration::from_millis(200), || {
+            sidecar::try_with_file_lock(&target, |_| ())
+        });
+        assert!(
+            matches!(busy, Err(SidecarLockError::FolderBusy { .. })),
+            "{busy:?}"
+        );
+        held.unlock().unwrap();
+        drop(held);
+        sidecar::with_os_lock_unsupported(fallback);
     }
+
+    let read = meta.read(&a).unwrap();
+    assert_eq!(read.star, Some(true));
+    assert_eq!(read.caption.as_deref(), Some("second"));
+    assert!(close(exposure_on_disk(&store, &b), 0.5));
     std::fs::remove_dir_all(&index_dir).unwrap();
-    drop(_detach);
-    let _ = std::fs::remove_file(&image);
-    let _ = std::fs::remove_dir(&mount);
+    drop(volume);
 }
