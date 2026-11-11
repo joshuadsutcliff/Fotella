@@ -49,7 +49,7 @@ use fotella_core::platform_capability::{
     CapabilityReport, CapabilityStatus, PrintOutcome, PrintSpool,
 };
 use fotella_core::{CancelToken, MemoryGovernor, MemoryKind};
-use fotella_image::{probe_source_file, DeclaredColour, SourceColour, SourceFamily};
+use fotella_image::{DeclaredColour, RawTileSource, SourceColour, TileSource};
 use fotella_print::collage::layout_collage;
 use fotella_print::layout::{
     check_document, layout_template, page_px, LayoutDocument, BAND_ROWS, MAX_COLLAGE_INPUTS,
@@ -57,8 +57,10 @@ use fotella_print::layout::{
 use fotella_print::spool::windows::{BandSource, Gdi, RasterJob, RasterPage};
 use fotella_print::spool::{SpoolAttempt, SpoolLookup, SpoolRequest, SpoolRunner};
 use fotella_print::{
-    plan_document, write_pdf_observed, write_raster_observed, BandComposer, OutputError,
-    OutputObserver, OutputSource, OutputSources, OutputStage, OutputTarget,
+    output_record, plan_document_with_loader, write_pdf_observed_with_loader,
+    write_raster_observed_with_loader, BandComposer, LinearOutput, LoadedLinear, LoaderProbe,
+    OutputError, OutputObserver, OutputSource, OutputSources, OutputStage, OutputTarget,
+    RasterSourceLoader, SourceLoader,
 };
 use fotella_ui::print_view::{
     DuplicateRiskAccepted, OutputContent, OutputJobView, OutputOutcome, OutputRequest,
@@ -66,6 +68,175 @@ use fotella_ui::print_view::{
 };
 
 use crate::sidecar::FOTELLA_SIDECAR;
+
+/// The output job's path loader: encoded rasters through the print crate's
+/// own loader, RAW photos through the isolated worker.
+///
+/// Ruling 2026-11-10 (double count): the permit's governor is the one that
+/// counts. A RAW develop inside a job leases from `AdmissionPermit::governor`
+/// through `RawSources::output` and opens no second governor. A RAW probe
+/// runs once per photo before the job asks for its permit, on the
+/// application governor, and its frame drops at once. After `seal` the
+/// loader answers probes from those facts only, and a photo it has not
+/// probed is a per-photo error, never a worker run on the parent governor.
+struct OutputSourceLoader {
+    raw: crate::raw::RawSources,
+    probes: Mutex<std::collections::HashMap<PathBuf, (SourceStat, LoaderProbe)>>,
+    sealed: std::sync::atomic::AtomicBool,
+}
+
+impl OutputSourceLoader {
+    fn new(governor: &MemoryGovernor) -> OutputSourceLoader {
+        OutputSourceLoader::with_worker(crate::raw::worker_path(), governor)
+    }
+
+    fn with_worker(worker: PathBuf, governor: &MemoryGovernor) -> OutputSourceLoader {
+        OutputSourceLoader {
+            raw: crate::raw::RawSources::new(worker, governor.clone()),
+            probes: Mutex::default(),
+            sealed: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Stop probing through the worker. The job calls this once its permit
+    /// is admitted.
+    fn seal(&self) {
+        self.sealed
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// The reason a RAW photo did not develop, as the print dialog names it.
+fn raw_reason(e: &fotella_image::RawDecodeError) -> String {
+    use fotella_image::RawDecodeError as E;
+    match e {
+        E::Spawn { .. } => format!("the RAW worker is missing or did not start: {e}"),
+        E::Timeout { .. } => format!("the RAW worker timed out: {e}"),
+        E::Admission { .. } | E::MemoryCeiling { .. } => {
+            format!("the RAW develop was refused memory: {e}")
+        }
+        _ => e.to_string(),
+    }
+}
+
+/// A job's loader with every RAW the document uses probed, then sealed, all
+/// before the PDF route asks for its permit.
+fn prepared_loader(
+    work: &Work,
+    governor: &MemoryGovernor,
+) -> Result<OutputSourceLoader, OutputError> {
+    let loader = OutputSourceLoader::new(governor);
+    plan_document_with_loader(&work.doc, &work.sources, governor.budget_bytes(), &loader)?;
+    loader.seal();
+    Ok(loader)
+}
+
+struct RawLoaded {
+    path: PathBuf,
+    shared: Arc<crate::raw::RawShared>,
+    recipe: fotella_image::RawDevelopRecipe,
+}
+
+impl LoadedLinear for RawLoaded {
+    fn retained_bytes(&self) -> u64 {
+        self.shared.source.leased_bytes()
+    }
+
+    fn with_tile_source(
+        &mut self,
+        render: &mut dyn FnMut(&mut dyn TileSource, u64) -> Result<LinearOutput, OutputError>,
+    ) -> Result<LinearOutput, OutputError> {
+        let frame = self
+            .shared
+            .source
+            .raw_frame()
+            .ok_or_else(|| OutputError::SourceDecode {
+                path: self.path.clone(),
+                reason: "the worker returned no RAW frame".into(),
+            })?;
+        let mut source =
+            RawTileSource::new(frame, &self.recipe).map_err(|e| OutputError::SourceDecode {
+                path: self.path.clone(),
+                reason: e.to_string(),
+            })?;
+        render(&mut source, self.shared.source.leased_bytes())
+    }
+}
+
+impl SourceLoader for OutputSourceLoader {
+    fn probe(&self, path: &Path) -> Result<LoaderProbe, OutputError> {
+        if !crate::raw::is_raw(path) {
+            return RasterSourceLoader.probe(path);
+        }
+        let decode_error = |reason: String| OutputError::SourceDecode {
+            path: path.to_path_buf(),
+            reason,
+        };
+        let stat = stat_source(path).map_err(|e| decode_error(e.to_string()))?;
+        if let Some((kept, facts)) = lock(&self.probes).get(path) {
+            if *kept == stat {
+                return Ok(*facts);
+            }
+        }
+        if self.sealed.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(decode_error(
+                "the RAW photo changed after the job was planned".into(),
+            ));
+        }
+        let probe = self
+            .raw
+            .output_probe(path)
+            .map_err(|e| decode_error(raw_reason(&e)))?;
+        let facts = LoaderProbe {
+            width: probe.width,
+            height: probe.height,
+            retained_bytes: probe.retained_bytes,
+            decode_bytes: probe.decode_bytes,
+            // The export refuses this record too (`raw_record` in edits.rs).
+            v1_decode_bytes: None,
+        };
+        lock(&self.probes).insert(path.to_path_buf(), (stat, facts));
+        Ok(facts)
+    }
+
+    fn load_linear(
+        &self,
+        source: &OutputSource,
+        governor: &MemoryGovernor,
+        cancel: &CancelToken,
+    ) -> Result<Box<dyn LoadedLinear>, OutputError> {
+        if !crate::raw::is_raw(&source.path) {
+            return RasterSourceLoader.load_linear(source, governor, cancel);
+        }
+        if cancel.is_cancelled() {
+            return Err(OutputError::Cancelled);
+        }
+        let decode_error = |reason: String| OutputError::SourceDecode {
+            path: source.path.clone(),
+            reason,
+        };
+        let record = output_record(source)?;
+        let shared = self
+            .raw
+            .output(&source.path, governor)
+            .map_err(|e| decode_error(raw_reason(&e)))?;
+        // The stored recipe wins, else the as-shot one, as the export does.
+        let stored = match &record {
+            fotella_edit::StackRecord::V2(stack) => stack.raw_develop(),
+            fotella_edit::StackRecord::V3(stack) => stack.raw_develop(),
+            fotella_edit::StackRecord::V1(_) => None,
+        };
+        let recipe = match stored {
+            Some(r) => r.clone(),
+            None => shared.recipe.clone().map_err(decode_error)?,
+        };
+        Ok(Box::new(RawLoaded {
+            path: source.path.clone(),
+            shared,
+            recipe,
+        }))
+    }
+}
 
 /// `OutputError::SpoolFailed`'s token, for an outcome the journal restores.
 const SPOOL_FAILED: &str = "spool_failed";
@@ -859,14 +1030,18 @@ fn capture_source(path: &Path, governor: &MemoryGovernor) -> Result<OutputSource
         return Err(format!("{} changed while it was read", path.display()));
     }
     let edit_record = capture_edit_record(path)?;
-    let facts = probe_source_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let colour = match facts.colour {
-        DeclaredColour::Refused(reason) => {
-            return Err(format!("{}: {reason}", path.display()));
+    let colour = if crate::raw::is_raw(path) {
+        SourceColour::CameraMatrix
+    } else {
+        let facts = fotella_image::probe_source_file(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        match facts.colour {
+            DeclaredColour::Refused(reason) => {
+                return Err(format!("{}: {reason}", path.display()));
+            }
+            DeclaredColour::Embedded(info) => SourceColour::Embedded(info),
+            DeclaredColour::None => SourceColour::AssumedSrgb,
         }
-        _ if facts.family == SourceFamily::Raw => SourceColour::CameraMatrix,
-        DeclaredColour::Embedded(info) => SourceColour::Embedded(info),
-        DeclaredColour::None => SourceColour::AssumedSrgb,
     };
     Ok(OutputSource {
         path: path.to_path_buf(),
@@ -1109,15 +1284,20 @@ impl Inner {
 
     fn run_file(&self, id: u64, work: &Work, cancel: &CancelToken) {
         let report = match &work.target {
-            OutputTarget::PdfFile { path } => write_pdf_observed(
-                &work.doc,
-                &work.sources,
-                &self.governor,
-                path,
-                OutputJobId(id),
-                cancel,
-                &self.watch(id, true, false),
-            ),
+            OutputTarget::PdfFile { path } => {
+                prepared_loader(work, &self.governor).and_then(|loader| {
+                    write_pdf_observed_with_loader(
+                        &work.doc,
+                        &work.sources,
+                        &self.governor,
+                        path,
+                        OutputJobId(id),
+                        cancel,
+                        &self.watch(id, true, false),
+                        &loader,
+                    )
+                })
+            }
             OutputTarget::RasterFile { path, format } => {
                 let watch = self.watch(id, true, true);
                 watch.stage(OutputStage::Reserving);
@@ -1160,9 +1340,11 @@ impl Inner {
             .governor
             .budget_bytes()
             .saturating_sub(fotella_image::tile_bytes(BAND_ROWS));
-        let plan = plan_document(&work.doc, &work.sources, budget)?;
+        let loader = OutputSourceLoader::new(&self.governor);
+        let plan = plan_document_with_loader(&work.doc, &work.sources, budget, &loader)?;
+        loader.seal();
         let permit = self.governor.admit(plan.raster_request(format), cancel)?;
-        write_raster_observed(
+        write_raster_observed_with_loader(
             &work.doc,
             &work.sources,
             &permit,
@@ -1171,6 +1353,7 @@ impl Inner {
             OutputJobId(id),
             cancel,
             watch,
+            &loader,
         )
     }
 
@@ -1181,15 +1364,18 @@ impl Inner {
         let artifact = self
             .artifact_dir
             .join(format!("job-{id}-{}.pdf", spool.nonce));
-        let written = write_pdf_observed(
-            &work.doc,
-            &work.sources,
-            &self.governor,
-            &artifact,
-            OutputJobId(id),
-            cancel,
-            &self.watch(id, false, false),
-        );
+        let written = prepared_loader(work, &self.governor).and_then(|loader| {
+            write_pdf_observed_with_loader(
+                &work.doc,
+                &work.sources,
+                &self.governor,
+                &artifact,
+                OutputJobId(id),
+                cancel,
+                &self.watch(id, false, false),
+                &loader,
+            )
+        });
         if let Err(e) = written {
             return self.end_error(id, e);
         }
@@ -1601,14 +1787,18 @@ fn feed_bands(
     // The copy handed to the spool thread and its DIB are band sized, so the
     // plan is made under a budget that leaves room for both, and both lie
     // inside this permit.
+    let loader = OutputSourceLoader::new(governor);
     let admitted = (|| {
-        let first = plan_document(&work.doc, &work.sources, governor.budget_bytes())?;
+        let first =
+            plan_document_with_loader(&work.doc, &work.sources, governor.budget_bytes(), &loader)?;
         let extra = first.band_bytes.saturating_mul(2);
-        let plan = plan_document(
+        let plan = plan_document_with_loader(
             &work.doc,
             &work.sources,
             governor.budget_bytes().saturating_sub(extra),
+            &loader,
         )?;
+        loader.seal();
         let mut request = plan.request();
         request.peak_bytes = request.peak_bytes.saturating_add(extra);
         let permit = governor.admit(request, cancel)?;
@@ -1621,7 +1811,8 @@ fn feed_bands(
             return;
         }
     };
-    let composer = BandComposer::with_plan(&work.doc, &work.sources, &permit, &plan);
+    let composer =
+        BandComposer::with_plan_and_loader(&work.doc, &work.sources, &permit, &plan, &loader);
     let mut composer = match composer {
         Ok(c) => c,
         Err(e) => {

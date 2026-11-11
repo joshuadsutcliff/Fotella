@@ -9,12 +9,15 @@ pub mod spool;
 pub mod validate;
 
 pub use compose::{
-    admit_document, compose_band, plan_document, write_raster, write_raster_observed, BandComposer,
-    ComposeStats, ComposeSummary, DocumentPlan, LeasedBand, SourcePlan, SOURCE_RENDER_FLOOR_BYTES,
+    admit_document, compose_band, output_record, plan_document, plan_document_with_loader,
+    write_raster, write_raster_observed, write_raster_observed_with_loader, BandComposer,
+    ComposeStats, ComposeSummary, DocumentPlan, LeasedBand, LinearOutput, LoadedLinear,
+    LoaderProbe, RasterSourceLoader, SourceLoader, SourcePlan, SOURCE_RENDER_FLOOR_BYTES,
 };
 pub use error::OutputError;
 pub use pdf::{
-    pdf_file_size_bound, write_pdf, write_pdf_observed, OutputObserver, OutputStage, PDF_MAX_OFFSET,
+    pdf_file_size_bound, write_pdf, write_pdf_observed, write_pdf_observed_with_loader,
+    OutputObserver, OutputStage, PDF_MAX_OFFSET,
 };
 pub use validate::{validate_pdf, validate_pdf_file};
 
