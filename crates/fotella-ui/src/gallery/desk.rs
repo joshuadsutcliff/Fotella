@@ -316,6 +316,9 @@ pub const NO_TRASH_REASON: &str =
 ///   so `can_trash` is false there.
 pub(super) struct SystemDesk;
 
+// Windows reaches the shell through `windows`, so only the tests call this
+// there.
+#[cfg_attr(windows, allow(dead_code))]
 fn run(program: &str, args: &[&std::ffi::OsStr]) -> Result<(), String> {
     let out = Command::new(program)
         .args(args)
@@ -348,30 +351,7 @@ impl Desk for SystemDesk {
 
     #[cfg(not(any(target_os = "macos", windows)))]
     fn reveal(&self, paths: &[PathBuf]) -> Result<(), String> {
-        for p in paths {
-            let uri = file_uri(p);
-            let shown = run(
-                "gdbus",
-                &[
-                    "call".as_ref(),
-                    "--session".as_ref(),
-                    "--dest".as_ref(),
-                    "org.freedesktop.FileManager1".as_ref(),
-                    "--object-path".as_ref(),
-                    "/org/freedesktop/FileManager1".as_ref(),
-                    "--method".as_ref(),
-                    "org.freedesktop.FileManager1.ShowItems".as_ref(),
-                    format!("['{uri}']").as_ref(),
-                    "".as_ref(),
-                ],
-            );
-            if shown.is_err() {
-                // No file manager on the bus: open the folder it is in.
-                let dir = p.parent().unwrap_or(p);
-                run("xdg-open", &[dir.as_os_str()])?;
-            }
-        }
-        Ok(())
+        freedesktop_reveal(paths, &run)
     }
 
     #[cfg(target_os = "macos")]
@@ -416,6 +396,40 @@ impl Desk for SystemDesk {
     fn restore(&self, from: &Path, to: &Path) -> Result<(), String> {
         freedesktop::restore(from, to)
     }
+}
+
+/// A program runner: the program and its arguments, and whether it worked.
+type Runner<'a> = &'a dyn Fn(&str, &[&std::ffi::OsStr]) -> Result<(), String>;
+
+/// Linux Reveal through `run`: ask the file manager over D-Bus
+/// (`org.freedesktop.FileManager1.ShowItems`, through `gdbus`) to show the
+/// file selected, and when nothing answers open its folder with `xdg-open`.
+/// Cfg-free, with the runner passed in, so it is tested on every host.
+#[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
+fn freedesktop_reveal(paths: &[PathBuf], run: Runner<'_>) -> Result<(), String> {
+    for p in paths {
+        let items = format!("['{}']", file_uri(p));
+        let shown = run(
+            "gdbus",
+            &[
+                "call".as_ref(),
+                "--session".as_ref(),
+                "--dest".as_ref(),
+                "org.freedesktop.FileManager1".as_ref(),
+                "--object-path".as_ref(),
+                "/org/freedesktop/FileManager1".as_ref(),
+                "--method".as_ref(),
+                "org.freedesktop.FileManager1.ShowItems".as_ref(),
+                items.as_ref(),
+                "".as_ref(),
+            ],
+        );
+        if shown.is_err() {
+            let dir = p.parent().unwrap_or(p);
+            run("xdg-open", &[dir.as_os_str()])?;
+        }
+    }
+    Ok(())
 }
 
 /// `$XDG_DATA_HOME`, else `$HOME/.local/share`.
@@ -893,15 +907,51 @@ pub(super) mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_trash_roundtrip() {
-        let dir = scratch("macos-trash-roundtrip");
+        // On the boot volume, so the photo goes to the user's own `~/.Trash`
+        // and not a `.Trashes/<uid>` of the scratch volume.
+        let dir = std::env::temp_dir().join(format!("fotella-macos-trash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join(format!("fotella-roundtrip-{}.txt", std::process::id()));
         std::fs::write(&file, b"roundtrip").unwrap();
         let landed = SystemDesk.trash(&file).expect("the Trash takes it");
         let restored = SystemDesk.restore(&landed, &file);
         assert!(restored.is_ok(), "restore: {restored:?}");
         assert!(!landed.exists());
+        assert!(
+            landed.components().any(|c| c.as_os_str() == ".Trash"),
+            "{} is in the home .Trash",
+            landed.display()
+        );
         assert_eq!(std::fs::read(&file).unwrap(), b"roundtrip");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// WI-18 Linux Reveal: D-Bus first, the folder through `xdg-open` when
+    /// no file manager answers.
+    #[test]
+    fn freedesktop_reveal_falls_back_to_the_folder() {
+        let calls = Mutex::new(Vec::new());
+        let bus_up = std::sync::atomic::AtomicBool::new(true);
+        let runner = |program: &str, args: &[&std::ffi::OsStr]| -> Result<(), String> {
+            let line: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+            calls.lock().unwrap().push(format!("{program} {}", line.join(" ")));
+            if program == "gdbus" && !bus_up.load(std::sync::atomic::Ordering::Relaxed) {
+                Err("no file manager".into())
+            } else {
+                Ok(())
+            }
+        };
+        let photo = PathBuf::from("/home/j/a b.jpg");
+        freedesktop_reveal(std::slice::from_ref(&photo), &runner).unwrap();
+        let got = std::mem::take(&mut *calls.lock().unwrap());
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].contains("ShowItems ['file:///home/j/a%20b.jpg']"), "{got:?}");
+        bus_up.store(false, std::sync::atomic::Ordering::Relaxed);
+        freedesktop_reveal(&[photo], &runner).unwrap();
+        let got = std::mem::take(&mut *calls.lock().unwrap());
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got[1], "xdg-open /home/j");
     }
 
     #[test]

@@ -6676,18 +6676,36 @@ impl Gallery {
         let mut rescan = false;
         for rec in batch {
             let name = file_name(&rec.original);
-            if !rec.trashed.exists() {
-                failed.push(format!("{name} (no longer in the Trash)"));
-                self.settle(&rec);
-                continue;
+            // Only a definite NotFound forgets the record. Any other error,
+            // a permission refusal included, keeps it and names it.
+            match std::fs::symlink_metadata(&rec.trashed) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    failed.push(format!("{name} (no longer in the Trash)"));
+                    self.settle(&rec);
+                    continue;
+                }
+                Err(e) => {
+                    failed.push(format!("{name} (the Trash could not be read: {e})"));
+                    left.push(rec);
+                    continue;
+                }
             }
-            if rec.original.exists() {
-                failed.push(format!(
-                    "{name} (a file is already at {}; both are left as they are)",
-                    rec.original.display()
-                ));
-                left.push(rec);
-                continue;
+            match std::fs::symlink_metadata(&rec.original) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(_) => {
+                    failed.push(format!(
+                        "{name} (a file is already at {}; both are left as they are)",
+                        rec.original.display()
+                    ));
+                    left.push(rec);
+                    continue;
+                }
+                Err(e) => {
+                    failed.push(format!("{name} (its folder could not be read: {e})"));
+                    left.push(rec);
+                    continue;
+                }
             }
             match self.desk.restore(&rec.trashed, &rec.original) {
                 Ok(()) => {
@@ -16649,90 +16667,123 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A gallery over the files already in `dir`, `0.png` to `n - 1`, with
-    /// the fake Trash `dir/bin` and the journal `dir/trash-undo.journal`, as
-    /// a fresh launch would build it.
-    fn journal_gallery(dir: &std::path::Path, n: usize) -> (Gallery, Arc<desk::tests::FakeDesk>) {
-        let (mut g, fake) = desk_gallery(n, Some(dir.join("bin")));
-        for (i, e) in g.config.entries.iter_mut().enumerate() {
-            e.path = dir.join(format!("{i}.png"));
+    /// WI-18 Undo Delete tests, named under `desk` so the plan's gate
+    /// filter `cargo test -p fotella-ui -p fotella-app desk` selects them.
+    mod desk_undo {
+        use super::*;
+
+        /// A gallery over the files already in `dir`, `0.png` to `n - 1`, with
+        /// the fake Trash `dir/bin` and the journal `dir/trash-undo.journal`, as
+        /// a fresh launch would build it.
+        fn journal_gallery(dir: &std::path::Path, n: usize) -> (Gallery, Arc<crate::gallery::desk::tests::FakeDesk>) {
+            let (mut g, fake) = desk_gallery(n, Some(dir.join("bin")));
+            for (i, e) in g.config.entries.iter_mut().enumerate() {
+                e.path = dir.join(format!("{i}.png"));
+            }
+            g.trashed = vec![false; n];
+            g.attach_trash_journal(&dir.join(crate::gallery::desk::TRASH_UNDO_JOURNAL));
+            g.refilter();
+            (g, fake)
         }
-        g.trashed = vec![false; n];
-        g.attach_trash_journal(&dir.join(desk::TRASH_UNDO_JOURNAL));
-        g.refilter();
-        (g, fake)
-    }
 
-    /// WI-18: a delete written to the journal is undone after a restart.
-    /// The second gallery reads the journal, hides the trashed photo, and
-    /// Undo Delete puts it back at its own path.
-    #[test]
-    fn trash_undo_survives_restart() {
-        let (g, _fake, dir) = file_gallery("trash-undo-restart", 3);
-        drop(g);
-        let (mut g, _fake) = journal_gallery(&dir, 3);
-        let _ = g.update(Message::TrashAsk(vec![1]));
-        let _ = g.update(Message::TrashConfirm(vec![1]));
-        assert!(!dir.join("1.png").exists());
-        assert_eq!(g.trash_undo.len(), 1);
-        drop(g);
+        /// WI-18: a delete written to the journal is undone after a restart.
+        /// The second gallery reads the journal, hides the trashed photo, and
+        /// Undo Delete puts it back at its own path.
+        #[test]
+        fn trash_undo_survives_restart() {
+            let (g, _fake, dir) = file_gallery("trash-undo-restart", 3);
+            drop(g);
+            let (mut g, _fake) = journal_gallery(&dir, 3);
+            let _ = g.update(Message::TrashAsk(vec![1]));
+            let _ = g.update(Message::TrashConfirm(vec![1]));
+            assert!(!dir.join("1.png").exists());
+            assert_eq!(g.trash_undo.len(), 1);
+            drop(g);
 
-        let (mut g, _fake) = journal_gallery(&dir, 3);
-        assert_eq!(g.trash_undo.len(), 1, "the undo came back from the journal");
-        assert_eq!(g.shown, vec![0, 2], "the trashed photo stays hidden");
-        assert_eq!(g.undo_delete().0, "Undo Delete (1 photo)");
-        let _ = g.update(Message::UndoTrash);
-        assert_eq!(std::fs::read(dir.join("1.png")).unwrap(), b"photo 1");
-        assert!(g.trash_undo.is_empty());
-        assert_eq!(g.shown, vec![0, 1, 2]);
-        drop(g);
+            let (mut g, _fake) = journal_gallery(&dir, 3);
+            assert_eq!(g.trash_undo.len(), 1, "the undo came back from the journal");
+            assert_eq!(g.shown, vec![0, 2], "the trashed photo stays hidden");
+            assert_eq!(g.undo_delete().0, "Undo Delete (1 photo)");
+            let _ = g.update(Message::UndoTrash);
+            assert_eq!(std::fs::read(dir.join("1.png")).unwrap(), b"photo 1");
+            assert!(g.trash_undo.is_empty());
+            assert_eq!(g.shown, vec![0, 1, 2]);
+            drop(g);
 
-        let (g, _fake) = journal_gallery(&dir, 3);
-        assert!(g.trash_undo.is_empty(), "a settled delete is not offered again");
-        drop(g);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
+            let (g, _fake) = journal_gallery(&dir, 3);
+            assert!(g.trash_undo.is_empty(), "a settled delete is not offered again");
+            drop(g);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
 
-    /// WI-18: when a file is already at the original path, Undo Delete
-    /// refuses, says so, and leaves both files and the undo as they are.
-    #[test]
-    fn undo_refuses_when_original_occupied() {
-        let (g, _fake, dir) = file_gallery("trash-undo-occupied", 2);
-        drop(g);
-        let (mut g, _fake) = journal_gallery(&dir, 2);
-        let _ = g.update(Message::TrashAsk(vec![0]));
-        let _ = g.update(Message::TrashConfirm(vec![0]));
-        std::fs::write(dir.join("0.png"), b"a new file").unwrap();
-        let _ = g.update(Message::UndoTrash);
-        assert!(g.status.contains("a file is already at"), "{}", g.status);
-        assert_eq!(std::fs::read(dir.join("0.png")).unwrap(), b"a new file");
-        assert_eq!(std::fs::read(dir.join("bin/0.png")).unwrap(), b"photo 0");
-        assert_eq!(g.trash_undo.len(), 1, "the undo is kept");
-        drop(g);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
+        /// WI-18: when a file is already at the original path, Undo Delete
+        /// refuses, says so, and leaves both files and the undo as they are.
+        #[test]
+        fn undo_refuses_when_original_occupied() {
+            let (g, _fake, dir) = file_gallery("trash-undo-occupied", 2);
+            drop(g);
+            let (mut g, _fake) = journal_gallery(&dir, 2);
+            let _ = g.update(Message::TrashAsk(vec![0]));
+            let _ = g.update(Message::TrashConfirm(vec![0]));
+            std::fs::write(dir.join("0.png"), b"a new file").unwrap();
+            let _ = g.update(Message::UndoTrash);
+            assert!(g.status.contains("a file is already at"), "{}", g.status);
+            assert_eq!(std::fs::read(dir.join("0.png")).unwrap(), b"a new file");
+            assert_eq!(std::fs::read(dir.join("bin/0.png")).unwrap(), b"photo 0");
+            assert_eq!(g.trash_undo.len(), 1, "the undo is kept");
+            drop(g);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
 
-    /// WI-18: a library reload keeps Undo Delete. The new projection has no
-    /// row for the trashed photo, and undo still puts it back.
-    #[test]
-    fn replace_library_does_not_clear_undo() {
-        let (mut g, _fake, dir) = file_gallery("trash-undo-reload", 3);
-        let _ = g.update(Message::TrashAsk(vec![1]));
-        let _ = g.update(Message::TrashConfirm(vec![1]));
-        let rows: Vec<Entry> = [0, 2]
-            .iter()
-            .map(|i| Entry {
-                path: dir.join(format!("{i}.png")),
-                caption: format!("{i}.png"),
-            })
-            .collect();
-        let _ = g.replace_library(rows, Vec::new());
-        assert_eq!(g.trash_undo.len(), 1, "the reload kept the undo");
-        let _ = g.update(Message::UndoTrash);
-        assert_eq!(std::fs::read(dir.join("1.png")).unwrap(), b"photo 1");
-        assert!(g.trash_undo.is_empty());
-        assert!(g.status.starts_with("Put 1 photo back"), "{}", g.status);
-        std::fs::remove_dir_all(&dir).unwrap();
+        /// WI-18: a library reload keeps Undo Delete. The new projection has no
+        /// row for the trashed photo, and undo still puts it back.
+        #[test]
+        fn replace_library_does_not_clear_undo() {
+            let (mut g, _fake, dir) = file_gallery("trash-undo-reload", 3);
+            let _ = g.update(Message::TrashAsk(vec![1]));
+            let _ = g.update(Message::TrashConfirm(vec![1]));
+            let rows: Vec<Entry> = [0, 2]
+                .iter()
+                .map(|i| Entry {
+                    path: dir.join(format!("{i}.png")),
+                    caption: format!("{i}.png"),
+                })
+                .collect();
+            let _ = g.replace_library(rows, Vec::new());
+            assert_eq!(g.trash_undo.len(), 1, "the reload kept the undo");
+            let _ = g.update(Message::UndoTrash);
+            assert_eq!(std::fs::read(dir.join("1.png")).unwrap(), b"photo 1");
+            assert!(g.trash_undo.is_empty());
+            assert!(g.status.starts_with("Put 1 photo back"), "{}", g.status);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        /// WI-18: a Trash that cannot be read keeps the undo. Only a definite
+        /// NotFound forgets a record.
+        #[cfg(unix)]
+        #[test]
+        fn unreadable_trash_keeps_the_undo() {
+            use std::os::unix::fs::PermissionsExt;
+            let (mut g, _fake, dir) = file_gallery("trash-undo-unreadable", 2);
+            let _ = g.update(Message::TrashAsk(vec![0]));
+            let _ = g.update(Message::TrashConfirm(vec![0]));
+            let bin = dir.join("bin");
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let readable = std::fs::symlink_metadata(bin.join("0.png")).is_ok();
+            let _ = g.update(Message::UndoTrash);
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            if readable {
+                // Running as root: the folder stays searchable, so the case
+                // cannot be built. The restore then simply works.
+                assert!(dir.join("0.png").exists());
+            } else {
+                assert!(g.status.contains("the Trash could not be read"), "{}", g.status);
+                assert_eq!(g.trash_undo.len(), 1, "the undo is kept");
+                let _ = g.update(Message::UndoTrash);
+                assert_eq!(std::fs::read(dir.join("0.png")).unwrap(), b"photo 0");
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     /// B10: each empty state draws a message and an action that names the

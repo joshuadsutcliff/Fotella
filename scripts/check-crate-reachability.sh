@@ -33,11 +33,12 @@ closure="$(printf '%s\n' "$tree" | grep -oE '^fotella-[a-z0-9-]+' | sort -u)"
 
 # Workspace crates: the package name of every crates/*/Cargo.toml.
 workspace="$(for manifest in "$root"/crates/*/Cargo.toml; do
-    sed -nE 's/^name[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$manifest" | head -n 1
+    tr -d '\r' < "$manifest" | sed -nE 's/^name[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' | head -n 1
 done | sort -u)"
 
 # Status entries: `name = "value"` lines inside [crates].
 entries="$(awk '
+    { sub(/\r$/, "") }
     /^\[/ { in_crates = ($0 == "[crates]"); next }
     in_crates && /^[[:space:]]*fotella-[a-z0-9-]+[[:space:]]*=/ {
         line = $0
