@@ -246,12 +246,18 @@ mod tests {
 
     #[test]
     fn rename_no_replace_falls_back_on_exfat_image() {
-        if !cfg!(target_os = "macos") || !Path::new("/usr/bin/hdiutil").exists() {
-            println!("SKIP rename_no_replace_falls_back_on_exfat_image: needs macOS hdiutil");
-            return;
-        }
+        // The skip is cfg-split so no `return` ends the body on a non-macOS
+        // target, where clippy::needless_return fires under -D warnings.
+        #[cfg(not(target_os = "macos"))]
+        println!("SKIP rename_no_replace_falls_back_on_exfat_image: needs macOS hdiutil");
         #[cfg(target_os = "macos")]
-        exfat::run();
+        {
+            if !Path::new("/usr/bin/hdiutil").exists() {
+                println!("SKIP rename_no_replace_falls_back_on_exfat_image: needs macOS hdiutil");
+                return;
+            }
+            exfat::run();
+        }
     }
 
     #[cfg(target_os = "macos")]

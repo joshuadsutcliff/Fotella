@@ -2546,12 +2546,16 @@ fn erase_crash_after_quarantine_recover_finds_deterministic_name() {
 
 #[test]
 fn erase_on_exfat_volume_quarantines_and_unlinks() {
-    if !cfg!(target_os = "macos") || !Path::new("/usr/bin/hdiutil").is_file() {
-        println!("NOT RUN erase_on_exfat_volume_quarantines_and_unlinks: needs macOS hdiutil");
-        return;
-    }
+    // The skip is cfg-split so no `return` ends the body on a non-macOS
+    // target, where clippy::needless_return fires under -D warnings.
+    #[cfg(not(target_os = "macos"))]
+    println!("NOT RUN erase_on_exfat_volume_quarantines_and_unlinks: needs macOS hdiutil");
     #[cfg(target_os = "macos")]
     {
+        if !Path::new("/usr/bin/hdiutil").is_file() {
+            println!("NOT RUN erase_on_exfat_volume_quarantines_and_unlinks: needs macOS hdiutil");
+            return;
+        }
         let fx = Fx::new("erase-exfat");
         let image = fx.base.join("erase-exfat.dmg");
         let mount = fx.base.join("erase-exfat-mount");
