@@ -1029,7 +1029,7 @@ impl SidecarMetadata {
         ));
         let at = self.move_photo_to(photo, &temp)?;
         self.move_photo_to(&at, &dest).map_err(|e| {
-            format!("{e}; the photo is kept as {}", at.display())
+            format!("{e}. The photo is kept as {}", at.display())
         })
     }
 

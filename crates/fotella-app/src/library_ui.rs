@@ -1124,6 +1124,7 @@ impl LibraryController {
                 .collect(),
             scanning,
             importing: state.job.is_some(),
+            import_cancellable: state.import_cancel.is_some(),
             busy: scanning
                 || state.job.is_some()
                 || state.reading.is_some()
@@ -1466,7 +1467,7 @@ fn cancelled_summary(journal_dir: &Path, shoot: ShootId) -> String {
     match counted {
         Ok((imported, cancelled)) => format!("Imported {imported}, cancelled {cancelled}"),
         Err(error) => {
-            format!("Import {shoot} was cancelled; its journal could not be read: {error}")
+            format!("Import {shoot} was cancelled. Its journal could not be read: {error}")
         }
     }
 }

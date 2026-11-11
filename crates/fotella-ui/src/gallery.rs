@@ -444,6 +444,9 @@ pub struct LibrarySnapshot {
     pub refused_sidecars: Vec<String>,
     pub scanning: bool,
     pub importing: bool,
+    /// The running job is an import that Cancel can stop (WI-16). An erase
+    /// or a recovery also sets `importing` and is not cancellable.
+    pub import_cancellable: bool,
     /// Something will still change this snapshot without a user action, so the
     /// window keeps polling. When false the window stops asking for frames.
     pub busy: bool,
@@ -18451,7 +18454,7 @@ mod tests {
         let mut g = meta_gallery(store.clone());
         g.focus(0);
         let _ = g.update(Message::RenameOpen);
-        for bad in ["", "a/b", ".x", "CON", "a1"] {
+        for bad in ["", "a/b", ".x", "CON"] {
             let _ = g.update(Message::RenameInput(bad.into()));
             let _ = g.update(Message::RenameCommit);
             let f = g.rename.as_ref().expect("the field stays open");
@@ -18459,6 +18462,31 @@ mod tests {
         }
         assert!(store.transfers.lock().unwrap().is_empty());
         assert_eq!(g.config.entries[0].path, PathBuf::from("/lib/A/a1.jpg"));
+        // The name as it was: the field closes and nothing is written.
+        let _ = g.update(Message::RenameInput("a1".into()));
+        let _ = g.update(Message::RenameCommit);
+        assert!(g.rename.is_none());
+        assert!(store.transfers.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rename_rekeys_the_path_keyed_holds() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store);
+        let old = PathBuf::from("/lib/A/a1.jpg");
+        let at = PathBuf::from("/lib/A/beach.jpg");
+        g.sizes.insert(old.clone(), Some((4, 3)));
+        g.dupes = Some([old.clone()].into_iter().collect());
+        g.found = Some([old.clone()].into_iter().collect());
+        g.focus(0);
+        let _ = g.update(Message::RenameOpen);
+        let _ = g.update(Message::RenameInput("beach".into()));
+        let _ = g.update(Message::RenameCommit);
+        assert_eq!(g.config.entries[0].path, at);
+        assert_eq!(g.sizes.get(&at), Some(&Some((4, 3))));
+        assert!(!g.sizes.contains_key(&old));
+        assert!(g.dupes.as_ref().is_some_and(|d| d.contains(&at) && !d.contains(&old)));
+        assert!(g.found.as_ref().is_some_and(|f| f.contains(&at) && !f.contains(&old)));
     }
 
     #[test]

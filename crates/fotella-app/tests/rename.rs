@@ -307,7 +307,7 @@ fn rename_invalid_names_are_refused_by_the_store() {
     let lib = Lib::new("invalid");
     let store = lib.store();
     let before = lib.snapshot();
-    for base in ["", "x/y", ".hidden", "a:b", "CON", "trail.", "b"] {
+    for base in ["", "x/y", ".hidden", "a:b", "CON", "b"] {
         assert!(store.rename_photo(&lib.b, base).is_err(), "{base:?}");
     }
     assert_eq!(lib.snapshot(), before);

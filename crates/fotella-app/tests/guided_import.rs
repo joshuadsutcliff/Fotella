@@ -166,6 +166,17 @@ fn cancel_midway_leaves_catalog_consistent_and_never_erases() {
 
     // Never erased: every source is still on the card.
     assert_eq!(names(&lib.card), card_before);
+    assert!(!s.import_cancellable, "the cancel is spent");
+
+    // Erase is not offered for the cancelled shoot, and asking for it
+    // anyway removes nothing from the card.
+    assert_eq!(s.imports.len(), 1, "{:?}", s.imports);
+    let shoot = &s.imports[0];
+    assert!(!shoot.erase_offered, "erase offered after a cancel: {shoot:?}");
+    let _ = LibrarySurface::erase_shoot(&lib.ui, &shoot.shoot);
+    let after = lib.settled(|_| true, "the refused erase");
+    assert_eq!(names(&lib.card), card_before, "erase ran: {}", after.status);
+    println!("cancel_midway: erase after cancel: {}", after.status);
 
     // The destination holds the imported photos, at most the one photo in
     // flight (the engine keeps a published destination when it cancels, and

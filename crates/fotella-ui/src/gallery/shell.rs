@@ -403,7 +403,7 @@ impl Gallery {
                     }
                 }
             }
-            if snapshot.importing {
+            if snapshot.import_cancellable {
                 content = content.push(
                     row![
                         text(snapshot.status.clone())

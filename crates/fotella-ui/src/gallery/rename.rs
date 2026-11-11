@@ -76,7 +76,9 @@ pub fn check_photo_name(old_name: &str, base: &str) -> Result<String, String> {
             "A name cannot hold {shown}, because Windows refuses it"
         ));
     }
-    if base.ends_with('.') || base.ends_with(' ') {
+    // Windows drops a trailing dot or space from a whole name. With an
+    // extension after the base, the base's last character is not the name's.
+    if fixed_extension(old_name).is_empty() && (base.ends_with('.') || base.ends_with(' ')) {
         return Err("A name cannot end with a dot or a space, because Windows drops them".into());
     }
     let device = base.split('.').next().unwrap_or(base).to_ascii_uppercase();
@@ -88,7 +90,7 @@ pub fn check_photo_name(old_name: &str, base: &str) -> Result<String, String> {
     let name = format!("{base}{}", fixed_extension(old_name));
     if name.len() > NAME_MAX_BYTES {
         return Err(format!(
-            "The name is {} bytes long; the limit is {NAME_MAX_BYTES}",
+            "The name is {} bytes long. The limit is {NAME_MAX_BYTES}",
             name.len()
         ));
     }
@@ -158,6 +160,12 @@ impl Gallery {
         let i = field.entry;
         let path = self.config.entries[i].path.clone();
         let old = file_name(&path);
+        // F2 and then Enter or a click away with the name as it was: the
+        // field closes and nothing is written.
+        if field.base == base_name(&old) {
+            self.rename = None;
+            return Task::none();
+        }
         let new_name = match check_photo_name(&old, &field.base) {
             Ok(n) => n,
             Err(e) => {
@@ -200,6 +208,14 @@ impl Gallery {
         if let Some(found) = self.found.as_mut() {
             if found.remove(&old) {
                 found.insert(at.clone());
+            }
+        }
+        if let Some(size) = self.sizes.remove(&old) {
+            self.sizes.insert(at.clone(), size);
+        }
+        if let Some(dupes) = self.dupes.as_mut() {
+            if dupes.remove(&old) {
+                dupes.insert(at.clone());
             }
         }
         if let Some(clip) = self.clipboard.as_mut() {
@@ -287,19 +303,24 @@ mod tests {
             ("a?b", "Windows refuses"),
             ("a*b", "Windows refuses"),
             ("a\tb", "Windows refuses"),
-            ("trailing.", "end with a dot or a space"),
-            ("trailing ", "end with a dot or a space"),
             ("CON", "device name"),
             ("con", "device name"),
             ("Nul.backup", "device name"),
             ("COM1", "device name"),
             ("lpt9", "device name"),
-            (long.as_str(), "the limit is 255"),
+            (long.as_str(), "The limit is 255"),
             ("IMG_0001", "unchanged"),
         ];
         for (base, why) in rows {
             let err = check_photo_name("IMG_0001.jpg", base).unwrap_err();
             assert!(err.contains(why), "{base:?}: {err}");
+        }
+        // A trailing dot or space ends the whole name only when the photo
+        // has no extension. Before an extension Windows keeps it.
+        for base in ["trailing.", "trailing "] {
+            let err = check_photo_name("IMG_0001", base).unwrap_err();
+            assert!(err.contains("end with a dot or a space"), "{base:?}: {err}");
+            assert!(check_photo_name("IMG_0001.jpg", base).is_ok(), "{base:?}");
         }
     }
 
@@ -322,7 +343,7 @@ mod tests {
         let wide = "\u{00e9}".repeat(126);
         assert!(check_photo_name("a.jpg", &wide)
             .unwrap_err()
-            .contains("the limit is 255"));
+            .contains("The limit is 255"));
     }
 
     #[test]
