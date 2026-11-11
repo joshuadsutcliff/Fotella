@@ -280,3 +280,94 @@ fn healthy_index_is_left_alone() {
     assert!(controller.is_open());
     assert_eq!(controller.index_notice(), None);
 }
+
+// Step 14 remainder (WI-10 fix 4): the Settings list and remove action.
+
+const DAY_SECS: u64 = 24 * 60 * 60;
+
+fn quarantine_name(index: &Path, secs: u64) -> PathBuf {
+    with_suffix(index, &format!(".quarantine-{secs}"))
+}
+
+fn settings_controller(dir: &Path, index: &Path) -> LibraryController {
+    LibraryController::open_after_startup(index, dir.join("import-journal"), &IndexStartup::Healthy)
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+#[test]
+fn settings_lists_quarantined_index_files_older_than_retention() {
+    let dir = tempdir("settings-list");
+    let index = dir.join("library.sqlite");
+    valid_index(&index);
+    let old = quarantine_name(&index, now_secs() - 40 * DAY_SECS);
+    let young = quarantine_name(&index, now_secs() - 5 * DAY_SECS);
+    std::fs::write(&old, b"old").unwrap();
+    std::fs::write(&young, b"young").unwrap();
+    let controller = settings_controller(&dir, &index);
+    let rows = controller.quarantined_index_files();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].path, old);
+    // The date is a YYYY-MM-DD day, 40 days back.
+    let date = &rows[0].date;
+    assert_eq!(date.len(), 10, "{date}");
+    assert!(date.as_bytes()[4] == b'-' && date.as_bytes()[7] == b'-', "{date}");
+    // Listing removes nothing.
+    assert!(old.exists() && young.exists());
+}
+
+#[test]
+fn settings_remove_quarantined_deletes_only_the_chosen_file() {
+    let dir = tempdir("settings-remove");
+    let index = dir.join("library.sqlite");
+    valid_index(&index);
+    let first = quarantine_name(&index, now_secs() - 60 * DAY_SECS);
+    let second = quarantine_name(&index, now_secs() - 50 * DAY_SECS);
+    std::fs::write(&first, b"a").unwrap();
+    std::fs::write(&second, b"b").unwrap();
+    let controller = settings_controller(&dir, &index);
+    controller.remove_quarantined_index_file(&first).unwrap();
+    assert!(!first.exists());
+    assert!(second.exists());
+    assert!(index.exists(), "the live index stays");
+    // A path that is not a quarantine sibling is refused with its error.
+    let stranger = dir.join("photo.jpg");
+    std::fs::write(&stranger, b"x").unwrap();
+    let error = controller
+        .remove_quarantined_index_file(&stranger)
+        .unwrap_err();
+    assert!(error.contains("not a quarantined copy"), "{error}");
+    assert!(stranger.exists());
+    let rows = controller.quarantined_index_files();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, second);
+}
+
+#[test]
+fn settings_quarantine_list_is_empty_without_quarantine_files() {
+    let dir = tempdir("settings-empty");
+    let index = dir.join("library.sqlite");
+    valid_index(&index);
+    let controller = settings_controller(&dir, &index);
+    assert!(controller.quarantined_index_files().is_empty());
+}
+
+#[test]
+fn settings_never_offers_the_live_index_file() {
+    let dir = tempdir("settings-live");
+    let index = dir.join("library.sqlite");
+    valid_index(&index);
+    std::fs::write(with_suffix(&index, "-wal"), b"wal").unwrap();
+    let controller = settings_controller(&dir, &index);
+    assert!(controller.quarantined_index_files().is_empty());
+    let error = controller
+        .remove_quarantined_index_file(&index)
+        .unwrap_err();
+    assert!(error.contains("not a quarantined copy"), "{error}");
+    assert!(index.exists());
+}

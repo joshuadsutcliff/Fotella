@@ -293,6 +293,23 @@ pub fn list_quarantined_at(
     found
 }
 
+/// The UTC day `age` before `now`, as YYYY-MM-DD.
+pub fn quarantine_date(now: SystemTime, age: Duration) -> String {
+    let secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let days = (secs.saturating_sub(age.as_secs()) / 86_400) as i64;
+    // Civil date from a day count since 1970-01-01 (Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 /// Remove one quarantined file, on the user's action. Refuses any path that
 /// is not a quarantine sibling of `index_path`.
 pub fn remove_quarantined(index_path: &Path, path: &Path) -> io::Result<()> {
@@ -324,6 +341,14 @@ mod tests {
     }
 
     const DAY: u64 = 24 * 60 * 60;
+
+    #[test]
+    fn quarantine_date_is_the_utc_day() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        assert_eq!(quarantine_date(now, Duration::ZERO), "2023-11-14");
+        assert_eq!(quarantine_date(now, Duration::from_secs(DAY)), "2023-11-13");
+        assert_eq!(quarantine_date(UNIX_EPOCH, Duration::ZERO), "1970-01-01");
+    }
 
     #[test]
     fn list_quarantined_lists_only_old_siblings() {
