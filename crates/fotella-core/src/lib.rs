@@ -29,4 +29,4 @@ pub use platform_capability::{
     AdapterClass, Capability, CapabilityReport, CapabilityStatus, CiFields, GpuAdapter,
     Unavailable, UnavailableReason,
 };
-pub use state::state_dir;
+pub use state::{migrate_state_file, state_dir, Migration, MigrationStep};

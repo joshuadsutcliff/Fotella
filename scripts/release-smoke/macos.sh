@@ -686,6 +686,11 @@ m_s10() {
     /usr/bin/grep -q "^\./library/caches/fotella/library.sqlite	" "$m_out/s10-user-post.tsv" \
         || { ok=0; fails="$fails absent:library.sqlite"; }
     /usr/bin/grep -q '/\.fotella\.ini	' "$m_out/s10-user-post.tsv" || { ok=0; fails="$fails absent:.fotella.ini"; }
+    # WI-41: the roots file and the album book live in the settings directory.
+    /usr/bin/grep -q "^\./library/application support/fotella/fotella-library\.roots	" "$m_out/s10-user-post.tsv" \
+        || { ok=0; fails="$fails absent:fotella-library.roots"; }
+    /usr/bin/grep -q "^\./library/application support/fotella/fotella-albums\.ini	" "$m_out/s10-user-post.tsv" \
+        || { ok=0; fails="$fails absent:fotella-albums.ini"; }
     if [ "$ok" -eq 1 ]; then
         m_rec PASS S10 "$t0" "bundle removed, $n user files byte-identical"
     else

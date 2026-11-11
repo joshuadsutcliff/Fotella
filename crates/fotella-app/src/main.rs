@@ -323,10 +323,21 @@ fn main() -> Result<()> {
     // One library by default. The set of roots lives beside the database, so a
     // database per opened folder would share one roots file and index every
     // root into each of them.
+    // The index stays in the cache directory. The album book and the roots
+    // file go to the settings directory. Under an explicit `--index` they stay
+    // beside the index, so a scripted run never touches the user's real ones.
+    let settings_dir = if args.index.is_none() && !args.print_capabilities {
+        fotella_core::default_path().parent().map(Path::to_path_buf)
+    } else {
+        None
+    };
     let index_path = match args.index {
         Some(p) => p,
         None => cache_dir()?.join("library.sqlite"),
     };
+    if let Some(dir) = &settings_dir {
+        library::set_settings_scope(dir.clone());
+    }
 
     // Open the persisted library without walking it: the window opens on what
     // the index already holds, its first tick spawns the bounded scan, and
@@ -346,23 +357,33 @@ fn main() -> Result<()> {
         if startup != index_recovery::IndexStartup::Healthy {
             eprintln!("library index: {startup:?}");
         }
+        // The one-time move of the album book and the roots file, under the
+        // instance lock and after the index check, before anything reads them.
+        let mut state_notices = match &settings_dir {
+            Some(dir) => relocate_state_files(&index_path, dir),
+            None => Vec::new(),
+        };
         // Moves a crash interrupted are finished next, before the library
         // opens, so its first scan never sees a half-moved tree. An unusable
         // index (newer, or not rebuilt) skips this and leaves the journal.
         instance::checkpoint("move-recovery");
-        let move_notices = match startup {
+        let mut move_notices = match startup {
             index_recovery::IndexStartup::NewerSchema { .. }
             | index_recovery::IndexStartup::RebuildFailed { .. } => Vec::new(),
-            _ => moves::recover_pending_moves(
-                &index_path,
-                &moves::journal_path(&index_path),
-                matches!(startup, index_recovery::IndexStartup::Rebuilt { .. }),
-            )
-            .notices,
+            _ => {
+                moves::recover_pending_moves(
+                    &index_path,
+                    &moves::journal_path(&index_path),
+                    matches!(startup, index_recovery::IndexStartup::Rebuilt { .. }),
+                )
+                .notices
+            }
         };
         for notice in &move_notices {
             eprintln!("move recovery: {notice}");
         }
+        state_notices.append(&mut move_notices);
+        let move_notices = state_notices;
         let controller = library_ui::LibraryController::open_after_startup(
             &index_path,
             index_path.with_file_name("import-journal"),
@@ -446,7 +467,7 @@ fn main() -> Result<()> {
                 // The album titles live beside the index database, in one file.
                 Ok(meta_index) => Arc::new(
                     metadata::SidecarMetadata::new(meta_index, None)
-                        .with_album_book(index_path.with_file_name("fotella-albums.ini"))
+                        .with_album_book(library::album_book_path(&index_path))
                         .with_move_journal(moves::journal_path(&index_path)),
                 ),
                 Err(error) => {
@@ -971,10 +992,13 @@ fn entries_from_index(root: &Path, paths: &[String]) -> Vec<Entry> {
         .collect()
 }
 
-/// The user cache directory. The library's index, its set of roots, and one
-/// thumbnail cache per opened folder go here; the index and thumbnails are
-/// rebuildable, so a name collision or a lost file only costs a rescan. On Windows it is `%LOCALAPPDATA%\fotella`, because a
-/// desktop session there has no `HOME`.
+/// The user cache directory. The library's index and one thumbnail cache per
+/// opened folder go here. Both are rebuildable, so a name collision or a lost
+/// file only costs a rescan. The album book and the set of roots do not live
+/// here: they are in the settings directory (`fotella_core::default_path()`),
+/// and a launch without `--index` moves any copy it finds here once. On
+/// Windows the cache is `%LOCALAPPDATA%\fotella`, because a desktop session
+/// there has no `HOME`.
 fn cache_dir() -> Result<PathBuf> {
     let cache = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
@@ -999,6 +1023,66 @@ fn cache_dir() -> Result<PathBuf> {
     let dir = cache.join("fotella");
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     Ok(dir)
+}
+
+/// Move the album book and the roots file from beside the index (the cache
+/// directory) to `settings_dir`, once. The caller holds the instance lock.
+/// The returned lines are library notices: one for each pair of files that
+/// differed, and one for each file that could not move. A failed move leaves
+/// the old file where it is, and the next launch tries again.
+fn relocate_state_files(index_path: &Path, settings_dir: &Path) -> Vec<String> {
+    let mut seam = |_: fotella_core::MigrationStep| Ok(());
+    relocate_state_files_with(index_path, settings_dir, &mut seam)
+}
+
+fn relocate_state_files_with(
+    index_path: &Path,
+    settings_dir: &Path,
+    seam: &mut dyn FnMut(fotella_core::MigrationStep) -> std::io::Result<()>,
+) -> Vec<String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut notices = Vec::new();
+    for name in [library::ALBUM_BOOK_NAME, fotella_catalog::LIBRARY_FILE_NAME] {
+        let old = index_path.with_file_name(name);
+        let new = settings_dir.join(name);
+        if old == new {
+            continue;
+        }
+        match fotella_core::migrate_state_file(&old, &new, now, seam) {
+            Ok(fotella_core::Migration::NothingToMove) => {}
+            Ok(fotella_core::Migration::Moved | fotella_core::Migration::AlreadyThere) => {
+                println!("state moved: {} -> {}", old.display(), new.display());
+                if name == library::ALBUM_BOOK_NAME {
+                    // The lock file holds no data and moves with the book as a
+                    // pair: the first locked write makes a new one at the new
+                    // path. No peer holds the old one, because we hold the
+                    // instance lock.
+                    let _ = std::fs::remove_file(old.with_file_name(format!("{name}.lock")));
+                }
+            }
+            Ok(fotella_core::Migration::Diverged { cache_copy }) => {
+                if name == library::ALBUM_BOOK_NAME {
+                    let _ = std::fs::remove_file(old.with_file_name(format!("{name}.lock")));
+                }
+                notices.push(format!(
+                    "Two copies of {name} differed. Fotella kept {} and set the older cache copy \
+                     aside as {}.",
+                    new.display(),
+                    cache_copy.display()
+                ));
+            }
+            Err(error) => {
+                eprintln!(
+                    "state move: cannot move {} to {}: {error}",
+                    old.display(),
+                    new.display()
+                );
+            }
+        }
+    }
+    notices
 }
 
 /// Carry button-label and caption choices saved before the settings were
@@ -1178,9 +1262,8 @@ mod tests {
         let all: Vec<PathBuf> = files(&root)
             .into_iter()
             .filter(|f| {
-                !f.file_name().is_some_and(|n| {
-                    n == ".fotella.ini.lock" || n == "fotella-albums.ini.lock"
-                })
+                !f.file_name()
+                    .is_some_and(|n| n == ".fotella.ini.lock" || n == "fotella-albums.ini.lock")
             })
             .collect();
         assert!(

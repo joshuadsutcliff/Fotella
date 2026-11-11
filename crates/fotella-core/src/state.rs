@@ -79,6 +79,145 @@ fn default_dir(env: &Env) -> Option<PathBuf> {
         })
 }
 
+/// How a state file left the old place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Migration {
+    /// No file at the old path. Nothing to do.
+    NothingToMove,
+    /// The old file was copied, checked, published and set aside.
+    Moved,
+    /// Both files existed with equal bytes. The old one was set aside.
+    AlreadyThere,
+    /// Both files existed and differed. The new one stays. The old one now
+    /// has the name in `cache_copy`.
+    Diverged { cache_copy: PathBuf },
+}
+
+/// A point inside [`migrate_state_file`], handed to the test seam. An error
+/// from the seam stops the move at that point, as a crash would.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MigrationStep {
+    /// The temporary copy is written and synced.
+    Copied,
+    /// The copy is in place at the new path.
+    Published,
+}
+
+fn file_hash(path: &Path) -> std::io::Result<[u8; 32]> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            return Ok(*hasher.finalize().as_bytes());
+        }
+        hasher.update(&buf[..n]);
+    }
+}
+
+fn suffixed(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().map(OsString::from).unwrap_or_default();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+/// Move the old file aside under `suffix`, never replacing a file that is
+/// already there. Returns the name it took.
+fn set_aside(old: &Path, suffix: &str, unix_seconds: u64) -> std::io::Result<PathBuf> {
+    let first = suffixed(old, suffix);
+    match crate::fs_ops::rename_no_replace(old, &first) {
+        Ok(()) => return Ok(first),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let second = suffixed(old, &format!("{suffix}-{unix_seconds}"));
+    crate::fs_ops::rename_no_replace(old, &second)?;
+    Ok(second)
+}
+
+fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(handle) = std::fs::File::open(dir) {
+        let _ = handle.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+/// One-time move of a state file from `old` to `new`. The caller holds the
+/// instance lock, so no peer writes either file.
+///
+/// - `new` absent, `old` present: copy to a temporary name beside `new`, sync,
+///   compare BLAKE3 against `old`, rename into place with no replace, then
+///   rename `old` to `<name>.migrated`. Nothing is deleted.
+/// - Both present and equal: `old` becomes `<name>.migrated`.
+/// - Both present and different: `new` wins. `old` becomes
+///   `<name>.cache-copy-<unix seconds>`.
+///
+/// A crash at any step leaves a state the next call finishes. `seam` runs at
+/// the two steps that matter and is a test seam.
+pub fn migrate_state_file(
+    old: &Path,
+    new: &Path,
+    unix_seconds: u64,
+    seam: &mut dyn FnMut(MigrationStep) -> std::io::Result<()>,
+) -> std::io::Result<Migration> {
+    if !old.is_file() {
+        return Ok(Migration::NothingToMove);
+    }
+    let new_dir = match new.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    std::fs::create_dir_all(new_dir)?;
+    let mut moved = false;
+    if !new.exists() {
+        let tmp = suffixed(
+            &new.with_file_name(format!(
+                ".{}",
+                new.file_name().unwrap_or_default().to_string_lossy()
+            )),
+            ".migrating",
+        );
+        // A temporary file a killed run left behind is replaced.
+        std::fs::copy(old, &tmp)?;
+        std::fs::File::open(&tmp)?.sync_all()?;
+        seam(MigrationStep::Copied)?;
+        if file_hash(&tmp)? != file_hash(old)? {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(std::io::Error::other(format!(
+                "the copy of {} does not match the original",
+                old.display()
+            )));
+        }
+        match crate::fs_ops::rename_no_replace(&tmp, new) {
+            Ok(()) => {
+                moved = true;
+                sync_dir(new_dir);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // A peer published first. Fall through to the compare.
+                let _ = std::fs::remove_file(&tmp);
+            }
+            Err(e) => return Err(e),
+        }
+        seam(MigrationStep::Published)?;
+    }
+    if moved {
+        set_aside(old, ".migrated", unix_seconds)?;
+        return Ok(Migration::Moved);
+    }
+    if file_hash(old)? == file_hash(new)? {
+        set_aside(old, ".migrated", unix_seconds)?;
+        return Ok(Migration::AlreadyThere);
+    }
+    let cache_copy = suffixed(old, &format!(".cache-copy-{unix_seconds}"));
+    crate::fs_ops::rename_no_replace(old, &cache_copy)?;
+    Ok(Migration::Diverged { cache_copy })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

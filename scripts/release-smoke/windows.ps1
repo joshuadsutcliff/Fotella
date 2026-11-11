@@ -980,6 +980,9 @@ function W-S09 {
     if ($n09 -lt 1) { $ok = $false; $fails += " no-user-files-digested" }
     if ($pre09 -notmatch "(?m)^appdata/local/fotella/library\.sqlite\t") { $ok = $false; $fails += " absent:library.sqlite" }
     if ($pre09 -notmatch "(?m)/\.fotella\.ini\t") { $ok = $false; $fails += " absent:.fotella.ini" }
+    # WI-41: the roots file and the album book live in the settings directory.
+    if ($pre09 -notmatch "(?m)^appdata/roaming/fotella/fotella-library\.roots\t") { $ok = $false; $fails += " absent:fotella-library.roots" }
+    if ($pre09 -notmatch "(?m)^appdata/roaming/fotella/fotella-albums\.ini\t") { $ok = $false; $fails += " absent:fotella-albums.ini" }
     $exePre = W-Sha $script:W_Bin
     $wrkPre = W-Sha $script:W_Worker
     $reinst = @("/i", (W-Q $script:W_Msi), "REINSTALL=ALL", "REINSTALLMODE=vomus")
@@ -1083,6 +1086,9 @@ function W-S10 {
     # The state the contract names must exist to have been retained.
     if ($post -notmatch "(?m)^appdata/local/fotella/library\.sqlite\t") { $ok = $false; $fails += " absent:library.sqlite" }
     if ($post -notmatch "(?m)/\.fotella\.ini\t") { $ok = $false; $fails += " absent:.fotella.ini" }
+    # WI-41: the roots file and the album book live in the settings directory.
+    if ($post -notmatch "(?m)^appdata/roaming/fotella/fotella-library\.roots\t") { $ok = $false; $fails += " absent:fotella-library.roots" }
+    if ($post -notmatch "(?m)^appdata/roaming/fotella/fotella-albums\.ini\t") { $ok = $false; $fails += " absent:fotella-albums.ini" }
     if ($n -lt 1) { $ok = $false; $fails += " no-user-files-digested" }
     if ($ok) { W-Rec PASS S10 $t0 "msiexec /x exit 0, binaries and ARP entry removed, $n user files byte-identical" }
     else { W-Rec FAIL S10 $t0 $fails.Trim() }

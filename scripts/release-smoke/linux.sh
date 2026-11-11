@@ -773,6 +773,11 @@ l_s09_user_data_check() {
     /usr/bin/grep -q "^\./\.cache/fotella/library\.sqlite	" "$l_out/s09-user-pre.tsv" \
         || { ok=0; fails="$fails absent:library.sqlite"; }
     /usr/bin/grep -q '/\.fotella\.ini	' "$l_out/s09-user-pre.tsv" || { ok=0; fails="$fails absent:.fotella.ini"; }
+    # WI-41: the roots file and the album book live in the settings directory.
+    /usr/bin/grep -q "^\./\.config/fotella/fotella-library\.roots	" "$l_out/s09-user-pre.tsv" \
+        || { ok=0; fails="$fails absent:fotella-library.roots"; }
+    /usr/bin/grep -q "^\./\.config/fotella/fotella-albums\.ini	" "$l_out/s09-user-pre.tsv" \
+        || { ok=0; fails="$fails absent:fotella-albums.ini"; }
 }
 
 # S10 for linux-appimage: removal is deleting the file. It must have been present
@@ -817,6 +822,11 @@ l_s10_user_data_check() {
     /usr/bin/grep -q "^\./\.cache/fotella/library\.sqlite	" "$l_out/s10-user-post.tsv" \
         || { ok=0; fails="$fails absent:library.sqlite"; }
     /usr/bin/grep -q '/\.fotella\.ini	' "$l_out/s10-user-post.tsv" || { ok=0; fails="$fails absent:.fotella.ini"; }
+    # WI-41: the roots file and the album book live in the settings directory.
+    /usr/bin/grep -q "^\./\.config/fotella/fotella-library\.roots	" "$l_out/s10-user-post.tsv" \
+        || { ok=0; fails="$fails absent:fotella-library.roots"; }
+    /usr/bin/grep -q "^\./\.config/fotella/fotella-albums\.ini	" "$l_out/s10-user-post.tsv" \
+        || { ok=0; fails="$fails absent:fotella-albums.ini"; }
 }
 
 # ---------------------------------------------------------------------------
