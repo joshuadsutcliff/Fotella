@@ -1,0 +1,94 @@
+   Compiling syn v3.0.9
+   Compiling futures-sink v0.3.34
+   Compiling futures-core v0.3.34
+   Compiling indexmap v2.14.2
+   Compiling serde_json v1.0.154
+   Compiling futures-channel v0.3.34
+   Compiling bytemuck_derive v1.12.1
+   Compiling thiserror-impl v2.0.21
+   Compiling foreign-types-macros v0.2.4
+   Compiling futures-macro v0.3.34
+   Compiling serde_derive v1.0.229
+   Compiling foreign-types v0.5.0
+   Compiling futures-util v0.3.34
+   Compiling metal v0.32.0
+   Compiling core-graphics v0.23.2
+   Compiling bytemuck v1.25.2
+   Compiling thiserror v2.0.21
+   Compiling winit v0.30.13
+   Compiling av-scenechange v0.14.1
+   Compiling iced_core v0.14.0
+   Compiling naga v27.0.3
+   Compiling window_clipboard v0.5.1
+   Compiling num-complex v0.4.6
+   Compiling qoi v0.4.1
+   Compiling font-types v0.10.1
+   Compiling font-types v0.12.7
+   Compiling read-fonts v0.35.0
+   Compiling pulp v0.22.3
+   Compiling read-fonts v0.41.0
+   Compiling rav1e v0.8.1
+   Compiling serde v1.0.229
+   Compiling wgpu-types v27.0.1
+   Compiling fotella-core v1.0.0 (/Volumes/Scratch/fotella-wt/laneR-2026-11-11/crates/fotella-core)
+   Compiling tiny-skia-path v0.11.4
+   Compiling futures-executor v0.3.34
+   Compiling futures v0.3.34
+   Compiling iced_futures v0.14.0
+   Compiling tiny-skia v0.11.4
+   Compiling iced_debug v0.14.0
+   Compiling iced_runtime v0.14.0
+   Compiling toml_datetime v0.6.11
+   Compiling serde_spanned v0.6.9
+   Compiling toml_edit v0.22.27
+   Compiling ravif v0.13.0
+   Compiling exr v1.74.2
+   Compiling toml v0.8.23
+   Compiling skrifa v0.37.0
+   Compiling harfrust v0.3.2
+   Compiling wgpu-hal v27.0.4
+   Compiling skrifa v0.44.0
+   Compiling image v0.25.10
+   Compiling wgpu-core-deps-apple v27.0.0
+   Compiling wgpu-core v27.0.3
+   Compiling swash v0.2.10
+   Compiling cosmic-text v0.15.0
+   Compiling fotella-image v1.0.0 (/Volumes/Scratch/fotella-wt/laneR-2026-11-11/crates/fotella-image)
+   Compiling iced_graphics v0.14.0
+   Compiling wgpu v27.0.1
+   Compiling iced_tiny_skia v0.14.1
+   Compiling iced_program v0.14.0
+   Compiling iced_winit v0.14.1
+   Compiling fotella-export v1.0.0 (/Volumes/Scratch/fotella-wt/laneR-2026-11-11/crates/fotella-export)
+   Compiling fotella-catalog v1.0.0 (/Volumes/Scratch/fotella-wt/laneR-2026-11-11/crates/fotella-catalog)
+   Compiling fotella-thumb v1.0.0 (/Volumes/Scratch/fotella-wt/laneR-2026-11-11/crates/fotella-thumb)
+   Compiling cryoglyph v0.1.0
+   Compiling fotella-gpu v1.0.0 (/Volumes/Scratch/fotella-wt/laneR-2026-11-11/crates/fotella-gpu)
+   Compiling fotella-edit v1.0.0 (/Volumes/Scratch/fotella-wt/laneR-2026-11-11/crates/fotella-edit)
+   Compiling iced_wgpu v0.14.0
+   Compiling iced_renderer v0.14.0
+   Compiling fotella-print v1.0.0 (/Volumes/Scratch/fotella-wt/laneR-2026-11-11/crates/fotella-print)
+   Compiling iced_widget v0.14.2
+   Compiling iced v0.14.0
+   Compiling fotella-ui v1.0.0 (/Volumes/Scratch/fotella-wt/laneR-2026-11-11/crates/fotella-ui)
+   Compiling fotella-app v1.0.0 (/Volumes/Scratch/fotella-wt/laneR-2026-11-11/crates/fotella-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 53.72s
+warning: the following packages contain code that will be rejected by a future version of Rust: block v0.1.6
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running tests/instance_guard.rs (/Volumes/Scratch/fotella-wt/target-laneR-2026-11-11/debug/deps/instance_guard-96b886d3de8356a1)
+
+running 10 tests
+test lock_holder_child ... ok
+test lock_is_released_when_the_first_process_is_killed ... ok
+test journals::recovery_over_a_live_shoot_is_recorded ... ok
+test the_request_tick_opens_a_handed_over_folder ... ok
+test journals::two_output_workers_over_one_journal_dir_cannot_share_job_ids ... ok
+test unsupported_lock_refuses_to_start_and_runs_nothing ... ok
+test an_unanswered_request_makes_the_next_launch_name_the_holder ... ok
+test second_process_same_scope_hands_off_and_exits_zero ... ok
+test second_process_different_index_dir_runs_alongside ... ok
+test no_recovery_runs_before_the_lock_is_held ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.41s
+
+exit 0
