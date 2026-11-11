@@ -1,6 +1,8 @@
 [package]
 name = "fotella-fen"
-version.workspace = true
+# Reserved. Not part of Fotella 1.0 (plan WI-21, docs/crate-status.toml).
+version = "0.0.0"
+publish = false
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

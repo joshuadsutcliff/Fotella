@@ -30,6 +30,9 @@ fotella-edit = { path = "../fotella-edit" }
 fotella-export = { path = "../fotella-export" }
 # The output worker: layout, PDF, raster and spool (src/output_worker.rs).
 fotella-print = { path = "../fotella-print" }
+# Reads a Picasa 3 `db3` folder for File > Import Picasa Library... (WI-17).
+# Read only. Its own deps are serde and thiserror, both already in the graph.
+fotella-legacy = { path = "../fotella-legacy" }
 anyhow.workspace = true
 # Reads the camera fields for the Edit screen's camera box. Already in the
 # lock as fotella-export's test parser; pure Rust, no new transitive deps.

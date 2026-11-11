@@ -489,6 +489,10 @@ pub struct LibraryController {
     journal_dir: PathBuf,
     source: Arc<dyn VolumeSource>,
     state: Mutex<State>,
+    /// The state directory the instance lock holds (WI-41). The Picasa-import
+    /// log and the trash undo journal live here. Unset, it is the index's
+    /// directory, the `--index` form.
+    state_dir: std::sync::OnceLock<PathBuf>,
 }
 
 impl LibraryController {
@@ -533,6 +537,7 @@ impl LibraryController {
             journal_dir,
             source,
             state: Mutex::new(state),
+            state_dir: std::sync::OnceLock::new(),
         };
         // The index only, read once before the window: this is what the first
         // frame shows while the spawned scan catches up.
@@ -633,6 +638,7 @@ impl LibraryController {
             journal_dir: journal_dir.as_ref().to_path_buf(),
             source,
             state: Mutex::new(state),
+            state_dir: std::sync::OnceLock::new(),
         }
     }
 
@@ -1129,6 +1135,40 @@ impl LibraryController {
     }
 }
 
+impl LibraryController {
+    /// Keep the Picasa-import log and the trash undo journal in `dir`, the
+    /// state directory the instance lock holds. Set once, at startup.
+    pub fn set_state_dir(&self, dir: PathBuf) {
+        let _ = self.state_dir.set(dir);
+    }
+
+    /// The state directory: the one set at startup, else the index's.
+    pub fn state_dir(&self) -> PathBuf {
+        match self.state_dir.get() {
+            Some(dir) => dir.clone(),
+            None => self.db_path.parent().map(Path::to_path_buf).unwrap_or_default(),
+        }
+    }
+
+    fn picasa_log(&self) -> PathBuf {
+        crate::picasa::log_path(&self.state_dir())
+    }
+
+    /// The metadata store the Picasa import writes through (WI-17), over the
+    /// open library's index and album book. Refused while no library is open.
+    fn picasa_store(&self) -> Result<SidecarMetadata, String> {
+        {
+            let state = self.lock();
+            if state.app.is_none() {
+                return Err(state.status.clone());
+            }
+        }
+        let index = CatalogIndex::open(&self.db_path).map_err(|error| error.to_string())?;
+        Ok(SidecarMetadata::production(index)
+            .with_album_book(crate::library::album_book_path(&self.db_path)))
+    }
+}
+
 impl LibrarySurface for LibraryController {
     fn snapshot(&self) -> LibrarySnapshot {
         self.serve_open_requests();
@@ -1164,6 +1204,47 @@ impl LibrarySurface for LibraryController {
             Some(path) => self.add_root_path(path).map(|_| ()),
             None => Ok(()),
         }
+    }
+
+    fn pick_picasa_db3(&self) -> Result<Option<PathBuf>, String> {
+        self.picasa_store()?;
+        let mut dialog = rfd::FileDialog::new().set_title("Import Picasa Library: choose the db3 folder");
+        if let Some(start) = crate::picasa::suggested_db3_folders().into_iter().next() {
+            dialog = dialog.set_directory(start);
+        }
+        Ok(dialog.pick_folder())
+    }
+
+    fn picasa_preview(&self, db3: &Path) -> Result<fotella_ui::metadata::PicasaImportReport, String> {
+        crate::picasa::preview(&self.picasa_store()?, db3)
+    }
+
+    fn picasa_apply(&self, db3: &Path) -> Result<fotella_ui::metadata::PicasaImportReport, String> {
+        let report = crate::picasa::apply(
+            &self.picasa_store()?,
+            db3,
+            &self.picasa_log(),
+        )?;
+        self.reread();
+        Ok(report)
+    }
+
+    fn picasa_undo(&self) -> Result<String, String> {
+        let undone =
+            crate::picasa::undo_last(&self.picasa_store()?, &self.picasa_log())?;
+        self.reread();
+        Ok(format!(
+            "Picasa import undone: {} removed, {} kept because they changed, {} albums removed",
+            undone.removed, undone.kept, undone.albums_removed
+        ))
+    }
+
+    fn trash_journal_path(&self) -> Option<PathBuf> {
+        Some(self.state_dir().join(fotella_ui::gallery::TRASH_UNDO_JOURNAL))
+    }
+
+    fn picasa_undo_available(&self) -> bool {
+        crate::picasa::has_import(&self.picasa_log())
     }
 
     fn pick_add_file(&self) -> Result<(), String> {

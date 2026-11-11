@@ -195,6 +195,25 @@ impl AlbumBook {
             description: description.to_string(),
         })
     }
+
+    /// Remove the title and description of `token`, and its section when
+    /// nothing else is left in it. Other keys and sections stay as found.
+    /// `false` when the book has no record for `token`. The Picasa import's
+    /// undo is the one caller (WI-17).
+    pub fn remove(&self, token: &str) -> Result<bool, String> {
+        self.locked(|guard| {
+            let mut ini = self.load()?;
+            let name = section_name(token);
+            if ini.section(&name).is_none() {
+                return Ok(false);
+            }
+            ini.remove(&name, KEY_TITLE);
+            ini.remove(&name, KEY_DESCRIPTION);
+            ini.remove_section_if_empty(&name);
+            self.store(guard, &ini)?;
+            Ok(true)
+        })
+    }
 }
 
 #[cfg(test)]

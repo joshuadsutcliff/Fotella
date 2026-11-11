@@ -218,6 +218,10 @@ pub enum PmpError {
     /// Filename does not follow `<table_name>_<column_name>.pmp`.
     #[error("invalid PMP filename `{0}`: expected `<table_name>_<column_name>.pmp`")]
     InvalidFileName(String),
+
+    /// A `thumbindex.db` that does not read as the recorded layout.
+    #[error("thumbindex.db does not read: {0}")]
+    ThumbIndex(String),
 }
 
 /// Parsed 20-byte `.pmp` header.
@@ -1135,6 +1139,273 @@ pub fn known_column_type_tag(table: &str, column: &str) -> Option<PmpTypeTag> {
         .map(|spec| spec.type_tag)
 }
 
+/// The photo library a Picasa 3 `db3` folder describes: per-photo stars,
+/// captions, keywords, album membership and face tag counts, and the albums.
+///
+/// The column store is proven above. How its rows join into photos is not
+/// proven on a real library, because no real `db3` folder exists on any host
+/// (plan WI-17, final ruling). This module reads one ruled layout, and the
+/// generated fixtures encode the same layout:
+///
+/// - Each row's name and parent come from `db3/thumbindex.db`, entry `i` for
+///   `imagedata` row `i`. That much was observed in one real run of the
+///   legacy app under Wine (`docs/build-reports/BUILD-Antigravity.md`,
+///   section 4, point 3): it writes no `imagedata_name.pmp` or
+///   `imagedata_parent.pmp`. With no `thumbindex.db`, the reader falls back
+///   to those two columns.
+/// - A row whose parent is [`PICASA_NO_PARENT`] is a folder, and its name is
+///   the folder's full path.
+/// - Any other row is a photo. Its parent is the folder row's index and its
+///   name is the file name.
+/// - Two photo rows with the same path are one photo. The later row is an
+///   alias, and its values merge into the first.
+/// - `fileflags` bit [`PICASA_STAR_FLAG`] is the star.
+/// - `caption` is the caption. An empty string is no caption.
+/// - `tags` holds the keywords, separated by commas.
+/// - `aliasparents` is the index of one `albumdata` row the photo is in.
+///   [`PICASA_NO_PARENT`] or an absent cell is no album.
+/// - A nonzero `facerect` is one face tag.
+/// - An `albumdata` row is an album: `name` is its title, `token` its key.
+///
+/// The reader only reads. It never opens a file for write.
+pub mod library {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    use super::{PmpDatabase, PmpError, PmpTable};
+
+    /// The `parent` value of a folder row, and the `aliasparents` value of a
+    /// photo in no album.
+    pub const PICASA_NO_PARENT: u32 = u32::MAX;
+
+    /// The `fileflags` bit that marks a starred photo.
+    pub const PICASA_STAR_FLAG: u32 = 0x0000_0001;
+
+    /// The file in `db3/` that holds each row's name and parent.
+    pub const THUMBINDEX_FILE: &str = "thumbindex.db";
+
+    /// The `u32` at the head of `thumbindex.db` (`3.1f32`).
+    pub const THUMBINDEX_MAGIC: u32 = 0x4046_6666;
+
+    /// The bytes between an entry's name and its parent index.
+    pub const THUMBINDEX_GAP: usize = 22;
+
+    /// One `thumbindex.db` entry.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ThumbIndexEntry {
+        /// A folder's full path, or a photo's file name. Empty for a free row.
+        pub name: String,
+        /// The folder row's index, or [`PICASA_NO_PARENT`] for a folder.
+        pub parent: u32,
+    }
+
+    /// Parse `thumbindex.db`: the magic, a `u32` count, then per entry a
+    /// NUL-terminated name, [`THUMBINDEX_GAP`] bytes, and a `u32` parent.
+    pub fn read_thumbindex(bytes: &[u8]) -> Result<Vec<ThumbIndexEntry>, PmpError> {
+        let bad = |why: &str| PmpError::ThumbIndex(why.to_owned());
+        let word = |at: usize| -> Option<u32> {
+            Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+        };
+        if word(0) != Some(THUMBINDEX_MAGIC) {
+            return Err(bad("wrong magic"));
+        }
+        let count = word(4).ok_or_else(|| bad("no count"))? as usize;
+        let mut at = 8;
+        let mut out = Vec::with_capacity(count.min(bytes.len()));
+        for i in 0..count {
+            let rest = bytes.get(at..).ok_or_else(|| bad("truncated"))?;
+            let end = rest
+                .iter()
+                .position(|&b| b == 0)
+                .ok_or_else(|| bad(&format!("entry {i} has no NUL")))?;
+            let name = String::from_utf8_lossy(&rest[..end]).into_owned();
+            at += end + 1 + THUMBINDEX_GAP;
+            let parent = word(at).ok_or_else(|| bad(&format!("entry {i} is truncated")))?;
+            at += 4;
+            out.push(ThumbIndexEntry { name, parent });
+        }
+        Ok(out)
+    }
+
+    /// One album of the library.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct PicasaAlbum {
+        /// The album's key in the database.
+        pub token: String,
+        /// The album's title.
+        pub title: String,
+    }
+
+    /// What the library says about one photo.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct PicasaPhoto {
+        /// The photo's full path as the library recorded it.
+        pub path: PathBuf,
+        /// The star.
+        pub star: bool,
+        /// The caption, if not empty.
+        pub caption: Option<String>,
+        /// The keywords, in first-seen order, without repeats.
+        pub keywords: Vec<String>,
+        /// The tokens of the albums the photo is in, in first-seen order.
+        pub albums: Vec<String>,
+        /// How many face tags the library holds for the photo.
+        pub face_tags: usize,
+    }
+
+    /// The photos and albums of one `db3` folder.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct PicasaLibrary {
+        /// Every photo, in first-row order.
+        pub photos: Vec<PicasaPhoto>,
+        /// Every album, in row order.
+        pub albums: Vec<PicasaAlbum>,
+    }
+
+    fn text(table: &PmpTable, column: &str, row: usize) -> Option<String> {
+        let value = table.get(column, row)?.as_str()?;
+        (!value.is_empty()).then(|| value.to_owned())
+    }
+
+    fn number(table: &PmpTable, column: &str, row: usize) -> Option<u32> {
+        table.get(column, row)?.as_u32()
+    }
+
+    /// The album key of `albumdata` row `row`: its token, or `row:<n>` when
+    /// the token cell is empty.
+    fn album_token(albums: &PmpTable, row: usize) -> String {
+        text(albums, "token", row).unwrap_or_else(|| format!("row:{row}"))
+    }
+
+    /// `folder` joined with `name` in the separator the folder already uses,
+    /// so a Windows path stays a Windows path on every host.
+    fn join(folder: &str, name: &str) -> PathBuf {
+        let sep = if folder.contains('\\') && !folder.contains('/') {
+            '\\'
+        } else {
+            '/'
+        };
+        let folder = folder.trim_end_matches(['/', '\\']);
+        PathBuf::from(format!("{folder}{sep}{name}"))
+    }
+
+    impl PicasaLibrary {
+        /// Read the library in the `db3` folder at `db3_dir`. Names and
+        /// parents come from its `thumbindex.db` when it has one.
+        pub fn open(db3_dir: impl AsRef<Path>) -> Result<Self, PmpError> {
+            let dir = db3_dir.as_ref();
+            let db = PmpDatabase::open_dir(dir)?;
+            let index = dir.join(THUMBINDEX_FILE);
+            if index.is_file() {
+                let entries = read_thumbindex(&std::fs::read(&index)?)?;
+                Ok(Self::from_parts(&db, Some(&entries)))
+            } else {
+                Ok(Self::from_database(&db))
+            }
+        }
+
+        /// Read the library out of an opened column store whose names and
+        /// parents are in its `imagedata_name` and `imagedata_parent` columns.
+        pub fn from_database(db: &PmpDatabase) -> Self {
+            Self::from_parts(db, None)
+        }
+
+        /// Read the library out of an opened column store, with names and
+        /// parents from `thumbindex` when given.
+        pub fn from_parts(db: &PmpDatabase, thumbindex: Option<&[ThumbIndexEntry]>) -> Self {
+            let mut out = PicasaLibrary::default();
+            let mut album_rows: BTreeMap<usize, String> = BTreeMap::new();
+            if let Some(albums) = db.table("albumdata") {
+                for row in 0..albums.row_count() {
+                    let token = album_token(albums, row);
+                    let title = text(albums, "name", row).unwrap_or_else(|| token.clone());
+                    album_rows.insert(row, token.clone());
+                    out.albums.push(PicasaAlbum { token, title });
+                }
+            }
+            let empty = PmpTable::new("imagedata");
+            let images = db.table("imagedata").unwrap_or(&empty);
+            let parent_of = |row: usize| match thumbindex {
+                Some(entries) => entries.get(row).map(|e| e.parent),
+                None => number(images, "parent", row),
+            };
+            let name_of = |row: usize| match thumbindex {
+                Some(entries) => entries
+                    .get(row)
+                    .map(|e| e.name.clone())
+                    .filter(|n| !n.is_empty()),
+                None => text(images, "name", row),
+            };
+            let rows = match thumbindex {
+                Some(entries) => entries.len(),
+                None => images.row_count(),
+            };
+            let mut at: BTreeMap<PathBuf, usize> = BTreeMap::new();
+            for row in 0..rows {
+                let Some(parent) = parent_of(row) else {
+                    continue;
+                };
+                if parent == PICASA_NO_PARENT {
+                    continue;
+                }
+                let folder_row = parent as usize;
+                if parent_of(folder_row) != Some(PICASA_NO_PARENT) {
+                    continue;
+                }
+                let (Some(folder), Some(name)) = (name_of(folder_row), name_of(row)) else {
+                    continue;
+                };
+                let path = join(&folder, &name);
+                let slot = *at.entry(path.clone()).or_insert_with(|| {
+                    out.photos.push(PicasaPhoto {
+                        path,
+                        ..PicasaPhoto::default()
+                    });
+                    out.photos.len() - 1
+                });
+                let photo = &mut out.photos[slot];
+                if number(images, "fileflags", row).unwrap_or(0) & PICASA_STAR_FLAG != 0 {
+                    photo.star = true;
+                }
+                if photo.caption.is_none() {
+                    photo.caption = text(images, "caption", row);
+                }
+                if let Some(tags) = text(images, "tags", row) {
+                    for word in tags.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+                        if !photo.keywords.iter().any(|k| k == word) {
+                            photo.keywords.push(word.to_owned());
+                        }
+                    }
+                }
+                if let Some(album) = number(images, "aliasparents", row)
+                    .filter(|&a| a != PICASA_NO_PARENT)
+                    .and_then(|a| album_rows.get(&(a as usize)))
+                {
+                    if !photo.albums.contains(album) {
+                        photo.albums.push(album.clone());
+                    }
+                }
+                if images
+                    .get("facerect", row)
+                    .and_then(|v| v.as_u64())
+                    .is_some_and(|r| r != 0)
+                {
+                    photo.face_tags += 1;
+                }
+            }
+            out
+        }
+
+        /// The title of the album with `token`, if the library has it.
+        pub fn album_title(&self, token: &str) -> Option<&str> {
+            self.albums
+                .iter()
+                .find(|a| a.token == token)
+                .map(|a| a.title.as_str())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1487,5 +1758,140 @@ mod tests {
         assert_eq!(cat.get("catpri", 0), Some(PmpValueRef::U8(0x64)));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A generated `.pmp` file: the proven header, then the payload.
+    fn encode(tag: PmpTypeTag, count: usize, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for word in [
+            PMP_MAGIC,
+            tag.as_raw(),
+            PMP_HEADER_FIELD_08_DEFAULT,
+            tag.as_raw(),
+            count as u32,
+        ] {
+            out.extend_from_slice(&word.to_le_bytes());
+        }
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn strings(tag: PmpTypeTag, values: &[&str]) -> Vec<u8> {
+        let mut payload = Vec::new();
+        for v in values {
+            payload.extend_from_slice(v.as_bytes());
+            payload.push(0);
+        }
+        encode(tag, values.len(), &payload)
+    }
+
+    fn words(values: &[u32]) -> Vec<u8> {
+        let payload: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        encode(PmpTypeTag::U32, values.len(), &payload)
+    }
+
+    fn longs(values: &[u64]) -> Vec<u8> {
+        let payload: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        encode(PmpTypeTag::U64, values.len(), &payload)
+    }
+
+    #[test]
+    fn reads_the_ruled_picasa_library_layout() {
+        use library::{PicasaLibrary, PICASA_NO_PARENT, PICASA_STAR_FLAG};
+        const NONE: u32 = PICASA_NO_PARENT;
+        let dir = std::env::temp_dir().join(format!("fotella_legacy_lib_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let files: [(&str, Vec<u8>); 9] = [
+            (
+                "imagedata_name.pmp",
+                strings(
+                    PmpTypeTag::String,
+                    &["C:\\Pics", "a.jpg", "b.jpg", "a.jpg", "/srv/p", "c.jpg"],
+                ),
+            ),
+            ("imagedata_parent.pmp", words(&[NONE, 0, 0, 0, NONE, 4])),
+            ("imagedata_fileflags.pmp", words(&[0, PICASA_STAR_FLAG, 0, 0, 0, 2])),
+            (
+                "imagedata_caption.pmp",
+                strings(PmpTypeTag::String, &["", "Beach", "", "Other"]),
+            ),
+            (
+                "imagedata_tags.pmp",
+                strings(PmpTypeTag::PooledString, &["", "sun, sea", "", "sea,sky"]),
+            ),
+            ("imagedata_aliasparents.pmp", words(&[NONE, 0, NONE, 1, NONE, 7])),
+            ("imagedata_facerect.pmp", longs(&[0, 0x1234, 0, 0x5678])),
+            (
+                "albumdata_name.pmp",
+                strings(PmpTypeTag::String, &["Trip", "Family"]),
+            ),
+            (
+                "albumdata_token.pmp",
+                strings(PmpTypeTag::String, &["]album:aa", ""]),
+            ),
+        ];
+        for (name, bytes) in files {
+            fs::write(dir.join(name), bytes).unwrap();
+        }
+        let lib = PicasaLibrary::open(&dir).expect("open library");
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(lib.albums.len(), 2);
+        assert_eq!(lib.album_title("]album:aa"), Some("Trip"));
+        assert_eq!(lib.album_title("row:1"), Some("Family"));
+        assert_eq!(lib.photos.len(), 3, "{lib:?}");
+        let a = &lib.photos[0];
+        assert_eq!(a.path, PathBuf::from("C:\\Pics\\a.jpg"));
+        assert!(a.star);
+        assert_eq!(a.caption.as_deref(), Some("Beach"));
+        assert_eq!(a.keywords, ["sun", "sea", "sky"]);
+        assert_eq!(a.albums, ["]album:aa", "row:1"]);
+        assert_eq!(a.face_tags, 2);
+        let b = &lib.photos[1];
+        assert_eq!(b.path, PathBuf::from("C:\\Pics\\b.jpg"));
+        assert!(!b.star && b.caption.is_none() && b.keywords.is_empty());
+        let c = &lib.photos[2];
+        assert_eq!(c.path, PathBuf::from("/srv/p/c.jpg"));
+        assert!(!c.star, "bit 2 is not the star");
+        assert!(c.albums.is_empty(), "row 7 is no album");
+    }
+
+    #[test]
+    fn thumbindex_names_the_rows_when_present() {
+        use library::{read_thumbindex, PicasaLibrary, PICASA_NO_PARENT, THUMBINDEX_MAGIC};
+        let entry = |name: &str, parent: u32| {
+            let mut b = name.as_bytes().to_vec();
+            b.push(0);
+            b.extend_from_slice(&[0xee; library::THUMBINDEX_GAP]);
+            b.extend_from_slice(&parent.to_le_bytes());
+            b
+        };
+        let mut bytes = THUMBINDEX_MAGIC.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        bytes.extend(entry("D:\\Shots", PICASA_NO_PARENT));
+        bytes.extend(entry("x.jpg", 0));
+        bytes.extend(entry("", 0));
+        let entries = read_thumbindex(&bytes).expect("reads");
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[1].name, "x.jpg");
+        assert_eq!(entries[1].parent, 0);
+        assert!(read_thumbindex(&bytes[..bytes.len() - 2]).is_err(), "truncated");
+        assert!(read_thumbindex(&[0; 8]).is_err(), "wrong magic");
+
+        let dir = std::env::temp_dir().join(format!("fotella_legacy_ti_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("thumbindex.db"), &bytes).unwrap();
+        fs::write(
+            dir.join("imagedata_caption.pmp"),
+            strings(PmpTypeTag::String, &["", "Kite"]),
+        )
+        .unwrap();
+        let lib = PicasaLibrary::open(&dir).expect("open library");
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(lib.photos.len(), 1, "the free row is skipped");
+        assert_eq!(lib.photos[0].path, PathBuf::from("D:\\Shots\\x.jpg"));
+        assert_eq!(lib.photos[0].caption.as_deref(), Some("Kite"));
     }
 }

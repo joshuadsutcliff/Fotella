@@ -41,6 +41,11 @@ raw-window-handle = "0.6"
 # (src/surface.rs). Already in Cargo.lock at 0.6.5 through winit.
 objc2 = "0.6"
 
+[target.'cfg(windows)'.dependencies]
+# Open through ShellExecuteW with the "open" verb (src/gallery/desk.rs,
+# WI-18), never cmd.exe. Same exact pin as fotella-core, already in the lock.
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
 [dev-dependencies]
 # The recorded fallback, used only by examples/egui_grid.rs so it never
 # enters the library's dependency graph. Held to 0.37; resolves 0.37.0.

@@ -218,6 +218,9 @@ impl Gallery {
         if self.guided_import {
             layers = layers.push(self.guided_import_panel());
         }
+        if let Some((report, applied)) = &self.picasa_import {
+            layers = layers.push(self.picasa_import_panel(report, *applied));
+        }
         if let Some(t) = &self.timeline {
             layers = layers.push(self.timeline_layer(t));
         }
@@ -316,6 +319,47 @@ impl Gallery {
             .spacing(m.pad),
         );
         self.library_panel(roots)
+    }
+
+    /// File > Import Picasa Library...: the preview before Apply, then what
+    /// the import wrote (WI-17).
+    fn picasa_import_panel(
+        &self,
+        report: &crate::metadata::PicasaImportReport,
+        applied: bool,
+    ) -> Element<'_, Message> {
+        let m = self.m();
+        let title = if applied {
+            "Picasa Import: Done"
+        } else {
+            "Import Picasa Library: Preview"
+        };
+        let mut content = column![text(title).size(m.text.title + 4.0)].spacing(m.pad);
+        if !applied {
+            content = content.push(
+                text("Apply fills only fields Fotella does not have yet. Undo Picasa Import removes exactly this import.")
+                    .size(m.text.small),
+            );
+        }
+        for line in report.lines() {
+            content = content.push(text(line).size(m.text.body));
+        }
+        let apply = button(text("Apply").size(m.text.body)).style(theme::raised);
+        let apply = if !applied && report.writes() > 0 {
+            apply.on_press(Message::PicasaImportApply)
+        } else {
+            apply
+        };
+        content = content.push(
+            row![
+                apply,
+                button(text("Close").size(m.text.body))
+                    .style(theme::raised)
+                    .on_press(Message::PicasaImportClose),
+            ]
+            .spacing(m.pad),
+        );
+        self.library_panel(content)
     }
 
     fn guided_import_panel(&self) -> Element<'_, Message> {
@@ -660,6 +704,20 @@ impl Gallery {
                 ),
                 cmd(Cmd::AddFile),
                 cmd(Cmd::ImportFrom),
+                item(
+                    "Import Picasa Library...",
+                    self.config.library.as_ref().map(|_| Message::PicasaImportPick),
+                    crate::gallery::PICASA_IMPORT_OFF,
+                ),
+                item(
+                    "Undo Picasa Import",
+                    self.config
+                        .library
+                        .as_ref()
+                        .filter(|l| l.picasa_undo_available())
+                        .map(|_| Message::PicasaImportUndo),
+                    "No Picasa import to undo",
+                ),
                 item("Import from Web Albums...", None, NO_WEB),
                 sep(),
                 cmd(Cmd::OpenInEditor),

@@ -1730,7 +1730,7 @@ dependencies = [
 
 [[package]]
 name = "fotella-ai-cloud"
-version = "1.0.0"
+version = "0.0.0"
 
 [[package]]
 name = "fotella-ai-core"
@@ -1744,7 +1744,7 @@ dependencies = [
 
 [[package]]
 name = "fotella-ai-local"
-version = "1.0.0"
+version = "0.0.0"
 
 [[package]]
 name = "fotella-app"
@@ -1757,6 +1757,7 @@ dependencies = [
  "fotella-export",
  "fotella-gpu",
  "fotella-image",
+ "fotella-legacy",
  "fotella-print",
  "fotella-thumb",
  "fotella-ui",
@@ -1783,7 +1784,7 @@ dependencies = [
 
 [[package]]
 name = "fotella-cloud"
-version = "1.0.0"
+version = "0.0.0"
 
 [[package]]
 name = "fotella-core"
@@ -1827,15 +1828,15 @@ dependencies = [
 
 [[package]]
 name = "fotella-faces"
-version = "1.0.0"
+version = "0.0.0"
 
 [[package]]
 name = "fotella-fen"
-version = "1.0.0"
+version = "0.0.0"
 
 [[package]]
 name = "fotella-geo"
-version = "1.0.0"
+version = "0.0.0"
 
 [[package]]
 name = "fotella-gpu"
@@ -1908,6 +1909,7 @@ dependencies = [
  "objc2 0.6.5",
  "raw-window-handle",
  "toml",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -212,6 +212,71 @@ pub trait MetadataStore: Send + Sync + 'static {
     }
 }
 
+/// What a Picasa library import writes, or wrote (WI-17). A preview and the
+/// apply that follows it report the same counts when nothing changed between
+/// them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PicasaImportReport {
+    /// The `db3` folder the import reads.
+    pub db3: PathBuf,
+    /// Photos in the Picasa library that match a library photo by path.
+    pub matched: usize,
+    /// Photos in the Picasa library that match no library photo.
+    pub unmatched: usize,
+    /// Stars to fill.
+    pub stars: usize,
+    /// Captions to fill.
+    pub captions: usize,
+    /// Keyword lists to fill.
+    pub keywords: usize,
+    /// Album memberships to add.
+    pub memberships: usize,
+    /// Titles of the albums the import adds photos to, sorted.
+    pub albums: Vec<String>,
+    /// Of those albums, how many the import creates.
+    pub new_albums: usize,
+    /// Fields left alone because Fotella already holds a value.
+    pub kept: usize,
+    /// Face tags in the library. People is not in 1.0, so none are imported.
+    pub face_tags: usize,
+}
+
+impl PicasaImportReport {
+    /// Every field and membership the import writes.
+    pub fn writes(&self) -> usize {
+        self.stars + self.captions + self.keywords + self.memberships
+    }
+
+    /// The lines the preview and the result show, in order.
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = vec![
+            format!("Picasa database: {}", self.db3.display()),
+            format!(
+                "{} photos matched by path, {} not found in this library",
+                self.matched, self.unmatched
+            ),
+            format!("{} stars", self.stars),
+            format!("{} captions", self.captions),
+            format!("{} keyword lists", self.keywords),
+            format!(
+                "{} album memberships in {} albums ({} new)",
+                self.memberships,
+                self.albums.len(),
+                self.new_albums
+            ),
+        ];
+        if !self.albums.is_empty() {
+            lines.push(format!("Albums: {}", self.albums.join(", ")));
+        }
+        lines.push(format!(
+            "{} fields kept because Fotella already has a value",
+            self.kept
+        ));
+        lines.push(format!("{} face tags not imported", self.face_tags));
+        lines
+    }
+}
+
 /// No storage: loads defaults, refuses saves with a reason, and has no index.
 pub struct NoMetadata;
 

@@ -349,6 +349,79 @@ impl SidecarMetadata {
         })
     }
 
+    /// Write each `Some` star, caption and keyword field of `offer` that the
+    /// photo does not hold yet, through the one write path, and return the
+    /// fields written. A field Fotella already holds, cleared included, is
+    /// kept. The read and the write hold the folder lock (WI-17 import).
+    pub fn fill_absent(
+        &self,
+        photo: &Path,
+        offer: &DurableMetadata,
+    ) -> Result<DurableMetadata, String> {
+        let (folder, name) = folder_and_name(photo)?;
+        with_folder_lock(folder, |guard| {
+            let ini = load_sidecar(folder)?;
+            let legacy = self.load_legacy(folder);
+            let have = read_metadata(&ini, legacy.as_ref(), name)
+                .map_err(|e| format!("{}: {e}", photo.display()))?
+                .metadata;
+            let change = DurableMetadata {
+                star: offer.star.filter(|_| have.star.is_none()),
+                caption: offer.caption.clone().filter(|_| have.caption.is_none()),
+                keywords: offer.keywords.clone().filter(|_| have.keywords.is_none()),
+                ..DurableMetadata::default()
+            };
+            if change != DurableMetadata::default() {
+                self.write_locked(guard, photo, folder, name, &change)?;
+            }
+            Ok(change)
+        })
+    }
+
+    /// Remove the star, caption and keyword fields of `wrote` that still hold
+    /// the value written, and return how many were removed. A field changed
+    /// since is kept. Holds the folder lock (WI-17 import undo).
+    pub fn clear_if_unchanged(&self, photo: &Path, wrote: &DurableMetadata) -> Result<usize, String> {
+        let (folder, name) = folder_and_name(photo)?;
+        with_folder_lock(folder, |guard| {
+            let mut ini = load_sidecar(folder)?;
+            let legacy = self.load_legacy(folder);
+            let have = read_metadata(&ini, legacy.as_ref(), name)
+                .map_err(|e| format!("{}: {e}", photo.display()))?
+                .metadata;
+            let mut keys = Vec::new();
+            if wrote.star.is_some() && have.star == wrote.star {
+                keys.push(KEY_STAR);
+            }
+            if wrote.caption.is_some() && have.caption == wrote.caption {
+                keys.push(KEY_CAPTION);
+            }
+            if wrote.keywords.is_some() && have.keywords == wrote.keywords {
+                keys.push(KEY_KEYWORDS);
+            }
+            let removed = clear_metadata(&mut ini, name, &keys).len();
+            if removed > 0 {
+                self.commit(guard, &ini)?;
+                let legacy = self.load_legacy(folder);
+                self.project_one(photo, &ini, legacy.as_ref(), name)?;
+            }
+            Ok(removed)
+        })
+    }
+
+    /// The album book, when this store keeps one.
+    pub fn album_book(&self) -> Option<&AlbumBook> {
+        self.albums.as_ref()
+    }
+
+    /// Whether `photo` is in the album `token`.
+    pub fn in_album(&self, photo: &Path, token: &str) -> Result<bool, String> {
+        Ok(self
+            .read(photo)?
+            .albums
+            .is_some_and(|list| list.iter().any(|t| t == token)))
+    }
+
     /// Every indexed photo, hidden included, by capture date ascending,
     /// undated last, then by path.
     pub fn capture_order(&self) -> Result<Vec<PathBuf>, String> {

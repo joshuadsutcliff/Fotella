@@ -182,6 +182,10 @@ else
     record FAIL licence-bans 0 "cargo-deny not installed; install with: cargo install cargo-deny --locked --version 0.20.2"
 fi
 
+# 5e. Crate status (plan WI-21): every shipped crate in docs/crate-status.toml
+#     is in the fotella-app closure, and no reserved crate is.
+run_check crate-reachability required bash scripts/check-crate-reachability.sh
+
 # 5d. RustSec advisory database check. Exceptions require an advisory id and
 #     a reason in deny.toml [advisories].
 if cargo deny --version > /dev/null 2>&1; then
