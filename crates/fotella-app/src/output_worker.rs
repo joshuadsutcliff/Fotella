@@ -81,20 +81,28 @@ use crate::sidecar::FOTELLA_SIDECAR;
 /// probed is a per-photo error, never a worker run on the parent governor.
 struct OutputSourceLoader {
     raw: crate::raw::RawSources,
-    probes: Mutex<std::collections::HashMap<PathBuf, (SourceStat, LoaderProbe)>>,
+    probes: Mutex<std::collections::HashMap<PathBuf, (SourceStat, crate::raw::RawOutputProbe)>>,
     sealed: std::sync::atomic::AtomicBool,
+    /// The job's token. A cancel stops the pre-admission probes between
+    /// photos, so a cancel does not wait for every worker probe to end.
+    cancel: CancelToken,
 }
 
 impl OutputSourceLoader {
-    fn new(governor: &MemoryGovernor) -> OutputSourceLoader {
-        OutputSourceLoader::with_worker(crate::raw::worker_path(), governor)
+    fn new(governor: &MemoryGovernor, cancel: &CancelToken) -> OutputSourceLoader {
+        OutputSourceLoader::with_worker(crate::raw::worker_path(), governor, cancel)
     }
 
-    fn with_worker(worker: PathBuf, governor: &MemoryGovernor) -> OutputSourceLoader {
+    fn with_worker(
+        worker: PathBuf,
+        governor: &MemoryGovernor,
+        cancel: &CancelToken,
+    ) -> OutputSourceLoader {
         OutputSourceLoader {
             raw: crate::raw::RawSources::new(worker, governor.clone()),
             probes: Mutex::default(),
             sealed: std::sync::atomic::AtomicBool::new(false),
+            cancel: cancel.clone(),
         }
     }
 
@@ -124,11 +132,21 @@ fn raw_reason(e: &fotella_image::RawDecodeError) -> String {
 fn prepared_loader(
     work: &Work,
     governor: &MemoryGovernor,
+    cancel: &CancelToken,
 ) -> Result<OutputSourceLoader, OutputError> {
-    let loader = OutputSourceLoader::new(governor);
+    let loader = OutputSourceLoader::new(governor, cancel);
     plan_document_with_loader(&work.doc, &work.sources, governor.budget_bytes(), &loader)?;
     loader.seal();
     Ok(loader)
+}
+
+/// The RAW develop recipe stored in an edit record, if any.
+fn stored_recipe(record: &fotella_edit::StackRecord) -> Option<&fotella_image::RawDevelopRecipe> {
+    match record {
+        fotella_edit::StackRecord::V2(stack) => stack.raw_develop(),
+        fotella_edit::StackRecord::V3(stack) => stack.raw_develop(),
+        fotella_edit::StackRecord::V1(_) => None,
+    }
 }
 
 struct RawLoaded {
@@ -164,39 +182,54 @@ impl LoadedLinear for RawLoaded {
 }
 
 impl SourceLoader for OutputSourceLoader {
-    fn probe(&self, path: &Path) -> Result<LoaderProbe, OutputError> {
+    fn probe(&self, source: &OutputSource) -> Result<LoaderProbe, OutputError> {
+        let path = source.path.as_path();
         if !crate::raw::is_raw(path) {
-            return RasterSourceLoader.probe(path);
+            return RasterSourceLoader.probe(source);
         }
         let decode_error = |reason: String| OutputError::SourceDecode {
             path: path.to_path_buf(),
             reason,
         };
         let stat = stat_source(path).map_err(|e| decode_error(e.to_string()))?;
-        if let Some((kept, facts)) = lock(&self.probes).get(path) {
-            if *kept == stat {
-                return Ok(*facts);
+        let kept = lock(&self.probes)
+            .get(path)
+            .filter(|(kept, _)| *kept == stat)
+            .map(|(_, probe)| *probe);
+        let probe = match kept {
+            Some(probe) => probe,
+            None if self.sealed.load(std::sync::atomic::Ordering::Acquire) => {
+                return Err(decode_error(
+                    "the RAW photo changed after the job was planned".into(),
+                ));
             }
-        }
-        if self.sealed.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(decode_error(
-                "the RAW photo changed after the job was planned".into(),
-            ));
-        }
-        let probe = self
-            .raw
-            .output_probe(path)
-            .map_err(|e| decode_error(raw_reason(&e)))?;
-        let facts = LoaderProbe {
-            width: probe.width,
-            height: probe.height,
+            None => {
+                if self.cancel.is_cancelled() {
+                    return Err(OutputError::Cancelled);
+                }
+                let probe = self
+                    .raw
+                    .output_probe(path)
+                    .map_err(|e| decode_error(raw_reason(&e)))?;
+                lock(&self.probes).insert(path.to_path_buf(), (stat, probe));
+                probe
+            }
+        };
+        // Ruling 3 (2026-11-10), closed 2026-11-11: the planned size follows
+        // the recipe the render uses. A stored recipe wins over the as-shot
+        // one, as in `load_linear`, so a stored quarter turn swaps the sides.
+        let (width, height) = match stored_recipe(&output_record(source)?) {
+            Some(recipe) => probe.size_for(recipe.orientation),
+            None => (probe.width, probe.height),
+        };
+        Ok(LoaderProbe {
+            width,
+            height,
             retained_bytes: probe.retained_bytes,
             decode_bytes: probe.decode_bytes,
             // The export refuses this record too (`raw_record` in edits.rs).
             v1_decode_bytes: None,
-        };
-        lock(&self.probes).insert(path.to_path_buf(), (stat, facts));
-        Ok(facts)
+        })
     }
 
     fn load_linear(
@@ -221,12 +254,7 @@ impl SourceLoader for OutputSourceLoader {
             .output(&source.path, governor)
             .map_err(|e| decode_error(raw_reason(&e)))?;
         // The stored recipe wins, else the as-shot one, as the export does.
-        let stored = match &record {
-            fotella_edit::StackRecord::V2(stack) => stack.raw_develop(),
-            fotella_edit::StackRecord::V3(stack) => stack.raw_develop(),
-            fotella_edit::StackRecord::V1(_) => None,
-        };
-        let recipe = match stored {
+        let recipe = match stored_recipe(&record) {
             Some(r) => r.clone(),
             None => shared.recipe.clone().map_err(decode_error)?,
         };
@@ -1322,7 +1350,7 @@ impl Inner {
     fn run_file(&self, id: u64, work: &Work, cancel: &CancelToken) {
         let report = match &work.target {
             OutputTarget::PdfFile { path } => {
-                prepared_loader(work, &self.governor).and_then(|loader| {
+                prepared_loader(work, &self.governor, cancel).and_then(|loader| {
                     write_pdf_observed_with_loader(
                         &work.doc,
                         &work.sources,
@@ -1377,7 +1405,7 @@ impl Inner {
             .governor
             .budget_bytes()
             .saturating_sub(fotella_image::tile_bytes(BAND_ROWS));
-        let loader = OutputSourceLoader::new(&self.governor);
+        let loader = OutputSourceLoader::new(&self.governor, cancel);
         let plan = plan_document_with_loader(&work.doc, &work.sources, budget, &loader)?;
         loader.seal();
         let permit = self.governor.admit(plan.raster_request(format), cancel)?;
@@ -1401,7 +1429,7 @@ impl Inner {
         let artifact = self
             .artifact_dir
             .join(format!("job-{id}-{}.pdf", spool.nonce));
-        let written = prepared_loader(work, &self.governor).and_then(|loader| {
+        let written = prepared_loader(work, &self.governor, cancel).and_then(|loader| {
             write_pdf_observed_with_loader(
                 &work.doc,
                 &work.sources,
@@ -1824,7 +1852,7 @@ fn feed_bands(
     // The copy handed to the spool thread and its DIB are band sized, so the
     // plan is made under a budget that leaves room for both, and both lie
     // inside this permit.
-    let loader = OutputSourceLoader::new(governor);
+    let loader = OutputSourceLoader::new(governor, cancel);
     let admitted = (|| {
         let first =
             plan_document_with_loader(&work.doc, &work.sources, governor.budget_bytes(), &loader)?;
@@ -2216,6 +2244,31 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// WI-13 remainder 4 (part): a cancelled job runs no RAW probe. The
+    /// worker path does not exist, so a probe that ran would fail with a
+    /// spawn error and not with `Cancelled`.
+    #[test]
+    fn cancelled_job_runs_no_raw_probe() {
+        let dir = tempdir("raw-cancel");
+        let photo = dir.join("eos20d-raw.cr2");
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/raw/eos20d-raw.cr2"),
+            &photo,
+        )
+        .unwrap();
+        let governor = MemoryGovernor::new(1 << 30).unwrap();
+        let source = capture_source(&photo, &governor).unwrap();
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let loader =
+            OutputSourceLoader::with_worker(dir.join("no-such-worker"), &governor, &cancel);
+        // No live-token half here: a spawn attempt bumps the process-wide
+        // decode counter that the serial RAW tests in `raw.rs` read.
+        // `raw_missing_worker_reports_per_photo_error` covers that route.
+        assert!(matches!(loader.probe(&source), Err(OutputError::Cancelled)));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn intent(id: u64) -> Record {

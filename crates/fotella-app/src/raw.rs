@@ -163,6 +163,26 @@ pub struct RawOutputProbe {
     pub retained_bytes: u64,
     /// The most the decode leased at once, the worker's authorized bytes.
     pub decode_bytes: u64,
+    /// The as-shot EXIF orientation that `width` and `height` follow.
+    pub orientation: u8,
+}
+
+/// Whether an EXIF orientation swaps the two sides (`5..=8`).
+fn swaps_sides(orientation: u8) -> bool {
+    (5..=8).contains(&orientation)
+}
+
+impl RawOutputProbe {
+    /// The developed size under a stored recipe's `orientation`. The develop
+    /// size depends only on the frame and the orientation, so a stored
+    /// recipe that turns the photo a quarter swaps the as-shot sides.
+    pub fn size_for(&self, orientation: u8) -> (u32, u32) {
+        if swaps_sides(orientation) == swaps_sides(self.orientation) {
+            (self.width, self.height)
+        } else {
+            (self.height, self.width)
+        }
+    }
 }
 
 type Slot = Arc<Mutex<Option<Arc<RawShared>>>>;
@@ -293,6 +313,7 @@ impl RawSources {
                 .authorized_bytes
                 .max(report.probe_reservation_bytes)
                 .max(source.leased_bytes()),
+            orientation: recipe.orientation,
         })
     }
 
@@ -428,6 +449,32 @@ mod tests {
                 out.push(p);
             }
         }
+    }
+
+    /// WI-13 ruling 3: a stored recipe's quarter turn swaps the planned sides,
+    /// and a half turn or a mirror keeps them.
+    #[test]
+    fn output_probe_size_follows_the_stored_orientation() {
+        let probe = RawOutputProbe {
+            width: 3000,
+            height: 2000,
+            retained_bytes: 0,
+            decode_bytes: 0,
+            orientation: 1,
+        };
+        assert_eq!(probe.size_for(1), (3000, 2000));
+        assert_eq!(probe.size_for(0), (3000, 2000));
+        assert_eq!(probe.size_for(3), (3000, 2000));
+        assert_eq!(probe.size_for(6), (2000, 3000));
+        assert_eq!(probe.size_for(8), (2000, 3000));
+        let turned = RawOutputProbe {
+            orientation: 6,
+            width: 2000,
+            height: 3000,
+            ..probe
+        };
+        assert_eq!(turned.size_for(6), (2000, 3000));
+        assert_eq!(turned.size_for(1), (3000, 2000));
     }
 
     fn tempdir(name: &str) -> PathBuf {
