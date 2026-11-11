@@ -34,8 +34,9 @@
 //! preview used (src/raw.rs), developed through `RawTileSource` and rendered
 //! by the governed version 2 executor; an unedited RAW runs an empty version 3
 //! record, and a version 1 stack on a RAW is refused with its reason. A RAW
-//! export with [`MetadataChoice::Keep`] is refused before any decode with
-//! [`RawExportRefusal::KeepMetadata`]; only Strip exports a RAW today.
+//! export with [`MetadataChoice::Keep`], the default, exports as Strip does:
+//! the sRGB profile is embedded and no camera EXIF is carried (WI-14b, first
+//! step). The status line says so (`fotella_ui::gallery::RAW_EXIF_NOT_CARRIED`).
 //!
 //! A version 1 record exports through the frozen byte renderer, unchanged.
 //! A version 2 record exports through the memory governor the whole
@@ -265,13 +266,14 @@ impl SidecarEdits {
         metadata: MetadataChoice,
     ) -> Result<ExportedFile, String> {
         use fotella_image::tiled::TileSource;
-        if metadata == MetadataChoice::Keep {
-            return Err(format!(
-                "{}: {}",
-                photo.display(),
-                RawExportRefusal::KeepMetadata
-            ));
-        }
+        // WI-14b first step: `Keep` on a RAW exports as `Strip`. Carrying
+        // metadata reads the source through `image`'s container decoders
+        // (`MetadataPolicy::CarryFrom`), which know JPEG, PNG and TIFF, not
+        // camera RAW containers, and the develop has already applied the
+        // orientation. So the sRGB profile is embedded and no camera EXIF is
+        // carried. The status line says so.
+        let _ = metadata;
+        let metadata = MetadataChoice::Strip;
         let raw = self.raw.as_ref().ok_or_else(|| {
             format!(
                 "{}: a RAW export needs the isolated RAW worker, which this store was not given",
@@ -741,30 +743,6 @@ fn raw_record(photo: &Path, stack: &EditStack) -> Result<StackRecord, String> {
              version 2 or 3 record exports",
             photo.display()
         ))
-    }
-}
-
-/// Why a RAW export is refused before it decodes anything.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RawExportRefusal {
-    /// `MetadataChoice::Keep` on a RAW. Carrying metadata reads the source
-    /// through `image`'s container decoders (`MetadataPolicy::CarryFrom`),
-    /// which know JPEG, PNG and TIFF, not camera RAW containers: a CR2 is
-    /// TIFF-shaped but its EXIF and maker notes are not read or validated as
-    /// such, and its orientation is already applied by the develop. Rather
-    /// than carry metadata that was never checked, the export is refused.
-    KeepMetadata,
-}
-
-impl std::fmt::Display for RawExportRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            RawExportRefusal::KeepMetadata => f.write_str(
-                "keeping metadata is not supported for RAW exports yet, because the RAW file's \
-                 metadata cannot be read and carried reliably; not exported, so no metadata is lost. \
-                 Mark it to strip to export it without",
-            ),
-        }
     }
 }
 

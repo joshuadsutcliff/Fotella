@@ -641,17 +641,23 @@ fn q10_history_is_offered_only_when_the_v3_journal_has_steps() {
     assert!(harness.history_offered().0);
 }
 
+/// WI-14a (step 25) changed two halves: Rotate on a version 3 record now
+/// stores a Rotate op on that record, which stays version 3, and the neutral
+/// picker opens. Before WI-14a, Rotate left the bytes alone.
 #[test]
-fn tools_v3_opens_four_v2_opens_none_and_rotate_leaves_v3_bytes() {
+fn tools_v3_opens_five_v2_opens_none_and_rotate_turns_v3() {
     let dir = tempdir("tools-v3");
     let photo = photo(&dir);
     let mut harness = open_flushed(&photo, save_v3(&photo, [Op::Exposure(0.25)]));
-    let before = read_sidecar(&dir);
     harness.rotate(RotateDir::Left);
-    assert_eq!(read_sidecar(&dir), before);
+    let after = read_sidecar(&dir);
+    assert!(after.contains("render_version=3"), "{after}");
+    assert!(after.contains("exposure=0.25"), "{after}");
+    assert!(after.contains("rotate=rotate(3)"), "{after}");
+    // WI-14a adds the neutral picker on version 3.
     assert_eq!(
         harness.tools_that_open(),
-        vec!["crop", "straighten", "red-eye", "text"]
+        vec!["crop", "straighten", "red-eye", "text", "neutral"]
     );
 
     let dir = tempdir("tools-v2");

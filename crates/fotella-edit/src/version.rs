@@ -415,6 +415,37 @@ pub fn migrate_final_crop(record: &StackRecord, width: u32, height: u32) -> Resu
     Ok(StackRecord::V3(FinalCropStack::from_inner(migrated)))
 }
 
+/// WI-15: whether setting `op` on `stack` combines a non-zero Straighten
+/// with a Crop that is not the whole photo. Version 1 draws crop before
+/// straighten, so its crop cannot trim straighten's transparent corners.
+pub fn combines_straighten_and_crop(stack: &EditStack, op: &Op) -> bool {
+    let cropped = matches!(stack.get(OpKind::Crop), Some(Op::Crop(r)) if r != CropRect::FULL);
+    let straightened =
+        matches!(stack.get(OpKind::Straighten), Some(Op::Straighten(d)) if d != 0.0);
+    match op {
+        Op::Straighten(d) => *d != 0.0 && cropped,
+        Op::Crop(r) => *r != CropRect::FULL && straightened,
+        _ => false,
+    }
+}
+
+/// WI-15: move a version 1 stack to version 3, whose order is rotate, then
+/// straighten, then crop. Every op keeps its value. The gallery calls this
+/// before it sets the second geometry op, so the stack holds a crop or a
+/// straighten, not both, and [`migrate_final_crop`] leaves the crop rectangle
+/// as stored. On version 3 that rectangle reads in the straightened frame, so
+/// the kept area can shift a little when a straighten joins a crop. The
+/// result holds no undo steps, as the migration rules.
+///
+/// The frozen version 1 renderer is not changed. A version 1 record that is
+/// not edited renders as before. Only an edit that combines the two ops calls
+/// this. A non-zero Retouch is [`EditError::NotInRenderVersion`]: that record
+/// stays version 1.
+pub fn promote_v1_to_final_crop(stack: &EditStack, width: u32, height: u32) -> Result<StackRecord> {
+    let float = FloatStack::from_ops(stack.ops())?;
+    migrate_final_crop(&StackRecord::V2(float), width, height)
+}
+
 fn crop_after_straighten(rect: CropRect, width: u32, height: u32, deg: f32) -> CropRect {
     let (nw, nh) = fotella_image::float::geometry::straighten_size(width, height, deg);
     let (sin, cos) = (deg as f64).to_radians().sin_cos();

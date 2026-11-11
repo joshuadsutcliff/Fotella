@@ -42,12 +42,13 @@ fn is_adjustment(kind: OpKind) -> bool {
 ///
 /// - Version 2 draws `op_slider` for Fill Light and the `TUNING` sliders. Its
 ///   Effects tiles are off, so the effect sliders behind them never open.
-/// - Version 3 also opens the Effects tiles, which adds the plain amount sliders.
-/// - Tint, Filtered B&W, Focal B&W, Soft Focus, Glow, Graduated Tint and Film
-///   Grain each carry a colour, a shape or a seed whose control gates on
-///   `v1_editable`, so pasting one would set a value that record has no control
-///   for. Levels, Neutral Balance, Exposure, Contrast and White Balance have no
-///   `op_slider` at all.
+/// - Version 3 also opens the Effects tiles, which adds the amount sliders.
+///   Since WI-14a the colour swatches and shape sliders of Tint, Filtered B&W,
+///   Focal B&W, Soft Focus, Glow and Graduated Tint gate on
+///   `Lightbox::op_editable`, which is on for version 3, so those paste too.
+/// - Film Grain's seed has no control on any record, so a version 2 or 3
+///   paste would set a seed no control shows. Levels, Neutral Balance,
+///   Exposure, Contrast and White Balance have no `op_slider` at all.
 ///
 /// A test below holds this to `TUNING`, `EFFECTS` and the `op_slider` call sites.
 fn pastable(version: u32, kind: OpKind) -> bool {
@@ -58,7 +59,22 @@ fn pastable(version: u32, kind: OpKind) -> bool {
     match version {
         1 => true,
         2 => tuning,
-        _ => tuning || matches!(kind, OpKind::Sharpen | OpKind::Sepia | OpKind::Saturation),
+        _ => {
+            tuning
+                || (fotella_edit::op_capable(fotella_edit::RenderVersion::V3, kind)
+                    && matches!(
+                        kind,
+                        OpKind::Sharpen
+                            | OpKind::Sepia
+                            | OpKind::Saturation
+                            | OpKind::Tint
+                            | OpKind::FilteredBw
+                            | OpKind::FocalBw
+                            | OpKind::SoftFocus
+                            | OpKind::Glow
+                            | OpKind::GraduatedTint
+                    ))
+        }
     }
 }
 
@@ -140,7 +156,9 @@ impl Gallery {
     /// one step. It stores the resolved values, so a reopen never reruns them.
     pub(super) fn lucky(&mut self) -> Task<Message> {
         self.commit();
-        if !self.lightbox.as_ref().is_some_and(Lightbox::v1_editable) {
+        if !self.lightbox.as_ref().is_some_and(|lb| {
+            lb.op_editable(OpKind::Levels) && lb.op_editable(OpKind::NeutralBalance)
+        }) {
             return Task::none();
         }
         let Some(px) = self.kept_pixels() else {
@@ -776,16 +794,8 @@ mod tests {
                 Effect::Apply(_) => None,
             })
             .collect();
-        // The kinds with a colour, shape or seed control gated on `v1_editable`.
-        let shaped = [
-            OpKind::Tint,
-            OpKind::FilteredBw,
-            OpKind::FocalBw,
-            OpKind::SoftFocus,
-            OpKind::Glow,
-            OpKind::GraduatedTint,
-            OpKind::FilmGrain,
-        ];
+        // The one kind whose seed has no control on version 2 or 3.
+        let shaped = [OpKind::FilmGrain];
         for kind in OpKind::ALL {
             assert!(pastable(1, kind));
             assert_eq!(pastable(2, kind), tuning.contains(&kind), "{kind:?} on V2");

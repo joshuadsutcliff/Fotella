@@ -182,7 +182,10 @@ pub trait LoadedLinear {
 /// The app implements this over its isolated RAW worker. The default loader
 /// keeps the existing JPEG, PNG, TIFF and WebP path inside this crate.
 pub trait SourceLoader: Send + Sync {
-    fn probe(&self, path: &Path) -> Result<LoaderProbe, OutputError>;
+    /// Header facts for one source. The loader gets the whole captured
+    /// source, so a stored edit record (a RAW recipe that turns the photo)
+    /// can change the planned size.
+    fn probe(&self, source: &OutputSource) -> Result<LoaderProbe, OutputError>;
 
     fn load_linear(
         &self,
@@ -225,7 +228,8 @@ impl LoadedLinear for RasterLoaded {
 pub struct RasterSourceLoader;
 
 impl SourceLoader for RasterSourceLoader {
-    fn probe(&self, path: &Path) -> Result<LoaderProbe, OutputError> {
+    fn probe(&self, source: &OutputSource) -> Result<LoaderProbe, OutputError> {
+        let path = source.path.as_path();
         let facts = probe_source_file(path).map_err(|e| image_error(path, e))?;
         if let fotella_image::DeclaredColour::Refused(reason) = &facts.colour {
             return Err(decode_error(path, reason.clone()));
@@ -617,7 +621,7 @@ fn probe_sources(
     for &index in used {
         let src = &sources.0[index];
         let record = parse_record(src)?;
-        let facts = loader.probe(&src.path)?;
+        let facts = loader.probe(src)?;
         out.push(Probe {
             index,
             width: facts.width,

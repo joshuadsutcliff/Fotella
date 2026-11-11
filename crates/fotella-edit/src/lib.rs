@@ -61,7 +61,8 @@ pub use op::{
 };
 pub use record::{Applied, EditStack, ExportMetadata, JournalEntry};
 pub use render::{
-    apply, apply_band, apply_retouch, apply_v1_export_governed, intrinsic_source_fingerprint,
+    apply, apply_band, apply_retouch, apply_v1_export_governed, float_kernel_for,
+    intrinsic_source_fingerprint, op_capable,
     plan_float_work, render, render_linear_diagnostic, render_tiled, retouch_status,
     source_fingerprint, source_identity, tiled_cost, Coverage, ExportShape, FloatWork, FrameMap,
     LeasedV1Render, PatchStatus, Rendered, TileGeometry,
@@ -75,6 +76,6 @@ pub use sidecar::{
 };
 pub use text::{font_families, resolve_family, FontResolution};
 pub use version::{
-    migrate_final_crop, FinalCropStack, FloatStack, RenderVersion, StackRecord, RENDER_VERSION_KEY,
-    SCHEMA_VERSION_KEY,
+    combines_straighten_and_crop, migrate_final_crop, promote_v1_to_final_crop, FinalCropStack,
+    FloatStack, RenderVersion, StackRecord, RENDER_VERSION_KEY, SCHEMA_VERSION_KEY,
 };

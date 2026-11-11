@@ -371,6 +371,161 @@ fn raw_missing_worker_reports_per_photo_error() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The bounding box of the pixels that are not paper white.
+fn ink_box(img: &image::RgbaImage) -> (u32, u32, u32, u32) {
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+    for (x, y, p) in img.enumerate_pixels() {
+        if p.0[..3].iter().any(|&v| v < 245) {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+    }
+    assert!(x0 <= x1 && y0 <= y1, "the print page is blank");
+    (x0, y0, x1 + 1, y1 + 1)
+}
+
+/// Mean RGB of an 8 by 8 grid of cells over a region.
+fn grid(img: &image::RgbaImage, (x0, y0, x1, y1): (u32, u32, u32, u32)) -> Vec<[f64; 3]> {
+    const N: u32 = 8;
+    let mut out = Vec::new();
+    for gy in 0..N {
+        for gx in 0..N {
+            let (cx0, cx1) = (x0 + (x1 - x0) * gx / N, x0 + (x1 - x0) * (gx + 1) / N);
+            let (cy0, cy1) = (y0 + (y1 - y0) * gy / N, y0 + (y1 - y0) * (gy + 1) / N);
+            let mut sum = [0f64; 3];
+            let mut n = 0f64;
+            for y in cy0..cy1 {
+                for x in cx0..cx1 {
+                    let p = img.get_pixel(x, y).0;
+                    for c in 0..3 {
+                        sum[c] += f64::from(p[c]);
+                    }
+                    n += 1.0;
+                }
+            }
+            out.push(sum.map(|s| s / n.max(1.0)));
+        }
+    }
+    out
+}
+
+/// WI-13 remainder 1 and ruling 3. A RAW with a stored recipe that turns the
+/// photo a quarter, and a non-empty version 3 stack, prints the same picture
+/// the export writes: the same aspect, the same orientation, the same tones.
+#[test]
+fn raw_stored_recipe_print_matches_export_pixels() {
+    if !corpus_rows("raw_stored_recipe_print_matches_export_pixels") {
+        return;
+    }
+    let _serial = serial();
+    let worker = worker_exe();
+    use fotella_ui::edit::{EditStore, MetadataChoice};
+    let dir = scratch("stored-recipe");
+    let photo = staged(&dir, &cr2_fixture());
+
+    let governor = MemoryGovernor::new(BUDGET).unwrap();
+    let raw = std::sync::Arc::new(RawSources::new(worker, governor.clone()));
+    let as_shot = raw
+        .shared(&photo)
+        .unwrap()
+        .recipe
+        .clone()
+        .expect("the CR2 plans an as-shot recipe");
+    let mut recipe = as_shot.clone();
+    // A quarter turn the as-shot recipe does not have.
+    recipe.orientation = if (5..=8).contains(&as_shot.orientation) { 1 } else { 6 };
+    let mut stack = fotella_edit::FinalCropStack::default();
+    stack.set(fotella_edit::Op::Exposure(0.5)).unwrap();
+    stack.set_raw_develop(Some(recipe.clone()));
+    let store = fotella_app::edits::SidecarEdits::with_governor(governor.clone()).with_raw(raw);
+    store
+        .save_record(&photo, &fotella_edit::StackRecord::V3(stack))
+        .unwrap();
+    let exported = store.export_saved(&photo, MetadataChoice::Strip).unwrap();
+    let export = image::open(&exported).unwrap().to_rgba8();
+
+    let out = dir.join("print.png");
+    let request = OutputRequest {
+        sources: vec![photo.clone()],
+        content: single(1),
+        target: OutputTarget::RasterFile {
+            path: out.clone(),
+            format: fotella_export::ExportFormat::Png,
+        },
+    };
+    let path = published(&run(&dir, request));
+    let page = image::open(&path).unwrap().to_rgba8();
+    let photo_box = ink_box(&page);
+    let (bw, bh) = (photo_box.2 - photo_box.0, photo_box.3 - photo_box.1);
+    let print_aspect = f64::from(bw) / f64::from(bh);
+    let export_aspect = f64::from(export.width()) / f64::from(export.height());
+    let printed = grid(&page, photo_box);
+    let wrote = grid(&export, (0, 0, export.width(), export.height()));
+    let diff = printed
+        .iter()
+        .zip(&wrote)
+        .flat_map(|(a, b)| (0..3).map(move |c| (a[c] - b[c]).abs()))
+        .fold(0f64, f64::max);
+    println!(
+        "RAW_OUTPUT row=stored-recipe as_shot_orientation={} stored_orientation={} export_px={}x{} print_box={bw}x{bh} print_aspect={print_aspect:.3} export_aspect={export_aspect:.3} max_cell_diff={diff:.1}",
+        as_shot.orientation,
+        recipe.orientation,
+        export.width(),
+        export.height()
+    );
+    assert!(
+        export.height() > export.width(),
+        "the stored quarter turn did not reach the export"
+    );
+    assert!(
+        (print_aspect - export_aspect).abs() / export_aspect < 0.03,
+        "the print aspect {print_aspect:.3} is not the export aspect {export_aspect:.3}"
+    );
+    assert!(
+        diff < 24.0,
+        "the print and the export differ by {diff:.1} levels in one grid cell"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// WI-13 remainder 5: the per-photo cost for the WI-12 memory matrix, one
+/// corpus file per RAW family beyond the CR2 and the Leica DNG.
+#[test]
+fn raw_output_cost_rows_per_family() {
+    if !corpus_rows("raw_output_cost_rows_per_family") {
+        return;
+    }
+    let _serial = serial();
+    let worker = worker_exe();
+    let mut failed = Vec::new();
+    for (family, name) in [
+        ("cr3", "canon-eos-r5-4692.cr3"),
+        ("nef", "nikon-z-6-3587.nef"),
+        ("arw", "sony-ilce-7m4-6936.arw"),
+        ("raf", "fujifilm-x-t4-3918.raf"),
+        ("orf", "om-system-om-1-5283.orf"),
+        ("rw2", "panasonic-dc-gh5-1516.rw2"),
+        ("pef", "pentax-k-1-mark-ii-7133.pef"),
+        ("dng-phone", "iphone12pro-8bit.dng"),
+    ] {
+        let input = corpus_file(name);
+        let raw = RawSources::new(worker.clone(), MemoryGovernor::new(BUDGET).unwrap());
+        match raw.output_probe(&input) {
+            Ok(probe) => println!(
+                "RAW_COST row={family} file={name} developed_px={}x{} decode_bytes={} retained_bytes={}",
+                probe.width, probe.height, probe.decode_bytes, probe.retained_bytes
+            ),
+            Err(e) => {
+                println!("RAW_COST row={family} file={name} FAILED: {e}");
+                failed.push(format!("{family}: {e}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "probes failed: {failed:?}");
+}
+
 #[test]
 fn print_crate_does_not_link_rawler() {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
