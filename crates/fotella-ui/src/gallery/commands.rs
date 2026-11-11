@@ -51,6 +51,8 @@ pub(super) enum Cmd {
     Tags,
     Slideshow,
     Timeline,
+    TreeView,
+    FlatList,
     FocusSearch,
     HelpContents,
     Performance,
@@ -167,7 +169,7 @@ const fn row(
     }
 }
 
-pub(super) const COMMANDS: [Command; 27] = [
+pub(super) const COMMANDS: [Command; 29] = [
     row(Cmd::NewAlbum, "New Album...", &[cmd("n")], true, "File"),
     row(
         Cmd::AddFile,
@@ -251,6 +253,20 @@ pub(super) const COMMANDS: [Command; 27] = [
     row(Cmd::Tags, "Tags", &[cmd("t")], false, "View"),
     row(Cmd::Slideshow, "Slideshow", &[cmd("4")], true, "View"),
     row(Cmd::Timeline, "Timeline", &[cmd("5")], true, "View"),
+    row(
+        Cmd::TreeView,
+        "Folder View: Tree View",
+        &[cmd_shift("t")],
+        true,
+        "View",
+    ),
+    row(
+        Cmd::FlatList,
+        "Folder View: Flat List",
+        &[cmd_shift("l")],
+        true,
+        "View",
+    ),
     row(Cmd::FocusSearch, "Search", &[cmd("f")], true, "View"),
     row(
         Cmd::HelpContents,
@@ -531,6 +547,17 @@ impl Gallery {
                 None if self.shown.is_empty() => off("No photos are showing"),
                 None => (label, Some(Message::TimelineOpen), ""),
             },
+            // WI-23: the label carries the check mark the View menu shows.
+            Cmd::TreeView => (
+                format!("{}{label}", super::shell::check(self.tree.on)),
+                Some(Message::Tree(super::TreeMsg::Mode(true))),
+                "",
+            ),
+            Cmd::FlatList => (
+                format!("{}{label}", super::shell::check(!self.tree.on)),
+                Some(Message::Tree(super::TreeMsg::Mode(false))),
+                "",
+            ),
             Cmd::HelpContents => off("No help pages yet"),
             Cmd::ClosePhoto => (
                 label,

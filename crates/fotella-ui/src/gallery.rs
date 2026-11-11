@@ -101,6 +101,7 @@ mod compare;
 mod desk;
 pub use desk::TRASH_UNDO_JOURNAL;
 mod edit_screen;
+mod folder_tree;
 mod import_panel;
 pub(crate) use import_panel::ImportMsg;
 mod import_plan;
@@ -121,6 +122,8 @@ mod settings_panel;
 mod shell;
 mod slideshow;
 mod timeline;
+mod tree_view;
+pub(crate) use tree_view::TreeMsg;
 mod viewer;
 mod viewport;
 
@@ -432,25 +435,12 @@ pub struct ImportProgressView {
 /// folder under its parents, with the parents that hold no photo of their own
 /// included so the tree has no gaps.
 pub fn folder_tree(root: &std::path::Path, folders: &[PathBuf]) -> Vec<(usize, String)> {
-    let mut rows = std::collections::BTreeSet::new();
-    for folder in folders {
-        let mut path = PathBuf::new();
-        for part in folder
-            .strip_prefix(root)
-            .into_iter()
-            .flat_map(|rel| rel.iter())
-        {
-            path.push(part);
-            rows.insert(path.clone());
-        }
-    }
-    rows.into_iter()
-        .map(|path| {
-            let name = path
-                .file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            (path.components().count(), name)
-        })
+    // One builder for the Folder Manager and the rail's tree view (WI-23).
+    let folders: Vec<(PathBuf, usize)> = folders.iter().map(|f| (f.clone(), 0)).collect();
+    folder_tree::build_tree(&[root.to_path_buf()], &folders)
+        .into_iter()
+        .filter(|r| r.depth > 0)
+        .map(|r| (r.depth, r.name))
         .collect()
 }
 
@@ -2985,6 +2975,8 @@ enum Message {
     LibraryCancelImport,
     /// The Guided Import panel's per-photo half (WI-16).
     Import(ImportMsg),
+    /// The rail's folder view, tree or flat (WI-23).
+    Tree(TreeMsg),
     LibraryErase(String),
     /// File > Import Picasa Library...: pick a `db3` folder, then preview.
     PicasaImportPick,
@@ -3327,6 +3319,8 @@ struct Gallery {
     guided_import: bool,
     /// The Guided Import panel's open source, destination and pattern.
     import: import_panel::ImportState,
+    /// The rail's folder view: tree or flat, and the tree's expansion.
+    tree: tree_view::TreeState,
     /// The Picasa import panel: the report, and whether it is applied.
     pub(crate) picasa_import: Option<(crate::metadata::PicasaImportReport, bool)>,
     /// Whether the render job keeps a copy of its stage image. Only
@@ -3661,6 +3655,9 @@ impl Gallery {
                 session.as_ref().and_then(|s| s.import_pattern.as_deref()),
             ),
             picasa_import: None,
+            tree: session.as_ref().map_or_else(Default::default, |s| {
+                tree_view::TreeState::restored(s.folder_view_tree, &s.expanded_folders)
+            }),
             config,
             keep_stage: false,
             render_before: None,
@@ -4315,6 +4312,8 @@ impl Gallery {
             thumbnail_size: Some(self.cell),
             import_destination: self.import.remembered.0.clone(),
             import_pattern: self.import.remembered.1.clone(),
+            folder_view_tree: self.tree.on,
+            expanded_folders: self.tree.expanded.iter().cloned().collect(),
         }
     }
 
@@ -4751,6 +4750,7 @@ impl Gallery {
                 let e = &self.config.entries[i];
                 !self.trashed[i]
                     && self.admitted[i]
+                    && self.tree_admits(i)
                     && (self.show_small || !self.too_small(&e.path))
                     && (!self.dupes_only
                         || self.dupes.as_ref().is_some_and(|d| d.contains(&e.path)))
@@ -4982,6 +4982,7 @@ impl Gallery {
             }
             Message::LibraryCancelImport => self.library_op(|surface| surface.cancel_import()),
             Message::Import(msg) => self.import_update(msg),
+            Message::Tree(msg) => self.tree_update(msg),
             // Reached only from the erase confirmation (WI-16 point 5).
             Message::LibraryErase(shoot) => {
                 self.import.erase_ask = None;
@@ -9200,6 +9201,11 @@ impl Gallery {
             (Named::Escape, false) => {
                 self.menu = None;
                 Task::none()
+            }
+            // WI-23: with a tree node picked and no photo focused, Left and
+            // Right collapse and expand the tree.
+            (Named::ArrowLeft | Named::ArrowRight, false) if self.tree_keys_active() => {
+                self.tree_arrow(*named == Named::ArrowRight)
             }
             (Named::ArrowLeft, _) => self.step(-1),
             (Named::ArrowRight | Named::Space, _) => self.step(1),
@@ -19215,4 +19221,5 @@ mod tests {
     // Lane G acceptance tests, one module per item so each plan gate's
     // filter selects them by module path.
     mod import;
+    mod folder_tree;
 }

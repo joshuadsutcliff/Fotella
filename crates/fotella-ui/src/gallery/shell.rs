@@ -882,6 +882,9 @@ impl Gallery {
                 cmd(Cmd::Slideshow),
                 cmd(Cmd::Timeline),
                 sep(),
+                cmd(Cmd::TreeView),
+                cmd(Cmd::FlatList),
+                sep(),
                 item("Search Options", None, "Search matches file names and captions only"),
                 item(
                     &format!("{}Small Pictures", check(self.show_small)),
@@ -1106,8 +1109,18 @@ impl Gallery {
     fn toolbar(&self) -> Element<'_, Message> {
         let m = self.m();
         let views = row![
-            self.icon_on(Glyph::Flat, "The flat folder list, the only view so far"),
-            self.icon_button(Glyph::Tree, None, "No tree view yet"),
+            self.toggle_icon(
+                Glyph::Flat,
+                !self.tree.on,
+                Message::Tree(super::TreeMsg::Mode(false)),
+                "Flat List: every folder in one list",
+            ),
+            self.toggle_icon(
+                Glyph::Tree,
+                self.tree.on,
+                Message::Tree(super::TreeMsg::Mode(true)),
+                "Tree View: folders nested under their parents",
+            ),
         ]
         .spacing(0);
         let filters = column![
@@ -1267,7 +1280,9 @@ impl Gallery {
             Some(Message::Collapse(0))
         )]
         .spacing(0);
-        if !self.collapsed[0] {
+        if !self.collapsed[0] && self.tree.on {
+            col = self.tree_rail(col);
+        } else if !self.collapsed[0] {
             for (f, folder) in self.folders.iter().enumerate() {
                 // The count always shows; only the name is cut to make room.
                 let count = format!(" ({})", self.folder_size(f));
@@ -1882,23 +1897,6 @@ impl Gallery {
                 .style(if on { theme::tool_on } else { theme::tool })
                 .on_press_maybe(self.dupes.is_some().then_some(Message::DuplicatesOnly(!on)));
         self.hint(b, tip, Position::Bottom)
-    }
-
-    /// An icon button shown pressed: the one folder view there is.
-    fn icon_on<'a>(&self, g: Glyph, why: &'a str) -> Element<'a, Message> {
-        let m = self.m();
-        self.hint(
-            container(self.glyph_label(g, false))
-                .padding(m.pad * 0.5)
-                .style(|t| {
-                    let b = theme::tool_on(t, button::Status::Active);
-                    container::Style::default()
-                        .background(b.background.unwrap_or(Color::TRANSPARENT.into()))
-                        .border(b.border)
-                }),
-            format!("{}: {why}", g.name()),
-            Position::Bottom,
-        )
     }
 
     /// A button with no icon in the set: a text glyph standing for the legacy app's
