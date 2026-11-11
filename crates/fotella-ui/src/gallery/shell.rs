@@ -385,17 +385,36 @@ impl Gallery {
                                 text(folder.display().to_string())
                                     .size(m.text.small)
                                     .width(Length::Fill),
+                                // One import at a time: the buttons are off
+                                // while one runs, and Cancel is offered.
                                 button(text("Import").size(m.text.small))
                                     .style(theme::raised)
-                                    .on_press(Message::LibraryImport(folder.clone(), false)),
+                                    .on_press_maybe((!snapshot.importing).then(|| {
+                                        Message::LibraryImport(folder.clone(), false)
+                                    })),
                                 button(text("Import, then offer erase").size(m.text.small))
                                     .style(theme::raised)
-                                    .on_press(Message::LibraryImport(folder.clone(), true)),
+                                    .on_press_maybe((!snapshot.importing).then(|| {
+                                        Message::LibraryImport(folder.clone(), true)
+                                    })),
                             ]
                             .spacing(m.pad),
                         );
                     }
                 }
+            }
+            if snapshot.importing {
+                content = content.push(
+                    row![
+                        text(snapshot.status.clone())
+                            .size(m.text.small)
+                            .width(Length::Fill),
+                        button(text("Cancel").size(m.text.small))
+                            .style(theme::raised)
+                            .on_press(Message::LibraryCancelImport),
+                    ]
+                    .spacing(m.pad),
+                );
             }
             if let Some(error) = &snapshot.journal_error {
                 content = content.push(text(error.clone()).size(m.text.small));

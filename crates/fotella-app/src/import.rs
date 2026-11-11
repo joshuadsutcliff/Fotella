@@ -882,6 +882,14 @@ impl Importer {
         self
     }
 
+    /// Share `flag` as this engine's cancel flag, so a caller that holds it
+    /// (the window's Cancel button, through the library controller) can stop
+    /// the shoot at the next boundary. See [`Importer::cancel_flag`].
+    pub fn with_cancel_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.cancel = flag;
+        self
+    }
+
     /// Run under a fault script.
     pub fn with_fault_hook(mut self, hook: FaultHook) -> Self {
         self.hook = Some(hook);

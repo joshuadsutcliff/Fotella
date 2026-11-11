@@ -493,6 +493,12 @@ pub trait LibrarySurface: Send + Sync {
     fn rebuild_index(&self) -> Result<(), String> {
         Err("This library cannot rebuild its index".into())
     }
+    /// Stop the running import at its next clean boundary (WI-16 change 4).
+    /// The photo in flight finishes or is undone, cataloged photos stay, and
+    /// erase never runs. The error says why there is nothing to cancel.
+    fn cancel_import(&self) -> Result<(), String> {
+        Err("This library cannot cancel an import".into())
+    }
     /// Quarantined index files past the retention window, oldest first. The
     /// Settings panel lists them. Nothing is removed by listing.
     fn quarantined_index_files(&self) -> Vec<QuarantinedIndexFile> {
@@ -2925,6 +2931,8 @@ enum Message {
     LibraryPickRoot(String),
     LibraryRefreshSources,
     LibraryImport(PathBuf, bool),
+    /// The Guided Import panel's Cancel, while an import runs (WI-16).
+    LibraryCancelImport,
     LibraryErase(String),
     /// File > Import Picasa Library...: pick a `db3` folder, then preview.
     PicasaImportPick,
@@ -4910,6 +4918,7 @@ impl Gallery {
             Message::LibraryImport(folder, erase) => {
                 self.library_op(|surface| surface.import_folder(&folder, erase))
             }
+            Message::LibraryCancelImport => self.library_op(|surface| surface.cancel_import()),
             Message::LibraryErase(shoot) => self.library_op(|surface| surface.erase_shoot(&shoot)),
             Message::LibraryRebuildIndex => self.library_op(|surface| surface.rebuild_index()),
             Message::Visible(v) => {
