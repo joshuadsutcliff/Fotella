@@ -36,7 +36,7 @@ use std::num::NonZeroU32;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fotella_core::durable::{
@@ -565,6 +565,9 @@ struct Inner {
     /// Set once, at open, when the journal was corrupt and set aside.
     notice: Option<JournalNotice>,
     closed: AtomicBool,
+    /// Why the worker thread did not start, when it did not. Set once, before
+    /// the worker is handed out. Every request is refused with it.
+    start_failure: OnceLock<String>,
     runner: Arc<dyn SpoolRunner>,
     discovery: Discover,
     artifact_dir: PathBuf,
@@ -647,8 +650,46 @@ impl OutputWorker {
         })
     }
 
-    /// Every seam, including the band route and the deadlines.
+    /// Every seam, including the band route and the deadlines. A worker thread
+    /// the system refuses to start does not panic: the worker comes back
+    /// closed to work and refuses every request with the reason. Call
+    /// [`OutputWorker::open`] to get that failure as an error instead.
     pub fn with_options(options: OutputWorkerOptions) -> OutputWorker {
+        let worker = Self::build(options);
+        if let Err(error) = Self::spawn_thread(&worker.inner) {
+            let reason = format!("the output worker thread did not start: {error}");
+            eprintln!("output: {reason}");
+            let _ = worker.inner.start_failure.set(reason);
+        }
+        worker
+    }
+
+    /// Open the worker, or say why its thread could not start.
+    pub fn open(options: OutputWorkerOptions) -> std::io::Result<OutputWorker> {
+        Self::open_with(options, Self::spawn_thread)
+    }
+
+    /// [`OutputWorker::open`] with the thread start injected, so a test can
+    /// make it fail.
+    fn open_with(
+        options: OutputWorkerOptions,
+        spawn: impl FnOnce(&Arc<Inner>) -> std::io::Result<()>,
+    ) -> std::io::Result<OutputWorker> {
+        let worker = Self::build(options);
+        // On failure the worker drops here and lets go of the journal lock.
+        spawn(&worker.inner)?;
+        Ok(worker)
+    }
+
+    fn spawn_thread(inner: &Arc<Inner>) -> std::io::Result<()> {
+        let thread = inner.clone();
+        std::thread::Builder::new()
+            .name("fotella-output".into())
+            .spawn(move || thread.run())
+            .map(|_| ())
+    }
+
+    fn build(options: OutputWorkerOptions) -> OutputWorker {
         let artifact_dir = options.journal_dir.join(ARTIFACT_DIR);
         let mut table = Table {
             next_id: 1,
@@ -669,6 +710,7 @@ impl OutputWorker {
             journal: Mutex::new(journal),
             notice,
             closed: AtomicBool::new(false),
+            start_failure: OnceLock::new(),
             runner: options.runner,
             discovery: options.discovery,
             artifact_dir,
@@ -679,11 +721,6 @@ impl OutputWorker {
             lookup_deadline: options.lookup_deadline,
             raster_output: options.raster_output,
         });
-        let thread = inner.clone();
-        std::thread::Builder::new()
-            .name("fotella-output".into())
-            .spawn(move || thread.run())
-            .expect("the output worker thread starts");
         OutputWorker { inner }
     }
 
@@ -1713,6 +1750,9 @@ impl OutputSurface for OutputWorker {
 
     fn enqueue(&self, request: OutputRequest) -> Result<OutputJobId, String> {
         let inner = &self.inner;
+        if let Some(reason) = inner.start_failure.get() {
+            return Err(reason.clone());
+        }
         if request.sources.is_empty() || request.sources.len() > MAX_COLLAGE_INPUTS {
             return Err(format!(
                 "{} photos is outside 1..={MAX_COLLAGE_INPUTS}",
@@ -1891,6 +1931,9 @@ impl OutputSurface for OutputWorker {
         _accepted: DuplicateRiskAccepted,
     ) -> Result<OutputJobId, String> {
         let inner = &self.inner;
+        if let Some(reason) = inner.start_failure.get() {
+            return Err(reason.clone());
+        }
         if let Some(e) = self.journal_error() {
             return Err(format!("printing needs the print journal: {e}"));
         }
@@ -2051,6 +2094,44 @@ mod tests {
             .collect();
         found.sort();
         found
+    }
+
+    fn options(dir: &Path) -> OutputWorkerOptions {
+        OutputWorkerOptions {
+            runner: Arc::new(CountingRunner::default()),
+            discovery: Arc::new(|| SpoolAvailability::NotReachable {
+                state: "test".into(),
+                reason: "test".into(),
+            }),
+            journal_dir: dir.to_path_buf(),
+            governor: MemoryGovernor::new(512 << 20).unwrap(),
+            hook: None,
+            raster: None,
+            submit_deadline: SUBMIT_DEADLINE,
+            lookup_deadline: LOOKUP_DEADLINE,
+            raster_output: None,
+        }
+    }
+
+    #[test]
+    fn output_worker_open_reports_spawn_failure() {
+        let dir = std::env::temp_dir().join(format!("fotella-wi37-open-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        // The thread start fails: an error comes back and nothing panics.
+        let failed = OutputWorker::open_with(options(&dir), |_| {
+            Err(std::io::Error::other("no threads left"))
+        });
+        let error = match failed {
+            Ok(_) => panic!("a refused thread start must be an error"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("no threads left"), "{error}");
+        // The failed worker let go of the journal lock: the same directory
+        // opens again with a real thread.
+        let worker = OutputWorker::open(options(&dir)).expect("the second open starts");
+        assert!(worker.journal_error().is_none());
+        drop(worker);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
