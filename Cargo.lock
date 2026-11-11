@@ -1757,6 +1757,7 @@ dependencies = [
  "fotella-export",
  "fotella-gpu",
  "fotella-image",
+ "fotella-legacy",
  "fotella-print",
  "fotella-thumb",
  "fotella-ui",

@@ -59,6 +59,7 @@ mod library_ui;
 mod metadata;
 mod moves;
 mod output_worker;
+mod picasa;
 mod raw;
 mod renderer_probe;
 mod sidecar;
@@ -402,6 +403,8 @@ fn main() -> Result<()> {
         // The first process serves the requests second processes leave.
         if let Some(guard) = &instance_guard {
             let dir = guard.state_dir().to_path_buf();
+            // The Picasa-import log and the trash undo journal are state.
+            controller.set_state_dir(dir.clone());
             controller.set_open_request_source(Arc::new(move || instance::take_requests(&dir)));
         }
         Some(Arc::new(controller))

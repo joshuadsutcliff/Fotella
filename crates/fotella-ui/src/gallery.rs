@@ -498,7 +498,37 @@ pub trait LibrarySurface: Send + Sync {
     fn remove_quarantined_index_file(&self, _path: &std::path::Path) -> Result<(), String> {
         Err("This library keeps no quarantined index files".into())
     }
+    /// File > Import Picasa Library... (WI-17): the `db3` folder the user
+    /// picks. `Ok(None)` when the user cancels.
+    fn pick_picasa_db3(&self) -> Result<Option<PathBuf>, String> {
+        Err(PICASA_IMPORT_OFF.into())
+    }
+    /// What an import of `db3` would write. Writes nothing.
+    fn picasa_preview(
+        &self,
+        _db3: &std::path::Path,
+    ) -> Result<crate::metadata::PicasaImportReport, String> {
+        Err(PICASA_IMPORT_OFF.into())
+    }
+    /// Import `db3`, and return what was written.
+    fn picasa_apply(
+        &self,
+        _db3: &std::path::Path,
+    ) -> Result<crate::metadata::PicasaImportReport, String> {
+        Err(PICASA_IMPORT_OFF.into())
+    }
+    /// Undo the last Picasa import, and say what it did.
+    fn picasa_undo(&self) -> Result<String, String> {
+        Err(PICASA_IMPORT_OFF.into())
+    }
+    /// Whether a Picasa import is there to undo.
+    fn picasa_undo_available(&self) -> bool {
+        false
+    }
 }
+
+/// Why the Picasa import is off in a library that does not offer it.
+pub const PICASA_IMPORT_OFF: &str = "Picasa import needs a persisted library";
 
 /// Everything the gallery needs to run.
 #[derive(Clone)]
@@ -2886,6 +2916,14 @@ enum Message {
     LibraryRefreshSources,
     LibraryImport(PathBuf, bool),
     LibraryErase(String),
+    /// File > Import Picasa Library...: pick a `db3` folder, then preview.
+    PicasaImportPick,
+    /// Apply the previewed Picasa import.
+    PicasaImportApply,
+    /// Close the Picasa import panel.
+    PicasaImportClose,
+    /// File > Undo Picasa Import.
+    PicasaImportUndo,
     /// The Rebuild action of the index notice.
     LibraryRebuildIndex,
     Visible(Visible),
@@ -3207,6 +3245,8 @@ struct Gallery {
     held_run: Option<(Option<SmokeStep>, Option<VecDeque<EditStep>>)>,
     folder_manager: bool,
     guided_import: bool,
+    /// The Picasa import panel: the report, and whether it is applied.
+    pub(crate) picasa_import: Option<(crate::metadata::PicasaImportReport, bool)>,
     /// Whether the render job keeps a copy of its stage image. Only
     /// `preview_headless` sets it.
     keep_stage: bool,
@@ -3526,6 +3566,7 @@ impl Gallery {
             held_run: None,
             folder_manager: false,
             guided_import: false,
+            picasa_import: None,
             config,
             keep_stage: false,
             render_before: None,
@@ -4781,6 +4822,53 @@ impl Gallery {
                     return self.update(Message::LibraryRefreshSources);
                 }
                 Task::none()
+            }
+            Message::PicasaImportPick => {
+                let Some(surface) = self.config.library.clone() else {
+                    self.say(PICASA_IMPORT_OFF.into());
+                    return Task::none();
+                };
+                match surface
+                    .pick_picasa_db3()
+                    .and_then(|db3| db3.map(|d| surface.picasa_preview(&d)).transpose())
+                {
+                    Ok(Some(report)) => self.picasa_import = Some((report, false)),
+                    Ok(None) => {}
+                    Err(error) => self.say(error),
+                }
+                Task::none()
+            }
+            Message::PicasaImportApply => {
+                let (Some(surface), Some((report, false))) =
+                    (self.config.library.clone(), self.picasa_import.clone())
+                else {
+                    return Task::none();
+                };
+                match surface.picasa_apply(&report.db3) {
+                    Ok(done) => {
+                        self.status = format!(
+                            "Picasa import: {} fields and memberships written",
+                            done.writes()
+                        );
+                        self.picasa_import = Some((done, true));
+                    }
+                    Err(error) => self.say(error),
+                }
+                self.library_tick()
+            }
+            Message::PicasaImportClose => {
+                self.picasa_import = None;
+                Task::none()
+            }
+            Message::PicasaImportUndo => {
+                let Some(surface) = self.config.library.clone() else {
+                    return Task::none();
+                };
+                match surface.picasa_undo() {
+                    Ok(said) => self.status = said,
+                    Err(error) => self.say(error),
+                }
+                self.library_tick()
             }
             Message::LibraryAddFolder => self.library_op(|surface| surface.pick_add_folder()),
             Message::LibraryAddFile => self.library_op(|surface| surface.pick_add_file()),

@@ -50,6 +50,9 @@ pub mod moves;
 pub mod output_worker;
 #[cfg(not(any(test, doctest)))]
 #[doc(hidden)]
+pub mod picasa;
+#[cfg(not(any(test, doctest)))]
+#[doc(hidden)]
 pub mod raw;
 // The test-facing move recovery wrappers. The binary does not declare this
 // module, so it carries no unused entry point (WI-09 change 6).
