@@ -1139,32 +1139,54 @@ fn ensure_float_kernels(support: impl IntoIterator<Item = (&'static str, bool)>)
 }
 
 fn float_kernel_available(op: &Op) -> bool {
-    match op {
-        Op::Rotate(_)
-        | Op::Crop(_)
-        | Op::Straighten(_)
-        | Op::RedEye(_)
-        | Op::Retouch(_)
-        | Op::Levels(_)
-        | Op::Exposure(_)
-        | Op::Contrast(_)
-        | Op::FillLight(_)
-        | Op::Highlights(_)
-        | Op::Shadows(_)
-        | Op::WhiteBalance(_)
-        | Op::ColorTemperature(_)
-        | Op::NeutralBalance(_)
-        | Op::Saturation(_)
-        | Op::Sharpen(_)
-        | Op::FilteredBw(_)
-        | Op::FocalBw(_)
-        | Op::GraduatedTint(_)
-        | Op::Sepia(_)
-        | Op::Tint(_)
-        | Op::SoftFocus(_)
-        | Op::Glow(_)
-        | Op::FilmGrain(_)
-        | Op::Text(_) => true,
+    float_kernel_for(op.kind())
+}
+
+/// Whether the float renderer has a kernel for `kind`. The match is
+/// exhaustive, so a new op kind must answer here before it compiles.
+pub fn float_kernel_for(kind: OpKind) -> bool {
+    match kind {
+        OpKind::Rotate
+        | OpKind::Crop
+        | OpKind::Straighten
+        | OpKind::RedEye
+        | OpKind::Retouch
+        | OpKind::Levels
+        | OpKind::Exposure
+        | OpKind::Contrast
+        | OpKind::FillLight
+        | OpKind::Highlights
+        | OpKind::Shadows
+        | OpKind::WhiteBalance
+        | OpKind::ColorTemperature
+        | OpKind::NeutralBalance
+        | OpKind::Saturation
+        | OpKind::Sharpen
+        | OpKind::FilteredBw
+        | OpKind::FocalBw
+        | OpKind::GraduatedTint
+        | OpKind::Sepia
+        | OpKind::Tint
+        | OpKind::SoftFocus
+        | OpKind::Glow
+        | OpKind::FilmGrain
+        | OpKind::Text => true,
+    }
+}
+
+/// WI-14a: whether a record of `version` can hold and render a non-identity
+/// op of `kind`. The UI asks this per control in place of a version test.
+///
+/// - Version 1 holds every op: the frozen kernels draw them all.
+/// - Version 2 holds an op when the float renderer has its kernel.
+/// - Version 3 holds the same, less Retouch: `FinalCropStack` refuses a
+///   non-identity Retouch (`refuse_retouch_in_v3`), because `FrameMap` maps
+///   patches in the version 1 and 2 geometry order only.
+pub fn op_capable(version: RenderVersion, kind: OpKind) -> bool {
+    match version {
+        RenderVersion::V1 => true,
+        RenderVersion::V2 => float_kernel_for(kind),
+        RenderVersion::V3 => float_kernel_for(kind) && kind != OpKind::Retouch,
     }
 }
 
@@ -2133,6 +2155,27 @@ pub(crate) fn render_contiguous(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WI-14a: the capability query agrees with what each record accepts.
+    /// Version 3 refuses exactly a non-identity Retouch, and version 1 and 2
+    /// accept it.
+    #[test]
+    fn op_capable_agrees_with_the_records() {
+        for kind in OpKind::ALL {
+            assert!(op_capable(RenderVersion::V1, kind), "{kind:?} on V1");
+            assert_eq!(op_capable(RenderVersion::V2, kind), float_kernel_for(kind));
+            assert_eq!(
+                op_capable(RenderVersion::V3, kind),
+                float_kernel_for(kind) && kind != OpKind::Retouch,
+                "{kind:?} on V3"
+            );
+        }
+        let patch = crate::op::Patch::new([0.5, 0.5], [0.2, 0.2], 0.05, 0.02, 1.0).unwrap();
+        let retouch = Op::Retouch(crate::op::RetouchStack::from_patches(vec![patch]).unwrap());
+        assert!(crate::version::FinalCropStack::from_ops([retouch.clone()]).is_err());
+        assert!(crate::version::FloatStack::from_ops([retouch.clone()]).is_ok());
+        assert!(EditStack::from_ops([retouch]).is_ok());
+    }
 
     /// Requirement Q4: the reference refuses Retouch on V3, as `render_float_v3`
     /// does. Only this crate can still build such a record, since Q3 closes every

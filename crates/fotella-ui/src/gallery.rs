@@ -2614,10 +2614,30 @@ impl Lightbox {
         self.history_refusal().is_none() && (self.stack.is_ok() || self.v3().is_some())
     }
 
-    /// Whether the version 1 only tools may edit this photo: Rotate, Retouch,
-    /// the neutral picker, the auto fixes and the effect shape controls.
-    fn v1_editable(&self) -> bool {
-        self.history_refusal().is_none() && self.stack.is_ok()
+    /// The render version of the record the controls edit: version 1 while
+    /// the live stack is a version 1 stack, else the held record's.
+    fn render_version(&self) -> fotella_edit::RenderVersion {
+        match (&self.stack, &self.v2) {
+            (Ok(_), _) | (Err(_), None) => fotella_edit::RenderVersion::V1,
+            (Err(_), Some(record)) => record.render_version(),
+        }
+    }
+
+    /// WI-14a: whether the control for `kind` may edit this photo. The engine
+    /// answers per op for the active record (`fotella_edit::op_capable`), so a
+    /// control is on exactly when the record can hold its value. The tools of
+    /// section 8's on list stay off on version 2, which keeps its sliders.
+    fn op_editable(&self, kind: OpKind) -> bool {
+        self.final_frame_editable() && fotella_edit::op_capable(self.render_version(), kind)
+    }
+
+    /// The ops the control-learning functions and the analysis tools read: the
+    /// version 1 stack, else the version 3 record's ops as a stack.
+    fn control_stack(&self) -> Option<EditStack> {
+        match &self.stack {
+            Ok(s) => Some(s.clone()),
+            Err(_) => self.v3_controls(),
+        }
     }
 
     /// The shown version 3 record's ops, as a stack only the control-learning
@@ -5010,7 +5030,7 @@ impl Gallery {
                 self.render()
             }
             Message::FocalShape(field, v) => {
-                if self.lightbox.as_ref().is_none_or(|lb| !lb.v1_editable()) {
+                if self.lightbox.as_ref().is_none_or(|lb| !lb.op_editable(OpKind::FocalBw)) {
                     return Task::none();
                 }
                 // Moving a second slider releases the first.
@@ -5048,7 +5068,7 @@ impl Gallery {
                 self.render()
             }
             Message::SoftShape(field, v) => {
-                if self.lightbox.as_ref().is_none_or(|lb| !lb.v1_editable()) {
+                if self.lightbox.as_ref().is_none_or(|lb| !lb.op_editable(OpKind::SoftFocus)) {
                     return Task::none();
                 }
                 // Moving a second slider releases the first.
@@ -5086,7 +5106,7 @@ impl Gallery {
                 self.render()
             }
             Message::GlowRadius(v) => {
-                if self.lightbox.as_ref().is_none_or(|lb| !lb.v1_editable()) {
+                if self.lightbox.as_ref().is_none_or(|lb| !lb.op_editable(OpKind::Glow)) {
                     return Task::none();
                 }
                 // Moving a second slider releases the first.
@@ -5114,7 +5134,7 @@ impl Gallery {
                 self.render()
             }
             Message::GradShape(field, v) => {
-                if self.lightbox.as_ref().is_none_or(|lb| !lb.v1_editable()) {
+                if self.lightbox.as_ref().is_none_or(|lb| !lb.op_editable(OpKind::GraduatedTint)) {
                     return Task::none();
                 }
                 // Moving a second slider releases the first.
@@ -5178,7 +5198,7 @@ impl Gallery {
                 }
             }
             Message::TintColour(c) => {
-                let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.v1_editable()) else {
+                let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.op_editable(OpKind::Tint)) else {
                     return Task::none();
                 };
                 lb.tint = c;
@@ -5191,7 +5211,7 @@ impl Gallery {
                 }
             }
             Message::FilterColour(c) => {
-                let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.v1_editable()) else {
+                let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.op_editable(OpKind::FilteredBw)) else {
                     return Task::none();
                 };
                 lb.filter = c;
@@ -5204,7 +5224,7 @@ impl Gallery {
                 }
             }
             Message::GradColour(c) => {
-                let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.v1_editable()) else {
+                let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.op_editable(OpKind::GraduatedTint)) else {
                     return Task::none();
                 };
                 lb.grad_colour = c;
@@ -5225,7 +5245,7 @@ impl Gallery {
             }
             Message::NeutralPick(on) => {
                 let mut was_cropping = false;
-                if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.v1_editable()) {
+                if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.op_editable(OpKind::NeutralBalance)) {
                     was_cropping = on && lb.crop.take().is_some();
                     was_cropping |= on && lb.drop_retouch();
                     was_cropping |= on && lb.leave_compare();
@@ -7290,14 +7310,14 @@ impl Gallery {
         let Some(lb) = self.lightbox.as_mut() else {
             return Task::none();
         };
-        let (Some((x, y)), true, Some(base), Ok(stack)) =
-            (lb.hover, lb.picking, lb.base.clone(), &lb.stack)
+        let (Some((x, y)), true, Some(base), Some(stack)) =
+            (lb.hover, lb.picking, lb.base.clone(), lb.control_stack())
         else {
             return Task::none();
         };
         lb.picking = false;
         let source_id = lb.source_id;
-        let rgb = sample_under(stack, &base, x, y, source_id);
+        let rgb = sample_under(&stack, &base, x, y, source_id);
         let b = fotella_edit::neutral_balance_from_sample(rgb);
         // Four decimals keep the sidecar tidy and stay within the gains' bounds.
         let r = |g: f32| (g * 1e4).round() / 1e4;
@@ -7324,25 +7344,47 @@ impl Gallery {
     fn kept_pixels(&self) -> Option<std::borrow::Cow<'_, [u8]>> {
         let lb = self.lightbox.as_ref()?;
         let base = lb.base.as_ref()?;
-        let stack = lb.stack.as_ref().ok()?;
-        let geometry = EditStack::from_ops(
-            stack
-                .ops()
-                .into_iter()
-                .filter(|op| matches!(op.kind(), OpKind::Rotate | OpKind::Crop)),
-        )
-        .unwrap_or_default();
+        let stack = lb.control_stack()?;
+        let only = |kinds: &[OpKind]| {
+            EditStack::from_ops(
+                stack
+                    .ops()
+                    .into_iter()
+                    .filter(|op| kinds.contains(&op.kind())),
+            )
+            .unwrap_or_default()
+        };
         let (w, h, small) = fotella_edit::analysis_sample(base.width, base.height, &base.rgba);
-        if geometry.is_empty() {
+        // WI-14a: a version 3 record crops in the straightened frame, so its
+        // sample straightens first and crops second, as its render does.
+        let passes = if lb.stack.is_ok() {
+            vec![only(&[OpKind::Rotate, OpKind::Crop])]
+        } else {
+            vec![
+                only(&[OpKind::Rotate, OpKind::Straighten]),
+                only(&[OpKind::Crop]),
+            ]
+        };
+        if passes.iter().all(EditStack::is_empty) {
             return Some(small);
         }
-        let (_, _, px) = fotella_edit::apply(&geometry, w, h, &small, lb.source_id);
+        let (mut w, mut h, mut px) = (w, h, small.into_owned());
+        for pass in passes.iter().filter(|p| !p.is_empty()) {
+            (w, h, px) = fotella_edit::apply(pass, w, h, &px, lb.source_id);
+        }
         Some(std::borrow::Cow::Owned(px))
     }
 
     /// Auto Contrast: store a levels stretch from the kept pixels, or say the
     /// photo already uses its range and store nothing.
     fn auto_contrast(&mut self) -> Task<Message> {
+        if !self
+            .lightbox
+            .as_ref()
+            .is_some_and(|lb| lb.op_editable(OpKind::Levels))
+        {
+            return Task::none();
+        }
         let levels = self.kept_pixels().map(|px| fotella_edit::auto_levels(&px));
         let Some(levels) = levels else {
             return Task::none();
@@ -7366,6 +7408,13 @@ impl Gallery {
     /// Auto Color: store a grey-world neutral balance from the kept pixels, or
     /// say the photo is already neutral and store nothing.
     fn auto_colour(&mut self) -> Task<Message> {
+        if !self
+            .lightbox
+            .as_ref()
+            .is_some_and(|lb| lb.op_editable(OpKind::NeutralBalance))
+        {
+            return Task::none();
+        }
         let balance = self.kept_pixels().map(|px| fotella_edit::auto_color(&px));
         let Some(balance) = balance else {
             return Task::none();
@@ -7493,7 +7542,7 @@ impl Gallery {
     /// drops a blemish clicked but not yet matched and its preview.
     fn open_retouch(&mut self, on: bool) -> Task<Message> {
         self.commit();
-        let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.v1_editable()) else {
+        let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.op_editable(OpKind::Retouch)) else {
             return Task::none();
         };
         let mut redraw = lb.drop_retouch();
@@ -7805,7 +7854,7 @@ impl Gallery {
     /// v1 photo, else the one photo selected in the library.
     fn rotate_offered(&self) -> bool {
         match &self.lightbox {
-            Some(lb) => lb.v1_editable(),
+            Some(lb) => lb.op_editable(OpKind::Rotate),
             None => self.selected.is_some() && self.picked.is_some() && !self.several(),
         }
     }
@@ -7949,8 +7998,21 @@ impl Gallery {
                 return Task::none();
             };
             let i = lb.index;
-            if !lb.v1_editable() {
+            if !lb.op_editable(OpKind::Rotate) {
                 return Task::none();
+            }
+            if let (Err(_), Some(record)) = (&lb.stack, lb.v3()) {
+                // WI-14a: a version 3 record (every RAW) holds the turn as its
+                // Rotate op, which the float renderer draws. The turn lands
+                // through the same save route as any slider edit. The grid's
+                // drawn turn stays a version 1 fact (`read_rotations`).
+                let now = match record.get(OpKind::Rotate) {
+                    Some(Op::Rotate(r)) => r.quarter_turns(),
+                    _ => 0,
+                };
+                let to = Rotate::from_quarter_turns(i64::from(now + step));
+                lb.view_grab = None;
+                return self.edit_any_record(Op::Rotate(to));
             }
             let Ok(stack) = lb.stack.as_mut() else {
                 return Task::none();
@@ -14147,7 +14209,11 @@ mod tests {
         let _ = g.open(0);
         g.lightbox.as_mut().unwrap().base = tiny_base();
         let lb = g.lightbox.as_ref().unwrap();
-        assert!(lb.editable() && !lb.final_frame_editable() && !lb.v1_editable());
+        assert!(lb.editable() && !lb.final_frame_editable());
+        assert!(
+            OpKind::ALL.iter().all(|&k| !lb.op_editable(k)),
+            "no tool control is on for version 2"
+        );
         let before = store.ops();
         let bw = EFFECTS.iter().position(|(n, _)| *n == "B&W").unwrap();
         let mut messages = vec![
@@ -14170,40 +14236,119 @@ mod tests {
         assert_eq!(store.get(OpKind::Exposure), None);
     }
 
-    /// Version 3 keeps Retouch, the neutral picker, the colour swatches, the
-    /// effect shapes, Rotate and the auto fixes off, and the guard that stops
-    /// them is the version 1 one, not a missing photo.
+    /// WI-14a acceptance: on a RAW record (version 3) every control is on
+    /// exactly when the engine has a kernel for its op and the record can hold
+    /// it. Retouch is the one kind the version 3 record still refuses (the lift
+    /// is WI-14b), and its tool stays shut.
     #[test]
-    fn version_3_off_list_stays_off() {
+    fn raw_record_enables_every_tool_whose_kernel_exists() {
         let store = HeldRecord::new(v3_record([Op::Exposure(0.5)]));
         let mut g = one_photo(store.clone());
         let _ = g.open(0);
         g.lightbox.as_mut().unwrap().base = tiny_base();
         let lb = g.lightbox.as_ref().unwrap();
-        assert!(lb.base.is_some(), "the photo guard is satisfied");
-        assert!(lb.final_frame_editable(), "version 3 takes the on list");
-        assert!(!lb.v1_editable(), "the version 1 guard is what refuses");
-        let before = store.ops();
-        for (name, m) in v1_only_messages([200, 100, 50]) {
-            let _ = g.update(m);
-            let lb = g.lightbox.as_ref().unwrap();
-            assert!(!any_tool_open(lb), "{name} opened a tool on version 3");
-            assert_eq!(store.all_saves(), 0, "{name} saved on version 3");
-            assert_eq!(store.ops(), before, "{name} changed version 3");
+        for kind in OpKind::ALL {
+            let capable = fotella_edit::op_capable(fotella_edit::RenderVersion::V3, kind);
+            assert_eq!(lb.op_editable(kind), capable, "{kind:?} on a RAW record");
+            assert_eq!(
+                capable,
+                fotella_edit::float_kernel_for(kind) && kind != OpKind::Retouch,
+                "{kind:?}: only Retouch differs from the kernel list"
+            );
         }
+        let _ = g.update(Message::RetouchTool(true));
+        assert!(!g.lightbox.as_ref().unwrap().retouch_tool, "Retouch opened on version 3");
+        let _ = g.update(Message::NeutralPick(true));
+        assert!(g.lightbox.as_ref().unwrap().picking, "the neutral picker is on");
+        let _ = g.update(Message::NeutralPick(false));
+        for (name, m) in [
+            ("focal shape", Message::FocalShape(FocalField::Size, 0.5)),
+            ("soft shape", Message::SoftShape(FocalField::CentreX, 0.25)),
+            ("glow radius", Message::GlowRadius(0.8)),
+            ("grad shape", Message::GradShape(GradField::Shade, 0.5)),
+        ] {
+            // No effect is in force, so a shape waits for its amount slider:
+            // the control is live and saves nothing yet.
+            let _ = g.update(m);
+            assert_eq!(store.all_saves(), 0, "{name} saved with no effect in force");
+        }
+        let lb = g.lightbox.as_ref().unwrap();
+        assert_eq!(lb.focal.size(), 0.5, "the focal shape slider moved");
+        assert_eq!(lb.glow.radius(), 0.8, "the glow radius slider moved");
+        // The auto fixes read the kept pixels of a version 3 record.
+        assert!(g.kept_pixels().is_some(), "no analysis sample on version 3");
+    }
 
-        // The same two tools do open on version 1 with the same base, so the
-        // refusal above is the record version.
-        let v1 = HeldRecord::new(fotella_edit::StackRecord::V1(
-            EditStack::from_ops([Op::Exposure(0.5)]).unwrap(),
-        ));
-        let mut g = one_photo(v1);
+    /// WI-14a acceptance: Rotate on a RAW record stores a Rotate op on the
+    /// version 3 stack, and a fresh gallery over the same sidecar reads it.
+    #[test]
+    fn raw_rotate_survives_restart() {
+        let store = HeldRecord::new(v3_record([Op::Exposure(0.5)]));
+        let mut g = one_photo(store.clone());
         let _ = g.open(0);
         g.lightbox.as_mut().unwrap().base = tiny_base();
-        let _ = g.update(Message::RetouchTool(true));
-        assert!(g.lightbox.as_ref().unwrap().retouch_tool);
-        let _ = g.update(Message::NeutralPick(true));
-        assert!(g.lightbox.as_ref().unwrap().picking);
+        let _ = g.update(Message::Rotate(RotateDir::Right));
+        assert_eq!(store.get(OpKind::Rotate), Some(Op::Rotate(Rotate::Cw90)));
+        let _ = g.update(Message::Rotate(RotateDir::Right));
+        assert_eq!(store.get(OpKind::Rotate), Some(Op::Rotate(Rotate::Cw180)));
+        assert!(
+            matches!(store.held(), fotella_edit::StackRecord::V3(_)),
+            "the record stays version 3"
+        );
+        assert_eq!(store.get(OpKind::Exposure), Some(Op::Exposure(0.5)));
+        drop(g);
+        let mut again = one_photo(store.clone());
+        let _ = again.open(0);
+        let lb = again.lightbox.as_ref().unwrap();
+        assert_eq!(
+            lb.v3().and_then(|f| f.get(OpKind::Rotate)),
+            Some(Op::Rotate(Rotate::Cw180)),
+            "the turn did not survive the restart"
+        );
+    }
+
+    /// WI-14a acceptance: the colour swatches of Tint, Filtered B&W and
+    /// Graduated Tint set the colour of an effect in force on a version 3
+    /// record, and the colour is what a reopened gallery reads.
+    #[test]
+    fn v3_effect_colour_swatches_set_and_persist() {
+        let colour = TINT_SWATCHES[3];
+        let first = TINT_SWATCHES[0];
+        let grad = GraduatedTint::new(first, 0.5, 0.5, 0.5, 0.5).unwrap();
+        let store = HeldRecord::new(v3_record([
+            Op::Tint(Tint::new(first, 0.5).unwrap()),
+            Op::FilteredBw(FilteredBw::new(first, 0.5).unwrap()),
+            Op::GraduatedTint(grad),
+        ]));
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        g.lightbox.as_mut().unwrap().base = tiny_base();
+        let _ = g.update(Message::TintColour(colour));
+        let _ = g.update(Message::FilterColour(colour));
+        let _ = g.update(Message::GradColour(colour));
+        let want = [
+            Op::Tint(Tint::new(colour, 0.5).unwrap()),
+            Op::FilteredBw(FilteredBw::new(colour, 0.5).unwrap()),
+            Op::GraduatedTint(
+                GraduatedTint::new(colour, 0.5, grad.shade(), grad.feather(), grad.split())
+                    .unwrap(),
+            ),
+        ];
+        for op in &want {
+            assert_eq!(store.get(op.kind()).as_ref(), Some(op), "{:?} not saved", op.kind());
+        }
+        drop(g);
+        let mut again = one_photo(store.clone());
+        let _ = again.open(0);
+        let lb = again.lightbox.as_ref().unwrap();
+        for op in &want {
+            assert_eq!(
+                lb.v3().and_then(|f| f.get(op.kind())).as_ref(),
+                Some(op),
+                "{:?} did not persist",
+                op.kind()
+            );
+        }
     }
 
     /// Version 3 opens Crop, Straighten, Red-eye and Text.
@@ -14228,9 +14373,9 @@ mod tests {
         }
     }
 
-    /// The control report: version 3 enables the on list and the sliders and
-    /// keeps the version 1 only controls off; version 2 keeps the tiles, the
-    /// picker and the effect entries off.
+    /// The control report: version 3 enables the on list, the sliders, the
+    /// picker and the auto fixes, and keeps Retouch off; version 2 keeps the
+    /// tiles, the picker and the effect entries off.
     #[test]
     fn the_control_report_follows_the_record_version() {
         let why = |g: &Gallery, name: &str| {
@@ -14247,14 +14392,10 @@ mod tests {
         for name in ["Crop", "Straighten", "Redeye", "Text", "Highlights"] {
             assert_eq!(why(&g, name), None, "{name} is on for version 3");
         }
-        for name in [
-            "Retouch",
-            "Auto Contrast",
-            "Auto Color",
-            "Neutral Color Picker",
-        ] {
-            assert!(why(&g, name).is_some(), "{name} is off for version 3");
+        for name in ["Auto Contrast", "Auto Color", "Neutral Color Picker"] {
+            assert_eq!(why(&g, name), None, "{name} is on for version 3 (WI-14a)");
         }
+        assert!(why(&g, "Retouch").is_some(), "Retouch is off for version 3");
 
         let v2 = fotella_edit::StackRecord::V2(
             fotella_edit::FloatStack::from_ops([Op::Exposure(0.5)]).unwrap(),

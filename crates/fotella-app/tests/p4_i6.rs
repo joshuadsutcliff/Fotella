@@ -379,23 +379,28 @@ fn lucky_stores_resolved_values_a_reload_does_not_rerun() {
     assert_eq!(bytes(&photo).unwrap(), on_disk);
 }
 
+/// WI-14a (step 25): Lucky stays off on version 2, which keeps its sliders
+/// only, and is on for version 3, whose kept pixels it now reads.
 #[test]
-fn lucky_is_off_on_v2_and_v3() {
-    for v3 in [false, true] {
-        let dir = tempdir("lucky-off");
-        let photo = wave(&dir);
-        let edits = if v3 {
-            save_v3(&photo, [Op::Exposure(0.25)])
-        } else {
-            save_v2(&photo, [Op::Exposure(0.25)])
-        };
-        let mut harness = opened(&photo, edits);
-        assert!(harness.control_reason("I'm Feeling Lucky").is_some());
-        let before = bytes(&photo);
-        harness.lucky();
-        harness.flush_render().unwrap();
-        assert_eq!(bytes(&photo), before, "v3 {v3}");
-    }
+fn lucky_is_off_on_v2_and_on_for_v3() {
+    let dir = tempdir("lucky-off");
+    let photo = wave(&dir);
+    let mut harness = opened(&photo, save_v2(&photo, [Op::Exposure(0.25)]));
+    assert!(harness.control_reason("I'm Feeling Lucky").is_some());
+    let before = bytes(&photo);
+    harness.lucky();
+    harness.flush_render().unwrap();
+    assert_eq!(bytes(&photo), before, "version 2");
+
+    let dir = tempdir("lucky-v3");
+    let photo = wave(&dir);
+    let mut harness = opened(&photo, save_v3(&photo, [Op::Exposure(0.25)]));
+    assert_eq!(harness.control_reason("I'm Feeling Lucky"), None);
+    harness.lucky();
+    harness.flush_render().unwrap();
+    let after = bytes(&photo).unwrap();
+    assert!(after.contains("render_version=3"), "{after}");
+    assert!(after.contains("exposure=0.25"), "{after}");
 }
 
 #[test]
@@ -797,10 +802,17 @@ fn paste_on_v2_lands_only_fill_light_and_tuning_kinds() {
 
 #[test]
 fn paste_on_v3_also_lands_the_plain_effect_amounts() {
+    // WI-14a (step 25): Tint's colour has a live control on version 3 now,
+    // so Tint pastes too.
     narrowed_paste(
         true,
-        &[OpKind::FillLight, OpKind::Highlights, OpKind::Sepia],
-        3,
+        &[
+            OpKind::FillLight,
+            OpKind::Highlights,
+            OpKind::Sepia,
+            OpKind::Tint,
+        ],
+        2,
     );
 }
 
@@ -813,7 +825,9 @@ fn paste_with_every_kind_off_writes_nothing_and_is_not_offered() {
             &a,
             [
                 Op::Levels(Levels::new(0.1, 0.9).unwrap()),
-                Op::Tint(Tint::new([200, 100, 50], 0.5).unwrap()),
+                // WI-14a: Tint pastes on version 3 now. Film Grain's seed has
+                // no control on version 2 or 3, so it stays off on both.
+                Op::FilmGrain(fotella_edit::FilmGrain::new(0.5, 7).unwrap()),
             ],
         );
         if v3 {
