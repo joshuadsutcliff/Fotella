@@ -114,3 +114,22 @@ Source: `RAW_COST` lines from `cargo test -p fotella-app --test raw_output -- --
 | `leica-q2-14bit.dng` (corpus `cc0/`) | 8424x5632 | 607688903 | 94887936 |
 
 Reading: the decode peak sets the per-photo admission cost. It is 4.75 times the retained frame for the CR2 and 6.40 times for the DNG. Slots run one at a time, so a collage charges the largest single RAW decode, not the sum. The worker runs twice per RAW per job: once for the plan probe before admission, and once for the develop under the permit.
+
+## WI-13 remainder 5: the other RAW families (2026-11-11)
+
+Lane F added the row `raw_output_cost_rows_per_family` to `crates/fotella-app/tests/raw_output.rs`. It probes one corpus file per RAW family through `RawSources::output_probe`, the same call the print plan makes. The figures are governor bytes, as above.
+
+Source: `RAW_COST` lines from `cargo test -p fotella-app --test raw_output raw_output_cost_rows -- --nocapture` with `FOTELLA_RAW_CORPUS=/Users/josh/Fotella-Corpus/raw-2026-11-10`, run on `sigmamini` on 2026-11-11.
+
+| Family | Photo (corpus `cc0/`) | Developed size | Decode peak (bytes) | Retained during render (bytes) |
+|---|---|---|---|---|
+| CR3 | `canon-eos-r5-4692.cr3` | 5248x3510 | 556754535 | 36840960 |
+| NEF | `nikon-z-6-3587.nef` | 4548x3030 | 387022848 | 27560880 |
+| ARW | `sony-ilce-7m4-6936.arw` | 4736x3132 | 426757325 | 29666304 |
+| RAF | `fujifilm-x-t4-3918.raf` | 6384x4182 | 176121499 | 53395776 |
+| ORF | `om-system-om-1-5283.orf` | 5220x3912 | 401217946 | 40841280 |
+| RW2 | `panasonic-dc-gh5-1516.rw2` | 5264x3904 | 587661312 | 41101312 |
+| PEF | `pentax-k-1-mark-ii-7133.pef` | 4832x3238 | 361874356 | 31292032 |
+| DNG (phone) | `iphone12pro-8bit.dng` | 3024x4032 | 329476885 | 73156608 |
+
+Reading: every family probes. The largest decode peak in this set is the RW2 at 587661312 bytes, under the Leica DNG at 607688903. The RAF decode peak is the lowest of the set relative to its frame. All eight fit one at a time under the 1,073,741,824 byte budget at 8 GB. One file per family was run. The other corpus files were not run.

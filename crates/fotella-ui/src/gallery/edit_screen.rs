@@ -123,14 +123,7 @@ impl Gallery {
                 maybe(
                     n,
                     lb.base.is_some()
-                        && if matches!(
-                            n,
-                            "Retouch" | "I'm Feeling Lucky" | "Auto Contrast" | "Auto Color"
-                        ) {
-                            lb.v1_editable()
-                        } else {
-                            lb.final_frame_editable()
-                        },
+                        && tool_editable(lb, n),
                     why,
                 )
             } else {
@@ -141,7 +134,7 @@ impl Gallery {
         c.extend(TUNING.map(|(n, _)| maybe(n, editable, NO_EDIT)));
         c.push(maybe(
             PICKER,
-            lb.v1_editable() && lb.base.is_some(),
+            lb.op_editable(OpKind::NeutralBalance) && lb.base.is_some(),
             NO_PICK,
         ));
         c.push(off(AUTO_TUNING.0, AUTO_TUNING.1));
@@ -626,12 +619,13 @@ impl Gallery {
     fn shape_slider<'a>(
         &'a self,
         lb: &'a Lightbox,
+        kind: OpKind,
         name: &'a str,
         v: f32,
         on_move: impl Fn(f32) -> Message + 'a,
     ) -> Element<'a, Message> {
         let m = self.m();
-        let control: Element<'_, Message> = if lb.v1_editable() {
+        let control: Element<'_, Message> = if lb.op_editable(kind) {
             slider(0.0..=1.0, v, on_move)
                 .step(0.01f32)
                 .on_release(Message::Commit)
@@ -667,14 +661,7 @@ impl Gallery {
         let grid = column(BASIC.chunks(3).map(|three| {
             row(three.iter().map(|&(name, why)| {
                 let live = lb.base.is_some()
-                    && if matches!(
-                        name,
-                        "Retouch" | "I'm Feeling Lucky" | "Auto Contrast" | "Auto Color"
-                    ) {
-                        lb.v1_editable()
-                    } else {
-                        lb.final_frame_editable()
-                    };
+                    && tool_editable(lb, name);
                 let press = match name {
                     "Crop" => Some(Message::CropTool(lb.crop.is_none())),
                     "Straighten" => Some(Message::StraightenPanel(!lb.straighten)),
@@ -852,7 +839,7 @@ impl Gallery {
     /// opacity, the patches placed so far, and what undo does with them.
     fn retouch_panel<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
         let m = self.m();
-        let editable = lb.v1_editable();
+        let editable = lb.op_editable(OpKind::Retouch);
         let list = retouch_list(lb).unwrap_or_default();
         let step = if lb.retouch_target.is_some() {
             "Now click the area to copy from"
@@ -1130,7 +1117,7 @@ impl Gallery {
     fn tuning<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
         let m = self.m();
         let dot = (m.icon * 1.4).round();
-        let editable = lb.v1_editable();
+        let editable = lb.op_editable(OpKind::NeutralBalance);
         let balanced = lb
             .stack
             .as_ref()
@@ -1269,7 +1256,7 @@ impl Gallery {
                         button(self.well(c, size, c == lb.tint))
                             .padding(0)
                             .style(|_, _| button::Style::default())
-                            .on_press_maybe(lb.v1_editable().then_some(Message::TintColour(c)))
+                            .on_press_maybe(lb.op_editable(OpKind::Tint).then_some(Message::TintColour(c)))
                             .into()
                     });
                     col = col.push(row(swatches).spacing(m.pad));
@@ -1280,7 +1267,7 @@ impl Gallery {
                         button(self.well(c, size, c == lb.filter))
                             .padding(0)
                             .style(|_, _| button::Style::default())
-                            .on_press_maybe(lb.v1_editable().then_some(Message::FilterColour(c)))
+                            .on_press_maybe(lb.op_editable(OpKind::FilteredBw).then_some(Message::FilterColour(c)))
                             .into()
                     });
                     col = col.push(row(swatches).spacing(m.pad));
@@ -1294,7 +1281,7 @@ impl Gallery {
                         ("Centre Y", FocalField::CentreY, cy),
                     ] {
                         col = col.push(
-                            self.shape_slider(lb, name, v, move |v| Message::FocalShape(field, v)),
+                            self.shape_slider(lb, OpKind::FocalBw, name, v, move |v| Message::FocalShape(field, v)),
                         );
                     }
                 }
@@ -1307,13 +1294,14 @@ impl Gallery {
                         ("Centre Y", FocalField::CentreY, cy),
                     ] {
                         col = col.push(
-                            self.shape_slider(lb, name, v, move |v| Message::SoftShape(field, v)),
+                            self.shape_slider(lb, OpKind::SoftFocus, name, v, move |v| Message::SoftShape(field, v)),
                         );
                     }
                 }
                 if kind == OpKind::Glow {
                     col = col.push(self.shape_slider(
                         lb,
+                        OpKind::Glow,
                         "Radius",
                         lb.glow.radius(),
                         Message::GlowRadius,
@@ -1325,7 +1313,7 @@ impl Gallery {
                         button(self.well(c, size, c == lb.grad_colour))
                             .padding(0)
                             .style(|_, _| button::Style::default())
-                            .on_press_maybe(lb.v1_editable().then_some(Message::GradColour(c)))
+                            .on_press_maybe(lb.op_editable(OpKind::GraduatedTint).then_some(Message::GradColour(c)))
                             .into()
                     });
                     col = col.push(row(swatches).spacing(m.pad));
@@ -1335,7 +1323,7 @@ impl Gallery {
                         ("Split", GradField::Split, lb.grad.split()),
                     ] {
                         col = col.push(
-                            self.shape_slider(lb, name, v, move |v| Message::GradShape(field, v)),
+                            self.shape_slider(lb, OpKind::GraduatedTint, name, v, move |v| Message::GradShape(field, v)),
                         );
                     }
                 }
@@ -1693,5 +1681,21 @@ fn tab_glyph(t: EditTab) -> Glyph {
         EditTab::BasicFixes => Glyph::Wrench,
         EditTab::Tuning => Glyph::Sun,
         EditTab::Effects => Glyph::Brush,
+    }
+}
+
+/// WI-14a: whether the Basic Fixes tile `name` may edit this photo. A tile
+/// that writes one op asks the engine for that op (`Lightbox::op_editable`).
+/// The auto fixes write Levels and a neutral balance. The other tiles take
+/// the version 1 and 3 on list.
+fn tool_editable(lb: &Lightbox, name: &str) -> bool {
+    match name {
+        "Retouch" => lb.op_editable(OpKind::Retouch),
+        "Auto Contrast" => lb.op_editable(OpKind::Levels),
+        "Auto Color" => lb.op_editable(OpKind::NeutralBalance),
+        "I'm Feeling Lucky" => {
+            lb.op_editable(OpKind::Levels) && lb.op_editable(OpKind::NeutralBalance)
+        }
+        _ => lb.final_frame_editable(),
     }
 }
