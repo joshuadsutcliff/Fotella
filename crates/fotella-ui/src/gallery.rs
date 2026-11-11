@@ -94,12 +94,21 @@ pub use viewport::{ScaleMode, Viewport, RELATIVE_MAX, RELATIVE_MIN};
 
 mod albums;
 mod batch;
+mod civil;
 mod clipboard;
 mod commands;
 mod compare;
 mod desk;
 pub use desk::TRASH_UNDO_JOURNAL;
 mod edit_screen;
+mod import_panel;
+pub(crate) use import_panel::ImportMsg;
+mod import_plan;
+pub use civil::CivilDate;
+pub use import_plan::{
+    import_destination, is_import_candidate, list_import_candidates, resolve_import_pattern,
+    ImportCandidate, DEFAULT_IMPORT_PATTERN,
+};
 mod index_notice;
 pub use index_notice::IndexNotice;
 mod meta;
@@ -387,6 +396,22 @@ pub struct ImportSourceView {
     pub supported: bool,
 }
 
+/// Guided Import's request for the checked photos of one source (WI-16
+/// points 2 and 3). Each photo lands under `destination` joined to `pattern`
+/// resolved for its capture day by [`resolve_import_pattern`], the same
+/// function the panel's preview uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportRequest {
+    /// The source folder the photos were listed from.
+    pub source: PathBuf,
+    /// Exactly the checked photos, in the panel's order.
+    pub photos: Vec<PathBuf>,
+    pub destination: PathBuf,
+    pub pattern: String,
+    /// Offer erase once the import finishes with every photo cataloged.
+    pub erase: bool,
+}
+
 /// Durable progress for one import shoot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportProgressView {
@@ -501,6 +526,28 @@ pub trait LibrarySurface: Send + Sync {
     /// erase never runs. The error says why there is nothing to cancel.
     fn cancel_import(&self) -> Result<(), String> {
         Err("This library cannot cancel an import".into())
+    }
+    /// Whether this library imports a chosen set of photos into a chosen
+    /// destination through [`LibrarySurface::import_photos`]. When false the
+    /// Guided Import panel keeps the whole-folder Import and says why the
+    /// selection is off.
+    fn supports_photo_import(&self) -> bool {
+        false
+    }
+    /// The photos `folder` offers, for the panel's checkboxes (WI-16 point
+    /// 2). The default lists the folder and marks nothing as a duplicate. A
+    /// library with an index sets `duplicate` from the content hash.
+    fn import_candidates(&self, folder: &std::path::Path) -> Result<Vec<ImportCandidate>, String> {
+        list_import_candidates(folder)
+    }
+    /// The platform folder chooser for the import destination. `Ok(None)`
+    /// when the user cancels.
+    fn pick_import_destination(&self) -> Result<Option<PathBuf>, String> {
+        Err("Type the destination folder. This library has no folder chooser".into())
+    }
+    /// Import exactly `request.photos` (WI-16 points 2 and 3).
+    fn import_photos(&self, _request: &ImportRequest) -> Result<(), String> {
+        Err(import_panel::PHOTO_IMPORT_OFF.into())
     }
     /// Quarantined index files past the retention window, oldest first. The
     /// Settings panel lists them. Nothing is removed by listing.
@@ -2936,6 +2983,8 @@ enum Message {
     LibraryImport(PathBuf, bool),
     /// The Guided Import panel's Cancel, while an import runs (WI-16).
     LibraryCancelImport,
+    /// The Guided Import panel's per-photo half (WI-16).
+    Import(ImportMsg),
     LibraryErase(String),
     /// File > Import Picasa Library...: pick a `db3` folder, then preview.
     PicasaImportPick,
@@ -3276,6 +3325,8 @@ struct Gallery {
     held_run: Option<(Option<SmokeStep>, Option<VecDeque<EditStep>>)>,
     folder_manager: bool,
     guided_import: bool,
+    /// The Guided Import panel's open source, destination and pattern.
+    import: import_panel::ImportState,
     /// The Picasa import panel: the report, and whether it is applied.
     pub(crate) picasa_import: Option<(crate::metadata::PicasaImportReport, bool)>,
     /// Whether the render job keeps a copy of its stage image. Only
@@ -3605,6 +3656,10 @@ impl Gallery {
             held_run: None,
             folder_manager: false,
             guided_import: false,
+            import: import_panel::ImportState::restored(
+                session.as_ref().and_then(|s| s.import_destination.as_deref()),
+                session.as_ref().and_then(|s| s.import_pattern.as_deref()),
+            ),
             picasa_import: None,
             config,
             keep_stage: false,
@@ -4258,6 +4313,8 @@ impl Gallery {
             },
             photo: open.map(|i| self.config.entries[i].path.clone()),
             thumbnail_size: Some(self.cell),
+            import_destination: self.import.remembered.0.clone(),
+            import_pattern: self.import.remembered.1.clone(),
         }
     }
 
@@ -4861,6 +4918,8 @@ impl Gallery {
             }
             Message::GuidedImport(open) => {
                 self.guided_import = open;
+                self.import.source = None;
+                self.import.erase_ask = None;
                 if open {
                     return self.update(Message::LibraryRefreshSources);
                 }
@@ -4922,7 +4981,12 @@ impl Gallery {
                 self.library_op(|surface| surface.import_folder(&folder, erase))
             }
             Message::LibraryCancelImport => self.library_op(|surface| surface.cancel_import()),
-            Message::LibraryErase(shoot) => self.library_op(|surface| surface.erase_shoot(&shoot)),
+            Message::Import(msg) => self.import_update(msg),
+            // Reached only from the erase confirmation (WI-16 point 5).
+            Message::LibraryErase(shoot) => {
+                self.import.erase_ask = None;
+                self.library_op(|surface| surface.erase_shoot(&shoot))
+            }
             Message::LibraryRebuildIndex => self.library_op(|surface| surface.rebuild_index()),
             Message::Visible(v) => {
                 self.visible = v;
@@ -16953,6 +17017,7 @@ mod tests {
             view: fotella_core::SessionView::Edit,
             photo: Some(dir.join("b/b1.png")),
             thumbnail_size: Some(96.0),
+            ..Default::default()
         };
         crate::prefs::save_session(c.prefs_path.as_ref().unwrap(), &saved).unwrap();
         let (mut g, _) = Gallery::new_on(c.clone(), &[display]);
@@ -19146,4 +19211,8 @@ mod tests {
         assert!(g.output_wait.is_none() && !g.script_wait);
         assert!(g.script.as_ref().is_none_or(|s| s.is_empty()));
     }
+
+    // Lane G acceptance tests, one module per item so each plan gate's
+    // filter selects them by module path.
+    mod import;
 }

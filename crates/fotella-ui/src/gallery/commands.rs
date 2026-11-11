@@ -180,7 +180,7 @@ pub(super) const COMMANDS: [Command; 27] = [
         Cmd::ImportFrom,
         "Import From...",
         &[cmd("m")],
-        false,
+        true,
         "File",
     ),
     row(

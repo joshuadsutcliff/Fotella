@@ -373,6 +373,15 @@ impl Gallery {
                 .size(m.text.small),
         ]
         .spacing(m.pad);
+        let supported = self
+            .config
+            .library
+            .as_ref()
+            .is_some_and(|l| l.supports_photo_import());
+        if let (Some(source), Some(snapshot)) = (&self.import.source, &self.library_snapshot) {
+            content = content.push(self.import_source_view(source, snapshot.importing, supported));
+            return self.library_panel(content);
+        }
         if let Some(snapshot) = &self.library_snapshot {
             for source in &snapshot.sources {
                 content = content.push(
@@ -387,12 +396,17 @@ impl Gallery {
                                     .width(Length::Fill),
                                 // One import at a time: the buttons are off
                                 // while one runs, and Cancel is offered.
-                                button(text("Import").size(m.text.small))
+                                button(text("Choose Photos...").size(m.text.small))
+                                    .style(theme::raised)
+                                    .on_press_maybe((!snapshot.importing).then(|| {
+                                        Message::Import(super::ImportMsg::Open(folder.clone()))
+                                    })),
+                                button(text("Import All").size(m.text.small))
                                     .style(theme::raised)
                                     .on_press_maybe((!snapshot.importing).then(|| {
                                         Message::LibraryImport(folder.clone(), false)
                                     })),
-                                button(text("Import, then offer erase").size(m.text.small))
+                                button(text("Import All, then offer erase").size(m.text.small))
                                     .style(theme::raised)
                                     .on_press_maybe((!snapshot.importing).then(|| {
                                         Message::LibraryImport(folder.clone(), true)
@@ -432,14 +446,38 @@ impl Gallery {
                 ))
                 .size(m.text.small)
                 .width(Length::Fill)];
-                if import.erase_offered {
+                // Erase is offered only after a finished import, and runs
+                // only from its own confirmation (WI-16 point 5).
+                if import.erase_offered && !snapshot.importing {
                     line = line.push(
-                        button(text("Erase verified sources").size(m.text.small))
+                        button(text("Erase verified sources...").size(m.text.small))
                             .style(theme::raised)
-                            .on_press(Message::LibraryErase(import.shoot.clone())),
+                            .on_press(Message::Import(super::ImportMsg::EraseAsk(
+                                import.shoot.clone(),
+                            ))),
                     );
                 }
                 content = content.push(line.spacing(m.pad));
+                if self.import.erase_ask.as_deref() == Some(import.shoot.as_str())
+                    && import.erase_offered
+                    && !snapshot.importing
+                {
+                    content = content.push(
+                        row![
+                            text(erase_question(&import.shoot))
+                                .size(m.text.small)
+                                .width(Length::Fill),
+                            button(text("Erase").size(m.text.small))
+                                .style(theme::raised)
+                                .on_press(Message::LibraryErase(import.shoot.clone())),
+                            button(text("Cancel").size(m.text.small))
+                                .style(theme::raised)
+                                .on_press(Message::Import(super::ImportMsg::EraseCancel)),
+                        ]
+                        .spacing(m.pad)
+                        .align_y(Alignment::Center),
+                    );
+                }
                 for notice in import.erase_refusal.iter().chain(&import.notices) {
                     content = content.push(text(format!("    {notice}")).size(m.text.small));
                 }
@@ -1132,8 +1170,15 @@ impl Gallery {
         let bar = row![
             self.icon_button(
                 Glyph::Import,
-                None,
-                "No import engine yet; fotella reads the folder it was opened on"
+                self.config
+                    .library
+                    .is_some()
+                    .then_some(Message::GuidedImport(true)),
+                if self.config.library.is_some() {
+                    "Import photos from a card or folder (File > Import From...)"
+                } else {
+                    "Import needs a persisted library"
+                }
             ),
             self.icon_button(
                 Glyph::AddToAlbum,
@@ -2021,6 +2066,15 @@ pub(super) fn off_slider<'a>(at: f32, width: f32, m: &Metrics) -> Element<'a, Me
         .align_y(Alignment::Center),
     ]
     .into()
+}
+
+
+/// The erase confirmation's question (WI-16 point 5): what goes and what
+/// stays.
+pub(super) fn erase_question(shoot: &str) -> String {
+    format!(
+        "Erase the verified source files of shoot {shoot} from the card? The imported photos stay in your library. Erased card files cannot be recovered."
+    )
 }
 
 #[cfg(test)]
