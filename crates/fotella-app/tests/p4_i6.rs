@@ -396,11 +396,17 @@ fn lucky_is_off_on_v2_and_on_for_v3() {
     let photo = wave(&dir);
     let mut harness = opened(&photo, save_v3(&photo, [Op::Exposure(0.25)]));
     assert_eq!(harness.control_reason("I'm Feeling Lucky"), None);
+    let before = bytes(&photo).unwrap();
     harness.lucky();
     harness.flush_render().unwrap();
     let after = bytes(&photo).unwrap();
+    assert_ne!(after, before, "Lucky stored nothing on version 3");
     assert!(after.contains("render_version=3"), "{after}");
     assert!(after.contains("exposure=0.25"), "{after}");
+    assert!(
+        after.contains("levels=") || after.contains("neutral"),
+        "Lucky stored no Levels or neutral balance: {after}"
+    );
 }
 
 #[test]

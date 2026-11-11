@@ -430,9 +430,12 @@ pub fn combines_straighten_and_crop(stack: &EditStack, op: &Op) -> bool {
 }
 
 /// WI-15: move a version 1 stack to version 3, whose order is rotate, then
-/// straighten, then crop. The other ops keep their values. A stored crop moves
-/// into the straightened frame ([`migrate_final_crop`]), so the kept area stays
-/// about the same. The result holds no undo steps, as the migration rules.
+/// straighten, then crop. Every op keeps its value. The gallery calls this
+/// before it sets the second geometry op, so the stack holds a crop or a
+/// straighten, not both, and [`migrate_final_crop`] leaves the crop rectangle
+/// as stored. On version 3 that rectangle reads in the straightened frame, so
+/// the kept area can shift a little when a straighten joins a crop. The
+/// result holds no undo steps, as the migration rules.
 ///
 /// The frozen version 1 renderer is not changed. A version 1 record that is
 /// not edited renders as before. Only an edit that combines the two ops calls

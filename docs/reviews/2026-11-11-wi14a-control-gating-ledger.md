@@ -36,7 +36,7 @@ Facts read at the base:
 | Film Grain seed | `FilmGrain` | none (text only) | (c) | No control sets the seed on any record. Paste stays off on version 2 and 3 for this kind. Not built. |
 | Levels, Neutral Balance, Exposure, Contrast, White Balance sliders | as named | `pastable` comment in `batch.rs` | (c) | No `op_slider` exists for these on any record. Auto Contrast and the picker now write Levels and Neutral Balance on version 3. Sliders not built in this step. |
 
-Count: eight controls are class (a), one is class (b), and the rest are class (c). Of the class (c) controls, this step builds Rotate in the lightbox, the three auto fixes and the neutral picker. The library-view rotate, a Film Grain seed control and the five missing sliders stay as named remainders.
+Count: seven rows are class (a), one is class (b), and eight are class (c). Of the class (c) controls, this step builds Rotate in the lightbox, the three auto fixes and the neutral picker. The library-view rotate, a Film Grain seed control and the five missing sliders stay as named remainders.
 
 ## The capability query
 

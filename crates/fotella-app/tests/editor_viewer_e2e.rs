@@ -414,6 +414,59 @@ fn a_fresh_photo_edits_as_v1_and_reopens_byte_identical() {
     assert!(stage(&h).2 == rgba, "reopen changed the V1 stage bytes");
 }
 
+/// WI-15 (step 26): the version 3 twin of the test above. Straighten, then a
+/// crop, on a fresh PNG moves the record to version 3 once. The saved record
+/// keeps the other ops, holds no version 1 undo steps, reopens identical, and
+/// its cropped corner is opaque, because the crop runs after straighten.
+#[test]
+fn straighten_then_crop_on_a_fresh_photo_saves_v3_and_trims_the_corner() {
+    let dir = tempdir("v3-promote");
+    let source = wave(320, 240);
+    let photo = save_png(&dir, "fresh.png", &source);
+    let mut h = Harness::new(config(std::slice::from_ref(&photo), Arc::new(store())));
+    h.set_window(WINDOW.0, WINDOW.1);
+    h.open(0);
+    h.flush_render().unwrap();
+    h.set_exposure(0.7);
+    h.set_straighten(2.0);
+    assert!(
+        matches!(h.saved_record().unwrap(), StackRecord::V1(_)),
+        "straighten alone stays version 1"
+    );
+    drag_crop_corner(&mut h, (0.15, 0.15));
+    let status = h.status();
+    assert!(
+        status.contains("This photo now uses the newer edit engine"),
+        "{status}"
+    );
+    let record = h.saved_record().unwrap();
+    let v3 = v3_of(&record);
+    assert_eq!(v3.get(OpKind::Exposure), Some(Op::Exposure(0.7)));
+    assert_eq!(v3.get(OpKind::Straighten), Some(Op::Straighten(2.0)));
+    assert!(v3.get(OpKind::Crop).is_some());
+    // The undo history starts at the move: only the crop is a step.
+    let mut undone = v3.clone();
+    undone.undo().unwrap();
+    assert!(undone.journal_is_empty(), "version 1 undo steps survived the move");
+
+    let (pw, ph, proxy) = h.stage_proxy().unwrap();
+    let Rendered::Float(image) = render(&record, pw, ph, &proxy, h.source_id().unwrap()).unwrap()
+    else {
+        panic!("a version 3 record rendered bytes");
+    };
+    // The drag moved the top-left corner only, so the other three edges
+    // stay at the straightened frame's edge. Under the version 1 order the
+    // straighten runs last and every output corner would be bare, the
+    // top-left one included.
+    let w = image.width() as usize;
+    assert!(image.pixels()[0][3] > 0.99, "the cropped corner is not opaque");
+    assert!(image.pixels()[w - 1][3] < 0.01, "the uncropped corner is not bare");
+
+    h.reopen();
+    h.flush_render().unwrap();
+    assert_eq!(h.saved_record().unwrap(), record);
+}
+
 /// Restores the process-wide motion setting when the test ends, even after a
 /// failure. Only this test in the binary touches it.
 struct MotionRestore;

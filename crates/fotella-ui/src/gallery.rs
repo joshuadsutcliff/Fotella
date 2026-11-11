@@ -7352,7 +7352,14 @@ impl Gallery {
         };
         lb.picking = false;
         let source_id = lb.source_id;
-        let rgb = sample_under(&stack, &base, x, y, source_id);
+        // WI-14a: a version 3 record crops in the straightened frame, so its
+        // point maps back through crop, straighten and rotate in that order.
+        let rgb = if lb.stack.is_err() {
+            let (u, v) = final_crop_to_source(&stack, &base, x, y);
+            sample_under(&without_geometry(&stack), &base, u, v, source_id)
+        } else {
+            sample_under(&stack, &base, x, y, source_id)
+        };
         let b = fotella_edit::neutral_balance_from_sample(rgb);
         // Four decimals keep the sidecar tidy and stay within the gains' bounds.
         let r = |g: f32| (g * 1e4).round() / 1e4;
@@ -8182,6 +8189,19 @@ impl Gallery {
             String::new()
         } else {
             format!(", {stripped} with metadata stripped, colour profile kept")
+        };
+        // WI-14b first step: a RAW that keeps metadata exports with no
+        // camera EXIF, and the batch line says how many did.
+        let raw_kept = results
+            .iter()
+            .filter(|r| {
+                r.outcome.is_ok() && r.metadata == MetadataChoice::Keep && is_raw_photo(&r.photo)
+            })
+            .count();
+        let stripped = if raw_kept == 0 {
+            stripped
+        } else {
+            format!("{stripped}, {raw_kept} RAW with camera EXIF not carried")
         };
         let unconfirmed = results
             .iter()
@@ -10104,6 +10124,54 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 /// the stack's crop and rotation; a straighten's few degrees are not
 /// undone. The sample is a 5 by 5 pixel average, so one noisy pixel does
 /// not set the balance.
+/// `stack` without its rotate, crop and straighten, for a sample whose point
+/// is already in the source frame.
+fn without_geometry(stack: &EditStack) -> EditStack {
+    EditStack::from_ops(stack.ops().into_iter().filter(|op| {
+        !matches!(
+            op.kind(),
+            OpKind::Rotate | OpKind::Crop | OpKind::Straighten
+        )
+    }))
+    .unwrap_or_default()
+}
+
+/// WI-14a: a point on a version 3 stage, as fractions, mapped to fractions of
+/// the source photo. Version 3 renders rotate, then straighten, then crop in
+/// the straightened frame, so the point maps back in the reverse order.
+fn final_crop_to_source(stack: &EditStack, base: &Decoded, x: f32, y: f32) -> (f32, f32) {
+    let (mut u, mut v) = (f64::from(x.clamp(0.0, 1.0)), f64::from(y.clamp(0.0, 1.0)));
+    if let Some(Op::Crop(c)) = stack.get(OpKind::Crop) {
+        u = f64::from(c.x) + u * f64::from(c.w);
+        v = f64::from(c.y) + v * f64::from(c.h);
+    }
+    let rotate = match stack.get(OpKind::Rotate) {
+        Some(Op::Rotate(r)) => r,
+        _ => Rotate::None,
+    };
+    let (tw, th) = match rotate {
+        Rotate::Cw90 | Rotate::Cw270 => (base.height.max(1), base.width.max(1)),
+        Rotate::None | Rotate::Cw180 => (base.width.max(1), base.height.max(1)),
+    };
+    if let Some(Op::Straighten(deg)) = stack.get(OpKind::Straighten) {
+        if deg != 0.0 {
+            let (nw, nh) = fotella_image::float::geometry::straighten_size(tw, th, deg);
+            let (nw, nh, tw, th) = (f64::from(nw), f64::from(nh), f64::from(tw), f64::from(th));
+            let (sin, cos) = f64::from(deg).to_radians().sin_cos();
+            let (rx, ry) = (u * nw - nw / 2.0, v * nh - nh / 2.0);
+            u = (rx * cos + ry * sin + tw / 2.0) / tw;
+            v = (-rx * sin + ry * cos + th / 2.0) / th;
+        }
+    }
+    let (u, v) = (u as f32, v as f32);
+    match rotate {
+        Rotate::Cw90 => (v, 1.0 - u),
+        Rotate::Cw180 => (1.0 - u, 1.0 - v),
+        Rotate::Cw270 => (1.0 - v, u),
+        Rotate::None => (u, v),
+    }
+}
+
 fn sample_under(stack: &EditStack, base: &Decoded, x: f32, y: f32, source_id: u64) -> [u8; 3] {
     let (mut u, mut v) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
     if let Some(Op::Crop(c)) = stack.get(OpKind::Crop) {
@@ -14359,6 +14427,85 @@ mod tests {
         );
     }
 
+    /// A 4 by 4 photo with a warm cast, so a neutral pick or Auto Color has
+    /// something to correct.
+    fn cast_base() -> Option<Arc<Decoded>> {
+        Some(Arc::new(Decoded {
+            width: 4,
+            height: 4,
+            rgba: [150u8, 120, 100, 255].repeat(16),
+            source: None,
+        }))
+    }
+
+    /// WI-14a: the neutral picker and I'm Feeling Lucky land a value on a
+    /// version 3 record, not only open.
+    #[test]
+    fn v3_picker_and_lucky_land_a_balance() {
+        let crop = CropRect {
+            x: 0.2,
+            y: 0.2,
+            w: 0.6,
+            h: 0.6,
+        };
+        let store = HeldRecord::new(v3_record([Op::Straighten(5.0), Op::Crop(crop)]));
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        g.lightbox.as_mut().unwrap().base = cast_base();
+        let _ = g.update(Message::NeutralPick(true));
+        g.lightbox.as_mut().unwrap().hover = Some((0.5, 0.5));
+        let _ = g.pick_neutral();
+        assert!(
+            store.get(OpKind::NeutralBalance).is_some(),
+            "the pick stored no balance: {}",
+            g.lightbox.as_ref().unwrap().status
+        );
+        assert!(matches!(store.held(), fotella_edit::StackRecord::V3(_)));
+
+        let store = HeldRecord::new(v3_record([Op::Exposure(0.25)]));
+        let mut g = one_photo(store.clone());
+        let _ = g.open(0);
+        g.lightbox.as_mut().unwrap().base = cast_base();
+        let _ = g.update(Message::Lucky);
+        assert!(
+            store.get(OpKind::NeutralBalance).is_some() || store.get(OpKind::Levels).is_some(),
+            "Lucky stored nothing: {}",
+            g.lightbox.as_ref().unwrap().status
+        );
+    }
+
+    /// WI-14a: the version 3 point map runs crop, straighten and rotate back
+    /// in that order.
+    #[test]
+    fn final_crop_points_map_to_the_source() {
+        let base = Decoded {
+            width: 40,
+            height: 20,
+            rgba: vec![0; 40 * 20 * 4],
+            source: None,
+        };
+        let close = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
+        let none = EditStack::new();
+        assert!(close(final_crop_to_source(&none, &base, 0.3, 0.7), (0.3, 0.7)));
+        let crop = CropRect {
+            x: 0.5,
+            y: 0.0,
+            w: 0.5,
+            h: 0.5,
+        };
+        let cropped = EditStack::from_ops([Op::Crop(crop)]).unwrap();
+        assert!(close(final_crop_to_source(&cropped, &base, 0.0, 0.0), (0.5, 0.0)));
+        // A straighten turns about the centre, so the centre stays put.
+        let straight = EditStack::from_ops([Op::Straighten(10.0)]).unwrap();
+        assert!(close(final_crop_to_source(&straight, &base, 0.5, 0.5), (0.5, 0.5)));
+        // A quarter turn matches the version 1 map when nothing else is set.
+        let turned = EditStack::from_ops([Op::Rotate(Rotate::Cw90)]).unwrap();
+        assert!(close(final_crop_to_source(&turned, &base, 0.25, 0.75), (0.75, 0.75)));
+        // Off the centre, the straighten moves the point.
+        let off = final_crop_to_source(&straight, &base, 0.9, 0.5);
+        assert!(!close(off, (0.9, 0.5)), "{off:?}");
+    }
+
     /// WI-14b first step, the status half of
     /// `raw_default_export_succeeds_and_status_says_exif_not_carried`: a RAW
     /// export that keeps metadata says camera EXIF is not carried. A JPEG
@@ -14377,6 +14524,43 @@ mod tests {
         assert_eq!(
             export_note(true, MetadataChoice::Strip),
             kept_note(MetadataChoice::Strip)
+        );
+
+        // The lightbox status line itself, for a RAW exported with Keep.
+        let mut g = one_photo(HeldRecord::new(v3_record([Op::Exposure(0.5)])));
+        g.config.entries[0].path = "IMG_0001.CR3".into();
+        let _ = g.open(0);
+        let serial = g.lightbox.as_ref().unwrap().serial;
+        let _ = g.update(Message::ExportedReported(
+            serial,
+            Ok(ExportedFile::confirmed("IMG_0001-fotella.jpg".into())),
+            MetadataChoice::Keep,
+        ));
+        let status = g.lightbox.as_ref().unwrap().status.clone();
+        assert!(status.ends_with(RAW_EXIF_NOT_CARRIED), "{status}");
+
+        // The album line counts the RAW photos that carried no EXIF.
+        let _ = g.update(Message::AlbumDone(
+            Batch::Album,
+            vec![
+                AlbumResult {
+                    photo: "IMG_0001.CR3".into(),
+                    metadata: MetadataChoice::Keep,
+                    outcome: Ok("IMG_0001-fotella.jpg".into()),
+                    durability: Durability::Confirmed,
+                },
+                AlbumResult {
+                    photo: "b.jpg".into(),
+                    metadata: MetadataChoice::Keep,
+                    outcome: Ok("b-fotella.jpg".into()),
+                    durability: Durability::Confirmed,
+                },
+            ],
+        ));
+        assert!(
+            g.album_status.contains("1 RAW with camera EXIF not carried"),
+            "{}",
+            g.album_status
         );
     }
 
