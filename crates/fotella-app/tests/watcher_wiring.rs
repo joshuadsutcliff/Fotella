@@ -241,7 +241,19 @@ fn unmount_marks_offline_remount_rescans() {
     // The volume goes away: its folder leaves the parent the watcher searches.
     let away = lib.root.join("unmounted");
     std::fs::create_dir_all(&away).unwrap();
-    std::fs::rename(lib.root.join("volume"), away.join("volume")).unwrap();
+    let moved = std::fs::rename(lib.root.join("volume"), away.join("volume"));
+    if cfg!(windows) {
+        // Windows refuses to rename a folder while a handle is open below it,
+        // and the watcher holds one on the root (os error 5). The rename
+        // cannot stand in for an unmount there, so the case ends at that
+        // refusal. A real removable-volume unmount on Windows is not covered.
+        let err = moved.expect_err("Windows renamed a watched folder's parent");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
+        println!("NOT RUN unmount_marks_offline_remount_rescans on Windows: rename refused");
+        lib.cleanup();
+        return;
+    }
+    moved.unwrap();
     let snapshot = lib.within(
         ROOT_WITHIN,
         |s| lib.ui.watch_stats().offline == 1 && s.roots[0].status != LibraryRootStatus::Available,

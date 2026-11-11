@@ -183,7 +183,12 @@ pub fn migrate_state_file(
         );
         // A temporary file a killed run left behind is replaced.
         std::fs::copy(old, &tmp)?;
-        std::fs::File::open(&tmp)?.sync_all()?;
+        // A write handle: Windows FlushFileBuffers refuses a read-only one
+        // with os error 5, which failed every migration there.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&tmp)?
+            .sync_all()?;
         seam(MigrationStep::Copied)?;
         if file_hash(&tmp)? != file_hash(old)? {
             let _ = std::fs::remove_file(&tmp);

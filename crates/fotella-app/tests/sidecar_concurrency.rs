@@ -125,6 +125,8 @@ fn star_and_edit_interleaved_both_survive() {
     assert_eq!(m.star, Some(last.is_multiple_of(2)));
     assert!(dir.join(format!("{FOTELLA_SIDECAR}.lock")).exists());
     std::fs::remove_dir_all(&dir).unwrap();
+    // Close the index first: Windows refuses to delete an open file.
+    drop(meta);
     std::fs::remove_dir_all(&index_dir).unwrap();
 }
 
@@ -297,6 +299,8 @@ fn lock_timeout_returns_folder_busy_and_writes_nothing() {
     sidecar::try_with_file_lock(&target, |_| ()).unwrap();
     assert!(lock_path.exists(), "the lock file persists after a guard drops");
     std::fs::remove_dir_all(&dir).unwrap();
+    // Close the index first: Windows refuses to delete an open file.
+    drop(meta);
     std::fs::remove_dir_all(&index_dir).unwrap();
 }
 
