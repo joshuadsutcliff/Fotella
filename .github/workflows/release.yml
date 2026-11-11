@@ -4,7 +4,7 @@
 # runner: the 2026-11-01 "LAN verification of record" decision ruled hosted minutes
 # out, and the open-decision rulings confirm it (J1, Fable 24, Astra 24). Builds and
 # smoke tests run on the LAN hosts (sigmamini, sigmagamehostvm, plex) by dispatching
-# the host scripts. This file carries no `runs-on` build job; it documents the
+# the host scripts. This file carries no `runs-on` build job. It documents the
 # dispatch contract and runs a guard that fails if anyone adds a hosted build step.
 #
 # LAN build authority and the host provisioning it needs (a scrubbed-PATH clean
@@ -35,25 +35,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Assert no hosted build and print the LAN dispatch contract
+      - name: Validate the release workflow contract
         shell: bash
-        run: |
-          set -u
-          echo "Fotella 1.0 release artifacts build on the LAN hosts, never on a hosted runner."
-          echo "  macOS  -> sigmamini          : Fotella-1.0.0-macos-arm64.dmg"
-          echo "  Windows-> sigmagamehostvm     : Fotella-1.0.0-windows-x86_64.msi"
-          echo "  Linux  -> plex                : Fotella-1.0.0-linux-x86_64.AppImage + fotella_1.0.0_amd64.deb"
-          echo ""
-          echo "Per host, build then verify (clean account, scrubbed PATH):"
-          echo "  bash scripts/build-app.sh --release"
-          echo "  bash scripts/release-artifact-smoke.sh --os <macos|linux-appimage|linux-deb> \\"
-          echo "    --artifact <path> --expected-sha256 <hex> --raw-corpus <dir> --out-dir <dir>"
-          echo "  (Windows: powershell -ExecutionPolicy Bypass -File scripts/release-artifact-smoke.ps1 ...)"
-          echo ""
-          # Refuse to let this workflow grow a hosted build step. cargo, rustc and a
-          # release build invocation have no place in this file.
-          if grep -Eiq 'cargo (build|test)|rustup|release-artifacts|build-app\.sh --release' "$GITHUB_WORKFLOW_REF" 2>/dev/null; then
-            echo "error: release.yml must not build on a hosted runner." >&2
-            exit 1
-          fi
-          echo "contract-guard: PASS (no hosted build in release.yml)"
+        run: ruby .github/scripts/release-workflow-guard.rb "$GITHUB_WORKSPACE/.github/workflows/release.yml"

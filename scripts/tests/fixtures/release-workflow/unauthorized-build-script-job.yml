@@ -1,0 +1,28 @@
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: "Reason for this dispatch."
+        required: false
+        default: "manual release dispatch"
+
+permissions:
+  contents: read
+
+jobs:
+  contract-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Validate the release workflow contract
+        shell: bash
+        run: ruby .github/scripts/release-workflow-guard.rb "$GITHUB_WORKSPACE/.github/workflows/release.yml"
+  build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Build release artifacts
+        run: bash scripts/build-app.sh --release
