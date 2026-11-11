@@ -26,6 +26,42 @@ use fotella_catalog::{
 
 use crate::metadata::SidecarMetadata;
 
+/// File name of the album book (see `albums.rs`).
+pub const ALBUM_BOOK_NAME: &str = "fotella-albums.ini";
+
+/// The settings directory that holds the album book and the roots file, set
+/// once at startup. `None` means they stay beside the index, which is the case
+/// under an explicit `--index` and in every test that builds a library.
+static SETTINGS_SCOPE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Name the directory the album book and the roots file live in. Called once
+/// by `main` when no `--index` was given. A second call keeps the first value.
+pub fn set_settings_scope(dir: PathBuf) {
+    let _ = SETTINGS_SCOPE.set(dir);
+}
+
+/// The directory of the album book and the roots file for the library whose
+/// index is `db_path`.
+pub fn settings_scope_dir(db_path: &Path) -> PathBuf {
+    match SETTINGS_SCOPE.get() {
+        Some(dir) => dir.clone(),
+        None => match db_path.parent() {
+            Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+            _ => PathBuf::new(),
+        },
+    }
+}
+
+/// Where the album book of the library at `db_path` lives.
+pub fn album_book_path(db_path: &Path) -> PathBuf {
+    settings_scope_dir(db_path).join(ALBUM_BOOK_NAME)
+}
+
+/// Where the roots file of the library at `db_path` lives.
+pub fn roots_file_path(db_path: &Path) -> PathBuf {
+    settings_scope_dir(db_path).join(fotella_catalog::LIBRARY_FILE_NAME)
+}
+
 /// The persisted set of roots and the application store over one database.
 pub struct AppLibrary {
     db_path: PathBuf,
@@ -86,8 +122,8 @@ impl AppScanHandle {
     ) -> Result<(LibraryScanReport, Vec<(PathBuf, String)>), LibraryError> {
         let report = self.handle.join()?;
         let index = CatalogIndex::open(&self.db_path)?;
-        let store = SidecarMetadata::new(index, None)
-            .with_album_book(self.db_path.with_file_name("fotella-albums.ini"));
+        let store =
+            SidecarMetadata::new(index, None).with_album_book(album_book_path(&self.db_path));
         let paths = store
             .with_index(|index| {
                 index.query(&Query {
@@ -123,9 +159,8 @@ impl AppLibrary {
     ) -> Result<AppLibrary, LibraryError> {
         let db_path = db_path.as_ref().to_path_buf();
         let index = CatalogIndex::open(&db_path)?;
-        let library = Library::beside(&db_path)?;
-        let store = SidecarMetadata::new(index, None)
-            .with_album_book(db_path.with_file_name("fotella-albums.ini"));
+        let library = Library::open(roots_file_path(&db_path))?;
+        let store = SidecarMetadata::new(index, None).with_album_book(album_book_path(&db_path));
         Ok(AppLibrary {
             db_path,
             library,

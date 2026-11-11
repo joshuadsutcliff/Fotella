@@ -685,9 +685,7 @@ impl LibraryController {
         } else if let Some(status) = &state.load_failure {
             roots.push(LibraryRootView {
                 id: String::new(),
-                path: self
-                    .db_path
-                    .with_file_name(fotella_catalog::LIBRARY_FILE_NAME),
+                path: crate::library::roots_file_path(&self.db_path),
                 status: status.clone(),
                 folders: Vec::new(),
                 unreadable: Vec::new(),
@@ -880,9 +878,14 @@ fn importer(db_path: &Path, journal_dir: &Path) -> Result<Importer, String> {
         CatalogIndex::open(db_path).map_err(|error| error.to_string())?,
         None,
     )
-    .with_album_book(db_path.with_file_name("fotella-albums.ini"));
+    .with_album_book(crate::library::album_book_path(db_path));
     let index = CatalogIndex::open(db_path).map_err(|error| error.to_string())?;
-    Ok(Importer::new(journal, metadata, index, db_path))
+    // The importer reads the roots file beside the path it is given for the
+    // library database, so it gets a name in the roots directory. It opens
+    // nothing else at that path.
+    let roots_beside =
+        crate::library::settings_scope_dir(db_path).join(db_path.file_name().unwrap_or_default());
+    Ok(Importer::new(journal, metadata, index, roots_beside))
 }
 
 /// Walk one camera folder with the bounded walk. An unreadable descendant is

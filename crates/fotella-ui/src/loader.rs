@@ -238,6 +238,20 @@ pub struct Pipeline {
     edits: Option<Arc<dyn EditStore>>,
     max_edge: u32,
     tx: UnboundedSender<Loaded>,
+    /// Starts one named thread. The real one is `std::thread::Builder`; a test
+    /// swaps in one that fails.
+    spawn: Spawner,
+}
+
+type Spawner = Arc<dyn Fn(String, Box<dyn FnOnce() + Send>) -> std::io::Result<()> + Send + Sync>;
+
+fn os_spawner() -> Spawner {
+    Arc::new(|name, job| {
+        std::thread::Builder::new()
+            .name(name)
+            .spawn(job)
+            .map(|_| ())
+    })
 }
 
 /// Loads one whole photo with its saved edits applied, as a grid thumbnail is
@@ -281,6 +295,29 @@ impl Pipeline {
         governor: Option<MemoryGovernor>,
         tx: UnboundedSender<Loaded>,
     ) -> Pipeline {
+        Self::with_spawner(
+            paths,
+            loader,
+            edits,
+            max_edge,
+            workers,
+            governor,
+            tx,
+            os_spawner(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn with_spawner(
+        paths: Arc<[PathBuf]>,
+        loader: Arc<dyn Loader>,
+        edits: Option<Arc<dyn EditStore>>,
+        max_edge: u32,
+        workers: usize,
+        governor: Option<MemoryGovernor>,
+        tx: UnboundedSender<Loaded>,
+        spawn: Spawner,
+    ) -> Pipeline {
         let rendered = Arc::new(RenderedCache {
             governor: governor.clone(),
             entries: Mutex::new(Vec::new()),
@@ -308,6 +345,7 @@ impl Pipeline {
             edits,
             max_edge,
             tx,
+            spawn,
         };
         p.set_workers(workers);
         p
@@ -315,7 +353,9 @@ impl Pipeline {
 
     /// Run `n` decode threads, at least one. Growing spawns threads at once;
     /// shrinking lets each surplus thread finish the decode it is on and exit,
-    /// so nothing queued is lost.
+    /// so nothing queued is lost. A thread the system refuses to start is
+    /// reported and skipped: the pool keeps the threads it has and runs with
+    /// fewer than asked. [`Pipeline::workers`] shows the gap.
     pub fn set_workers(&self, n: usize) {
         let mut q = self.shared.queue.lock().unwrap();
         q.target = n.max(1);
@@ -328,10 +368,16 @@ impl Pipeline {
                 self.tx.clone(),
             );
             let max_edge = self.max_edge;
-            std::thread::Builder::new()
-                .name(format!("gf-load-{}", q.spawned))
-                .spawn(move || work(&shared, &paths, &*loader, edits.as_deref(), max_edge, &tx))
-                .expect("spawn loader thread");
+            let name = format!("fotella-load-{}", q.spawned);
+            let job: Box<dyn FnOnce() + Send> =
+                Box::new(move || work(&shared, &paths, &*loader, edits.as_deref(), max_edge, &tx));
+            if let Err(error) = (self.spawn)(name.clone(), job) {
+                eprintln!(
+                    "loader: cannot start {name}: {error}; running with {} of {} decode threads",
+                    q.alive, q.target
+                );
+                break;
+            }
             q.alive += 1;
             q.spawned += 1;
         }
@@ -550,6 +596,38 @@ mod tests {
 
     fn collect(rx: &mut mpsc::UnboundedReceiver<Loaded>, n: usize) -> Vec<Loaded> {
         iced::futures::executor::block_on(async { rx.take(n).collect::<Vec<_>>().await })
+    }
+
+    #[test]
+    fn loader_survives_a_failed_worker_spawn() {
+        // The system lets the first thread start and refuses the rest.
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let names = Arc::new(Mutex::new(Vec::<String>::new()));
+        let spawner: Spawner = {
+            let (started, names) = (started.clone(), names.clone());
+            Arc::new(move |name, job| {
+                if started.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 1 {
+                    return Err(std::io::Error::other("no more threads"));
+                }
+                names.lock().unwrap().push(name.clone());
+                std::thread::Builder::new()
+                    .name(name)
+                    .spawn(job)
+                    .map(|_| ())
+            })
+        };
+        let (tx, mut rx) = mpsc::unbounded();
+        let p = Pipeline::with_spawner(paths(6), Arc::new(Fake), None, 8, 4, None, tx, spawner);
+        // It did not panic, it asked for four, and it runs one.
+        assert_eq!(p.workers(), (4, 1));
+        assert_eq!(*names.lock().unwrap(), ["fotella-load-0"]);
+        // The one thread still answers every request.
+        let items: Vec<usize> = (0..6).collect();
+        p.request(&items, 0..6);
+        assert_eq!(collect(&mut rx, 6).len(), 6);
+        // Asking again does not panic or loop.
+        p.set_workers(4);
+        assert_eq!(p.workers(), (4, 1));
     }
 
     #[test]

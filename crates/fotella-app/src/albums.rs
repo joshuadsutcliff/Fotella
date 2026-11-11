@@ -2,7 +2,8 @@
 //!
 //! A photo's album membership lives in its folder sidecar (`albums` key). The
 //! title and description of an album are not per photo, so they live in one
-//! authoritative file, `fotella-albums.ini`, beside the catalog database. The
+//! authoritative file, `fotella-albums.ini`, in the settings directory (beside the
+//! catalog database under `--index`). The
 //! format is the lossless INI the folder sidecar uses: one section
 //! `[fotella.album:<token>]` per album with the keys `title` and
 //! `description`, text-escaped as the sidecar's `caption` is. Unknown sections
