@@ -160,6 +160,9 @@ impl Gallery {
         if let Some(d) = &self.album_dialog {
             layers = layers.push(self.album_panel(d));
         }
+        if let Some(r) = &self.rename {
+            layers = layers.push(self.rename_panel(r));
+        }
         if self.shortcuts {
             layers = layers.push(self.shortcuts_window());
         }

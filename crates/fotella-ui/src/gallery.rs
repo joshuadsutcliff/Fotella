@@ -104,6 +104,10 @@ mod index_notice;
 pub use index_notice::IndexNotice;
 mod meta;
 mod properties;
+mod rename;
+pub use rename::{
+    base_name as rename_base, check_photo_name, fixed_extension as rename_extension, NAME_MAX_BYTES,
+};
 mod settings_panel;
 mod shell;
 mod slideshow;
@@ -3131,6 +3135,16 @@ enum Message {
     AlbumSave,
     /// The album dialog's Cancel.
     AlbumCancel,
+    /// F2 or File > Rename...: open the rename field on the one target photo.
+    RenameOpen,
+    /// The rename field changed.
+    RenameInput(String),
+    /// Enter, the Rename button, or a click outside the field.
+    RenameCommit,
+    /// Esc or the Cancel button: close the field unwritten.
+    RenameCancel,
+    /// A press on the rename card itself, which is not a press outside it.
+    RenameKeep,
     /// Add (`true`) or remove the selection for the selected album.
     AlbumMembership(bool),
     /// Expand or collapse one of the left panel's collections.
@@ -3329,6 +3343,10 @@ struct Gallery {
     found: Option<std::collections::HashSet<PathBuf>>,
     /// The New Album or Album Title and Description dialog, while open.
     album_dialog: Option<albums::AlbumDialog>,
+    /// The rename field, while open (WI-22).
+    rename: Option<rename::RenameField>,
+    /// The last library action was a rename, so Undo says why it has nothing.
+    renamed_last: bool,
     /// Per photo: its display rank, the order the grid shows it in. It
     /// starts as the entry index and moves only within the photo's folder.
     rank: Vec<usize>,
@@ -3618,6 +3636,8 @@ impl Gallery {
             albums: Vec::new(),
             found: None,
             album_dialog: None,
+            rename: None,
+            renamed_last: false,
             rank: (0..n).collect(),
             shown: Vec::new(),
             sections: Vec::new(),
@@ -3841,6 +3861,7 @@ impl Gallery {
             || self.props.is_some()
             || self.confirm_trash.is_some()
             || self.album_dialog.is_some()
+            || self.rename.is_some()
             || self.meta_open.is_some()
             || self.print.is_some()
             || self.collage.is_some()
@@ -5084,6 +5105,13 @@ impl Gallery {
                         self.confirm_trash = None;
                     }
                     Task::none()
+                } else if self.rename.is_some() {
+                    // The rename field is modal: Escape closes it unwritten and
+                    // no library key acts behind it. Enter is the field's own.
+                    if key == Key::Named(Named::Escape) {
+                        self.rename = None;
+                    }
+                    Task::none()
                 } else if self.album_dialog.is_some() && self.menu.is_none() {
                     // The album dialog is modal: Escape closes it unwritten.
                     if key == Key::Named(Named::Escape) {
@@ -6000,6 +6028,20 @@ impl Gallery {
                 self.album_dialog = None;
                 Task::none()
             }
+            Message::RenameOpen => self.start_rename(),
+            Message::RenameInput(t) => {
+                if let Some(f) = self.rename.as_mut() {
+                    f.base = t;
+                    f.error = None;
+                }
+                Task::none()
+            }
+            Message::RenameCommit => self.commit_rename(),
+            Message::RenameCancel => {
+                self.rename = None;
+                Task::none()
+            }
+            Message::RenameKeep => Task::none(),
             Message::AlbumMembership(add) => {
                 self.album_membership(add);
                 Task::none()
@@ -6442,6 +6484,7 @@ impl Gallery {
     /// and read its stack for the library's undo, redo and rotate.
     fn focus(&mut self, i: usize) {
         self.selected = Some(i);
+        self.renamed_last = false;
         self.ensure_meta(i);
         let stack = self.config.edits.load(&self.config.entries[i].path);
         if let Ok(s) = &stack {
@@ -8251,7 +8294,11 @@ impl Gallery {
             _ => return (Err(none), Err(none)),
         };
         (
-            undo.then_some(()).ok_or("Nothing to undo"),
+            undo.then_some(()).ok_or(if self.renamed_last {
+                rename::RENAME_NO_UNDO
+            } else {
+                "Nothing to undo"
+            }),
             redo.then_some(()).ok_or("Nothing to redo"),
         )
     }
@@ -17313,6 +17360,20 @@ mod tests {
             self.transfer("copy", photo, folder)
         }
 
+        fn rename_photo(&self, photo: &std::path::Path, base: &str) -> Result<PathBuf, String> {
+            let old = photo.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if self.refuse.lock().unwrap().as_deref() == Some(old.as_str()) {
+                return Err("a file of that name is already there".into());
+            }
+            let name = super::check_photo_name(&old, base)?;
+            let at = photo.with_file_name(name);
+            self.transfers
+                .lock()
+                .unwrap()
+                .push(("rename", photo.to_path_buf(), at.clone()));
+            Ok(at)
+        }
+
         fn capture_order(&self) -> Result<Option<Vec<PathBuf>>, String> {
             Ok(self.order.lock().unwrap().clone())
         }
@@ -18344,6 +18405,94 @@ mod tests {
         assert!(g.album_dialog.is_none());
         assert!(store.albums.lock().unwrap().is_empty());
         assert!(store.saves.lock().unwrap().is_empty());
+    }
+
+    // ---- WI-22: rename a photo in place ----------------------------------
+
+    #[test]
+    fn rename_f2_opens_the_field_and_enter_renames_through_the_store() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store.clone());
+        g.focus(0);
+        let (_, on, _) = g.command(commands::Cmd::Rename);
+        assert!(matches!(on, Some(Message::RenameOpen)));
+        let _ = g.update(press(Key::Named(Named::F2), false));
+        let f = g.rename.as_ref().expect("F2 opens the field");
+        assert_eq!((f.base.as_str(), f.ext.as_str()), ("a1", ".jpg"));
+        let _ = g.update(Message::RenameInput("beach".into()));
+        let _ = g.update(Message::RenameCommit);
+        assert!(g.rename.is_none());
+        let at = PathBuf::from("/lib/A/beach.jpg");
+        assert_eq!(g.config.entries[0].path, at);
+        assert_eq!(g.config.entries[0].caption, "beach.jpg");
+        assert_eq!(g.pipeline.path(0), Some(at.clone()));
+        assert_eq!(section_of(&g, 0), vec![0, 1], "it stays in its folder");
+        assert_eq!(g.status, "Renamed a1.jpg to beach.jpg");
+        let t = store.transfers.lock().unwrap().clone();
+        assert_eq!(t, vec![("rename", PathBuf::from("/lib/A/a1.jpg"), at)]);
+        // No undo for a rename: Undo says so rather than staying silent.
+        let (_, on, why) = g.command(commands::Cmd::Undo);
+        assert!(on.is_none());
+        assert_eq!(why, rename::RENAME_NO_UNDO);
+    }
+
+    #[test]
+    fn rename_invalid_name_keeps_the_field_and_writes_nothing() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store.clone());
+        g.focus(0);
+        let _ = g.update(Message::RenameOpen);
+        for bad in ["", "a/b", ".x", "CON", "a1"] {
+            let _ = g.update(Message::RenameInput(bad.into()));
+            let _ = g.update(Message::RenameCommit);
+            let f = g.rename.as_ref().expect("the field stays open");
+            assert!(f.error.is_some(), "{bad:?}");
+        }
+        assert!(store.transfers.lock().unwrap().is_empty());
+        assert_eq!(g.config.entries[0].path, PathBuf::from("/lib/A/a1.jpg"));
+    }
+
+    #[test]
+    fn rename_field_is_modal_and_escape_cancels() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store.clone());
+        g.focus(0);
+        let _ = g.update(Message::RenameOpen);
+        let _ = g.update(Message::RenameInput("other".into()));
+        let _ = g.update(press(Key::Named(Named::Delete), false));
+        assert!(g.confirm_trash.is_none(), "no library key acts behind it");
+        assert!(g.rename.is_some());
+        let _ = g.update(press(Key::Named(Named::Escape), false));
+        assert!(g.rename.is_none());
+        assert!(store.transfers.lock().unwrap().is_empty());
+        assert_eq!(g.config.entries[0].path, PathBuf::from("/lib/A/a1.jpg"));
+    }
+
+    #[test]
+    fn rename_store_refusal_stays_in_the_field() {
+        let store = Arc::new(MemMeta::default());
+        *store.refuse.lock().unwrap() = Some("a1.jpg".into());
+        let mut g = meta_gallery(store.clone());
+        g.focus(0);
+        let _ = g.update(Message::RenameOpen);
+        let _ = g.update(Message::RenameInput("b".into()));
+        let _ = g.update(Message::RenameCommit);
+        let f = g.rename.as_ref().expect("the field stays open");
+        assert_eq!(f.error.as_deref(), Some("a file of that name is already there"));
+        assert_eq!(g.config.entries[0].path, PathBuf::from("/lib/A/a1.jpg"));
+    }
+
+    #[test]
+    fn rename_is_off_for_several_photos_and_in_the_edit_screen() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store);
+        g.focus(0);
+        g.selection = vec![0, 1];
+        let (_, on, why) = g.command(commands::Cmd::Rename);
+        assert!(on.is_none());
+        assert_eq!(why, "Rename one photo at a time");
+        let _ = g.update(Message::RenameOpen);
+        assert!(g.rename.is_none());
     }
 
     // ---- P6A-I3: output jobs --------------------------------------------

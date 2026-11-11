@@ -189,6 +189,14 @@ pub trait MetadataStore: Send + Sync + 'static {
     fn move_photo(&self, _photo: &Path, _folder: &Path) -> Result<PathBuf, String> {
         Err("moving photos is not supported in this session".to_string())
     }
+    /// Rename the photo in its folder (WI-22). `base` is the new base name;
+    /// the extension stays. The store checks the name with
+    /// [`crate::gallery::check_photo_name`], refuses a name another file in
+    /// the folder holds in any case, and moves the file, its sidecar records
+    /// and its index row through the journaled move. Returns the new path.
+    fn rename_photo(&self, _photo: &Path, _base: &str) -> Result<PathBuf, String> {
+        Err("renaming photos is not supported in this session".to_string())
+    }
     /// Copy the photo into `folder` under the same file name. The copy carries
     /// the photo's metadata and edit sections, not its undo and redo history,
     /// and gets its own index row. A collision at the destination or the

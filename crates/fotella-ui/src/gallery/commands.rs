@@ -194,7 +194,7 @@ pub(super) const COMMANDS: [Command; 27] = [
         Cmd::Rename,
         "Rename...",
         &[plain(KeyName::F2)],
-        false,
+        true,
         "File",
     ),
     row(Cmd::Save, "Save", &[cmd("s")], false, "File"),
@@ -450,7 +450,13 @@ impl Gallery {
                     .then(|| Message::TrashAsk(targets.clone()));
                 (counted(label, targets.len()), on, why)
             }
-            Cmd::Rename => off("Renaming photos is not built yet"),
+            // One photo, in the library. The field edits its base name.
+            Cmd::Rename => {
+                match super::rename::rename_refusal(in_edit, self.targets().len()) {
+                    None => (label, Some(Message::RenameOpen), ""),
+                    Some(why) => off(why),
+                }
+            }
             Cmd::Save => off("Edits save themselves to the sidecar as you make them"),
             // The modal prints the focused photo, or every selected one.
             Cmd::Print => {
