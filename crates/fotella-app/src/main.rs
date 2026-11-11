@@ -462,9 +462,9 @@ fn main() -> Result<()> {
     let entries = initial.entries.as_ref().clone();
     let folders = initial.folders.as_ref().clone();
 
-    // The legacy courtesy file name stays None: the real name is a retired
-    // spelling the records cannot confirm (contract section 3 of the Phase 2
-    // authority and migration document).
+    // WI-17: Picasa courtesy seeding is on. The store reads `.picasa.ini`,
+    // then `Picasa.ini`, beside each folder and seeds absent fields once.
+    // It never writes either file.
     // A parked library (an index that is newer or could not be rebuilt) gets
     // no metadata store, so this never opens a refused index. After an
     // in-window Rebuild the store stays off until the next launch.
@@ -474,7 +474,7 @@ fn main() -> Result<()> {
             Some(_) => match CatalogIndex::open(&index_path) {
                 // The album titles live beside the index database, in one file.
                 Ok(meta_index) => Arc::new(
-                    metadata::SidecarMetadata::new(meta_index, None)
+                    metadata::SidecarMetadata::production(meta_index)
                         .with_album_book(library::album_book_path(&index_path))
                         .with_move_journal(move_journal.clone()),
                 ),

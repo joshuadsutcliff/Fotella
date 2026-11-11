@@ -128,7 +128,7 @@ impl AppScanHandle {
         let report = self.handle.join()?;
         let index = CatalogIndex::open(&self.db_path)?;
         let store =
-            SidecarMetadata::new(index, None).with_album_book(album_book_path(&self.db_path));
+            SidecarMetadata::production(index).with_album_book(album_book_path(&self.db_path));
         let paths = store
             .with_index(|index| {
                 index.query(&Query {
@@ -165,7 +165,7 @@ impl AppLibrary {
         let db_path = db_path.as_ref().to_path_buf();
         let index = CatalogIndex::open(&db_path)?;
         let library = Library::open(roots_file_path(&db_path))?;
-        let store = SidecarMetadata::new(index, None).with_album_book(album_book_path(&db_path));
+        let store = SidecarMetadata::production(index).with_album_book(album_book_path(&db_path));
         Ok(AppLibrary {
             db_path,
             library,
