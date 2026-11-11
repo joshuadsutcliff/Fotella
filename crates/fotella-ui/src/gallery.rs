@@ -220,6 +220,12 @@ const EFFECTS: [(&str, Effect); 12] = [
 ];
 
 /// The Tint effect's colour choices, the legacy app's sepia brown first.
+/// WI-14b first step: what the status line adds after a RAW export that
+/// keeps metadata. The export embeds the sRGB profile and carries no camera
+/// EXIF, caption, keywords or capture date.
+pub const RAW_EXIF_NOT_CARRIED: &str =
+    ", colour profile kept, camera EXIF is not carried from RAW";
+
 /// WI-15: the one status note when a version 1 photo moves to version 3
 /// because an edit combined Straighten and Crop.
 const PROMOTED_NOTE: &str = "This photo now uses the newer edit engine";
@@ -5655,11 +5661,12 @@ impl Gallery {
                     return Task::none();
                 };
                 lb.exporting = false;
+                let raw = is_raw_photo(&self.config.entries[lb.index].path);
                 lb.status = match r {
                     Ok(f) => format!(
                         "Exported to {}{}{}",
                         f.path.display(),
-                        kept_note(metadata),
+                        export_note(raw, metadata),
                         durability_note(&f.durability)
                     ),
                     Err(e) => format!("Export failed: {e}"),
@@ -9680,6 +9687,23 @@ fn turn(
 
 /// What an export did to the metadata, for the status line. Stripping drops
 /// EXIF, XMP and IPTC but the ICC profile is always kept.
+/// Whether `path` is a camera RAW, by the classifier the decoders use.
+fn is_raw_photo(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .and_then(fotella_image::decode_capability_for_extension)
+        == Some(fotella_image::DecodeCapability::RawWorker)
+}
+
+/// The status note after one export. A RAW that keeps metadata exports with
+/// the sRGB profile and no camera EXIF (WI-14b), and the note says so.
+fn export_note(raw: bool, metadata: MetadataChoice) -> &'static str {
+    match (raw, metadata) {
+        (true, MetadataChoice::Keep) => RAW_EXIF_NOT_CARRIED,
+        _ => kept_note(metadata),
+    }
+}
+
 fn kept_note(metadata: MetadataChoice) -> &'static str {
     match metadata {
         MetadataChoice::Keep => "",
@@ -14332,6 +14356,27 @@ mod tests {
             lb.v3().and_then(|f| f.get(OpKind::Rotate)),
             Some(Op::Rotate(Rotate::Cw180)),
             "the turn did not survive the restart"
+        );
+    }
+
+    /// WI-14b first step, the status half of
+    /// `raw_default_export_succeeds_and_status_says_exif_not_carried`: a RAW
+    /// export that keeps metadata says camera EXIF is not carried. A JPEG
+    /// keeps the old notes.
+    #[test]
+    fn raw_export_status_says_exif_not_carried() {
+        let raw = std::path::Path::new("/album/IMG_0001.CR3");
+        let jpeg = std::path::Path::new("/album/IMG_0002.jpg");
+        assert!(is_raw_photo(raw) && !is_raw_photo(jpeg));
+        assert_eq!(
+            export_note(is_raw_photo(raw), MetadataChoice::Keep),
+            RAW_EXIF_NOT_CARRIED
+        );
+        assert!(RAW_EXIF_NOT_CARRIED.contains("camera EXIF is not carried"));
+        assert_eq!(export_note(is_raw_photo(jpeg), MetadataChoice::Keep), "");
+        assert_eq!(
+            export_note(true, MetadataChoice::Strip),
+            kept_note(MetadataChoice::Strip)
         );
     }
 

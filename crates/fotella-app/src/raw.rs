@@ -896,42 +896,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&work);
     }
 
-    /// A RAW export that keeps metadata is refused with the typed reason, before
-    /// any worker decode, and writes nothing. The refusal comes before the file
-    /// is read, so a stand-in `.cr2` exercises the same path the fixture would.
+    /// WI-14b first step (`raw_default_export_succeeds_and_status_says_exif_not_carried`,
+    /// the export half; the status half is in `fotella-ui`'s gallery tests).
+    /// A RAW export with the default `Keep` succeeds, embeds an ICC profile
+    /// and carries no camera EXIF.
     #[test]
-    fn a_raw_export_keeping_metadata_is_refused_with_its_reason() {
-        use crate::edits::RawExportRefusal;
+    fn raw_default_export_succeeds_and_status_says_exif_not_carried() {
         let _serial = serial();
-        let album = tempdir("keep-album");
-        let photo = album.join("stand-in.cr2");
-        std::fs::write(&photo, b"not decoded: the refusal precedes any read").unwrap();
+        let (album, work, photo, worker) = import_fixture("keep");
         let governor = fotella_core::PerformanceSettings::default()
             .memory_governor()
             .unwrap();
-        let raw = Arc::new(RawSources::new(worker_path(), governor.clone()));
+        let raw = Arc::new(RawSources::new(worker, governor.clone()));
         let edits = SidecarEdits::with_governor(governor).with_raw(raw);
-        let before = fotella_image::raw::last_decode_run();
-        let err = edits
+        let out = edits
             .export_saved(&photo, MetadataChoice::Keep)
-            .unwrap_err();
-        assert!(
-            err.contains(&RawExportRefusal::KeepMetadata.to_string()),
-            "the refusal names its reason: {err}"
+            .unwrap_or_else(|e| panic!("the default RAW export failed: {e}"));
+        let bytes = std::fs::read(&out).unwrap();
+        let has = |marker: &[u8]| bytes.windows(marker.len()).any(|w| w == marker);
+        println!(
+            "RAW_EXPORT keep: {} ({} bytes) icc={} exif={}",
+            out.display(),
+            bytes.len(),
+            has(b"ICC_PROFILE"),
+            has(b"Exif\0\0")
         );
-        assert!(
-            err.contains("not exported, so no metadata is lost"),
-            "{err}"
-        );
-        assert_eq!(
-            fotella_image::raw::last_decode_run(),
-            before,
-            "a refused export decodes nothing"
-        );
-        assert!(
-            !album.join(fotella_export::EXPORT_DIR_NAME).exists(),
-            "a refused export writes nothing"
-        );
+        assert!(has(b"ICC_PROFILE"), "the export embeds no colour profile");
+        assert!(!has(b"Exif\0\0"), "the export carries camera EXIF");
+        let decoded = fotella_image::decode_file(&out).unwrap();
+        assert!(decoded.width > 0 && decoded.height > 0);
         let _ = std::fs::remove_dir_all(&album);
+        let _ = std::fs::remove_dir_all(&work);
     }
 }
