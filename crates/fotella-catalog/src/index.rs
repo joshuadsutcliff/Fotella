@@ -1189,9 +1189,27 @@ pub fn integrity_check_file(path: &Path) -> Result<String> {
 /// percent-encoded, and so are spaces and every non-ASCII byte.
 fn immutable_uri(path: &Path) -> String {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let text = absolute.to_string_lossy().replace('\\', "/");
+    uri_for_path_text(&absolute.to_string_lossy())
+}
+
+/// The URI text for an absolute path. A Windows verbatim prefix (`\\?\C:\`,
+/// `\\?\UNC\server\share\`), which `canonicalize` returns, is dropped first:
+/// left in, its `?` became the URI authority and SQLite refused the file.
+/// A UNC path keeps an empty authority (`file:////server/share/...`).
+fn uri_for_path_text(text: &str) -> String {
+    let text = text.replace('\\', "/");
+    let text = if let Some(rest) = text.strip_prefix("//?/UNC/") {
+        format!("//{rest}")
+    } else if let Some(rest) = text.strip_prefix("//?/") {
+        rest.to_string()
+    } else {
+        text
+    };
     let mut uri = String::from("file:");
-    if !text.starts_with('/') {
+    if text.starts_with("//") {
+        // A UNC path: an empty authority, then the path.
+        uri.push_str("//");
+    } else if !text.starts_with('/') {
         // A Windows drive path: file:/C:/...
         uri.push('/');
     }
@@ -1777,7 +1795,15 @@ mod tests {
     #[test]
     fn immutable_probe_handles_awkward_paths_and_creates_no_side_files() {
         let dir = TempDir::new("immutable");
-        let sub = dir.0.join("a dir # with ? and %20");
+        // Windows forbids `?` in a file name (os error 123), so the Windows
+        // name drops it. The verbatim prefix still puts a `?` in the path
+        // there, which the URI must not carry into its authority.
+        let name = if cfg!(windows) {
+            "a dir # with and %20"
+        } else {
+            "a dir # with ? and %20"
+        };
+        let sub = dir.0.join(name);
         std::fs::create_dir_all(&sub).unwrap();
         let db = sub.join("library index.sqlite");
         drop(CatalogIndex::open(&db).unwrap());
@@ -1797,6 +1823,30 @@ mod tests {
             vec![std::ffi::OsString::from("library index.sqlite")]
         );
         assert_eq!(std::fs::read(&db).unwrap(), before);
+    }
+
+    #[test]
+    fn uri_drops_the_windows_verbatim_prefix() {
+        assert_eq!(
+            uri_for_path_text(r"\\?\C:\Users\a b\index.sqlite"),
+            "file:/C:/Users/a%20b/index.sqlite?immutable=1"
+        );
+        assert_eq!(
+            uri_for_path_text(r"\\?\UNC\server\share\index.sqlite"),
+            "file:////server/share/index.sqlite?immutable=1"
+        );
+        assert_eq!(
+            uri_for_path_text(r"\\server\share\index.sqlite"),
+            "file:////server/share/index.sqlite?immutable=1"
+        );
+        assert_eq!(
+            uri_for_path_text(r"C:\x\index.sqlite"),
+            "file:/C:/x/index.sqlite?immutable=1"
+        );
+        assert_eq!(
+            uri_for_path_text("/tmp/x?y.sqlite"),
+            "file:/tmp/x%3Fy.sqlite?immutable=1"
+        );
     }
 
     #[test]
