@@ -11,8 +11,10 @@
 //!
 //! Scope of P3-I1:
 //!
-//! - Duplicate detection (`intent -> duplicate`, `staged -> duplicate`) is
-//!   deferred: this engine never records `duplicate`.
+//! - Duplicate detection (WI-16) runs at `intent`: a source whose bytes match a
+//!   library file records `intent -> duplicate` and is never copied. The
+//!   `staged -> duplicate` edge stays unused. A duplicate entry is
+//!   erase-eligible but erase never touches its card copy.
 //! - Library root persistence is P3-I3, so library membership is committed as
 //!   the index row being present for the destination, its path under the
 //!   plan's root directory, and its content hash recorded. Recovery has no
@@ -28,6 +30,8 @@
 //! does: a [`CatalogIndex`] for the upsert and `record_hash`, and the
 //! [`SidecarMetadata`] store for the sidecar publish and the projection.
 
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -716,6 +720,124 @@ pub struct Importer {
     cancel: Arc<AtomicBool>,
 }
 
+/// The library photo whose bytes equal `source`, as `(photo id, path)`.
+///
+/// WI-16 duplicate check, the one the engine runs before it copies. It reads
+/// no file unless the index has a row of the same size. A library row with no
+/// recorded hash is hashed on demand and the hash is kept. The guided import
+/// panel calls this to grey and uncheck the duplicates of a card.
+pub fn find_duplicate(index: &CatalogIndex, source: &Path) -> Result<Option<(i64, PathBuf)>, String> {
+    let size = fs::metadata(source)
+        .map_err(|e| format!("{}: {e}", source.display()))?
+        .len();
+    if !index.has_rows_with_size(size).map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    let hash = hash_file(source).map_err(|e| format!("{}: {e}", source.display()))?;
+    index.find_duplicate_of(size, &hash).map_err(|e| e.to_string())
+}
+
+/// A destination path for `name` in `dir` that nothing occupies.
+///
+/// WI-16: a same-name file with different bytes never collides. The first free
+/// candidate of `name`, `stem-1.ext`, `stem-2.ext` and so on wins. A path in
+/// `taken` (chosen earlier for the same plan) counts as occupied. The
+/// extension keeps its case.
+pub fn unique_destination(dir: &Path, name: &OsStr, taken: &BTreeSet<PathBuf>) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() && !taken.contains(&first) {
+        return first;
+    }
+    let as_path = Path::new(name);
+    let stem = as_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = as_path.extension().map(|e| e.to_string_lossy().into_owned());
+    (1u32..)
+        .map(|n| match &ext {
+            Some(e) => dir.join(format!("{stem}-{n}.{e}")),
+            None => dir.join(format!("{stem}-{n}")),
+        })
+        .find(|p| !p.exists() && !taken.contains(p))
+        .expect("an unbounded counter finds a free name")
+}
+
+/// Expand a destination pattern for one photo's capture date.
+///
+/// WI-16 change 3. `pattern` is a relative folder path with the tokens
+/// `{YYYY}`, `{MM}`, `{DD}`, `{YYYY-MM}` and `{YYYY-MM-DD}`. The default
+/// pattern is [`DEFAULT_DEST_PATTERN`]. `date` is `YYYY-MM-DD`. A pattern that is empty,
+/// absolute, holds `..` or an unknown token is refused with a message.
+pub fn resolve_dest_pattern(pattern: &str, date: &str) -> Result<PathBuf, String> {
+    let parts: Vec<&str> = date.split('-').collect();
+    let ok = parts.len() == 3
+        && parts[0].len() == 4
+        && parts[1].len() == 2
+        && parts[2].len() == 2
+        && parts.iter().all(|p| p.bytes().all(|b| b.is_ascii_digit()));
+    if !ok {
+        return Err(format!("\"{date}\" is not a date; use YYYY-MM-DD"));
+    }
+    let (y, m, d) = (parts[0], parts[1], parts[2]);
+    let mut out = pattern.to_string();
+    for (token, value) in [
+        ("{YYYY-MM-DD}", format!("{y}-{m}-{d}")),
+        ("{YYYY-MM}", format!("{y}-{m}")),
+        ("{YYYY}", y.to_string()),
+        ("{MM}", m.to_string()),
+        ("{DD}", d.to_string()),
+    ] {
+        out = out.replace(token, &value);
+    }
+    if out.contains('{') || out.contains('}') {
+        return Err(format!("the pattern \"{pattern}\" has an unknown token"));
+    }
+    let path = PathBuf::from(&out);
+    let clean = !out.trim().is_empty()
+        && !out.contains('\\')
+        && path.is_relative()
+        && path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !clean {
+        return Err(format!(
+            "the pattern \"{pattern}\" must be a relative folder path with no \"..\""
+        ));
+    }
+    Ok(path)
+}
+
+/// The default destination pattern of the guided import.
+pub const DEFAULT_DEST_PATTERN: &str = "{YYYY}/{YYYY-MM-DD}";
+
+/// Group the checked photos by destination folder.
+///
+/// WI-16 changes 2 and 3 as plain data for the panel. `photos` pairs each
+/// source file with its capture date (`YYYY-MM-DD`) and whether the user
+/// checked it. Unchecked photos are dropped. Each group is one
+/// [`ImportPlan`] worth of sources with the folder `root_dir/<pattern>` they
+/// go to, in first-seen order. Build the plans with `erase_requested` as the
+/// user chose.
+pub fn group_selection_by_destination(
+    photos: &[(PathBuf, String, bool)],
+    root_dir: &Path,
+    pattern: &str,
+) -> Result<Vec<(PathBuf, Vec<PathBuf>)>, String> {
+    let mut groups: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+    for (source, date, checked) in photos {
+        if !checked {
+            continue;
+        }
+        let dir = root_dir.join(resolve_dest_pattern(pattern, date)?);
+        match groups.iter_mut().find(|(d, _)| *d == dir) {
+            Some((_, list)) => list.push(source.clone()),
+            None => groups.push((dir, vec![source.clone()])),
+        }
+    }
+    Ok(groups)
+}
+
 /// A reader that copies everything it reads into `dst` and counts it.
 struct Tee<'a, R: Read> {
     src: R,
@@ -1037,6 +1159,7 @@ impl Importer {
             .journal
             .begin_shoot(plan.root.clone(), plan.erase_requested)?;
         // Every intent is durable before the first byte of any entry.
+        let mut chosen: BTreeSet<PathBuf> = BTreeSet::new();
         for (i, source) in plan.sources.iter().enumerate() {
             let entry = i as u32;
             let st = self
@@ -1048,7 +1171,8 @@ impl Importer {
             let name = source.file_name().ok_or_else(|| {
                 ImportError::Store(format!("{} has no file name", source.display()))
             })?;
-            let destination = plan.dest_dir.join(name);
+            let destination = unique_destination(&plan.dest_dir, name, &chosen);
+            chosen.insert(destination.clone());
             self.store_step(Checkpoint::IntentAppend { entry })?;
             self.journal
                 .add_intent(shoot, entry, identity(&st), destination)?;
@@ -1121,6 +1245,13 @@ impl Importer {
                         .map_or_else(|| fs::remove_file(&staging), Err);
                     if let Err(e) = removed {
                         self.fail_io(shoot, entry, "cannot remove staging file", &e)?;
+                        return Ok(());
+                    }
+                }
+                if !self.cancelled() {
+                    if let Some((photo_id, _)) = self.duplicate_of_source(shoot, entry)? {
+                        self.journal
+                            .advance(shoot, entry, StateDetail::Duplicate { photo_id })?;
                         return Ok(());
                     }
                 }
@@ -1198,6 +1329,17 @@ impl Importer {
             self.catalog(shoot, entry, root_dir)?;
         }
         Ok(())
+    }
+
+    /// The library row that already holds this entry's bytes, if any. A source
+    /// that cannot be read is not a duplicate here: `stage` reports it.
+    fn duplicate_of_source(
+        &mut self,
+        shoot: ShootId,
+        entry: u32,
+    ) -> Result<Option<(i64, PathBuf)>, ImportError> {
+        let (source, _) = self.intent_of(shoot, entry)?;
+        Ok(find_duplicate(&self.index, &source.path).unwrap_or(None))
     }
 
     /// The `stage` and `publish` steps with their cancel boundaries.
@@ -1986,5 +2128,59 @@ impl Importer {
             }
         }
         Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod wi16_tests {
+    use super::*;
+
+    #[test]
+    fn dest_pattern_expands_tokens_and_refuses_bad_ones() {
+        let ok = resolve_dest_pattern(DEFAULT_DEST_PATTERN, "2026-11-03").unwrap();
+        assert_eq!(ok, PathBuf::from("2026/2026-11-03"));
+        let mixed = resolve_dest_pattern("{YYYY}/{MM}/{DD} trip", "2026-01-09").unwrap();
+        assert_eq!(mixed, PathBuf::from("2026/01/09 trip"));
+        for bad in ["", "/abs/{YYYY}", "../{YYYY}", "{YEAR}", "a\\b"] {
+            assert!(resolve_dest_pattern(bad, "2026-11-03").is_err(), "{bad}");
+        }
+        assert!(resolve_dest_pattern("{YYYY}", "03/11/2026").is_err());
+    }
+
+    #[test]
+    fn selection_groups_checked_photos_by_folder() {
+        let photos = vec![
+            (PathBuf::from("/c/a.jpg"), "2026-11-03".to_string(), true),
+            (PathBuf::from("/c/b.jpg"), "2026-11-03".to_string(), false),
+            (PathBuf::from("/c/c.jpg"), "2026-11-04".to_string(), true),
+            (PathBuf::from("/c/d.jpg"), "2026-11-03".to_string(), true),
+        ];
+        let groups =
+            group_selection_by_destination(&photos, Path::new("/lib"), "{YYYY-MM-DD}").unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].0, PathBuf::from("/lib/2026-11-03"));
+        assert_eq!(groups[0].1.len(), 2);
+        assert_eq!(groups[1].1, vec![PathBuf::from("/c/c.jpg")]);
+    }
+
+    #[test]
+    fn unique_destination_counts_up_and_honours_taken() {
+        let dir = std::env::temp_dir().join(format!("fotella-uniq-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.JPG"), b"x").unwrap();
+        let mut taken = BTreeSet::new();
+        let one = unique_destination(&dir, OsStr::new("a.JPG"), &taken);
+        assert_eq!(one, dir.join("a-1.JPG"));
+        taken.insert(one);
+        assert_eq!(
+            unique_destination(&dir, OsStr::new("a.JPG"), &taken),
+            dir.join("a-2.JPG")
+        );
+        assert_eq!(
+            unique_destination(&dir, OsStr::new("new.jpg"), &taken),
+            dir.join("new.jpg")
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

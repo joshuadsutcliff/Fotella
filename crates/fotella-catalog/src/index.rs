@@ -917,6 +917,77 @@ impl CatalogIndex {
         Ok(first)
     }
 
+    /// Whether any row records exactly `size` bytes. A cheap gate: a source
+    /// whose size no library row has cannot be a duplicate, so the import
+    /// engine skips hashing it ahead of the copy (WI-16).
+    pub fn has_rows_with_size(&self, size: u64) -> Result<bool> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM photos WHERE size = ?1",
+            [size as i64],
+            |r| r.get(0),
+        )?;
+        Ok(n > 0)
+    }
+
+    /// The library row whose content equals `hash`, among rows of `size`
+    /// bytes whose file is still on disk (WI-16).
+    ///
+    /// A row with a recorded hash is matched on it. A row with no hash yet
+    /// (`hash_pending`) is hashed on demand: the file is re-statted before and
+    /// after the read, skipped if its stat moved, and the hash is recorded
+    /// through [`CatalogIndex::record_hash`] so the next call reads it back.
+    /// A row whose file is gone never matches. Returns the row id and path.
+    pub fn find_duplicate_of(
+        &self,
+        size: u64,
+        hash: &ContentHash,
+    ) -> Result<Option<(i64, PathBuf)>> {
+        let rows: Vec<(i64, String, Option<i64>, Option<String>)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, path, mtime_unix, content_hash FROM photos
+                 WHERE size = ?1 ORDER BY id",
+            )?;
+            let mapped = stmt.query_map([size as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?;
+            mapped.collect::<std::result::Result<_, _>>()?
+        };
+        let stat = |path: &str| {
+            std::fs::metadata(path)
+                .ok()
+                .filter(|m| m.is_file())
+                .map(|m| (m.len(), m.modified().ok().and_then(system_time_to_unix)))
+        };
+        for (id, path, mtime_unix, recorded) in rows {
+            if !stat(&path).is_some_and(|(len, _)| len == size) {
+                continue;
+            }
+            match recorded {
+                Some(text) => {
+                    if text == hash.as_str() {
+                        return Ok(Some((id, PathBuf::from(path))));
+                    }
+                }
+                None => {
+                    if stat(&path) != Some((size, mtime_unix)) {
+                        continue;
+                    }
+                    let Ok(h) = hash_file(&path) else {
+                        continue;
+                    };
+                    if stat(&path) != Some((size, mtime_unix)) {
+                        continue;
+                    }
+                    self.record_hash(id, &h, size, mtime_unix)?;
+                    if h.as_str() == hash.as_str() {
+                        return Ok(Some((id, PathBuf::from(path))));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Hash one bounded batch of pending rows synchronously (package :46).
     /// Each file is re-statted before and after hashing and skipped when its
     /// stat no longer matches the row. Returns the number recorded. The
