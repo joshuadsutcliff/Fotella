@@ -31,7 +31,7 @@ use fotella_core::output::{OutputJobId, OutputProgress};
 use fotella_core::{CancelToken, MemoryGovernor, MemoryKind};
 use fotella_image::Profile;
 
-use crate::compose::{admit_plan, plan_document, BandComposer};
+use crate::compose::{admit_plan, BandComposer};
 use crate::layout::{check_document, page_px, LayoutDocument, MAX_COLLAGE_INPUTS};
 use crate::validate::validate_pdf;
 use crate::{OutputError, OutputReport, OutputSources};
@@ -342,7 +342,16 @@ pub fn write_pdf(
     job_id: OutputJobId,
     cancel: &CancelToken,
 ) -> Result<OutputReport, OutputError> {
-    write_pdf_inner(doc, sources, governor, dest, job_id, cancel, None)
+    write_pdf_inner(
+        doc,
+        sources,
+        governor,
+        dest,
+        job_id,
+        cancel,
+        None,
+        &crate::compose::RasterSourceLoader,
+    )
 }
 
 /// [`write_pdf`] that reports each stage to `observer` and adds the two cancel
@@ -362,9 +371,43 @@ pub fn write_pdf_observed(
     cancel: &CancelToken,
     observer: &dyn OutputObserver,
 ) -> Result<OutputReport, OutputError> {
-    write_pdf_inner(doc, sources, governor, dest, job_id, cancel, Some(observer))
+    write_pdf_observed_with_loader(
+        doc,
+        sources,
+        governor,
+        dest,
+        job_id,
+        cancel,
+        observer,
+        &crate::compose::RasterSourceLoader,
+    )
 }
 
+/// [`write_pdf_observed`] through a caller-supplied path loader.
+#[allow(clippy::too_many_arguments)]
+pub fn write_pdf_observed_with_loader(
+    doc: &LayoutDocument,
+    sources: &OutputSources,
+    governor: &MemoryGovernor,
+    dest: &Path,
+    job_id: OutputJobId,
+    cancel: &CancelToken,
+    observer: &dyn OutputObserver,
+    loader: &dyn crate::compose::SourceLoader,
+) -> Result<OutputReport, OutputError> {
+    write_pdf_inner(
+        doc,
+        sources,
+        governor,
+        dest,
+        job_id,
+        cancel,
+        Some(observer),
+        loader,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn write_pdf_inner(
     doc: &LayoutDocument,
     sources: &OutputSources,
@@ -373,6 +416,7 @@ fn write_pdf_inner(
     job_id: OutputJobId,
     cancel: &CancelToken,
     observed: Option<&dyn OutputObserver>,
+    loader: &dyn crate::compose::SourceLoader,
 ) -> Result<OutputReport, OutputError> {
     let observer: &dyn OutputObserver = observed.unwrap_or(&NoObserver);
     if cancel.is_cancelled() {
@@ -389,9 +433,14 @@ fn write_pdf_inner(
         )));
     }
     let extra = crate::pdf::pdf_extra_bytes(doc.pages.len());
-    let plan = plan_document(doc, sources, governor.budget_bytes().saturating_sub(extra))?;
+    let plan = crate::compose::plan_document_with_loader(
+        doc,
+        sources,
+        governor.budget_bytes().saturating_sub(extra),
+        loader,
+    )?;
     let permit = admit_plan(governor, plan.pdf_request(), cancel)?;
-    let composer = BandComposer::with_plan(doc, sources, &permit, &plan)?;
+    let composer = BandComposer::with_plan_and_loader(doc, sources, &permit, &plan, loader)?;
     let icc = Profile::builtin(doc.profile.builtin_profile()).icc_bytes();
     let composer = RefCell::new(Some(composer));
     let stash: RefCell<Option<OutputError>> = RefCell::new(None);

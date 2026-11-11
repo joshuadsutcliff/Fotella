@@ -153,11 +153,24 @@ impl RawShared {
     }
 }
 
+/// What an output plan needs to know about one RAW before admission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawOutputProbe {
+    /// The developed size, after the as-shot orientation.
+    pub width: u32,
+    pub height: u32,
+    /// Bytes the decoded frame keeps leased while it is developed.
+    pub retained_bytes: u64,
+    /// The most the decode leased at once, the worker's authorized bytes.
+    pub decode_bytes: u64,
+}
+
 type Slot = Arc<Mutex<Option<Arc<RawShared>>>>;
 
 /// The application's RAW decodes: the isolated decoder under the one
 /// governor, and the few decodes the routes are sharing.
 pub struct RawSources {
+    worker: PathBuf,
     decoder: IsolatedRawDecoder,
     governor: MemoryGovernor,
     slots: Mutex<Slots>,
@@ -174,6 +187,7 @@ impl RawSources {
     /// Decode through `worker` under `governor`, the application's.
     pub fn new(worker: PathBuf, governor: MemoryGovernor) -> RawSources {
         RawSources {
+            worker: worker.clone(),
             decoder: IsolatedRawDecoder::with_governor(
                 worker,
                 WorkerLimits::default(),
@@ -245,6 +259,77 @@ impl RawSources {
         });
         *kept = Some(shared.clone());
         Ok(shared)
+    }
+
+    /// The facts an output plan needs for one RAW, read before the job is
+    /// admitted. The decode runs on the application governor, outside the
+    /// screen cache, and its frame drops before this returns. A print job
+    /// calls this once per photo before it asks for its permit, so no worker
+    /// runs on the application governor while the permit holds memory.
+    pub fn output_probe(&self, path: &Path) -> Result<RawOutputProbe, RawDecodeError> {
+        let attempt = || self.decoder.decode_source(path);
+        let (source, report) = match attempt() {
+            // A refusal waits once for the jobs in flight, as `shared` does.
+            // This runs before the job's admission, so no permit is held.
+            Err(RawDecodeError::Admission { .. }) => {
+                drop(self.governor.exclusive_job());
+                attempt()
+            }
+            other => other,
+        }?;
+        let frame = source
+            .raw_frame()
+            .ok_or_else(|| RawDecodeError::Contract("the worker returned no RAW frame".into()))?;
+        let recipe = plan(frame, self.decoder.name())
+            .map_err(|e| RawDecodeError::Contract(e.to_string()))?;
+        let tiles = RawTileSource::new(frame, &recipe)
+            .map_err(|e| RawDecodeError::Contract(e.to_string()))?;
+        let (width, height) = fotella_image::TileSource::dimensions(&tiles);
+        Ok(RawOutputProbe {
+            width,
+            height,
+            retained_bytes: source.leased_bytes(),
+            decode_bytes: report
+                .authorized_bytes
+                .max(report.probe_reservation_bytes)
+                .max(source.leased_bytes()),
+        })
+    }
+
+    /// Decode one output source against the output job's reservation.
+    ///
+    /// `governor` is the permit's own governor
+    /// (`AdmissionPermit::governor`). The decode leases from that
+    /// reservation, so it is counted once, and this opens no other governor.
+    /// Output does not put this frame in the screen cache. The returned frame
+    /// lives for one print slot and drops before the next slot loads.
+    pub fn output(
+        &self,
+        path: &Path,
+        governor: &MemoryGovernor,
+    ) -> Result<Arc<RawShared>, RawDecodeError> {
+        let meta = std::fs::metadata(path).map_err(|source| RawDecodeError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let stat = (meta.modified().ok(), meta.len());
+        let decoder = IsolatedRawDecoder::with_governor(
+            self.worker.clone(),
+            WorkerLimits::default(),
+            governor.clone(),
+        );
+        let (source, report) = decoder.decode_source(path)?;
+        let recipe = match source.raw_frame() {
+            Some(frame) => plan(frame, decoder.name()).map_err(|e| e.to_string()),
+            None => Err("the worker returned no RAW frame".to_string()),
+        };
+        Ok(Arc::new(RawShared {
+            stat,
+            source,
+            report,
+            recipe,
+            engine: decoder.name(),
+        }))
     }
 
     /// The thumbnail or lightbox image of `path`, no larger than `max_edge`:

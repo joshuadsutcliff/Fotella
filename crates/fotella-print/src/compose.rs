@@ -28,7 +28,7 @@ use fotella_edit::{
     TextBox,
 };
 use fotella_export::{ExportError, ExportFormat, MetadataPolicy};
-use fotella_image::source::{decode_source_file_admitted, CONVERSION_SCRATCH_BYTES};
+use fotella_image::source::CONVERSION_SCRATCH_BYTES;
 use fotella_image::tiled::{LeasedImage, TileSource, TiledImage, TiledImageError};
 use fotella_image::{
     probe_source_file, BuiltinProfile, ImageError, LinearImage, Profile, SourceColour,
@@ -133,6 +133,153 @@ fn parse_record(src: &OutputSource) -> Result<StackRecord, OutputError> {
         other => other,
     })
 }
+
+/// Read the edit record captured with one output source.
+///
+/// A loader uses this to select a stored RAW develop recipe before it exposes
+/// the linear source to the composer.
+pub fn output_record(src: &OutputSource) -> Result<StackRecord, OutputError> {
+    parse_record(src)
+}
+
+/// Header facts a [`SourceLoader`] gives the output planner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoaderProbe {
+    pub width: u32,
+    pub height: u32,
+    pub retained_bytes: u64,
+    pub decode_bytes: u64,
+    /// Decode bytes under a version 1 record, or `None` when this loader
+    /// does not render version 1 edits on the source. The planner then
+    /// refuses that photo with the loader's reason.
+    pub v1_decode_bytes: Option<u64>,
+}
+
+/// The rendered result of one loaded linear source.
+pub enum LinearOutput {
+    Image(LeasedImage),
+    Tiled(TiledImage),
+}
+
+/// A loaded source that can expose a borrowed tile source for one render.
+///
+/// The callback keeps borrowed RAW frames inside the loader. The composer
+/// cannot retain the tile source after the loaded source is dropped.
+pub trait LoadedLinear {
+    fn retained_bytes(&self) -> u64;
+
+    fn with_tile_source(
+        &mut self,
+        render: &mut dyn FnMut(
+            &mut dyn TileSource,
+            u64,
+        ) -> Result<LinearOutput, OutputError>,
+    ) -> Result<LinearOutput, OutputError>;
+}
+
+/// Supplies path-based sources to the planner and composer.
+///
+/// The app implements this over its isolated RAW worker. The default loader
+/// keeps the existing JPEG, PNG, TIFF and WebP path inside this crate.
+pub trait SourceLoader: Send + Sync {
+    fn probe(&self, path: &Path) -> Result<LoaderProbe, OutputError>;
+
+    fn load_linear(
+        &self,
+        source: &OutputSource,
+        governor: &MemoryGovernor,
+        cancel: &CancelToken,
+    ) -> Result<Box<dyn LoadedLinear>, OutputError>;
+}
+
+struct RasterLoaded {
+    path: PathBuf,
+    decoded: fotella_image::DecodedSource,
+}
+
+impl LoadedLinear for RasterLoaded {
+    fn retained_bytes(&self) -> u64 {
+        self.decoded.leased_bytes()
+    }
+
+    fn with_tile_source(
+        &mut self,
+        render: &mut dyn FnMut(
+            &mut dyn TileSource,
+            u64,
+        ) -> Result<LinearOutput, OutputError>,
+    ) -> Result<LinearOutput, OutputError> {
+        let retained = self.decoded.leased_bytes();
+        let raster = self
+            .decoded
+            .raster()
+            .ok_or_else(|| decode_error(&self.path, "not an encoded raster"))?;
+        let mut tiles = raster
+            .tile_source()
+            .map_err(|e| image_error(&self.path, e))?;
+        render(&mut tiles, retained)
+    }
+}
+
+/// The built-in encoded-raster loader.
+pub struct RasterSourceLoader;
+
+impl SourceLoader for RasterSourceLoader {
+    fn probe(&self, path: &Path) -> Result<LoaderProbe, OutputError> {
+        let facts = probe_source_file(path).map_err(|e| image_error(path, e))?;
+        if let fotella_image::DeclaredColour::Refused(reason) = &facts.colour {
+            return Err(decode_error(path, reason.clone()));
+        }
+        let pixels = u64::from(facts.width) * u64::from(facts.height);
+        let native = u64::from(facts.channels) * (u64::from(facts.bits_per_sample) / 8).max(1);
+        let retained = pixels
+            .checked_mul(native)
+            .ok_or(OutputError::Memory(MemoryError::ArithmeticOverflow {
+                context: "source probe bytes",
+            }))?;
+        let per_pixel = 2 * native
+            + if facts.family == SourceFamily::WebP {
+                8
+            } else {
+                0
+            };
+        let file = std::fs::metadata(path)
+            .map_err(|e| OutputError::Io(format!("{}: {e}", path.display())))?
+            .len();
+        let bytes = |per_pixel: u64| {
+            pixels
+                .checked_mul(per_pixel)
+                .and_then(|v| v.checked_add(file))
+                .ok_or(OutputError::Memory(MemoryError::ArithmeticOverflow {
+                    context: "source probe decode bytes",
+                }))
+        };
+        Ok(LoaderProbe {
+            width: facts.width,
+            height: facts.height,
+            retained_bytes: retained,
+            decode_bytes: bytes(per_pixel)?,
+            v1_decode_bytes: Some(bytes(2 * native + 4)?),
+        })
+    }
+
+    fn load_linear(
+        &self,
+        source: &OutputSource,
+        governor: &MemoryGovernor,
+        cancel: &CancelToken,
+    ) -> Result<Box<dyn LoadedLinear>, OutputError> {
+        check_cancel(cancel)?;
+        let decoded = fotella_image::source::decode_source_file_governed(&source.path, governor)
+            .map_err(|e| image_error(&source.path, e))?;
+        Ok(Box::new(RasterLoaded {
+            path: source.path.clone(),
+            decoded,
+        }))
+    }
+}
+
+static RASTER_SOURCE_LOADER: RasterSourceLoader = RasterSourceLoader;
 
 /// A buffer of `len` bytes under a lease taken before the buffer exists.
 /// The returned vector is empty with capacity at or under the lease. The
@@ -461,48 +608,31 @@ fn geometry(doc: &LayoutDocument) -> Geometry {
     g
 }
 
-fn probe_sources(sources: &OutputSources, used: &[usize]) -> Result<Vec<Probe>, OutputError> {
+fn probe_sources(
+    sources: &OutputSources,
+    used: &[usize],
+    loader: &dyn SourceLoader,
+) -> Result<Vec<Probe>, OutputError> {
     let mut out = Vec::with_capacity(used.len());
     for &index in used {
         let src = &sources.0[index];
         let record = parse_record(src)?;
-        let facts = probe_source_file(&src.path).map_err(|e| image_error(&src.path, e))?;
-        if let fotella_image::DeclaredColour::Refused(reason) = &facts.colour {
-            return Err(decode_error(&src.path, reason.clone()));
-        }
-        let pixels = u64::from(facts.width) * u64::from(facts.height);
-        let native = u64::from(facts.channels) * (u64::from(facts.bits_per_sample) / 8).max(1);
-        if matches!(record, StackRecord::V1(_)) && facts.family == SourceFamily::Raw {
-            // The export refuses this record too (`raw_record` in the app).
-            return Err(decode_error(
-                &src.path,
-                "version 1 edits on a RAW photo are not rendered; only an unedited RAW or a version 2 or 3 record prints",
-            ));
-        }
-        let per_pixel = 2 * native
-            + if facts.family == SourceFamily::WebP {
-                8
-            } else {
-                0
-            };
-        let overflow = || {
-            OutputError::Memory(MemoryError::ArithmeticOverflow {
-                context: "source plan bytes",
-            })
-        };
+        let facts = loader.probe(&src.path)?;
         out.push(Probe {
             index,
             width: facts.width,
             height: facts.height,
-            retained: pixels.checked_mul(native).ok_or_else(overflow)?,
-            decode_bytes: pixels
-                .checked_mul(if matches!(record, StackRecord::V1(_)) {
-                    2 * native + 4
-                } else {
-                    per_pixel
-                })
-                .and_then(|b| b.checked_add(src.stat.len))
-                .ok_or_else(overflow)?,
+            retained: facts.retained_bytes,
+            decode_bytes: match (&record, facts.v1_decode_bytes) {
+                (StackRecord::V1(_), Some(bytes)) => bytes,
+                (StackRecord::V1(_), None) => {
+                    return Err(decode_error(
+                        &src.path,
+                        "version 1 edits on a RAW photo are not rendered; only an unedited RAW or a version 2 or 3 record prints",
+                    ));
+                }
+                _ => facts.decode_bytes,
+            },
             record,
         });
     }
@@ -666,11 +796,12 @@ fn plan_on(
     sources: &OutputSources,
     basis: Basis,
     limit: u64,
+    loader: &dyn SourceLoader,
 ) -> Result<DocumentPlan, OutputError> {
     check_document(doc, MAX_COLLAGE_INPUTS)?;
     let used = used_sources(doc, sources)?;
     let g = geometry(doc);
-    let probes = probe_sources(sources, &used)?;
+    let probes = probe_sources(sources, &used, loader)?;
     let minimum = assemble(&g, &probes, sources, Basis::Minimum)?;
     if minimum.peak_bytes > limit {
         return Err(refused(minimum.peak_bytes, limit));
@@ -698,7 +829,23 @@ pub fn plan_document(
     sources: &OutputSources,
     budget_bytes: u64,
 ) -> Result<DocumentPlan, OutputError> {
-    plan_on(doc, sources, Basis::Governor(budget_bytes), budget_bytes)
+    plan_document_with_loader(doc, sources, budget_bytes, &RASTER_SOURCE_LOADER)
+}
+
+/// [`plan_document`] through a caller-supplied path loader.
+pub fn plan_document_with_loader(
+    doc: &LayoutDocument,
+    sources: &OutputSources,
+    budget_bytes: u64,
+    loader: &dyn SourceLoader,
+) -> Result<DocumentPlan, OutputError> {
+    plan_on(
+        doc,
+        sources,
+        Basis::Governor(budget_bytes),
+        budget_bytes,
+        loader,
+    )
 }
 
 /// The plan for a permit that is already held: all of `permit_peak` is
@@ -707,8 +854,15 @@ fn plan_for_permit(
     doc: &LayoutDocument,
     sources: &OutputSources,
     permit_peak: u64,
+    loader: &dyn SourceLoader,
 ) -> Result<DocumentPlan, OutputError> {
-    plan_on(doc, sources, Basis::Permit(permit_peak), permit_peak)
+    plan_on(
+        doc,
+        sources,
+        Basis::Permit(permit_peak),
+        permit_peak,
+        loader,
+    )
 }
 
 // ------------------------------------------------------------------ bands
@@ -801,6 +955,7 @@ pub struct BandComposer<'a> {
     doc: &'a LayoutDocument,
     sources: &'a OutputSources,
     permit: &'a AdmissionPermit,
+    loader: &'a dyn SourceLoader,
     used: Vec<usize>,
     /// Source index to the budget its render was planned under.
     budgets: std::collections::HashMap<usize, u64>,
@@ -824,8 +979,18 @@ impl<'a> BandComposer<'a> {
         sources: &'a OutputSources,
         permit: &'a AdmissionPermit,
     ) -> Result<Self, OutputError> {
-        let plan = plan_for_permit(doc, sources, permit.peak_bytes())?;
-        Self::with_plan(doc, sources, permit, &plan)
+        Self::new_with_loader(doc, sources, permit, &RASTER_SOURCE_LOADER)
+    }
+
+    /// Create a composer through a caller-supplied path loader.
+    pub fn new_with_loader(
+        doc: &'a LayoutDocument,
+        sources: &'a OutputSources,
+        permit: &'a AdmissionPermit,
+        loader: &'a dyn SourceLoader,
+    ) -> Result<Self, OutputError> {
+        let plan = plan_for_permit(doc, sources, permit.peak_bytes(), loader)?;
+        Self::with_plan_and_loader(doc, sources, permit, &plan, loader)
     }
 
     /// Create a composer that renders every source under the decision `plan`
@@ -836,6 +1001,17 @@ impl<'a> BandComposer<'a> {
         permit: &'a AdmissionPermit,
         plan: &DocumentPlan,
     ) -> Result<Self, OutputError> {
+        Self::with_plan_and_loader(doc, sources, permit, plan, &RASTER_SOURCE_LOADER)
+    }
+
+    /// [`Self::with_plan`] through a caller-supplied path loader.
+    pub fn with_plan_and_loader(
+        doc: &'a LayoutDocument,
+        sources: &'a OutputSources,
+        permit: &'a AdmissionPermit,
+        plan: &DocumentPlan,
+        loader: &'a dyn SourceLoader,
+    ) -> Result<Self, OutputError> {
         if permit.peak_bytes() < plan.peak_bytes {
             return Err(refused(plan.peak_bytes, permit.peak_bytes()));
         }
@@ -844,7 +1020,7 @@ impl<'a> BandComposer<'a> {
                 "a source needs the tiled path, which needs an exclusive permit".into(),
             ));
         }
-        let mut composer = Self::new_unchecked(doc, sources, permit)?;
+        let mut composer = Self::new_unchecked_with_loader(doc, sources, permit, loader)?;
         composer.budgets = plan
             .sources
             .iter()
@@ -855,10 +1031,20 @@ impl<'a> BandComposer<'a> {
 
     /// [`Self::new`] without the plan check, so a test can drive a permit
     /// that is too small and watch the leases refuse.
+    #[cfg(test)]
     pub(crate) fn new_unchecked(
         doc: &'a LayoutDocument,
         sources: &'a OutputSources,
         permit: &'a AdmissionPermit,
+    ) -> Result<Self, OutputError> {
+        Self::new_unchecked_with_loader(doc, sources, permit, &RASTER_SOURCE_LOADER)
+    }
+
+    fn new_unchecked_with_loader(
+        doc: &'a LayoutDocument,
+        sources: &'a OutputSources,
+        permit: &'a AdmissionPermit,
+        loader: &'a dyn SourceLoader,
     ) -> Result<Self, OutputError> {
         check_document(doc, MAX_COLLAGE_INPUTS)?;
         let used = used_sources(doc, sources)?;
@@ -884,6 +1070,7 @@ impl<'a> BandComposer<'a> {
             doc,
             sources,
             permit,
+            loader,
             used,
             budgets: std::collections::HashMap::new(),
             to_output,
@@ -1082,43 +1269,47 @@ impl<'a> BandComposer<'a> {
         if let StackRecord::V1(stack) = &record {
             return self.render_v1(src, stack, cancel);
         }
-        let decoded = decode_source_file_admitted(&src.path, self.permit)
-            .map_err(|e| image_error(&src.path, e))?;
-        let raster = decoded
-            .raster()
-            .ok_or_else(|| decode_error(&src.path, "not an encoded raster"))?;
-        let mut tiles = raster
-            .tile_source()
-            .map_err(|e| image_error(&src.path, e))?;
-        let retained = decoded.leased_bytes();
-        let budget = self
-            .budgets
-            .get(&index)
-            .copied()
-            .unwrap_or(retained.saturating_add(SOURCE_RENDER_FLOOR_BYTES));
-        let plan = plan_render(&src.path, &record, &tiles, retained, budget)?;
-        let (w, h) = tiles.dimensions();
-        let headroom = self.permit.peak_bytes();
-        if plan.peak_bytes + retained > headroom {
-            return Err(refused(plan.peak_bytes + retained, headroom));
-        }
-        debug_assert!(w > 0 && h > 0);
-        check_cancel(cancel)?;
-        let done = execute_plan_admitted(
-            &record,
-            &plan,
-            &mut tiles,
-            0,
-            self.permit,
-            None,
-            &Backends::cpu(),
+        let mut loaded = self.loader.load_linear(
+            src,
+            self.permit.governor(),
             cancel,
-        )
-        .map_err(|e| admitted_error(&src.path, e))?;
-        match done.output {
-            Output::Image(image) => Ok(Frame::Image(image)),
-            Output::Tiled(tiled) => Ok(Frame::Tiled(tiled)),
-            Output::Exported(_) => Err(decode_error(&src.path, "the render produced an export")),
+        )?;
+        let budget = self.budgets.get(&index).copied().unwrap_or_else(|| {
+            loaded
+                .retained_bytes()
+                .saturating_add(SOURCE_RENDER_FLOOR_BYTES)
+        });
+        let mut render = |tiles: &mut dyn TileSource, retained: u64| {
+            let plan = plan_render(&src.path, &record, tiles, retained, budget)?;
+            let (w, h) = tiles.dimensions();
+            let headroom = self.permit.peak_bytes();
+            if plan.peak_bytes + retained > headroom {
+                return Err(refused(plan.peak_bytes + retained, headroom));
+            }
+            debug_assert!(w > 0 && h > 0);
+            check_cancel(cancel)?;
+            let done = execute_plan_admitted(
+                &record,
+                &plan,
+                tiles,
+                0,
+                self.permit,
+                None,
+                &Backends::cpu(),
+                cancel,
+            )
+            .map_err(|e| admitted_error(&src.path, e))?;
+            match done.output {
+                Output::Image(image) => Ok(LinearOutput::Image(image)),
+                Output::Tiled(tiled) => Ok(LinearOutput::Tiled(tiled)),
+                Output::Exported(_) => {
+                    Err(decode_error(&src.path, "the render produced an export"))
+                }
+            }
+        };
+        match loaded.with_tile_source(&mut render)? {
+            LinearOutput::Image(image) => Ok(Frame::Image(image)),
+            LinearOutput::Tiled(tiled) => Ok(Frame::Tiled(tiled)),
         }
     }
 
@@ -1629,6 +1820,32 @@ pub fn write_raster_observed(
     cancel: &CancelToken,
     observer: &dyn OutputObserver,
 ) -> Result<OutputReport, OutputError> {
+    write_raster_observed_with_loader(
+        doc,
+        sources,
+        permit,
+        dest,
+        format,
+        job_id,
+        cancel,
+        observer,
+        &RASTER_SOURCE_LOADER,
+    )
+}
+
+/// [`write_raster_observed`] through a caller-supplied path loader.
+#[allow(clippy::too_many_arguments)]
+pub fn write_raster_observed_with_loader(
+    doc: &LayoutDocument,
+    sources: &OutputSources,
+    permit: &AdmissionPermit,
+    dest: &Path,
+    format: ExportFormat,
+    job_id: OutputJobId,
+    cancel: &CancelToken,
+    observer: &dyn OutputObserver,
+    loader: &dyn SourceLoader,
+) -> Result<OutputReport, OutputError> {
     if doc.pages.len() != 1 {
         return Err(OutputError::LayoutBounds(format!(
             "a raster file holds one page, not {}",
@@ -1650,6 +1867,7 @@ pub fn write_raster_observed(
         permit
             .peak_bytes()
             .saturating_sub(fotella_image::tile_bytes(BAND_ROWS)),
+        loader,
     )?;
     let needed = plan.raster_route_bytes(format);
     if permit.peak_bytes() < needed {
@@ -1660,7 +1878,7 @@ pub fn write_raster_observed(
         }));
     }
     let (width, height) = page_px(doc.pages[0].width_pt, doc.pages[0].height_pt, doc.dpi);
-    let mut composer = BandComposer::new(doc, sources, permit)?;
+    let mut composer = BandComposer::new_with_loader(doc, sources, permit, loader)?;
     let to_linear = Transform::to_working(Profile::builtin(BuiltinProfile::Srgb))
         .map_err(|e| OutputError::Io(format!("colour transform: {e}")))?;
     let first_used = composer.used.first().copied().unwrap_or(0);

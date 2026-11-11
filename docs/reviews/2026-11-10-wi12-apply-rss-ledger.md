@@ -101,3 +101,16 @@ Each is a multiple of the frame bytes P (4 * w * h of the frame at that point in
 The peak is the largest phase, not the sum, because `apply` drops each buffer before the next geometry step and runs the effects in order.
 
 Example results under these rules, before the margin: a 24 MP tone-only stack charges 96 MB (the 1.00 S measured). A 24 MP stack with Glow charges 1,152 MB (12 P). The flat rule charged 1,632,000,000 bytes for every 24 MP stack, `echo $((24*1000000*68))`, against a 1,073,741,824 byte budget at 8 GB.
+
+## WI-13 change 4: per-photo cost of a RAW in print (2026-11-10)
+
+Step 24 adds RAW photos to print and collage. Each RAW develops in the isolated worker, one slot at a time, under the job's permit. The figures below are governor bytes, not process RSS. `decode_bytes` is the most the worker decode leased at once (its authorized bytes). `retained_bytes` is the frame the develop keeps leased while the print renders it. The render plan then adds its own working bytes over `retained_bytes`, as for any other source.
+
+Source: `RAW_COST` lines from `cargo test -p fotella-app --test raw_output -- --nocapture` with `FOTELLA_RAW_CORPUS=/Users/josh/Fotella-Corpus/raw-2026-11-10`.
+
+| Photo | Developed size | Decode peak (bytes) | Retained during render (bytes) |
+|---|---|---|---|
+| `eos20d-raw.cr2` (committed fixture) | 3596x2360 | 80609284 | 16973120 |
+| `leica-q2-14bit.dng` (corpus `cc0/`) | 8424x5632 | 607688903 | 94887936 |
+
+Reading: the decode peak sets the per-photo admission cost. It is 4.75 times the retained frame for the CR2 and 6.40 times for the DNG. Slots run one at a time, so a collage charges the largest single RAW decode, not the sum. The worker runs twice per RAW per job: once for the plan probe before admission, and once for the develop under the permit.
