@@ -43,7 +43,9 @@
 //! holds the two presentation toggles and the performance settings. The
 //! decode thread count and the thumbnail cache's memory budget apply at once:
 //! the [`Pipeline`] resizes and the [`Loader`] reopens its cache. The backend
-//! choice is saved, but every operation runs on the CPU; choosing GPU says so.
+//! choice is saved, but every operation runs on the CPU. The GPU choice is
+//! drawn disabled as not available in this build, and a saved GPU value
+//! reads as Using CPU.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -4287,16 +4289,10 @@ impl Gallery {
                     d.set_request(b);
                 }
                 let sel = next.backend_selection();
-                let thumbs = match sel.fallback_reason {
-                    Some(why) => format!(
-                        " Thumbnails run on the {}: {why}.",
-                        backend_name(sel.active)
-                    ),
-                    None => format!(" Thumbnails run on the {}.", backend_name(sel.active)),
-                };
                 format!(
-                    "{} requested.{thumbs} The backend report lists what each render node ran on, and why.",
-                    backend_name(b)
+                    "{} requested. {} The backend report lists each render node as CPU.",
+                    backend_name(b),
+                    sel.status_line()
                 )
             }
             PerfSet::Budget(mb) => {
@@ -4371,17 +4367,15 @@ impl Gallery {
                 Message::MotionChoice(ORDER[to])
             }
             PanelRow::Backend => {
-                const ORDER: [ComputeBackend; 3] = [
-                    ComputeBackend::Auto,
-                    ComputeBackend::Cpu,
-                    ComputeBackend::Gpu,
-                ];
+                // GPU is not available in this build, so the keys move
+                // between the two real choices only.
+                const ORDER: [ComputeBackend; 2] = [ComputeBackend::Auto, ComputeBackend::Cpu];
                 let at = ORDER
                     .iter()
                     .position(|&b| b == self.perf.backend)
                     .unwrap_or(0);
-                let to = if up { (at + 1) % 3 } else { (at + 2) % 3 };
-                Message::Perf(PerfSet::Backend(ORDER[to]))
+                // Two choices: either direction flips to the other one.
+                Message::Perf(PerfSet::Backend(ORDER[(at + 1) % 2]))
             }
             PanelRow::Budget => Message::Perf(PerfSet::Budget(Some(budget_step(
                 self.perf.memory_budget_mb,
@@ -10994,6 +10988,93 @@ mod tests {
     }
 
     /// A gallery over no photos whose preferences live at `prefs`.
+    /// The WI-19 Settings tests. The gate, `cargo test -p fotella-ui
+    /// settings`, matches this module's path.
+    mod settings {
+        use super::*;
+
+        #[test]
+        fn gpu_choice_resolves_to_cpu_and_says_so() {
+            let dir = std::env::temp_dir().join(format!("gf-gpu-choice-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut g = prefs_gallery(&dir.join("settings.json"));
+            // A GPU request, as an older settings file or the edit script
+            // makes it, runs on the CPU and says so.
+            let _ = g.update(Message::Perf(PerfSet::Backend(ComputeBackend::Gpu)));
+            assert_eq!(g.perf.backend_selection().active, ComputeBackend::Cpu);
+            assert!(g.perf_note.contains(fotella_core::USING_CPU), "{}", g.perf_note);
+            assert!(
+                g.perf_note.contains(fotella_core::GPU_CHOICE_FACE),
+                "{}",
+                g.perf_note
+            );
+            // The per-node report lists the thumbnail pipeline on the CPU and
+            // no row on the GPU.
+            let rows = g.backend_rows();
+            assert!(
+                rows.last().is_some_and(|r| r.starts_with("Thumbnails: CPU")),
+                "{rows:#?}"
+            );
+            assert!(
+                !rows.iter().any(|r| r.contains(": GPU") || r.contains("on GPU")),
+                "{rows:#?}"
+            );
+            // The panel builds with the disabled GPU face.
+            let _ = g.update(Message::Panel(true));
+            let _ = g.view();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn persisted_gpu_setting_loads_without_error() {
+            let (g, _) = Gallery::new(Config {
+                performance: Performance {
+                    settings: PerformanceSettings {
+                        backend: ComputeBackend::Gpu,
+                        ..PerformanceSettings::default()
+                    },
+                    path: None,
+                    load_error: None,
+                },
+                ..prefs_config(None)
+            });
+            assert_eq!(g.perf.backend, ComputeBackend::Gpu, "the saved value is kept");
+            assert_eq!(g.perf.backend_selection().active, ComputeBackend::Cpu);
+            assert!(g
+                .perf
+                .backend_selection()
+                .status_line()
+                .starts_with(fotella_core::USING_CPU));
+        }
+    }
+
+    fn prefs_config(prefs: Option<std::path::PathBuf>) -> Config {
+        Config {
+            title: String::new(),
+            entries: Vec::new(),
+            folders: Vec::new(),
+            loader: Arc::new(Budgeted(std::sync::Mutex::new(64))),
+            edits: Arc::new(NoEdits),
+            workers: 1,
+            smoke: false,
+            root: None,
+            edit_script: Vec::new(),
+            prefs_path: prefs,
+            performance: Performance {
+                settings: PerformanceSettings::default(),
+                path: None,
+                load_error: None,
+            },
+            window: None,
+            snapshot: None,
+            display: None,
+            metadata: Arc::new(crate::metadata::NoMetadata),
+            library: None,
+            output: None,
+            viewer: None,
+        }
+    }
+
     fn prefs_gallery(prefs: &std::path::Path) -> Gallery {
         Gallery::new(Config {
             title: String::new(),
@@ -11461,17 +11542,21 @@ mod tests {
         let _ = g.update(press(named(Named::ArrowDown), false));
         assert_eq!(g.panel, Some(PanelRow::Motion));
 
-        // Backend: Right from Auto is CPU, again is GPU, which stays on the CPU.
+        // Backend: Right from Auto is CPU, again is Auto. GPU is not
+        // available in this build, so the keys never reach it.
         let _ = g.update(press(named(Named::ArrowDown), false));
         let _ = g.update(press(named(Named::ArrowRight), false));
+        assert_eq!(g.perf.backend, ComputeBackend::Cpu);
         let _ = g.update(press(named(Named::ArrowRight), false));
-        assert_eq!(g.perf.backend, ComputeBackend::Gpu);
+        assert_eq!(g.perf.backend, ComputeBackend::Auto);
         assert_eq!(g.perf.backend_selection().active, ComputeBackend::Cpu);
         assert!(
-            g.perf_note.contains(fotella_core::GPU_UNAVAILABLE_REASON),
+            g.perf_note.contains(fotella_core::USING_CPU),
             "{}",
             g.perf_note
         );
+        let _ = g.update(press(named(Named::ArrowRight), false));
+        assert_eq!(g.perf.backend, ComputeBackend::Cpu);
 
         // Budget: Right doubles it, and the loader's cache is told at once.
         let _ = g.update(press(named(Named::ArrowDown), false));
@@ -11504,7 +11589,7 @@ mod tests {
                 .unwrap()
                 .performance,
             PerformanceSettings {
-                backend: ComputeBackend::Gpu,
+                backend: ComputeBackend::Cpu,
                 memory_budget_mb: 128,
                 worker_threads: 2
             }

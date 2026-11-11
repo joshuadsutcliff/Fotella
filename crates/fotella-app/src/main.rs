@@ -511,8 +511,11 @@ fn main() -> Result<()> {
             .map_or(String::new(), |r| format!(" ({r})"))
     );
     // The display lookup table's device. It is armed only for a managed
-    // display, which needs a recorded compositor observation; until then
+    // display, which needs a recorded compositor observation. Until then
     // the device is open and the table refuses with the fallback's reason.
+    // WI-19: no render node runs on this device in 1.0. The open stays at
+    // startup, not lazy, because the display runtime takes the device when
+    // the window's surface arrives, before any Settings panel is shown.
     let display_gpu = match settings.backend {
         fotella_core::ComputeBackend::Cpu => {
             Err("the app started with the CPU backend, so it opened no GPU device".to_string())
