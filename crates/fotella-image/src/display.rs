@@ -344,10 +344,14 @@ mod retained {
         }
     }
 
-    /// The compositor measurements this build ships with. Empty: the
-    /// wide-gamut capture that would close the compositor step has not been
-    /// made. Add an entry only with a retained capture of a passing
-    /// measurement on wide-gamut hardware.
+    /// The compositor measurements this build ships with. Empty. The
+    /// 2026-11-11 capture on macOS under an assigned Display P3 profile
+    /// showed the compositor converts a `BGRA8Unorm` layer with a nil colour
+    /// space from sRGB to the display profile, so a frame encoded for the
+    /// monitor would be matched twice
+    /// (`docs/measurements/2026-11-11-wi20-compositor-capture.md`). Add an
+    /// entry only with a retained capture of a passing measurement on a
+    /// display whose profile is wider than sRGB.
     pub const COMPOSITOR_OBSERVATIONS: &[CompositorObservation] = &[];
 }
 

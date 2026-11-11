@@ -251,12 +251,29 @@ impl Handoff {
     }
 }
 
+/// The fallback reason when the user turns colour management off on a
+/// proven surface.
+pub const TURNED_OFF: &str = "turned off in View > Use Color Management";
+
+/// Why View > Use Color Management is disabled on a platform with no
+/// retained compositor observation.
+pub const NOT_VERIFIED_HERE: &str = "Colour management is not verified on this platform in 1.0.";
+
+/// Why View > Use Color Management is disabled on a platform that has an
+/// observation, for a window whose surface it does not cover.
+pub const WINDOW_NOT_PROVEN: &str =
+    "This window's surface is not covered by a compositor observation. Settings > Display says why.";
+
 /// The gallery's live display state.
 #[derive(Debug)]
 pub struct DisplayRuntime {
     config: DisplayConfig,
     tracker: DisplayTracker,
     surface: Option<Result<SurfaceDeclaration, String>>,
+    /// The live surface's own verdict, before the user's switch applies.
+    live: SurfacePassThrough,
+    /// View > Use Color Management. On by default.
+    color_management: bool,
     /// The frames the last lightbox render refused, by surface and reason:
     /// `stage: ...`, `small preview: ...`, `effect tile 3: ...`.
     pub refused: Vec<String>,
@@ -270,15 +287,15 @@ impl DisplayRuntime {
     /// Start on the main display, with the surface not yet read, which is an
     /// sRGB fallback until the live window says otherwise.
     pub fn new(config: DisplayConfig) -> Self {
-        let tracker = DisplayTracker::new(
-            config.source.as_ref(),
-            SurfacePassThrough::Unproven(SURFACE_NOT_YET_READ.into()),
-        );
+        let live = SurfacePassThrough::Unproven(SURFACE_NOT_YET_READ.into());
+        let tracker = DisplayTracker::new(config.source.as_ref(), live.clone());
         let lut = arm(tracker.transform(), &config.gpu, &config.governor);
         Self {
             config,
             tracker,
             surface: None,
+            live,
+            color_management: true,
             refused: Vec::new(),
             request: ComputeBackend::Cpu,
             lut,
@@ -316,12 +333,65 @@ impl DisplayRuntime {
         self.lut.as_deref().map_err(String::as_str)
     }
 
+    /// The verdict the tracker resolves with: the live one, unless the user
+    /// turned colour management off on a proven surface.
+    fn effective(&self) -> SurfacePassThrough {
+        match (&self.live, self.color_management) {
+            (SurfacePassThrough::Proven { .. }, false) => {
+                SurfacePassThrough::Unproven(TURNED_OFF.into())
+            }
+            (live, _) => live.clone(),
+        }
+    }
+
+    /// Whether View > Use Color Management can change anything: the live
+    /// surface is proven by a retained compositor observation.
+    pub fn color_management_available(&self) -> bool {
+        matches!(self.live, SurfacePassThrough::Proven { .. })
+    }
+
+    /// Why View > Use Color Management is disabled, or `None` when it is
+    /// enabled. The Display rows in Settings carry the full reason.
+    pub fn color_management_disabled_reason(&self) -> Option<&'static str> {
+        if self.color_management_available() {
+            return None;
+        }
+        let observed_here = fotella_image::display::COMPOSITOR_OBSERVATIONS
+            .iter()
+            .any(|o| o.key().platform == PLATFORM);
+        Some(if observed_here {
+            WINDOW_NOT_PROVEN
+        } else {
+            NOT_VERIFIED_HERE
+        })
+    }
+
+    /// The user's View > Use Color Management choice. True when the
+    /// transform changed.
+    pub fn set_color_management(&mut self, on: bool) -> bool {
+        self.color_management = on;
+        let changed = self
+            .tracker
+            .set_surface(self.config.source.as_ref(), self.effective());
+        if changed {
+            self.rearm();
+        }
+        changed
+    }
+
+    /// The user's View > Use Color Management choice.
+    pub fn color_management(&self) -> bool {
+        self.color_management
+    }
+
     /// The live window's declaration arrived. True when the transform changed.
     pub fn set_surface(&mut self, surface: Result<SurfaceDeclaration, String>) -> bool {
-        let v = verdict(&surface);
+        self.live = verdict(&surface);
         let on = surface.as_ref().ok().and_then(|d| d.display);
         self.surface = Some(surface);
-        let mut changed = self.tracker.set_surface(self.config.source.as_ref(), v);
+        let mut changed = self
+            .tracker
+            .set_surface(self.config.source.as_ref(), self.effective());
         // The window's own screen, which may not be the main display.
         if let Some(id) = on {
             changed |= self.tracker.set_display(

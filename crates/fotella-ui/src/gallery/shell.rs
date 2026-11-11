@@ -781,7 +781,19 @@ impl Gallery {
                     "",
                 ),
                 sep(),
-                item("Use Color Management", None, "No display colour management yet"),
+                {
+                    // WI-20: enabled only on a surface a retained compositor
+                    // observation proves. Elsewhere it says why.
+                    let why = self.display.as_ref().map_or(
+                        Some(crate::display::NOT_VERIFIED_HERE),
+                        |d| d.color_management_disabled_reason(),
+                    );
+                    item(
+                        &format!("{}Use Color Management", check(self.prefs.color_management)),
+                        why.is_none().then_some(Message::ToggleColorManagement),
+                        why.unwrap_or(""),
+                    )
+                },
                 item(
                     &format!("{}Display Mode: Full Screen", check(self.fullscreen)),
                     Some(Message::FullScreen),

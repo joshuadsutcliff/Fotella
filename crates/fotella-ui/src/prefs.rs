@@ -11,7 +11,7 @@
 use std::io;
 use std::path::Path;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Presentation {
     /// Show a text label beside every icon button.
     pub labels: bool,
@@ -21,6 +21,21 @@ pub struct Presentation {
     pub theme: fotella_core::ThemeChoice,
     /// Whether to reduce motion, following the system by default.
     pub reduced_motion: fotella_core::MotionChoice,
+    /// View > Use Color Management, on by default. It changes the display
+    /// path only on a surface a compositor observation proves.
+    pub color_management: bool,
+}
+
+impl Default for Presentation {
+    fn default() -> Self {
+        Presentation {
+            labels: false,
+            captions: false,
+            theme: fotella_core::ThemeChoice::default(),
+            reduced_motion: fotella_core::MotionChoice::default(),
+            color_management: true,
+        }
+    }
 }
 
 const LABELS: &str = "button_labels";
@@ -75,6 +90,7 @@ impl Presentation {
             captions: settings.presentation.filename_captions,
             theme: settings.presentation.theme,
             reduced_motion: settings.presentation.reduced_motion,
+            color_management: settings.presentation.color_management,
         }
     }
 
@@ -86,6 +102,7 @@ impl Presentation {
         settings.presentation.filename_captions = self.captions;
         settings.presentation.theme = self.theme;
         settings.presentation.reduced_motion = self.reduced_motion;
+        settings.presentation.color_management = self.color_management;
         settings.save(path)
     }
 

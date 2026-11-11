@@ -127,7 +127,7 @@ pub enum MotionChoice {
 /// These used to live in their own `key=value` file in the ui crate. They are
 /// here, beside the performance settings, because the toolbar settings menu is
 /// one place and a user expects one file behind it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct PresentationSettings {
     /// Show a text label beside every icon button.
@@ -140,6 +140,21 @@ pub struct PresentationSettings {
     /// An unrecognised value reads as the default and keeps the rest of the file.
     #[serde(deserialize_with = "lenient")]
     pub reduced_motion: MotionChoice,
+    /// View > Use Color Management. On by default. It has an effect only on
+    /// a surface a retained compositor observation proves.
+    pub color_management: bool,
+}
+
+impl Default for PresentationSettings {
+    fn default() -> Self {
+        Self {
+            button_labels: false,
+            filename_captions: false,
+            theme: ThemeChoice::default(),
+            reduced_motion: MotionChoice::default(),
+            color_management: true,
+        }
+    }
 }
 
 /// The window's last windowed frame: top left and size in logical points.
