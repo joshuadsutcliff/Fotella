@@ -1458,6 +1458,29 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// WI-12: a refused export says which photo, what it needs, the budget,
+    /// and where to raise it, and it leaves nothing on disk.
+    #[test]
+    fn memory_export_refusal_names_photo_budget_and_setting() {
+        let dir = tempdir("memory-refusal");
+        let p = dir.join("big.png");
+        image::RgbImage::from_pixel(1000, 1000, image::Rgb([60, 60, 60]))
+            .save(&p)
+            .unwrap();
+        let mut stack = EditStack::new();
+        stack.set(Op::Straighten(45.0)).unwrap();
+        // Room to decode (10 bytes a pixel) but not to straighten (about 15 MB).
+        let edits = SidecarEdits::with_governor(MemoryGovernor::new(12_000_000).unwrap());
+        let err = edits
+            .export(&p, &stack, MetadataChoice::Keep)
+            .expect_err("the render needs more than the budget");
+        assert!(err.contains("1000 by 1000"), "{err}");
+        assert!(err.contains("12000000"), "{err}");
+        assert!(err.contains("raise the memory budget in Settings"), "{err}");
+        assert!(!dir.join(EXPORT_DIR_NAME).exists(), "nothing written");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn export_writes_a_brighter_new_file_and_never_overwrites() {
         let dir = tempdir("export");

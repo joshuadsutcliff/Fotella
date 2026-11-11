@@ -22,6 +22,7 @@ use fotella_core::{
     PressureStep,
 };
 use fotella_edit::execute::{execute_plan_admitted, AdmittedError};
+use fotella_edit::render::V1RenderError;
 use fotella_edit::{
     plan_float_work, Backends, EditError, EditStack, FloatStack, FloatWork, Output, StackRecord,
     TextBox,
@@ -510,10 +511,14 @@ fn probe_sources(sources: &OutputSources, used: &[usize]) -> Result<Vec<Probe>, 
 
 /// The plan of a version 1 source, the same bounds the run leases: the decode
 /// lease (`decode_file_governed`: twice the native size plus four bytes a
-/// pixel, plus the file); then the shrunk RGBA8 with the renderer's sixteen
-/// source-sized buffers (`apply_v1_export_governed`); then that lease with the
-/// linear frame; then the linear frame with the resample. A render whose output
-/// outgrows the frame's share is refused by its lease at run time.
+/// pixel, plus the file); then the shrunk RGBA8 with the renderer's op-aware
+/// peak (`plan_v1_apply`, which `apply_v1_export_governed` leases); then the
+/// retained output frame with the linear frame (`render_v1` holds both: the
+/// RGBA8 render and the sixteen-byte-a-pixel linear image); then the linear
+/// frame with the resample. The render peak and the retained frame both come
+/// from the stack, so a tone-only stack plans a fraction of what a blur stack
+/// plans. A render whose output outgrows the frame's share is refused by its
+/// lease at run time.
 fn v1_source_plan(g: &Geometry, probe: &Probe) -> Result<SourcePlan, OutputError> {
     let overflow = || {
         OutputError::Memory(MemoryError::ArithmeticOverflow {
@@ -524,15 +529,28 @@ fn v1_source_plan(g: &Geometry, probe: &Probe) -> Result<SourcePlan, OutputError
         .checked_mul(u64::from(probe.height))
         .and_then(|p| p.checked_mul(4))
         .ok_or_else(overflow)?;
-    let render = rgba.checked_mul(16).ok_or_else(overflow)?;
-    let frame = rgba.checked_mul(4).ok_or_else(overflow)?;
+    let StackRecord::V1(stack) = &probe.record else {
+        return Err(overflow());
+    };
+    // The decoded frame may be the transpose of the probed one (EXIF turn), so
+    // plan both orientations and keep the worse of each term.
+    let mut render = 0u64;
+    let mut frame = 0u64;
+    let mut retained_out = 0u64;
+    for (w, h) in [(probe.width, probe.height), (probe.height, probe.width)] {
+        let plan = fotella_edit::render::plan_v1_apply(stack, w, h)?;
+        render = render.max(plan.peak_bytes);
+        retained_out = retained_out.max(plan.output_bytes);
+        let linear = plan.output_bytes.checked_mul(4).ok_or_else(overflow)?;
+        frame = frame.max(linear);
+    }
     let long_side = u64::from(probe.width.max(probe.height));
     let resample = resample_scratch_bytes(long_side, long_side, false, g.max_cols, long_side + 3);
     let peak = probe
         .decode_bytes
-        .max(rgba + render)
-        .max(render + frame)
-        .max(frame + resample);
+        .max(rgba.checked_add(render).ok_or_else(overflow)?)
+        .max(retained_out.checked_add(frame).ok_or_else(overflow)?)
+        .max(frame.checked_add(resample).ok_or_else(overflow)?);
     Ok(SourcePlan {
         source_index: probe.index,
         width: probe.width,
@@ -1125,7 +1143,13 @@ impl<'a> BandComposer<'a> {
             &decoded.rgba,
             source_id,
             self.permit.governor(),
-        )?;
+        )
+        .map_err(|e| match e {
+            V1RenderError::Refused { cause, .. } | V1RenderError::Memory(cause) => {
+                OutputError::Memory(cause)
+            }
+            V1RenderError::Wait(reason) => decode_error(&src.path, reason),
+        })?;
         drop(decoded);
         drop(decode_lease);
         check_cancel(cancel)?;

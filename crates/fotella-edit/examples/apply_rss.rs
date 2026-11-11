@@ -11,7 +11,7 @@
 //!
 //! `STACK` is `none` (read only, the baseline), `tone`, `crop`, `straighten`,
 //! `str3` (straighten alone, 3 degrees), `str45` (straighten alone,
-//! 45 degrees), `heavy`, or one op group alone: `soft`, `glow`, `text`.
+//! 45 degrees), `heavy`, or one op group alone: `sharpen`, `soft`, `glow`, `text`.
 
 use std::hint::black_box;
 use std::path::PathBuf;
@@ -36,8 +36,10 @@ fn stack_for(name: &str) -> Option<EditStack> {
     };
     let straighten = |s: &mut EditStack| s.set(Op::Straighten(3.0)).unwrap();
     let soft = |s: &mut EditStack| {
-        s.set(Op::SoftFocus(SoftFocus::new(0.6, 0.3, 0.5, 0.5, 0.5).unwrap()))
-            .unwrap();
+        s.set(Op::SoftFocus(
+            SoftFocus::new(0.6, 0.3, 0.5, 0.5, 0.5).unwrap(),
+        ))
+        .unwrap();
     };
     let glow = |s: &mut EditStack| {
         s.set(Op::Glow(Glow::new(0.5, 0.35).unwrap())).unwrap();
@@ -73,6 +75,10 @@ fn stack_for(name: &str) -> Option<EditStack> {
             soft(&mut stack);
             glow(&mut stack);
             text(&mut stack);
+        }
+        "sharpen" => {
+            tone(&mut stack);
+            stack.set(Op::Sharpen(1.0)).unwrap();
         }
         "soft" => {
             tone(&mut stack);
