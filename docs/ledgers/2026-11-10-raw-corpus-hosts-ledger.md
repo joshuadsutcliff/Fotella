@@ -8,7 +8,8 @@ releases stay published and unchanged.
 
 | Host | Path | State |
 |---|---|---|
-| sigmamini | `/Users/josh/Fotella-Corpus/raw-2026-11-10` | restored and verified 2026-11-10 (52 files) |
+| sigmamini | `/Users/josh/Fotella-Corpus/raw-2026-11-10` | restored and verified 2026-11-10 (52 files). Verified again 2026-11-11 by lane R: `verified 52 files`, exit 0 |
+| sigmamini | `/Users/josh/Fotella-Corpus/fullframe-2026-11-08` | the four full-frame CR3 files for `FOTELLA_RAW_FULLFRAME`, present 2026-11-11 |
 | sigmamini | `/Users/josh/Fotella-Corpus/raw-2026-11-03` | older release, verified (48 files) |
 | sigmamini | `/Users/josh/Fotella-Corpus/raw` | stale 2026-10-31 set, 10 non-checksum cc0 files, not usable for the ignored suite |
 | plex | unverified | not checked in this lane |

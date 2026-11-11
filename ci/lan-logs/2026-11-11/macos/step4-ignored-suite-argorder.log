@@ -1,0 +1,7 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.71s
+warning: the following packages contain code that will be rejected by a future version of Rust: block v0.1.6
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running unittests src/lib.rs (/Volumes/Scratch/fotella-wt/target-laneR-2026-11-11/debug/deps/fotella_agent-e7e7cc75bc49dba4)
+error: Unrecognized option: 'no-fail-fast'
+error: test failed, to rerun pass `-p fotella-agent --lib`
+exit 101
