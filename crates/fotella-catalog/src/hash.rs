@@ -21,6 +21,18 @@ const CHUNK: usize = 64 * 1024;
 pub struct ContentHash(String);
 
 impl ContentHash {
+    /// Parse 64 lowercase hexadecimal characters.
+    pub fn parse(text: &str) -> Option<Self> {
+        if text.len() != 64
+            || !text
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return None;
+        }
+        Some(ContentHash(text.to_owned()))
+    }
+
     /// The hex text.
     pub fn as_str(&self) -> &str {
         &self.0
@@ -80,11 +92,14 @@ mod tests {
     fn abc_bytes_and_reader_agree() {
         let h = hash_bytes(b"abc");
         assert_eq!(h, hash_reader(&b"abc"[..]).unwrap());
+        assert_eq!(ContentHash::parse(h.as_str()), Some(h.clone()));
         assert_eq!(h.as_str().len(), 64);
         assert!(h
             .as_str()
             .chars()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(ContentHash::parse(&h.as_str().to_ascii_uppercase()).is_none());
+        assert!(ContentHash::parse("abc").is_none());
     }
 
     #[test]

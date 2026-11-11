@@ -152,11 +152,15 @@ pub enum FailReason {
     /// Code 7. The source no longer matches its recorded identity immediately
     /// before an erase unlink; it is not unlinked.
     EraseSourceChanged,
+    /// Code 8. No verified imported copy exists at the catalog or intent path.
+    EraseDestinationMissing,
+    /// Code 9. The imported copy no longer matches the staged bytes.
+    EraseDestinationChanged,
 }
 
 impl FailReason {
     /// Every reason in code order (contract section 6).
-    pub const ALL: [FailReason; 7] = [
+    pub const ALL: [FailReason; 9] = [
         FailReason::SourceChanged,
         FailReason::VerifyMismatch,
         FailReason::DestinationCollision,
@@ -164,9 +168,11 @@ impl FailReason {
         FailReason::Io,
         FailReason::SourceMissing,
         FailReason::EraseSourceChanged,
+        FailReason::EraseDestinationMissing,
+        FailReason::EraseDestinationChanged,
     ];
 
-    /// The u16 reason code, 1 to 7 (contract section 6).
+    /// The u16 reason code, 1 to 9 (contract section 6).
     pub fn code(self) -> u16 {
         match self {
             FailReason::SourceChanged => 1,
@@ -176,6 +182,8 @@ impl FailReason {
             FailReason::Io => 5,
             FailReason::SourceMissing => 6,
             FailReason::EraseSourceChanged => 7,
+            FailReason::EraseDestinationMissing => 8,
+            FailReason::EraseDestinationChanged => 9,
         }
     }
 
@@ -189,10 +197,12 @@ impl FailReason {
             FailReason::Io => "io",
             FailReason::SourceMissing => "source_missing",
             FailReason::EraseSourceChanged => "erase_source_changed",
+            FailReason::EraseDestinationMissing => "erase_destination_missing",
+            FailReason::EraseDestinationChanged => "erase_destination_changed",
         }
     }
 
-    /// The reason for a code, or `None` outside 1 to 7 (contract section 6).
+    /// The reason for a code, or `None` outside 1 to 9 (contract section 6).
     pub fn from_code(code: u16) -> Option<FailReason> {
         FailReason::ALL.into_iter().find(|r| r.code() == code)
     }

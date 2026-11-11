@@ -386,7 +386,7 @@ fn begin_shoot_ids_differ() {
 }
 
 #[test]
-fn cataloged_fails_only_with_erase_source_changed() {
+fn cataloged_fails_only_with_erase_refusal_reasons() {
     let sc = Scratch::new("cataloged-fail");
     let mut j = ImportJournal::open(&sc.journal()).unwrap();
     let s = sealed_shoot(&mut j, 1);
@@ -394,7 +394,12 @@ fn cataloged_fails_only_with_erase_source_changed() {
     let f = file_of(&j, s);
     let before = fs::read(&f).unwrap();
     for reason in FailReason::ALL {
-        if reason == FailReason::EraseSourceChanged {
+        if matches!(
+            reason,
+            FailReason::EraseSourceChanged
+                | FailReason::EraseDestinationMissing
+                | FailReason::EraseDestinationChanged
+        ) {
             continue;
         }
         let by_fail = j.fail(s, 0, reason, None);
@@ -415,15 +420,15 @@ fn cataloged_fails_only_with_erase_source_changed() {
         assert_eq!(fs::read(&f).unwrap(), before, "{reason:?} wrote");
     }
 
-    let reason = FailReason::EraseSourceChanged;
-    j.fail(s, 0, reason, Some("replaced".into())).unwrap();
+    let reason = FailReason::EraseDestinationChanged;
+    j.fail(s, 0, reason, Some("changed".into())).unwrap();
     let want = StateDetail::Failed {
         reason,
-        text: Some("replaced".into()),
+        text: Some("changed".into()),
     };
     assert_eq!(j.latest_detail(s, 0).unwrap(), Some(want.clone()));
     let l = len(&f);
-    j.fail(s, 0, reason, Some("replaced".into())).unwrap();
+    j.fail(s, 0, reason, Some("changed".into())).unwrap();
     assert_eq!(len(&f), l, "an identical repeat is a no-op");
     assert!(!j.erase_eligible(s).unwrap());
     drop(j);
@@ -436,4 +441,20 @@ fn erase_source_changed_round_trips_as_code_7() {
     let r = FailReason::EraseSourceChanged;
     assert_eq!((r.code(), r.token()), (7, "erase_source_changed"));
     assert_eq!(FailReason::from_code(7), Some(r));
+}
+
+#[test]
+fn erase_destination_reasons_round_trip_as_codes_8_and_9() {
+    let missing = FailReason::EraseDestinationMissing;
+    assert_eq!(
+        (missing.code(), missing.token()),
+        (8, "erase_destination_missing")
+    );
+    assert_eq!(FailReason::from_code(8), Some(missing));
+    let changed = FailReason::EraseDestinationChanged;
+    assert_eq!(
+        (changed.code(), changed.token()),
+        (9, "erase_destination_changed")
+    );
+    assert_eq!(FailReason::from_code(9), Some(changed));
 }
