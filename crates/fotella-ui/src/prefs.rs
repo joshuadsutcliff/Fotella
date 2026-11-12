@@ -240,6 +240,7 @@ mod tests {
             view: fotella_core::SessionView::Edit,
             photo: Some(dir.join("trip/a.png")),
             thumbnail_size: Some(96.0),
+            ..Default::default()
         };
         save_session(&path, &s).unwrap();
         assert_eq!(load_session(&path), s);

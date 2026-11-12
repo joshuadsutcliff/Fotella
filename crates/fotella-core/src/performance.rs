@@ -191,6 +191,17 @@ pub struct SessionSettings {
     pub photo: Option<PathBuf>,
     /// The library's thumbnail cell size, logical points.
     pub thumbnail_size: Option<f32>,
+    /// Guided Import's destination folder, remembered from the last import
+    /// (WI-16). `None` means the first library root.
+    pub import_destination: Option<PathBuf>,
+    /// Guided Import's dated folder pattern, remembered from the last import
+    /// (WI-16). `None` means the default `{YYYY}/{YYYY-MM-DD}`.
+    pub import_pattern: Option<String>,
+    /// The library rail shows folders as a tree, not the flat list (WI-23).
+    pub folder_view_tree: bool,
+    /// The tree's expanded folders, by path (WI-23). A folder missing on
+    /// load is dropped.
+    pub expanded_folders: Vec<PathBuf>,
 }
 
 /// The one settings file: performance, presentation and the last session.

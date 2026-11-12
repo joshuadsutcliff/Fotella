@@ -160,6 +160,15 @@ impl Gallery {
         if let Some(d) = &self.album_dialog {
             layers = layers.push(self.album_panel(d));
         }
+        if let Some(r) = &self.rename {
+            layers = layers.push(self.rename_panel(r));
+        }
+        if let Some(d) = &self.batch_rename {
+            layers = layers.push(self.batch_rename_panel(d));
+        }
+        if let Some(token) = &self.album_delete {
+            layers = layers.push(self.album_delete_panel(token));
+        }
         if self.shortcuts {
             layers = layers.push(self.shortcuts_window());
         }
@@ -370,6 +379,15 @@ impl Gallery {
                 .size(m.text.small),
         ]
         .spacing(m.pad);
+        let supported = self
+            .config
+            .library
+            .as_ref()
+            .is_some_and(|l| l.supports_photo_import());
+        if let (Some(source), Some(snapshot)) = (&self.import.source, &self.library_snapshot) {
+            content = content.push(self.import_source_view(source, snapshot.importing, supported));
+            return self.library_panel(content);
+        }
         if let Some(snapshot) = &self.library_snapshot {
             for source in &snapshot.sources {
                 content = content.push(
@@ -382,17 +400,41 @@ impl Gallery {
                                 text(folder.display().to_string())
                                     .size(m.text.small)
                                     .width(Length::Fill),
-                                button(text("Import").size(m.text.small))
+                                // One import at a time: the buttons are off
+                                // while one runs, and Cancel is offered.
+                                button(text("Choose Photos...").size(m.text.small))
                                     .style(theme::raised)
-                                    .on_press(Message::LibraryImport(folder.clone(), false)),
-                                button(text("Import, then offer erase").size(m.text.small))
+                                    .on_press_maybe((!snapshot.importing).then(|| {
+                                        Message::Import(super::ImportMsg::Open(folder.clone()))
+                                    })),
+                                button(text("Import All").size(m.text.small))
                                     .style(theme::raised)
-                                    .on_press(Message::LibraryImport(folder.clone(), true)),
+                                    .on_press_maybe((!snapshot.importing).then(|| {
+                                        Message::LibraryImport(folder.clone(), false)
+                                    })),
+                                button(text("Import All, then offer erase").size(m.text.small))
+                                    .style(theme::raised)
+                                    .on_press_maybe((!snapshot.importing).then(|| {
+                                        Message::LibraryImport(folder.clone(), true)
+                                    })),
                             ]
                             .spacing(m.pad),
                         );
                     }
                 }
+            }
+            if snapshot.import_cancellable {
+                content = content.push(
+                    row![
+                        text(snapshot.status.clone())
+                            .size(m.text.small)
+                            .width(Length::Fill),
+                        button(text("Cancel").size(m.text.small))
+                            .style(theme::raised)
+                            .on_press(Message::LibraryCancelImport),
+                    ]
+                    .spacing(m.pad),
+                );
             }
             if let Some(error) = &snapshot.journal_error {
                 content = content.push(text(error.clone()).size(m.text.small));
@@ -410,14 +452,38 @@ impl Gallery {
                 ))
                 .size(m.text.small)
                 .width(Length::Fill)];
-                if import.erase_offered {
+                // Erase is offered only after a finished import, and runs
+                // only from its own confirmation (WI-16 point 5).
+                if import.erase_offered && !snapshot.importing {
                     line = line.push(
-                        button(text("Erase verified sources").size(m.text.small))
+                        button(text("Erase verified sources...").size(m.text.small))
                             .style(theme::raised)
-                            .on_press(Message::LibraryErase(import.shoot.clone())),
+                            .on_press(Message::Import(super::ImportMsg::EraseAsk(
+                                import.shoot.clone(),
+                            ))),
                     );
                 }
                 content = content.push(line.spacing(m.pad));
+                if self.import.erase_ask.as_deref() == Some(import.shoot.as_str())
+                    && import.erase_offered
+                    && !snapshot.importing
+                {
+                    content = content.push(
+                        row![
+                            text(erase_question(&import.shoot))
+                                .size(m.text.small)
+                                .width(Length::Fill),
+                            button(text("Erase").size(m.text.small))
+                                .style(theme::raised)
+                                .on_press(Message::LibraryErase(import.shoot.clone())),
+                            button(text("Cancel").size(m.text.small))
+                                .style(theme::raised)
+                                .on_press(Message::Import(super::ImportMsg::EraseCancel)),
+                        ]
+                        .spacing(m.pad)
+                        .align_y(Alignment::Center),
+                    );
+                }
                 for notice in import.erase_refusal.iter().chain(&import.notices) {
                     content = content.push(text(format!("    {notice}")).size(m.text.small));
                 }
@@ -765,6 +831,10 @@ impl Gallery {
                     let (label, on, why) = self.undo_delete();
                     item(&label, on, why)
                 },
+                {
+                    let (label, on, why) = self.revert_offer();
+                    item(&label, on, why)
+                },
                 sep(),
                 cmd(Cmd::Cut),
                 cmd(Cmd::Copy),
@@ -821,6 +891,9 @@ impl Gallery {
                 sep(),
                 cmd(Cmd::Slideshow),
                 cmd(Cmd::Timeline),
+                sep(),
+                cmd(Cmd::TreeView),
+                cmd(Cmd::FlatList),
                 sep(),
                 item("Search Options", None, "Search matches file names and captions only"),
                 item(
@@ -891,6 +964,12 @@ impl Gallery {
                 item("Rotate Counter-Clockwise", rotate(RotateDir::Left), rotate_why),
                 sep(),
                 item("Batch Edit", None, "No batch editor yet"),
+                item(
+                    "Batch Rename...",
+                    (!in_edit && !self.targets().is_empty())
+                        .then_some(Message::BatchRename(super::BatchRenameMsg::Open)),
+                    if in_edit { "Go back to the library first" } else { "Select the photos to rename first" },
+                ),
                 item(
                     &format!("{}Star", check(self.star_on())),
                     current.map(|_| Message::ToggleStar),
@@ -1046,8 +1125,18 @@ impl Gallery {
     fn toolbar(&self) -> Element<'_, Message> {
         let m = self.m();
         let views = row![
-            self.icon_on(Glyph::Flat, "The flat folder list, the only view so far"),
-            self.icon_button(Glyph::Tree, None, "No tree view yet"),
+            self.toggle_icon(
+                Glyph::Flat,
+                !self.tree.on,
+                Message::Tree(super::TreeMsg::Mode(false)),
+                "Flat List: every folder in one list",
+            ),
+            self.toggle_icon(
+                Glyph::Tree,
+                self.tree.on,
+                Message::Tree(super::TreeMsg::Mode(true)),
+                "Tree View: folders nested under their parents",
+            ),
         ]
         .spacing(0);
         let filters = column![
@@ -1066,11 +1155,17 @@ impl Gallery {
                 self.icon_button(Glyph::People, None, NO_PEOPLE),
                 self.text_tool("\u{25a4}", "Movies", None, "Movies are not supported yet"),
                 self.icon_button(Glyph::Places, None, NO_PLACES),
-                self.hint(
-                    off_slider(0.0, m.icon * 5.5, m),
-                    "Date filter: no photo dates are read yet, so there is nothing to filter by",
-                    Position::Bottom
-                ),
+                match self.date_slider(m.icon * 5.5) {
+                    Some((slider, tip)) => self.hint(slider, tip, Position::Bottom),
+                    None => self.hint(
+                        off_slider(0.0, m.icon * 5.5, m),
+                        self.date
+                            .off
+                            .clone()
+                            .unwrap_or_else(|| super::date_view::NO_DATED_PHOTOS.into()),
+                        Position::Bottom,
+                    ),
+                },
             ]
             .spacing(m.hairline)
             .align_y(Alignment::Center),
@@ -1110,8 +1205,15 @@ impl Gallery {
         let bar = row![
             self.icon_button(
                 Glyph::Import,
-                None,
-                "No import engine yet; fotella reads the folder it was opened on"
+                self.config
+                    .library
+                    .is_some()
+                    .then_some(Message::GuidedImport(true)),
+                if self.config.library.is_some() {
+                    "Import photos from a card or folder (File > Import From...)"
+                } else {
+                    "Import needs a persisted library"
+                }
             ),
             self.icon_button(
                 Glyph::AddToAlbum,
@@ -1200,7 +1302,9 @@ impl Gallery {
             Some(Message::Collapse(0))
         )]
         .spacing(0);
-        if !self.collapsed[0] {
+        if !self.collapsed[0] && self.tree.on {
+            col = self.tree_rail(col);
+        } else if !self.collapsed[0] {
             for (f, folder) in self.folders.iter().enumerate() {
                 // The count always shows; only the name is cut to make room.
                 let count = format!(" ({})", self.folder_size(f));
@@ -1300,6 +1404,24 @@ impl Gallery {
                             .padding([m.pad * 0.25, m.pad])
                             .style(theme::raised)
                             .on_press(Message::ShowAll),
+                    ]
+                    .spacing(m.pad * 2.0)
+                    .align_y(Alignment::Center),
+                )
+                .padding([m.pad * 0.5, m.gutter])
+                .width(Length::Fill)
+                .style(theme::fill(theme::tokens().toolbar)),
+            );
+        }
+        if let Some(banner) = self.date_banner() {
+            area = area.push(
+                container(
+                    row![
+                        text(banner).size(m.text.body),
+                        button(text("Show all dates").size(m.text.body))
+                            .padding([m.pad * 0.25, m.pad])
+                            .style(theme::raised)
+                            .on_press(Message::Date(super::DateMsg::Reset)),
                     ]
                     .spacing(m.pad * 2.0)
                     .align_y(Alignment::Center),
@@ -1817,23 +1939,6 @@ impl Gallery {
         self.hint(b, tip, Position::Bottom)
     }
 
-    /// An icon button shown pressed: the one folder view there is.
-    fn icon_on<'a>(&self, g: Glyph, why: &'a str) -> Element<'a, Message> {
-        let m = self.m();
-        self.hint(
-            container(self.glyph_label(g, false))
-                .padding(m.pad * 0.5)
-                .style(|t| {
-                    let b = theme::tool_on(t, button::Status::Active);
-                    container::Style::default()
-                        .background(b.background.unwrap_or(Color::TRANSPARENT.into()))
-                        .border(b.border)
-                }),
-            format!("{}: {why}", g.name()),
-            Position::Bottom,
-        )
-    }
-
     /// A button with no icon in the set: a text glyph standing for the legacy app's
     /// icon, its name on hover, and with labels on, the name too.
     pub(super) fn text_tool<'a>(
@@ -1999,6 +2104,15 @@ pub(super) fn off_slider<'a>(at: f32, width: f32, m: &Metrics) -> Element<'a, Me
         .align_y(Alignment::Center),
     ]
     .into()
+}
+
+
+/// The erase confirmation's question (WI-16 point 5): what goes and what
+/// stays.
+pub(super) fn erase_question(shoot: &str) -> String {
+    format!(
+        "Erase the verified source files of shoot {shoot} from the card? The imported photos stay in your library. Erased card files cannot be recovered."
+    )
 }
 
 #[cfg(test)]

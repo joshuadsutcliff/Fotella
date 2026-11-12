@@ -92,22 +92,46 @@ use fotella_print::layout::{PaperSize, PrintTemplate};
 #[doc(hidden)]
 pub use viewport::{ScaleMode, Viewport, RELATIVE_MAX, RELATIVE_MIN};
 
+mod album_delete;
+pub(crate) use album_delete::AlbumDeleteMsg;
 mod albums;
 mod batch;
+mod batch_rename;
+mod batch_rename_view;
+pub(crate) use batch_rename_view::BatchRenameMsg;
+mod civil;
 mod clipboard;
 mod commands;
 mod compare;
+mod date_filter;
+mod date_view;
+pub(crate) use date_view::DateMsg;
 mod desk;
 pub use desk::TRASH_UNDO_JOURNAL;
 mod edit_screen;
+mod folder_tree;
+mod import_panel;
+pub(crate) use import_panel::ImportMsg;
+mod import_plan;
+pub use civil::CivilDate;
+pub use import_plan::{
+    import_destination, is_import_candidate, list_import_candidates, resolve_import_pattern,
+    ImportCandidate, DEFAULT_IMPORT_PATTERN,
+};
 mod index_notice;
 pub use index_notice::IndexNotice;
 mod meta;
 mod properties;
+mod rename;
+pub use rename::{
+    base_name as rename_base, check_photo_name, fixed_extension as rename_extension, NAME_MAX_BYTES,
+};
 mod settings_panel;
 mod shell;
 mod slideshow;
 mod timeline;
+mod tree_view;
+pub(crate) use tree_view::TreeMsg;
 mod viewer;
 mod viewport;
 
@@ -383,6 +407,22 @@ pub struct ImportSourceView {
     pub supported: bool,
 }
 
+/// Guided Import's request for the checked photos of one source (WI-16
+/// points 2 and 3). Each photo lands under `destination` joined to `pattern`
+/// resolved for its capture day by [`resolve_import_pattern`], the same
+/// function the panel's preview uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportRequest {
+    /// The source folder the photos were listed from.
+    pub source: PathBuf,
+    /// Exactly the checked photos, in the panel's order.
+    pub photos: Vec<PathBuf>,
+    pub destination: PathBuf,
+    pub pattern: String,
+    /// Offer erase once the import finishes with every photo cataloged.
+    pub erase: bool,
+}
+
 /// Durable progress for one import shoot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportProgressView {
@@ -403,25 +443,12 @@ pub struct ImportProgressView {
 /// folder under its parents, with the parents that hold no photo of their own
 /// included so the tree has no gaps.
 pub fn folder_tree(root: &std::path::Path, folders: &[PathBuf]) -> Vec<(usize, String)> {
-    let mut rows = std::collections::BTreeSet::new();
-    for folder in folders {
-        let mut path = PathBuf::new();
-        for part in folder
-            .strip_prefix(root)
-            .into_iter()
-            .flat_map(|rel| rel.iter())
-        {
-            path.push(part);
-            rows.insert(path.clone());
-        }
-    }
-    rows.into_iter()
-        .map(|path| {
-            let name = path
-                .file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            (path.components().count(), name)
-        })
+    // One builder for the Folder Manager and the rail's tree view (WI-23).
+    let folders: Vec<(PathBuf, usize)> = folders.iter().map(|f| (f.clone(), 0)).collect();
+    folder_tree::build_tree(&[root.to_path_buf()], &folders)
+        .into_iter()
+        .filter(|r| r.depth > 0)
+        .map(|r| (r.depth, r.name))
         .collect()
 }
 
@@ -440,6 +467,9 @@ pub struct LibrarySnapshot {
     pub refused_sidecars: Vec<String>,
     pub scanning: bool,
     pub importing: bool,
+    /// The running job is an import that Cancel can stop (WI-16). An erase
+    /// or a recovery also sets `importing` and is not cancellable.
+    pub import_cancellable: bool,
     /// Something will still change this snapshot without a user action, so the
     /// window keeps polling. When false the window stops asking for frames.
     pub busy: bool,
@@ -488,6 +518,34 @@ pub trait LibrarySurface: Send + Sync {
     /// Rebuild action).
     fn rebuild_index(&self) -> Result<(), String> {
         Err("This library cannot rebuild its index".into())
+    }
+    /// Stop the running import at its next clean boundary (WI-16 change 4).
+    /// The photo in flight finishes or is undone, cataloged photos stay, and
+    /// erase never runs. The error says why there is nothing to cancel.
+    fn cancel_import(&self) -> Result<(), String> {
+        Err("This library cannot cancel an import".into())
+    }
+    /// Whether this library imports a chosen set of photos into a chosen
+    /// destination through [`LibrarySurface::import_photos`]. When false the
+    /// Guided Import panel keeps the whole-folder Import and says why the
+    /// selection is off.
+    fn supports_photo_import(&self) -> bool {
+        false
+    }
+    /// The photos `folder` offers, for the panel's checkboxes (WI-16 point
+    /// 2). The default lists the folder and marks nothing as a duplicate. A
+    /// library with an index sets `duplicate` from the content hash.
+    fn import_candidates(&self, folder: &std::path::Path) -> Result<Vec<ImportCandidate>, String> {
+        list_import_candidates(folder)
+    }
+    /// The platform folder chooser for the import destination. `Ok(None)`
+    /// when the user cancels.
+    fn pick_import_destination(&self) -> Result<Option<PathBuf>, String> {
+        Err("Type the destination folder. This library has no folder chooser".into())
+    }
+    /// Import exactly `request.photos` (WI-16 points 2 and 3).
+    fn import_photos(&self, _request: &ImportRequest) -> Result<(), String> {
+        Err(import_panel::PHOTO_IMPORT_OFF.into())
     }
     /// Quarantined index files past the retention window, oldest first. The
     /// Settings panel lists them. Nothing is removed by listing.
@@ -2921,6 +2979,18 @@ enum Message {
     LibraryPickRoot(String),
     LibraryRefreshSources,
     LibraryImport(PathBuf, bool),
+    /// The Guided Import panel's Cancel, while an import runs (WI-16).
+    LibraryCancelImport,
+    /// The Guided Import panel's per-photo half (WI-16).
+    Import(ImportMsg),
+    /// The rail's folder view, tree or flat (WI-23).
+    Tree(TreeMsg),
+    /// The toolbar date filter (WI-24).
+    Date(DateMsg),
+    /// Tools > Batch Rename and Edit > Revert Last Batch Rename (WI-25).
+    BatchRename(BatchRenameMsg),
+    /// Delete Album... and its confirmation (WI-36).
+    AlbumDelete(AlbumDeleteMsg),
     LibraryErase(String),
     /// File > Import Picasa Library...: pick a `db3` folder, then preview.
     PicasaImportPick,
@@ -3131,6 +3201,16 @@ enum Message {
     AlbumSave,
     /// The album dialog's Cancel.
     AlbumCancel,
+    /// F2 or File > Rename...: open the rename field on the one target photo.
+    RenameOpen,
+    /// The rename field changed.
+    RenameInput(String),
+    /// Enter, the Rename button, or a click outside the field.
+    RenameCommit,
+    /// Esc or the Cancel button: close the field unwritten.
+    RenameCancel,
+    /// A press on the rename card itself, which is not a press outside it.
+    RenameKeep,
     /// Add (`true`) or remove the selection for the selected album.
     AlbumMembership(bool),
     /// Expand or collapse one of the left panel's collections.
@@ -3251,6 +3331,12 @@ struct Gallery {
     held_run: Option<(Option<SmokeStep>, Option<VecDeque<EditStep>>)>,
     folder_manager: bool,
     guided_import: bool,
+    /// The Guided Import panel's open source, destination and pattern.
+    import: import_panel::ImportState,
+    /// The rail's folder view: tree or flat, and the tree's expansion.
+    tree: tree_view::TreeState,
+    /// The toolbar date filter: each photo's capture day and the range.
+    date: date_view::DateState,
     /// The Picasa import panel: the report, and whether it is applied.
     pub(crate) picasa_import: Option<(crate::metadata::PicasaImportReport, bool)>,
     /// Whether the render job keeps a copy of its stage image. Only
@@ -3329,6 +3415,16 @@ struct Gallery {
     found: Option<std::collections::HashSet<PathBuf>>,
     /// The New Album or Album Title and Description dialog, while open.
     album_dialog: Option<albums::AlbumDialog>,
+    /// The rename field, while open (WI-22).
+    rename: Option<rename::RenameField>,
+    /// The Batch Rename dialog, or the revert's pre-check (WI-25).
+    batch_rename: Option<batch_rename_view::BatchRenameDialog>,
+    /// The last completed batch rename, for Revert Last Batch Rename.
+    last_batch: Option<batch_rename_view::BatchRecord>,
+    /// The album whose deletion waits for the user's confirmation (WI-36).
+    album_delete: Option<String>,
+    /// The last library action was a rename, so Undo says why it has nothing.
+    renamed_last: bool,
     /// Per photo: its display rank, the order the grid shows it in. It
     /// starts as the entry index and moves only within the photo's folder.
     rank: Vec<usize>,
@@ -3576,7 +3672,18 @@ impl Gallery {
             held_run: None,
             folder_manager: false,
             guided_import: false,
+            import: import_panel::ImportState::restored(
+                session.as_ref().and_then(|s| s.import_destination.as_deref()),
+                session.as_ref().and_then(|s| s.import_pattern.as_deref()),
+            ),
             picasa_import: None,
+            date: date_view::DateState {
+                off: Some(date_view::DATES_LOADING.into()),
+                ..Default::default()
+            },
+            tree: session.as_ref().map_or_else(Default::default, |s| {
+                tree_view::TreeState::restored(s.folder_view_tree, &s.expanded_folders)
+            }),
             config,
             keep_stage: false,
             render_before: None,
@@ -3618,6 +3725,11 @@ impl Gallery {
             albums: Vec::new(),
             found: None,
             album_dialog: None,
+            rename: None,
+            batch_rename: None,
+            last_batch: None,
+            album_delete: None,
+            renamed_last: false,
             rank: (0..n).collect(),
             shown: Vec::new(),
             sections: Vec::new(),
@@ -3740,7 +3852,7 @@ impl Gallery {
         let scale = window::latest()
             .and_then(window::scale_factor)
             .map(Message::ScaleFactor);
-        let turns = g.read_rotations(paths.to_vec());
+        let turns = Task::batch([g.read_rotations(paths.to_vec()), g.read_dates()]);
         let library = if g.config.library.is_some() {
             Task::done(Message::LibraryTick)
         } else {
@@ -3841,6 +3953,7 @@ impl Gallery {
             || self.props.is_some()
             || self.confirm_trash.is_some()
             || self.album_dialog.is_some()
+            || self.rename.is_some()
             || self.meta_open.is_some()
             || self.print.is_some()
             || self.collage.is_some()
@@ -3945,10 +4058,19 @@ impl Gallery {
         // stale row for a photo still in the Trash stays hidden.
         self.mark_pending_trashed();
         self.load_duplicates();
+        self.tree_reconcile();
         self.refilter();
         let _ = self.apply_meta_filter();
         self.request_visible();
-        self.read_rotations(unread)
+        // WI-24: while a scan runs, the dates are read once it ends.
+        let dates = if self.library_snapshot.as_ref().is_some_and(|s| s.busy) {
+            self.date.needs_read = true;
+            Task::none()
+        } else {
+            self.date.needs_read = false;
+            self.read_dates()
+        };
+        Task::batch([self.read_rotations(unread), dates])
     }
 
     /// One poll of the library: start what is owed, adopt what arrived, and
@@ -3986,6 +4108,10 @@ impl Gallery {
                 snapshot.entries.as_ref().clone(),
                 snapshot.folders.as_ref().clone(),
             ));
+        }
+        if !snapshot.busy && self.date.needs_read && !self.library_stale {
+            self.date.needs_read = false;
+            tasks.push(self.read_dates());
         }
         // Before a held script starts, so it opens the named photo.
         tasks.push(self.select_initial_photo());
@@ -4226,6 +4352,10 @@ impl Gallery {
             },
             photo: open.map(|i| self.config.entries[i].path.clone()),
             thumbnail_size: Some(self.cell),
+            import_destination: self.import.remembered.0.clone(),
+            import_pattern: self.import.remembered.1.clone(),
+            folder_view_tree: self.tree.on,
+            expanded_folders: self.tree.expanded.iter().cloned().collect(),
         }
     }
 
@@ -4662,6 +4792,8 @@ impl Gallery {
                 let e = &self.config.entries[i];
                 !self.trashed[i]
                     && self.admitted[i]
+                    && self.tree_admits(i)
+                    && self.date_admits(i)
                     && (self.show_small || !self.too_small(&e.path))
                     && (!self.dupes_only
                         || self.dupes.as_ref().is_some_and(|d| d.contains(&e.path)))
@@ -4829,6 +4961,8 @@ impl Gallery {
             }
             Message::GuidedImport(open) => {
                 self.guided_import = open;
+                self.import.source = None;
+                self.import.erase_ask = None;
                 if open {
                     return self.update(Message::LibraryRefreshSources);
                 }
@@ -4889,7 +5023,17 @@ impl Gallery {
             Message::LibraryImport(folder, erase) => {
                 self.library_op(|surface| surface.import_folder(&folder, erase))
             }
-            Message::LibraryErase(shoot) => self.library_op(|surface| surface.erase_shoot(&shoot)),
+            Message::LibraryCancelImport => self.library_op(|surface| surface.cancel_import()),
+            Message::Import(msg) => self.import_update(msg),
+            Message::Tree(msg) => self.tree_update(msg),
+            Message::Date(msg) => self.date_update(msg),
+            Message::BatchRename(msg) => self.batch_rename_update(msg),
+            Message::AlbumDelete(msg) => self.album_delete_update(msg),
+            // Reached only from the erase confirmation (WI-16 point 5).
+            Message::LibraryErase(shoot) => {
+                self.import.erase_ask = None;
+                self.library_op(|surface| surface.erase_shoot(&shoot))
+            }
             Message::LibraryRebuildIndex => self.library_op(|surface| surface.rebuild_index()),
             Message::Visible(v) => {
                 self.visible = v;
@@ -5082,6 +5226,13 @@ impl Gallery {
                     // other key acts behind it.
                     if key == Key::Named(Named::Escape) {
                         self.confirm_trash = None;
+                    }
+                    Task::none()
+                } else if self.rename.is_some() {
+                    // The rename field is modal: Escape closes it unwritten and
+                    // no library key acts behind it. Enter is the field's own.
+                    if key == Key::Named(Named::Escape) {
+                        self.rename = None;
                     }
                     Task::none()
                 } else if self.album_dialog.is_some() && self.menu.is_none() {
@@ -6000,6 +6151,20 @@ impl Gallery {
                 self.album_dialog = None;
                 Task::none()
             }
+            Message::RenameOpen => self.start_rename(),
+            Message::RenameInput(t) => {
+                if let Some(f) = self.rename.as_mut() {
+                    f.base = t;
+                    f.error = None;
+                }
+                Task::none()
+            }
+            Message::RenameCommit => self.commit_rename(),
+            Message::RenameCancel => {
+                self.rename = None;
+                Task::none()
+            }
+            Message::RenameKeep => Task::none(),
             Message::AlbumMembership(add) => {
                 self.album_membership(add);
                 Task::none()
@@ -6442,6 +6607,7 @@ impl Gallery {
     /// and read its stack for the library's undo, redo and rotate.
     fn focus(&mut self, i: usize) {
         self.selected = Some(i);
+        self.renamed_last = false;
         self.ensure_meta(i);
         let stack = self.config.edits.load(&self.config.entries[i].path);
         if let Ok(s) = &stack {
@@ -8251,7 +8417,11 @@ impl Gallery {
             _ => return (Err(none), Err(none)),
         };
         (
-            undo.then_some(()).ok_or("Nothing to undo"),
+            undo.then_some(()).ok_or(if self.renamed_last {
+                rename::RENAME_NO_UNDO
+            } else {
+                "Nothing to undo"
+            }),
             redo.then_some(()).ok_or("Nothing to redo"),
         )
     }
@@ -9046,6 +9216,15 @@ impl Gallery {
                 _ => {}
             }
         }
+        // The Batch Rename dialog and the Delete Album confirmation are
+        // modal: Esc closes them and no other key reaches the grid.
+        if self.batch_rename.is_some() || self.album_delete.is_some() {
+            if *named == Named::Escape {
+                self.batch_rename = None;
+                self.album_delete = None;
+            }
+            return Task::none();
+        }
         // An open menu is consulted first: it takes Escape, the arrows and
         // Enter before the open photo or the grid does.
         if self.menu.is_some() {
@@ -9074,9 +9253,18 @@ impl Gallery {
                 Task::none()
             }
             (Named::Escape, true) => self.close(),
+            // WI-24: Esc with no menu open resets an active date filter.
+            (Named::Escape, false) if self.menu.is_none() && self.date.filter.is_some() => {
+                self.date_update(DateMsg::Reset)
+            }
             (Named::Escape, false) => {
                 self.menu = None;
                 Task::none()
+            }
+            // WI-23: with a tree node picked and no photo focused, Left and
+            // Right collapse and expand the tree.
+            (Named::ArrowLeft | Named::ArrowRight, false) if self.tree_keys_active() => {
+                self.tree_arrow(*named == Named::ArrowRight)
             }
             (Named::ArrowLeft, _) => self.step(-1),
             (Named::ArrowRight | Named::Space, _) => self.step(1),
@@ -16894,6 +17082,7 @@ mod tests {
             view: fotella_core::SessionView::Edit,
             photo: Some(dir.join("b/b1.png")),
             thumbnail_size: Some(96.0),
+            ..Default::default()
         };
         crate::prefs::save_session(c.prefs_path.as_ref().unwrap(), &saved).unwrap();
         let (mut g, _) = Gallery::new_on(c.clone(), &[display]);
@@ -17311,6 +17500,20 @@ mod tests {
             folder: &std::path::Path,
         ) -> Result<PathBuf, String> {
             self.transfer("copy", photo, folder)
+        }
+
+        fn rename_photo(&self, photo: &std::path::Path, base: &str) -> Result<PathBuf, String> {
+            let old = photo.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if self.refuse.lock().unwrap().as_deref() == Some(old.as_str()) {
+                return Err("a file of that name is already there".into());
+            }
+            let name = super::check_photo_name(&old, base)?;
+            let at = photo.with_file_name(name);
+            self.transfers
+                .lock()
+                .unwrap()
+                .push(("rename", photo.to_path_buf(), at.clone()));
+            Ok(at)
         }
 
         fn capture_order(&self) -> Result<Option<Vec<PathBuf>>, String> {
@@ -18346,6 +18549,119 @@ mod tests {
         assert!(store.saves.lock().unwrap().is_empty());
     }
 
+    // ---- WI-22: rename a photo in place ----------------------------------
+
+    #[test]
+    fn rename_f2_opens_the_field_and_enter_renames_through_the_store() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store.clone());
+        g.focus(0);
+        let (_, on, _) = g.command(commands::Cmd::Rename);
+        assert!(matches!(on, Some(Message::RenameOpen)));
+        let _ = g.update(press(Key::Named(Named::F2), false));
+        let f = g.rename.as_ref().expect("F2 opens the field");
+        assert_eq!((f.base.as_str(), f.ext.as_str()), ("a1", ".jpg"));
+        let _ = g.update(Message::RenameInput("beach".into()));
+        let _ = g.update(Message::RenameCommit);
+        assert!(g.rename.is_none());
+        let at = PathBuf::from("/lib/A/beach.jpg");
+        assert_eq!(g.config.entries[0].path, at);
+        assert_eq!(g.config.entries[0].caption, "beach.jpg");
+        assert_eq!(g.pipeline.path(0), Some(at.clone()));
+        assert_eq!(section_of(&g, 0), vec![0, 1], "it stays in its folder");
+        assert_eq!(g.status, "Renamed a1.jpg to beach.jpg");
+        let t = store.transfers.lock().unwrap().clone();
+        assert_eq!(t, vec![("rename", PathBuf::from("/lib/A/a1.jpg"), at)]);
+        // No undo for a rename: Undo says so rather than staying silent.
+        let (_, on, why) = g.command(commands::Cmd::Undo);
+        assert!(on.is_none());
+        assert_eq!(why, rename::RENAME_NO_UNDO);
+    }
+
+    #[test]
+    fn rename_invalid_name_keeps_the_field_and_writes_nothing() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store.clone());
+        g.focus(0);
+        let _ = g.update(Message::RenameOpen);
+        for bad in ["", "a/b", ".x", "CON"] {
+            let _ = g.update(Message::RenameInput(bad.into()));
+            let _ = g.update(Message::RenameCommit);
+            let f = g.rename.as_ref().expect("the field stays open");
+            assert!(f.error.is_some(), "{bad:?}");
+        }
+        assert!(store.transfers.lock().unwrap().is_empty());
+        assert_eq!(g.config.entries[0].path, PathBuf::from("/lib/A/a1.jpg"));
+        // The name as it was: the field closes and nothing is written.
+        let _ = g.update(Message::RenameInput("a1".into()));
+        let _ = g.update(Message::RenameCommit);
+        assert!(g.rename.is_none());
+        assert!(store.transfers.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rename_rekeys_the_path_keyed_holds() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store);
+        let old = PathBuf::from("/lib/A/a1.jpg");
+        let at = PathBuf::from("/lib/A/beach.jpg");
+        g.sizes.insert(old.clone(), Some((4, 3)));
+        g.dupes = Some([old.clone()].into_iter().collect());
+        g.found = Some([old.clone()].into_iter().collect());
+        g.focus(0);
+        let _ = g.update(Message::RenameOpen);
+        let _ = g.update(Message::RenameInput("beach".into()));
+        let _ = g.update(Message::RenameCommit);
+        assert_eq!(g.config.entries[0].path, at);
+        assert_eq!(g.sizes.get(&at), Some(&Some((4, 3))));
+        assert!(!g.sizes.contains_key(&old));
+        assert!(g.dupes.as_ref().is_some_and(|d| d.contains(&at) && !d.contains(&old)));
+        assert!(g.found.as_ref().is_some_and(|f| f.contains(&at) && !f.contains(&old)));
+    }
+
+    #[test]
+    fn rename_field_is_modal_and_escape_cancels() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store.clone());
+        g.focus(0);
+        let _ = g.update(Message::RenameOpen);
+        let _ = g.update(Message::RenameInput("other".into()));
+        let _ = g.update(press(Key::Named(Named::Delete), false));
+        assert!(g.confirm_trash.is_none(), "no library key acts behind it");
+        assert!(g.rename.is_some());
+        let _ = g.update(press(Key::Named(Named::Escape), false));
+        assert!(g.rename.is_none());
+        assert!(store.transfers.lock().unwrap().is_empty());
+        assert_eq!(g.config.entries[0].path, PathBuf::from("/lib/A/a1.jpg"));
+    }
+
+    #[test]
+    fn rename_store_refusal_stays_in_the_field() {
+        let store = Arc::new(MemMeta::default());
+        *store.refuse.lock().unwrap() = Some("a1.jpg".into());
+        let mut g = meta_gallery(store.clone());
+        g.focus(0);
+        let _ = g.update(Message::RenameOpen);
+        let _ = g.update(Message::RenameInput("b".into()));
+        let _ = g.update(Message::RenameCommit);
+        let f = g.rename.as_ref().expect("the field stays open");
+        assert_eq!(f.error.as_deref(), Some("a file of that name is already there"));
+        assert_eq!(g.config.entries[0].path, PathBuf::from("/lib/A/a1.jpg"));
+    }
+
+    #[test]
+    fn rename_is_off_for_several_photos_and_in_the_edit_screen() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store);
+        g.focus(0);
+        g.selection = vec![0, 1];
+        let (_, on, why) = g.command(commands::Cmd::Rename);
+        assert!(on.is_none());
+        assert_eq!(why, "Rename one photo at a time");
+        let _ = g.update(Message::RenameOpen);
+        assert!(g.rename.is_none());
+    }
+
     // ---- P6A-I3: output jobs --------------------------------------------
 
     use crate::print_view::{
@@ -18960,4 +19276,12 @@ mod tests {
         assert!(g.output_wait.is_none() && !g.script_wait);
         assert!(g.script.as_ref().is_none_or(|s| s.is_empty()));
     }
+
+    // Lane G acceptance tests, one module per item so each plan gate's
+    // filter selects them by module path.
+    mod import;
+    mod folder_tree;
+    mod date_filter;
+    mod batch;
+    mod delete_album;
 }

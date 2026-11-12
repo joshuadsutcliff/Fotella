@@ -986,6 +986,53 @@ impl SidecarMetadata {
         })
     }
 
+    /// Rename `photo` in its folder to the base name `base`, keeping its
+    /// extension (WI-22). The name passes [`fotella_ui::gallery::check_photo_name`]
+    /// first. A name another file in the folder holds, in any case, is
+    /// refused, so a library moves between case-sensitive and
+    /// case-insensitive volumes. The rename is [`Self::move_photo_to`]: the
+    /// intent is journaled, the image step never overwrites, and the sidecar
+    /// records and the index row (its id, so stars, albums and the edit
+    /// stack) move with the name.
+    ///
+    /// A case-only rename (`a.jpg` to `A.jpg`) goes through a temporary
+    /// name as two journaled moves. On a case-insensitive volume both names
+    /// are one file, and one journaled move whose two ends alias one file
+    /// would let recovery read "the file is at both names" and remove one.
+    /// No intent ever has aliasing ends.
+    pub fn rename_photo(&self, photo: &Path, base: &str) -> Result<PathBuf, String> {
+        let (folder, old) = folder_and_name(photo)?;
+        let new_name = fotella_ui::gallery::check_photo_name(old, base)?;
+        let wanted = new_name.to_lowercase();
+        let entries = std::fs::read_dir(folder)
+            .map_err(|e| format!("cannot rename {old}: {}: {e}", folder.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("cannot rename {old}: {e}"))?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name != old && name.to_lowercase() == wanted {
+                return Err(format!(
+                    "cannot rename {old}: {name} already exists in {}",
+                    folder.display()
+                ));
+            }
+        }
+        let dest = folder.join(&new_name);
+        if new_name.to_lowercase() != old.to_lowercase() {
+            return self.move_photo_to(photo, &dest);
+        }
+        let temp = folder.join(format!(
+            "{}.fotella-rename-{}{}",
+            fotella_ui::gallery::rename_base(old),
+            std::process::id(),
+            fotella_ui::gallery::rename_extension(old),
+        ));
+        let at = self.move_photo_to(photo, &temp)?;
+        self.move_photo_to(&at, &dest).map_err(|e| {
+            format!("{e}. The photo is kept as {}", at.display())
+        })
+    }
+
     /// The body of `copy_photo`, under both folders' locks (the source read
     /// feeds the destination write).
     fn copy_photo_locked(
@@ -1275,6 +1322,11 @@ impl MetadataStore for SidecarMetadata {
     fn move_photo(&self, photo: &Path, folder: &Path) -> Result<PathBuf, String> {
         let (_, name) = folder_and_name(photo)?;
         self.move_photo_to(photo, &folder.join(name))
+    }
+
+    /// See [`SidecarMetadata::rename_photo`].
+    fn rename_photo(&self, photo: &Path, base: &str) -> Result<PathBuf, String> {
+        SidecarMetadata::rename_photo(self, photo, base)
     }
 
     fn duplicates(&self) -> Result<Option<Vec<Vec<PathBuf>>>, String> {

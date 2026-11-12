@@ -114,6 +114,8 @@ impl Gallery {
                     let source = self.entry_at(path);
                     match clip.mode {
                         ClipMode::Cut => {
+                            // WI-25: a move after a batch ends its revert offer.
+                            self.last_batch = None;
                             if let Some(i) = source {
                                 self.moved(i, at, dest_folder);
                             }
@@ -166,7 +168,8 @@ impl Gallery {
     fn moved(&mut self, i: usize, at: PathBuf, dest: Option<usize>) {
         // The loader decodes from the new path from now on.
         self.pipeline.set_path(i, at.clone());
-        self.config.entries[i].path = at;
+        let old = std::mem::replace(&mut self.config.entries[i].path, at.clone());
+        self.date.rekey(&old, &at);
         if self.facts.as_ref().is_some_and(|(f, _)| *f == i) {
             self.facts = None;
         }
@@ -189,6 +192,10 @@ impl Gallery {
         let i = self.config.entries.len();
         let caption = source.map_or_else(String::new, |s| self.config.entries[s].caption.clone());
         let meta = self.config.metadata.load(&at).ok();
+        // The copy carries the source's capture date (WI-24).
+        if let Some(day) = source.and_then(|s| self.date.days.get(&self.config.entries[s].path).copied()) {
+            self.date.days.insert(at.clone(), day);
+        }
         self.pipeline.set_path(i, at.clone());
         self.config.entries.push(Entry { path: at, caption });
         let slot = match source.map(|s| &self.slots[s]) {

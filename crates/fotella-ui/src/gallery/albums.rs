@@ -80,7 +80,7 @@ impl Gallery {
         self.albums
             .iter()
             .find(|a| a.token == token)
-            .map_or_else(|| token.to_owned(), |a| a.title.clone())
+            .map_or_else(|| token.to_owned(), super::album_delete::shown_title)
     }
 
     /// Select album `token`, or clear the album with `None` or by selecting
@@ -255,7 +255,7 @@ impl Gallery {
         )];
         for a in &self.albums {
             rows.push(row_of(
-                format!("{} ({})", a.title, a.members),
+                format!("{} ({})", super::album_delete::shown_title(a), a.members),
                 Message::PickAlbum(Some(a.token.clone())),
                 self.album.as_deref() == Some(a.token.as_str()),
             ));
@@ -277,6 +277,13 @@ impl Gallery {
                 Message::AlbumMembership(false),
                 false,
             ));
+            if let Some(token) = self.album.clone() {
+                rows.push(row_of(
+                    "Delete Album...".into(),
+                    Message::AlbumDelete(super::AlbumDeleteMsg::Ask(token)),
+                    false,
+                ));
+            }
         }
         rows
     }

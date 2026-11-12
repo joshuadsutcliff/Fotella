@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
@@ -67,6 +68,9 @@ struct State {
     notices: HashMap<String, Vec<String>>,
     /// The import, erase or recovery running now. One at a time.
     job: Option<JoinHandle<JobOutcome>>,
+    /// The running import's cancel flag, shared with its engine (WI-16
+    /// change 4). `None` when no import runs.
+    import_cancel: Option<Arc<AtomicBool>>,
     projection: Projection,
     /// The rows or the journal may have moved since `projection` was read.
     stale: bool,
@@ -407,6 +411,7 @@ impl State {
             sources: Vec::new(),
             notices: HashMap::new(),
             job: None,
+            import_cancel: None,
             projection: Projection::default(),
             stale: false,
             reading: None,
@@ -933,7 +938,7 @@ impl LibraryController {
     ) -> Result<ShootId, String> {
         let target = self.import_target()?;
         let (plan, _) = import_plan(folder.as_ref(), target, erase_requested)?;
-        let shoot = run_import(&self.db_path, &self.journal_dir, plan)?;
+        let shoot = run_import(&self.db_path, &self.journal_dir, plan, None)?;
         let mut state = self.lock();
         state.stale = true;
         state.bump();
@@ -1009,6 +1014,7 @@ impl LibraryController {
         }
         if state.job.as_ref().is_some_and(JoinHandle::is_finished) {
             let outcome = state.job.take().expect("checked above").join();
+            state.import_cancel = None;
             match outcome {
                 Ok(outcome) => {
                     if !outcome.status.is_empty() {
@@ -1118,6 +1124,7 @@ impl LibraryController {
                 .collect(),
             scanning,
             importing: state.job.is_some(),
+            import_cancellable: state.import_cancel.is_some(),
             busy: scanning
                 || state.job.is_some()
                 || state.reading.is_some()
@@ -1315,8 +1322,10 @@ impl LibrarySurface for LibraryController {
         }
         let (db, journal) = (self.db_path.clone(), self.journal_dir.clone());
         let source = folder.to_path_buf();
+        let cancel = Arc::new(AtomicBool::new(false));
+        state.import_cancel = Some(Arc::clone(&cancel));
         state.job = Some(std::thread::spawn(move || {
-            import_job(&db, &journal, &source, target, erase)
+            import_job(&db, &journal, &source, target, erase, cancel)
         }));
         state.status = format!("Importing {}", folder.display());
         state.bump();
@@ -1325,6 +1334,17 @@ impl LibrarySurface for LibraryController {
 
     fn rebuild_index(&self) -> Result<(), String> {
         self.rebuild_index_now()
+    }
+
+    fn cancel_import(&self) -> Result<(), String> {
+        let mut state = self.lock();
+        let Some(flag) = state.import_cancel.as_ref() else {
+            return Err("No import is running".into());
+        };
+        flag.store(true, Ordering::SeqCst);
+        state.status = "Cancelling the import. The photo in flight finishes cleanly first".into();
+        state.bump();
+        Ok(())
     }
 
     fn quarantined_index_files(&self) -> Vec<fotella_ui::gallery::QuarantinedIndexFile> {
@@ -1421,10 +1441,35 @@ fn import_plan(
     Ok((plan, end.unreadable))
 }
 
-fn run_import(db_path: &Path, journal_dir: &Path, plan: ImportPlan) -> Result<ShootId, String> {
-    importer(db_path, journal_dir)?
-        .run(&plan)
-        .map_err(|error| error.to_string())
+fn run_import(
+    db_path: &Path,
+    journal_dir: &Path,
+    plan: ImportPlan,
+    cancel: Option<Arc<AtomicBool>>,
+) -> Result<ShootId, String> {
+    let mut importer = importer(db_path, journal_dir)?;
+    if let Some(flag) = cancel {
+        importer = importer.with_cancel_flag(flag);
+    }
+    importer.run(&plan).map_err(|error| error.to_string())
+}
+
+/// A cancelled import's summary, from its journal: "Imported N, cancelled
+/// M". Erase never runs after a cancel: the import job never erases, and the
+/// erase pass refuses a shoot that is not erase-eligible.
+fn cancelled_summary(journal_dir: &Path, shoot: ShootId) -> String {
+    let counted = ImportJournal::open(journal_dir)
+        .and_then(|journal| journal.view(shoot))
+        .map(|view| {
+            let count = |s: ImportState| view.entries.iter().filter(|e| **e == s).count();
+            (count(ImportState::Cataloged), count(ImportState::Cancelled))
+        });
+    match counted {
+        Ok((imported, cancelled)) => format!("Imported {imported}, cancelled {cancelled}"),
+        Err(error) => {
+            format!("Import {shoot} was cancelled. Its journal could not be read: {error}")
+        }
+    }
 }
 
 fn import_job(
@@ -1433,10 +1478,16 @@ fn import_job(
     folder: &Path,
     target: (RootId, PathBuf),
     erase: bool,
+    cancel: Arc<AtomicBool>,
 ) -> JobOutcome {
+    let flag = Some(Arc::clone(&cancel));
     let imported = import_plan(folder, target, erase)
-        .and_then(|(plan, skipped)| Ok((run_import(db_path, journal_dir, plan)?, skipped)));
+        .and_then(|(plan, skipped)| Ok((run_import(db_path, journal_dir, plan, flag)?, skipped)));
     match imported {
+        Ok((shoot, _)) if cancel.load(Ordering::SeqCst) => JobOutcome {
+            status: cancelled_summary(journal_dir, shoot),
+            notices: None,
+        },
         Ok((shoot, skipped)) => JobOutcome {
             status: format!("Import {shoot} reached the durable journal"),
             notices: (!skipped.is_empty()).then(|| {

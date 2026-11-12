@@ -117,6 +117,10 @@ pub struct SearchQuery {
     pub filter: MetaFilter,
 }
 
+/// Why Delete Album is refused by a store without the WI-36 album backend.
+pub const ALBUM_DELETE_OFF: &str =
+    "Deleting albums needs the WI-36 album backend, which this build does not have yet";
+
 /// Where the gallery reads and writes durable metadata. The app implements it over the folder sidecar and the catalog index.
 pub trait MetadataStore: Send + Sync + 'static {
     /// The photo's four fields, read from storage.
@@ -156,6 +160,33 @@ pub trait MetadataStore: Send + Sync + 'static {
     fn capture_months(&self) -> Result<Option<Vec<(PathBuf, Option<String>)>>, String> {
         Ok(None)
     }
+    /// Every indexed photo, hidden included, with its effective capture date
+    /// (override, then EXIF, then file time) in the canonical
+    /// `YYYY-MM-DDTHH:MM:SS` form, or `None` when it has no date (WI-24).
+    /// The toolbar date filter reads only the `YYYY-MM-DD` prefix. `None`
+    /// means the store keeps no dates, and the filter is off.
+    ///
+    /// The default asks [`MetadataStore::capture_months`] for the photos
+    /// and [`MetadataStore::load`] for each dated photo's full date, so a
+    /// store that keeps months gives days too. A store with an index may
+    /// answer in one query.
+    #[allow(clippy::type_complexity)]
+    fn capture_days(&self) -> Result<Option<Vec<(PathBuf, Option<String>)>>, String> {
+        let Some(months) = self.capture_months()? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            months
+                .into_iter()
+                .map(|(photo, month)| {
+                    let day = month
+                        .and_then(|_| self.load(&photo).ok()?.capture)
+                        .map(|c| c.value);
+                    (photo, day)
+                })
+                .collect(),
+        ))
+    }
 
     fn albums(&self) -> Result<Vec<AlbumInfo>, String> {
         Ok(Vec::new())
@@ -173,6 +204,14 @@ pub trait MetadataStore: Send + Sync + 'static {
     ) -> Result<AlbumInfo, String> {
         Err("albums are not stored in this session".to_string())
     }
+    /// Delete the album with `token` (WI-36): its title record, the token in
+    /// every member's sidecar and the index membership rows, under the write
+    /// lock. Photos are never touched. A token with no record (an "Unnamed
+    /// album") is removed the same way. A second run after a crash finishes
+    /// the job.
+    fn delete_album(&self, _token: &str) -> Result<(), String> {
+        Err(ALBUM_DELETE_OFF.to_string())
+    }
     /// Add the photo to the album with `token`.
     fn add_to_album(&self, _photo: &Path, _token: &str) -> Result<(), String> {
         Err("albums are not stored in this session".to_string())
@@ -188,6 +227,14 @@ pub trait MetadataStore: Send + Sync + 'static {
     /// and zero writes. Returns the photo's new path.
     fn move_photo(&self, _photo: &Path, _folder: &Path) -> Result<PathBuf, String> {
         Err("moving photos is not supported in this session".to_string())
+    }
+    /// Rename the photo in its folder (WI-22). `base` is the new base name;
+    /// the extension stays. The store checks the name with
+    /// [`crate::gallery::check_photo_name`], refuses a name another file in
+    /// the folder holds in any case, and moves the file, its sidecar records
+    /// and its index row through the journaled move. Returns the new path.
+    fn rename_photo(&self, _photo: &Path, _base: &str) -> Result<PathBuf, String> {
+        Err("renaming photos is not supported in this session".to_string())
     }
     /// Copy the photo into `folder` under the same file name. The copy carries
     /// the photo's metadata and edit sections, not its undo and redo history,
