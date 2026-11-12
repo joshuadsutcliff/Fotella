@@ -46,6 +46,10 @@ pub(super) struct DateState {
     pub off: Option<String>,
     /// The newest read asked for. An older answer is dropped.
     pub serial: u64,
+    /// A projection was adopted while the library was busy, so the read
+    /// waits for the scan to end. A read per adoption would read every
+    /// sidecar about once a second.
+    pub needs_read: bool,
 }
 
 impl DateState {

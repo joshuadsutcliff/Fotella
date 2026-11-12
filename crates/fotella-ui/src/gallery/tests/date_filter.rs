@@ -149,3 +149,21 @@ fn date_filter_keeps_a_renamed_photo_and_drops_stale_reads() {
     assert_eq!(names(&g), ["z.png"]);
     assert!(g.date.off.as_deref().unwrap().contains("index busy"));
 }
+
+#[test]
+fn date_filter_reads_dates_once_a_scan_ends() {
+    let library = Arc::new(FakeLibrary::default());
+    let mut g = library_gallery(&library);
+    library.set(2, &["a.png", "b.png"], true);
+    let before = g.date.serial;
+    // A busy projection is adopted at most once a second.
+    g.library_adopted_at = Instant::now() - Duration::from_secs(2);
+    let _ = g.library_tick();
+    assert_eq!(g.config.entries.len(), 2, "the busy projection is adopted");
+    assert_eq!(g.date.serial, before, "no date read while the scan runs");
+    assert!(g.date.needs_read);
+    library.set(3, &["a.png", "b.png"], false);
+    let _ = g.library_tick();
+    assert_eq!(g.date.serial, before + 1, "one read when the scan ends");
+    assert!(!g.date.needs_read);
+}

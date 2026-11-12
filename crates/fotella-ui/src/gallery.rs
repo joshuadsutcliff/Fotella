@@ -4062,7 +4062,15 @@ impl Gallery {
         self.refilter();
         let _ = self.apply_meta_filter();
         self.request_visible();
-        Task::batch([self.read_rotations(unread), self.read_dates()])
+        // WI-24: while a scan runs, the dates are read once it ends.
+        let dates = if self.library_snapshot.as_ref().is_some_and(|s| s.busy) {
+            self.date.needs_read = true;
+            Task::none()
+        } else {
+            self.date.needs_read = false;
+            self.read_dates()
+        };
+        Task::batch([self.read_rotations(unread), dates])
     }
 
     /// One poll of the library: start what is owed, adopt what arrived, and
@@ -4100,6 +4108,10 @@ impl Gallery {
                 snapshot.entries.as_ref().clone(),
                 snapshot.folders.as_ref().clone(),
             ));
+        }
+        if !snapshot.busy && self.date.needs_read && !self.library_stale {
+            self.date.needs_read = false;
+            tasks.push(self.read_dates());
         }
         // Before a held script starts, so it opens the named photo.
         tasks.push(self.select_initial_photo());
