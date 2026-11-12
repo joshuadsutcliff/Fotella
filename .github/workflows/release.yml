@@ -11,6 +11,7 @@
 # account or snapshot per host, a virtual display and software Vulkan on plex) remain
 # OPEN pending Josh's grant (J4). Until that grant lands, this workflow records the
 # contract and does not itself build.
+# Josh approved a GitHub-hosted macOS DMG job (macos-dmg) on 2026-11-11.
 
 name: release
 
@@ -38,3 +39,26 @@ jobs:
       - name: Validate the release workflow contract
         shell: bash
         run: ruby .github/scripts/release-workflow-guard.rb "$GITHUB_WORKSPACE/.github/workflows/release.yml"
+
+  macos-dmg:
+    # Josh-approved 2026-11-11: build the macOS DMG on a GitHub-hosted runner.
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustc --version
+          cargo --version
+      - name: Build the DMG
+        shell: bash
+        run: bash packaging/macos/build-dmg.sh --root "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP"
+      - name: Upload the DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: fotella-macos-dmg
+          path: ${{ runner.temp }}/*.dmg
+          if-no-files-found: error

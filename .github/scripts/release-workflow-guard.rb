@@ -5,6 +5,33 @@ require "psych"
 class ContractError < StandardError
 end
 
+EXPECTED_MACOS_DMG = {
+  "runs-on" => "macos-latest",
+  "timeout-minutes" => 120,
+  "steps" => [
+    { "name" => "Checkout", "uses" => "actions/checkout@v4" },
+    {
+      "name" => "Install the Rust toolchain from rust-toolchain.toml",
+      "shell" => "bash",
+      "run" => "rustup toolchain install\nrustc --version\ncargo --version\n"
+    },
+    {
+      "name" => "Build the DMG",
+      "shell" => "bash",
+      "run" => 'bash packaging/macos/build-dmg.sh --root "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP"'
+    },
+    {
+      "name" => "Upload the DMG",
+      "uses" => "actions/upload-artifact@v4",
+      "with" => {
+        "name" => "fotella-macos-dmg",
+        "path" => '${{ runner.temp }}/*.dmg',
+        "if-no-files-found" => "error"
+      }
+    }
+  ]
+}.freeze
+
 def fail_contract(message)
   warn "release-workflow-guard: FAIL: #{message}"
   exit 1
@@ -44,7 +71,10 @@ end
 
 def validate_jobs(value)
   jobs = require_hash(value, "jobs")
-  require_exact_keys(jobs, ["contract-guard"], "jobs")
+  job_keys = jobs.keys.map(&:to_s).sort
+  unless job_keys == ["contract-guard"] || job_keys == ["contract-guard", "macos-dmg"]
+    raise ContractError, "jobs keys must be contract-guard or contract-guard, macos-dmg and were #{job_keys.join(', ')}"
+  end
   job = require_hash(jobs["contract-guard"], "jobs.contract-guard")
   require_exact_keys(job, ["runs-on", "steps", "timeout-minutes"], "jobs.contract-guard")
   raise ContractError, "contract-guard must run on ubuntu-latest" unless job["runs-on"] == "ubuntu-latest"
@@ -69,6 +99,10 @@ def validate_jobs(value)
     "run" => 'ruby .github/scripts/release-workflow-guard.rb "$GITHUB_WORKSPACE/.github/workflows/release.yml"'
   }
   raise ContractError, "the second step must run the release workflow guard" unless guard == expected_guard
+
+  if jobs.key?("macos-dmg")
+    raise ContractError, "macos-dmg must match the approved definition" unless jobs["macos-dmg"] == EXPECTED_MACOS_DMG
+  end
 end
 
 path = ARGV.fetch(0) do
