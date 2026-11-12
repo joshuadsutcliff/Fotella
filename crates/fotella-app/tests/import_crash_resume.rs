@@ -448,7 +448,17 @@ fn import_destination_collision_leaves_the_existing_file() {
     let unrelated = b"not a photo, already here".to_vec();
     std::fs::write(fx.dest.join("b.jpg"), &unrelated).unwrap();
     let original1 = std::fs::read(&sources[1]).unwrap();
-    let mut imp = fx.importer();
+    // WI-16: a name taken before the run gets a numeric suffix at planning,
+    // so the file must appear after the intents for the drive guard to fire.
+    std::fs::remove_file(fx.dest.join("b.jpg")).unwrap();
+    let plant = fx.dest.join("b.jpg");
+    let unrelated_copy = unrelated.clone();
+    let hook = FaultHook::new().observe(Box::new(move |cp| {
+        if *cp == Checkpoint::SealAppend {
+            std::fs::write(&plant, &unrelated_copy).unwrap();
+        }
+    }));
+    let mut imp = fx.importer().with_fault_hook(hook);
     let shoot = imp.run(&fx.plan(sources.clone())).unwrap();
     assert_eq!(
         latest(&imp, shoot, 1),
@@ -4146,5 +4156,168 @@ fn ui_absent_and_marker_missing_roots_show_their_status() {
     let snapshot = ui_settled(&ui);
     assert_eq!(snapshot.roots[0].status, LibraryRootStatus::MarkerMissing);
     assert_eq!(snapshot.roots[1].status, LibraryRootStatus::Absent);
+    fx.cleanup();
+}
+
+// --- WI-16: duplicates by content, suffix for a same name, kill and resume ---
+
+fn dup_states(imp: &Importer, shoot: ShootId, n: u32) -> Vec<StateDetail> {
+    (0..n).map(|e| latest(imp, shoot, e)).collect()
+}
+
+fn dest_names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| !n.starts_with('.'))
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn reimport_same_card_skips_duplicates_and_erase_still_eligible() {
+    let fx = Fx::new("wi16-reimport");
+    let sources = fx.sources(&["a.jpg", "b.jpg", "c.jpg"]);
+    let mut imp = fx.importer();
+    let first = imp.run(&fx.plan(sources.clone())).unwrap();
+    assert!(dup_states(&imp, first, 3)
+        .iter()
+        .all(|d| matches!(d, StateDetail::Cataloged { .. })));
+    let before = dest_names(&fx.dest);
+    let second = imp.run(&fx.plan(sources.clone())).unwrap();
+    for d in dup_states(&imp, second, 3) {
+        assert!(matches!(d, StateDetail::Duplicate { .. }), "{d:?}");
+    }
+    // Nothing new in the library, no staging file, no suffixed copy.
+    assert_eq!(dest_names(&fx.dest), before);
+    assert!(no_staging_left(&fx.dest));
+    // The duplicates leave the shoot erase-eligible, and erase leaves the
+    // card copies of duplicates alone.
+    assert!(imp.journal().erase_eligible(second).unwrap());
+    imp.erase(second).unwrap();
+    for s in &sources {
+        assert!(s.exists(), "{} was erased", s.display());
+    }
+    drop(imp);
+    fx.cleanup();
+}
+
+#[test]
+fn reimport_detects_duplicate_of_unhashed_library_file() {
+    let fx = Fx::new("wi16-unhashed");
+    let sources = fx.sources(&["a.jpg"]);
+    // The same bytes sit in the library under another name, indexed by a
+    // scan that has not hashed them yet.
+    let other = fx.root.join("elsewhere");
+    fs::create_dir_all(&other).unwrap();
+    let held = other.join("holiday.jpg");
+    fs::copy(&sources[0], &held).unwrap();
+    let mut imp = fx.importer();
+    {
+        let mut idx = CatalogIndex::open(&fx.db).unwrap();
+        let meta = fs::metadata(&held).unwrap();
+        idx.upsert_all(&[fotella_catalog::ScannedPhoto {
+            path: held.clone(),
+            size: meta.len(),
+            modified: meta.modified().ok(),
+            extension: "jpg".into(),
+        }])
+        .unwrap();
+        assert_eq!(idx.pending_hashes(10).unwrap().len(), 1);
+    }
+    let shoot = imp.run(&fx.plan(sources.clone())).unwrap();
+    assert!(matches!(
+        latest(&imp, shoot, 0),
+        StateDetail::Duplicate { .. }
+    ));
+    assert!(dest_names(&fx.dest).is_empty());
+    // The hash was kept for the next import.
+    let idx = CatalogIndex::open(&fx.db).unwrap();
+    assert!(idx.pending_hashes(10).unwrap().is_empty());
+    drop(imp);
+    fx.cleanup();
+}
+
+#[test]
+fn same_name_different_bytes_gets_suffix() {
+    let fx = Fx::new("wi16-suffix");
+    let sources = fx.sources(&["a.jpg", "b.jpg"]);
+    let held = b"a different photo with the same name".to_vec();
+    fs::write(fx.dest.join("b.jpg"), &held).unwrap();
+    let mut imp = fx.importer();
+    let shoot = imp.run(&fx.plan(sources.clone())).unwrap();
+    for d in dup_states(&imp, shoot, 2) {
+        assert!(matches!(d, StateDetail::Cataloged { .. }), "{d:?}");
+    }
+    assert_eq!(fs::read(fx.dest.join("b.jpg")).unwrap(), held);
+    assert_eq!(
+        fs::read(fx.dest.join("b-1.jpg")).unwrap(),
+        fs::read(&sources[1]).unwrap()
+    );
+    assert_eq!(dest_names(&fx.dest), ["a.jpg", "b-1.jpg", "b.jpg"]);
+    // Two sources of one name in one plan take two names, too.
+    let other_card = fx.base.join("card2");
+    fs::create_dir_all(&other_card).unwrap();
+    let twin = other_card.join("a.jpg");
+    fs::write(&twin, b"twin bytes that differ from a.jpg").unwrap();
+    let again = imp
+        .run(&fx.plan(vec![twin.clone(), fx.card.join("a.jpg")]))
+        .unwrap();
+    assert!(matches!(
+        latest(&imp, again, 0),
+        StateDetail::Cataloged { .. }
+    ));
+    assert!(matches!(
+        latest(&imp, again, 1),
+        StateDetail::Duplicate { .. }
+    ));
+    assert!(fx.dest.join("a-1.jpg").exists());
+    drop(imp);
+    fx.cleanup();
+}
+
+#[test]
+fn kill_during_import_resumes_without_duplicates() {
+    let fx = Fx::new("wi16-kill");
+    let sources = fx.sources(&["a.jpg", "b.jpg", "c.jpg"]);
+    // a.jpg is already in the library from an earlier import.
+    let earlier = {
+        let mut first = fx.importer();
+        first.run(&fx.plan(vec![sources[0].clone()])).unwrap()
+    };
+    let hook = FaultHook::new().arm(Checkpoint::StagedAppend { entry: 1 }, Fault::Crash);
+    let mut imp = fx.importer().with_fault_hook(hook);
+    // Erase is off so recovery leaves the states for the assertions.
+    let mut plan = fx.plan(sources.clone());
+    plan.erase_requested = false;
+    let crashed = imp.run(&plan);
+    assert!(matches!(crashed, Err(ImportError::Crashed(_))), "{crashed:?}");
+    drop(imp);
+    let mut resumed = fx.importer();
+    resumed.recover().unwrap();
+    // Shoot ids are random, so the crashed shoot is the one that is not the
+    // earlier import.
+    let shoot = fs::read_dir(&fx.journal)
+        .unwrap()
+        .filter_map(|e| {
+            let path = e.unwrap().path();
+            let stem = path.file_stem()?.to_string_lossy().into_owned();
+            ShootId::parse_hex(&stem)
+        })
+        .find(|id| *id != earlier)
+        .expect("the crashed shoot has a journal file");
+    let states = dup_states(&resumed, shoot, 3);
+    assert!(matches!(states[0], StateDetail::Duplicate { .. }), "{states:?}");
+    assert!(matches!(states[1], StateDetail::Cataloged { .. }), "{states:?}");
+    assert!(matches!(states[2], StateDetail::Cataloged { .. }), "{states:?}");
+    // One copy of each photo, no suffixed twin, no staging file.
+    assert_eq!(dest_names(&fx.dest), ["a.jpg", "b.jpg", "c.jpg"]);
+    assert!(no_staging_left(&fx.dest));
+    // A second recovery changes nothing.
+    let names = dest_names(&fx.dest);
+    resumed.recover().unwrap();
+    assert_eq!(dest_names(&fx.dest), names);
+    drop(resumed);
     fx.cleanup();
 }

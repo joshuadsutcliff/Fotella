@@ -17,13 +17,17 @@
 //! serializes it within this process and across processes, and uses the
 //! sidecar's durable write.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fotella_catalog::{decode_text, encode_text, hash_bytes, LosslessIni};
+use fotella_catalog::{
+    decode_text, encode_text, hash_bytes, HiddenFilter, LosslessIni, Query,
+};
+use fotella_ui::metadata::MetadataStore;
 
+use crate::metadata::SidecarMetadata;
 use crate::sidecar::{no_fault, read_optional, with_file_lock, FileGuard};
 
 /// The section name prefix of an album record.
@@ -214,6 +218,180 @@ impl AlbumBook {
             Ok(true)
         })
     }
+
+    /// Delete the album `token`: its whole `[fotella.album:<token>]` section,
+    /// every key in it, under the book's lock (WI-36). Other sections and
+    /// comments stay byte-exact. `false` when the book has no such section, so
+    /// a second call after a crash is a no-op. This removes the book record
+    /// only. [`delete_album`] also clears the member tokens.
+    #[allow(dead_code)] // the binary reaches it through the window's delete action
+    pub fn delete(&self, token: &str) -> Result<bool, String> {
+        self.locked(|guard| {
+            let mut ini = self.load()?;
+            let name = section_name(token);
+            let Some(section) = ini.section(&name) else {
+                return Ok(false);
+            };
+            let keys: Vec<String> = section
+                .entries()
+                .iter()
+                .map(|(k, _)| k.trim().to_string())
+                .collect();
+            for key in keys {
+                ini.remove(&name, &key);
+            }
+            ini.remove_section_if_empty(&name);
+            self.store(guard, &ini)?;
+            Ok(true)
+        })
+    }
+}
+
+/// What album deletion needs from the photo side: who carries a token, how to
+/// take it off one photo, and which tokens the index holds at all.
+///
+/// [`SidecarMetadata`] implements it through its public query and the
+/// `MetadataStore` membership call, so a removal is the same durable
+/// sidecar write and reprojection as any other membership change.
+#[allow(dead_code)] // the binary reaches it through the window's delete action
+pub trait AlbumMembers {
+    /// Every indexed photo carrying `token`, hidden ones included.
+    fn members_of(&self, token: &str) -> Result<Vec<PathBuf>, String>;
+    /// Take `token` off one photo's `albums` key. Absent is success.
+    fn remove_member(&self, photo: &Path, token: &str) -> Result<(), String>;
+    /// Every token any indexed photo carries, with its photo count.
+    fn indexed_tokens(&self) -> Result<BTreeMap<String, usize>, String>;
+}
+
+impl AlbumMembers for SidecarMetadata {
+    fn members_of(&self, token: &str) -> Result<Vec<PathBuf>, String> {
+        let rows = self.query(&Query {
+            album: Some(token.to_string()),
+            hidden: HiddenFilter::Include,
+            ..Query::default()
+        })?;
+        Ok(rows.into_iter().map(|r| PathBuf::from(r.path)).collect())
+    }
+
+    fn remove_member(&self, photo: &Path, token: &str) -> Result<(), String> {
+        self.remove_from_album(photo, token)
+    }
+
+    fn indexed_tokens(&self) -> Result<BTreeMap<String, usize>, String> {
+        let rows = self.query(&Query {
+            hidden: HiddenFilter::Include,
+            ..Query::default()
+        })?;
+        let mut counts = BTreeMap::new();
+        for row in rows {
+            for token in row.albums {
+                *counts.entry(token).or_insert(0) += 1;
+            }
+        }
+        Ok(counts)
+    }
+}
+
+/// What a deletion did.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DeleteReport {
+    /// Photos the token was taken off in this call.
+    pub members_cleared: usize,
+    /// Whether the book held a section that this call removed.
+    pub section_removed: bool,
+}
+
+/// A point inside [`delete_album_with`], for a caller that wants to stop there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteStep {
+    /// The token left one more photo. The count is the photos cleared so far.
+    MemberCleared(usize),
+    /// Every member is clear. The book section is still in place.
+    BeforeSection,
+}
+
+/// Delete the album `token` (WI-36). Photos are never touched: only their
+/// `albums` key loses the token.
+///
+/// Order: each member photo first, one durable sidecar write each, then the
+/// book section. A crash or an error part way leaves the section in place and
+/// the remaining members tagged, so the album is still listed and a second
+/// call finishes the job. A token with members but no section (an orphan, see
+/// [`orphan_tokens`]) is removed the same way. A token that is nowhere is
+/// refused. The book write runs under the book's own file lock, the same lock
+/// as `create` and `describe`.
+#[allow(dead_code)] // the binary reaches it through the window's delete action
+pub fn delete_album(
+    book: &AlbumBook,
+    members: &dyn AlbumMembers,
+    token: &str,
+) -> Result<DeleteReport, String> {
+    delete_album_with(book, members, token, &mut |_| Ok(()))
+}
+
+/// [`delete_album`] with `step` called at each point of [`DeleteStep`]. An
+/// `Err` from `step` stops the deletion there, as a crash would.
+#[allow(dead_code)] // the binary reaches it through the window's delete action
+pub fn delete_album_with(
+    book: &AlbumBook,
+    members: &dyn AlbumMembers,
+    token: &str,
+    step: &mut dyn FnMut(DeleteStep) -> Result<(), String>,
+) -> Result<DeleteReport, String> {
+    let in_book = book.record(token)?.is_some();
+    let carriers = members.members_of(token)?;
+    if !in_book && carriers.is_empty() {
+        return Err(format!("no such album {token}"));
+    }
+    let mut report = DeleteReport::default();
+    for photo in carriers {
+        members.remove_member(&photo, token)?;
+        report.members_cleared += 1;
+        step(DeleteStep::MemberCleared(report.members_cleared))?;
+    }
+    step(DeleteStep::BeforeSection)?;
+    report.section_removed = book.delete(token)?;
+    Ok(report)
+}
+
+/// A token that photos carry and the book does not name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrphanToken {
+    pub token: String,
+    /// How many indexed photos carry it.
+    pub members: usize,
+}
+
+/// The tokens in photo sidecars with no album section in the book (WI-36).
+/// The window lists each as "Unnamed album". Remove one with
+/// [`remove_orphan_token`]. Sorted by token.
+#[allow(dead_code)] // the binary reaches it through the window's album rail
+pub fn orphan_tokens(
+    book: &AlbumBook,
+    members: &dyn AlbumMembers,
+) -> Result<Vec<OrphanToken>, String> {
+    let named: BTreeSet<String> = book.records()?.into_iter().map(|r| r.token).collect();
+    Ok(members
+        .indexed_tokens()?
+        .into_iter()
+        .filter(|(token, _)| !named.contains(token))
+        .map(|(token, members)| OrphanToken { token, members })
+        .collect())
+}
+
+/// Take an orphan `token` off every photo that carries it. Refused when the
+/// book names the token, because that album is deleted with [`delete_album`].
+/// Safe to repeat: a second call finds no member and says so.
+#[allow(dead_code)] // the binary reaches it through the window's album rail
+pub fn remove_orphan_token(
+    book: &AlbumBook,
+    members: &dyn AlbumMembers,
+    token: &str,
+) -> Result<DeleteReport, String> {
+    if book.record(token)?.is_some() {
+        return Err(format!("{token} is a named album; delete it as an album"));
+    }
+    delete_album(book, members, token)
 }
 
 #[cfg(test)]
