@@ -92,7 +92,7 @@ const USAGE: &str = "usage: fotella [<folder>|<photo>] [--version|-V] [--print-c
      menu,menu=file|edit|view|folder|picture|create|tools|help|settings|none,wait=<ms>,\
      filllight=<0..1>,highlights=<-1..1>,shadows=<-1..1>,colortemperature=<-1..1>,sharpen=<0..2>,sepia=<0..1>,\
      saturation=<0..2>,tint=<rrggbb>:<0..1>,filteredbw=<rrggbb>:<0..1>,focalbw=<0..1>:<size>:<sharpness>:<cx>:<cy>,softfocus=<0..1>:<size>:<sharpness>:<cx>:<cy>,glow=<0..1>:<radius>,graduatedtint=<rrggbb>:<0..1>:<shade>:<feather>:<split>,filmgrain=<0..1>[:<seed>],neutral=<x>:<y>,reset=<op>,drag=<op>:<value>,\
-     effect=sharpen|sepia|bw|warmify|filmgrain|tint|saturation|softfocus|glow|filteredbw|focalbw|graduatedtint]";
+     effect=sharpen|sepia|bw|warmify|filmgrain|tint|saturation|softfocus|glow|filteredbw|focalbw|graduatedtint|invert|posterize|vignette|pixelate|infrared|heatmap|duotone|lomo|holga|hdr|orton|sixties|crossprocess|border|polaroid|dropshadow|museummatte|cinemascope|pencilsketch|neon|comicbook|boost|soften|focalzoom]";
 /// The presentation preferences' file name, beside the index and thumbnails.
 /// Where the presentation preferences lived before they joined the settings
 /// file, beside the index and thumbnails; read once to migrate them.
@@ -560,9 +560,8 @@ fn main() -> Result<()> {
             Some(why)
         }
     };
-    let raw_sources = Arc::new(
-        raw::RawSources::new(worker, memory_governor.clone()).with_unavailable(raw_off),
-    );
+    let raw_sources =
+        Arc::new(raw::RawSources::new(worker, memory_governor.clone()).with_unavailable(raw_off));
     let loader = Arc::new(
         ThumbLoader::open_with_governor(&thumbs_dir, THUMB_EDGE, memory_governor.clone())
             .with_context(|| format!("cannot open thumbnail cache {}", thumbs_dir.display()))?
@@ -1432,7 +1431,10 @@ mod tests {
             "the pre-rename preferences are carried into the settings file"
         );
         let p = fotella_ui::prefs::Presentation::load(&prefs);
-        assert!(p.labels && p.captions, "the saved choices survive: {p:?}");
+        assert!(
+            p.labels && p.caption_mode == fotella_core::CaptionMode::Filename,
+            "the saved choices survive: {p:?}"
+        );
         assert!(!old.exists(), "the pre-rename file is set aside");
         assert!(
             old.with_extension("ini.migrated").is_file(),

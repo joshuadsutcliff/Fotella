@@ -134,6 +134,9 @@ pub struct PresentationSettings {
     pub button_labels: bool,
     /// Show a file-name caption under every grid thumbnail.
     pub filename_captions: bool,
+    /// View > Thumbnail Caption. `None` in a file written before the five
+    /// modes existed; it then reads from `filename_captions`.
+    pub caption_mode: Option<CaptionMode>,
     /// An unrecognised value reads as the default and keeps the rest of the file.
     #[serde(deserialize_with = "lenient")]
     pub theme: ThemeChoice,
@@ -150,6 +153,7 @@ impl Default for PresentationSettings {
         Self {
             button_labels: false,
             filename_captions: false,
+            caption_mode: None,
             theme: ThemeChoice::default(),
             reduced_motion: MotionChoice::default(),
             color_management: true,
@@ -202,6 +206,165 @@ pub struct SessionSettings {
     /// The tree's expanded folders, by path (WI-23). A folder missing on
     /// load is dropped.
     pub expanded_folders: Vec<PathBuf>,
+    /// The Export dialog's remembered choices.
+    pub export: ExportPrefs,
+    /// The library rail's folder sort, reverse flag and simplified tree.
+    pub folder_view: FolderViewPrefs,
+    /// The E-mail command's remembered choices.
+    pub email: EmailPrefs,
+    /// The slideshow's remembered choices.
+    pub slideshow: SlideshowPrefs,
+}
+
+/// What the grid writes under each thumbnail (Picasa View > Thumbnail
+/// Caption, registry `captionmode`: 0 None, 1 Filename, 2 Caption,
+/// 3 Resolution, 4 Tags). None is the default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptionMode {
+    #[default]
+    None,
+    Filename,
+    Caption,
+    Resolution,
+    Tags,
+}
+
+impl CaptionMode {
+    /// The five modes in Picasa's menu order.
+    pub const ALL: [CaptionMode; 5] = [
+        CaptionMode::None,
+        CaptionMode::Filename,
+        CaptionMode::Caption,
+        CaptionMode::Resolution,
+        CaptionMode::Tags,
+    ];
+
+    /// Picasa's `captionmode` registry value.
+    pub fn picasa_value(self) -> u8 {
+        self as u8
+    }
+}
+
+/// How the library rail orders its folders (Picasa Folder > Sort by).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderSort {
+    /// The order the library lists the folders in (the default).
+    #[default]
+    Library,
+    /// Earliest photo date in the folder, newest first.
+    CreationDate,
+    /// Latest modification time of the folder or its photos, newest first.
+    RecentChanges,
+    /// Total bytes of the folder's photos, largest first.
+    Size,
+    /// Folder name, A to Z, ignoring case.
+    Name,
+}
+
+/// What the library rail remembers about its folder view: the sort, the
+/// Reverse Sort toggle and the Simplified Tree View toggle (Picasa
+/// `SimplifiedHierarchy`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct FolderViewPrefs {
+    pub sort: FolderSort,
+    pub reverse: bool,
+    pub simplified: bool,
+}
+
+/// How the Export dialog picks the JPEG quality.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportQualityType {
+    /// Fotella's fixed automatic quality (90). Picasa's own Automatic value
+    /// is unknown.
+    #[default]
+    Automatic,
+    /// The numeric value in [`ExportPrefs::quality`].
+    Custom,
+}
+
+/// What File > Export Picture to Folder remembers between runs, the three
+/// values Picasa keeps in its registry plus the number behind a custom
+/// quality. The folder name, numbering and watermark are asked every time.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ExportPrefs {
+    /// The export location (Picasa `DefaultExportPath`). `None` means the
+    /// default, a `Fotella Exports` folder in the user's pictures folder.
+    pub location: Option<PathBuf>,
+    /// The long edge to resize to in pixels (Picasa `FileExportSize`), or 0
+    /// for "Use original size".
+    pub size: u32,
+    /// Automatic or a numeric quality (Picasa `FileExportQualityType`).
+    pub quality_type: ExportQualityType,
+    /// The numeric quality, `1..=100`, used when `quality_type` is Custom.
+    pub quality: u8,
+}
+
+impl Default for ExportPrefs {
+    fn default() -> Self {
+        ExportPrefs {
+            location: None,
+            size: 0,
+            quality_type: ExportQualityType::Automatic,
+            quality: 90,
+        }
+    }
+}
+
+/// What File > E-mail remembers between runs: the long edge the photos are
+/// shrunk to (Picasa `EmailExportSize`, default 480) and whether the Select
+/// Email dialog is skipped (Picasa `DoNotPromptForEmailPref`). Fotella offers
+/// the native mail client only, so there is no dialog to skip yet; the choice
+/// is kept so the setting is in place when one is added.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct EmailPrefs {
+    /// The long edge in pixels, or 0 for "Original" (no resize).
+    pub size: u32,
+    /// "Do not ask again" (Picasa `DoNotPromptForEmailPref`).
+    pub do_not_prompt: bool,
+}
+
+impl EmailPrefs {
+    /// The size presets the settings panel offers; 0 is Original.
+    pub const SIZES: [u32; 6] = [320, 480, 640, 800, 1024, 0];
+
+    /// The resize for the export, `None` when the photos keep their size.
+    pub fn long_edge(&self) -> Option<u32> {
+        (self.size != 0).then_some(self.size)
+    }
+}
+
+impl Default for EmailPrefs {
+    fn default() -> Self {
+        EmailPrefs {
+            size: 480,
+            do_not_prompt: false,
+        }
+    }
+}
+
+/// The slideshow's remembered choices. Picasa keeps them in the registry as
+/// `LoopSlideshow`; its `PlayMP3Tracks` and `MP3SlideshowPath` (music) are
+/// not built, because Fotella has no audio playback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SlideshowPrefs {
+    /// Wrap from the last photo to the first. On by default, which is how the
+    /// show behaved before the choice existed. Off: the show ends after the
+    /// last photo, and a step key stops there.
+    #[serde(rename = "loop")]
+    pub loop_show: bool,
+}
+
+impl Default for SlideshowPrefs {
+    fn default() -> Self {
+        SlideshowPrefs { loop_show: true }
+    }
 }
 
 /// The one settings file: performance, presentation and the last session.
@@ -433,7 +596,9 @@ impl BackendSelection {
     /// says so and names why.
     pub fn status_line(&self) -> String {
         match self.requested {
-            ComputeBackend::Gpu => format!("{USING_CPU}. {GPU_CHOICE_FACE}: {GPU_NOT_IN_BUILD_REASON}."),
+            ComputeBackend::Gpu => {
+                format!("{USING_CPU}. {GPU_CHOICE_FACE}: {GPU_NOT_IN_BUILD_REASON}.")
+            }
             ComputeBackend::Auto | ComputeBackend::Cpu => format!("{USING_CPU}."),
         }
     }
@@ -647,17 +812,29 @@ mod tests {
             )
             .unwrap();
             let read = Settings::try_load(&p).expect("a saved GPU choice loads");
-            assert_eq!(read.performance.backend, ComputeBackend::Gpu, "the value is kept");
+            assert_eq!(
+                read.performance.backend,
+                ComputeBackend::Gpu,
+                "the value is kept"
+            );
             let sel = read.performance.backend_selection();
             assert_eq!(sel.active, ComputeBackend::Cpu);
-            assert!(sel.status_line().starts_with(USING_CPU), "{}", sel.status_line());
+            assert!(
+                sel.status_line().starts_with(USING_CPU),
+                "{}",
+                sel.status_line()
+            );
             assert!(sel.status_line().contains(GPU_CHOICE_FACE));
             let _ = std::fs::remove_file(&p);
         }
 
         #[test]
         fn every_choice_says_using_cpu() {
-            for b in [ComputeBackend::Auto, ComputeBackend::Cpu, ComputeBackend::Gpu] {
+            for b in [
+                ComputeBackend::Auto,
+                ComputeBackend::Cpu,
+                ComputeBackend::Gpu,
+            ] {
                 let sel = resolve_backend(b);
                 assert_eq!(sel.active, ComputeBackend::Cpu);
                 assert!(sel.status_line().starts_with(USING_CPU));

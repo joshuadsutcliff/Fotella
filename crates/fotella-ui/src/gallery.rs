@@ -56,9 +56,9 @@ use std::time::{Duration, Instant, SystemTime};
 use bytes::Bytes;
 use fotella_core::{ComputeBackend, MotionChoice, PerformanceSettings, ThemeChoice};
 use fotella_edit::{
-    Band, CropRect, EditStack, FilmGrain, FilteredBw, FinalCropStack, FocalBw, FrameMap, Glow,
-    GraduatedTint, Levels, NeutralBalance, Op, OpKind, Patch, RedEye, RetouchStack, Rotate,
-    SoftFocus, TextAlign, TextBox, Tint,
+    Band, CropRect, EditStack, FilmGrain, FilteredBw, FinalCropStack, Flip, FocalBw, Frame,
+    FrameMap, Glow, GraduatedTint, Levels, NeutralBalance, Op, OpKind, Patch, RedEye, RetouchStack,
+    Rotate, SoftFocus, TextAlign, TextBox, Tint, Vignette,
 };
 use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, key::Named, Key};
@@ -66,11 +66,13 @@ use iced::widget::image::Handle;
 use iced::widget::operation::{self, AbsoluteOffset, RelativeOffset};
 use iced::{event, mouse, window, Event, Size, Subscription, Task};
 
+use crate::edit::FlipDir;
 use crate::edit::{
     durability_note, export_album, AlbumResult, EditStep, EditStore, EditTab, ExportedFile,
     MetadataChoice, PerfSet, RotateDir, WindowStep,
 };
 use fotella_core::durable::Durability;
+use fotella_core::CaptionMode;
 
 use crate::collage_view::{CollageDialog, CollageField};
 use crate::grid::{GridSpec, Sections};
@@ -96,9 +98,19 @@ mod album_delete;
 pub(crate) use album_delete::AlbumDeleteMsg;
 mod albums;
 mod batch;
+mod batch_edit;
 mod batch_rename;
 mod batch_rename_view;
+mod email;
+mod export_dialog;
+mod html_dialog;
+pub(crate) use html_dialog::HtmlDialogMsg;
+mod poster_dialog;
+pub use batch_edit::UNDO_ALL_QUESTION;
+pub(crate) use batch_edit::{BatchCmd, BatchEditMsg};
 pub(crate) use batch_rename_view::BatchRenameMsg;
+pub(crate) use export_dialog::ExportDialogMsg;
+pub(crate) use poster_dialog::PosterDialogMsg;
 mod civil;
 mod clipboard;
 mod commands;
@@ -107,6 +119,7 @@ mod date_filter;
 mod date_view;
 pub(crate) use date_view::DateMsg;
 mod desk;
+mod wallpaper;
 pub use desk::TRASH_UNDO_JOURNAL;
 mod edit_screen;
 mod folder_tree;
@@ -121,8 +134,10 @@ pub use import_plan::{
 mod index_notice;
 pub use index_notice::IndexNotice;
 mod meta;
+mod new_folder;
 mod properties;
 mod rename;
+pub use new_folder::check_folder_name;
 pub use rename::{
     base_name as rename_base, check_photo_name, fixed_extension as rename_extension, NAME_MAX_BYTES,
 };
@@ -221,21 +236,23 @@ const STRIP_REACH: usize = 4;
 enum Effect {
     /// Applies this op at once, as one undoable edit.
     Apply(Op),
-    /// Opens this op's controls under the tiles.
+    /// Applies the tile's default preset (the op [`effect_preview`] renders)
+    /// as one undoable edit, and opens this op's controls under the tiles to
+    /// refine that same op.
     Slider(OpKind),
 }
 
 /// the legacy app's twelve effects, in the order `edit-effects.png` shows them. B&W
 /// and the Saturation effect share the saturation op, so either replaces the
 /// other, as Warmify shares the white balance op.
-const EFFECTS: [(&str, Effect); 12] = [
+const EFFECTS: [(&str, Effect); 36] = [
     ("Sharpen", Effect::Slider(OpKind::Sharpen)),
-    ("Sepia", Effect::Slider(OpKind::Sepia)),
+    ("Sepia", Effect::Apply(Op::Sepia(1.0))),
     // TODO: B&W stays on gamma Saturation(0) so saved sidecars do not change;
     // move it onto the linear FilteredBw kernel in a deliberate, announced
     // migration once sidecars carry a version.
     ("B&W", Effect::Apply(Op::Saturation(0.0))),
-    ("Warmify", Effect::Apply(Op::WhiteBalance(40.0))),
+    ("Warmify", Effect::Apply(Op::Warmify(1.0))),
     ("Film Grain", Effect::Slider(OpKind::FilmGrain)),
     ("Tint", Effect::Slider(OpKind::Tint)),
     ("Saturation", Effect::Slider(OpKind::Saturation)),
@@ -244,14 +261,89 @@ const EFFECTS: [(&str, Effect); 12] = [
     ("Filtered B&W", Effect::Slider(OpKind::FilteredBw)),
     ("Focal B&W", Effect::Slider(OpKind::FocalBw)),
     ("Graduated Tint", Effect::Slider(OpKind::GraduatedTint)),
+    // Picasa's tab 4: one click applies the default of its `Invert=1;` and
+    // `QuantizePalette=1,8,80,0;` lines.
+    ("Invert", Effect::Apply(Op::Invert(1.0))),
+    (
+        "Posterize",
+        Effect::Apply(Op::Posterize(POSTERIZE_TILE_LEVELS)),
+    ),
+    // Tab 4 colour effects: `IR=1,0.000000;`, `HeatMap=1,0.000000,0.000000;`
+    // and `TwoTone=1,0.000000,20.000000,0.000000,00004488,00ffff00;`. The
+    // arguments are not decoded; each tile applies the effect in full.
+    ("Infrared Film", Effect::Apply(Op::Infrared(1.0))),
+    ("Heat Map", Effect::Apply(Op::HeatMap(1.0))),
+    ("Duo-Tone", Effect::Apply(Op::DuoTone(1.0))),
+    // Tab 4 looks: `Lomo=1,50.000000,0.000000;`, `Holga=1,70.000000,30.000000,
+    // 0.000000;`, `HDR=1,20.000000,3.000000,0.000000;`, `Orton=1,25.000000,
+    // 50.000000,0.000000;`, `Sixties=1,20.000000,00ffffff,1;` (the colour part
+    // only; the rounded white border is not drawn) and `CrossProcess=1,0.000000;`.
+    // The arguments are not decoded; each tile applies the look in full.
+    ("Lomo-ish", Effect::Apply(Op::Lomo(1.0))),
+    ("Holga-ish", Effect::Apply(Op::Holga(1.0))),
+    ("HDR-ish", Effect::Apply(Op::Hdr(1.0))),
+    ("Orton-ish", Effect::Apply(Op::Orton(1.0))),
+    ("1960's", Effect::Apply(Op::Sixties(1.0))),
+    ("Cross Process", Effect::Apply(Op::CrossProcess(1.0))),
+    // Picasa's tab 5: `Vignette=1,35,1.4,0,00000000;` and
+    // `Pixelate=1,20,9,0;`.
+    ("Vignette", Effect::Apply(Op::Vignette(Vignette::DEFAULT))),
+    (
+        "Pixelate",
+        Effect::Apply(Op::Pixelate(PIXELATE_TILE_FRACTION)),
+    ),
+    // Picasa's tab 5 frames: one click applies the default of each line (see
+    // the `Frame` constants for what is decoded). Each keeps the photo's size.
+    ("Border", Effect::Apply(Op::Border(Frame::BORDER))),
+    ("Polaroid", Effect::Apply(Op::Polaroid(Frame::POLAROID))),
+    (
+        "Drop Shadow",
+        Effect::Apply(Op::DropShadow(Frame::DROP_SHADOW)),
+    ),
+    (
+        "Museum Matte",
+        Effect::Apply(Op::MuseumMatte(Frame::MUSEUM_MATTE)),
+    ),
+    ("Cinemascope", Effect::Apply(Op::Cinemascope(1.0))),
+    // Tab 5 stylise effects: `PencilSketch=1,2.000000,100.000000,0.000000;`,
+    // `Neon=1,0.000000,00ff0000;` and `Comicize=1,20.000000,50.000000,50.000000;`.
+    ("Pencil Sketch", Effect::Apply(Op::PencilSketch(1.0))),
+    ("Neon", Effect::Apply(Op::Neon(1.0))),
+    ("Comic Book", Effect::Apply(Op::ComicBook(1.0))),
+    // Tab 5 looks: `Boost=1,50.000000;`, `Soften=1,50.000000,50.000000;` and
+    // `FocalZoom=1,0.500000,0.500000,50.000000,50.000000,50.000000,0.000000;`
+    // (centre fixed at 0.5, 0.5). The arguments are not decoded.
+    ("Boost", Effect::Apply(Op::Boost(1.0))),
+    ("Soften", Effect::Apply(Op::Soften(1.0))),
+    ("Focal Zoom", Effect::Apply(Op::FocalZoom(1.0))),
 ];
+
+/// Levels per channel the Posterize tile applies (the 8 of Picasa's default).
+const POSTERIZE_TILE_LEVELS: u8 = 8;
+/// Cell side, as a fraction of the longer side, the Pixelate tile applies.
+const PIXELATE_TILE_FRACTION: f32 = 0.02;
+
+/// The Effects tabs, the legacy app's first twelve under one label and then
+/// Picasa's tabs 4 and 5: each tab's label and the tiles of [`EFFECTS`] it
+/// shows, as a range. To add a tile, append it to [`EFFECTS`] (and its key to
+/// `edit::EFFECT_KEYS`) and widen the range of the tab it belongs to; the
+/// ranges must tile `0..EFFECTS.len()` in order, which a test holds.
+const EFFECT_TABS: [(&str, std::ops::Range<usize>); 3] =
+    [("Tabs 1-3", 0..12), ("Tab 4", 12..23), ("Tab 5", 23..36)];
+
+/// The tab of [`EFFECT_TABS`] that shows tile `e`.
+fn effect_tab_of(e: usize) -> usize {
+    EFFECT_TABS
+        .iter()
+        .position(|(_, tiles)| tiles.contains(&e))
+        .unwrap_or(0)
+}
 
 /// The Tint effect's colour choices, the legacy app's sepia brown first.
 /// WI-14b first step: what the status line adds after a RAW export that
 /// keeps metadata. The export embeds the sRGB profile and carries no camera
 /// EXIF, caption, keywords or capture date.
-pub const RAW_EXIF_NOT_CARRIED: &str =
-    ", colour profile kept, camera EXIF is not carried from RAW";
+pub const RAW_EXIF_NOT_CARRIED: &str = ", colour profile kept, camera EXIF is not carried from RAW";
 
 /// WI-15: the one status note when a version 1 photo moves to version 3
 /// because an edit combined Straighten and Crop.
@@ -302,7 +394,6 @@ fn effect_preview(
     match &EFFECTS[e].1 {
         Effect::Apply(op) => Some(op.clone()),
         Effect::Slider(OpKind::Sharpen) => Some(Op::Sharpen(2.0)),
-        Effect::Slider(OpKind::Sepia) => Some(Op::Sepia(1.0)),
         Effect::Slider(OpKind::FilmGrain) => FilmGrain::new(1.0, seed).ok().map(Op::FilmGrain),
         Effect::Slider(OpKind::Tint) => Tint::new(tint, 0.8).ok().map(Op::Tint),
         Effect::Slider(OpKind::FilteredBw) => FilteredBw::new(filter, 1.0).ok().map(Op::FilteredBw),
@@ -321,6 +412,28 @@ fn effect_preview(
         Effect::Slider(OpKind::Glow) => Glow::new(0.65, Glow::DEFAULT.radius()).ok().map(Op::Glow),
         Effect::Slider(_) => None,
     }
+}
+
+/// One effect tile's preview: `op` alone on a stack with the record's parity,
+/// rendered over the given pixels. The same op, parity and kernels a click
+/// commits to that record.
+fn render_tile(
+    op: &Op,
+    parity: bool,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    source_id: u64,
+) -> Option<Decoded> {
+    let mut stack = EditStack::new().with_parity(parity);
+    stack.set(op.clone()).ok()?;
+    let (width, height, rgba) = fotella_edit::apply(&stack, width, height, rgba, source_id);
+    Some(Decoded {
+        width,
+        height,
+        rgba,
+        source: None,
+    })
 }
 
 /// One photo the gallery shows.
@@ -675,10 +788,13 @@ enum PanelRow {
     Backend,
     Budget,
     Workers,
+    EmailSize,
+    EmailPrompt,
+    SlideshowLoop,
 }
 
 impl PanelRow {
-    const ALL: [PanelRow; 7] = [
+    const ALL: [PanelRow; 10] = [
         PanelRow::Labels,
         PanelRow::Captions,
         PanelRow::Theme,
@@ -686,6 +802,9 @@ impl PanelRow {
         PanelRow::Backend,
         PanelRow::Budget,
         PanelRow::Workers,
+        PanelRow::EmailSize,
+        PanelRow::EmailPrompt,
+        PanelRow::SlideshowLoop,
     ];
 }
 
@@ -929,6 +1048,14 @@ impl desk::Desk for BinDesk {
         Ok(())
     }
 
+    fn email(&self, _files: &[PathBuf]) -> Result<desk::MailHandoff, String> {
+        Ok(desk::MailHandoff::Composed)
+    }
+
+    fn set_wallpaper(&self, _file: &std::path::Path) -> Result<(), String> {
+        Ok(())
+    }
+
     fn can_trash(&self) -> bool {
         true
     }
@@ -983,6 +1110,39 @@ impl Harness {
         let _ = self.g.update(Message::Commit);
     }
 
+    /// Drag the Highlights slider to `amount` and release it.
+    pub fn set_highlights(&mut self, amount: f32) {
+        let _ = self.g.update(Message::Slide(OpKind::Highlights, amount));
+        let _ = self.g.update(Message::Commit);
+    }
+
+    /// Drag the Fill Light slider to `amount` and release it.
+    pub fn set_fill_light(&mut self, amount: f32) {
+        let _ = self.g.update(Message::Slide(OpKind::FillLight, amount));
+        let _ = self.g.update(Message::Commit);
+    }
+
+    /// Drag the Shadows slider to `amount` and release it.
+    pub fn set_shadows(&mut self, amount: f32) {
+        let _ = self.g.update(Message::Slide(OpKind::Shadows, amount));
+        let _ = self.g.update(Message::Commit);
+    }
+
+    /// Drag the Color Temperature slider to `amount` and release it.
+    pub fn set_color_temperature(&mut self, amount: f32) {
+        let _ = self
+            .g
+            .update(Message::Slide(OpKind::ColorTemperature, amount));
+        let _ = self.g.update(Message::Commit);
+    }
+
+    /// Pick the tint colour, then drag the Tint slider to `amount` and release it.
+    pub fn set_tint(&mut self, colour: [u8; 3], amount: f32) {
+        let _ = self.g.update(Message::TintColour(colour));
+        let _ = self.g.update(Message::Slide(OpKind::Tint, amount));
+        let _ = self.g.update(Message::Commit);
+    }
+
     /// Drag the Straighten slider to `degrees` and release it.
     pub fn set_straighten(&mut self, degrees: f32) {
         let _ = self.g.update(Message::Slide(OpKind::Straighten, degrees));
@@ -999,9 +1159,36 @@ impl Harness {
         let _ = self.g.update(Message::CropApply);
     }
 
+    /// The Redeye panel's Auto button, or Picture > Auto Red Eye.
+    pub fn auto_red_eye(&mut self) {
+        let _ = self.g.update(Message::AutoRedEye);
+    }
+
     /// Auto Contrast through the same message the control sends.
     pub fn auto_contrast(&mut self) {
         let _ = self.g.update(Message::AutoContrast);
+    }
+
+    /// Press `key` with Command (Ctrl off macOS) held, and Shift too when
+    /// `shift` is set, through the key handler the window uses.
+    pub fn press_shortcut(&mut self, key: &str, shift: bool) {
+        let mods = if shift {
+            keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT
+        } else {
+            keyboard::Modifiers::COMMAND
+        };
+        let key = Key::Character(key.into());
+        let _ = self.g.update(Message::Key(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: mods,
+            text: None,
+            repeat: false,
+        }));
     }
 
     /// Undo one edit through the same command the Edit menu sends.
@@ -1017,6 +1204,20 @@ impl Harness {
     /// Move the pointer over the stage to `(x, y)`, as the stage reports it.
     pub fn hover(&mut self, x: f32, y: f32) {
         let _ = self.g.update(Message::Hover(x, y));
+    }
+
+    /// Add one retouch patch with the Retouch tool as two clicks do: mark the
+    /// blemish at `target`, then click the area to copy from at `source`. Both
+    /// are fractions of the displayed frame. The photo is loaded first if it
+    /// is not, as the stage would have done.
+    pub fn click_retouch(&mut self, target: (f32, f32), source: (f32, f32)) {
+        let _ = self.flush_render();
+        let _ = self.g.update(Message::RetouchTool(true));
+        let _ = self.g.update(Message::Hover(target.0, target.1));
+        let _ = self.g.update(Message::RetouchPlace);
+        let _ = self.g.update(Message::Hover(source.0, source.1));
+        let _ = self.g.update(Message::RetouchPlace);
+        let _ = self.g.update(Message::RetouchTool(false));
     }
 
     /// Open the text tool if needed, type `text` into it and submit it.
@@ -1147,6 +1348,63 @@ impl Harness {
             .map(|(on, why)| (on.is_some(), why))
     }
 
+    /// Whether the Batch Edit flyout offers `label`, and why not.
+    pub fn batch_item(&self, label: &str) -> Option<(bool, &'static str)> {
+        self.g
+            .menu_entries(MenuId::BatchEdit)
+            .into_iter()
+            .find_map(|e| match e {
+                shell::MenuEntry::Item(name, on, why, _) if name == label => {
+                    Some((on.is_some(), why))
+                }
+                _ => None,
+            })
+    }
+
+    /// Choose `label` in the Batch Edit flyout and run the batch to its end,
+    /// one photo's job at a time as the window would.
+    pub fn batch_press(&mut self, label: &str) {
+        let on = self
+            .g
+            .menu_entries(MenuId::BatchEdit)
+            .into_iter()
+            .find_map(|e| match e {
+                shell::MenuEntry::Item(name, Some(m), _, _) if name == label => Some(m),
+                _ => None,
+            });
+        if let Some(m) = on {
+            self.g.batch_edit.hold = true;
+            let _ = self.g.update(m);
+            self.batch_settle();
+        }
+    }
+
+    /// Answer the Undo All Edits confirmation.
+    pub fn batch_confirm(&mut self, yes: bool) {
+        self.g.batch_edit.hold = true;
+        let msg = if yes {
+            BatchEditMsg::Confirm
+        } else {
+            BatchEditMsg::Cancel
+        };
+        let _ = self.g.update(Message::BatchEdit(msg));
+        self.batch_settle();
+    }
+
+    /// Whether the Undo All Edits confirmation is open.
+    pub fn batch_confirm_open(&self) -> bool {
+        self.g.batch_edit.ask
+    }
+
+    /// Run the held batch jobs until the batch is finished.
+    fn batch_settle(&mut self) {
+        while let Some((serial, job)) = self.g.batch_edit.take_held() {
+            let _ = self
+                .g
+                .update(Message::BatchEdit(BatchEditMsg::Done(serial, job())));
+        }
+    }
+
     /// Choose a File or Edit menu item, sending the message it carries.
     pub fn menu_press(&mut self, label: &str) {
         if let Some((Some(message), _)) = self.find_menu_item(label) {
@@ -1160,7 +1418,9 @@ impl Harness {
             MenuId::File,
             MenuId::Edit,
             MenuId::View,
+            MenuId::Folder,
             MenuId::Picture,
+            MenuId::BatchEdit,
             MenuId::Create,
             MenuId::Tools,
         ]
@@ -1283,6 +1543,32 @@ impl Harness {
         let _ = self.g.update(Message::Frame);
     }
 
+    /// Press a character key, through the keyboard listener's message.
+    pub fn key_char(&mut self, c: &str) {
+        let key = Key::Character(c.into());
+        let _ = self.g.update(Message::Key(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: Some(c.into()),
+            repeat: false,
+        }));
+    }
+
+    /// Set the slideshow's Loop, as the settings panel's toggle does.
+    pub fn set_slideshow_loop(&mut self, on: bool) {
+        let _ = self.g.update(Message::SlideshowLoop(on));
+    }
+
+    /// The slideshow's remembered Loop choice.
+    pub fn slideshow_loop(&self) -> bool {
+        self.g.slideshow_prefs.loop_show
+    }
+
     pub fn slideshow_active(&self) -> bool {
         self.g.slideshow.is_some()
     }
@@ -1356,6 +1642,11 @@ impl Harness {
         let header = self.g.header(section);
         let play = &header.actions[0];
         (play.live, play.why)
+    }
+
+    /// The folder names the library rail shows, top to bottom.
+    pub fn rail_rows(&self) -> Vec<String> {
+        self.g.rail_row_names()
     }
 
     /// Choose `label` on folder `folder`'s right-click menu.
@@ -1437,6 +1728,29 @@ impl Harness {
             self.g.measure_pump();
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    /// The caption text the grid draws under each photo it shows on screen,
+    /// in grid order, for the viewport last reported with `set_visible`.
+    pub fn grid_captions(&self) -> Vec<String> {
+        let v = self.g.visible;
+        self.g
+            .layout()
+            .visible_items(v.width, v.top, v.height, 0)
+            .map(|p| CellSource::caption(&self.g, p))
+            .collect()
+    }
+
+    /// The caption mode in force.
+    pub fn caption_mode(&self) -> CaptionMode {
+        self.g.prefs.caption_mode
+    }
+
+    /// The grid's row height (cell, caption row and gap) and the caption
+    /// row's share of it.
+    pub fn grid_row_height(&self) -> (f32, f32) {
+        let spec = self.g.layout().spec;
+        (spec.row_height(), spec.caption)
     }
 
     /// Whether Small Pictures is on.
@@ -1663,6 +1977,33 @@ impl Harness {
     /// The source identity of the open photo.
     pub fn source_id(&self) -> Option<u64> {
         self.g.lightbox.as_ref().map(|lb| lb.source_id)
+    }
+
+    /// Effect tile `tile`'s preview over the given pixels, as the tile render
+    /// job makes it for the open photo's current record.
+    #[doc(hidden)]
+    pub fn effect_tile_preview(
+        &self,
+        tile: usize,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Option<Vec<u8>> {
+        let lb = self.g.lightbox.as_ref()?;
+        let op = effect_preview(tile, lb.tint, lb.filter, lb.grad_colour, lb.grain_seed)?;
+        let tile = render_tile(&op, lb.tile_parity(), width, height, rgba, lb.source_id)?;
+        Some(tile.rgba)
+    }
+
+    /// Press effect tile `tile` (an index into the sixteen) as a click does.
+    pub fn press_effect(&mut self, tile: usize) {
+        let _ = self.g.update(Message::Effect(tile));
+    }
+
+    /// Drag the `kind` slider to `v` and release it.
+    pub fn set_slider(&mut self, kind: OpKind, v: f32) {
+        let _ = self.g.update(Message::Slide(kind, v));
+        let _ = self.g.update(Message::Commit);
     }
 
     /// Reset one edit through the same control message as the UI.
@@ -1933,6 +2274,33 @@ impl Harness {
     /// The library's status line, which grid undo and redo write.
     pub fn library_status(&self) -> String {
         self.g.status.clone()
+    }
+
+    /// The path of entry `i`.
+    pub fn entry_path(&self, i: usize) -> PathBuf {
+        self.g.config.entries[i].path.clone()
+    }
+
+    /// The Move to New Folder dialog, while open: its refusal text, if any,
+    /// and the folder it would create.
+    pub fn new_folder_dialog(&self) -> Option<(Option<String>, PathBuf)> {
+        self.g.new_folder_state()
+    }
+
+    /// Type `name` in the Move to New Folder dialog.
+    pub fn new_folder_type(&mut self, name: &str) {
+        let _ = self
+            .g
+            .update(Message::NewFolder(new_folder::NewFolderMsg::Name(
+                name.into(),
+            )));
+    }
+
+    /// Press the dialog's Move button.
+    pub fn new_folder_commit(&mut self) {
+        let _ = self
+            .g
+            .update(Message::NewFolder(new_folder::NewFolderMsg::Commit));
     }
 
     /// Select the photo at grid position `position`, as a click does.
@@ -2385,6 +2753,8 @@ enum MenuId {
     /// The toolbar settings menu, dropped from the gear at the toolbar's
     /// right end rather than from the menu bar.
     Settings,
+    /// The Picture menu's Batch Edit flyout.
+    BatchEdit,
     /// A right-click menu, placed at the pointer, for what was clicked.
     Context(ContextTarget),
 }
@@ -2401,7 +2771,7 @@ enum ContextTarget {
 }
 
 impl MenuId {
-    const ALL: [MenuId; 9] = [
+    const ALL: [MenuId; 10] = [
         MenuId::File,
         MenuId::Edit,
         MenuId::View,
@@ -2411,6 +2781,7 @@ impl MenuId {
         MenuId::Tools,
         MenuId::Help,
         MenuId::Settings,
+        MenuId::BatchEdit,
     ];
 
     /// The script's name for the menu.
@@ -2425,6 +2796,7 @@ impl MenuId {
             MenuId::Tools => "tools",
             MenuId::Help => "help",
             MenuId::Settings => "settings",
+            MenuId::BatchEdit => "batch edit",
             MenuId::Context(_) => "context",
         }
     }
@@ -2432,7 +2804,10 @@ impl MenuId {
     /// A menu-bar title's menu: the pointer and Left and Right move between
     /// these, never to or from the gear's menu or a right-click menu.
     fn on_bar(self) -> bool {
-        !matches!(self, MenuId::Settings | MenuId::Context(_))
+        !matches!(
+            self,
+            MenuId::Settings | MenuId::BatchEdit | MenuId::Context(_)
+        )
     }
 }
 
@@ -2604,6 +2979,8 @@ struct Lightbox {
     grad: GraduatedTint,
     /// The effect tile whose controls show under the tiles.
     effect: Option<usize>,
+    /// The Effects tab showing, an index into [`EFFECT_TABS`].
+    effect_tab: usize,
     /// The neutral colour picker is armed: the next click on the photo sets
     /// the neutral point.
     picking: bool,
@@ -2720,10 +3097,20 @@ impl Lightbox {
         self.history_refusal().is_none() && (self.stack.is_ok() || self.v3().is_some())
     }
 
+    /// Whether a click on an effect tile lands in a parity record (version 4
+    /// or 5), so the tile previews with the parity kernels.
+    fn tile_parity(&self) -> bool {
+        matches!(
+            self.render_version(),
+            fotella_edit::RenderVersion::V4 | fotella_edit::RenderVersion::V5
+        )
+    }
+
     /// The render version of the record the controls edit: version 1 while
     /// the live stack is a version 1 stack, else the held record's.
     fn render_version(&self) -> fotella_edit::RenderVersion {
         match (&self.stack, &self.v2) {
+            (Ok(stack), _) if stack.parity() => fotella_edit::RenderVersion::V4,
             (Ok(_), _) | (Err(_), None) => fotella_edit::RenderVersion::V1,
             (Err(_), Some(record)) => record.render_version(),
         }
@@ -2749,11 +3136,15 @@ impl Lightbox {
     /// The shown version 3 record's ops, as a stack only the control-learning
     /// functions read. A version 3 record can hold no Retouch, so this builds.
     fn v3_controls(&self) -> Option<EditStack> {
-        let ops = match self.unsaved.as_ref().map(|u| &u.candidate) {
-            Some(Candidate::V3(f)) => f.ops(),
-            _ => self.v3()?.ops(),
+        let f = match self.unsaved.as_ref().map(|u| &u.candidate) {
+            Some(Candidate::V3(f)) => f,
+            _ => self.v3()?,
         };
-        EditStack::from_ops(ops).ok()
+        // Version 5 keeps its parity flag: the geometry readers need it.
+        let parity = f.render_version() == fotella_edit::RenderVersion::V5;
+        EditStack::from_ops(f.ops())
+            .ok()
+            .map(|s| s.with_parity(parity))
     }
 
     /// The live stack as a candidate to change, version 1 first.
@@ -2989,6 +3380,14 @@ enum Message {
     Date(DateMsg),
     /// Tools > Batch Rename and Edit > Revert Last Batch Rename (WI-25).
     BatchRename(BatchRenameMsg),
+    /// File > Export Picture to Folder...: the dialog and its Export.
+    ExportDialog(ExportDialogMsg),
+    HtmlDialog(HtmlDialogMsg),
+    HtmlExportDone(Result<crate::edit::HtmlExported, String>),
+    PosterDialog(PosterDialogMsg),
+    PosterDone(Result<Vec<PathBuf>, String>),
+    /// Picture > Batch Edit.
+    BatchEdit(BatchEditMsg),
     /// Delete Album... and its confirmation (WI-36).
     AlbumDelete(AlbumDeleteMsg),
     LibraryErase(String),
@@ -3019,6 +3418,8 @@ enum Message {
     Reset(OpKind),
     /// An effect tile was pressed, by index into [`EFFECTS`].
     Effect(usize),
+    /// An Effects tab was chosen, by index into [`EFFECT_TABS`].
+    EffectTab(usize),
     /// A Tint swatch was chosen.
     TintColour([u8; 3]),
     /// A Filtered B&W swatch was chosen.
@@ -3057,6 +3458,8 @@ enum Message {
     AutoContrast,
     /// Auto Color: analyse the kept pixels and store a neutral balance.
     AutoColor,
+    /// Auto Red Eye: detect red eyes and store them as one red-eye edit.
+    AutoRedEye,
     /// Open (true) or cancel (false) the crop tool.
     CropTool(bool),
     /// The mouse went down on the photo while the crop tool was open.
@@ -3119,6 +3522,12 @@ enum Message {
     Exported(u64, Result<PathBuf, String>, MetadataChoice),
     /// [`Message::Exported`] with the durability of the folder write.
     ExportedReported(u64, Result<ExportedFile, String>, MetadataChoice),
+    /// File > Save a Copy: silently write `<stem>-001.jpg` with the edits baked in.
+    SaveCopy,
+    /// File > Save As: the platform's save dialog, then the baked photo.
+    SaveAs,
+    /// A Save a Copy or Save As finished: the status line to show.
+    SavedFile(u64, Result<String, String>),
     /// The "Keep metadata on export" item changed.
     KeepMetadata(bool),
     /// Set or clear the strip mark on these photos.
@@ -3134,6 +3543,8 @@ enum Message {
     ScriptWake,
     /// File > Print...: open the print modal on the selection.
     PrintOpen,
+    /// File > Print Contact Sheet...: the print modal on the contact sheet layout.
+    PrintContactSheetOpen,
     PrintClose,
     PrintField(PrintField),
     /// Discovery answered for the modal with this serial.
@@ -3201,6 +3612,10 @@ enum Message {
     AlbumSave,
     /// The album dialog's Cancel.
     AlbumCancel,
+    /// File > Move to New Folder...: the dialog and its buttons.
+    NewFolder(new_folder::NewFolderMsg),
+    /// Folder > Hide Folder or Unhide Folder: folder `.0` becomes hidden (`.1`) or shown.
+    HideFolder(usize, bool),
     /// F2 or File > Rename...: open the rename field on the one target photo.
     RenameOpen,
     /// The rename field changed.
@@ -3222,6 +3637,8 @@ enum Message {
     ClearTray,
     ExportTray,
     Rotate(RotateDir),
+    /// Mirror the open photo (Edit > Flip Horizontal / Flip Vertical).
+    Flip(FlipDir),
     /// The stored rotation of every photo, read once at startup off the UI
     /// thread so the grid can draw rotated thumbnails.
     Rotations(Vec<(PathBuf, u8)>),
@@ -3290,6 +3707,25 @@ enum Message {
     /// The toolbar settings menu's two toggles, applied live and saved.
     Labels(bool),
     Captions(bool),
+    /// View > Thumbnail Caption: choose what the grid writes under a thumbnail.
+    CaptionMode(CaptionMode),
+    /// File > E-mail for these photos: prepare resized copies and open the
+    /// mail client.
+    Email(Vec<usize>),
+    /// The E-mail job finished: how many files, at what long edge (`None`
+    /// for Original), and what the desk did; or why it failed.
+    EmailDone(Result<(usize, Option<u32>, desk::MailHandoff), String>),
+    /// The settings panel's E-mail size: a long edge, 0 for Original.
+    EmailSize(u32),
+    /// The settings panel's E-mail "Do not ask again".
+    EmailNoPrompt(bool),
+    /// Create > Set as Desktop for the photo at this index.
+    SetDesktop(usize),
+    /// Set as Desktop finished: the rendered file, or why it failed.
+    SetDesktopDone(Result<PathBuf, String>),
+    /// The slideshow's Loop, from the settings panel or the L key: applied to
+    /// a running show and saved.
+    SlideshowLoop(bool),
     /// View > Use Color Management, flipped, applied live and saved. It
     /// changes the display path only on a proven surface.
     ToggleColorManagement,
@@ -3417,8 +3853,24 @@ struct Gallery {
     album_dialog: Option<albums::AlbumDialog>,
     /// The rename field, while open (WI-22).
     rename: Option<rename::RenameField>,
+    /// The Move to New Folder dialog, while open.
+    new_folder: Option<new_folder::NewFolderDialog>,
+    /// The paths of the folders flagged hidden. `None` when the store keeps no folder flags.
+    hidden_folders: Option<std::collections::BTreeSet<PathBuf>>,
     /// The Batch Rename dialog, or the revert's pre-check (WI-25).
     batch_rename: Option<batch_rename_view::BatchRenameDialog>,
+    /// The Export to Folder dialog, while open.
+    export_dialog: Option<export_dialog::ExportDialog>,
+    html_dialog: Option<html_dialog::HtmlDialog>,
+    poster_dialog: Option<poster_dialog::PosterDialog>,
+    /// The Export dialog's remembered choices: loaded with the session,
+    /// updated at each export and carried into every session save.
+    export_prefs: fotella_core::ExportPrefs,
+    /// The E-mail command's remembered size and "do not ask again".
+    email_prefs: fotella_core::EmailPrefs,
+    slideshow_prefs: fotella_core::SlideshowPrefs,
+    /// Picture > Batch Edit: the running batch and the Undo All confirmation.
+    batch_edit: batch_edit::BatchEditState,
     /// The last completed batch rename, for Revert Last Batch Rename.
     last_batch: Option<batch_rename_view::BatchRecord>,
     /// The album whose deletion waits for the user's confirmation (WI-36).
@@ -3673,7 +4125,9 @@ impl Gallery {
             folder_manager: false,
             guided_import: false,
             import: import_panel::ImportState::restored(
-                session.as_ref().and_then(|s| s.import_destination.as_deref()),
+                session
+                    .as_ref()
+                    .and_then(|s| s.import_destination.as_deref()),
                 session.as_ref().and_then(|s| s.import_pattern.as_deref()),
             ),
             picasa_import: None,
@@ -3681,9 +4135,12 @@ impl Gallery {
                 off: Some(date_view::DATES_LOADING.into()),
                 ..Default::default()
             },
-            tree: session.as_ref().map_or_else(Default::default, |s| {
-                tree_view::TreeState::restored(s.folder_view_tree, &s.expanded_folders)
-            }),
+            tree: session
+                .as_ref()
+                .map_or_else(Default::default, |s| tree_view::TreeState {
+                    view: s.folder_view,
+                    ..tree_view::TreeState::restored(s.folder_view_tree, &s.expanded_folders)
+                }),
             config,
             keep_stage: false,
             render_before: None,
@@ -3726,7 +4183,22 @@ impl Gallery {
             found: None,
             album_dialog: None,
             rename: None,
+            new_folder: None,
+            hidden_folders: None,
             batch_rename: None,
+            export_dialog: None,
+            html_dialog: None,
+            poster_dialog: None,
+            export_prefs: session
+                .as_ref()
+                .map(|s| s.export.clone())
+                .unwrap_or_default(),
+            email_prefs: session
+                .as_ref()
+                .map(|s| s.email.clone())
+                .unwrap_or_default(),
+            slideshow_prefs: session.as_ref().map(|s| s.slideshow).unwrap_or_default(),
+            batch_edit: batch_edit::BatchEditState::default(),
             last_batch: None,
             album_delete: None,
             renamed_last: false,
@@ -3804,6 +4276,7 @@ impl Gallery {
         };
         // Read once, as the app starts: the overlay must be in before the
         // first preset is applied.
+        g.refresh_folder_meta();
         if let Some(note) = g.config.prefs_path.as_deref().and_then(theme::load_beside) {
             if g.status.is_empty() {
                 g.status = note.clone();
@@ -3836,10 +4309,16 @@ impl Gallery {
         if let Ok(None) = g.config.metadata.capture_months() {
             g.timeline_off = Some(timeline::NO_DATES);
         }
-        if let Some(path) = g.config.library.as_ref().and_then(|l| l.trash_journal_path()) {
+        if let Some(path) = g
+            .config
+            .library
+            .as_ref()
+            .and_then(|l| l.trash_journal_path())
+        {
             g.attach_trash_journal(&path);
         }
         g.load_duplicates();
+        g.load_folder_flags();
         g.refilter();
         let _ = g.apply_meta_filter();
         g.load_albums();
@@ -3954,6 +4433,7 @@ impl Gallery {
             || self.confirm_trash.is_some()
             || self.album_dialog.is_some()
             || self.rename.is_some()
+            || self.new_folder.is_some()
             || self.meta_open.is_some()
             || self.print.is_some()
             || self.collage.is_some()
@@ -4048,6 +4528,7 @@ impl Gallery {
             }
         }
         self.folder = folder_path.and_then(|path| self.folders.iter().position(|f| f.path == path));
+        self.refresh_folder_meta();
         self.pending = 0;
         self.rank = (0..n).collect();
         self.admitted = vec![true; n];
@@ -4058,6 +4539,7 @@ impl Gallery {
         // stale row for a photo still in the Trash stays hidden.
         self.mark_pending_trashed();
         self.load_duplicates();
+        self.load_folder_flags();
         self.tree_reconcile();
         self.refilter();
         let _ = self.apply_meta_filter();
@@ -4356,6 +4838,10 @@ impl Gallery {
             import_pattern: self.import.remembered.1.clone(),
             folder_view_tree: self.tree.on,
             expanded_folders: self.tree.expanded.iter().cloned().collect(),
+            folder_view: self.tree.view,
+            export: self.export_prefs.clone(),
+            email: self.email_prefs.clone(),
+            slideshow: self.slideshow_prefs,
         }
     }
 
@@ -4426,7 +4912,7 @@ impl Gallery {
     /// The grid's layout at cell size `cell`, with this window's header and,
     /// if captions are on, room for them.
     fn layout_at(&self, cell: f32) -> Sections {
-        let caption = if self.prefs.captions {
+        let caption = if self.prefs.caption_mode != CaptionMode::None {
             (self.metrics.text.small * 1.6).round()
         } else {
             0.0
@@ -4457,7 +4943,7 @@ impl Gallery {
             println!(
                 "EDIT prefs labels={} captions={} {saved}",
                 on_off(p.labels),
-                on_off(p.captions)
+                on_off(p.caption_mode != CaptionMode::None)
             );
         } else if saved.starts_with("could not") {
             self.status = format!("Preferences {saved}");
@@ -4528,7 +5014,9 @@ impl Gallery {
     fn nudge(&self, row: PanelRow, up: bool) -> Option<Message> {
         Some(match row {
             PanelRow::Labels => Message::Labels(!self.prefs.labels),
-            PanelRow::Captions => Message::Captions(!self.prefs.captions),
+            PanelRow::Captions => {
+                Message::Captions(self.prefs.caption_mode != CaptionMode::Filename)
+            }
             PanelRow::Theme => {
                 const ORDER: [ThemeChoice; 5] = [
                     ThemeChoice::Auto,
@@ -4577,6 +5065,17 @@ impl Gallery {
                     n.saturating_sub(1).max(1)
                 })))
             }
+            PanelRow::EmailSize => {
+                let sizes = fotella_core::EmailPrefs::SIZES;
+                let at = sizes
+                    .iter()
+                    .position(|&s| s == self.email_prefs.size)
+                    .unwrap_or(1);
+                let n = sizes.len();
+                Message::EmailSize(sizes[if up { (at + 1) % n } else { (at + n - 1) % n }])
+            }
+            PanelRow::EmailPrompt => Message::EmailNoPrompt(!self.email_prefs.do_not_prompt),
+            PanelRow::SlideshowLoop => Message::SlideshowLoop(!self.slideshow_prefs.loop_show),
         })
     }
 
@@ -4606,7 +5105,9 @@ impl Gallery {
             Key::Named(Named::ArrowLeft) => self.nudge(row, false),
             Key::Character(c) if c.eq_ignore_ascii_case("d") => match row {
                 PanelRow::Labels => Some(Message::Labels(Presentation::default().labels)),
-                PanelRow::Captions => Some(Message::Captions(Presentation::default().captions)),
+                PanelRow::Captions => {
+                    Some(Message::CaptionMode(Presentation::default().caption_mode))
+                }
                 PanelRow::Theme => Some(Message::ThemeChoice(Presentation::default().theme)),
                 PanelRow::Motion => Some(Message::MotionChoice(
                     Presentation::default().reduced_motion,
@@ -4616,6 +5117,15 @@ impl Gallery {
                 }
                 PanelRow::Budget => Some(Message::Perf(PerfSet::Budget(None))),
                 PanelRow::Workers => Some(Message::Perf(PerfSet::Workers(None))),
+                PanelRow::EmailSize => {
+                    Some(Message::EmailSize(fotella_core::EmailPrefs::default().size))
+                }
+                PanelRow::EmailPrompt => Some(Message::EmailNoPrompt(
+                    fotella_core::EmailPrefs::default().do_not_prompt,
+                )),
+                PanelRow::SlideshowLoop => Some(Message::SlideshowLoop(
+                    fotella_core::SlideshowPrefs::default().loop_show,
+                )),
             },
             _ => None,
         };
@@ -4793,6 +5303,7 @@ impl Gallery {
                 !self.trashed[i]
                     && self.admitted[i]
                     && self.tree_admits(i)
+                    && self.folder_listed(self.folder_of[i])
                     && self.date_admits(i)
                     && (self.show_small || !self.too_small(&e.path))
                     && (!self.dupes_only
@@ -4872,30 +5383,69 @@ impl Gallery {
     /// drops each small one as its size arrives.
     fn small_pictures(&mut self, on: bool) {
         self.show_small = on;
-        if !on && self.measuring.is_none() {
-            let todo: Vec<PathBuf> = self
-                .config
-                .entries
-                .iter()
-                .map(|e| e.path.clone())
-                .filter(|p| !self.sizes.contains_key(p))
-                .collect();
-            if !todo.is_empty() {
-                let (tx, rx) = std::sync::mpsc::channel();
-                let loader = self.config.loader.clone();
-                std::thread::spawn(move || {
-                    for p in todo {
-                        let size = loader.info(&p).dimensions;
-                        if tx.send((p, size)).is_err() {
-                            return;
-                        }
-                    }
-                });
-                self.measuring = Some(rx);
-            }
+        if !on {
+            self.measure_missing();
         }
         self.refilter();
         self.request_visible();
+    }
+
+    /// Start reading the headers of the photos not yet measured, on one
+    /// thread off the window's, unless a read is already running.
+    fn measure_missing(&mut self) {
+        if self.measuring.is_some()
+            || self
+                .config
+                .entries
+                .iter()
+                .all(|e| self.sizes.contains_key(&e.path))
+        {
+            return;
+        }
+        let todo: Vec<PathBuf> = self
+            .config
+            .entries
+            .iter()
+            .map(|e| e.path.clone())
+            .filter(|p| !self.sizes.contains_key(p))
+            .collect();
+        if todo.is_empty() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let loader = self.config.loader.clone();
+        std::thread::spawn(move || {
+            for p in todo {
+                let size = loader.info(&p).dimensions;
+                if tx.send((p, size)).is_err() {
+                    return;
+                }
+            }
+        });
+        self.measuring = Some(rx);
+    }
+
+    /// Get what the caption mode shows ready: the sizes for Resolution, and
+    /// the stored caption and keywords of the photos on screen for Caption
+    /// and Tags (each read once; a read fails to the default and says so).
+    fn fill_caption_inputs(&mut self) {
+        match self.prefs.caption_mode {
+            CaptionMode::Resolution => self.measure_missing(),
+            CaptionMode::Caption | CaptionMode::Tags if self.visible.width > 0.0 => {
+                let on_screen = self.layout().visible_items(
+                    self.visible.width,
+                    self.visible.top,
+                    self.visible.height,
+                    0,
+                );
+                for p in on_screen {
+                    if let Some(&i) = self.shown.get(p) {
+                        self.ensure_meta(i);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Take in the header sizes read so far.
@@ -5028,6 +5578,18 @@ impl Gallery {
             Message::Tree(msg) => self.tree_update(msg),
             Message::Date(msg) => self.date_update(msg),
             Message::BatchRename(msg) => self.batch_rename_update(msg),
+            Message::ExportDialog(msg) => self.export_dialog_update(msg),
+            Message::HtmlDialog(msg) => self.html_dialog_update(msg),
+            Message::HtmlExportDone(result) => {
+                self.html_export_done(result);
+                Task::none()
+            }
+            Message::PosterDialog(msg) => self.poster_dialog_update(msg),
+            Message::PosterDone(result) => {
+                self.poster_done(result);
+                Task::none()
+            }
+            Message::BatchEdit(msg) => self.batch_edit_update(msg),
             Message::AlbumDelete(msg) => self.album_delete_update(msg),
             // Reached only from the erase confirmation (WI-16 point 5).
             Message::LibraryErase(shoot) => {
@@ -5228,6 +5790,13 @@ impl Gallery {
                         self.confirm_trash = None;
                     }
                     Task::none()
+                } else if self.new_folder.is_some() {
+                    // The Move to New Folder dialog is modal: Escape closes it
+                    // unwritten. Enter is the field's own.
+                    if key == Key::Named(Named::Escape) {
+                        self.new_folder = None;
+                    }
+                    Task::none()
                 } else if self.rename.is_some() {
                     // The rename field is modal: Escape closes it unwritten and
                     // no library key acts behind it. Enter is the field's own.
@@ -5297,7 +5866,11 @@ impl Gallery {
                 self.render()
             }
             Message::FocalShape(field, v) => {
-                if self.lightbox.as_ref().is_none_or(|lb| !lb.op_editable(OpKind::FocalBw)) {
+                if self
+                    .lightbox
+                    .as_ref()
+                    .is_none_or(|lb| !lb.op_editable(OpKind::FocalBw))
+                {
                     return Task::none();
                 }
                 // Moving a second slider releases the first.
@@ -5335,7 +5908,11 @@ impl Gallery {
                 self.render()
             }
             Message::SoftShape(field, v) => {
-                if self.lightbox.as_ref().is_none_or(|lb| !lb.op_editable(OpKind::SoftFocus)) {
+                if self
+                    .lightbox
+                    .as_ref()
+                    .is_none_or(|lb| !lb.op_editable(OpKind::SoftFocus))
+                {
                     return Task::none();
                 }
                 // Moving a second slider releases the first.
@@ -5373,7 +5950,11 @@ impl Gallery {
                 self.render()
             }
             Message::GlowRadius(v) => {
-                if self.lightbox.as_ref().is_none_or(|lb| !lb.op_editable(OpKind::Glow)) {
+                if self
+                    .lightbox
+                    .as_ref()
+                    .is_none_or(|lb| !lb.op_editable(OpKind::Glow))
+                {
                     return Task::none();
                 }
                 // Moving a second slider releases the first.
@@ -5401,7 +5982,11 @@ impl Gallery {
                 self.render()
             }
             Message::GradShape(field, v) => {
-                if self.lightbox.as_ref().is_none_or(|lb| !lb.op_editable(OpKind::GraduatedTint)) {
+                if self
+                    .lightbox
+                    .as_ref()
+                    .is_none_or(|lb| !lb.op_editable(OpKind::GraduatedTint))
+                {
                     return Task::none();
                 }
                 // Moving a second slider releases the first.
@@ -5448,24 +6033,48 @@ impl Gallery {
                     None => Task::none(),
                 }
             }
+            Message::EffectTab(t) => {
+                if let Some(lb) = self.lightbox.as_mut().filter(|_| t < EFFECT_TABS.len()) {
+                    lb.effect_tab = t;
+                }
+                Task::none()
+            }
             Message::Effect(e) => {
                 let Some(lb) = self.lightbox.as_mut() else {
                     return Task::none();
                 };
+                lb.effect_tab = effect_tab_of(e);
                 match EFFECTS.get(e).map(|(_, effect)| effect.clone()) {
                     Some(Effect::Apply(op)) => {
                         lb.effect = Some(e);
                         self.edit_now(op)
                     }
-                    Some(Effect::Slider(_)) => {
-                        lb.effect = (lb.effect != Some(e)).then_some(e);
+                    // A second press on the open tile closes it and pushes
+                    // nothing. A press on a closed tile commits the tile's
+                    // default preset as one edit; the slider then refines
+                    // that op, since it reads the committed value.
+                    Some(Effect::Slider(_)) if lb.effect == Some(e) => {
+                        lb.effect = None;
                         Task::none()
+                    }
+                    Some(Effect::Slider(_)) => {
+                        lb.effect = Some(e);
+                        let preset =
+                            effect_preview(e, lb.tint, lb.filter, lb.grad_colour, lb.grain_seed);
+                        match preset {
+                            Some(op) => self.edit_now(op),
+                            None => Task::none(),
+                        }
                     }
                     None => Task::none(),
                 }
             }
             Message::TintColour(c) => {
-                let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.op_editable(OpKind::Tint)) else {
+                let Some(lb) = self
+                    .lightbox
+                    .as_mut()
+                    .filter(|lb| lb.op_editable(OpKind::Tint))
+                else {
                     return Task::none();
                 };
                 lb.tint = c;
@@ -5478,7 +6087,11 @@ impl Gallery {
                 }
             }
             Message::FilterColour(c) => {
-                let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.op_editable(OpKind::FilteredBw)) else {
+                let Some(lb) = self
+                    .lightbox
+                    .as_mut()
+                    .filter(|lb| lb.op_editable(OpKind::FilteredBw))
+                else {
                     return Task::none();
                 };
                 lb.filter = c;
@@ -5491,7 +6104,11 @@ impl Gallery {
                 }
             }
             Message::GradColour(c) => {
-                let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.op_editable(OpKind::GraduatedTint)) else {
+                let Some(lb) = self
+                    .lightbox
+                    .as_mut()
+                    .filter(|lb| lb.op_editable(OpKind::GraduatedTint))
+                else {
                     return Task::none();
                 };
                 lb.grad_colour = c;
@@ -5512,7 +6129,11 @@ impl Gallery {
             }
             Message::NeutralPick(on) => {
                 let mut was_cropping = false;
-                if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.op_editable(OpKind::NeutralBalance)) {
+                if let Some(lb) = self
+                    .lightbox
+                    .as_mut()
+                    .filter(|lb| lb.op_editable(OpKind::NeutralBalance))
+                {
                     was_cropping = on && lb.crop.take().is_some();
                     was_cropping |= on && lb.drop_retouch();
                     was_cropping |= on && lb.leave_compare();
@@ -5675,6 +6296,7 @@ impl Gallery {
             Message::TextRelease => self.text_release(),
             Message::CropPresetPick(preset) => self.crop_preset(preset),
             Message::AutoColor => self.auto_colour(),
+            Message::AutoRedEye => self.auto_red_eye(),
             Message::RedEyeTool(on) => {
                 let mut was_cropping = false;
                 if let Some(lb) = self
@@ -5888,6 +6510,19 @@ impl Gallery {
             Message::Undo => self.undo(),
             Message::Redo => self.redo(),
             Message::Export => self.export(),
+            Message::SaveCopy => self.save_file(false),
+            Message::SaveAs => self.save_file(true),
+            Message::SavedFile(serial, r) => {
+                let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.serial == serial) else {
+                    return Task::none();
+                };
+                lb.exporting = false;
+                lb.status = match r {
+                    Ok(done) => done,
+                    Err(e) => format!("Save failed: {e}"),
+                };
+                Task::none()
+            }
             Message::KeepMetadata(keep) => {
                 self.keep_metadata = keep;
                 Task::none()
@@ -5947,6 +6582,14 @@ impl Gallery {
                 self.script_idle()
             }
             Message::PrintOpen => self.print_open(),
+            Message::PrintContactSheetOpen => {
+                let task = self.print_open();
+                if let Some(d) = self.print.as_mut() {
+                    d.form.template =
+                        crate::print_view::TEMPLATES[crate::print_view::TEMPLATES.len() - 1];
+                }
+                task
+            }
             Message::PrintClose => {
                 self.print = None;
                 Task::none()
@@ -6151,6 +6794,8 @@ impl Gallery {
                 self.album_dialog = None;
                 Task::none()
             }
+            Message::NewFolder(msg) => self.new_folder_msg(msg),
+            Message::HideFolder(f, hide) => self.set_folder_hidden(f, hide),
             Message::RenameOpen => self.start_rename(),
             Message::RenameInput(t) => {
                 if let Some(f) = self.rename.as_mut() {
@@ -6196,6 +6841,7 @@ impl Gallery {
                 Task::none()
             }
             Message::Rotate(dir) => self.rotate(dir),
+            Message::Flip(dir) => self.flip(dir),
             Message::Rotations(turns) => {
                 let at: std::collections::HashMap<&std::path::Path, usize> = self
                     .config
@@ -6231,6 +6877,34 @@ impl Gallery {
                 let paths = self.paths_of(&items);
                 let r = self.desk.open(&paths);
                 self.say(launch_note("Opened", "open", &self.names(&items), r));
+                Task::none()
+            }
+            Message::Email(items) => self.email_start(&items),
+            Message::EmailDone(result) => {
+                self.email_done(result);
+                Task::none()
+            }
+            Message::EmailSize(size) => {
+                self.remember_email_choices(fotella_core::EmailPrefs {
+                    size,
+                    ..self.email_prefs.clone()
+                });
+                Task::none()
+            }
+            Message::EmailNoPrompt(on) => {
+                self.remember_email_choices(fotella_core::EmailPrefs {
+                    do_not_prompt: on,
+                    ..self.email_prefs.clone()
+                });
+                Task::none()
+            }
+            Message::SetDesktop(i) => self.desktop_start(i),
+            Message::SetDesktopDone(result) => {
+                self.desktop_done(result);
+                Task::none()
+            }
+            Message::SlideshowLoop(on) => {
+                self.remember_slideshow_loop(on);
                 Task::none()
             }
             Message::TrashAsk(items) => {
@@ -6360,9 +7034,17 @@ impl Gallery {
                 ..self.prefs
             }),
             Message::Captions(on) => self.set_prefs(Presentation {
-                captions: on,
+                caption_mode: filename_mode(on),
                 ..self.prefs
             }),
+            Message::CaptionMode(mode) => {
+                let t = self.set_prefs(Presentation {
+                    caption_mode: mode,
+                    ..self.prefs
+                });
+                self.fill_caption_inputs();
+                t
+            }
             Message::ToggleColorManagement => {
                 let on = !self.prefs.color_management;
                 let saved = self.set_prefs(Presentation {
@@ -6422,9 +7104,8 @@ impl Gallery {
                     Some(surface) => match surface.remove_quarantined_index_file(&path) {
                         Ok(()) => format!(
                             "Removed {}.",
-                            path.file_name().map_or_else(String::new, |n| n
-                                .to_string_lossy()
-                                .into_owned())
+                            path.file_name()
+                                .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
                         ),
                         Err(error) => format!("Could not remove: {error}"),
                     },
@@ -6783,7 +7464,10 @@ impl Gallery {
         if !moved.is_empty() {
             if let Some(journal) = self.trash_journal.as_mut() {
                 if let Err(e) = journal.trashed(&moved) {
-                    self.status = format!("{}. Undo Delete may not survive a restart: {e}", self.status);
+                    self.status = format!(
+                        "{}. Undo Delete may not survive a restart: {e}",
+                        self.status
+                    );
                 }
             }
             self.trash_undo.push(moved);
@@ -7238,6 +7922,7 @@ impl Gallery {
             .iter()
             .find(|p| p.width.max(p.height) == edge)
             .cloned();
+        let tile_parity = lb.tile_parity();
         let tiles: Vec<(usize, Op)> = (0..EFFECTS.len())
             .filter_map(|e| {
                 Some((
@@ -7411,24 +8096,15 @@ impl Gallery {
                     let effects = tiles
                         .iter()
                         .filter_map(|(e, op)| {
-                            let mut stack = EditStack::new();
-                            stack.set(op.clone()).ok()?;
-                            let (width, height, rgba) = fotella_edit::apply(
-                                &stack,
+                            let tile = render_tile(
+                                op,
+                                tile_parity,
                                 small.width,
                                 small.height,
                                 &small.rgba,
                                 source_id,
-                            );
-                            Some((
-                                *e,
-                                Decoded {
-                                    width,
-                                    height,
-                                    rgba,
-                                    source: None,
-                                },
-                            ))
+                            )?;
+                            Some((*e, tile))
                         })
                         .collect();
                     let mean = mean_rgb(&image.rgba);
@@ -7783,6 +8459,13 @@ impl Gallery {
     /// histogram and mean match up to bilinear smoothing, and skipping it keeps
     /// the 0<alpha<255 edge pixels from being over-weighted in the sample.
     fn kept_pixels(&self) -> Option<std::borrow::Cow<'_, [u8]>> {
+        self.kept_frame(true).map(|(_, _, px)| px)
+    }
+
+    /// [`Self::kept_pixels`] with its dimensions. `sampled == false` keeps the
+    /// full decode (Auto Red Eye needs it: a pupil is a few pixels wide and
+    /// the analysis sample drops pixels at random).
+    fn kept_frame(&self, sampled: bool) -> Option<(u32, u32, std::borrow::Cow<'_, [u8]>)> {
         let lb = self.lightbox.as_ref()?;
         let base = lb.base.as_ref()?;
         let stack = lb.control_stack()?;
@@ -7795,25 +8478,81 @@ impl Gallery {
             )
             .unwrap_or_default()
         };
-        let (w, h, small) = fotella_edit::analysis_sample(base.width, base.height, &base.rgba);
+        let (w, h, small) = if sampled {
+            fotella_edit::analysis_sample(base.width, base.height, &base.rgba)
+        } else {
+            (
+                base.width,
+                base.height,
+                std::borrow::Cow::Borrowed(base.rgba.as_slice()),
+            )
+        };
         // WI-14a: a version 3 record crops in the straightened frame, so its
         // sample straightens first and crops second, as its render does.
         let passes = if lb.stack.is_ok() {
-            vec![only(&[OpKind::Rotate, OpKind::Crop])]
+            vec![only(&[OpKind::Rotate, OpKind::Flip, OpKind::Crop])]
         } else {
             vec![
-                only(&[OpKind::Rotate, OpKind::Straighten]),
+                only(&[OpKind::Rotate, OpKind::Flip, OpKind::Straighten]),
                 only(&[OpKind::Crop]),
             ]
         };
         if passes.iter().all(EditStack::is_empty) {
-            return Some(small);
+            return Some((w, h, small));
         }
         let (mut w, mut h, mut px) = (w, h, small.into_owned());
         for pass in passes.iter().filter(|p| !p.is_empty()) {
             (w, h, px) = fotella_edit::apply(pass, w, h, &px, lb.source_id);
         }
-        Some(std::borrow::Cow::Owned(px))
+        Some((w, h, std::borrow::Cow::Owned(px)))
+    }
+
+    /// Auto Red Eye: find red eyes in the kept pixels (a heuristic, see
+    /// [`fotella_edit::auto_redeye_for`]) and store them as one red-eye edit,
+    /// added to any regions already stored. When nothing new is found, say so
+    /// and store nothing.
+    pub(super) fn auto_red_eye(&mut self) -> Task<Message> {
+        self.commit();
+        if !self
+            .lightbox
+            .as_ref()
+            .is_some_and(|lb| lb.final_frame_editable())
+        {
+            return Task::none();
+        }
+        let found = self
+            .kept_frame(false)
+            .and_then(|(w, h, px)| fotella_edit::auto_redeye_for(&px, w, h));
+        let current = match self
+            .lightbox
+            .as_ref()
+            .and_then(|lb| lb.shown_get(OpKind::RedEye))
+        {
+            Some(Op::RedEye(r)) => r,
+            _ => RedEye::EMPTY,
+        };
+        let mut merged = current;
+        let mut added = 0;
+        if let Some(Op::RedEye(f)) = found {
+            for r in f.regions() {
+                // A pupil already inside a stored region is not added twice.
+                let (cx, cy) = (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+                let covered = current
+                    .regions()
+                    .iter()
+                    .any(|c| cx >= c[0] && cx <= c[0] + c[2] && cy >= c[1] && cy <= c[1] + c[3]);
+                if !covered && merged.push_region(*r).is_ok() {
+                    added += 1;
+                }
+            }
+        }
+        if added == 0 {
+            if let Some(lb) = self.lightbox.as_mut() {
+                lb.status = "No red eyes found".into();
+            }
+            return Task::none();
+        }
+        self.edit_now(Op::RedEye(merged))
     }
 
     /// Auto Contrast: store a levels stretch from the kept pixels, or say the
@@ -7983,7 +8722,11 @@ impl Gallery {
     /// drops a blemish clicked but not yet matched and its preview.
     fn open_retouch(&mut self, on: bool) -> Task<Message> {
         self.commit();
-        let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.op_editable(OpKind::Retouch)) else {
+        let Some(lb) = self
+            .lightbox
+            .as_mut()
+            .filter(|lb| lb.op_editable(OpKind::Retouch))
+        else {
             return Task::none();
         };
         let mut redraw = lb.drop_retouch();
@@ -8222,10 +8965,12 @@ impl Gallery {
             Err(e) => lb.status = format!("Could not {verb}: {e}"),
             Ok(Some(kinds)) => {
                 // A step that changes the frame ends a pan in progress.
-                if kinds
-                    .iter()
-                    .any(|k| matches!(k, OpKind::Rotate | OpKind::Crop | OpKind::Straighten))
-                {
+                if kinds.iter().any(|k| {
+                    matches!(
+                        k,
+                        OpKind::Rotate | OpKind::Flip | OpKind::Crop | OpKind::Straighten
+                    )
+                }) {
                     lb.view_grab = None;
                 }
                 let path = self.config.entries[lb.index].path.clone();
@@ -8509,6 +9254,47 @@ impl Gallery {
         Task::none()
     }
 
+    /// The open photo's mirror, from whichever record it holds.
+    fn current_flip(&self) -> Flip {
+        match self.lightbox.as_ref().and_then(|lb| lb.control_stack()) {
+            Some(stack) => match stack.get(OpKind::Flip) {
+                Some(Op::Flip(f)) => f,
+                _ => Flip::NONE,
+            },
+            None => Flip::NONE,
+        }
+    }
+
+    /// Whether the Flip commands are offered: the Edit screen's open photo,
+    /// when its record can take a flip.
+    fn flip_offered(&self) -> bool {
+        self.lightbox
+            .as_ref()
+            .is_some_and(|lb| lb.op_editable(OpKind::Flip))
+    }
+
+    /// Mirror the open photo: toggle the horizontal or vertical bit of its
+    /// Flip op. One press is one undoable edit, through the same route as any
+    /// button.
+    fn flip(&mut self, dir: FlipDir) -> Task<Message> {
+        if !self.flip_offered() {
+            return Task::none();
+        }
+        self.commit();
+        if self.blocked_by_unsaved() {
+            return Task::none();
+        }
+        let mut f = self.current_flip();
+        match dir {
+            FlipDir::Horizontal => f.h = !f.h,
+            FlipDir::Vertical => f.v = !f.v,
+        }
+        if let Some(lb) = self.lightbox.as_mut() {
+            lb.view_grab = None;
+        }
+        self.edit_now(Op::Flip(f))
+    }
+
     /// How photo `i` is exported: stripped if keeping is off or it is marked.
     fn metadata_for(&self, i: usize) -> MetadataChoice {
         if !self.keep_metadata || self.strip[i] {
@@ -8690,6 +9476,55 @@ impl Gallery {
                 r.unwrap_or_else(|_| Err("export thread died".into())),
                 metadata,
             )
+        })
+    }
+
+    /// File > Save a Copy (`ask` false) and File > Save As (`ask` true) on the
+    /// open photo. Neither touches the original file. Save a Copy is silent
+    /// apart from the status line; Save As asks for the path in the platform's
+    /// dialog, which confirms any replacement.
+    fn save_file(&mut self, ask: bool) -> Task<Message> {
+        self.commit();
+        let Some(lb) = self.lightbox.as_mut() else {
+            return Task::none();
+        };
+        if lb.exporting {
+            return Task::none();
+        }
+        lb.exporting = true;
+        lb.status = if ask {
+            "Choosing a file"
+        } else {
+            "Saving a copy"
+        }
+        .into();
+        let (serial, path, edits) = (
+            lb.serial,
+            self.config.entries[lb.index].path.clone(),
+            self.config.edits.clone(),
+        );
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let done = if ask {
+                match edits.save_as_dialog(&path) {
+                    Ok(Some(dest)) => {
+                        let replace = dest.exists();
+                        edits
+                            .save_as(&path, &dest, replace)
+                            .map(|p| format!("Saved as {}", p.display()))
+                    }
+                    Ok(None) => Ok("Save As cancelled".to_owned()),
+                    Err(e) => Err(e),
+                }
+            } else {
+                edits
+                    .save_copy(&path)
+                    .map(|p| format!("Saved a copy as {}", p.display()))
+            };
+            let _ = tx.send(done);
+        });
+        Task::perform(rx, move |r| {
+            Message::SavedFile(serial, r.unwrap_or_else(|_| Err("save thread died".into())))
         })
     }
 
@@ -8943,6 +9778,11 @@ impl Gallery {
                 self.print_status("rotate");
                 self.then_idle(t)
             }
+            EditStep::Flip(dir) => {
+                let t = self.flip(dir);
+                self.print_status("flip");
+                self.then_idle(t)
+            }
             EditStep::Hold | EditStep::Clear => {
                 if step == EditStep::Hold {
                     self.hold();
@@ -8996,7 +9836,7 @@ impl Gallery {
             }
             EditStep::Captions(on) => {
                 let t = self.set_prefs(Presentation {
-                    captions: on,
+                    caption_mode: filename_mode(on),
                     ..self.prefs
                 });
                 Task::batch([t, self.script_idle()])
@@ -9085,7 +9925,7 @@ impl Gallery {
                      type={}/{}/{}/{} {} \
                      file={}",
                     on_off(self.prefs.labels),
-                    on_off(self.prefs.captions),
+                    on_off(self.prefs.caption_mode != CaptionMode::None),
                     self.layout().spec.caption,
                     self.window.width,
                     self.window.height,
@@ -9218,9 +10058,19 @@ impl Gallery {
         }
         // The Batch Rename dialog and the Delete Album confirmation are
         // modal: Esc closes them and no other key reaches the grid.
-        if self.batch_rename.is_some() || self.album_delete.is_some() {
+        if self.batch_rename.is_some()
+            || self.export_dialog.is_some()
+            || self.html_dialog.is_some()
+            || self.poster_dialog.is_some()
+            || self.album_delete.is_some()
+            || self.batch_edit.ask
+        {
             if *named == Named::Escape {
+                self.batch_edit.ask = false;
                 self.batch_rename = None;
+                self.export_dialog = None;
+                self.html_dialog = None;
+                self.poster_dialog = None;
                 self.album_delete = None;
             }
             return Task::none();
@@ -9619,6 +10469,7 @@ impl Gallery {
             grad_colour,
             grad,
             effect,
+            effect_tab: effect.map_or(0, effect_tab_of),
             picking: false,
             red_eye: false,
             red_press: None,
@@ -9726,6 +10577,7 @@ impl Gallery {
         if self.visible.width <= 0.0 {
             return;
         }
+        self.fill_caption_inputs();
         let all = self.smoke == Some(SmokeStep::AllThumbs);
         let positions = if all {
             0..self.shown.len()
@@ -9962,8 +10814,19 @@ impl CellSource for Gallery {
         }
     }
 
-    fn caption(&self, pos: usize) -> &str {
-        &self.config.entries[self.shown[pos]].caption
+    fn caption(&self, pos: usize) -> String {
+        let i = self.shown[pos];
+        let entry = &self.config.entries[i];
+        let meta = self.meta_held(i);
+        crate::caption::caption_text(
+            &crate::caption::CaptionPhoto {
+                name: &entry.caption,
+                caption: meta.map_or("", |m| m.caption.as_str()),
+                dimensions: self.sizes.get(&entry.path).copied().flatten(),
+                tags: meta.map_or(&[][..], |m| m.keywords.as_slice()),
+            },
+            self.prefs.caption_mode,
+        )
     }
 
     fn marked(&self, pos: usize) -> bool {
@@ -10159,6 +11022,15 @@ fn file_name(p: &std::path::Path) -> String {
     )
 }
 
+/// The caption mode the file-name toggles pick: Filename on, None off.
+fn filename_mode(on: bool) -> CaptionMode {
+    if on {
+        CaptionMode::Filename
+    } else {
+        CaptionMode::None
+    }
+}
+
 fn on_off(on: bool) -> &'static str {
     if on {
         "on"
@@ -10195,7 +11067,27 @@ fn scalar_of(op: &Op) -> Option<f32> {
         | Op::Shadows(v)
         | Op::ColorTemperature(v)
         | Op::Sharpen(v)
-        | Op::Sepia(v) => Some(*v),
+        | Op::Sepia(v)
+        | Op::Warmify(v)
+        | Op::Invert(v)
+        | Op::Cinemascope(v)
+        | Op::Infrared(v)
+        | Op::HeatMap(v)
+        | Op::DuoTone(v)
+        | Op::PencilSketch(v)
+        | Op::Neon(v)
+        | Op::ComicBook(v)
+        | Op::Lomo(v)
+        | Op::Holga(v)
+        | Op::Hdr(v)
+        | Op::Orton(v)
+        | Op::Sixties(v)
+        | Op::CrossProcess(v)
+        | Op::Boost(v)
+        | Op::Soften(v)
+        | Op::FocalZoom(v)
+        | Op::Pixelate(v) => Some(*v),
+        Op::Vignette(v) => Some(v.amount()),
         Op::Tint(t) => Some(t.amount()),
         Op::FilteredBw(f) => Some(f.amount()),
         Op::FocalBw(f) => Some(f.amount()),
@@ -10204,11 +11096,17 @@ fn scalar_of(op: &Op) -> Option<f32> {
         Op::Glow(g) => Some(g.intensity()),
         Op::FilmGrain(g) => Some(g.amount()),
         Op::Rotate(_)
+        | Op::Flip(_)
         | Op::Crop(_)
         | Op::NeutralBalance(_)
         | Op::RedEye(_)
         | Op::Retouch(_)
         | Op::Levels(_)
+        | Op::Posterize(_)
+        | Op::Border(_)
+        | Op::Polaroid(_)
+        | Op::DropShadow(_)
+        | Op::MuseumMatte(_)
         | Op::Text(_) => None,
     }
 }
@@ -10251,6 +11149,25 @@ fn op_for(lb: &Lightbox, kind: OpKind, v: f32) -> Option<Op> {
         OpKind::ColorTemperature => Op::ColorTemperature(v),
         OpKind::Sharpen => Op::Sharpen(v),
         OpKind::Sepia => Op::Sepia(v),
+        OpKind::Warmify => Op::Warmify(v),
+        OpKind::Invert => Op::Invert(v),
+        OpKind::Pixelate => Op::Pixelate(v),
+        OpKind::Cinemascope => Op::Cinemascope(v),
+        OpKind::Infrared => Op::Infrared(v),
+        OpKind::HeatMap => Op::HeatMap(v),
+        OpKind::DuoTone => Op::DuoTone(v),
+        OpKind::PencilSketch => Op::PencilSketch(v),
+        OpKind::Neon => Op::Neon(v),
+        OpKind::ComicBook => Op::ComicBook(v),
+        OpKind::Lomo => Op::Lomo(v),
+        OpKind::Holga => Op::Holga(v),
+        OpKind::Hdr => Op::Hdr(v),
+        OpKind::Orton => Op::Orton(v),
+        OpKind::Sixties => Op::Sixties(v),
+        OpKind::CrossProcess => Op::CrossProcess(v),
+        OpKind::Boost => Op::Boost(v),
+        OpKind::Soften => Op::Soften(v),
+        OpKind::FocalZoom => Op::FocalZoom(v),
         OpKind::Straighten => Op::Straighten(v),
         OpKind::Tint => Op::Tint(Tint::new(lb.tint, v).ok()?),
         OpKind::FilteredBw => Op::FilteredBw(FilteredBw::new(lb.filter, v).ok()?),
@@ -10403,8 +11320,21 @@ fn neutral_op(lb: &Lightbox, kind: OpKind) -> Option<Op> {
             lb.grad.split(),
         ))),
         OpKind::FilmGrain => Some(Op::FilmGrain(FilmGrain::identity(lb.grain_seed))),
+        OpKind::Posterize => Some(Op::Posterize(0)),
+        OpKind::Border => frame_off(Frame::BORDER).map(Op::Border),
+        OpKind::Polaroid => frame_off(Frame::POLAROID).map(Op::Polaroid),
+        OpKind::DropShadow => frame_off(Frame::DROP_SHADOW).map(Op::DropShadow),
+        OpKind::MuseumMatte => frame_off(Frame::MUSEUM_MATTE).map(Op::MuseumMatte),
+        OpKind::Vignette => Vignette::new(0.0, Vignette::DEFAULT.size(), Vignette::DEFAULT.color())
+            .ok()
+            .map(Op::Vignette),
         _ => op_for(lb, kind, kind.identity()?),
     }
+}
+
+/// `frame` with both widths zero: the frame effect switched off.
+fn frame_off(frame: Frame) -> Option<Frame> {
+    Frame::new(0.0, 0.0, frame.angle(), frame.color(), frame.color2()).ok()
 }
 
 /// A patch from the tool's values, rounded short because the undo journal
@@ -10551,7 +11481,7 @@ fn without_geometry(stack: &EditStack) -> EditStack {
     EditStack::from_ops(stack.ops().into_iter().filter(|op| {
         !matches!(
             op.kind(),
-            OpKind::Rotate | OpKind::Crop | OpKind::Straighten
+            OpKind::Rotate | OpKind::Flip | OpKind::Crop | OpKind::Straighten
         )
     }))
     .unwrap_or_default()
@@ -10576,12 +11506,27 @@ fn final_crop_to_source(stack: &EditStack, base: &Decoded, x: f32, y: f32) -> (f
     };
     if let Some(Op::Straighten(deg)) = stack.get(OpKind::Straighten) {
         if deg != 0.0 {
-            let (nw, nh) = fotella_image::float::geometry::straighten_size(tw, th, deg);
+            use fotella_image::float::geometry;
+            let parity = stack.parity();
+            let (nw, nh) = geometry::straighten_size_with(tw, th, deg, parity);
+            let zoom = if parity {
+                geometry::straighten_zoom(tw, th, deg)
+            } else {
+                1.0
+            };
             let (nw, nh, tw, th) = (f64::from(nw), f64::from(nh), f64::from(tw), f64::from(th));
             let (sin, cos) = f64::from(deg).to_radians().sin_cos();
             let (rx, ry) = (u * nw - nw / 2.0, v * nh - nh / 2.0);
-            u = (rx * cos + ry * sin + tw / 2.0) / tw;
-            v = (-rx * sin + ry * cos + th / 2.0) / th;
+            u = ((rx * cos + ry * sin) / zoom + tw / 2.0) / tw;
+            v = ((-rx * sin + ry * cos) / zoom + th / 2.0) / th;
+        }
+    }
+    if let Some(Op::Flip(f)) = stack.get(OpKind::Flip) {
+        if f.h {
+            u = 1.0 - u;
+        }
+        if f.v {
+            v = 1.0 - v;
         }
     }
     let (u, v) = (u as f32, v as f32);
@@ -10597,6 +11542,14 @@ fn sample_under(stack: &EditStack, base: &Decoded, x: f32, y: f32, source_id: u6
     let (mut u, mut v) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
     if let Some(Op::Crop(c)) = stack.get(OpKind::Crop) {
         (u, v) = (c.x + u * c.w, c.y + v * c.h);
+    }
+    if let Some(Op::Flip(f)) = stack.get(OpKind::Flip) {
+        if f.h {
+            u = 1.0 - u;
+        }
+        if f.v {
+            v = 1.0 - v;
+        }
     }
     (u, v) = match stack.get(OpKind::Rotate) {
         Some(Op::Rotate(Rotate::Cw90)) => (v, 1.0 - u),
@@ -10629,10 +11582,17 @@ fn sample_under(stack: &EditStack, base: &Decoded, x: f32, y: f32, source_id: u6
     let tone = stack.ops().into_iter().filter(|op| {
         !matches!(
             op.kind(),
-            OpKind::Rotate | OpKind::Crop | OpKind::Straighten | OpKind::RedEye | OpKind::Retouch
+            OpKind::Rotate
+                | OpKind::Flip
+                | OpKind::Crop
+                | OpKind::Straighten
+                | OpKind::RedEye
+                | OpKind::Retouch
         ) && rank(op.kind()) < before
     });
-    let pre = EditStack::from_ops(tone).unwrap_or_default();
+    let pre = EditStack::from_ops(tone)
+        .unwrap_or_default()
+        .with_parity(stack.parity());
     let (_, _, px) = fotella_edit::apply(&pre, 1, 1, &[rgba[0], rgba[1], rgba[2], 255], source_id);
     [px[0], px[1], px[2]]
 }
@@ -10712,9 +11672,18 @@ fn render_bands(
 ) -> (u32, u32, Vec<u8>) {
     let ops = stack.ops();
     let pick = |keep: &dyn Fn(OpKind) -> bool| {
-        EditStack::from_ops(ops.iter().filter(|op| keep(op.kind())).cloned()).unwrap_or_default()
+        // Each stage keeps the stack's parity, or a V4/V5 canvas would render
+        // with the old kernels.
+        EditStack::from_ops(ops.iter().filter(|op| keep(op.kind())).cloned())
+            .unwrap_or_default()
+            .with_parity(stack.parity())
     };
-    let geometry = pick(&|k| matches!(k, OpKind::Rotate | OpKind::Crop | OpKind::Straighten));
+    let geometry = pick(&|k| {
+        matches!(
+            k,
+            OpKind::Rotate | OpKind::Flip | OpKind::Crop | OpKind::Straighten
+        )
+    });
     let (w, h, mut buf) = if geometry.is_empty() {
         (d.width, d.height, d.rgba.clone())
     } else {
@@ -10724,7 +11693,11 @@ fn render_bands(
     let retouch_at = rank(OpKind::Retouch);
     // Per-pixel ops ranked before Retouch (Red Eye), then the ones after it.
     let early = pick(&|k| {
-        rank(k) < retouch_at && !matches!(k, OpKind::Rotate | OpKind::Crop | OpKind::Straighten)
+        rank(k) < retouch_at
+            && !matches!(
+                k,
+                OpKind::Rotate | OpKind::Flip | OpKind::Crop | OpKind::Straighten
+            )
     });
     let tone = pick(&|k| {
         rank(k) > retouch_at
@@ -10735,9 +11708,34 @@ fn render_bands(
                     | OpKind::FocalBw
                     | OpKind::GraduatedTint
                     | OpKind::Sepia
+                    | OpKind::Warmify
                     | OpKind::Tint
+                    | OpKind::Invert
+                    | OpKind::Posterize
+                    | OpKind::Pixelate
                     | OpKind::SoftFocus
                     | OpKind::Glow
+                    | OpKind::Vignette
+                    | OpKind::Border
+                    | OpKind::Polaroid
+                    | OpKind::DropShadow
+                    | OpKind::MuseumMatte
+                    | OpKind::Cinemascope
+                    | OpKind::Infrared
+                    | OpKind::HeatMap
+                    | OpKind::DuoTone
+                    | OpKind::PencilSketch
+                    | OpKind::Neon
+                    | OpKind::ComicBook
+                    | OpKind::Lomo
+                    | OpKind::Holga
+                    | OpKind::Hdr
+                    | OpKind::Orton
+                    | OpKind::Sixties
+                    | OpKind::CrossProcess
+                    | OpKind::Boost
+                    | OpKind::Soften
+                    | OpKind::FocalZoom
                     | OpKind::FilmGrain
                     | OpKind::Text
             )
@@ -10749,6 +11747,7 @@ fn render_bands(
                 | OpKind::FocalBw
                 | OpKind::GraduatedTint
                 | OpKind::Sepia
+                | OpKind::Warmify
                 | OpKind::Tint
         )
     });
@@ -10766,6 +11765,58 @@ fn render_bands(
             false,
         ),
         (pick(&|k| k == OpKind::FilmGrain), false),
+        // Tabs 4 and 5 act on the finished picture: Invert and Posterize are
+        // per pixel; Pixelate reads whole cells, so it runs whole-buffer; the
+        // vignette reads its place in the frame from the band.
+        (
+            pick(&|k| matches!(k, OpKind::Invert | OpKind::Posterize)),
+            true,
+        ),
+        (pick(&|k| k == OpKind::Pixelate), false),
+        (pick(&|k| k == OpKind::Vignette), true),
+        // Frames: Border and Cinemascope read their place from the band; the
+        // three that scale the photo down need the whole frame.
+        (
+            pick(&|k| matches!(k, OpKind::Border | OpKind::Cinemascope)),
+            true,
+        ),
+        (
+            pick(&|k| {
+                matches!(
+                    k,
+                    OpKind::Polaroid | OpKind::DropShadow | OpKind::MuseumMatte
+                )
+            }),
+            false,
+        ),
+        // The stylise effects follow the frames: the three colour maps are per
+        // pixel; Pencil Sketch, Neon and Comic Book read their neighbours, so
+        // they run whole-buffer.
+        (
+            pick(&|k| matches!(k, OpKind::Infrared | OpKind::HeatMap | OpKind::DuoTone)),
+            true,
+        ),
+        (
+            pick(&|k| matches!(k, OpKind::PencilSketch | OpKind::Neon | OpKind::ComicBook)),
+            false,
+        ),
+        // The looks of tabs 4 and 5 follow in canonical order: Lomo and the
+        // three colour curves are per pixel (Lomo reads its place from the
+        // band); the blurred blends and Focal Zoom read their neighbours, so
+        // they run whole-buffer.
+        (pick(&|k| k == OpKind::Lomo), true),
+        (
+            pick(&|k| matches!(k, OpKind::Holga | OpKind::Hdr | OpKind::Orton)),
+            false,
+        ),
+        (
+            pick(&|k| matches!(k, OpKind::Sixties | OpKind::CrossProcess | OpKind::Boost)),
+            true,
+        ),
+        (
+            pick(&|k| matches!(k, OpKind::Soften | OpKind::FocalZoom)),
+            false,
+        ),
         // Text composites over the finished image, whole and last.
         (pick(&|k| k == OpKind::Text), false),
     ] {
@@ -11429,7 +12480,11 @@ mod tests {
             // makes it, runs on the CPU and says so.
             let _ = g.update(Message::Perf(PerfSet::Backend(ComputeBackend::Gpu)));
             assert_eq!(g.perf.backend_selection().active, ComputeBackend::Cpu);
-            assert!(g.perf_note.contains(fotella_core::USING_CPU), "{}", g.perf_note);
+            assert!(
+                g.perf_note.contains(fotella_core::USING_CPU),
+                "{}",
+                g.perf_note
+            );
             assert!(
                 g.perf_note.contains(fotella_core::GPU_CHOICE_FACE),
                 "{}",
@@ -11439,11 +12494,14 @@ mod tests {
             // no row on the GPU.
             let rows = g.backend_rows();
             assert!(
-                rows.last().is_some_and(|r| r.starts_with("Thumbnails: CPU")),
+                rows.last()
+                    .is_some_and(|r| r.starts_with("Thumbnails: CPU")),
                 "{rows:#?}"
             );
             assert!(
-                !rows.iter().any(|r| r.contains(": GPU") || r.contains("on GPU")),
+                !rows
+                    .iter()
+                    .any(|r| r.contains(": GPU") || r.contains("on GPU")),
                 "{rows:#?}"
             );
             // The panel builds with the disabled GPU face.
@@ -11465,7 +12523,11 @@ mod tests {
                 },
                 ..prefs_config(None)
             });
-            assert_eq!(g.perf.backend, ComputeBackend::Gpu, "the saved value is kept");
+            assert_eq!(
+                g.perf.backend,
+                ComputeBackend::Gpu,
+                "the saved value is kept"
+            );
             assert_eq!(g.perf.backend_selection().active, ComputeBackend::Cpu);
             assert!(g
                 .perf
@@ -11579,10 +12641,10 @@ mod tests {
     /// a retained observation for this platform and pixel format.
     /// WI-20: View > Use Color Management.
     mod color_management {
+        use super::shell::MenuEntry;
         use super::*;
         use crate::display::{DisplayConfig, DisplayRuntime, NOT_VERIFIED_HERE, TURNED_OFF};
         use fotella_image::display::DisplayTarget;
-        use super::shell::MenuEntry;
 
         fn declared() -> crate::surface::SurfaceDeclaration {
             crate::surface::SurfaceDeclaration {
@@ -11607,7 +12669,9 @@ mod tests {
             g.menu_entries(MenuId::View)
                 .into_iter()
                 .find_map(|e| match e {
-                    MenuEntry::Item(label, on, why, _) if label.ends_with("Use Color Management") => {
+                    MenuEntry::Item(label, on, why, _)
+                        if label.ends_with("Use Color Management") =>
+                    {
                         Some((label, on.is_some(), why))
                     }
                     _ => None,
@@ -11625,7 +12689,10 @@ mod tests {
             let proven = declared().observed().is_some();
             assert_eq!(d.color_management_available(), proven);
             if !proven {
-                assert_eq!(d.color_management_disabled_reason(), Some(NOT_VERIFIED_HERE));
+                assert_eq!(
+                    d.color_management_disabled_reason(),
+                    Some(NOT_VERIFIED_HERE)
+                );
             }
             // A colour-matched layer is never proven.
             let _ = d.set_surface(Ok(crate::surface::SurfaceDeclaration {
@@ -11636,10 +12703,10 @@ mod tests {
             assert!(d.color_management_disabled_reason().is_some());
 
             // The menu item follows the runtime: no message when disabled.
-            let mut g = prefs_gallery(&std::env::temp_dir().join(format!(
-                "gf-cm-menu-{}/settings.json",
-                std::process::id()
-            )));
+            let mut g = prefs_gallery(
+                &std::env::temp_dir()
+                    .join(format!("gf-cm-menu-{}/settings.json", std::process::id())),
+            );
             let (label, enabled, why) = view_item(&g);
             assert!(!enabled, "no display runtime: disabled");
             assert_eq!(why, NOT_VERIFIED_HERE);
@@ -11668,7 +12735,10 @@ mod tests {
                 }
                 assert!(d.rows()[0].contains(TURNED_OFF), "{:?}", d.rows());
                 assert!(d.set_color_management(true));
-                assert!(matches!(d.transform().target(), DisplayTarget::Managed { .. }));
+                assert!(matches!(
+                    d.transform().target(),
+                    DisplayTarget::Managed { .. }
+                ));
             } else {
                 // No observation covers this platform: the path is already
                 // the fallback, and its own reason stays.
@@ -11977,14 +13047,19 @@ mod tests {
     /// A refused quarantine removal shows its reason in the panel.
     #[test]
     fn settings_quarantine_removal_error_shows_in_the_panel() {
-        let dir = std::env::temp_dir().join(format!("fotella-quarantine-ui-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("fotella-quarantine-ui-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut g = prefs_gallery(&dir.join("settings.json"));
         let _ = g.update(Message::Panel(true));
         assert!(g.quarantine.is_empty());
         let _ = g.update(Message::QuarantineRemove(dir.join("x")));
-        assert!(g.quarantine_note.starts_with("Could not remove"), "{}", g.quarantine_note);
+        assert!(
+            g.quarantine_note.starts_with("Could not remove"),
+            "{}",
+            g.quarantine_note
+        );
         drop(g.view());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -12089,7 +13164,7 @@ mod tests {
             g.prefs,
             Presentation {
                 labels: true,
-                captions: true,
+                caption_mode: fotella_core::CaptionMode::Filename,
                 ..Presentation::default()
             }
         );
@@ -12138,7 +13213,7 @@ mod tests {
             Presentation::load(&prefs_path),
             Presentation {
                 labels: true,
-                captions: true,
+                caption_mode: fotella_core::CaptionMode::Filename,
                 ..Presentation::default()
             }
         );
@@ -12231,8 +13306,98 @@ mod tests {
                 assert!(EditStack::new().set(op).is_ok(), "{name}");
             }
         }
-        assert_eq!(EFFECTS.len(), 12);
+        assert_eq!(EFFECTS.len(), 36);
         assert_eq!(crate::edit::EFFECT_KEYS.len(), EFFECTS.len());
+    }
+
+    #[test]
+    fn the_effect_tabs_tile_the_effects_in_order_and_place_the_picasa_tiles() {
+        let mut next = 0;
+        for (label, tiles) in &EFFECT_TABS {
+            assert_eq!(tiles.start, next, "{label} starts where the last tab ended");
+            assert!(!tiles.is_empty(), "{label}");
+            next = tiles.end;
+        }
+        assert_eq!(next, EFFECTS.len(), "every tile is on a tab");
+        let names = |tab: usize| -> Vec<&str> {
+            EFFECT_TABS[tab].1.clone().map(|e| EFFECTS[e].0).collect()
+        };
+        assert_eq!(
+            names(1),
+            [
+                "Invert",
+                "Posterize",
+                "Infrared Film",
+                "Heat Map",
+                "Duo-Tone",
+                "Lomo-ish",
+                "Holga-ish",
+                "HDR-ish",
+                "Orton-ish",
+                "1960's",
+                "Cross Process"
+            ],
+            "Picasa tab 4"
+        );
+        assert_eq!(
+            names(2),
+            [
+                "Vignette",
+                "Pixelate",
+                "Border",
+                "Polaroid",
+                "Drop Shadow",
+                "Museum Matte",
+                "Cinemascope",
+                "Pencil Sketch",
+                "Neon",
+                "Comic Book",
+                "Boost",
+                "Soften",
+                "Focal Zoom"
+            ],
+            "Picasa tab 5"
+        );
+        for (e, key) in crate::edit::EFFECT_KEYS.iter().enumerate() {
+            assert_eq!(
+                effect_tab_of(e),
+                EFFECT_TABS
+                    .iter()
+                    .position(|(_, t)| t.contains(&e))
+                    .unwrap(),
+                "{key}"
+            );
+        }
+        // The new tiles are one-click ops, as Picasa's default lines are.
+        for name in [
+            "Invert",
+            "Posterize",
+            "Vignette",
+            "Pixelate",
+            "Border",
+            "Polaroid",
+            "Drop Shadow",
+            "Museum Matte",
+            "Cinemascope",
+            "Infrared Film",
+            "Heat Map",
+            "Duo-Tone",
+            "Pencil Sketch",
+            "Neon",
+            "Comic Book",
+            "Lomo-ish",
+            "Holga-ish",
+            "HDR-ish",
+            "Orton-ish",
+            "1960's",
+            "Cross Process",
+            "Boost",
+            "Soften",
+            "Focal Zoom",
+        ] {
+            let tile = EFFECTS.iter().find(|(n, _)| *n == name).unwrap();
+            assert!(matches!(tile.1, Effect::Apply(_)), "{name}");
+        }
     }
 
     /// Keeps the last saved stack in memory, as the sidecar would on disk.
@@ -13830,7 +14995,10 @@ mod tests {
         library.0.lock().unwrap().revision = 6;
         let _ = g.library_tick();
         assert!(!g.library_polling(), "idle, so no frames");
-        assert!(g.library_watch_ticking(), "an idle watched library ticks on the timer");
+        assert!(
+            g.library_watch_ticking(),
+            "an idle watched library ticks on the timer"
+        );
 
         // Busy: the frame tick polls, and the timer is not also asked for.
         library.0.lock().unwrap().busy = true;
@@ -14224,6 +15392,105 @@ mod tests {
         assert_eq!(
             store.open_stack.load(std::sync::atomic::Ordering::SeqCst),
             0
+        );
+    }
+
+    /// A store with an editable stack that records Save a Copy and Save As.
+    #[derive(Default)]
+    struct SaveFiles {
+        copies: std::sync::Mutex<Vec<PathBuf>>,
+        saved_as: std::sync::Mutex<Vec<(PathBuf, PathBuf, bool)>>,
+    }
+    impl EditStore for SaveFiles {
+        fn load(&self, _: &std::path::Path) -> Result<EditStack, String> {
+            Ok(EditStack::new())
+        }
+        fn save(&self, _: &std::path::Path, _: &EditStack) -> Result<(), String> {
+            Ok(())
+        }
+        fn export(
+            &self,
+            _: &std::path::Path,
+            _: &EditStack,
+            _: MetadataChoice,
+        ) -> Result<PathBuf, String> {
+            Err("not exported in this test".into())
+        }
+        fn save_copy(&self, photo: &std::path::Path) -> Result<PathBuf, String> {
+            self.copies.lock().unwrap().push(photo.to_path_buf());
+            Ok(PathBuf::from("/out/a-001.png"))
+        }
+        fn save_as_dialog(&self, _: &std::path::Path) -> Result<Option<PathBuf>, String> {
+            Ok(Some(PathBuf::from("/out/chosen.png")))
+        }
+        fn save_as(
+            &self,
+            photo: &std::path::Path,
+            dest: &std::path::Path,
+            replace: bool,
+        ) -> Result<PathBuf, String> {
+            self.saved_as
+                .lock()
+                .unwrap()
+                .push((photo.to_path_buf(), dest.to_path_buf(), replace));
+            Ok(dest.to_path_buf())
+        }
+    }
+
+    fn file_menu_item(g: &Gallery, label: &str) -> (bool, &'static str) {
+        g.menu_entries(MenuId::File)
+            .into_iter()
+            .find_map(|e| match e {
+                shell::MenuEntry::Item(l, on, why, _) if l == label => Some((on.is_some(), why)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no File menu item {label}"))
+    }
+
+    /// File > Save a Copy and Save As exist and run the store's save paths on
+    /// the open photo; File > Save is off and says the original needs a
+    /// product ruling.
+    #[test]
+    fn file_menu_save_a_copy_and_save_as_run_and_save_is_off_with_its_reason() {
+        let store = Arc::new(SaveFiles::default());
+        let mut g = one_photo(store.clone());
+        assert!(
+            !file_menu_item(&g, "Save a Copy").0,
+            "off with no photo open"
+        );
+        let _ = g.open(0);
+        assert!(file_menu_item(&g, "Save a Copy").0);
+        assert!(file_menu_item(&g, "Save As...").0);
+        let (on, why) = file_menu_item(&g, "Save");
+        assert!(!on);
+        assert!(why.contains("product ruling"), "{why}");
+        let wait = |done: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !done() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        let serial = g.lightbox.as_ref().unwrap().serial;
+        let _ = g.update(Message::SaveCopy);
+        wait(&|| !store.copies.lock().unwrap().is_empty());
+        assert_eq!(*store.copies.lock().unwrap(), vec![PathBuf::from("a.png")]);
+        let _ = g.update(Message::SavedFile(
+            serial,
+            Ok("Saved a copy as /out/a-001.png".into()),
+        ));
+        assert_eq!(
+            g.lightbox.as_ref().unwrap().status,
+            "Saved a copy as /out/a-001.png"
+        );
+        let _ = g.update(Message::SaveAs);
+        wait(&|| !store.saved_as.lock().unwrap().is_empty());
+        assert_eq!(
+            *store.saved_as.lock().unwrap(),
+            vec![(
+                PathBuf::from("a.png"),
+                PathBuf::from("/out/chosen.png"),
+                false
+            )]
         );
     }
 
@@ -14958,6 +16225,7 @@ mod tests {
             ("rotate", Message::Rotate(RotateDir::Left)),
             ("auto contrast", Message::AutoContrast),
             ("auto color", Message::AutoColor),
+            ("auto red eye", Message::AutoRedEye),
         ]
     }
 
@@ -15020,9 +16288,15 @@ mod tests {
             );
         }
         let _ = g.update(Message::RetouchTool(true));
-        assert!(!g.lightbox.as_ref().unwrap().retouch_tool, "Retouch opened on version 3");
+        assert!(
+            !g.lightbox.as_ref().unwrap().retouch_tool,
+            "Retouch opened on version 3"
+        );
         let _ = g.update(Message::NeutralPick(true));
-        assert!(g.lightbox.as_ref().unwrap().picking, "the neutral picker is on");
+        assert!(
+            g.lightbox.as_ref().unwrap().picking,
+            "the neutral picker is on"
+        );
         let _ = g.update(Message::NeutralPick(false));
         for (name, m) in [
             ("focal shape", Message::FocalShape(FocalField::Size, 0.5)),
@@ -15127,9 +16401,13 @@ mod tests {
             rgba: vec![0; 40 * 20 * 4],
             source: None,
         };
-        let close = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
+        let close =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
         let none = EditStack::new();
-        assert!(close(final_crop_to_source(&none, &base, 0.3, 0.7), (0.3, 0.7)));
+        assert!(close(
+            final_crop_to_source(&none, &base, 0.3, 0.7),
+            (0.3, 0.7)
+        ));
         let crop = CropRect {
             x: 0.5,
             y: 0.0,
@@ -15137,13 +16415,22 @@ mod tests {
             h: 0.5,
         };
         let cropped = EditStack::from_ops([Op::Crop(crop)]).unwrap();
-        assert!(close(final_crop_to_source(&cropped, &base, 0.0, 0.0), (0.5, 0.0)));
+        assert!(close(
+            final_crop_to_source(&cropped, &base, 0.0, 0.0),
+            (0.5, 0.0)
+        ));
         // A straighten turns about the centre, so the centre stays put.
         let straight = EditStack::from_ops([Op::Straighten(10.0)]).unwrap();
-        assert!(close(final_crop_to_source(&straight, &base, 0.5, 0.5), (0.5, 0.5)));
+        assert!(close(
+            final_crop_to_source(&straight, &base, 0.5, 0.5),
+            (0.5, 0.5)
+        ));
         // A quarter turn matches the version 1 map when nothing else is set.
         let turned = EditStack::from_ops([Op::Rotate(Rotate::Cw90)]).unwrap();
-        assert!(close(final_crop_to_source(&turned, &base, 0.25, 0.75), (0.75, 0.75)));
+        assert!(close(
+            final_crop_to_source(&turned, &base, 0.25, 0.75),
+            (0.75, 0.75)
+        ));
         // Off the centre, the straighten moves the point.
         let off = final_crop_to_source(&straight, &base, 0.9, 0.5);
         assert!(!close(off, (0.9, 0.5)), "{off:?}");
@@ -15201,7 +16488,8 @@ mod tests {
             ],
         ));
         assert!(
-            g.album_status.contains("1 RAW with camera EXIF not carried"),
+            g.album_status
+                .contains("1 RAW with camera EXIF not carried"),
             "{}",
             g.album_status
         );
@@ -15232,11 +16520,17 @@ mod tests {
         assert_eq!(store.get(OpKind::Straighten), Some(Op::Straighten(8.0)));
         assert!(store.get(OpKind::Crop).is_some(), "the crop was kept");
         let lb = g.lightbox.as_ref().unwrap();
-        assert!(lb.stack.is_err() && lb.v3().is_some(), "the lightbox edits version 3");
+        assert!(
+            lb.stack.is_err() && lb.v3().is_some(),
+            "the lightbox edits version 3"
+        );
         let _ = g.update(Message::Slide(OpKind::Straighten, 5.0));
         let _ = g.update(Message::Commit);
         let status = g.lightbox.as_ref().unwrap().status.clone();
-        assert!(!status.contains(PROMOTED_NOTE), "the note came twice: {status}");
+        assert!(
+            !status.contains(PROMOTED_NOTE),
+            "the note came twice: {status}"
+        );
         assert_eq!(store.get(OpKind::Straighten), Some(Op::Straighten(5.0)));
     }
 
@@ -15268,7 +16562,12 @@ mod tests {
             ),
         ];
         for op in &want {
-            assert_eq!(store.get(op.kind()).as_ref(), Some(op), "{:?} not saved", op.kind());
+            assert_eq!(
+                store.get(op.kind()).as_ref(),
+                Some(op),
+                "{:?} not saved",
+                op.kind()
+            );
         }
         drop(g);
         let mut again = one_photo(store.clone());
@@ -15850,6 +17149,36 @@ mod tests {
         }
     }
 
+    /// The two flip commands are in the table with the Picasa keys, listed in
+    /// the shortcuts window, and sit in the Picture menu beside Rotate.
+    #[test]
+    fn the_flip_commands_are_in_the_table_and_the_picture_menu() {
+        for (label, key) in [("Flip Horizontal", "H"), ("Flip Vertical", "V")] {
+            let row = commands::COMMANDS
+                .iter()
+                .find(|c| c.label == label)
+                .unwrap_or_else(|| panic!("{label} has no row"));
+            assert!(row.bound);
+            assert_eq!(
+                row.keys[0].text(),
+                format!("{}Shift+{key}", commands::COMMAND_KEY)
+            );
+            assert!(commands::listed().iter().any(|(_, l, _)| *l == label));
+        }
+        let g = menu_gallery(1);
+        let labels: Vec<String> = g
+            .menu_entries(MenuId::Picture)
+            .into_iter()
+            .filter_map(|e| match e {
+                shell::MenuEntry::Item(l, ..) => Some(l),
+                _ => None,
+            })
+            .collect();
+        let at = |l: &str| labels.iter().position(|x| x == l).unwrap();
+        assert_eq!(at("Flip Horizontal"), at("Rotate Counter-Clockwise") + 1);
+        assert_eq!(at("Flip Vertical"), at("Flip Horizontal") + 1);
+    }
+
     /// A3: no menu label carries shortcut text of its own; every shortcut a
     /// menu prints comes from the command table's row for that item, in
     /// both screens.
@@ -16083,8 +17412,20 @@ mod tests {
                 _ => None,
             })
             .expect("Export Picture to Folder is live");
-        assert!(matches!(export, Message::ExportTray));
+        // E9: the menu command opens the Export dialog; the tray export
+        // itself is still the direct `ExportTray` message.
+        assert!(matches!(
+            export,
+            Message::ExportDialog(ExportDialogMsg::Open)
+        ));
         let _ = g.update(Message::Pick(Box::new(export)));
+        assert_eq!(
+            g.export_dialog.as_ref().map(|d| d.targets.clone()),
+            Some(vec![1, 2]),
+            "the dialog is for both photos"
+        );
+        let _ = g.update(Message::ExportDialog(ExportDialogMsg::Cancel));
+        let _ = g.update(Message::ExportTray);
         assert_eq!(g.album_status, "Exporting 2 from the tray");
 
         let _ = g.update(press(Key::Character("m".into()), false));
@@ -16142,6 +17483,13 @@ mod tests {
         let _ = g.update(Message::Pick(Box::new(
             export_entry(&g).expect("export is live"),
         )));
+        assert_eq!(
+            g.export_dialog.as_ref().map(|d| d.targets.clone()),
+            Some(vec![1]),
+            "the dialog takes the shown photo"
+        );
+        let _ = g.update(Message::ExportDialog(ExportDialogMsg::Cancel));
+        let _ = g.update(Message::ExportTray);
         assert_eq!(g.album_status, "Exporting 1 from the tray");
         let _ = g.update(press(Key::Character("m".into()), false));
         assert_eq!(
@@ -16387,7 +17735,15 @@ mod tests {
         let check = |g: &Gallery, ids: &[Option<commands::Cmd>], folder: bool| {
             let menu = g.menu.expect("a menu is open");
             let entries = g.menu_entries(menu);
-            assert_eq!(entries.len(), ids.len());
+            // A folder menu ends with a separator and Hide Folder (E15).
+            assert_eq!(entries.len(), ids.len() + if folder { 2 } else { 0 });
+            if folder {
+                assert!(matches!(&entries[ids.len()], shell::MenuEntry::Sep));
+                assert!(matches!(
+                    &entries[ids.len() + 1],
+                    shell::MenuEntry::Item(l, _, _, _) if l == "Hide Folder"
+                ));
+            }
             for (e, id) in entries.into_iter().zip(ids) {
                 match (e, id) {
                     (shell::MenuEntry::Sep, None) => {}
@@ -16863,7 +18219,10 @@ mod tests {
         /// A gallery over the files already in `dir`, `0.png` to `n - 1`, with
         /// the fake Trash `dir/bin` and the journal `dir/trash-undo.journal`, as
         /// a fresh launch would build it.
-        fn journal_gallery(dir: &std::path::Path, n: usize) -> (Gallery, Arc<crate::gallery::desk::tests::FakeDesk>) {
+        fn journal_gallery(
+            dir: &std::path::Path,
+            n: usize,
+        ) -> (Gallery, Arc<crate::gallery::desk::tests::FakeDesk>) {
             let (mut g, fake) = desk_gallery(n, Some(dir.join("bin")));
             for (i, e) in g.config.entries.iter_mut().enumerate() {
                 e.path = dir.join(format!("{i}.png"));
@@ -16899,7 +18258,10 @@ mod tests {
             drop(g);
 
             let (g, _fake) = journal_gallery(&dir, 3);
-            assert!(g.trash_undo.is_empty(), "a settled delete is not offered again");
+            assert!(
+                g.trash_undo.is_empty(),
+                "a settled delete is not offered again"
+            );
             drop(g);
             std::fs::remove_dir_all(&dir).unwrap();
         }
@@ -16965,7 +18327,11 @@ mod tests {
                 // cannot be built. The restore then simply works.
                 assert!(dir.join("0.png").exists());
             } else {
-                assert!(g.status.contains("the Trash could not be read"), "{}", g.status);
+                assert!(
+                    g.status.contains("the Trash could not be read"),
+                    "{}",
+                    g.status
+                );
                 assert_eq!(g.trash_undo.len(), 1, "the undo is kept");
                 let _ = g.update(Message::UndoTrash);
                 assert_eq!(std::fs::read(dir.join("0.png")).unwrap(), b"photo 0");
@@ -17503,7 +18869,11 @@ mod tests {
         }
 
         fn rename_photo(&self, photo: &std::path::Path, base: &str) -> Result<PathBuf, String> {
-            let old = photo.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let old = photo
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
             if self.refuse.lock().unwrap().as_deref() == Some(old.as_str()) {
                 return Err("a file of that name is already there".into());
             }
@@ -18615,8 +19985,14 @@ mod tests {
         assert_eq!(g.config.entries[0].path, at);
         assert_eq!(g.sizes.get(&at), Some(&Some((4, 3))));
         assert!(!g.sizes.contains_key(&old));
-        assert!(g.dupes.as_ref().is_some_and(|d| d.contains(&at) && !d.contains(&old)));
-        assert!(g.found.as_ref().is_some_and(|f| f.contains(&at) && !f.contains(&old)));
+        assert!(g
+            .dupes
+            .as_ref()
+            .is_some_and(|d| d.contains(&at) && !d.contains(&old)));
+        assert!(g
+            .found
+            .as_ref()
+            .is_some_and(|f| f.contains(&at) && !f.contains(&old)));
     }
 
     #[test]
@@ -18645,7 +20021,10 @@ mod tests {
         let _ = g.update(Message::RenameInput("b".into()));
         let _ = g.update(Message::RenameCommit);
         let f = g.rename.as_ref().expect("the field stays open");
-        assert_eq!(f.error.as_deref(), Some("a file of that name is already there"));
+        assert_eq!(
+            f.error.as_deref(),
+            Some("a file of that name is already there")
+        );
         assert_eq!(g.config.entries[0].path, PathBuf::from("/lib/A/a1.jpg"));
     }
 
@@ -18811,6 +20190,115 @@ mod tests {
         }
     }
 
+    /// E11: File > E-mail is off with nothing selected, live with one or
+    /// more (the count in the label), and live in the Edit screen. Running it
+    /// hands exactly the prepared paths to the desk, and the status line
+    /// gives the count and the size. The settings panel changes and persists
+    /// the size.
+    #[test]
+    fn email_is_disabled_without_a_photo_and_hands_the_prepared_files_to_the_desk() {
+        use crate::edit::EditStore;
+        let (mut g, fake) = desk_gallery(3, None);
+        let (_, on, why) = g.command(commands::Cmd::Email);
+        assert!(on.is_none(), "disabled with nothing selected");
+        assert_eq!(why, "Select a photo first");
+        let _ = g.update(Message::Press(Press::Select(1)));
+        assert!(
+            matches!(g.command(commands::Cmd::Email).1, Some(Message::Email(ref v)) if v == &[1])
+        );
+
+        // The job: a store that "prepares" two named files, then the fake desk.
+        struct Prep(Vec<PathBuf>);
+        impl EditStore for Prep {
+            fn load(&self, _: &std::path::Path) -> Result<fotella_edit::EditStack, String> {
+                Ok(fotella_edit::EditStack::new())
+            }
+            fn save(&self, _: &std::path::Path, _: &fotella_edit::EditStack) -> Result<(), String> {
+                Ok(())
+            }
+            fn export(
+                &self,
+                _: &std::path::Path,
+                _: &fotella_edit::EditStack,
+                _: crate::edit::MetadataChoice,
+            ) -> Result<PathBuf, String> {
+                Err("unused".into())
+            }
+            fn prepare_email(
+                &self,
+                _: &[PathBuf],
+                edge: Option<u32>,
+                _: u8,
+            ) -> Result<Vec<PathBuf>, String> {
+                assert_eq!(edge, Some(480));
+                Ok(self.0.clone())
+            }
+        }
+        let prepared = vec![
+            PathBuf::from("/tmp/fotella-email-1/a.jpg"),
+            PathBuf::from("/tmp/fotella-email-1/b.jpg"),
+        ];
+        let done = email::email_job(
+            &Prep(prepared.clone()),
+            fake.as_ref(),
+            &[PathBuf::from("a"), PathBuf::from("b")],
+            Some(480),
+        )
+        .unwrap();
+        assert_eq!(done, (2, Some(480), desk::MailHandoff::Composed));
+        assert_eq!(
+            calls(&fake),
+            vec!["email /tmp/fotella-email-1/a.jpg /tmp/fotella-email-1/b.jpg".to_string()]
+        );
+        g.email_done(Ok(done));
+        assert_eq!(g.status, "E-mail: 2 photos attached at 480 px long edge");
+
+        // The settings panel: Original, persisted; the toggle too.
+        let _ = g.update(Message::EmailSize(0));
+        assert_eq!(g.email_prefs.long_edge(), None);
+        let _ = g.update(Message::EmailNoPrompt(true));
+        assert!(g.email_prefs.do_not_prompt);
+        assert_eq!(
+            g.session().email,
+            g.email_prefs,
+            "the exit save carries them"
+        );
+        g.email_done(Ok((1, None, desk::MailHandoff::Composed)));
+        assert_eq!(g.status, "E-mail: 1 photo attached at original size");
+        let _ = g.update(Message::Panel(true));
+        let _ = g.view();
+    }
+
+    /// E16: Set as Desktop is off with nothing selected and with several
+    /// selected, live with one photo, and its result lands in the status line.
+    #[test]
+    fn set_as_desktop_is_offered_for_one_photo_only() {
+        let (mut g, _fake) = desk_gallery(3, None);
+        let (on, why) = g.desktop_offer();
+        assert!(on.is_none());
+        assert_eq!(why, "Select one photo first");
+        let _ = g.update(Message::Press(Press::Select(1)));
+        assert!(matches!(g.desktop_offer().0, Some(Message::SetDesktop(1))));
+        g.desktop_done(Ok(PathBuf::from("/data/desktop/fotella-desktop-5.jpg")));
+        assert_eq!(g.status, "Desktop set to fotella-desktop-5.jpg");
+        g.desktop_done(Err("no permission".into()));
+        assert_eq!(g.status, "Could not set the desktop: no permission");
+        let _ = g.view();
+    }
+
+    /// E16: the Loop choice from the settings panel reaches the session save
+    /// and a running show, and the panel draws with its new row.
+    #[test]
+    fn the_slideshow_loop_choice_reaches_the_session() {
+        let (mut g, _fake) = desk_gallery(3, None);
+        assert!(g.slideshow_prefs.loop_show);
+        let _ = g.update(Message::SlideshowLoop(false));
+        assert!(!g.slideshow_prefs.loop_show);
+        assert!(!g.session().slideshow.loop_show, "the exit save carries it");
+        let _ = g.update(Message::Panel(true));
+        let _ = g.view();
+    }
+
     #[test]
     fn print_and_collage_are_disabled_with_a_reason_until_an_output_surface_exists() {
         let g = menu_gallery(3);
@@ -18832,6 +20320,86 @@ mod tests {
             Some(Message::PrintOpen)
         ));
         assert!(matches!(g.collage_offer().0, Some(Message::CollageOpen)));
+    }
+
+    /// E12: File > Print Contact Sheet is off with no selection and on with
+    /// one; it opens the print modal on the 4-column by 5-row contact sheet,
+    /// and Save as PDF sends one contact sheet request carrying the chosen
+    /// grid, paper, title and captions on.
+    #[test]
+    fn print_contact_sheet_menu_item_opens_the_layout_and_sends_a_contact_sheet_request() {
+        use fotella_print::layout::{PaperSize, PrintTemplate};
+        let entry = |g: &Gallery| {
+            g.menu_entries(MenuId::File)
+                .into_iter()
+                .find_map(|e| match e {
+                    crate::gallery::shell::MenuEntry::Item(label, message, _, _)
+                        if label.contains("Print Contact Sheet") =>
+                    {
+                        Some(message)
+                    }
+                    _ => None,
+                })
+                .expect("the entry exists")
+        };
+        let (mut g, fake) = output_gallery(5);
+        assert!(entry(&g).is_none(), "off with no selection");
+        select_range(&mut g, 0, 2);
+        assert!(matches!(entry(&g), Some(Message::PrintContactSheetOpen)));
+
+        let _ = g.update(Message::PrintContactSheetOpen);
+        let d = g.print.as_ref().expect("the modal is open");
+        assert_eq!(
+            d.form.template,
+            PrintTemplate::ContactSheet {
+                rows: 5,
+                cols: 4,
+                show_captions: true
+            }
+        );
+        let serial = d.serial;
+        wait_until("discovery", || {
+            fake.discovers.load(std::sync::atomic::Ordering::SeqCst) == 1
+        });
+        let _ = g.update(Message::PrintDiscovered(
+            serial,
+            SpoolAvailability::NotReachable {
+                state: "no_queue".into(),
+                reason: "none".into(),
+            },
+        ));
+        let _ = g.update(Message::PrintField(PrintField::Paper(PaperSize::A4)));
+        let _ = g.update(Message::PrintField(PrintField::ContactCols(3)));
+        let _ = g.update(Message::PrintField(PrintField::ContactRows(6)));
+        let _ = g.update(Message::PrintField(PrintField::Title("Summer".into())));
+        let _ = g.update(Message::PrintField(PrintField::SavePath(
+            "/tmp/c.pdf".into(),
+        )));
+        let _ = g.view();
+        let _ = g.update(Message::PrintSavePdf);
+        settle_enqueue(&mut g);
+        let requests = fake.requests();
+        assert_eq!(requests.len(), 1);
+        let OutputContent::ContactSheet(spec) = &requests[0].content else {
+            panic!("a contact sheet request, got {:?}", requests[0].content);
+        };
+        assert_eq!(spec.title.as_deref(), Some("Summer"));
+        assert_eq!(spec.base.paper, PaperSize::A4);
+        assert_eq!(spec.base.input_count, 3);
+        assert_eq!(
+            spec.base.template,
+            PrintTemplate::ContactSheet {
+                rows: 6,
+                cols: 3,
+                show_captions: true
+            }
+        );
+        assert_eq!(
+            requests[0].target,
+            OutputTarget::PdfFile {
+                path: "/tmp/c.pdf".into()
+            }
+        );
     }
 
     #[test]
@@ -19279,9 +20847,13 @@ mod tests {
 
     // Lane G acceptance tests, one module per item so each plan gate's
     // filter selects them by module path.
-    mod import;
-    mod folder_tree;
-    mod date_filter;
     mod batch;
+    mod captions;
+    mod date_filter;
     mod delete_album;
+    mod export_dialog;
+    mod folder_tree;
+    mod html_dialog;
+    mod import;
+    mod poster_dialog;
 }

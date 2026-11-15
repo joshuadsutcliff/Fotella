@@ -726,7 +726,10 @@ pub struct Importer {
 /// no file unless the index has a row of the same size. A library row with no
 /// recorded hash is hashed on demand and the hash is kept. The guided import
 /// panel calls this to grey and uncheck the duplicates of a card.
-pub fn find_duplicate(index: &CatalogIndex, source: &Path) -> Result<Option<(i64, PathBuf)>, String> {
+pub fn find_duplicate(
+    index: &CatalogIndex,
+    source: &Path,
+) -> Result<Option<(i64, PathBuf)>, String> {
     let size = fs::metadata(source)
         .map_err(|e| format!("{}: {e}", source.display()))?
         .len();
@@ -734,7 +737,9 @@ pub fn find_duplicate(index: &CatalogIndex, source: &Path) -> Result<Option<(i64
         return Ok(None);
     }
     let hash = hash_file(source).map_err(|e| format!("{}: {e}", source.display()))?;
-    index.find_duplicate_of(size, &hash).map_err(|e| e.to_string())
+    index
+        .find_duplicate_of(size, &hash)
+        .map_err(|e| e.to_string())
 }
 
 /// A destination path for `name` in `dir` that nothing occupies.
@@ -753,7 +758,9 @@ pub fn unique_destination(dir: &Path, name: &OsStr, taken: &BTreeSet<PathBuf>) -
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let ext = as_path.extension().map(|e| e.to_string_lossy().into_owned());
+    let ext = as_path
+        .extension()
+        .map(|e| e.to_string_lossy().into_owned());
     (1u32..)
         .map(|n| match &ext {
             Some(e) => dir.join(format!("{stem}-{n}.{e}")),

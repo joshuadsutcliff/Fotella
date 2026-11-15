@@ -100,7 +100,12 @@ impl Gallery {
             PanelRow::Captions,
             row![
                 label("Show file names under thumbnails"),
-                toggle(self.prefs.captions, Message::Captions(!self.prefs.captions))
+                toggle(
+                    self.prefs.caption_mode == fotella_core::CaptionMode::Filename,
+                    Message::Captions(
+                        self.prefs.caption_mode != fotella_core::CaptionMode::Filename
+                    )
+                )
             ]
             .align_y(Alignment::Center)
             .into(),
@@ -289,6 +294,86 @@ impl Gallery {
             .into(),
         );
 
+        // E-mail: the long edge File > E-mail shrinks the copies to, and the
+        // remembered "do not ask again" (Picasa DoNotPromptForEmailPref).
+        let size_pick = |size: u32| {
+            let face: String = if size == 0 {
+                "Original".into()
+            } else {
+                size.to_string()
+            };
+            button(text(face).size(m.text.small))
+                .padding([m.pad * 0.25, m.pad])
+                .style(if self.email_prefs.size == size {
+                    theme::tool_on
+                } else {
+                    theme::raised
+                })
+                .on_press(Message::EmailSize(size))
+        };
+        let mut sizes = row![label("E-mail size")]
+            .spacing(m.pad * 0.5)
+            .align_y(Alignment::Center);
+        for size in fotella_core::EmailPrefs::SIZES {
+            sizes = sizes.push(size_pick(size));
+        }
+        let email_size = framed(
+            PanelRow::EmailSize,
+            column![
+                sizes,
+                small(
+                    "The long edge, in pixels, of the copies File > E-mail attaches (default 480). \
+                     Photos already smaller are not enlarged, and your originals are never changed. \
+                     Fotella opens your system mail client; Google Mail is not supported yet."
+                        .into()
+                ),
+            ]
+            .spacing(m.pad * 0.5)
+            .into(),
+        );
+        let email_prompt = framed(
+            PanelRow::EmailPrompt,
+            column![
+                row![
+                    label("Do not ask again"),
+                    toggle(
+                        self.email_prefs.do_not_prompt,
+                        Message::EmailNoPrompt(!self.email_prefs.do_not_prompt)
+                    )
+                ]
+                .align_y(Alignment::Center),
+                small(
+                    "Remembered for the Select Email choice. Fotella has only the native mail client, \
+                     so E-mail never asks today."
+                        .into()
+                ),
+            ]
+            .spacing(m.pad * 0.5)
+            .into(),
+        );
+
+        let slideshow_loop = framed(
+            PanelRow::SlideshowLoop,
+            column![
+                row![
+                    label("Slideshow loop"),
+                    toggle(
+                        self.slideshow_prefs.loop_show,
+                        Message::SlideshowLoop(!self.slideshow_prefs.loop_show)
+                    )
+                ]
+                .align_y(Alignment::Center),
+                small(
+                    "On (the default): the slideshow goes from the last photo back to the first. \
+                     Off: it ends after the last photo. Press L during a show to change it. \
+                     Slideshow music is not built."
+                        .into()
+                ),
+            ]
+            .spacing(m.pad * 0.5)
+            .into(),
+        );
+
         // The display path names the transform that actually runs and, on a
         // fallback, why: one row each, as the backend report requires.
         let display_rows = self.display_rows();
@@ -340,15 +425,14 @@ impl Gallery {
             );
         }
         if !self.quarantine_note.is_empty() {
-            quarantine = quarantine.push(
-                text(self.quarantine_note.clone())
-                    .size(m.text.small)
-                    .color(if self.quarantine_note.starts_with("Could not") {
+            quarantine =
+                quarantine.push(text(self.quarantine_note.clone()).size(m.text.small).color(
+                    if self.quarantine_note.starts_with("Could not") {
                         theme::tokens().warn
                     } else {
                         theme::tokens().ink
-                    }),
-            );
+                    },
+                ));
         }
         let saved_to = |what: &str, p: Option<&std::path::PathBuf>| match p {
             Some(p) => format!("{what} are saved to {}.", p.display()),
@@ -373,6 +457,10 @@ impl Gallery {
             backend,
             budget,
             workers,
+            heading("E-mail"),
+            email_size,
+            email_prompt,
+            slideshow_loop,
             heading("Backends"),
             backends,
             heading("Display"),

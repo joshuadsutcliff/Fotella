@@ -218,7 +218,7 @@ fn option_b_raw_empty_v3_then_edit_renders_edited_thumbnail_pixels() {
     let store = SidecarEdits::with_governor(gov.clone()).with_raw(raw.clone());
     assert_eq!(
         store.load_record(&path).unwrap(),
-        StackRecord::V3(FinalCropStack::default()),
+        StackRecord::V3(FinalCropStack::empty_parity()),
         "Option B must first open this copied RAW as empty V3"
     );
     let empty_loader = Arc::new(

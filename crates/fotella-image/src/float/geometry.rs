@@ -45,6 +45,23 @@ pub fn rotate(image: &LinearImage, turn: QuarterTurn) -> LinearImage {
     LinearImage::from_parts_unchecked(nw as u32, nh as u32, dst)
 }
 
+/// Mirror the image: `h` swaps left and right (`dst(x, y) = src(w-1-x, y)`),
+/// `v` swaps top and bottom (`dst(x, y) = src(x, h-1-y)`). The size is kept and
+/// no pixel value changes.
+pub fn flip(image: &LinearImage, h: bool, v: bool) -> LinearImage {
+    let (w, ht) = (image.width() as usize, image.height() as usize);
+    let src = image.pixels();
+    let mut dst = Vec::with_capacity(src.len());
+    for y in 0..ht {
+        let sy = if v { ht - 1 - y } else { y };
+        for x in 0..w {
+            let sx = if h { w - 1 - x } else { x };
+            dst.push(src[sy * w + sx]);
+        }
+    }
+    LinearImage::from_parts_unchecked(w as u32, ht as u32, dst)
+}
+
 /// Keep the `w` by `h` window whose top-left pixel is `(x0, y0)`. The caller
 /// computes the bounds (render version 1's `crop_bounds`). A zero size or a
 /// window that leaves the image is rejected with
@@ -101,6 +118,32 @@ pub fn straighten_size(w: u32, h: u32, deg: f32) -> (u32, u32) {
     (nw, nh)
 }
 
+/// The zoom the parity straighten applies to a `w` by `h` image at `deg`
+/// degrees: the smallest scale at which the rotated source still covers every
+/// destination pixel centre, the maximum over the four corners. Measured on the
+/// box of pixel centres (`w - 1` by `h - 1`), so bilinear sampling never leaves
+/// the source. One for a frame under two pixels each way.
+pub fn straighten_zoom(w: u32, h: u32, deg: f32) -> f64 {
+    let (a, b) = ((w as f64 - 1.0) / 2.0, (h as f64 - 1.0) / 2.0);
+    if a <= 0.0 || b <= 0.0 {
+        return 1.0;
+    }
+    let (sin, cos) = (deg as f64).to_radians().sin_cos();
+    let zx = (a * cos.abs() + b * sin.abs()) / a;
+    let zy = (a * sin.abs() + b * cos.abs()) / b;
+    zx.max(zy).max(1.0)
+}
+
+/// The canvas of a straighten: [`straighten_size`] for the bounding-box
+/// behaviour, the input size for the parity behaviour (which zooms to fill).
+pub fn straighten_size_with(w: u32, h: u32, deg: f32, parity: bool) -> (u32, u32) {
+    if parity {
+        (w, h)
+    } else {
+        straighten_size(w, h, deg)
+    }
+}
+
 /// Rotate about the centre by `deg` degrees and grow the canvas to
 /// [`straighten_size`], sampling bilinearly and leaving exposed corners
 /// transparent `[0, 0, 0, 0]`.
@@ -113,6 +156,18 @@ pub fn straighten_size(w: u32, h: u32, deg: f32) -> (u32, u32) {
 /// absorb rounding. Zero degrees returns a clone; a non-finite angle is
 /// [`LinearImageError::NonFiniteParameter`].
 pub fn straighten(image: &LinearImage, deg: f32) -> Result<LinearImage, LinearImageError> {
+    straighten_with(image, deg, false)
+}
+
+/// [`straighten`], or with `parity` the Picasa behaviour: the canvas keeps the
+/// input size and the rotated source is scaled up by [`straighten_zoom`] about
+/// the centre so it fills the frame. No corner is exposed; the sampler clamps
+/// to the edge pixels to absorb rounding.
+pub fn straighten_with(
+    image: &LinearImage,
+    deg: f32,
+    parity: bool,
+) -> Result<LinearImage, LinearImageError> {
     if !deg.is_finite() {
         return Err(LinearImageError::NonFiniteParameter {
             name: "deg",
@@ -125,7 +180,12 @@ pub fn straighten(image: &LinearImage, deg: f32) -> Result<LinearImage, LinearIm
     let theta = (deg as f64).to_radians();
     let (sin, cos) = theta.sin_cos();
     let (w, h) = (image.width(), image.height());
-    let (nw, nh) = straighten_size(w, h, deg);
+    let (nw, nh) = straighten_size_with(w, h, deg, parity);
+    let zoom = if parity {
+        straighten_zoom(w, h, deg)
+    } else {
+        1.0
+    };
     let (wu, hu) = (w as usize, h as usize);
     let src = image.pixels();
     let (src_cx, src_cy) = (w as f64 / 2.0, h as f64 / 2.0);
@@ -137,6 +197,14 @@ pub fn straighten(image: &LinearImage, deg: f32) -> Result<LinearImage, LinearIm
         [p[0] as f64 * a, p[1] as f64 * a, p[2] as f64 * a, a]
     };
     let sample = |fx: f64, fy: f64| -> [f32; 4] {
+        let (fx, fy) = if parity {
+            (
+                fx.clamp(0.0, (wu - 1) as f64),
+                fy.clamp(0.0, (hu - 1) as f64),
+            )
+        } else {
+            (fx, fy)
+        };
         if fx < 0.0 || fy < 0.0 || fx > (wu - 1) as f64 || fy > (hu - 1) as f64 {
             return [0.0; 4];
         }
@@ -169,8 +237,8 @@ pub fn straighten(image: &LinearImage, deg: f32) -> Result<LinearImage, LinearIm
         for x in 0..nw as usize {
             let rx = x as f64 + 0.5 - dst_cx;
             let ry = y as f64 + 0.5 - dst_cy;
-            let sx = rx * cos + ry * sin + src_cx - 0.5;
-            let sy = -rx * sin + ry * cos + src_cy - 0.5;
+            let sx = (rx * cos + ry * sin) / zoom + src_cx - 0.5;
+            let sy = (-rx * sin + ry * cos) / zoom + src_cy - 0.5;
             dst.push(sample(sx, sy));
         }
     }
@@ -440,5 +508,57 @@ mod tests {
         let img = uniform(5, 5, [0.9, 0.9, 0.9, 0.0]);
         let out = straighten(&img, 20.0).unwrap();
         assert!(out.pixels().iter().all(|p| *p == [0.0; 4]));
+    }
+
+    #[test]
+    fn parity_zoom_is_the_corner_maximum_and_about_1_13_for_the_dossier_frame() {
+        let z = straighten_zoom(1024, 768, 5.85);
+        // Hand computed on the box of pixel centres (a = 511.5, b = 383.5).
+        let (s, c) = f64::from(5.85f32).to_radians().sin_cos();
+        let (a, b) = (511.5f64, 383.5f64);
+        let want = ((a * s + b * c) / b).max((a * c + b * s) / a);
+        assert!((z - want).abs() < 1e-12, "{z} vs {want}");
+        assert!((1.12..1.14).contains(&z), "zoom {z}");
+        assert_eq!(straighten_zoom(1024, 768, 0.0), 1.0);
+        assert_eq!(straighten_zoom(1, 768, 5.0), 1.0);
+        // Symmetric in the sign of the angle.
+        assert_eq!(straighten_zoom(64, 48, 7.0), straighten_zoom(64, 48, -7.0));
+    }
+
+    #[test]
+    fn parity_straighten_keeps_the_size_and_leaves_no_clear_pixel() {
+        let col = [0.2, 0.3, 0.4, 1.0];
+        for deg in [5.85f32, -5.85, 20.0, -44.0] {
+            let img = uniform(40, 30, col);
+            let out = straighten_with(&img, deg, true).unwrap();
+            assert_eq!((out.width(), out.height()), (40, 30));
+            assert!(out.pixels().iter().all(|p| *p == col), "deg {deg}");
+        }
+        // Non-parity is unchanged: it still grows the canvas.
+        let grown = straighten_with(&uniform(40, 30, col), 20.0, false).unwrap();
+        assert_eq!(
+            (grown.width(), grown.height()),
+            straighten_size(40, 30, 20.0)
+        );
+        assert_eq!(
+            grown,
+            straighten(&uniform(40, 30, col), 20.0).unwrap(),
+            "straighten is straighten_with(false)"
+        );
+    }
+
+    #[test]
+    fn parity_straighten_maps_the_centre_to_the_centre_and_scales_by_the_zoom() {
+        // A horizontal ramp on 41 columns: the middle row keeps its centre.
+        let px: Vec<[f32; 4]> = (0..41 * 21)
+            .map(|i| [(i % 41) as f32 / 40.0, 0.0, 0.0, 1.0])
+            .collect();
+        let img = LinearImage::from_linear_rgba(41, 21, px).unwrap();
+        let out = straighten_with(&img, 3.0, true).unwrap();
+        let centre = out.pixels()[10 * 41 + 20][0];
+        assert!((centre - 0.5).abs() < 1e-4, "{centre}");
+        // Zoomed in: the ramp spans less of the source, so the output's left
+        // edge is brighter than the source's.
+        assert!(out.pixels()[10 * 41][0] > 0.0);
     }
 }

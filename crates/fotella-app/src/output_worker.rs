@@ -51,6 +51,7 @@ use fotella_core::platform_capability::{
 use fotella_core::{CancelToken, MemoryGovernor, MemoryKind};
 use fotella_image::{DeclaredColour, RawTileSource, SourceColour, TileSource};
 use fotella_print::collage::layout_collage;
+use fotella_print::contact::layout_contact_sheet;
 use fotella_print::layout::{
     check_document, layout_template, page_px, LayoutDocument, BAND_ROWS, MAX_COLLAGE_INPUTS,
 };
@@ -1124,6 +1125,7 @@ fn label_of(request: &OutputRequest) -> String {
     let n = request.sources.len();
     let kind = match request.content {
         OutputContent::Print(_) => "Print",
+        OutputContent::ContactSheet(_) => "Contact sheet",
         OutputContent::Collage(_) => "Collage",
     };
     match &request.target {
@@ -1349,8 +1351,8 @@ impl Inner {
 
     fn run_file(&self, id: u64, work: &Work, cancel: &CancelToken) {
         let report = match &work.target {
-            OutputTarget::PdfFile { path } => {
-                prepared_loader(work, &self.governor, cancel).and_then(|loader| {
+            OutputTarget::PdfFile { path } => prepared_loader(work, &self.governor, cancel)
+                .and_then(|loader| {
                     write_pdf_observed_with_loader(
                         &work.doc,
                         &work.sources,
@@ -1361,8 +1363,7 @@ impl Inner {
                         &self.watch(id, true, false),
                         &loader,
                     )
-                })
-            }
+                }),
             OutputTarget::RasterFile { path, format } => {
                 let watch = self.watch(id, true, true);
                 watch.stage(OutputStage::Reserving);
@@ -1980,6 +1981,19 @@ impl OutputSurface for OutputWorker {
         }
         let (doc, count) = match &request.content {
             OutputContent::Print(spec) => (layout_template(spec), spec.input_count),
+            OutputContent::ContactSheet(spec) => {
+                let names: Vec<String> = request
+                    .sources
+                    .iter()
+                    .map(|p| {
+                        p.file_name().map_or_else(
+                            || p.display().to_string(),
+                            |n| n.to_string_lossy().into_owned(),
+                        )
+                    })
+                    .collect();
+                (layout_contact_sheet(spec, &names), spec.base.input_count)
+            }
             OutputContent::Collage(spec) => (layout_collage(spec), spec.input_count),
         };
         if count != request.sources.len() {

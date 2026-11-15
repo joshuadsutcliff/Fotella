@@ -20,8 +20,9 @@ use fotella_core::{
 use fotella_edit::{
     execute_plan, neutral_balance_from_sample, plan_float_work, render_linear_diagnostic,
     render_tiled, tiled_cost, CropRect, EditError, ExportShape, ExportTarget, FilmGrain,
-    FilteredBw, FloatStack, FloatWork, FocalBw, Glow, GraduatedTint, Levels, Op, OpKind, Output,
-    Patch, RedEye, RetouchStack, Rotate, SoftFocus, StackRecord, TextBox, TileGeometry, Tint,
+    FilteredBw, Flip, FloatStack, FloatWork, FocalBw, Frame, Glow, GraduatedTint, Levels, Op,
+    OpKind, Output, Patch, RedEye, RetouchStack, Rotate, SoftFocus, StackRecord, TextBox,
+    TileGeometry, Tint, Vignette,
 };
 use fotella_export::{export_linear, export_tiled, ExportFormat, MetadataPolicy};
 use fotella_image::tiled::{FnTileSource, TileSource, TiledImage, TiledImageError};
@@ -33,6 +34,7 @@ const SOURCE_ID: u64 = 0xF07E_11A6_0000_0007;
 fn every_op() -> Vec<Op> {
     vec![
         Op::Rotate(Rotate::Cw90),
+        Op::Flip(Flip { h: true, v: false }),
         Op::Crop(CropRect {
             x: 0.09375,
             y: 0.125,
@@ -67,10 +69,35 @@ fn every_op() -> Vec<Op> {
         Op::FocalBw(FocalBw::new(0.68, 0.28, 0.66, 0.43, 0.57).unwrap()),
         Op::GraduatedTint(GraduatedTint::new([82, 138, 212], 0.47, 0.38, 0.54, 0.46).unwrap()),
         Op::Sepia(0.43),
+        Op::Warmify(0.57),
         Op::Tint(Tint::new([196, 92, 144], 0.36).unwrap()),
         Op::SoftFocus(SoftFocus::new(0.42, 0.31, 0.62, 0.56, 0.48).unwrap()),
         Op::Glow(Glow::new(0.38, 0.44).unwrap()),
         Op::FilmGrain(FilmGrain::new(0.34, 0x6A09_E667_F3BC_C909).unwrap()),
+        Op::Invert(0.64),
+        Op::Posterize(6),
+        Op::Pixelate(0.03),
+        Op::Vignette(Vignette::new(0.72, 0.33, [20, 10, 40]).unwrap()),
+        Op::Border(Frame::new(0.04, 0.02, 0.0, [12, 34, 56], [210, 190, 170]).unwrap()),
+        Op::Polaroid(Frame::new(0.05, 0.02, 0.0, [250, 245, 240], [40, 60, 80]).unwrap()),
+        Op::DropShadow(Frame::new(0.08, 0.03, 45.0, [10, 10, 20], [240, 235, 230]).unwrap()),
+        Op::MuseumMatte(Frame::new(0.07, 0.02, 0.0, [90, 60, 30], [230, 220, 200]).unwrap()),
+        Op::Cinemascope(0.8),
+        Op::Infrared(0.7),
+        Op::HeatMap(0.6),
+        Op::DuoTone(0.5),
+        Op::PencilSketch(0.9),
+        Op::Neon(0.8),
+        Op::ComicBook(0.7),
+        Op::Lomo(0.9),
+        Op::Holga(0.8),
+        Op::Hdr(0.7),
+        Op::Orton(0.6),
+        Op::Sixties(0.5),
+        Op::CrossProcess(0.4),
+        Op::Boost(0.9),
+        Op::Soften(0.8),
+        Op::FocalZoom(0.7),
         Op::Text(
             TextBox::new("v2", "Andale Mono")
                 .and_then(|t| t.with_position(0.5, 0.5))
@@ -188,17 +215,18 @@ impl Drop for Scratch {
 
 #[test]
 fn render_tiled_matches_the_contiguous_path_for_every_op_and_the_full_stack() {
+    // Halo 5 admits the widest pass here: Focal Zoom's reach on this source.
     let source = small_source();
     let governor = MemoryGovernor::new(64 << 20).unwrap();
-    let tiles = TileGeometry { edge: 16, halo: 2 };
+    let tiles = TileGeometry { edge: 16, halo: 5 };
     for (label, record) in cases() {
         let want = render_linear_diagnostic(&record, source.clone(), SOURCE_ID).unwrap();
         assert_ne!(want, source, "{label}: a vacuous case proves nothing");
         for spill in [false, true] {
             let tiled = if spill {
-                TiledImage::spill_from_linear(&source, 16, 2, &governor).unwrap()
+                TiledImage::spill_from_linear(&source, 16, 5, &governor).unwrap()
             } else {
-                TiledImage::from_linear(&source, 16, 2, &governor).unwrap()
+                TiledImage::from_linear(&source, 16, 5, &governor).unwrap()
             };
             assert!(tiled.tile_grid().0 > 1 && tiled.tile_grid().1 > 1);
             let out = render_tiled(&record, tiled, SOURCE_ID, &governor, tiles).unwrap();
@@ -243,8 +271,8 @@ fn tiled_schedule_equals_the_measured_peak_for_every_op_and_the_export() {
         let planned = tiled_cost(&work, 16).unwrap().unwrap();
         let governor = MemoryGovernor::new(64 << 20).unwrap();
         let mut source = source_of(&image);
-        let frame = TiledImage::from_source(&mut source, 16, 2, true, &governor).unwrap();
-        let tiles = TileGeometry { edge: 16, halo: 2 };
+        let frame = TiledImage::from_source(&mut source, 16, 5, true, &governor).unwrap();
+        let tiles = TileGeometry { edge: 16, halo: 5 };
         let out = render_tiled(&record, frame, SOURCE_ID, &governor, tiles).unwrap();
         let path = scratch.0.join(format!("{}.png", label.replace(' ', "-")));
         export_tiled(

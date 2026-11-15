@@ -28,7 +28,10 @@ fn lib(name: &str) -> Lib {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or_default();
-    let root = std::env::temp_dir().join(format!("fotella-wi36-{}-{name}-{nanos}", std::process::id()));
+    let root = std::env::temp_dir().join(format!(
+        "fotella-wi36-{}-{name}-{nanos}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&root);
     let dir = root.join("photos");
     std::fs::create_dir_all(&dir).unwrap();
@@ -64,7 +67,10 @@ impl Lib {
     }
 
     fn photo_bytes(&self) -> Vec<Vec<u8>> {
-        self.photos.iter().map(|p| std::fs::read(p).unwrap()).collect()
+        self.photos
+            .iter()
+            .map(|p| std::fs::read(p).unwrap())
+            .collect()
     }
 }
 
@@ -128,7 +134,11 @@ fn delete_album_leaves_photos_untouched() {
     assert_eq!(l.photo_bytes(), before);
     for p in &l.photos {
         assert!(p.exists());
-        assert!(store.photo(p).unwrap().is_some(), "{} left the index", p.display());
+        assert!(
+            store.photo(p).unwrap().is_some(),
+            "{} left the index",
+            p.display()
+        );
     }
     let meta = store.load(&l.photos[0]).unwrap();
     assert_eq!(meta.caption, "keep me");
@@ -171,7 +181,11 @@ fn delete_album_killed_midway_rerun_converges() {
         assert!(rerun.section_removed, "{stop_at:?}");
         assert!(book.record(&token).unwrap().is_none());
         assert!(members(&store, &token).is_empty(), "{stop_at:?}");
-        assert!(!l.sidecar().contains(&token), "{stop_at:?}: {}", l.sidecar());
+        assert!(
+            !l.sidecar().contains(&token),
+            "{stop_at:?}: {}",
+            l.sidecar()
+        );
 
         // A third run has nothing left and says so.
         assert!(delete_album(&book, &store, &token).is_err());

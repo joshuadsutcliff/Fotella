@@ -2,6 +2,7 @@
 
 pub mod collage;
 pub mod compose;
+pub mod contact;
 pub mod error;
 pub mod layout;
 pub mod pdf;

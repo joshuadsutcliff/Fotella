@@ -205,6 +205,90 @@ pub fn render_text(buf: &mut [u8], width: u32, height: u32, text: &TextBox) -> F
     resolution
 }
 
+/// Draw an export watermark: `text` at the bottom right of an RGBA8 buffer,
+/// semi-transparent white over a dark shadow offset down and right.
+///
+/// The text is Liberation Sans (through the family `Arial`), an em of 3% of
+/// the longer side, shrunk if the string would take more than nine tenths of
+/// the width. Its ink ends `2%` of the longer side (at least 4 px) from the
+/// right and bottom edges. The extent is measured by drawing the string once
+/// into a transparent scratch buffer of the same size and taking the box of
+/// the pixels it touched, so placement uses the real glyph extents, not an
+/// estimate. A degenerate buffer or an empty string leaves the buffer as it
+/// was. Picasa's own watermark position, size and opacity are unverified.
+pub fn paint_watermark(buf: &mut [u8], width: u32, height: u32, text: &str) {
+    let (w, h) = (width as usize, height as usize);
+    if text.is_empty() || w == 0 || h == 0 || buf.len() != w * h * 4 {
+        return;
+    }
+    let long = width.max(height) as f32;
+    let margin = (long * 0.02).max(4.0);
+    let make = |size: f32, x: f32, y: f32, fill: u32| {
+        TextBox::new(text, TextBox::DEFAULT_FAMILY)
+            .and_then(|t| t.with_size(size))
+            .and_then(|t| t.with_fill(fill))
+            .and_then(|t| t.with_outline_width(0.0))
+            .and_then(|t| t.with_position(x, y))
+    };
+    // The ink box of the string drawn at the centre, as `[x0, y0, x1, y1)`.
+    let measure = |size: f32| -> Option<[usize; 4]> {
+        let mut scratch = vec![0u8; buf.len()];
+        render_text(
+            &mut scratch,
+            width,
+            height,
+            &make(size, 0.5, 0.5, 0xFFFF_FFFF).ok()?,
+        );
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+        for (i, px) in scratch.as_chunks::<4>().0.iter().enumerate() {
+            if px[3] > 0 {
+                let (x, y) = (i % w, i / w);
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x + 1);
+                y1 = y1.max(y + 1);
+            }
+        }
+        (x1 > x0 && y1 > y0).then_some([x0, y0, x1, y1])
+    };
+    let mut size = 0.03_f32 * 360.0;
+    let Some(mut ink) = measure(size) else {
+        return;
+    };
+    // A string wider than the frame is clipped by the scratch buffer, so its
+    // measured width understates it. Shrink and measure again until the ink
+    // fits and touches neither side.
+    let room = (w as f32 - 2.0 * margin).max(1.0) * 0.9;
+    for _ in 0..8 {
+        let ink_w = (ink[2] - ink[0]) as f32;
+        let clipped = ink[0] == 0 || ink[2] == w;
+        if ink_w <= room && !clipped {
+            break;
+        }
+        let ratio = if clipped {
+            0.5 * room / ink_w
+        } else {
+            room / ink_w
+        };
+        size = (size * ratio).clamp(1.0, 400.0);
+        match measure(size) {
+            Some(shrunk) => ink = shrunk,
+            None => return,
+        }
+    }
+    // Move the box from the centre so its far corner sits `margin` in.
+    let (bw, bh) = ((ink[2] - ink[0]) as f32, (ink[3] - ink[1]) as f32);
+    let dx = (w as f32 - margin - bw / 2.0) - (ink[0] + ink[2]) as f32 / 2.0;
+    let dy = (h as f32 - margin - bh / 2.0) - (ink[1] + ink[3]) as f32 / 2.0;
+    let (px, py) = (0.5 + dx / w as f32, 0.5 + dy / h as f32);
+    let shadow = (size / 360.0 * long * 0.07).max(1.0);
+    for (ox, oy, fill) in [(shadow, shadow, 0xA000_0000), (0.0, 0.0, 0xC8FF_FFFF)] {
+        if let Ok(t) = make(size, px + ox / w as f32, py + oy / h as f32, fill) {
+            render_text(buf, width, height, &t);
+        }
+    }
+}
+
 /// Draw the same glyph masks as v1 directly over linear float pixels.
 ///
 /// This is public so render-v2 acceptance tests can call the text operation

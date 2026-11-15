@@ -71,8 +71,9 @@ fn crop_and_straighten_together_round_trip_the_sidecar_exactly() {
 #[test]
 fn red_eye_then_levels_sit_between_straighten_and_exposure() {
     let all = OpKind::ALL;
-    // 25 since Retouch joined between red eye and levels.
-    assert_eq!(all.len(), 25);
+    // 25 since Retouch joined between red eye and levels, 26 with Warmify, 30
+    // with Invert, Posterize, Pixelate and Vignette, 35 with the five frames, 41 with the six stylise effects, 50 with the nine looks.
+    assert_eq!(all.len(), 51);
     let at = |k| all.iter().position(|x| *x == k).unwrap();
     assert_eq!(at(OpKind::RedEye), at(OpKind::Straighten) + 1);
     assert_eq!(at(OpKind::Retouch), at(OpKind::RedEye) + 1);

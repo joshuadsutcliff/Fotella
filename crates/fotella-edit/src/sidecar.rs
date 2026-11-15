@@ -384,6 +384,11 @@ pub fn read_stack(ini: &LosslessIni, filename: &str) -> Result<EditStack> {
             expected: RenderVersion::V1.as_u32(),
             found: RenderVersion::V3.as_u32(),
         }),
+        RenderVersion::V4 => Ok(read_edit_stack(ini, filename, true)?.with_parity(true)),
+        RenderVersion::V5 => Err(EditError::WrongRenderVersion {
+            expected: RenderVersion::V1.as_u32(),
+            found: RenderVersion::V5.as_u32(),
+        }),
     }
 }
 
@@ -406,13 +411,18 @@ pub fn read_record(ini: &LosslessIni, filename: &str) -> Result<StackRecord> {
             stack.set_raw_develop(read_raw_recipe(ini, filename)?);
             Ok(StackRecord::V2(stack))
         }
-        RenderVersion::V3 => {
+        RenderVersion::V4 => Ok(StackRecord::V1(
+            read_edit_stack(ini, filename, true)?.with_parity(true),
+        )),
+        version @ (RenderVersion::V3 | RenderVersion::V5) => {
             let mut edits = read_edit_stack(ini, filename, false)?;
             edits.ops().iter().try_for_each(refuse_retouch_in_v3)?;
             refuse_retouch_in_v3_history(ini, filename, &mut edits);
             let mut stack = FloatStack::from_inner(edits);
             stack.set_raw_develop(read_raw_recipe(ini, filename)?);
-            Ok(StackRecord::V3(FinalCropStack::from_inner(stack)))
+            Ok(StackRecord::V3(
+                FinalCropStack::from_inner(stack).with_version(version),
+            ))
         }
     }
 }
@@ -491,7 +501,7 @@ fn read_raw_recipe(ini: &LosslessIni, filename: &str) -> Result<Option<RawDevelo
 /// Decide the render version from the two keys in the edit section.
 ///
 /// Both absent is v1 (every sidecar written before the gate). `1`/`1` is v1,
-/// `2`/`2` is v2 and `3`/`3` is v3. A value that is not exactly `1`, `2` or `3`
+/// `2`/`2` is v2, `3`/`3` is v3 and `4`/`4` is v4. A value that is not exactly `1` to `5`
 /// once trimmed is
 /// [`EditError::UnsupportedVersion`], so a future version is refused rather
 /// than defaulted. Any other combination, including a lone key, is
@@ -508,6 +518,8 @@ fn read_version(ini: &LosslessIni, filename: &str) -> Result<RenderVersion> {
         "1" => Ok(1u32),
         "2" => Ok(2u32),
         "3" => Ok(3u32),
+        "4" => Ok(4u32),
+        "5" => Ok(5u32),
         _ => Err(EditError::UnsupportedVersion {
             key,
             value: value.to_string(),
@@ -527,6 +539,8 @@ fn read_version(ini: &LosslessIni, filename: &str) -> Result<RenderVersion> {
         (None, None) | (Some(1), Some(1)) => Ok(RenderVersion::V1),
         (Some(2), Some(2)) => Ok(RenderVersion::V2),
         (Some(3), Some(3)) => Ok(RenderVersion::V3),
+        (Some(4), Some(4)) => Ok(RenderVersion::V4),
+        (Some(5), Some(5)) => Ok(RenderVersion::V5),
         _ => Err(EditError::VersionMismatch {
             schema: schema.unwrap_or_else(|| "absent".to_string()),
             render: render.unwrap_or_else(|| "absent".to_string()),
@@ -699,6 +713,16 @@ fn history_of<'a>(
 pub fn write_record(ini: &mut LosslessIni, filename: &str, record: &StackRecord) {
     let section_name = edit_section(filename);
     match record {
+        StackRecord::V1(stack) if stack.parity() => {
+            // Version keys first, as for v2, so the section survives an empty
+            // stack and the photo stays identifiable as v4.
+            ini.set(&section_name, SCHEMA_VERSION_KEY, "4");
+            ini.set(&section_name, RENDER_VERSION_KEY, "4");
+            write_stack(ini, filename, stack);
+            for name in RawDevelopRecipe::FIELD_NAMES {
+                ini.remove(&section_name, &format!("{RAW_RECIPE_KEY_PREFIX}{name}"));
+            }
+        }
         StackRecord::V1(stack) => {
             write_stack(ini, filename, stack);
             // A v1 record has no recipe: clear any left by a v2 write.
@@ -741,8 +765,9 @@ pub fn write_record(ini: &mut LosslessIni, filename: &str, record: &StackRecord)
             }
         }
         StackRecord::V3(stack) => {
-            ini.set(&section_name, SCHEMA_VERSION_KEY, "3");
-            ini.set(&section_name, RENDER_VERSION_KEY, "3");
+            let number = stack.render_version().as_u32().to_string();
+            ini.set(&section_name, SCHEMA_VERSION_KEY, &number);
+            ini.set(&section_name, RENDER_VERSION_KEY, &number);
             write_parts(
                 ini,
                 filename,

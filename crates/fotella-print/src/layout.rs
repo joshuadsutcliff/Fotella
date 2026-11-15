@@ -208,6 +208,10 @@ impl PrintTemplate {
     }
 }
 
+/// The `source_index` of a header slot: a text band with no photo. Its
+/// `caption` is the text, drawn over the whole slot rectangle.
+pub const HEADER_SOURCE: usize = usize::MAX;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacementSlot {
     /// Index into `OutputSources`.
@@ -217,6 +221,13 @@ pub struct PlacementSlot {
     pub rotation_quarter_turns: u8,
     pub fit: FitMode,
     pub caption: Option<String>,
+}
+
+impl PlacementSlot {
+    /// Whether this slot is a text band with no photo ([`HEADER_SOURCE`]).
+    pub fn is_header(&self) -> bool {
+        self.source_index == HEADER_SOURCE
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -243,6 +254,8 @@ pub const CUSTOM_PAPER_MIN_PT: f32 = 72.0;
 pub const CUSTOM_PAPER_MAX_PT: f32 = 2592.0;
 /// How far a slot edge may lie outside the printable area, in points.
 pub const SLOT_EDGE_TOLERANCE_PT: f32 = 0.01;
+/// Height of the title band of a contact sheet, in points.
+pub const CONTACT_TITLE_HEIGHT_PT: f32 = 28.0;
 /// Height reserved at the bottom of a slot for its caption, in points.
 pub const CAPTION_HEIGHT_PT: f32 = 14.0;
 

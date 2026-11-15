@@ -26,7 +26,7 @@ use fotella_core::backend::{
 use fotella_core::ComputeBackend;
 use fotella_image::accel::{PixelAccelerator, PixelKernel};
 
-use crate::op::{Op, Rotate};
+use crate::op::{Flip, Op, Rotate};
 use crate::record::EditStack;
 
 /// The reason every export row carries under a GPU or Automatic request.
@@ -76,6 +76,7 @@ pub fn pixel_kernel(op: &Op) -> Option<PixelKernel> {
 fn name(op: &Op) -> &'static str {
     match op {
         Op::Rotate(_) => "Rotate",
+        Op::Flip(_) => "Flip",
         Op::Crop(_) => "Crop",
         Op::Straighten(_) => "Straighten",
         Op::RedEye(_) => "Red-eye",
@@ -95,7 +96,32 @@ fn name(op: &Op) -> &'static str {
         Op::FocalBw(_) => "Focal B&W",
         Op::GraduatedTint(_) => "Graduated tint",
         Op::Sepia(_) => "Sepia",
+        Op::Warmify(_) => "Warmify",
         Op::Tint(_) => "Tint",
+        Op::Invert(_) => "Invert",
+        Op::Posterize(_) => "Posterize",
+        Op::Pixelate(_) => "Pixelate",
+        Op::Vignette(_) => "Vignette",
+        Op::Border(_) => "Border",
+        Op::Polaroid(_) => "Polaroid",
+        Op::DropShadow(_) => "Drop shadow",
+        Op::MuseumMatte(_) => "Museum matte",
+        Op::Cinemascope(_) => "Cinemascope",
+        Op::Infrared(_) => "Infrared film",
+        Op::HeatMap(_) => "Heat map",
+        Op::DuoTone(_) => "Duo-tone",
+        Op::PencilSketch(_) => "Pencil sketch",
+        Op::Neon(_) => "Neon",
+        Op::ComicBook(_) => "Comic book",
+        Op::Lomo(_) => "Lomo",
+        Op::Holga(_) => "Holga",
+        Op::Hdr(_) => "HDR",
+        Op::Orton(_) => "Orton",
+        Op::Sixties(_) => "1960's",
+        Op::CrossProcess(_) => "Cross process",
+        Op::Boost(_) => "Boost",
+        Op::Soften(_) => "Soften",
+        Op::FocalZoom(_) => "Focal zoom",
         Op::SoftFocus(_) => "Soft focus",
         Op::Glow(_) => "Glow",
         Op::FilmGrain(_) => "Film grain",
@@ -109,7 +135,9 @@ pub fn decl(op: &Op, width: u32, height: u32, float: bool) -> NodeDecl {
     use fotella_image::tiled::schedule;
     let gpu = float && pixel_kernel(op).is_some();
     let (tiling, per_px, fixed, no_gpu) = match op {
-        Op::Rotate(_) | Op::Crop(_) => (Tiling::Tiles { halo: 0 }, 16, 0, NO_KERNEL_GEOMETRY),
+        Op::Rotate(_) | Op::Flip(_) | Op::Crop(_) => {
+            (Tiling::Tiles { halo: 0 }, 16, 0, NO_KERNEL_GEOMETRY)
+        }
         Op::Straighten(_) => (Tiling::Tiles { halo: 1 }, 16, 0, NO_KERNEL_GEOMETRY),
         Op::Sharpen(_) => (Tiling::Tiles { halo: 1 }, 48, 0, NO_KERNEL_NEIGHBOURHOOD),
         Op::SoftFocus(_) => (
@@ -128,6 +156,70 @@ pub fn decl(op: &Op, width: u32, height: u32, float: bool) -> NodeDecl {
             0,
             NO_KERNEL_NEIGHBOURHOOD,
         ),
+        Op::Pixelate(f) => (
+            Tiling::Tiles {
+                halo: if *f == 0.0 {
+                    0
+                } else {
+                    fotella_image::pixelate_block(*f, width, height)
+                },
+            },
+            36,
+            0,
+            NO_KERNEL_NEIGHBOURHOOD,
+        ),
+        // The stylise neighbourhood ops: Pencil Sketch blurs, so it admits the
+        // blur radius; Neon and Comic Book read a one-pixel Sobel window.
+        Op::PencilSketch(v) => (
+            Tiling::Tiles {
+                halo: if *v == 0.0 {
+                    0
+                } else {
+                    fotella_image::sketch_radius(width, height)
+                },
+            },
+            36,
+            0,
+            NO_KERNEL_NEIGHBOURHOOD,
+        ),
+        Op::Neon(v) | Op::ComicBook(v) => (
+            Tiling::Tiles {
+                halo: u32::from(*v != 0.0),
+            },
+            20,
+            0,
+            NO_KERNEL_NEIGHBOURHOOD,
+        ),
+        // The blurred-blend looks admit their blur radius; Focal Zoom admits
+        // the longest distance a zoom sample travels.
+        Op::Soften(v) | Op::Orton(v) | Op::Hdr(v) | Op::Holga(v) => {
+            let look = match op {
+                Op::Soften(_) => fotella_image::BlurLook::Soften,
+                Op::Orton(_) => fotella_image::BlurLook::Orton,
+                Op::Hdr(_) => fotella_image::BlurLook::Hdr,
+                _ => fotella_image::BlurLook::Holga,
+            };
+            (
+                Tiling::Tiles {
+                    halo: if *v == 0.0 {
+                        0
+                    } else {
+                        look.radius(width, height)
+                    },
+                },
+                36,
+                0,
+                NO_KERNEL_NEIGHBOURHOOD,
+            )
+        }
+        Op::FocalZoom(v) => (
+            Tiling::Tiles {
+                halo: fotella_image::zoom_reach(width, height, *v),
+            },
+            24,
+            0,
+            NO_KERNEL_NEIGHBOURHOOD,
+        ),
         Op::Retouch(_) => (Tiling::WholeFrame, 0, 0, NO_KERNEL_CPU_YEAR_ONE),
         Op::Text(t) => (
             Tiling::Tiles { halo: 0 },
@@ -135,8 +227,18 @@ pub fn decl(op: &Op, width: u32, height: u32, float: bool) -> NodeDecl {
             crate::text::text_mask_bytes(width, height, t).map_or(0, |(b, k)| b.max(k)),
             NO_KERNEL_CPU_YEAR_ONE,
         ),
-        Op::RedEye(_) | Op::FocalBw(_) | Op::GraduatedTint(_) => {
-            (Tiling::Tiles { halo: 0 }, 0, 0, NO_KERNEL_POSITIONAL)
+        Op::RedEye(_)
+        | Op::FocalBw(_)
+        | Op::GraduatedTint(_)
+        | Op::Vignette(_)
+        | Op::Lomo(_)
+        | Op::Border(_)
+        | Op::Cinemascope(_) => (Tiling::Tiles { halo: 0 }, 0, 0, NO_KERNEL_POSITIONAL),
+        // A frame that scales the photo down reads a window of the source for
+        // every output tile and keeps a copy of the frame in the contiguous
+        // kernel (16 bytes a pixel).
+        Op::Polaroid(_) | Op::DropShadow(_) | Op::MuseumMatte(_) => {
+            (Tiling::Tiles { halo: 0 }, 16, 0, NO_KERNEL_NEIGHBOURHOOD)
         }
         Op::FilmGrain(_) => (Tiling::Tiles { halo: 0 }, 0, 0, NO_KERNEL_GRAIN),
         _ => (Tiling::Tiles { halo: 0 }, 0, 0, NO_KERNEL_PIXEL_LOCAL),
@@ -298,7 +400,8 @@ pub fn record_v1(
         ..Default::default()
     };
     for op in stack.ops() {
-        if matches!(op, Op::Rotate(Rotate::None)) {
+        if matches!(op, Op::Rotate(Rotate::None)) || matches!(&op, Op::Flip(f) if *f == Flip::NONE)
+        {
             continue;
         }
         let reason = (stage != NodeStage::Export).then(|| RENDER_V1_IS_CPU.to_string());

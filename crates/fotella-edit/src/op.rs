@@ -46,6 +46,20 @@ pub fn auto_color(rgba: &[u8]) -> Option<NeutralBalance> {
     fotella_image::auto_color(rgba)
 }
 
+/// Automatic red-eye for one photo's pixels: run the heuristic
+/// [`fotella_image::detect_red_eyes`] and wrap what it finds in one full
+/// strength [`Op::RedEye`], or return `None` when it finds nothing (so the
+/// caller writes no edit). Regions are in the frame of `rgba`, which must be
+/// the frame the manual tool draws in (after crop, rotate and flip). Batch
+/// code calls this once per photo.
+pub fn auto_redeye_for(rgba: &[u8], width: u32, height: u32) -> Option<Op> {
+    let regions = fotella_image::detect_red_eyes(rgba, width, height);
+    if regions.is_empty() {
+        return None;
+    }
+    RedEye::new(1.0, &regions).ok().map(Op::RedEye)
+}
+
 /// Analyse RGBA8 pixels and return validated [`Levels`] for Auto Contrast, or
 /// `None` when the photo already uses its range. See
 /// [`fotella_image::auto_levels`].
@@ -156,6 +170,37 @@ pub enum Rotate {
     Cw180,
     /// 270 degrees clockwise (90 counter-clockwise).
     Cw270,
+}
+
+/// A mirror of the turned photo, applied after [`Rotate`]: `h` swaps left and
+/// right, `v` swaps top and bottom. Serialised as `flip=flipped(n)` where bit 1
+/// of `n` is horizontal and bit 2 is vertical (the legacy app's `flipped=`
+/// values: `flipped(1)` horizontal, `flipped(3)` both). Geometry only: the
+/// frame keeps its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Flip {
+    /// Mirror left to right.
+    pub h: bool,
+    /// Mirror top to bottom.
+    pub v: bool,
+}
+
+impl Flip {
+    /// No mirror.
+    pub const NONE: Flip = Flip { h: false, v: false };
+
+    /// The serialised bit set: 1 for horizontal, 2 for vertical.
+    pub fn bits(self) -> u8 {
+        u8::from(self.h) | (u8::from(self.v) << 1)
+    }
+
+    /// Build from the bit set, ignoring bits above 2.
+    pub fn from_bits(n: i64) -> Flip {
+        Flip {
+            h: n & 1 != 0,
+            v: n & 2 != 0,
+        }
+    }
 }
 
 /// Black and white points for a linear-light levels stretch (Auto Contrast).
@@ -464,6 +509,209 @@ impl FocalBw {
     /// The same shape with a new, validated amount.
     pub fn with_amount(self, amount: f32) -> Result<Self> {
         Self::new(amount, self.size, self.sharpness, self.cx, self.cy)
+    }
+}
+
+/// Parameters for the vignette: the frame edges pulled toward a colour.
+///
+/// `amount` is the strength at the corners (`[0, 1]`, zero is neutral), `size`
+/// the distance from the centre where darkening starts, as a fraction of the
+/// corner distance (`[0, 1]`; larger leaves more of the frame clear), and
+/// `color` what the edges fade to (black by default). The mask is centred on
+/// the frame. Picasa's `Vignette=1,35,1.4,0,00000000` is the default here
+/// (see [`Vignette::DEFAULT`]); its second and third numbers are not decoded
+/// further than the fall-off fitted in `fotella_image::vignette`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Vignette {
+    amount: f32,
+    size: f32,
+    color: [u8; 3],
+}
+
+impl Vignette {
+    /// What one click on the Vignette tile applies: full strength, black,
+    /// starting at the fitted Picasa radius.
+    pub const DEFAULT: Vignette = Vignette {
+        amount: 1.0,
+        size: fotella_image::VIGNETTE_DEFAULT_SIZE,
+        color: [0, 0, 0],
+    };
+
+    /// Build a vignette. `amount` and `size` must be finite and in `[0, 1]`.
+    pub fn new(amount: f32, size: f32, color: [u8; 3]) -> Result<Self> {
+        let bounds = OpKind::Vignette.bounds().unwrap();
+        bounds.check("vignette", amount)?;
+        bounds.check("vignette", size)?;
+        Ok(Self {
+            amount,
+            size,
+            color,
+        })
+    }
+
+    /// Strength at the corners. Zero is neutral.
+    pub fn amount(self) -> f32 {
+        self.amount
+    }
+
+    /// Where the darkening starts, as a fraction of the corner distance.
+    pub fn size(self) -> f32 {
+        self.size
+    }
+
+    /// The colour the edges fade to.
+    pub fn color(self) -> [u8; 3] {
+        self.color
+    }
+}
+
+/// Largest width, as a fraction of the longer side, a frame band or margin
+/// may have.
+pub const FRAME_MAX_WIDTH: f32 = 0.1;
+
+/// Parameters of the four frame effects that carry widths and colours:
+/// [`Op::Border`], [`Op::Polaroid`], [`Op::DropShadow`] and
+/// [`Op::MuseumMatte`]. Every width is a fraction of the longer side, so a
+/// frame scales with the resolution, and each effect keeps the output the same
+/// size as the photo (see the constants for what each field means to each
+/// effect).
+///
+/// Picasa's default lines are kept verbatim in the constants' documentation;
+/// the meaning of most of their numbers is undecoded, so the widths here are
+/// fotella's own choices. Colours are `00RRGGBB` read as red, green, blue
+/// (an assumption; the symmetric defaults cannot tell). Parity with Picasa's
+/// pixels is unverified.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Frame {
+    width: f32,
+    inner: f32,
+    angle: f32,
+    color: [u8; 3],
+    color2: [u8; 3],
+}
+
+impl Frame {
+    /// `Border=1,20.000000,5.000000,0.000000,00000000,00ffffff,0.000000;`
+    /// read as an outer band of 20, an inner band of 5, an outer colour black
+    /// and an inner colour white. Border is an overlay: both bands are drawn
+    /// over the photo's outer edge, the photo is not scaled, and the inner
+    /// band lies inside the outer one. `width` is the outer band, `inner` the
+    /// inner band, `color` the outer colour, `color2` the inner colour.
+    pub const BORDER: Frame = Frame {
+        width: 0.02,
+        inner: 0.005,
+        angle: 0.0,
+        color: [0, 0, 0],
+        color2: [255, 255, 255],
+    };
+
+    /// `Polaroid=1,5.000000,00e2e2e2;`. The photo is scaled down onto a card
+    /// whose bottom margin is [`fotella_image::POLAROID_BOTTOM`] times its
+    /// side margin, and the card sits on a background. `width` is the card's
+    /// side and top margin, `inner` the background margin around the card,
+    /// `color` the card (white) and `color2` the background (light grey). The
+    /// card is not tilted.
+    pub const POLAROID: Frame = Frame {
+        width: 0.035,
+        inner: 0.012,
+        angle: 0.0,
+        color: [255, 255, 255],
+        color2: [226, 226, 226],
+    };
+
+    /// `DropShadow=1,4.000000,90.000000,10.000000,00000000,00ffffff,30.000000;`.
+    /// The photo is scaled down onto a plain background with a soft shadow.
+    /// `width` is the margin around the photo, `inner` how far the shadow is
+    /// offset (and how soft its edge is), `angle` the direction the light
+    /// comes from (90 degrees is straight above, so the shadow falls below),
+    /// `color` the shadow and `color2` the background.
+    pub const DROP_SHADOW: Frame = Frame {
+        width: 0.05,
+        inner: 0.012,
+        angle: 90.0,
+        color: [0, 0, 0],
+        color2: [255, 255, 255],
+    };
+
+    /// `MuseumMatte=1,25.000000,40.000000,001a0e03,00f0eae4;`. The photo is
+    /// scaled down inside a matte, inside a frame band at the edge of the
+    /// canvas. `width` is the least matte between photo and frame, `inner` the
+    /// frame band, `color` the matte (the first colour, dark brown) and
+    /// `color2` the frame (the second, cream); which is which is a guess from
+    /// the order of the line.
+    pub const MUSEUM_MATTE: Frame = Frame {
+        width: 0.06,
+        inner: 0.012,
+        angle: 0.0,
+        color: [0x1a, 0x0e, 0x03],
+        color2: [0xf0, 0xea, 0xe4],
+    };
+
+    /// Build a frame. `width` and `inner` must be finite and in
+    /// `[0, FRAME_MAX_WIDTH]`, `angle` finite and in `[0, 360]`.
+    pub fn new(
+        width: f32,
+        inner: f32,
+        angle: f32,
+        color: [u8; 3],
+        color2: [u8; 3],
+    ) -> Result<Self> {
+        let frame = Self {
+            width,
+            inner,
+            angle,
+            color,
+            color2,
+        };
+        frame.check("frame")?;
+        Ok(frame)
+    }
+
+    fn check(&self, op: &'static str) -> Result<()> {
+        let widths = Bounds {
+            min: 0.0,
+            max: FRAME_MAX_WIDTH,
+            identity: 0.0,
+        };
+        widths.check(op, self.width)?;
+        widths.check(op, self.inner)?;
+        Bounds {
+            min: 0.0,
+            max: 360.0,
+            identity: 0.0,
+        }
+        .check(op, self.angle)?;
+        Ok(())
+    }
+
+    /// The main width, as a fraction of the longer side.
+    pub fn width(self) -> f32 {
+        self.width
+    }
+
+    /// The second width, as a fraction of the longer side.
+    pub fn inner(self) -> f32 {
+        self.inner
+    }
+
+    /// The light direction in degrees (drop shadow).
+    pub fn angle(self) -> f32 {
+        self.angle
+    }
+
+    /// The first colour.
+    pub fn color(self) -> [u8; 3] {
+        self.color
+    }
+
+    /// The second colour.
+    pub fn color2(self) -> [u8; 3] {
+        self.color2
+    }
+
+    /// This frame with another angle.
+    pub fn with_angle(self, angle: f32) -> Result<Self> {
+        Self::new(self.width, self.inner, angle, self.color, self.color2)
     }
 }
 
@@ -1100,12 +1348,18 @@ fn unescape(s: &str) -> Option<String> {
 /// 300 KB at full precision; past 64 spots a photo is no longer spot healing.
 pub const MAX_RETOUCH_PATCHES: usize = 64;
 
-/// The render contract a stored retouch record was written under, written as
-/// the first field of the record. Version 1 interpolates and blends in linear
-/// light over the RGBA8 buffer. A change to that maths that would alter an
+/// The render contract new retouch records are written under, written as the
+/// first field of the record. Version 1 copies the source disc as it is,
+/// interpolating and blending in linear light over the RGBA8 buffer. Version 2
+/// first shifts the copy, per channel in linear light, so its mean over the
+/// target disc equals the mean of the ring of pixels just outside the disc, then
+/// blends as version 1 does. A change to that maths that would alter an
 /// existing photo's render must write a new version, and a reader refuses a
 /// version it does not know rather than render it with the wrong maths.
-pub const RETOUCH_RENDER_VERSION: u32 = 1;
+pub const RETOUCH_RENDER_VERSION: u32 = 2;
+
+/// The oldest retouch record version a reader still renders, as written.
+pub const RETOUCH_MIN_RENDER_VERSION: u32 = 1;
 
 /// One clone-heal patch: copy a disc of the photo from `source` to `target`,
 /// feathered into what is already there.
@@ -1222,9 +1476,24 @@ impl Patch {
 ///
 /// Adding or removing a patch is one [`EditStack::set`](crate::EditStack::set)
 /// of the next whole list, so each is one undo step.
-#[derive(Debug, Clone, Default, PartialEq)]
+///
+/// The list carries the [`RETOUCH_RENDER_VERSION`] its record was written under
+/// and renders under it: a list read from a version 1 record keeps rendering
+/// as version 1 (patches added to it included), so an existing photo never
+/// changes. Every list built here starts at the current version.
+#[derive(Debug, Clone, PartialEq)]
 pub struct RetouchStack {
     patches: Vec<Patch>,
+    version: u32,
+}
+
+impl Default for RetouchStack {
+    fn default() -> Self {
+        Self {
+            patches: Vec::new(),
+            version: RETOUCH_RENDER_VERSION,
+        }
+    }
 }
 
 impl RetouchStack {
@@ -1236,9 +1505,33 @@ impl RetouchStack {
     /// Build from patches in application order. More than
     /// [`MAX_RETOUCH_PATCHES`] is rejected.
     pub fn from_patches(patches: Vec<Patch>) -> Result<Self> {
-        let out = Self { patches };
+        let out = Self {
+            patches,
+            version: RETOUCH_RENDER_VERSION,
+        };
         out.check()?;
         Ok(out)
+    }
+
+    /// The same list rendering under `version`, which must be one of
+    /// [`RETOUCH_MIN_RENDER_VERSION`]..=[`RETOUCH_RENDER_VERSION`]. This is how
+    /// a version 1 list is built.
+    pub fn with_render_version(mut self, version: u32) -> Result<Self> {
+        if !(RETOUCH_MIN_RENDER_VERSION..=RETOUCH_RENDER_VERSION).contains(&version) {
+            return Err(EditError::InvalidRetouch("unknown retouch render version"));
+        }
+        self.version = version;
+        Ok(self)
+    }
+
+    /// The render version this list was written under and renders with.
+    pub fn render_version(&self) -> u32 {
+        self.version
+    }
+
+    /// Whether this list renders with the target-adapted copy (version 2 on).
+    pub fn adapts(&self) -> bool {
+        self.version >= 2
     }
 
     fn check(&self) -> Result<()> {
@@ -1302,7 +1595,7 @@ impl RetouchStack {
     /// `retouch(<version>;<patch>;<patch>...)`, each patch
     /// `tx,ty,sx,sy,radius,feather,opacity`.
     fn serialize(&self) -> String {
-        let mut text = format!("retouch({RETOUCH_RENDER_VERSION}");
+        let mut text = format!("retouch({}", self.version);
         for p in &self.patches {
             text.push_str(&format!(
                 ";{},{},{},{},{},{},{}",
@@ -1336,7 +1629,7 @@ impl RetouchStack {
             .trim()
             .parse::<u32>()
             .map_err(|_| bad())?;
-        if version != RETOUCH_RENDER_VERSION {
+        if !(RETOUCH_MIN_RENDER_VERSION..=RETOUCH_RENDER_VERSION).contains(&version) {
             return Err(bad());
         }
         let mut patches = Vec::new();
@@ -1351,7 +1644,7 @@ impl RetouchStack {
             };
             patches.push(Patch::new([tx, ty], [sx, sy], radius, feather, opacity)?);
         }
-        Self::from_patches(patches)
+        Self::from_patches(patches)?.with_render_version(version)
     }
 }
 
@@ -1395,6 +1688,8 @@ impl Rotate {
 pub enum Op {
     /// Fixed 90-degree orientation.
     Rotate(Rotate),
+    /// Mirror the turned photo horizontally and/or vertically.
+    Flip(Flip),
     /// Crop to a normalised rectangle.
     Crop(CropRect),
     /// Fine rotation in degrees to level a horizon, `[-45, 45]`.
@@ -1435,16 +1730,90 @@ pub enum Op {
     GraduatedTint(GraduatedTint),
     /// Warm duotone blend, `[0, 1]`, identity `0`.
     Sepia(f32),
+    /// Picasa's warm tone: a per-channel gain and offset on the encoded colour,
+    /// blended in linear light. `[0, 1]`, identity `0`; the tile applies `1`.
+    Warmify(f32),
     /// User-colour duotone.
     Tint(Tint),
+    /// Invert Colors: the encoded channels move toward their mirror by this
+    /// amount, `[0, 1]`, identity `0`; the tile applies `1`, exactly `255 - v`.
+    Invert(f32),
+    /// Posterize to this many levels per channel, `[2, 255]`, or `0` for off
+    /// (the identity); the tile applies 8.
+    Posterize(u8),
+    /// Pixelate into square cells whose side is this fraction of the longer
+    /// side, `[0, 1]`, identity `0`; the tile applies `0.02`. A whole-buffer
+    /// neighbourhood op: never render it in row bands.
+    Pixelate(f32),
     /// Blur that fades out toward a sharp radial region. A whole-buffer
     /// neighbourhood op: never render it in row bands.
     SoftFocus(SoftFocus),
     /// Bloom from the bright areas. A whole-buffer neighbourhood op: never
     /// render it in row bands.
     Glow(Glow),
+    /// Edges pulled toward a colour, centred on the frame. Spatial: rendered
+    /// with a [`Band`] saying where the buffer sits.
+    Vignette(Vignette),
     /// Deterministic monochrome grain.
     FilmGrain(FilmGrain),
+    /// Border: two coloured bands over the photo's outer edge, the size kept.
+    /// Positional, so it may be rendered in row bands. Identity: both bands
+    /// zero.
+    Border(Frame),
+    /// Polaroid: the photo scaled down onto a card with a thicker bottom
+    /// margin, the size kept. A whole-buffer op: never render it in row bands.
+    /// Identity: both widths zero.
+    Polaroid(Frame),
+    /// Drop Shadow: the photo scaled down onto a background with a soft
+    /// shadow, the size kept. A whole-buffer op. Identity: width zero.
+    DropShadow(Frame),
+    /// Museum Matte: the photo scaled down inside a matte and a frame band,
+    /// the size kept. A whole-buffer op. Identity: both widths zero.
+    MuseumMatte(Frame),
+    /// Cinemascope: black letterbox bars to a 2.35:1 picture, the size kept.
+    /// The value is the share of the full bar height drawn, `[0, 1]`,
+    /// identity `0`; the tile applies `1`. A photo already wider than 2.35:1
+    /// gets no bars. Positional, so it may be rendered in row bands.
+    Cinemascope(f32),
+    /// Infrared Film: a false-colour infrared look. Foliage greens go bright, sky
+    /// blues go dark. `[0, 1]`, identity `0`; the tile applies `1`.
+    Infrared(f32),
+    /// Heat Map: the luminance mapped onto a thermal gradient, blue through cyan,
+    /// green and yellow to red. `[0, 1]`, identity `0`; the tile applies `1`.
+    HeatMap(f32),
+    /// Duo-Tone: the luminance mapped between dark `004488` and light `ffff00`.
+    /// `[0, 1]`, identity `0`; the tile applies `1`.
+    DuoTone(f32),
+    /// Pencil Sketch: a grey edge sketch, a colour dodge of the grey by its
+    /// blurred inverse. `[0, 1]`, identity `0`; the tile applies `1`. A
+    /// whole-buffer neighbourhood op: never render it in row bands.
+    PencilSketch(f32),
+    /// Neon: red glowing edges on black. `[0, 1]`, identity `0`; the tile
+    /// applies `1`. A whole-buffer neighbourhood op: never render it in row
+    /// bands.
+    Neon(f32),
+    /// Comic Book: posterised colour with dark edge outlines. `[0, 1]`, identity
+    /// `0`; the tile applies `1`. A whole-buffer neighbourhood op: never render
+    /// it in row bands.
+    ComicBook(f32),
+    /// Lomo-ish: raised contrast and saturation under a dark vignette. `[0, 1]`, identity `0`; the tile applies `1`.
+    Lomo(f32),
+    /// Holga-ish: a strong vignette, a blur that grows toward the edges and a slight colour shift. A whole-buffer neighbourhood op. `[0, 1]`, identity `0`; the tile applies `1`. Never render it in row bands.
+    Holga(f32),
+    /// HDR-ish: local contrast, an unsharp mask with a large radius. A whole-buffer neighbourhood op. `[0, 1]`, identity `0`; the tile applies `1`. Never render it in row bands.
+    Hdr(f32),
+    /// Orton-ish: the photo screened with a blurred, brightened copy, a dreamy glow. A whole-buffer neighbourhood op. `[0, 1]`, identity `0`; the tile applies `1`. Never render it in row bands.
+    Orton(f32),
+    /// 1960's, colour part only (the optional rounded white border is not drawn): faded, warm, lower contrast. `[0, 1]`, identity `0`; the tile applies `1`.
+    Sixties(f32),
+    /// Cross Process: per-channel S-curves, green and yellow highlights over blue shadows. `[0, 1]`, identity `0`; the tile applies `1`.
+    CrossProcess(f32),
+    /// Boost: more contrast and more saturation. `[0, 1]`, identity `0`; the tile applies `1`.
+    Boost(f32),
+    /// Soften: a blend toward a blurred copy. A whole-buffer neighbourhood op. `[0, 1]`, identity `0`; the tile applies `1`. Never render it in row bands.
+    Soften(f32),
+    /// Focal Zoom: a radial zoom blur outside a sharp centre at 0.5, 0.5. A whole-buffer neighbourhood op. `[0, 1]`, identity `0`; the tile applies `1`. Never render it in row bands.
+    FocalZoom(f32),
     /// A box of text composited over the finished photo. A whole-buffer op:
     /// a rotated glyph crosses row bands, so never render it in bands.
     Text(TextBox),
@@ -1457,6 +1826,8 @@ pub enum Op {
 pub enum OpKind {
     /// See [`Op::Rotate`].
     Rotate,
+    /// See [`Op::Flip`].
+    Flip,
     /// See [`Op::Crop`].
     Crop,
     /// See [`Op::Straighten`].
@@ -1495,14 +1866,64 @@ pub enum OpKind {
     GraduatedTint,
     /// See [`Op::Sepia`].
     Sepia,
+    /// See [`Op::Warmify`].
+    Warmify,
     /// See [`Op::Tint`].
     Tint,
+    /// See [`Op::Invert`].
+    Invert,
+    /// See [`Op::Posterize`].
+    Posterize,
+    /// See [`Op::Pixelate`].
+    Pixelate,
     /// See [`Op::SoftFocus`].
     SoftFocus,
     /// See [`Op::Glow`].
     Glow,
+    /// See [`Op::Vignette`].
+    Vignette,
     /// See [`Op::FilmGrain`].
     FilmGrain,
+    /// See [`Op::Border`].
+    Border,
+    /// See [`Op::Polaroid`].
+    Polaroid,
+    /// See [`Op::DropShadow`].
+    DropShadow,
+    /// See [`Op::MuseumMatte`].
+    MuseumMatte,
+    /// See [`Op::Cinemascope`].
+    Cinemascope,
+    /// See [`Op::Infrared`].
+    Infrared,
+    /// See [`Op::HeatMap`].
+    HeatMap,
+    /// See [`Op::DuoTone`].
+    DuoTone,
+    /// See [`Op::PencilSketch`].
+    PencilSketch,
+    /// See [`Op::Neon`].
+    Neon,
+    /// See [`Op::ComicBook`].
+    ComicBook,
+    /// See [`Op::Lomo`].
+    Lomo,
+    /// See [`Op::Holga`].
+    Holga,
+    /// See [`Op::Hdr`].
+    Hdr,
+    /// See [`Op::Orton`].
+    Orton,
+    /// See [`Op::Sixties`].
+    Sixties,
+    /// See [`Op::CrossProcess`].
+    CrossProcess,
+    /// See [`Op::Boost`].
+    Boost,
+    /// See [`Op::Soften`].
+    Soften,
+    /// See [`Op::FocalZoom`].
+    FocalZoom,
     /// See [`Op::Text`].
     Text,
 }
@@ -1511,6 +1932,11 @@ pub enum OpKind {
 /// Rec.709 luminance weights. Written after the op value as `;color_model=` on save
 /// and optional on read, so sidecars from before the marker still load.
 pub const LINEAR_REC709: &str = "linear-rec709";
+
+/// Fewest and most levels per channel an active posterize may keep (`0` is off).
+pub const POSTERIZE_MIN: u8 = 2;
+/// See [`POSTERIZE_MIN`].
+pub const POSTERIZE_MAX: u8 = 255;
 
 /// The sidecar key of the colour-model marker.
 const COLOR_MODEL_KEY: &str = "color_model";
@@ -1539,10 +1965,18 @@ impl OpKind {
     /// and levels, then tone and colour, then the two
     /// whole-buffer blurs (soft focus, then glow, so the bloom is not blurred
     /// twice), then film grain, with text last so it is never toned, blurred
-    /// or grained. A deterministic order
+    /// or grained. The picture-wide effects of Picasa's tabs 4 and 5 (invert,
+    /// posterize, pixelate, vignette) follow film grain, each acting on the
+    /// finished tone, colour, blur and grain, and the five frame effects of tab 5
+    /// (border, polaroid, drop shadow, museum matte, cinemascope) follow them,
+    /// then the stylise effects (infrared, heat map, duo-tone, pencil sketch,
+    /// neon, comic book), then the looks of tabs 4 and 5 (lomo, holga, hdr,
+    /// orton, 1960's, cross process, boost, soften, focal zoom),
+    /// framing the finished picture. A deterministic order
     /// means a serialised stack is stable and two equal stacks compare equal.
-    pub const ALL: [OpKind; 25] = [
+    pub const ALL: [OpKind; 51] = [
         OpKind::Rotate,
+        OpKind::Flip,
         OpKind::Crop,
         OpKind::Straighten,
         OpKind::RedEye,
@@ -1562,10 +1996,35 @@ impl OpKind {
         OpKind::FocalBw,
         OpKind::GraduatedTint,
         OpKind::Sepia,
+        OpKind::Warmify,
         OpKind::Tint,
         OpKind::SoftFocus,
         OpKind::Glow,
         OpKind::FilmGrain,
+        OpKind::Invert,
+        OpKind::Posterize,
+        OpKind::Pixelate,
+        OpKind::Vignette,
+        OpKind::Border,
+        OpKind::Polaroid,
+        OpKind::DropShadow,
+        OpKind::MuseumMatte,
+        OpKind::Cinemascope,
+        OpKind::Infrared,
+        OpKind::HeatMap,
+        OpKind::DuoTone,
+        OpKind::PencilSketch,
+        OpKind::Neon,
+        OpKind::ComicBook,
+        OpKind::Lomo,
+        OpKind::Holga,
+        OpKind::Hdr,
+        OpKind::Orton,
+        OpKind::Sixties,
+        OpKind::CrossProcess,
+        OpKind::Boost,
+        OpKind::Soften,
+        OpKind::FocalZoom,
         OpKind::Text,
     ];
 
@@ -1576,6 +2035,7 @@ impl OpKind {
     pub fn key(self) -> &'static str {
         match self {
             OpKind::Rotate => "rotate",
+            OpKind::Flip => "flip",
             OpKind::Crop => "crop",
             OpKind::Straighten => "straighten",
             OpKind::RedEye => "redeye",
@@ -1595,10 +2055,35 @@ impl OpKind {
             OpKind::FocalBw => "focalbw",
             OpKind::GraduatedTint => "graduatedtint",
             OpKind::Sepia => "sepia",
+            OpKind::Warmify => "warmify",
             OpKind::Tint => "tint",
+            OpKind::Invert => "invert",
+            OpKind::Posterize => "posterize",
+            OpKind::Pixelate => "pixelate",
+            OpKind::Vignette => "vignette",
             OpKind::SoftFocus => "softfocus",
             OpKind::Glow => "glow",
             OpKind::FilmGrain => "filmgrain",
+            OpKind::Border => "border",
+            OpKind::Polaroid => "polaroid",
+            OpKind::DropShadow => "dropshadow",
+            OpKind::MuseumMatte => "museummatte",
+            OpKind::Cinemascope => "cinemascope",
+            OpKind::Infrared => "infrared",
+            OpKind::HeatMap => "heatmap",
+            OpKind::DuoTone => "duotone",
+            OpKind::PencilSketch => "pencilsketch",
+            OpKind::Neon => "neon",
+            OpKind::ComicBook => "comicbook",
+            OpKind::Lomo => "lomo",
+            OpKind::Holga => "holga",
+            OpKind::Hdr => "hdr",
+            OpKind::Orton => "orton",
+            OpKind::Sixties => "sixties",
+            OpKind::CrossProcess => "crossprocess",
+            OpKind::Boost => "boost",
+            OpKind::Soften => "soften",
+            OpKind::FocalZoom => "focalzoom",
             OpKind::Text => "text",
         }
     }
@@ -1615,11 +2100,17 @@ impl OpKind {
         let b = |min, max, identity| Some(Bounds { min, max, identity });
         match self {
             OpKind::Rotate
+            | OpKind::Flip
             | OpKind::Crop
             | OpKind::NeutralBalance
             | OpKind::RedEye
             | OpKind::Retouch
             | OpKind::Levels
+            | OpKind::Posterize
+            | OpKind::Border
+            | OpKind::Polaroid
+            | OpKind::DropShadow
+            | OpKind::MuseumMatte
             | OpKind::Text => None,
             OpKind::Straighten => b(-45.0, 45.0, 0.0),
             OpKind::Exposure => b(-5.0, 5.0, 0.0),
@@ -1630,7 +2121,27 @@ impl OpKind {
             OpKind::Highlights | OpKind::Shadows | OpKind::ColorTemperature => b(-1.0, 1.0, 0.0),
             OpKind::Sharpen => b(0.0, 2.0, 0.0),
             OpKind::Sepia
+            | OpKind::Warmify
             | OpKind::Tint
+            | OpKind::Pixelate
+            | OpKind::Invert
+            | OpKind::Cinemascope
+            | OpKind::Infrared
+            | OpKind::HeatMap
+            | OpKind::DuoTone
+            | OpKind::PencilSketch
+            | OpKind::Neon
+            | OpKind::ComicBook
+            | OpKind::Lomo
+            | OpKind::Holga
+            | OpKind::Hdr
+            | OpKind::Orton
+            | OpKind::Sixties
+            | OpKind::CrossProcess
+            | OpKind::Boost
+            | OpKind::Soften
+            | OpKind::FocalZoom
+            | OpKind::Vignette
             | OpKind::FilteredBw
             | OpKind::FocalBw
             | OpKind::GraduatedTint
@@ -1651,6 +2162,7 @@ impl Op {
     pub fn kind(&self) -> OpKind {
         match self {
             Op::Rotate(_) => OpKind::Rotate,
+            Op::Flip(_) => OpKind::Flip,
             Op::Crop(_) => OpKind::Crop,
             Op::Straighten(_) => OpKind::Straighten,
             Op::RedEye(_) => OpKind::RedEye,
@@ -1672,8 +2184,33 @@ impl Op {
             Op::SoftFocus(_) => OpKind::SoftFocus,
             Op::Glow(_) => OpKind::Glow,
             Op::Sepia(_) => OpKind::Sepia,
+            Op::Warmify(_) => OpKind::Warmify,
             Op::Tint(_) => OpKind::Tint,
+            Op::Invert(_) => OpKind::Invert,
+            Op::Posterize(_) => OpKind::Posterize,
+            Op::Pixelate(_) => OpKind::Pixelate,
+            Op::Vignette(_) => OpKind::Vignette,
             Op::FilmGrain(_) => OpKind::FilmGrain,
+            Op::Border(_) => OpKind::Border,
+            Op::Polaroid(_) => OpKind::Polaroid,
+            Op::DropShadow(_) => OpKind::DropShadow,
+            Op::MuseumMatte(_) => OpKind::MuseumMatte,
+            Op::Cinemascope(_) => OpKind::Cinemascope,
+            Op::Infrared(_) => OpKind::Infrared,
+            Op::HeatMap(_) => OpKind::HeatMap,
+            Op::DuoTone(_) => OpKind::DuoTone,
+            Op::PencilSketch(_) => OpKind::PencilSketch,
+            Op::Neon(_) => OpKind::Neon,
+            Op::ComicBook(_) => OpKind::ComicBook,
+            Op::Lomo(_) => OpKind::Lomo,
+            Op::Holga(_) => OpKind::Holga,
+            Op::Hdr(_) => OpKind::Hdr,
+            Op::Orton(_) => OpKind::Orton,
+            Op::Sixties(_) => OpKind::Sixties,
+            Op::CrossProcess(_) => OpKind::CrossProcess,
+            Op::Boost(_) => OpKind::Boost,
+            Op::Soften(_) => OpKind::Soften,
+            Op::FocalZoom(_) => OpKind::FocalZoom,
             Op::Text(_) => OpKind::Text,
         }
     }
@@ -1683,7 +2220,7 @@ impl Op {
     /// rotate is always valid.
     pub fn validate(&self) -> Result<Op> {
         match self {
-            Op::Rotate(_) => Ok(self.clone()),
+            Op::Rotate(_) | Op::Flip(_) => Ok(self.clone()),
             Op::Crop(r) => {
                 r.validate()?;
                 Ok(self.clone())
@@ -1755,6 +2292,7 @@ impl Op {
             }
             Op::Sharpen(v) => validate_scalar(self.clone(), OpKind::Sharpen, "sharpen", *v),
             Op::Sepia(v) => validate_scalar(self.clone(), OpKind::Sepia, "sepia", *v),
+            Op::Warmify(v) => validate_scalar(self.clone(), OpKind::Warmify, "warmify", *v),
             Op::FilteredBw(v) => {
                 validate_scalar(self.clone(), OpKind::FilteredBw, "filteredbw", v.amount)
             }
@@ -1786,9 +2324,55 @@ impl Op {
                 Ok(self.clone())
             }
             Op::Tint(v) => validate_scalar(self.clone(), OpKind::Tint, "tint", v.amount),
+            Op::Invert(v) => validate_scalar(self.clone(), OpKind::Invert, "invert", *v),
+            Op::Posterize(levels) => {
+                if *levels == 0 || (POSTERIZE_MIN..=POSTERIZE_MAX).contains(levels) {
+                    Ok(self.clone())
+                } else {
+                    Err(EditError::OutOfBounds {
+                        op: "posterize",
+                        value: f32::from(*levels),
+                        min: f32::from(POSTERIZE_MIN),
+                        max: f32::from(POSTERIZE_MAX),
+                    })
+                }
+            }
+            Op::Pixelate(v) => validate_scalar(self.clone(), OpKind::Pixelate, "pixelate", *v),
+            Op::Vignette(v) => {
+                let bounds = OpKind::Vignette.bounds().unwrap();
+                bounds.check("vignette", v.amount)?;
+                bounds.check("vignette", v.size)?;
+                Ok(self.clone())
+            }
             Op::FilmGrain(v) => {
                 validate_scalar(self.clone(), OpKind::FilmGrain, "filmgrain", v.amount)
             }
+            Op::Border(f) => f.check("border").map(|()| self.clone()),
+            Op::Polaroid(f) => f.check("polaroid").map(|()| self.clone()),
+            Op::DropShadow(f) => f.check("dropshadow").map(|()| self.clone()),
+            Op::MuseumMatte(f) => f.check("museummatte").map(|()| self.clone()),
+            Op::Cinemascope(v) => {
+                validate_scalar(self.clone(), OpKind::Cinemascope, "cinemascope", *v)
+            }
+            Op::Infrared(v) => validate_scalar(self.clone(), OpKind::Infrared, "infrared", *v),
+            Op::HeatMap(v) => validate_scalar(self.clone(), OpKind::HeatMap, "heatmap", *v),
+            Op::DuoTone(v) => validate_scalar(self.clone(), OpKind::DuoTone, "duotone", *v),
+            Op::PencilSketch(v) => {
+                validate_scalar(self.clone(), OpKind::PencilSketch, "pencilsketch", *v)
+            }
+            Op::Neon(v) => validate_scalar(self.clone(), OpKind::Neon, "neon", *v),
+            Op::ComicBook(v) => validate_scalar(self.clone(), OpKind::ComicBook, "comicbook", *v),
+            Op::Lomo(v) => validate_scalar(self.clone(), OpKind::Lomo, "lomo", *v),
+            Op::Holga(v) => validate_scalar(self.clone(), OpKind::Holga, "holga", *v),
+            Op::Hdr(v) => validate_scalar(self.clone(), OpKind::Hdr, "hdr", *v),
+            Op::Orton(v) => validate_scalar(self.clone(), OpKind::Orton, "orton", *v),
+            Op::Sixties(v) => validate_scalar(self.clone(), OpKind::Sixties, "sixties", *v),
+            Op::CrossProcess(v) => {
+                validate_scalar(self.clone(), OpKind::CrossProcess, "crossprocess", *v)
+            }
+            Op::Boost(v) => validate_scalar(self.clone(), OpKind::Boost, "boost", *v),
+            Op::Soften(v) => validate_scalar(self.clone(), OpKind::Soften, "soften", *v),
+            Op::FocalZoom(v) => validate_scalar(self.clone(), OpKind::FocalZoom, "focalzoom", *v),
             Op::Text(v) => {
                 v.check()?;
                 Ok(self.clone())
@@ -1801,6 +2385,7 @@ impl Op {
     pub fn is_identity(&self) -> bool {
         match self {
             Op::Rotate(r) => *r == Rotate::None,
+            Op::Flip(f) => *f == Flip::NONE,
             Op::Crop(r) => r.is_full(),
             Op::Straighten(v) => *v == 0.0,
             Op::RedEye(v) => v.is_identity(),
@@ -1815,7 +2400,32 @@ impl Op {
             | Op::Shadows(v)
             | Op::ColorTemperature(v)
             | Op::Sharpen(v)
-            | Op::Sepia(v) => *v == 0.0,
+            | Op::Sepia(v)
+            | Op::Warmify(v)
+            | Op::Pixelate(v)
+            | Op::Cinemascope(v)
+            | Op::Infrared(v)
+            | Op::HeatMap(v)
+            | Op::DuoTone(v)
+            | Op::PencilSketch(v)
+            | Op::Neon(v)
+            | Op::ComicBook(v)
+            | Op::Lomo(v)
+            | Op::Holga(v)
+            | Op::Hdr(v)
+            | Op::Orton(v)
+            | Op::Sixties(v)
+            | Op::CrossProcess(v)
+            | Op::Boost(v)
+            | Op::Soften(v)
+            | Op::FocalZoom(v)
+            | Op::Invert(v) => *v == 0.0,
+            Op::Posterize(levels) => *levels == 0,
+            Op::Vignette(v) => v.amount == 0.0,
+            Op::Border(f) | Op::Polaroid(f) | Op::MuseumMatte(f) => {
+                f.width == 0.0 && f.inner == 0.0
+            }
+            Op::DropShadow(f) => f.width == 0.0,
             Op::NeutralBalance(v) => v.is_identity(),
             Op::FilteredBw(v) => v.amount == 0.0,
             Op::FocalBw(v) => v.amount == 0.0,
@@ -1851,6 +2461,7 @@ impl Op {
     fn serialize_body(&self) -> String {
         match self {
             Op::Rotate(r) => format!("rotate({})", r.quarter_turns()),
+            Op::Flip(f) => format!("flipped({})", f.bits()),
             Op::Crop(c) => format!("rect({},{},{},{})", fmt(c.x), fmt(c.y), fmt(c.w), fmt(c.h)),
             Op::Straighten(v)
             | Op::Exposure(v)
@@ -1862,7 +2473,39 @@ impl Op {
             | Op::Shadows(v)
             | Op::ColorTemperature(v)
             | Op::Sharpen(v)
-            | Op::Sepia(v) => fmt(*v),
+            | Op::Sepia(v)
+            | Op::Warmify(v)
+            | Op::Pixelate(v)
+            | Op::Cinemascope(v)
+            | Op::Infrared(v)
+            | Op::HeatMap(v)
+            | Op::DuoTone(v)
+            | Op::PencilSketch(v)
+            | Op::Neon(v)
+            | Op::ComicBook(v)
+            | Op::Lomo(v)
+            | Op::Holga(v)
+            | Op::Hdr(v)
+            | Op::Orton(v)
+            | Op::Sixties(v)
+            | Op::CrossProcess(v)
+            | Op::Boost(v)
+            | Op::Soften(v)
+            | Op::FocalZoom(v)
+            | Op::Invert(v) => fmt(*v),
+            Op::Posterize(levels) => levels.to_string(),
+            Op::Vignette(v) => format!(
+                "vignette({},{},{},{},{})",
+                fmt(v.amount),
+                fmt(v.size),
+                v.color[0],
+                v.color[1],
+                v.color[2]
+            ),
+            Op::Border(f) => f.serialize("border"),
+            Op::Polaroid(f) => f.serialize("polaroid"),
+            Op::DropShadow(f) => f.serialize("dropshadow"),
+            Op::MuseumMatte(f) => f.serialize("museummatte"),
             Op::RedEye(v) => {
                 let mut text = format!("redeye({}", fmt(v.strength));
                 for r in v.regions() {
@@ -1967,6 +2610,15 @@ impl Op {
                     .parse()
                     .map_err(|_| EditError::Parse(value.to_string()))?;
                 Op::Rotate(Rotate::from_quarter_turns(n))
+            }
+            OpKind::Flip => {
+                let n = parse_wrapped(value, "flipped")
+                    .ok_or_else(|| EditError::Parse(value.to_string()))?;
+                let n: i64 = n
+                    .trim()
+                    .parse()
+                    .map_err(|_| EditError::Parse(value.to_string()))?;
+                Op::Flip(Flip::from_bits(n))
             }
             OpKind::Crop => {
                 let inner = parse_wrapped(value, "rect")
@@ -2116,6 +2768,37 @@ impl Op {
                     split: floats[3],
                 })
             }
+            OpKind::Posterize => Op::Posterize(
+                value
+                    .trim()
+                    .parse::<u8>()
+                    .map_err(|_| EditError::Parse(value.to_string()))?,
+            ),
+            OpKind::Vignette => {
+                let inner = parse_wrapped(value, "vignette")
+                    .ok_or_else(|| EditError::Parse(value.to_string()))?;
+                let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+                if parts.len() != 5 {
+                    return Err(EditError::Parse(value.to_string()));
+                }
+                let float = |part: &str| {
+                    part.parse::<f32>()
+                        .map_err(|_| EditError::Parse(value.to_string()))
+                };
+                Op::Vignette(Vignette {
+                    amount: float(parts[0])?,
+                    size: float(parts[1])?,
+                    color: [
+                        parse_u8(parts[2], value)?,
+                        parse_u8(parts[3], value)?,
+                        parse_u8(parts[4], value)?,
+                    ],
+                })
+            }
+            OpKind::Border => Op::Border(Frame::parse(value, "border")?),
+            OpKind::Polaroid => Op::Polaroid(Frame::parse(value, "polaroid")?),
+            OpKind::DropShadow => Op::DropShadow(Frame::parse(value, "dropshadow")?),
+            OpKind::MuseumMatte => Op::MuseumMatte(Frame::parse(value, "museummatte")?),
             OpKind::FilmGrain => {
                 let inner = parse_wrapped(value, "grain")
                     .ok_or_else(|| EditError::Parse(value.to_string()))?;
@@ -2150,13 +2833,39 @@ impl Op {
                     OpKind::ColorTemperature => Op::ColorTemperature(v),
                     OpKind::Sharpen => Op::Sharpen(v),
                     OpKind::Sepia => Op::Sepia(v),
+                    OpKind::Warmify => Op::Warmify(v),
+                    OpKind::Pixelate => Op::Pixelate(v),
+                    OpKind::Invert => Op::Invert(v),
+                    OpKind::Cinemascope => Op::Cinemascope(v),
+                    OpKind::Infrared => Op::Infrared(v),
+                    OpKind::HeatMap => Op::HeatMap(v),
+                    OpKind::DuoTone => Op::DuoTone(v),
+                    OpKind::PencilSketch => Op::PencilSketch(v),
+                    OpKind::Neon => Op::Neon(v),
+                    OpKind::ComicBook => Op::ComicBook(v),
+                    OpKind::Lomo => Op::Lomo(v),
+                    OpKind::Holga => Op::Holga(v),
+                    OpKind::Hdr => Op::Hdr(v),
+                    OpKind::Orton => Op::Orton(v),
+                    OpKind::Sixties => Op::Sixties(v),
+                    OpKind::CrossProcess => Op::CrossProcess(v),
+                    OpKind::Boost => Op::Boost(v),
+                    OpKind::Soften => Op::Soften(v),
+                    OpKind::FocalZoom => Op::FocalZoom(v),
                     OpKind::Rotate
+                    | OpKind::Flip
                     | OpKind::Crop
                     | OpKind::RedEye
                     | OpKind::Retouch
                     | OpKind::Levels
                     | OpKind::NeutralBalance
                     | OpKind::Tint
+                    | OpKind::Posterize
+                    | OpKind::Vignette
+                    | OpKind::Border
+                    | OpKind::Polaroid
+                    | OpKind::DropShadow
+                    | OpKind::MuseumMatte
                     | OpKind::FilteredBw
                     | OpKind::FocalBw
                     | OpKind::GraduatedTint
@@ -2168,6 +2877,89 @@ impl Op {
             }
         };
         op.validate()
+    }
+}
+
+impl Frame {
+    fn serialize(&self, name: &str) -> String {
+        format!(
+            "{name}({},{},{},{},{},{},{},{},{})",
+            fmt(self.width),
+            fmt(self.inner),
+            fmt(self.angle),
+            self.color[0],
+            self.color[1],
+            self.color[2],
+            self.color2[0],
+            self.color2[1],
+            self.color2[2]
+        )
+    }
+
+    fn parse(value: &str, name: &str) -> Result<Self> {
+        let inner =
+            parse_wrapped(value, name).ok_or_else(|| EditError::Parse(value.to_string()))?;
+        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+        if parts.len() != 9 {
+            return Err(EditError::Parse(value.to_string()));
+        }
+        let float = |part: &str| {
+            part.parse::<f32>()
+                .map_err(|_| EditError::Parse(value.to_string()))
+        };
+        Ok(Frame {
+            width: float(parts[0])?,
+            inner: float(parts[1])?,
+            angle: float(parts[2])?,
+            color: [
+                parse_u8(parts[3], value)?,
+                parse_u8(parts[4], value)?,
+                parse_u8(parts[5], value)?,
+            ],
+            color2: [
+                parse_u8(parts[6], value)?,
+                parse_u8(parts[7], value)?,
+                parse_u8(parts[8], value)?,
+            ],
+        })
+    }
+}
+
+impl Op {
+    /// The frame layout of a frame effect on a `width` by `height` canvas, or
+    /// `None` for any other op. The one description the byte, float and tiled
+    /// renderers draw from.
+    pub fn frame_layout(&self, width: u32, height: u32) -> Option<fotella_image::FrameLayout> {
+        use fotella_image::{FrameKind, FrameLayout, FrameParams};
+        let (kind, params) = match self {
+            Op::Border(f) => (FrameKind::Border, *f),
+            Op::Polaroid(f) => (FrameKind::Polaroid, *f),
+            Op::DropShadow(f) => (FrameKind::DropShadow, *f),
+            Op::MuseumMatte(f) => (FrameKind::MuseumMatte, *f),
+            Op::Cinemascope(amount) => (
+                FrameKind::Cinemascope,
+                Frame {
+                    width: *amount,
+                    inner: 0.0,
+                    angle: 0.0,
+                    color: [0; 3],
+                    color2: [0; 3],
+                },
+            ),
+            _ => return None,
+        };
+        Some(FrameLayout::new(
+            kind,
+            FrameParams {
+                width: params.width,
+                inner: params.inner,
+                angle: params.angle,
+                color: params.color,
+                color2: params.color2,
+            },
+            width as usize,
+            height as usize,
+        ))
     }
 }
 

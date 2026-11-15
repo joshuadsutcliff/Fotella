@@ -1811,7 +1811,10 @@ mod tests {
                 ),
             ),
             ("imagedata_parent.pmp", words(&[NONE, 0, 0, 0, NONE, 4])),
-            ("imagedata_fileflags.pmp", words(&[0, PICASA_STAR_FLAG, 0, 0, 0, 2])),
+            (
+                "imagedata_fileflags.pmp",
+                words(&[0, PICASA_STAR_FLAG, 0, 0, 0, 2]),
+            ),
             (
                 "imagedata_caption.pmp",
                 strings(PmpTypeTag::String, &["", "Beach", "", "Other"]),
@@ -1820,7 +1823,10 @@ mod tests {
                 "imagedata_tags.pmp",
                 strings(PmpTypeTag::PooledString, &["", "sun, sea", "", "sea,sky"]),
             ),
-            ("imagedata_aliasparents.pmp", words(&[NONE, 0, NONE, 1, NONE, 7])),
+            (
+                "imagedata_aliasparents.pmp",
+                words(&[NONE, 0, NONE, 1, NONE, 7]),
+            ),
             ("imagedata_facerect.pmp", longs(&[0, 0x1234, 0, 0x5678])),
             (
                 "albumdata_name.pmp",
@@ -1876,7 +1882,10 @@ mod tests {
         assert_eq!(entries.len(), 3);
         assert_eq!(entries[1].name, "x.jpg");
         assert_eq!(entries[1].parent, 0);
-        assert!(read_thumbindex(&bytes[..bytes.len() - 2]).is_err(), "truncated");
+        assert!(
+            read_thumbindex(&bytes[..bytes.len() - 2]).is_err(),
+            "truncated"
+        );
         assert!(read_thumbindex(&[0; 8]).is_err(), "wrong magic");
 
         let dir = std::env::temp_dir().join(format!("fotella_legacy_ti_{}", std::process::id()));

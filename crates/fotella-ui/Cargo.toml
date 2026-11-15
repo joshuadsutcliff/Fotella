@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# The Export dialog's options (File > Export Picture to Folder) and the
+# increment 9 acceptance test's export job.
+fotella-export = { path = "../fotella-export" }
 # Adopted toolkit, gated by the grid spike. Held to the 0.14 minor because
 # iced breaks API between minors; Cargo.lock resolves 0.14.0.
 iced = { version = "0.14", features = ["image", "advanced"] }
@@ -51,6 +54,3 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_UI_S
 # enters the library's dependency graph. Held to 0.37; resolves 0.37.0.
 eframe = "0.37"
 egui = "0.37"
-# The increment 9 acceptance test's export job names its format and
-# metadata policy. Already in the graph through fotella-edit.
-fotella-export = { path = "../fotella-export" }

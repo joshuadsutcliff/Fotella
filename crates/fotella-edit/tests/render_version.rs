@@ -73,6 +73,9 @@ fn retouch_op() -> Op {
             heal([45.0 / 64.0, 17.0 / 48.0], [20.0 / 64.0, 17.0 / 48.0]),
             heal([43.0 / 64.0, 15.0 / 48.0], [20.0 / 64.0, 30.0 / 48.0]),
         ])
+        .unwrap()
+        // The goldens were written by version 1 records and must keep rendering.
+        .with_render_version(1)
         .unwrap(),
     )
 }
@@ -309,20 +312,20 @@ fn unknown_future_render_version_is_refused() {
         value: value.to_string(),
     };
     let future = LosslessIni::parse(&sidecar(
-        "schema_version=4\nrender_version=4\nexposure=0.5\n",
+        "schema_version=6\nrender_version=6\nexposure=0.5\n",
     ));
     assert_eq!(
         read_stack(&future, FILE),
-        Err(unsupported("schema_version", "4"))
+        Err(unsupported("schema_version", "6"))
     );
     assert_eq!(
         read_record(&future, FILE),
-        Err(unsupported("schema_version", "4"))
+        Err(unsupported("schema_version", "6"))
     );
-    let render_only = LosslessIni::parse(&sidecar("schema_version=3\nrender_version=4\n"));
+    let render_only = LosslessIni::parse(&sidecar("schema_version=3\nrender_version=6\n"));
     assert_eq!(
         read_record(&render_only, FILE),
-        Err(unsupported("render_version", "4"))
+        Err(unsupported("render_version", "6"))
     );
     let junk = LosslessIni::parse(&sidecar("schema_version=1\nrender_version=two\n"));
     assert_eq!(

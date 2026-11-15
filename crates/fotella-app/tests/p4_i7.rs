@@ -202,6 +202,64 @@ fn only_the_dwell_advances_and_pause_stops_it() {
     assert_eq!(h.slideshow_path(), Some(photos[1].clone()));
 }
 
+/// E16: Loop on (the default) wraps from the last photo to the first. Off,
+/// the dwell on the last photo ends the show, and a step key stops at the
+/// end. The L key flips it, and the choice is the remembered one.
+#[test]
+fn loop_wraps_and_no_loop_ends_at_the_last_photo() {
+    let _x = exclusive();
+    let dir = tempdir("loop");
+    let photos = pngs(&dir, 3);
+    let mut h = show(&photos);
+    assert!(h.slideshow_loop(), "looping is the default");
+    h.slideshow_tick(Duration::from_secs(3));
+    h.slideshow_tick(Duration::from_secs(3));
+    assert_eq!(h.slideshow_path(), Some(photos[2].clone()));
+    h.slideshow_tick(Duration::from_secs(3));
+    assert_eq!(
+        h.slideshow_path(),
+        Some(photos[0].clone()),
+        "wrapped to the first"
+    );
+
+    // L turns Loop off in the running show; at the last photo it stops.
+    h.key_char("l");
+    assert!(!h.slideshow_loop());
+    h.key(Named::ArrowLeft);
+    h.slideshow_settle();
+    assert_eq!(h.slideshow_path(), Some(photos[0].clone()), "no wrap back");
+    h.key(Named::ArrowRight);
+    h.slideshow_settle();
+    h.key(Named::ArrowRight);
+    h.slideshow_settle();
+    assert_eq!(h.slideshow_path(), Some(photos[2].clone()));
+    h.key(Named::ArrowRight);
+    h.slideshow_settle();
+    assert_eq!(
+        h.slideshow_path(),
+        Some(photos[2].clone()),
+        "no wrap forward"
+    );
+    assert!(h.slideshow_active());
+    h.slideshow_tick(Duration::from_secs(3));
+    assert!(
+        !h.slideshow_active(),
+        "the dwell on the last photo ended the show"
+    );
+
+    // A new show starts with the remembered choice, and On wraps again.
+    h.menu_press("Slideshow");
+    assert!(h.slideshow_active());
+    h.set_slideshow_loop(true);
+    h.key(Named::ArrowLeft);
+    h.slideshow_settle();
+    assert_eq!(
+        h.slideshow_path(),
+        Some(photos[2].clone()),
+        "left wraps with Loop on"
+    );
+}
+
 #[test]
 fn the_real_frame_path_runs_the_same_advance_without_jumping() {
     let _x = exclusive();

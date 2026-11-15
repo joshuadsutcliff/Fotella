@@ -17,12 +17,7 @@ mod render_order {
         let mut rgba = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
         for y in 0..HEIGHT {
             for x in 0..WIDTH {
-                rgba.extend_from_slice(&[
-                    (x * 2) as u8,
-                    (y * 2) as u8,
-                    ((x + y) % 256) as u8,
-                    255,
-                ]);
+                rgba.extend_from_slice(&[(x * 2) as u8, (y * 2) as u8, ((x + y) % 256) as u8, 255]);
             }
         }
         rgba
@@ -74,7 +69,10 @@ mod render_order {
         );
         assert_eq!((width, height), (V1_BOTH_OPS_W, V1_BOTH_OPS_H));
         assert_eq!(fnv(&rgba), V1_BOTH_OPS_FNV, "the version 1 render changed");
-        assert_eq!(rgba[3], 0, "version 1 still leaves straighten's corner bare");
+        assert_eq!(
+            rgba[3], 0,
+            "version 1 still leaves straighten's corner bare"
+        );
     }
 
     #[test]
@@ -95,8 +93,14 @@ mod render_order {
                 h: 0.7,
             }))
             .unwrap();
-        let image = match render(&StackRecord::V3(stack), WIDTH, HEIGHT, &fixture(), SOURCE_ID)
-            .unwrap()
+        let image = match render(
+            &StackRecord::V3(stack),
+            WIDTH,
+            HEIGHT,
+            &fixture(),
+            SOURCE_ID,
+        )
+        .unwrap()
         {
             Rendered::Float(image) => image,
             Rendered::Byte { .. } => panic!("a version 3 record renders float"),
@@ -116,11 +120,23 @@ mod render_order {
         let straightened = EditStack::from_ops([Op::Straighten(8.0)]).unwrap();
         // Only the second geometry op of the pair asks for the move.
         assert!(combines_straighten_and_crop(&cropped, &Op::Straighten(8.0)));
-        assert!(combines_straighten_and_crop(&straightened, &Op::Crop(crop())));
-        assert!(!combines_straighten_and_crop(&cropped, &Op::Straighten(0.0)));
-        assert!(!combines_straighten_and_crop(&straightened, &Op::Crop(CropRect::FULL)));
+        assert!(combines_straighten_and_crop(
+            &straightened,
+            &Op::Crop(crop())
+        ));
+        assert!(!combines_straighten_and_crop(
+            &cropped,
+            &Op::Straighten(0.0)
+        ));
+        assert!(!combines_straighten_and_crop(
+            &straightened,
+            &Op::Crop(CropRect::FULL)
+        ));
         assert!(!combines_straighten_and_crop(&cropped, &Op::Exposure(0.5)));
-        assert!(!combines_straighten_and_crop(&EditStack::new(), &Op::Straighten(8.0)));
+        assert!(!combines_straighten_and_crop(
+            &EditStack::new(),
+            &Op::Straighten(8.0)
+        ));
 
         let StackRecord::V3(mut v3) = promote_v1_to_final_crop(&cropped, WIDTH, HEIGHT).unwrap()
         else {
@@ -130,7 +146,10 @@ mod render_order {
         // keeps its rectangle too.
         assert_eq!(v3.get(OpKind::Exposure), Some(Op::Exposure(0.25)));
         assert_eq!(v3.get(OpKind::Crop), Some(Op::Crop(crop())));
-        assert!(v3.journal_is_empty(), "version 3 history starts at the move");
+        assert!(
+            v3.journal_is_empty(),
+            "version 3 history starts at the move"
+        );
         v3.set(Op::Straighten(8.0)).unwrap();
         // Once on version 3, a further edit asks for no second move: the
         // check is for version 1 stacks only, and the record stays version 3.

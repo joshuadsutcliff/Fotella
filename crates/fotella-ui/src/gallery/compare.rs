@@ -2,7 +2,7 @@
 //! Before record, and how a pane is drawn.
 //!
 //! Before is the live record with every non-geometry op removed. It keeps
-//! Rotate, Crop and Straighten and stays in the record's render version, so
+//! Rotate, Flip, Crop and Straighten and stays in the record's render version, so
 //! Before and After have one frame, and one normalised centre names one photo
 //! point in both. Both panes are laid out by the lightbox's one `Viewport`, each
 //! in half the stage's room, so a pan or zoom from either moves both.
@@ -50,7 +50,10 @@ pub enum PaneRole {
 
 /// The ops a Before frame keeps: the ones that decide the frame.
 fn is_geometry(kind: OpKind) -> bool {
-    matches!(kind, OpKind::Rotate | OpKind::Crop | OpKind::Straighten)
+    matches!(
+        kind,
+        OpKind::Rotate | OpKind::Flip | OpKind::Crop | OpKind::Straighten
+    )
 }
 
 fn geometry_of(ops: Vec<Op>) -> impl Iterator<Item = Op> {

@@ -30,7 +30,13 @@ fn patch(target: [f32; 2], source: [f32; 2], radius: f32) -> Patch {
 }
 
 fn retouch(patches: &[Patch]) -> Op {
-    Op::Retouch(RetouchStack::from_patches(patches.to_vec()).unwrap())
+    // These tests pin the version 1 maths; version 2 is in retouch_v2.rs.
+    Op::Retouch(
+        RetouchStack::from_patches(patches.to_vec())
+            .unwrap()
+            .with_render_version(1)
+            .unwrap(),
+    )
 }
 
 fn stack(ops: impl IntoIterator<Item = Op>) -> EditStack {
@@ -117,7 +123,7 @@ fn retouch_record_round_trips_byte_exact() {
 fn retouch_record_is_strict() {
     let good = "0.5,0.5,0.6,0.5,0.05,0.5,1";
     for bad in [
-        format!("retouch(2;{good})"),
+        format!("retouch(3;{good})"),
         format!("retouch({good})"),
         "retouch(1;0.5,0.5,0.6,0.5,0.05,0.5)".to_string(),
         "retouch(1;0.5,0.5,0.6,0.5,0.05,0.5,1,1)".to_string(),
@@ -149,10 +155,10 @@ fn retouch_record_is_strict() {
 #[test]
 fn retouch_order_is_after_redeye_before_levels() {
     let pos = |k| OpKind::ALL.iter().position(|x| *x == k).unwrap();
-    assert_eq!(OpKind::ALL.len(), 25);
+    assert_eq!(OpKind::ALL.len(), 51);
     assert_eq!(pos(OpKind::Retouch), pos(OpKind::RedEye) + 1);
     assert_eq!(pos(OpKind::Levels), pos(OpKind::Retouch) + 1);
-    assert_eq!(pos(OpKind::Retouch), 4);
+    assert_eq!(pos(OpKind::Retouch), 5);
     assert_eq!(OpKind::from_key("retouch"), Some(OpKind::Retouch));
     assert_eq!(OpKind::Retouch.color_model(), None);
     assert_eq!(OpKind::Retouch.bounds(), None);

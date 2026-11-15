@@ -61,6 +61,12 @@ pub(super) struct Slideshow<T> {
     paused: bool,
     fade_total: Duration,
     fade_left: Duration,
+    /// Wrap from the last slide to the first (and the first to the last on a
+    /// step back). Off: the dwell ends the show after the last slide, and a
+    /// step key stops at either end.
+    looping: bool,
+    /// The dwell ran out on the last slide of a show that does not loop.
+    ended: bool,
 }
 
 impl<T> Slideshow<T> {
@@ -85,7 +91,35 @@ impl<T> Slideshow<T> {
             paused: false,
             fade_total: Duration::ZERO,
             fade_left: Duration::ZERO,
+            looping: true,
+            ended: false,
         }
+    }
+
+    /// Choose whether the show wraps. A slide aimed at across the end is
+    /// dropped when looping goes off, and the one past the end is aimed at
+    /// when it goes on.
+    pub(super) fn set_loop(&mut self, on: bool) {
+        if self.looping == on {
+            return;
+        }
+        self.looping = on;
+        self.ended = false;
+        if self.showing.is_some() {
+            let forward = self.target.as_ref().is_none_or(|t| t.forward);
+            let now = self.target.as_ref().is_some_and(|t| t.now);
+            self.aim(self.at, forward, now);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn looping(&self) -> bool {
+        self.looping
+    }
+
+    /// A show that does not loop has shown its last slide for the dwell.
+    pub(super) fn ended(&self) -> bool {
+        self.ended
     }
 
     /// Advance the show by `dt`. Only the dwell moves to the next slide, at
@@ -118,8 +152,12 @@ impl<T> Slideshow<T> {
         if self.target.as_ref().is_some_and(|t| t.image.is_some()) {
             self.land();
         } else if self.target.is_none() {
-            // One photo left to show: nothing to move to.
+            // Nothing to move to: the only photo left, or the end of a show
+            // that does not loop.
             self.elapsed = Duration::ZERO;
+            if !self.looping {
+                self.ended = true;
+            }
         }
     }
 
@@ -152,15 +190,24 @@ impl<T> Slideshow<T> {
     /// Aim at the nearest slide from `from` that has not failed. Aiming at the
     /// slide already showing means there is nothing to move to.
     fn aim(&mut self, from: usize, forward: bool, now: bool) {
-        let next = (1..=self.len)
-            .map(|k| {
-                if forward {
-                    (from + k) % self.len
-                } else {
-                    (from + self.len - k % self.len) % self.len
-                }
-            })
-            .find(|&p| !self.failed[p]);
+        // A show with nothing on screen yet may wrap, so a start in the
+        // middle whose later slides fail still finds the earlier ones.
+        let candidates: Vec<usize> = if self.looping || self.showing.is_none() {
+            (1..=self.len)
+                .map(|k| {
+                    if forward {
+                        (from + k) % self.len
+                    } else {
+                        (from + self.len - k % self.len) % self.len
+                    }
+                })
+                .collect()
+        } else if forward {
+            (from + 1..self.len).collect()
+        } else {
+            (0..from).rev().collect()
+        };
+        let next = candidates.into_iter().find(|&p| !self.failed[p]);
         self.target = next
             .filter(|&p| p != self.at || self.showing.is_none())
             .map(|pos| Target {
@@ -217,7 +264,8 @@ impl<T> Slideshow<T> {
         Some(pos)
     }
 
-    /// A step key: move one slide now, from the showing slide, wrapping.
+    /// A step key: move one slide now, from the showing slide, wrapping when
+    /// the show loops.
     pub(super) fn step(&mut self, forward: bool) {
         self.elapsed = Duration::ZERO;
         self.waited = Duration::ZERO;
@@ -230,6 +278,11 @@ impl<T> Slideshow<T> {
             self.land();
         } else {
             self.aim(self.at, forward, true);
+            // A step past either end of a show that does not loop stays put,
+            // and the show goes on towards its end.
+            if self.target.is_none() && !self.looping && self.showing.is_some() {
+                self.aim(self.at, true, false);
+            }
         }
     }
 
@@ -388,8 +441,10 @@ impl Gallery {
             return Task::none();
         }
         let (sender, results) = mpsc::channel();
+        let mut show = Slideshow::new(order.len(), start);
+        show.set_loop(self.slideshow_prefs.loop_show);
         self.slideshow = Some(SlideRun {
-            show: Slideshow::new(order.len(), start),
+            show,
             order,
             results,
             sender,
@@ -419,6 +474,7 @@ impl Gallery {
             });
         }
         let exhausted = run.show.exhausted();
+        let ended = run.show.ended();
         let notes: Vec<String> = failures
             .iter()
             .map(|(pos, why)| {
@@ -431,6 +487,11 @@ impl Gallery {
             .collect();
         for note in notes {
             self.say(note);
+        }
+        if ended && !exhausted {
+            self.slideshow = None;
+            self.say("The slideshow ended".into());
+            return;
         }
         if exhausted {
             self.slideshow = None;
@@ -459,6 +520,27 @@ impl Gallery {
         self.slideshow_tick(dt);
     }
 
+    /// Keep the Loop choice in memory, apply it to a running show and, except
+    /// in a scripted or smoke run, save it to the settings file now.
+    pub(super) fn remember_slideshow_loop(&mut self, on: bool) {
+        self.slideshow_prefs = fotella_core::SlideshowPrefs { loop_show: on };
+        if let Some(run) = self.slideshow.as_mut() {
+            run.show.set_loop(on);
+        }
+        self.slideshow_pump();
+        if self.config.smoke || !self.config.edit_script.is_empty() {
+            return;
+        }
+        if let Some(path) = &self.config.prefs_path {
+            if let Err(e) = crate::prefs::save_slideshow_prefs(path, &self.slideshow_prefs) {
+                eprintln!(
+                    "slideshow: could not remember the loop choice in {}: {e}",
+                    path.display()
+                );
+            }
+        }
+    }
+
     pub(super) fn slideshow_wants_frames(&self) -> bool {
         self.slideshow
             .as_ref()
@@ -473,6 +555,12 @@ impl Gallery {
                 Some(message) => self.update(message),
                 None => Task::none(),
             };
+        }
+        if matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("l")) {
+            let on = !self.slideshow_prefs.loop_show;
+            let task = self.update(Message::SlideshowLoop(on));
+            self.say(format!("Slideshow loop {}", if on { "on" } else { "off" }));
+            return task;
         }
         let Key::Named(named) = key else {
             return Task::none();
@@ -577,6 +665,96 @@ mod tests {
         s.tick(DWELL_DEFAULT);
         assert_eq!((s.at(), s.request()), (0, None));
         assert!(!s.exhausted());
+    }
+
+    /// Load whatever the show asks for until it asks for nothing.
+    fn load_all(s: &mut Slideshow<usize>) {
+        while let Some(p) = s.request() {
+            s.deliver(p, Ok(p));
+        }
+    }
+
+    /// Land on slide `n` of a show of `len`, stepping forward.
+    fn at_slide(len: usize, n: usize, looping: bool) -> Slideshow<usize> {
+        let mut s = started(len);
+        s.set_loop(looping);
+        for _ in 0..n {
+            load_all(&mut s);
+            s.step(true);
+            load_all(&mut s);
+        }
+        assert_eq!(s.at(), n);
+        s
+    }
+
+    /// E16: with Loop on, the next slide after the last is the first, by the
+    /// dwell and by the step key, and a step back from the first goes to the
+    /// last. (Today's behaviour, kept as the default.)
+    #[test]
+    fn loop_on_wraps_from_the_last_slide_to_the_first() {
+        assert!(started(3).looping(), "looping is the default");
+        let mut s = at_slide(3, 2, true);
+        load_all(&mut s);
+        s.tick(DWELL_DEFAULT);
+        assert_eq!(s.at(), 0, "the dwell wrapped");
+        assert!(!s.ended());
+        let mut s = at_slide(3, 2, true);
+        load_all(&mut s);
+        s.step(true);
+        load_all(&mut s);
+        assert_eq!(s.at(), 0, "the step key wrapped");
+        let mut s = at_slide(3, 0, true);
+        s.step(false);
+        load_all(&mut s);
+        assert_eq!(s.at(), 2, "a step back wrapped");
+    }
+
+    /// E16: with Loop off, the dwell on the last slide ends the show, and a
+    /// step key stops at either end.
+    #[test]
+    fn loop_off_ends_at_the_last_slide_and_steps_stop_at_the_ends() {
+        let mut s = at_slide(3, 2, false);
+        load_all(&mut s);
+        assert_eq!(s.request(), None, "nothing is fetched past the end");
+        s.step(true);
+        load_all(&mut s);
+        assert_eq!(s.at(), 2, "a step forward stays on the last slide");
+        assert!(!s.ended());
+        s.tick(DWELL_DEFAULT - Duration::from_millis(1));
+        assert!(!s.ended(), "the last slide still has its dwell");
+        s.tick(Duration::from_millis(1));
+        assert!(s.ended(), "the dwell ended the show");
+        assert_eq!(s.at(), 2);
+
+        let mut s = at_slide(3, 0, false);
+        s.step(false);
+        load_all(&mut s);
+        assert_eq!(s.at(), 0, "a step back stays on the first slide");
+        s.tick(DWELL_DEFAULT);
+        load_all(&mut s);
+        assert_eq!(
+            s.at(),
+            1,
+            "the show still moves forward after a refused step"
+        );
+        assert!(!s.ended());
+    }
+
+    /// E16: turning Loop on at the end of a running show gives it a slide to
+    /// go to, and turning it off drops the wrap.
+    #[test]
+    fn changing_loop_in_a_running_show_re_aims() {
+        let mut s = at_slide(3, 2, false);
+        s.set_loop(true);
+        load_all(&mut s);
+        s.tick(DWELL_DEFAULT);
+        assert_eq!(s.at(), 0);
+        let mut s = at_slide(3, 2, true);
+        load_all(&mut s);
+        s.set_loop(false);
+        assert_eq!(s.request(), None, "the wrap target is gone");
+        s.tick(DWELL_DEFAULT);
+        assert!(s.ended());
     }
 
     #[test]

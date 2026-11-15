@@ -59,7 +59,7 @@ pub enum Tile {
 /// Source of cell contents. Called only for visible items, at draw time.
 pub trait CellSource {
     fn cell(&self, index: usize) -> Tile;
-    fn caption(&self, index: usize) -> &str;
+    fn caption(&self, index: usize) -> String;
     /// Draw this cell's STRIP badge: its export will drop the metadata.
     fn marked(&self, _index: usize) -> bool {
         false
@@ -405,8 +405,8 @@ impl<P> Default for State<P> {
 }
 
 struct CaptionCache<P> {
-    /// item -> (caption text, size, shaped paragraph, frame last drawn)
-    entries: HashMap<usize, (String, f32, P, u64)>,
+    /// item -> (caption text, size, cell width, shaped paragraph, frame last drawn)
+    entries: HashMap<usize, (String, f32, f32, P, u64)>,
     frame: u64,
 }
 
@@ -420,17 +420,20 @@ impl<P> Default for CaptionCache<P> {
 }
 
 impl<P: text::Paragraph> CaptionCache<P> {
-    fn get(&mut self, index: usize, caption: &str, px: f32, font: P::Font) -> &P {
+    /// The paragraph for `caption` at `px`, cut with an ellipsis to `width`
+    /// by the shaped text's own measure.
+    fn get(&mut self, index: usize, caption: &str, px: f32, width: f32, font: P::Font) -> &P {
         let frame = self.frame;
+        let make = || fit(caption, px, width, font);
         let e = self
             .entries
             .entry(index)
-            .or_insert_with(|| (caption.to_owned(), px, shape(caption, px, font), 0));
-        if e.0 != caption || e.1 != px {
-            (e.0, e.1, e.2) = (caption.to_owned(), px, shape(caption, px, font));
+            .or_insert_with(|| (caption.to_owned(), px, width, make(), 0));
+        if e.0 != caption || e.1 != px || e.2 != width {
+            (e.0, e.1, e.2, e.3) = (caption.to_owned(), px, width, make());
         }
-        e.3 = frame;
-        &e.2
+        e.4 = frame;
+        &e.3
     }
 
     /// Drop captions not drawn for a while, once the cache is well past what
@@ -438,10 +441,23 @@ impl<P: text::Paragraph> CaptionCache<P> {
     fn end_frame(&mut self, drawn: usize) {
         if self.entries.len() > (drawn * 4).max(1024) {
             let keep_after = self.frame.saturating_sub(2);
-            self.entries.retain(|_, e| e.3 >= keep_after);
+            self.entries.retain(|_, e| e.4 >= keep_after);
         }
         self.frame += 1;
     }
+}
+
+/// `caption` shaped, and when it is wider than `width` cut with an ellipsis
+/// to fit, measuring each candidate by its shaped width.
+fn fit<P: text::Paragraph>(caption: &str, px: f32, width: f32, font: P::Font) -> P {
+    let whole = shape::<P>(caption, px, font);
+    if whole.min_bounds().width <= width {
+        return whole;
+    }
+    let cut = crate::caption::ellipsize(caption, width, |t| {
+        shape::<P>(t, px, font).min_bounds().width
+    });
+    shape(&cut, px, font)
 }
 
 /// Shape a caption once, left aligned and unbounded, so the same paragraph
@@ -858,7 +874,7 @@ where
             }
             if self.captions && g.caption > 0.0 {
                 let px = st.small.min(g.caption);
-                let p = captions.get(i, self.source.caption(i), px, font);
+                let p = captions.get(i, &self.source.caption(i), px, g.cell, font);
                 let w = p.min_bounds().width;
                 renderer.fill_paragraph(
                     p,

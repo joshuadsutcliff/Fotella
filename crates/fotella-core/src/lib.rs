@@ -21,10 +21,11 @@ pub use memory::{
     MIB, THUMBNAIL_SHARE_DIVISOR,
 };
 pub use performance::{
-    default_path, load, resolve_backend, try_load, BackendSelection, ComputeBackend, MotionChoice,
+    default_path, load, resolve_backend, try_load, BackendSelection, CaptionMode, ComputeBackend,
+    EmailPrefs, ExportPrefs, ExportQualityType, FolderSort, FolderViewPrefs, MotionChoice,
     PerformanceSettings, PresentationSettings, SessionSettings, SessionView, Settings,
-    SettingsLoadError, ThemeChoice, WindowFrame, GPU_CHOICE_FACE, GPU_NOT_IN_BUILD_REASON,
-    GPU_UNAVAILABLE_REASON, USING_CPU,
+    SettingsLoadError, SlideshowPrefs, ThemeChoice, WindowFrame, GPU_CHOICE_FACE,
+    GPU_NOT_IN_BUILD_REASON, GPU_UNAVAILABLE_REASON, USING_CPU,
 };
 pub use platform_capability::{
     AdapterClass, Capability, CapabilityReport, CapabilityStatus, CiFields, GpuAdapter,

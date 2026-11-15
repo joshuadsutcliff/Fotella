@@ -132,6 +132,14 @@ pub enum ExportError {
         /// Actual byte count.
         actual: usize,
     },
+    /// An export option cannot be honoured by this writer, or is out of
+    /// range. Nothing was written.
+    OptionUnsupported {
+        /// The option's field name.
+        option: &'static str,
+        /// Why.
+        reason: &'static str,
+    },
     /// The destination already exists and was left untouched.
     DestinationExists {
         /// Path that export refused to replace.
@@ -269,6 +277,9 @@ impl fmt::Display for ExportError {
                     "RGBA buffer length for {width}x{height} exceeds the supported size; got {actual} bytes"
                 ),
             },
+            Self::OptionUnsupported { option, reason } => {
+                write!(f, "export option {option}: {reason}")
+            }
             Self::DestinationExists { path } => {
                 write!(f, "export destination already exists: {}", path.display())
             }
@@ -333,6 +344,7 @@ impl Error for ExportError {
             Self::NoExclusiveRename { source, .. } => Some(source),
             Self::InvalidBufferLength { .. }
             | Self::DestinationExists { .. }
+            | Self::OptionUnsupported { .. }
             | Self::XmpRead { .. }
             | Self::XmpEncode { .. }
             | Self::IccRead { .. }
@@ -452,6 +464,172 @@ struct IccProfile {
     data: Vec<u8>,
 }
 
+/// The JPEG quality "Automatic" stands for. Picasa's own Automatic value is
+/// unknown (its quality type is a registry value, `FileExportQualityType`, and
+/// the number it maps to was never measured), so this is Fotella's long-standing
+/// fixed quality of 90, which is also what every export before the Export
+/// dialog used.
+pub const JPEG_QUALITY_AUTOMATIC: u8 = 90;
+
+/// A caller-supplied text painter: draw the string over an RGBA8 buffer of the
+/// given width and height, in place.
+pub type WatermarkPainter<'a> = dyn Fn(&mut [u8], u32, u32, &str) + 'a;
+
+/// What the Export dialog asks of one export. [`ExportOptions::default`] is
+/// the export of every release before the dialog: no resize, quality 90, no
+/// watermark.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExportOptions {
+    /// Scale so the longer edge is this many pixels, keeping the aspect
+    /// ratio. A photo whose long edge is already at or under it is never
+    /// scaled up and is written at its own size. `None` keeps the size.
+    pub resize_long_edge: Option<u32>,
+    /// JPEG quality, `1..=100`. PNG ignores it.
+    pub jpeg_quality: u8,
+    /// Text drawn bottom right, semi-transparent white over a dark shadow.
+    pub watermark: Option<String>,
+    /// Name the files `<folder>-001`, `<folder>-002` and so on, in the order
+    /// given, instead of keeping their names. See [`numbered_name`].
+    pub numbering: bool,
+    /// The folder under the export location that receives the files.
+    pub folder_name: String,
+}
+
+impl Default for ExportOptions {
+    fn default() -> Self {
+        ExportOptions {
+            resize_long_edge: None,
+            jpeg_quality: JPEG_QUALITY_AUTOMATIC,
+            watermark: None,
+            numbering: false,
+            folder_name: String::new(),
+        }
+    }
+}
+
+impl ExportOptions {
+    /// Whether these options leave the pixels and the encoding exactly as the
+    /// export without options writes them. Naming does not count.
+    pub fn is_pixel_default(&self) -> bool {
+        self.resize_long_edge.is_none()
+            && self.jpeg_quality == JPEG_QUALITY_AUTOMATIC
+            && self.watermark.is_none()
+    }
+
+    /// Refuse a quality outside `1..=100` and a zero long edge.
+    pub fn validate(&self) -> Result<(), ExportError> {
+        if !(1..=100).contains(&self.jpeg_quality) {
+            return Err(ExportError::OptionUnsupported {
+                option: "jpeg_quality",
+                reason: "must be 1 to 100",
+            });
+        }
+        if self.resize_long_edge == Some(0) {
+            return Err(ExportError::OptionUnsupported {
+                option: "resize_long_edge",
+                reason: "must be at least 1",
+            });
+        }
+        Ok(())
+    }
+
+    /// The streaming writers take quality only.
+    fn check_streamable(&self) -> Result<(), ExportError> {
+        self.validate()?;
+        if self.resize_long_edge.is_some() {
+            return Err(ExportError::OptionUnsupported {
+                option: "resize_long_edge",
+                reason: "the streaming writer cannot resize",
+            });
+        }
+        if self.watermark.is_some() {
+            return Err(ExportError::OptionUnsupported {
+                option: "watermark",
+                reason: "the streaming writer cannot draw text",
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The name of the `index`th file (1-based) of a numbered export:
+/// `<folder>-001.<ext>`. Three digits at least; a thousandth file prints
+/// `-1000`.
+pub fn numbered_name(folder: &str, index: usize, ext: &str) -> String {
+    format!("{}.{ext}", numbered_stem(folder, index))
+}
+
+/// [`numbered_name`] without the extension: `<folder>-001`.
+pub fn numbered_stem(folder: &str, index: usize) -> String {
+    format!("{folder}-{index:03}")
+}
+
+/// The size a `width` x `height` photo is written at under a long-edge
+/// target: scaled down to it with the aspect ratio kept, or unchanged when the
+/// long edge is already at or under it. Never larger than the source.
+pub fn resized_dimensions(width: u32, height: u32, long_edge: Option<u32>) -> (u32, u32) {
+    let Some(target) = long_edge else {
+        return (width, height);
+    };
+    let long = width.max(height);
+    if long <= target || long == 0 {
+        return (width, height);
+    }
+    let scale = |edge: u32| {
+        ((u64::from(edge) * u64::from(target) + u64::from(long) / 2) / u64::from(long)).max(1)
+            as u32
+    };
+    (scale(width), scale(height))
+}
+
+/// Everything the buffered writer does to the final sRGB pixels before the
+/// encoder sees them.
+struct Prep<'a> {
+    quality: u8,
+    resize_long_edge: Option<u32>,
+    watermark: Option<(&'a str, &'a WatermarkPainter<'a>)>,
+}
+
+impl Prep<'_> {
+    /// Pixels untouched, quality 90: the export before options.
+    const NONE: Prep<'static> = Prep {
+        quality: JPEG_QUALITY_AUTOMATIC,
+        resize_long_edge: None,
+        watermark: None,
+    };
+
+    fn write(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        format: ExportFormat,
+        path: &Path,
+        metadata: &Metadata,
+    ) -> Result<Durability, ExportError> {
+        let (w, h) = resized_dimensions(width, height, self.resize_long_edge);
+        let resized;
+        let (w, h, pixels) = if (w, h) == (width, height) {
+            (width, height, rgba)
+        } else {
+            // Lanczos3, the filter the thumbnail path uses.
+            let source = image::RgbaImage::from_raw(width, height, rgba.to_vec())
+                .expect("the buffer length was validated");
+            resized = image::imageops::resize(&source, w, h, image::imageops::FilterType::Lanczos3)
+                .into_raw();
+            (w, h, resized.as_slice())
+        };
+        match self.watermark.filter(|(text, _)| !text.is_empty()) {
+            None => write_encoded(w, h, pixels, format, path, metadata, self.quality),
+            Some((text, painter)) => {
+                let mut marked = pixels.to_vec();
+                painter(&mut marked, w, h, text);
+                write_encoded(w, h, &marked, format, path, metadata, self.quality)
+            }
+        }
+    }
+}
+
 /// The export profile. Year one has exactly one.
 fn output_profile() -> &'static Profile {
     Profile::builtin(BuiltinProfile::Srgb)
@@ -475,7 +653,15 @@ pub fn export_rgba(
     path: &Path,
 ) -> Result<ColourRecord, ExportError> {
     validate_buffer(width, height, rgba)?;
-    let durability = write_encoded(width, height, rgba, format, path, &Metadata::default())?;
+    let durability = write_encoded(
+        width,
+        height,
+        rgba,
+        format,
+        path,
+        &Metadata::default(),
+        JPEG_QUALITY_AUTOMATIC,
+    )?;
     Ok(ColourRecord {
         input_profile: None,
         source_space: SourceSpace::AssumedSrgb,
@@ -528,6 +714,61 @@ pub fn export_rgba_with_report(
     path: &Path,
     metadata: MetadataPolicy<'_>,
 ) -> Result<ColourRecord, ExportError> {
+    export_rgba_prepared(width, height, rgba, format, path, metadata, &Prep::NONE)
+}
+
+/// [`export_rgba_with_report`] with the resize, JPEG quality and watermark of
+/// `options`. Colour handling is identical: the pixels are converted into
+/// sRGB first, and only then resized and watermarked, so the watermark's
+/// white is white in the output and the resize runs on the output encoding.
+///
+/// `painter` draws the watermark text over an RGBA8 buffer. This crate cannot
+/// rasterise text (the font stack lives in `fotella-edit`, which depends on
+/// this crate), so the caller supplies it. `options.watermark` set with no
+/// painter is [`ExportError::OptionUnsupported`]; it is never dropped.
+/// `numbering` and `folder_name` are about naming, which the caller does with
+/// [`numbered_name`]; they do not change the bytes.
+///
+/// `options.jpeg_quality` applies to JPEG only; PNG is lossless and ignores it.
+#[allow(clippy::too_many_arguments)]
+pub fn export_rgba_with_options(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    format: ExportFormat,
+    path: &Path,
+    metadata: MetadataPolicy<'_>,
+    options: &ExportOptions,
+    painter: Option<&WatermarkPainter<'_>>,
+) -> Result<ColourRecord, ExportError> {
+    options.validate()?;
+    let watermark = match (options.watermark.as_deref(), painter) {
+        (None, _) => None,
+        (Some(text), Some(painter)) => Some((text, painter)),
+        (Some(_), None) => {
+            return Err(ExportError::OptionUnsupported {
+                option: "watermark",
+                reason: "no text painter was supplied",
+            })
+        }
+    };
+    let prep = Prep {
+        quality: options.jpeg_quality,
+        resize_long_edge: options.resize_long_edge,
+        watermark,
+    };
+    export_rgba_prepared(width, height, rgba, format, path, metadata, &prep)
+}
+
+fn export_rgba_prepared(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    format: ExportFormat,
+    path: &Path,
+    metadata: MetadataPolicy<'_>,
+    prep: &Prep<'_>,
+) -> Result<ColourRecord, ExportError> {
     validate_buffer(width, height, rgba)?;
     let source_path = metadata.source();
     let source_bytes = read_source(source_path)?;
@@ -546,7 +787,7 @@ pub fn export_rgba_with_report(
     let output = output_profile();
 
     let Some(source_profile) = source_profile else {
-        let durability = write_encoded(width, height, rgba, format, path, &descriptive)?;
+        let durability = prep.write(width, height, rgba, format, path, &descriptive)?;
         return Ok(ColourRecord {
             input_profile: None,
             source_space: SourceSpace::AssumedSrgb,
@@ -565,7 +806,7 @@ pub fn export_rgba_with_report(
     // A source that already embeds Fotella's exact output profile is already
     // in the output encoding; converting would only add rounding.
     if source_profile.icc_bytes() == output.icc_bytes() {
-        let durability = write_encoded(width, height, rgba, format, path, &descriptive)?;
+        let durability = prep.write(width, height, rgba, format, path, &descriptive)?;
         return Ok(record(false, durability));
     }
     let transform = Transform::new(&source_profile, output)
@@ -579,7 +820,7 @@ pub fn export_rgba_with_report(
         .convert_rgb(&rgb)
         .map_err(|source| ExportError::ColourConvert { source })?;
     let out = quantise(&converted, pixels.iter().map(|p| f32::from(p[3]) / 255.0));
-    let durability = write_encoded(width, height, &out, format, path, &descriptive)?;
+    let durability = prep.write(width, height, &out, format, path, &descriptive)?;
     Ok(record(true, durability))
 }
 
@@ -607,6 +848,52 @@ pub fn export_linear(
     metadata: MetadataPolicy<'_>,
     governor: &MemoryGovernor,
 ) -> Result<ColourRecord, ExportError> {
+    export_linear_at_quality(
+        image,
+        source,
+        format,
+        path,
+        metadata,
+        governor,
+        JPEG_QUALITY_AUTOMATIC,
+    )
+}
+
+/// [`export_linear`] with the JPEG quality of `options`. The streaming writer
+/// cannot resize or draw a watermark, so an `options` that asks for either is
+/// refused with [`ExportError::OptionUnsupported`] before anything is
+/// written; it is never ignored. `numbering` and `folder_name` are about
+/// naming, which this function does not do, and are ignored here.
+pub fn export_linear_with_options(
+    image: &LinearImage,
+    source: &SourceColour,
+    format: ExportFormat,
+    path: &Path,
+    metadata: MetadataPolicy<'_>,
+    governor: &MemoryGovernor,
+    options: &ExportOptions,
+) -> Result<ColourRecord, ExportError> {
+    options.check_streamable()?;
+    export_linear_at_quality(
+        image,
+        source,
+        format,
+        path,
+        metadata,
+        governor,
+        options.jpeg_quality,
+    )
+}
+
+fn export_linear_at_quality(
+    image: &LinearImage,
+    source: &SourceColour,
+    format: ExportFormat,
+    path: &Path,
+    metadata: MetadataPolicy<'_>,
+    governor: &MemoryGovernor,
+    quality: u8,
+) -> Result<ColourRecord, ExportError> {
     let (w, pixels) = (image.width() as usize, image.pixels());
     export_rows(
         image.width(),
@@ -621,6 +908,7 @@ pub fn export_linear(
         path,
         metadata,
         governor,
+        quality,
     )
 }
 
@@ -637,6 +925,49 @@ pub fn export_tiled(
     metadata: MetadataPolicy<'_>,
     governor: &MemoryGovernor,
 ) -> Result<ColourRecord, ExportError> {
+    export_tiled_at_quality(
+        image,
+        source,
+        format,
+        path,
+        metadata,
+        governor,
+        JPEG_QUALITY_AUTOMATIC,
+    )
+}
+
+/// [`export_tiled`] with the JPEG quality of `options`; see
+/// [`export_linear_with_options`] for what else it refuses.
+pub fn export_tiled_with_options(
+    image: &TiledImage,
+    source: &SourceColour,
+    format: ExportFormat,
+    path: &Path,
+    metadata: MetadataPolicy<'_>,
+    governor: &MemoryGovernor,
+    options: &ExportOptions,
+) -> Result<ColourRecord, ExportError> {
+    options.check_streamable()?;
+    export_tiled_at_quality(
+        image,
+        source,
+        format,
+        path,
+        metadata,
+        governor,
+        options.jpeg_quality,
+    )
+}
+
+fn export_tiled_at_quality(
+    image: &TiledImage,
+    source: &SourceColour,
+    format: ExportFormat,
+    path: &Path,
+    metadata: MetadataPolicy<'_>,
+    governor: &MemoryGovernor,
+    quality: u8,
+) -> Result<ColourRecord, ExportError> {
     export_rows(
         image.width(),
         image.height(),
@@ -646,6 +977,7 @@ pub fn export_tiled(
         path,
         metadata,
         governor,
+        quality,
     )
 }
 
@@ -799,6 +1131,7 @@ fn export_rows(
     path: &Path,
     metadata: MetadataPolicy<'_>,
     governor: &MemoryGovernor,
+    quality: u8,
 ) -> Result<ColourRecord, ExportError> {
     let mut metadata_lease = governor.try_acquire(
         MemoryKind::CpuScratch,
@@ -842,7 +1175,7 @@ fn export_rows(
         |w| match format {
             ExportFormat::Png => write_png_stream(w, width, height, &mut rows, &descriptive, path),
             ExportFormat::Jpeg => {
-                write_jpeg_stream(w, width, height, &mut rows, &descriptive, path)
+                write_jpeg_stream(w, width, height, &mut rows, &descriptive, path, quality)
             }
         },
         |r| match format {
@@ -1183,6 +1516,7 @@ fn write_jpeg_stream<W: Write>(
     rows: &mut RowConverter<'_>,
     metadata: &Metadata,
     path: &Path,
+    quality: u8,
 ) -> Result<(), ExportError> {
     let format = ExportFormat::Jpeg;
     // The buffered path spliced ICC, then IPTC, then XMP at offset 2, so the
@@ -1217,7 +1551,7 @@ fn write_jpeg_stream<W: Write>(
         }),
     };
     {
-        let mut encoder = JpegEncoder::new_with_quality(&mut writer, 90);
+        let mut encoder = JpegEncoder::new_with_quality(&mut writer, quality);
         if let Some(exif) = &metadata.exif {
             encoder
                 .set_exif_metadata(exif.clone())
@@ -1598,8 +1932,9 @@ fn write_encoded(
     format: ExportFormat,
     path: &Path,
     metadata: &Metadata,
+    quality: u8,
 ) -> Result<Durability, ExportError> {
-    let encoded = encode_rgba(width, height, rgba, format, metadata)?;
+    let encoded = encode_rgba(width, height, rgba, format, metadata, quality)?;
     // No public signature on the buffered path carries a governor, so it makes
     // a private one sized for the publisher's own scratch. That scratch is
     // therefore not counted against the process governor, as the encoded
@@ -2146,6 +2481,7 @@ fn encode_rgba(
     rgba: &[u8],
     format: ExportFormat,
     metadata: &Metadata,
+    quality: u8,
 ) -> Result<Vec<u8>, ExportError> {
     if format == ExportFormat::Png && !metadata.iptc.is_empty() {
         return Err(ExportError::IptcEncode {
@@ -2172,7 +2508,7 @@ fn encode_rgba(
                 .iter()
                 .flat_map(|pixel| pixel[..3].iter().copied())
                 .collect();
-            let mut encoder = JpegEncoder::new_with_quality(&mut encoded, 90);
+            let mut encoder = JpegEncoder::new_with_quality(&mut encoded, quality);
             if let Some(exif) = &metadata.exif {
                 encoder
                     .set_exif_metadata(exif.clone())
@@ -2448,6 +2784,12 @@ fn find_png_chunk(png: &[u8], wanted: &[u8; 4]) -> Option<usize> {
     }
     None
 }
+
+pub mod html;
+pub mod poster;
+
+#[cfg(test)]
+mod options_tests;
 
 #[cfg(test)]
 mod publish_faults;
@@ -3426,7 +3768,16 @@ mod tests {
             let bytes = std::fs::read(source).unwrap();
             let descriptive = read_descriptive(source, &bytes, policy).unwrap();
             let buffered = dir.join(&format!("buffered.{ext}"));
-            write_encoded(w, h, &rgba, format, &buffered, &descriptive).unwrap();
+            write_encoded(
+                w,
+                h,
+                &rgba,
+                format,
+                &buffered,
+                &descriptive,
+                JPEG_QUALITY_AUTOMATIC,
+            )
+            .unwrap();
             let (got, want) = (
                 std::fs::read(&streamed).unwrap(),
                 std::fs::read(&buffered).unwrap(),
@@ -3477,6 +3828,7 @@ mod tests {
             &out,
             MetadataPolicy::Strip(&out),
             &governor,
+            JPEG_QUALITY_AUTOMATIC,
         )
         .unwrap_err();
         assert!(matches!(err, ExportError::Memory { .. }));
@@ -3576,6 +3928,7 @@ mod tests {
             path,
             MetadataPolicy::Strip(path),
             &governor(),
+            JPEG_QUALITY_AUTOMATIC,
         )
         .unwrap()
     }

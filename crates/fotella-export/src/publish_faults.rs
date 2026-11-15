@@ -507,7 +507,14 @@ fn publish_buffered(
     hooks: PublishHooks<'_>,
 ) -> Result<fotella_core::durable::Published<()>, ExportError> {
     let (_, _, rgba) = pixels();
-    let encoded = encode_rgba(W, H, &rgba, format, &Metadata::default())?;
+    let encoded = encode_rgba(
+        W,
+        H,
+        &rgba,
+        format,
+        &Metadata::default(),
+        crate::JPEG_QUALITY_AUTOMATIC,
+    )?;
     let governor = MemoryGovernor::new(PUBLISH_SCRATCH_BYTES).unwrap();
     publish_new_verified_with(
         dest,
@@ -552,7 +559,15 @@ fn publish_streamed(
         cancel,
         |w| match format {
             ExportFormat::Png => write_png_stream(w, W, H, &mut rows, &metadata, dest),
-            ExportFormat::Jpeg => write_jpeg_stream(w, W, H, &mut rows, &metadata, dest),
+            ExportFormat::Jpeg => write_jpeg_stream(
+                w,
+                W,
+                H,
+                &mut rows,
+                &metadata,
+                dest,
+                crate::JPEG_QUALITY_AUTOMATIC,
+            ),
         },
         |r| match format {
             ExportFormat::Png => validate_png(r, W, H),

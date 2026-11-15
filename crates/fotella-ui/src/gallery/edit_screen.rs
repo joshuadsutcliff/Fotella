@@ -32,7 +32,7 @@ use super::shell::{band, off_slider, NO_WEB};
 use super::viewport::{Layout, Viewport};
 use super::{
     retouch_list, text_of, value_of, Effect, FocalField, Gallery, GradField, Lightbox, Message,
-    RetouchField, Slot, TextField, EFFECTS, FILTER_SWATCHES, HIST_BINS, TEXT_SWATCHES,
+    RetouchField, Slot, TextField, EFFECTS, EFFECT_TABS, FILTER_SWATCHES, HIST_BINS, TEXT_SWATCHES,
     TINT_SWATCHES,
 };
 use crate::edit::EditTab;
@@ -120,12 +120,7 @@ impl Gallery {
                     | "Auto Contrast"
                     | "Auto Color"
             ) {
-                maybe(
-                    n,
-                    lb.base.is_some()
-                        && tool_editable(lb, n),
-                    why,
-                )
+                maybe(n, lb.base.is_some() && tool_editable(lb, n), why)
             } else {
                 off(n, why)
             }
@@ -660,8 +655,7 @@ impl Gallery {
         let m = self.m();
         let grid = column(BASIC.chunks(3).map(|three| {
             row(three.iter().map(|&(name, why)| {
-                let live = lb.base.is_some()
-                    && tool_editable(lb, name);
+                let live = lb.base.is_some() && tool_editable(lb, name);
                 let press = match name {
                     "Crop" => Some(Message::CropTool(lb.crop.is_none())),
                     "Straighten" => Some(Message::StraightenPanel(!lb.straighten)),
@@ -697,6 +691,9 @@ impl Gallery {
         }
         if lb.straighten {
             col = col.push(self.straighten_panel(lb));
+        }
+        if lb.red_eye {
+            col = col.push(self.red_eye_panel(lb));
         }
         if lb.text_tool {
             col = col.push(self.text_panel(lb));
@@ -1003,6 +1000,24 @@ impl Gallery {
     }
 
     /// The Straighten panel: degrees from -45 to 45 in tenths, and a reset.
+    /// The Redeye panel: the manual box hint and the Auto button, which
+    /// finds red eyes by a heuristic and stores them as one edit.
+    fn red_eye_panel<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
+        let m = self.m();
+        row![
+            text("Redeye").size(m.text.body),
+            space().width(Length::Fill),
+            self.small_button(
+                "Auto",
+                (lb.base.is_some() && lb.final_frame_editable()).then_some(Message::AutoRedEye),
+                NO_PICK
+            ),
+        ]
+        .spacing(m.pad)
+        .align_y(Alignment::Center)
+        .into()
+    }
+
     fn straighten_panel<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
         let m = self.m();
         let b = OpKind::Straighten
@@ -1165,7 +1180,7 @@ impl Gallery {
         .into()
     }
 
-    /// The twelve effects in a three-column grid, each showing its render of
+    /// The effects of the chosen tab in a three-column grid, each showing its render of
     /// the current photo, and under the grid the controls of the effect last
     /// pressed.
     fn effects<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
@@ -1209,10 +1224,34 @@ impl Gallery {
             };
             self.hint(b, tip, Position::Right)
         };
-        let grid =
-            column((0..4).map(|r| row((0..3).map(|c| tile(r * 3 + c))).spacing(m.pad).into()))
-                .spacing(m.pad);
-        column![grid, self.effect_controls(lb)]
+        let shown = EFFECT_TABS[lb.effect_tab.min(EFFECT_TABS.len() - 1)]
+            .1
+            .clone();
+        let tabs = row(EFFECT_TABS.iter().enumerate().map(|(t, (label, _))| {
+            button(text(*label).size(m.text.small).center())
+                .width(Length::Fill)
+                .padding(m.pad * 0.5)
+                .style(theme::tab(lb.effect_tab == t))
+                .on_press(Message::EffectTab(t))
+                .into()
+        }))
+        .spacing(m.pad);
+        let tiles: Vec<usize> = shown.collect();
+        let grid = column(
+            tiles
+                .chunks(3)
+                .map(|r| {
+                    row((0..3).map(|c| match r.get(c) {
+                        Some(&e) => tile(e),
+                        None => space().width(Length::Fill).into(),
+                    }))
+                    .spacing(m.pad)
+                    .into()
+                })
+                .collect::<Vec<Element<'a, Message>>>(),
+        )
+        .spacing(m.pad);
+        column![tabs, grid, self.effect_controls(lb)]
             .spacing(m.pad * 3.0)
             .into()
     }
@@ -1256,7 +1295,10 @@ impl Gallery {
                         button(self.well(c, size, c == lb.tint))
                             .padding(0)
                             .style(|_, _| button::Style::default())
-                            .on_press_maybe(lb.op_editable(OpKind::Tint).then_some(Message::TintColour(c)))
+                            .on_press_maybe(
+                                lb.op_editable(OpKind::Tint)
+                                    .then_some(Message::TintColour(c)),
+                            )
                             .into()
                     });
                     col = col.push(row(swatches).spacing(m.pad));
@@ -1267,7 +1309,10 @@ impl Gallery {
                         button(self.well(c, size, c == lb.filter))
                             .padding(0)
                             .style(|_, _| button::Style::default())
-                            .on_press_maybe(lb.op_editable(OpKind::FilteredBw).then_some(Message::FilterColour(c)))
+                            .on_press_maybe(
+                                lb.op_editable(OpKind::FilteredBw)
+                                    .then_some(Message::FilterColour(c)),
+                            )
                             .into()
                     });
                     col = col.push(row(swatches).spacing(m.pad));
@@ -1280,9 +1325,9 @@ impl Gallery {
                         ("Centre X", FocalField::CentreX, cx),
                         ("Centre Y", FocalField::CentreY, cy),
                     ] {
-                        col = col.push(
-                            self.shape_slider(lb, OpKind::FocalBw, name, v, move |v| Message::FocalShape(field, v)),
-                        );
+                        col = col.push(self.shape_slider(lb, OpKind::FocalBw, name, v, move |v| {
+                            Message::FocalShape(field, v)
+                        }));
                     }
                 }
                 if kind == OpKind::SoftFocus {
@@ -1293,9 +1338,10 @@ impl Gallery {
                         ("Centre X", FocalField::CentreX, cx),
                         ("Centre Y", FocalField::CentreY, cy),
                     ] {
-                        col = col.push(
-                            self.shape_slider(lb, OpKind::SoftFocus, name, v, move |v| Message::SoftShape(field, v)),
-                        );
+                        col =
+                            col.push(self.shape_slider(lb, OpKind::SoftFocus, name, v, move |v| {
+                                Message::SoftShape(field, v)
+                            }));
                     }
                 }
                 if kind == OpKind::Glow {
@@ -1313,7 +1359,10 @@ impl Gallery {
                         button(self.well(c, size, c == lb.grad_colour))
                             .padding(0)
                             .style(|_, _| button::Style::default())
-                            .on_press_maybe(lb.op_editable(OpKind::GraduatedTint).then_some(Message::GradColour(c)))
+                            .on_press_maybe(
+                                lb.op_editable(OpKind::GraduatedTint)
+                                    .then_some(Message::GradColour(c)),
+                            )
                             .into()
                     });
                     col = col.push(row(swatches).spacing(m.pad));
@@ -1322,9 +1371,13 @@ impl Gallery {
                         ("Feather", GradField::Feather, lb.grad.feather()),
                         ("Split", GradField::Split, lb.grad.split()),
                     ] {
-                        col = col.push(
-                            self.shape_slider(lb, OpKind::GraduatedTint, name, v, move |v| Message::GradShape(field, v)),
-                        );
+                        col = col.push(self.shape_slider(
+                            lb,
+                            OpKind::GraduatedTint,
+                            name,
+                            v,
+                            move |v| Message::GradShape(field, v),
+                        ));
                     }
                 }
                 if kind == OpKind::FilmGrain {

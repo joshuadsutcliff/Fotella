@@ -95,27 +95,76 @@ pub enum RenderVersion {
     V2 = 2,
     /// Linear float with straighten before the migrated final crop.
     V3 = 3,
+    /// The version 1 byte pipeline (geometry, op order, Retouch, every op)
+    /// with the Picasa-parity kernels: the classic parity twin. Fresh edits on
+    /// an empty stack start here. It rides in [`StackRecord::V1`] as an
+    /// [`EditStack`] whose `parity` flag is set.
+    V4 = 4,
+    /// Version 3's pipeline (straighten before the final crop, no Retouch)
+    /// with the Picasa-parity kernels: the final-crop parity twin. A version 4
+    /// stack becomes version 5 when straighten and crop combine.
+    V5 = 5,
 }
 
-/// Refuse a non-identity Retouch for a v3 record, which cannot render one. An
+/// Refuse a non-identity Retouch for a v3 or v5 record, which cannot render one. An
 /// identity Retouch draws nothing and stands for a cleared slot, so it passes.
 pub(crate) fn refuse_retouch_in_v3(op: &Op) -> Result<()> {
+    refuse_retouch(op, RenderVersion::V3)
+}
+
+/// [`refuse_retouch_in_v3`] naming `version`, which is v3 or its parity twin v5.
+pub(crate) fn refuse_retouch(op: &Op, version: RenderVersion) -> Result<()> {
     if matches!(op, Op::Retouch(_)) && !op.is_identity() {
         return Err(EditError::NotInRenderVersion {
             op: OpKind::Retouch.key(),
-            version: RenderVersion::V3.as_u32(),
+            version: version.as_u32(),
         });
     }
     Ok(())
 }
 
-/// A v3 float record whose crop is expressed in the straightened frame.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// A float record whose crop is expressed in the straightened frame: render
+/// version 3, or version 5, which runs the same pipeline with the Picasa-parity
+/// kernels. Both ride in [`StackRecord::V3`]; [`FinalCropStack::render_version`]
+/// says which. A stack built by [`FinalCropStack::from_ops`] or `default` is v3;
+/// the sidecar reader keeps the version it finds, and promoting a version 4
+/// stack makes version 5. Neither holds a non-identity Retouch: `FrameMap` maps
+/// patches in the version 1 and 2 geometry order only, so the refusal is about
+/// geometry, not just op order.
+#[derive(Debug, Clone, PartialEq)]
 pub struct FinalCropStack {
     inner: FloatStack,
+    version: RenderVersion,
+}
+
+impl Default for FinalCropStack {
+    fn default() -> Self {
+        Self {
+            inner: FloatStack::default(),
+            version: RenderVersion::V3,
+        }
+    }
 }
 
 impl FinalCropStack {
+    /// An empty version 5 record: the final-crop geometry with the parity
+    /// kernels. This is where a photo with no edits starts (a RAW photo, whose
+    /// edits cannot run on the version 1 byte renderer), the way an empty
+    /// version 1 stack starts at version 4.
+    pub fn empty_parity() -> Self {
+        Self::default().with_version(RenderVersion::V5)
+    }
+
+    /// Whether the record holds nothing: no op, no undo or redo history, no
+    /// RAW develop recipe, and a readable history.
+    pub fn holds_nothing(&self) -> bool {
+        self.is_empty()
+            && self.journal_is_empty()
+            && self.redo_is_empty()
+            && self.history_refusal().is_none()
+            && self.raw_develop().is_none()
+    }
+
     /// Build from ops. A non-identity Retouch is
     /// [`EditError::NotInRenderVersion`], since this record cannot render it.
     pub fn from_ops<I: IntoIterator<Item = Op>>(ops: I) -> Result<Self> {
@@ -123,6 +172,7 @@ impl FinalCropStack {
         ops.iter().try_for_each(refuse_retouch_in_v3)?;
         Ok(Self {
             inner: FloatStack::from_ops(ops)?,
+            version: RenderVersion::V3,
         })
     }
 
@@ -137,7 +187,7 @@ impl FinalCropStack {
     /// Set an op, recording the change for undo. A non-identity Retouch is
     /// [`EditError::NotInRenderVersion`] and the stack is unchanged.
     pub fn set(&mut self, op: Op) -> Result<Applied> {
-        refuse_retouch_in_v3(&op)?;
+        refuse_retouch(&op, self.version)?;
         self.inner.set(op)
     }
 
@@ -149,7 +199,8 @@ impl FinalCropStack {
         ops: I,
     ) -> Result<Option<JournalEntry>> {
         let ops: Vec<Op> = ops.into_iter().collect();
-        ops.iter().try_for_each(refuse_retouch_in_v3)?;
+        ops.iter()
+            .try_for_each(|op| refuse_retouch(op, self.version))?;
         self.inner.set_group(ops)
     }
 
@@ -188,12 +239,25 @@ impl FinalCropStack {
         self.inner.set_raw_develop(recipe);
     }
 
+    /// [`RenderVersion::V3`] or [`RenderVersion::V5`].
     pub fn render_version(&self) -> RenderVersion {
-        RenderVersion::V3
+        self.version
     }
 
+    /// The same stack under `version`, which must be v3 or v4. Pixels of a
+    /// saved stack change with the version, so only a migration calls this.
+    pub(crate) fn with_version(mut self, version: RenderVersion) -> Self {
+        debug_assert!(matches!(version, RenderVersion::V3 | RenderVersion::V5));
+        self.version = version;
+        self
+    }
+
+    /// A v3 stack around `inner`. See [`FinalCropStack::with_version`].
     pub(crate) fn from_inner(inner: FloatStack) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            version: RenderVersion::V3,
+        }
     }
 
     pub(crate) fn journal(&self) -> &[JournalEntry] {
@@ -338,11 +402,12 @@ impl FloatStack {
 /// version field.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StackRecord {
-    /// A v1 byte-render record.
+    /// A v1 byte-render record, or v4 when the stack's parity flag is set.
     V1(EditStack),
     /// A v2 float record.
     V2(FloatStack),
-    /// A v3 float record with straighten-before-final-crop geometry.
+    /// A float record with straighten-before-final-crop geometry: v3, or v5
+    /// with the Picasa-parity kernels. See [`FinalCropStack::render_version`].
     V3(FinalCropStack),
 }
 
@@ -350,18 +415,20 @@ impl StackRecord {
     /// The render version of this record.
     pub fn render_version(&self) -> RenderVersion {
         match self {
+            StackRecord::V1(stack) if stack.parity() => RenderVersion::V4,
             StackRecord::V1(_) => RenderVersion::V1,
             StackRecord::V2(_) => RenderVersion::V2,
-            StackRecord::V3(_) => RenderVersion::V3,
+            StackRecord::V3(stack) => stack.render_version(),
         }
     }
 
     /// The record grammar version, matched to the render version.
     pub fn schema_version(&self) -> u32 {
         match self {
+            StackRecord::V1(stack) if stack.parity() => 4,
             StackRecord::V1(_) => 1,
             StackRecord::V2(_) => 2,
-            StackRecord::V3(_) => 3,
+            StackRecord::V3(stack) => stack.render_version().as_u32(),
         }
     }
 }
@@ -375,6 +442,17 @@ impl StackRecord {
 /// crop. V3 history starts here. A refused history stays refused, so a write of
 /// the result still leaves those sections alone.
 pub fn migrate_final_crop(record: &StackRecord, width: u32, height: u32) -> Result<StackRecord> {
+    migrate_final_crop_with(record, width, height, false)
+}
+
+/// [`migrate_final_crop`], mapping the crop through the parity straighten
+/// (size-keeping, zoomed to fill) when `parity` is set.
+fn migrate_final_crop_with(
+    record: &StackRecord,
+    width: u32,
+    height: u32,
+    parity: bool,
+) -> Result<StackRecord> {
     let StackRecord::V2(stack) = record else {
         return match record {
             StackRecord::V3(_) => Ok(record.clone()),
@@ -408,7 +486,7 @@ pub fn migrate_final_crop(record: &StackRecord, width: u32, height: u32) -> Resu
             Rotate::Cw90 | Rotate::Cw270 => (height, width),
             Rotate::None | Rotate::Cw180 => (width, height),
         };
-        migrated.set(Op::Crop(crop_after_straighten(crop, w, h, deg)))?;
+        migrated.set(Op::Crop(crop_after_straighten(crop, w, h, deg, parity)))?;
     }
     migrated.edits.set_journal(Vec::new());
     migrated.edits.set_redo(Vec::new());
@@ -420,8 +498,7 @@ pub fn migrate_final_crop(record: &StackRecord, width: u32, height: u32) -> Resu
 /// straighten, so its crop cannot trim straighten's transparent corners.
 pub fn combines_straighten_and_crop(stack: &EditStack, op: &Op) -> bool {
     let cropped = matches!(stack.get(OpKind::Crop), Some(Op::Crop(r)) if r != CropRect::FULL);
-    let straightened =
-        matches!(stack.get(OpKind::Straighten), Some(Op::Straighten(d)) if d != 0.0);
+    let straightened = matches!(stack.get(OpKind::Straighten), Some(Op::Straighten(d)) if d != 0.0);
     match op {
         Op::Straighten(d) => *d != 0.0 && cropped,
         Op::Crop(r) => *r != CropRect::FULL && straightened,
@@ -429,7 +506,7 @@ pub fn combines_straighten_and_crop(stack: &EditStack, op: &Op) -> bool {
     }
 }
 
-/// WI-15: move a version 1 stack to version 3, whose order is rotate, then
+/// WI-15: move a version 1 stack to version 3, or a version 4 stack to version 5 (the parity twin, so the kernels keep their family), whose order is rotate, then
 /// straighten, then crop. Every op keeps its value. The gallery calls this
 /// before it sets the second geometry op, so the stack holds a crop or a
 /// straighten, not both, and [`migrate_final_crop`] leaves the crop rectangle
@@ -443,11 +520,29 @@ pub fn combines_straighten_and_crop(stack: &EditStack, op: &Op) -> bool {
 /// stays version 1.
 pub fn promote_v1_to_final_crop(stack: &EditStack, width: u32, height: u32) -> Result<StackRecord> {
     let float = FloatStack::from_ops(stack.ops())?;
-    migrate_final_crop(&StackRecord::V2(float), width, height)
+    let migrated = migrate_final_crop_with(&StackRecord::V2(float), width, height, stack.parity())?;
+    match migrated {
+        StackRecord::V3(out) if stack.parity() => {
+            Ok(StackRecord::V3(out.with_version(RenderVersion::V5)))
+        }
+        other => Ok(other),
+    }
 }
 
-fn crop_after_straighten(rect: CropRect, width: u32, height: u32, deg: f32) -> CropRect {
-    let (nw, nh) = fotella_image::float::geometry::straighten_size(width, height, deg);
+fn crop_after_straighten(
+    rect: CropRect,
+    width: u32,
+    height: u32,
+    deg: f32,
+    parity: bool,
+) -> CropRect {
+    use fotella_image::float::geometry;
+    let (nw, nh) = geometry::straighten_size_with(width, height, deg, parity);
+    let zoom = if parity {
+        geometry::straighten_zoom(width, height, deg)
+    } else {
+        1.0
+    };
     let (sin, cos) = (deg as f64).to_radians().sin_cos();
     let (cx, cy) = (width as f64 / 2.0, height as f64 / 2.0);
     let (dcx, dcy) = (nw as f64 / 2.0, nh as f64 / 2.0);
@@ -458,11 +553,34 @@ fn crop_after_straighten(rect: CropRect, width: u32, height: u32, deg: f32) -> C
     let mut bounds = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
     for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
         let (dx, dy) = (x - cx, y - cy);
-        let (tx, ty) = (dx * cos - dy * sin + dcx, dx * sin + dy * cos + dcy);
+        let (tx, ty) = (
+            (dx * cos - dy * sin) * zoom + dcx,
+            (dx * sin + dy * cos) * zoom + dcy,
+        );
         bounds.0 = bounds.0.min(tx);
         bounds.1 = bounds.1.min(ty);
         bounds.2 = bounds.2.max(tx);
         bounds.3 = bounds.3.max(ty);
+    }
+    if parity {
+        // The parity canvas keeps its size and zooms about the centre, so the
+        // crop keeps its size (a pixel is a pixel at the same scale as the
+        // size-keeping straighten of the cropped frame) and follows the
+        // rotated centre, held inside the frame.
+        let (w, h) = (
+            f64::from(rect.w).clamp(f64::EPSILON, 1.0),
+            f64::from(rect.h).clamp(f64::EPSILON, 1.0),
+        );
+        let (mx, my) = (
+            (bounds.0 + bounds.2) / 2.0 / nw as f64,
+            (bounds.1 + bounds.3) / 2.0 / nh as f64,
+        );
+        return CropRect {
+            x: (mx - w / 2.0).clamp(0.0, 1.0 - w) as f32,
+            y: (my - h / 2.0).clamp(0.0, 1.0 - h) as f32,
+            w: w as f32,
+            h: h as f32,
+        };
     }
     CropRect {
         x: (bounds.0 / nw as f64).clamp(0.0, 1.0) as f32,

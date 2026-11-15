@@ -288,6 +288,15 @@ pub(super) trait Desk: Send + Sync {
     fn reveal(&self, paths: &[PathBuf]) -> Result<(), String>;
     /// Open these files in the application the system chose for each.
     fn open(&self, paths: &[PathBuf]) -> Result<(), String>;
+    /// Compose a new message in the system mail client with these files
+    /// attached. See [`MailHandoff`].
+    fn email(&self, files: &[PathBuf]) -> Result<MailHandoff, String>;
+    /// Make this picture the desktop background (Picasa Set as Desktop).
+    fn set_wallpaper(&self, file: &Path) -> Result<(), String>;
+    /// Whether [`Desk::set_wallpaper`] works on this system.
+    fn can_set_wallpaper(&self) -> bool {
+        true
+    }
     /// Whether [`Desk::trash`] works on this system.
     fn can_trash(&self) -> bool;
     /// Move `path` to the system Trash; the path it now has there.
@@ -297,6 +306,131 @@ pub(super) trait Desk: Send + Sync {
         restore_no_replace(from, to)
     }
 }
+
+/// What [`Desk::email`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MailHandoff {
+    /// A new message with the files attached is open in the mail client.
+    Composed,
+    /// The platform has no way to attach files here (Windows: MAPI is out of
+    /// scope), so the folder holding the files was opened for the user to
+    /// drag them into a message.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    FolderOpened,
+}
+
+/// The `osascript` arguments that make a Mail.app message with `files`
+/// attached. The paths travel as `argv`, never spliced into the script text,
+/// so a quote or backslash in a file name cannot change the script.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn mail_script_args(files: &[PathBuf]) -> Vec<std::ffi::OsString> {
+    let lines = [
+        "on run argv",
+        "tell application \"Mail\"",
+        "set m to make new outgoing message with properties {visible:true}",
+        "repeat with f in argv",
+        "tell m to make new attachment with properties {file name:(POSIX file (contents of f))} at after the last paragraph of content",
+        "end repeat",
+        "activate",
+        "end tell",
+        "end run",
+    ];
+    let mut args = Vec::new();
+    for l in lines {
+        args.push("-e".into());
+        args.push(l.into());
+    }
+    args.extend(files.iter().map(|p| p.as_os_str().to_owned()));
+    args
+}
+
+/// macOS hand-off through `run`: an AppleScript that makes a new outgoing
+/// Mail.app message with each file attached. This is the most reliable route:
+/// `open -a Mail <files>` only opens the files in Mail for some types and does
+/// not start a message. If the script fails (no Mail.app, or Automation
+/// permission refused) it falls back to `open -a Mail`, then reports the
+/// first error. Cfg-free, with the runner passed in, so it is tested anywhere.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn mac_mail(files: &[PathBuf], run: Runner<'_>) -> Result<MailHandoff, String> {
+    let owned = mail_script_args(files);
+    let args: Vec<&std::ffi::OsStr> = owned.iter().map(|a| a.as_os_str()).collect();
+    match run("/usr/bin/osascript", &args) {
+        Ok(()) => Ok(MailHandoff::Composed),
+        Err(first) => {
+            let mut fallback: Vec<&std::ffi::OsStr> = vec!["-a".as_ref(), "Mail".as_ref()];
+            fallback.extend(files.iter().map(|p| p.as_os_str()));
+            run("/usr/bin/open", &fallback)
+                .map(|()| MailHandoff::Composed)
+                .map_err(|_| first)
+        }
+    }
+}
+
+/// Linux hand-off through `run`: `xdg-email --attach <file>` per file, which
+/// opens the user's default mail client on a new message.
+#[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
+fn linux_mail(files: &[PathBuf], run: Runner<'_>) -> Result<MailHandoff, String> {
+    let mut args: Vec<&std::ffi::OsStr> = Vec::new();
+    for f in files {
+        args.push("--attach".as_ref());
+        args.push(f.as_os_str());
+    }
+    run("xdg-email", &args).map(|()| MailHandoff::Composed)
+}
+
+/// The `osascript` arguments that set the desktop picture on every desktop.
+/// The path travels as `argv`, never spliced into the script text, so a quote
+/// or backslash in the folder name cannot change the script.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn wallpaper_script_args(file: &Path) -> Vec<std::ffi::OsString> {
+    let lines = [
+        "on run argv",
+        "set p to item 1 of argv",
+        "tell application \"System Events\" to tell every desktop to set picture to POSIX file p",
+        "end run",
+    ];
+    let mut args = Vec::new();
+    for l in lines {
+        args.push("-e".into());
+        args.push(l.into());
+    }
+    args.push(file.as_os_str().to_owned());
+    args
+}
+
+/// macOS Set as Desktop through `run`. macOS may ask once for permission to
+/// control System Events (Automation); a refusal comes back as the error.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn mac_wallpaper(file: &Path, run: Runner<'_>) -> Result<(), String> {
+    let owned = wallpaper_script_args(file);
+    let args: Vec<&std::ffi::OsStr> = owned.iter().map(|a| a.as_os_str()).collect();
+    run("/usr/bin/osascript", &args)
+}
+
+/// Linux (GNOME) Set as Desktop through `run`: `gsettings set
+/// org.gnome.desktop.background picture-uri` and `picture-uri-dark`, with a
+/// percent-encoded `file://` URI. Each key is its own argv, so the path never
+/// reaches a shell.
+#[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
+fn linux_wallpaper(file: &Path, run: Runner<'_>) -> Result<(), String> {
+    let uri = file_uri(file);
+    for key in ["picture-uri", "picture-uri-dark"] {
+        run(
+            "gsettings",
+            &[
+                "set".as_ref(),
+                "org.gnome.desktop.background".as_ref(),
+                key.as_ref(),
+                uri.as_ref(),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// Why Set as Desktop is off on Windows.
+pub const NO_WALLPAPER_REASON: &str =
+    "Setting the desktop picture is supported on macOS and Linux (GNOME) only in this build";
 
 /// Why Delete from Disk is off on a platform with no Trash in this build.
 pub const NO_TRASH_REASON: &str =
@@ -370,6 +504,46 @@ impl Desk for SystemDesk {
         paths
             .iter()
             .try_for_each(|p| run("xdg-open", &[p.as_os_str()]))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_wallpaper(&self, file: &Path) -> Result<(), String> {
+        mac_wallpaper(file, &run)
+    }
+
+    #[cfg(windows)]
+    fn set_wallpaper(&self, _file: &Path) -> Result<(), String> {
+        Err(NO_WALLPAPER_REASON.into())
+    }
+
+    #[cfg(not(any(target_os = "macos", windows)))]
+    fn set_wallpaper(&self, file: &Path) -> Result<(), String> {
+        linux_wallpaper(file, &run)
+    }
+
+    fn can_set_wallpaper(&self) -> bool {
+        !cfg!(windows)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn email(&self, files: &[PathBuf]) -> Result<MailHandoff, String> {
+        mac_mail(files, &run)
+    }
+
+    #[cfg(windows)]
+    fn email(&self, files: &[PathBuf]) -> Result<MailHandoff, String> {
+        // MAPI is out of scope: open the folder so the files can be dragged
+        // into a message.
+        let dir = files
+            .first()
+            .and_then(|f| f.parent())
+            .ok_or("no files to send")?;
+        windows::open(dir).map(|()| MailHandoff::FolderOpened)
+    }
+
+    #[cfg(not(any(target_os = "macos", windows)))]
+    fn email(&self, files: &[PathBuf]) -> Result<MailHandoff, String> {
+        linux_mail(files, &run)
     }
 
     fn can_trash(&self) -> bool {
@@ -636,7 +810,10 @@ mod windows {
         if code > 32 {
             Ok(())
         } else {
-            Err(format!("the shell could not open {} (code {code})", path.display()))
+            Err(format!(
+                "the shell could not open {} (code {code})",
+                path.display()
+            ))
         }
     }
 }
@@ -737,6 +914,12 @@ pub(super) mod tests {
         fn open(&self, paths: &[PathBuf]) -> Result<(), String> {
             self.note("open", paths)
         }
+        fn email(&self, files: &[PathBuf]) -> Result<MailHandoff, String> {
+            self.note("email", files).map(|()| MailHandoff::Composed)
+        }
+        fn set_wallpaper(&self, file: &Path) -> Result<(), String> {
+            self.note("wallpaper", &[file.to_path_buf()])
+        }
         fn can_trash(&self) -> bool {
             !self.no_trash
         }
@@ -747,6 +930,122 @@ pub(super) mod tests {
             std::fs::rename(path, &to).map_err(|e| e.to_string())?;
             Ok(to)
         }
+    }
+
+    /// The hand-off command lines: macOS makes a Mail.app message with the
+    /// paths as argv (a quote in a name stays out of the script text), then
+    /// falls back to `open -a Mail`; Linux runs `xdg-email --attach` per file.
+    #[test]
+    fn the_mail_hand_off_runs_the_right_commands() {
+        use std::cell::RefCell;
+        use std::ffi::OsStr;
+        let files = vec![
+            PathBuf::from("/tmp/a \"b\".jpg"),
+            PathBuf::from("/tmp/c.jpg"),
+        ];
+        let seen: RefCell<Vec<(String, Vec<String>)>> = RefCell::new(Vec::new());
+        let fail_first = RefCell::new(true);
+        let run = |prog: &str, args: &[&OsStr]| -> Result<(), String> {
+            seen.borrow_mut().push((
+                prog.to_owned(),
+                args.iter()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect(),
+            ));
+            if prog.ends_with("osascript") && *fail_first.borrow() {
+                Err("no Mail".into())
+            } else {
+                Ok(())
+            }
+        };
+        assert_eq!(linux_mail(&files, &run), Ok(MailHandoff::Composed));
+        {
+            let s = seen.borrow();
+            assert_eq!(s[0].0, "xdg-email");
+            assert_eq!(
+                s[0].1,
+                ["--attach", "/tmp/a \"b\".jpg", "--attach", "/tmp/c.jpg"]
+            );
+        }
+        seen.borrow_mut().clear();
+        *fail_first.borrow_mut() = false;
+        assert_eq!(mac_mail(&files, &run), Ok(MailHandoff::Composed));
+        {
+            let s = seen.borrow();
+            assert_eq!(s.len(), 1);
+            assert_eq!(s[0].0, "/usr/bin/osascript");
+            let a = &s[0].1;
+            assert!(a.ends_with(&["/tmp/a \"b\".jpg".to_string(), "/tmp/c.jpg".to_string()]));
+            assert!(
+                !a.iter().take(a.len() - 2).any(|l| l.contains("/tmp/")),
+                "paths stay out of the script text"
+            );
+            assert!(a.iter().any(|l| l.contains("make new outgoing message")));
+        }
+        seen.borrow_mut().clear();
+        *fail_first.borrow_mut() = true;
+        assert_eq!(mac_mail(&files, &run), Ok(MailHandoff::Composed));
+        let s = seen.borrow();
+        assert_eq!(s.len(), 2, "osascript failed, so open -a Mail ran");
+        assert_eq!(s[1].0, "/usr/bin/open");
+        assert_eq!(s[1].1[..2], ["-a", "Mail"]);
+    }
+
+    /// E16: Set as Desktop runs the right commands. macOS passes the path as
+    /// argv after the script lines, so a quote in the path stays out of the
+    /// script text. Linux sets both GNOME keys to a percent-encoded file URI.
+    /// The real wallpaper is never touched here.
+    #[test]
+    fn the_wallpaper_hand_off_runs_the_right_commands() {
+        use std::cell::RefCell;
+        use std::ffi::OsStr;
+        let file = PathBuf::from("/tmp/my \"pics\"/fotella-desktop-1.jpg");
+        let seen: RefCell<Vec<(String, Vec<String>)>> = RefCell::new(Vec::new());
+        let run = |prog: &str, args: &[&OsStr]| -> Result<(), String> {
+            seen.borrow_mut().push((
+                prog.to_owned(),
+                args.iter()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect(),
+            ));
+            Ok(())
+        };
+        mac_wallpaper(&file, &run).unwrap();
+        {
+            let s = seen.borrow();
+            assert_eq!(s.len(), 1);
+            assert_eq!(s[0].0, "/usr/bin/osascript");
+            let a = &s[0].1;
+            assert_eq!(a.last().unwrap(), "/tmp/my \"pics\"/fotella-desktop-1.jpg");
+            let script = &a[..a.len() - 1];
+            assert!(
+                !script
+                    .iter()
+                    .any(|l| l.contains("/tmp/") || l.contains("pics")),
+                "the path stays out of the script text: {script:?}"
+            );
+            assert!(script
+                .iter()
+                .any(|l| l.contains("tell every desktop to set picture to POSIX file")));
+            assert!(script.iter().any(|l| l.contains("on run argv")));
+        }
+        seen.borrow_mut().clear();
+        linux_wallpaper(&file, &run).unwrap();
+        let s = seen.borrow();
+        assert_eq!(s.len(), 2);
+        for (call, key) in s.iter().zip(["picture-uri", "picture-uri-dark"]) {
+            assert_eq!(call.0, "gsettings");
+            assert_eq!(call.1[..3], ["set", "org.gnome.desktop.background", key]);
+            assert_eq!(call.1[3], file_uri(&file));
+            assert!(
+                call.1[3].starts_with("file:///tmp/my%20%22pics%22/"),
+                "{}",
+                call.1[3]
+            );
+        }
+        // A failing first key stops the second.
+        let fail = |_: &str, _: &[&OsStr]| -> Result<(), String> { Err("no schema".into()) };
+        assert_eq!(linux_wallpaper(&file, &fail), Err("no schema".into()));
     }
 
     /// A fresh directory under the workspace's `target/`, removed first if a
@@ -846,8 +1145,7 @@ pub(super) mod tests {
         let landed = freedesktop::trash(&photo, &home, when).unwrap();
         assert_eq!(landed, home.join("Trash/files/a photo%.jpg"));
         assert!(!photo.exists());
-        let info =
-            std::fs::read_to_string(home.join("Trash/info/a photo%.jpg.trashinfo")).unwrap();
+        let info = std::fs::read_to_string(home.join("Trash/info/a photo%.jpg.trashinfo")).unwrap();
         let abs = std::path::absolute(&photo).unwrap();
         let want_path = percent_path(&path_bytes(&abs));
         assert_eq!(
@@ -876,8 +1174,14 @@ pub(super) mod tests {
     fn deletion_dates_are_civil_utc() {
         let at = |s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
         assert_eq!(freedesktop::deletion_date(at(0)), "1970-01-01T00:00:00");
-        assert_eq!(freedesktop::deletion_date(at(951_782_400)), "2000-02-29T00:00:00");
-        assert_eq!(freedesktop::deletion_date(at(4_102_444_799)), "2099-12-31T23:59:59");
+        assert_eq!(
+            freedesktop::deletion_date(at(951_782_400)),
+            "2000-02-29T00:00:00"
+        );
+        assert_eq!(
+            freedesktop::deletion_date(at(4_102_444_799)),
+            "2099-12-31T23:59:59"
+        );
     }
 
     /// WI-18 Linux half on the host: the system desk trashes into the user's
@@ -892,7 +1196,13 @@ pub(super) mod tests {
         let name = landed.file_name().unwrap().to_os_string();
         let mut info_name = name.clone();
         info_name.push(".trashinfo");
-        let info = landed.parent().unwrap().parent().unwrap().join("info").join(info_name);
+        let info = landed
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("info")
+            .join(info_name);
         let text = std::fs::read_to_string(&info).unwrap_or_default();
         let restored = SystemDesk.restore(&landed, &file);
         assert!(restored.is_ok(), "restore: {restored:?}");
@@ -934,8 +1244,14 @@ pub(super) mod tests {
         let calls = Mutex::new(Vec::new());
         let bus_up = std::sync::atomic::AtomicBool::new(true);
         let runner = |program: &str, args: &[&std::ffi::OsStr]| -> Result<(), String> {
-            let line: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-            calls.lock().unwrap().push(format!("{program} {}", line.join(" ")));
+            let line: Vec<String> = args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            calls
+                .lock()
+                .unwrap()
+                .push(format!("{program} {}", line.join(" ")));
             if program == "gdbus" && !bus_up.load(std::sync::atomic::Ordering::Relaxed) {
                 Err("no file manager".into())
             } else {
@@ -946,7 +1262,10 @@ pub(super) mod tests {
         freedesktop_reveal(std::slice::from_ref(&photo), &runner).unwrap();
         let got = std::mem::take(&mut *calls.lock().unwrap());
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].contains("ShowItems ['file:///home/j/a%20b.jpg']"), "{got:?}");
+        assert!(
+            got[0].contains("ShowItems ['file:///home/j/a%20b.jpg']"),
+            "{got:?}"
+        );
         bus_up.store(false, std::sync::atomic::Ordering::Relaxed);
         freedesktop_reveal(&[photo], &runner).unwrap();
         let got = std::mem::take(&mut *calls.lock().unwrap());

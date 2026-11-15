@@ -53,6 +53,44 @@ pub fn durability_note(durability: &Durability) -> String {
     }
 }
 
+/// One Export dialog export: where it goes and how it is written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportRequest {
+    /// Resize, quality, watermark, numbering and the folder name.
+    pub options: fotella_export::ExportOptions,
+    /// The export location; the files go to `<location>/<folder_name>/`.
+    pub location: PathBuf,
+    /// This photo's 1-based place in the selection, for numbering.
+    pub index: usize,
+}
+
+/// One Export as HTML Page: the photos' pages go to `<location>/<folder>/`,
+/// or `<folder>-2` and so on when that folder exists.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HtmlExportRequest {
+    /// The page title.
+    pub title: String,
+    /// The page layout.
+    pub template: fotella_export::html::HtmlTemplate,
+    /// The long edge of the files in `images/`, in pixels.
+    pub long_edge: u32,
+    /// The export location.
+    pub location: PathBuf,
+    /// The folder name under the location.
+    pub folder: String,
+}
+
+/// What an Export as HTML Page wrote.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HtmlExported {
+    /// The folder created.
+    pub dir: PathBuf,
+    /// Its `index.html`.
+    pub index: PathBuf,
+    /// How many photos it holds.
+    pub photos: usize,
+}
+
 /// Reads, saves and exports a photo's non-destructive edit stack.
 ///
 /// `load` and `save` run on the UI thread when the lightbox opens a photo or
@@ -107,6 +145,84 @@ pub trait EditStore: Send + Sync + 'static {
         self.export_saved(photo, metadata)
             .map(ExportedFile::confirmed)
     }
+    /// File > Export Picture to Folder: render `photo` with its edits (the
+    /// open `stack` when the Edit screen has one, else the saved record) into
+    /// `<location>/<folder>/` under the request's options. Never over an
+    /// existing file: a taken name gets the next free `-2`, `-3` suffix. The
+    /// default refuses, so a store that cannot do it says so.
+    fn export_to_folder(
+        &self,
+        _photo: &Path,
+        _stack: Option<&EditStack>,
+        _metadata: MetadataChoice,
+        _request: &ExportRequest,
+    ) -> Result<ExportedFile, String> {
+        Err("This store cannot export to a folder with options".into())
+    }
+    /// File > E-mail: render each photo with its saved edits, shrunk to
+    /// `long_edge` (never enlarged; `None` keeps the size) at JPEG `quality`,
+    /// into a fresh `fotella-email-<timestamp>` folder under the system temp
+    /// directory, under the photos' own names. Returns the files in the order
+    /// of `photos`. Never touches the originals. Metadata is stripped: a
+    /// mailed copy should not carry the camera's location.
+    fn prepare_email(
+        &self,
+        photos: &[PathBuf],
+        long_edge: Option<u32>,
+        quality: u8,
+    ) -> Result<Vec<PathBuf>, String> {
+        prepare_email_in(self, &std::env::temp_dir(), photos, long_edge, quality)
+    }
+    /// Folder > Export as HTML Page: render each `(photo, caption)` with its
+    /// saved edits and write the site into a new folder (see
+    /// [`HtmlExportRequest`]). Never over an existing file or folder. The
+    /// default refuses.
+    fn export_html(
+        &self,
+        _photos: &[(PathBuf, String)],
+        _request: &HtmlExportRequest,
+    ) -> Result<HtmlExported, String> {
+        Err("This store cannot export an HTML page".into())
+    }
+    /// Create > Make a Poster: render `photo` with its saved edits, cut it into
+    /// the grid of `settings` and write the JPEG tiles beside it (see
+    /// [`fotella_export::poster`]). Returns the tiles written. Never replaces a
+    /// file. The default refuses.
+    fn make_poster(
+        &self,
+        _photo: &Path,
+        _settings: &fotella_export::poster::PosterSettings,
+    ) -> Result<Vec<PathBuf>, String> {
+        Err("This store cannot make a poster".into())
+    }
+    /// File > Save a Copy: write `<stem>-001.<ext>` beside `photo` with the
+    /// saved edits baked in. Never touches `photo`. The default refuses.
+    fn save_copy(&self, _photo: &Path) -> Result<PathBuf, String> {
+        Err("This store cannot save a copy".into())
+    }
+    /// File > Save As, the platform's save dialog: the chosen path, or `None`
+    /// when the user cancelled. The platform confirms any replacement.
+    fn save_as_dialog(&self, _photo: &Path) -> Result<Option<PathBuf>, String> {
+        Err("No file dialog is available".into())
+    }
+    /// File > Save As: write the baked photo to `dest`, replacing an existing
+    /// file only when `replace` (the platform confirmed). Never `photo`.
+    fn save_as(&self, _photo: &Path, _dest: &Path, _replace: bool) -> Result<PathBuf, String> {
+        Err("This store cannot save as".into())
+    }
+    /// File > Save in place, with a backup of the first original. Returns
+    /// the backup path. The default refuses.
+    fn save_in_place(&self, _photo: &Path) -> Result<PathBuf, String> {
+        Err("This store cannot save over the original".into())
+    }
+    /// File > Revert / Undo Save: restore the first original and its edits.
+    fn revert_saved(&self, _photo: &Path) -> Result<PathBuf, String> {
+        Err("This store keeps no saved originals".into())
+    }
+    /// Whether `photo` has a saved original to revert to.
+    fn has_saved_original(&self, _photo: &Path) -> bool {
+        false
+    }
     /// The stored record for `photo`, of whichever render version it was
     /// saved under. The lightbox previews a version 2 record through the
     /// instrumented executor. The default is the version 1 stack `load` reads.
@@ -160,6 +276,141 @@ pub fn export_album(store: &dyn EditStore, plan: &[(PathBuf, MetadataChoice)]) -
         .collect()
 }
 
+/// File > Export Picture to Folder: export every photo in `plan` to
+/// `<location>/<folder>/` under `options`, numbering them in plan order when
+/// `options.numbering` is on. `open` is the Edit screen's open stack, for a
+/// one-photo plan. A failure is recorded and the run moves on.
+pub fn export_to_folder_batch(
+    store: &dyn EditStore,
+    plan: &[(PathBuf, MetadataChoice)],
+    open: Option<&EditStack>,
+    options: &fotella_export::ExportOptions,
+    location: &Path,
+) -> Vec<AlbumResult> {
+    plan.iter()
+        .enumerate()
+        .map(|(n, (photo, metadata))| {
+            let request = ExportRequest {
+                options: options.clone(),
+                location: location.to_path_buf(),
+                index: n + 1,
+            };
+            let stack = if plan.len() == 1 { open } else { None };
+            let (outcome, durability) =
+                match store.export_to_folder(photo, stack, *metadata, &request) {
+                    Ok(file) => (Ok(file.path), file.durability),
+                    Err(e) => (Err(e), Durability::Confirmed),
+                };
+            AlbumResult {
+                photo: photo.clone(),
+                metadata: *metadata,
+                outcome,
+                durability,
+            }
+        })
+        .collect()
+}
+
+/// [`EditStore::prepare_email`] under `base` instead of the system temp
+/// directory. The folder is claimed with `create_dir`, so it is always new:
+/// `fotella-email-<unix millis>`, with `-2`, `-3` if that name is taken.
+pub fn prepare_email_in<S: EditStore + ?Sized>(
+    store: &S,
+    base: &Path,
+    photos: &[PathBuf],
+    long_edge: Option<u32>,
+    quality: u8,
+) -> Result<Vec<PathBuf>, String> {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let mut name = format!("fotella-email-{millis}");
+    let mut n = 1;
+    loop {
+        match std::fs::create_dir(base.join(&name)) {
+            Ok(()) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => {
+                n += 1;
+                name = format!("fotella-email-{millis}-{n}");
+            }
+            Err(e) => return Err(format!("{}: {e}", base.join(&name).display())),
+        }
+    }
+    let options = fotella_export::ExportOptions {
+        resize_long_edge: long_edge,
+        jpeg_quality: quality,
+        folder_name: name.clone(),
+        ..Default::default()
+    };
+    let mut files = Vec::with_capacity(photos.len());
+    for (i, photo) in photos.iter().enumerate() {
+        let request = ExportRequest {
+            options: options.clone(),
+            location: base.to_path_buf(),
+            index: i + 1,
+        };
+        match store.export_to_folder(photo, None, MetadataChoice::Strip, &request) {
+            Ok(file) => files.push(file.path),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(base.join(&name));
+                let what = photo
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                return Err(format!("{what}: {e}"));
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// Set as Desktop: render `photo` with its saved edits, at its own size, to
+/// `dir/fotella-desktop-<unix millis>.jpg` and return that path. The folder is
+/// created if missing. Nothing else in `dir` is touched: the caller removes the
+/// previous picture once the system has switched to this one. The name is
+/// always new (`-2`, `-3` if that millisecond is taken). Metadata is stripped.
+pub fn prepare_desktop_in<S: EditStore + ?Sized>(
+    store: &S,
+    dir: &Path,
+    photo: &Path,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let mut stem = format!("fotella-desktop-{millis}");
+    let mut n = 1;
+    while dir.join(format!("{stem}.jpg")).exists() {
+        n += 1;
+        stem = format!("fotella-desktop-{millis}-{n}");
+    }
+    // The export claims a fresh work folder beside the target, then the
+    // finished file moves out of it, so a half-written picture never has the
+    // final name.
+    let work = format!(".{stem}-work");
+    let request = ExportRequest {
+        options: fotella_export::ExportOptions {
+            jpeg_quality: fotella_export::JPEG_QUALITY_AUTOMATIC,
+            folder_name: work.clone(),
+            numbering: true,
+            ..Default::default()
+        },
+        location: dir.to_path_buf(),
+        index: 1,
+    };
+    let result = store
+        .export_to_folder(photo, None, MetadataChoice::Strip, &request)
+        .and_then(|file| {
+            let to = dir.join(format!("{stem}.jpg"));
+            std::fs::rename(&file.path, &to)
+                .map(|()| to)
+                .map_err(|e| format!("{}: {e}", file.path.display()))
+        });
+    let _ = std::fs::remove_dir_all(dir.join(&work));
+    result
+}
+
 /// One step of a scripted edit run, for verifying the edit path end to end
 /// without a person at the mouse. The script runs against the first photo
 /// unless it starts with [`EditStep::Open`].
@@ -200,6 +451,9 @@ pub enum EditStep {
     /// Press Rotate Left (`rotate=left`) or Rotate Right (`rotate=right`) on
     /// the current photo.
     Rotate(RotateDir),
+    /// Press Flip Horizontal (`fliph`) or Flip Vertical (`flipv`) on the open
+    /// photo.
+    Flip(FlipDir),
     /// Press Hold: keep the current photo in the photo tray.
     Hold,
     /// Press Clear: empty the photo tray.
@@ -334,8 +588,8 @@ const SLIDERS: [OpKind; 7] = [
     OpKind::Saturation,
 ];
 
-/// The script's keys for the Edit screen's twelve effect tiles, in tile order.
-pub const EFFECT_KEYS: [&str; 12] = [
+/// The script's keys for the Edit screen's effect tiles, in tile order.
+pub const EFFECT_KEYS: [&str; 36] = [
     "sharpen",
     "sepia",
     "bw",
@@ -348,6 +602,30 @@ pub const EFFECT_KEYS: [&str; 12] = [
     "filteredbw",
     "focalbw",
     "graduatedtint",
+    "invert",
+    "posterize",
+    "infrared",
+    "heatmap",
+    "duotone",
+    "lomo",
+    "holga",
+    "hdr",
+    "orton",
+    "sixties",
+    "crossprocess",
+    "vignette",
+    "pixelate",
+    "border",
+    "polaroid",
+    "dropshadow",
+    "museummatte",
+    "cinemascope",
+    "pencilsketch",
+    "neon",
+    "comicbook",
+    "boost",
+    "soften",
+    "focalzoom",
 ];
 
 /// `v` as a value within `kind`'s bounds.
@@ -470,6 +748,15 @@ pub enum RotateDir {
     Right,
 }
 
+/// Which way a Flip command mirrors the photo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlipDir {
+    /// Left to right (Cmd+Shift+H).
+    Horizontal,
+    /// Top to bottom (Cmd+Shift+V).
+    Vertical,
+}
+
 /// Split a trailing paper token off `s` (`letter`, or `custom:612x792`, whose
 /// colon is inside the token). Returns what precedes it.
 fn split_paper(s: &str) -> Option<(&str, fotella_print::layout::PaperSize)> {
@@ -575,6 +862,8 @@ impl EditStep {
                 None if t == "redo" => Ok(EditStep::Redo),
                 None if t == "export" => Ok(EditStep::Export),
                 None if t == "album" => Ok(EditStep::Album),
+                None if t == "fliph" => Ok(EditStep::Flip(FlipDir::Horizontal)),
+                None if t == "flipv" => Ok(EditStep::Flip(FlipDir::Vertical)),
                 None if t == "hold" => Ok(EditStep::Hold),
                 None if t == "clear" => Ok(EditStep::Clear),
                 None if t == "library" => Ok(EditStep::Library),
@@ -976,6 +1265,14 @@ mod tests {
                 EditStep::Library
             ]
         );
+        assert_eq!(
+            EditStep::parse_script("fliph,flipv").unwrap(),
+            [
+                EditStep::Flip(FlipDir::Horizontal),
+                EditStep::Flip(FlipDir::Vertical)
+            ]
+        );
+        assert!(EditStep::parse_script("flip=h").is_err());
         assert!(EditStep::parse_script("rotate=up").is_err());
         assert!(EditStep::parse_script("folder=x").is_err());
         assert_eq!(

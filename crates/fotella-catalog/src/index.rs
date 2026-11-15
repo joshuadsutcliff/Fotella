@@ -74,6 +74,8 @@ impl CatalogIndex {
             probe_existing(path)?;
         }
         let conn = Connection::open(path)?;
+        // Wait for a concurrent opener's lock instead of failing at once.
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
         Self::finish(conn, steps)
     }
 
@@ -199,7 +201,9 @@ impl CatalogIndex {
 
     /// Insert or update a batch in one transaction. Returns the number written.
     pub fn upsert_all(&mut self, photos: &[ScannedPhoto]) -> Result<usize> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
             let mut stmt = tx.prepare(UPSERT_SQL)?;
             for p in photos {
@@ -345,7 +349,9 @@ impl CatalogIndex {
         if paths.is_empty() {
             return Ok(());
         }
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
             let mut stmt = tx.prepare("DELETE FROM photos WHERE path = ?1")?;
             for p in paths {
@@ -398,7 +404,9 @@ impl CatalogIndex {
         derived_gps: Option<(f64, f64)>,
         has_edits: bool,
     ) -> Result<bool> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id: Option<i64> = tx
             .query_row(
                 "SELECT id FROM photos WHERE path = ?1",
@@ -520,7 +528,9 @@ impl CatalogIndex {
     pub fn move_path(&mut self, old: impl AsRef<Path>, new: impl AsRef<Path>) -> Result<bool> {
         let old = old.as_ref().to_string_lossy().into_owned();
         let new = new.as_ref().to_string_lossy().into_owned();
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let old_id: Option<i64> = tx
             .query_row("SELECT id FROM photos WHERE path = ?1", [&old], |r| {
                 r.get(0)
@@ -554,7 +564,9 @@ impl CatalogIndex {
     /// relinked row keeps its id. Call before the normal upsert and prune.
     pub fn relink_scanned(&mut self, scanned: &[ScannedPhoto]) -> Result<RelinkReport> {
         let mut report = RelinkReport::default();
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let scanned_paths: HashSet<String> = scanned
             .iter()
             .map(|p| p.path.to_string_lossy().into_owned())
@@ -1369,7 +1381,7 @@ fn migrate_with(conn: &mut Connection, steps: &[Step]) -> Result<()> {
     if current >= target {
         return Ok(());
     }
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for step in &steps[current as usize..] {
         step(&tx)?;
     }

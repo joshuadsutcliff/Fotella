@@ -7,7 +7,9 @@
 
 use crate::float::check_finite;
 use crate::linear::{LinearImage, LinearImageError};
-use crate::ops::{lerp3, srgb_to_linear, TextLayer, RETOUCH_MIN_FEATHER};
+use crate::ops::{
+    lerp3, retouch_adapt_offset, retouch_ring_width, srgb_to_linear, TextLayer, RETOUCH_MIN_FEATHER,
+};
 
 /// One clone-heal patch, in place: copy the disc of `radius` pixels around
 /// `source` onto the disc around `target`, feathered into what is there.
@@ -27,6 +29,32 @@ pub fn retouch_patch(
     radius: f64,
     feather: f32,
     opacity: f32,
+) -> Result<(), LinearImageError> {
+    retouch_patch_impl(image, target, source, radius, feather, opacity, false)
+}
+
+/// [`retouch_patch`] under retouch render version 2: the copied pixels are
+/// shifted per channel so their mean over the target disc equals the mean of
+/// the ring just outside it (see `ops::retouch_patch_adapted`), then blended.
+pub fn retouch_patch_adapted(
+    image: &mut LinearImage,
+    target: [f64; 2],
+    source: [f64; 2],
+    radius: f64,
+    feather: f32,
+    opacity: f32,
+) -> Result<(), LinearImageError> {
+    retouch_patch_impl(image, target, source, radius, feather, opacity, true)
+}
+
+fn retouch_patch_impl(
+    image: &mut LinearImage,
+    target: [f64; 2],
+    source: [f64; 2],
+    radius: f64,
+    feather: f32,
+    opacity: f32,
+    adapt: bool,
 ) -> Result<(), LinearImageError> {
     for (name, value) in [
         ("target_x", target[0]),
@@ -92,8 +120,84 @@ pub fn retouch_patch(
         Some(frozen[fy as usize * frozen_w + fx as usize])
     };
 
-    let pixels = image.pixels_mut();
     let (dx, dy) = (source[0] - target[0], source[1] - target[1]);
+    let source_at = |cx: f64, cy: f64| -> Option<([f32; 3], f32)> {
+        let (fx, fy) = (cx + dx - 0.5, cy + dy - 0.5);
+        let (x0, y0) = (fx.floor(), fy.floor());
+        let (ax, ay) = ((fx - x0) as f32, (fy - y0) as f32);
+        let (x0, y0) = (x0 as i64, y0 as i64);
+        let mut acc = [0.0f32; 4];
+        for (tx, ty, k) in [
+            (x0, y0, (1.0 - ax) * (1.0 - ay)),
+            (x0 + 1, y0, ax * (1.0 - ay)),
+            (x0, y0 + 1, (1.0 - ax) * ay),
+            (x0 + 1, y0 + 1, ax * ay),
+        ] {
+            if let Some(p) = tap(tx, ty) {
+                for c in 0..4 {
+                    acc[c] += p[c] * k;
+                }
+            }
+        }
+        let coverage = acc[3];
+        if coverage <= 0.0 {
+            return None;
+        }
+        Some((
+            [acc[0] / coverage, acc[1] / coverage, acc[2] / coverage],
+            coverage,
+        ))
+    };
+
+    let mut offset = [0.0f32; 3];
+    if adapt {
+        let (mut source_sum, mut source_n) = ([0.0f64; 3], 0u64);
+        for y in ty0..=ty1 {
+            for x in tx0..=tx1 {
+                let (cx, cy) = (x as f64 + 0.5, y as f64 + 0.5);
+                if (cx - target[0]).hypot(cy - target[1]) >= radius {
+                    continue;
+                }
+                if let Some((src, _)) = source_at(cx, cy) {
+                    for c in 0..3 {
+                        source_sum[c] += src[c] as f64;
+                    }
+                    source_n += 1;
+                }
+            }
+        }
+        let outer = radius + retouch_ring_width(radius);
+        let (rx0, rx1) = (
+            ((target[0] - outer - 0.5).floor() as i64).max(0),
+            ((target[0] + outer - 0.5).ceil() as i64).min(w - 1),
+        );
+        let (ry0, ry1) = (
+            ((target[1] - outer - 0.5).floor() as i64).max(0),
+            ((target[1] + outer - 0.5).ceil() as i64).min(h - 1),
+        );
+        let (mut ring_sum, mut ring_n) = ([0.0f64; 3], 0u64);
+        let px = image.pixels();
+        for y in ry0..=ry1 {
+            for x in rx0..=rx1 {
+                let (cx, cy) = (x as f64 + 0.5, y as f64 + 0.5);
+                let dist = (cx - target[0]).hypot(cy - target[1]);
+                if dist < radius || dist >= outer {
+                    continue;
+                }
+                let p = px[(y * w + x) as usize];
+                if p[3] <= 0.0 {
+                    continue;
+                }
+                for c in 0..3 {
+                    ring_sum[c] += p[c] as f64;
+                }
+                ring_n += 1;
+            }
+        }
+        offset = retouch_adapt_offset(source_sum, source_n, ring_sum, ring_n);
+    }
+
+    let pixels = image.pixels_mut();
     for y in ty0..=ty1 {
         for x in tx0..=tx1 {
             let (cx, cy) = (x as f64 + 0.5, y as f64 + 0.5);
@@ -106,28 +210,14 @@ pub fn retouch_patch(
             if weight <= 0.0 {
                 continue;
             }
-            let (fx, fy) = (cx + dx - 0.5, cy + dy - 0.5);
-            let (x0, y0) = (fx.floor(), fy.floor());
-            let (ax, ay) = ((fx - x0) as f32, (fy - y0) as f32);
-            let (x0, y0) = (x0 as i64, y0 as i64);
-            let mut acc = [0.0f32; 4];
-            for (tx, ty, k) in [
-                (x0, y0, (1.0 - ax) * (1.0 - ay)),
-                (x0 + 1, y0, ax * (1.0 - ay)),
-                (x0, y0 + 1, (1.0 - ax) * ay),
-                (x0 + 1, y0 + 1, ax * ay),
-            ] {
-                if let Some(p) = tap(tx, ty) {
-                    for c in 0..4 {
-                        acc[c] += p[c] * k;
-                    }
+            let Some((mut src, coverage)) = source_at(cx, cy) else {
+                continue;
+            };
+            if adapt {
+                for c in 0..3 {
+                    src[c] = (src[c] + offset[c]).max(0.0);
                 }
             }
-            let coverage = acc[3];
-            if coverage <= 0.0 {
-                continue;
-            }
-            let src = [acc[0] / coverage, acc[1] / coverage, acc[2] / coverage];
             let mix = weight * coverage.min(1.0);
             let px = &mut pixels[(y * w + x) as usize];
             let out = lerp3([px[0], px[1], px[2]], src, mix);

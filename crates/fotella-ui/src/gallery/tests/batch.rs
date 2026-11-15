@@ -38,7 +38,10 @@ impl MetadataStore for DiskMeta {
             return Err(format!("{name} already exists"));
         }
         std::fs::rename(photo, &to).map_err(|e| e.to_string())?;
-        self.renames.lock().unwrap().push((photo.to_path_buf(), base.to_owned()));
+        self.renames
+            .lock()
+            .unwrap()
+            .push((photo.to_path_buf(), base.to_owned()));
         Ok(to)
     }
 }
@@ -69,7 +72,12 @@ fn batch_gallery(tag: &str, names: &[&str]) -> (Gallery, Arc<DiskMeta>, PathBuf)
 }
 
 fn entry_names(g: &Gallery) -> Vec<String> {
-    let mut v: Vec<String> = g.config.entries.iter().map(|e| file_name(&e.path)).collect();
+    let mut v: Vec<String> = g
+        .config
+        .entries
+        .iter()
+        .map(|e| file_name(&e.path))
+        .collect();
     v.sort();
     v
 }
@@ -87,7 +95,9 @@ fn disk_names(dir: &std::path::Path) -> Vec<String> {
 fn batch_rename_preview_matches_apply() {
     let (mut g, _store, dir) = batch_gallery("laneg-batch-apply", &["a.png", "b.png", "c.png"]);
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Open));
-    let _ = g.update(Message::BatchRename(BatchRenameMsg::Text("trip-{counter}".into())));
+    let _ = g.update(Message::BatchRename(BatchRenameMsg::Text(
+        "trip-{counter}".into(),
+    )));
     let preview: Vec<String> = g
         .batch_rename
         .as_ref()
@@ -112,17 +122,29 @@ fn batch_rename_conflict_blocks_whole_batch_before_any_move() {
     // A file outside the batch already has the second target name.
     std::fs::write(dir.join("x-2.png"), "other").unwrap();
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Open));
-    let _ = g.update(Message::BatchRename(BatchRenameMsg::Text("x-{counter}".into())));
+    let _ = g.update(Message::BatchRename(BatchRenameMsg::Text(
+        "x-{counter}".into(),
+    )));
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Width("1".into())));
     let rows = g.batch_rename.as_ref().unwrap().rows.clone();
     assert!(rows[0].problem.is_none());
-    assert!(rows[1].problem.as_deref().unwrap().contains("outside this batch"));
+    assert!(rows[1]
+        .problem
+        .as_deref()
+        .unwrap()
+        .contains("outside this batch"));
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Apply));
     assert!(store.renames.lock().unwrap().is_empty(), "nothing moved");
     assert!(g.batch_rename.is_some(), "the dialog stays open");
     // Two members with one target block too.
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Text("same".into())));
-    assert!(g.batch_rename.as_ref().unwrap().rows.iter().all(|r| r.problem.is_some()));
+    assert!(g
+        .batch_rename
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .all(|r| r.problem.is_some()));
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Apply));
     assert!(store.renames.lock().unwrap().is_empty());
     assert_eq!(disk_names(&dir), ["a.png", "b.png", "x-2.png"]);
@@ -134,10 +156,14 @@ fn batch_rename_chain_through_a_member_name() {
     // name, so the batch goes through temporary names.
     let (mut g, _store, dir) = batch_gallery("laneg-batch-chain", &["1.png", "2.png"]);
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Open));
-    let _ = g.update(Message::BatchRename(BatchRenameMsg::Text("{counter}".into())));
+    let _ = g.update(Message::BatchRename(BatchRenameMsg::Text(
+        "{counter}".into(),
+    )));
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Start("2".into())));
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Width("1".into())));
-    assert!(!batch_rename::blocked(&g.batch_rename.as_ref().unwrap().rows));
+    assert!(!batch_rename::blocked(
+        &g.batch_rename.as_ref().unwrap().rows
+    ));
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Apply));
     assert_eq!(disk_names(&dir), ["2.png", "3.png"], "{}", g.status);
     // The photo first named 1.png is now 2.png, by content.
@@ -149,7 +175,9 @@ fn batch_rename_chain_through_a_member_name() {
 fn revert_batch_rename_restores_all_names() {
     let (mut g, _store, dir) = batch_gallery("laneg-batch-revert", &["1.png", "2.png", "3.png"]);
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Open));
-    let _ = g.update(Message::BatchRename(BatchRenameMsg::Text("{counter}".into())));
+    let _ = g.update(Message::BatchRename(BatchRenameMsg::Text(
+        "{counter}".into(),
+    )));
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Start("2".into())));
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Width("1".into())));
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Apply));
@@ -159,7 +187,12 @@ fn revert_batch_rename_restores_all_names() {
     assert!(d.revert && d.error.is_none());
     assert_eq!(d.rows.len(), 3, "the pre-check lists every member");
     let _ = g.update(Message::BatchRename(BatchRenameMsg::RevertConfirm));
-    assert_eq!(disk_names(&dir), ["1.png", "2.png", "3.png"], "{}", g.status);
+    assert_eq!(
+        disk_names(&dir),
+        ["1.png", "2.png", "3.png"],
+        "{}",
+        g.status
+    );
     assert_eq!(std::fs::read_to_string(dir.join("1.png")).unwrap(), "1.png");
     assert_eq!(entry_names(&g), ["1.png", "2.png", "3.png"]);
     assert_eq!(g.status, "Renamed back 3 of 3");
@@ -170,7 +203,9 @@ fn revert_batch_rename_restores_all_names() {
 fn revert_refuses_when_member_renamed_since() {
     let (mut g, _store, dir) = batch_gallery("laneg-batch-refuse", &["a.png", "b.png"]);
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Open));
-    let _ = g.update(Message::BatchRename(BatchRenameMsg::Text("{name}-x".into())));
+    let _ = g.update(Message::BatchRename(BatchRenameMsg::Text(
+        "{name}-x".into(),
+    )));
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Apply));
     assert_eq!(disk_names(&dir), ["a-x.png", "b-x.png"]);
     // Renamed outside Fotella: the revert names the member and refuses.
@@ -196,11 +231,20 @@ fn batch_rename_failure_stops_and_reports_renamed_n_of_m() {
     let (mut g, store, dir) = batch_gallery("laneg-batch-fail", &["a.png", "b.png", "c.png"]);
     store.refuse.lock().unwrap().push("b-x".into());
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Open));
-    let _ = g.update(Message::BatchRename(BatchRenameMsg::Text("{name}-x".into())));
+    let _ = g.update(Message::BatchRename(BatchRenameMsg::Text(
+        "{name}-x".into(),
+    )));
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Apply));
     assert!(g.status.starts_with("Renamed 1 of 3: "), "{}", g.status);
-    assert_eq!(disk_names(&dir), ["a-x.png", "b.png", "c.png"], "the done rename stays");
-    assert!(g.revert_offer().1.is_none(), "a part-done batch has no revert");
+    assert_eq!(
+        disk_names(&dir),
+        ["a-x.png", "b.png", "c.png"],
+        "the done rename stays"
+    );
+    assert!(
+        g.revert_offer().1.is_none(),
+        "a part-done batch has no revert"
+    );
 }
 
 #[test]
@@ -210,7 +254,9 @@ fn batch_rename_failure_mid_chain_puts_temporary_names_back() {
     let (mut g, store, dir) = batch_gallery("laneg-batch-unpark", &["1.png", "2.png"]);
     store.refuse.lock().unwrap().push("2".into());
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Open));
-    let _ = g.update(Message::BatchRename(BatchRenameMsg::Text("{counter}".into())));
+    let _ = g.update(Message::BatchRename(BatchRenameMsg::Text(
+        "{counter}".into(),
+    )));
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Start("2".into())));
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Width("1".into())));
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Apply));
@@ -225,7 +271,9 @@ fn batch_rename_failure_mid_chain_puts_temporary_names_back() {
 fn revert_refuses_when_an_original_name_is_taken() {
     let (mut g, store, dir) = batch_gallery("laneg-batch-taken", &["a.png", "b.png"]);
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Open));
-    let _ = g.update(Message::BatchRename(BatchRenameMsg::Text("{name}-x".into())));
+    let _ = g.update(Message::BatchRename(BatchRenameMsg::Text(
+        "{name}-x".into(),
+    )));
     let _ = g.update(Message::BatchRename(BatchRenameMsg::Apply));
     std::fs::write(dir.join("a.png"), "newcomer").unwrap();
     let before = store.renames.lock().unwrap().len();

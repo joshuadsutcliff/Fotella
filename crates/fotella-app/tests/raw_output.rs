@@ -60,10 +60,8 @@ fn worker_exe() -> PathBuf {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "fotella-raw-output-{name}-{}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("fotella-raw-output-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -101,8 +99,14 @@ fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
 fn corpus_file(name: &str) -> PathBuf {
     let root = std::env::var_os("FOTELLA_RAW_CORPUS")
         .map(PathBuf::from)
-        .unwrap_or_else(|| panic!("FOTELLA_RAW_CORPUS is not set; it must name a corpus holding {name}"));
-    assert!(root.is_dir(), "the RAW corpus {} is not a directory", root.display());
+        .unwrap_or_else(|| {
+            panic!("FOTELLA_RAW_CORPUS is not set; it must name a corpus holding {name}")
+        });
+    assert!(
+        root.is_dir(),
+        "the RAW corpus {} is not a directory",
+        root.display()
+    );
     let mut all = Vec::new();
     files_under(&root, &mut all);
     all.into_iter()
@@ -151,13 +155,23 @@ fn pdf_request(sources: &[PathBuf], content: OutputContent, out: &Path) -> Outpu
 }
 
 fn single(n: usize) -> OutputContent {
-    OutputContent::Print(template_spec(PrintTemplate::Single, PaperSize::Letter, DPI, n))
+    OutputContent::Print(template_spec(
+        PrintTemplate::Single,
+        PaperSize::Letter,
+        DPI,
+        n,
+    ))
 }
 
 /// Run one job on a fresh production worker and return its outcome.
 fn run(dir: &Path, request: OutputRequest) -> OutputOutcome {
-    let worker = OutputWorker::production(&dir.join("library"), MemoryGovernor::new(BUDGET).unwrap());
-    assert!(worker.journal_error().is_none(), "{:?}", worker.journal_error());
+    let worker =
+        OutputWorker::production(&dir.join("library"), MemoryGovernor::new(BUDGET).unwrap());
+    assert!(
+        worker.journal_error().is_none(),
+        "{:?}",
+        worker.journal_error()
+    );
     let id = worker.enqueue(request).unwrap();
     let v = terminal(&worker, id);
     v.outcome.expect("terminal job has an outcome")
@@ -176,9 +190,11 @@ fn published(outcome: &OutputOutcome) -> PathBuf {
 /// Rasterise page 0 of `pdf` at 100 DPI through the oracle. Returns the RGB
 /// bytes after the PPM header and the pixel size.
 fn oracle(pdf: &Path, dir: &Path) -> (Vec<u8>, u32, u32) {
-    let python = std::env::var("FOTELLA_ORACLE_PYTHON")
-        .unwrap_or_else(|_| panic!("FOTELLA_ORACLE_PYTHON must name the oracle python (pypdfium2 5.15.0)"));
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fotella-print/tests/oracle/raster.py");
+    let python = std::env::var("FOTELLA_ORACLE_PYTHON").unwrap_or_else(|_| {
+        panic!("FOTELLA_ORACLE_PYTHON must name the oracle python (pypdfium2 5.15.0)")
+    });
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../fotella-print/tests/oracle/raster.py");
     let ppm = dir.join("oracle.ppm");
     let out = std::process::Command::new(python)
         .arg(&script)
@@ -262,7 +278,10 @@ fn print_pdf_with_raw_photo_embeds_developed_raster() {
             input.display()
         );
         assert!(share > 0.25, "{row}: the page is mostly blank ({share:.3})");
-        assert!(colours > 32, "{row}: the photo area is flat ({colours} colours)");
+        assert!(
+            colours > 32,
+            "{row}: the photo area is flat ({colours} colours)"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -308,7 +327,10 @@ fn collage_with_raw_photo_composes() {
         "RAW_OUTPUT row=collage worker_runs={runs} page_px={w}x{h} left_ink={left:.3} left_colours={left_colours} right_ink={right:.3}"
     );
     assert!(left > 0.1, "the RAW cell is blank ({left:.3})");
-    assert!(left_colours > 32, "the RAW cell is flat ({left_colours} colours)");
+    assert!(
+        left_colours > 32,
+        "the RAW cell is flat ({left_colours} colours)"
+    );
     assert!(right > 0.1, "the PNG cell is blank ({right:.3})");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -337,7 +359,10 @@ fn raster_file_with_raw_photo_probes_once_before_admission() {
     println!("RAW_OUTPUT row=raster worker_runs={runs} outcome={outcome:?}");
     let path = published(&outcome);
     assert!(path.is_file(), "no raster at {}", path.display());
-    assert_eq!(runs, 2, "the worker ran {runs} times, not probe plus develop");
+    assert_eq!(
+        runs, 2,
+        "the worker ran {runs} times, not probe plus develop"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -350,7 +375,10 @@ fn raw_missing_worker_reports_per_photo_error() {
     let missing = dir.join("no-such-fotella-raw-worker");
     let previous = std::env::var_os("FOTELLA_RAW_WORKER");
     std::env::set_var("FOTELLA_RAW_WORKER", &missing);
-    let outcome = run(&dir, pdf_request(std::slice::from_ref(&photo), single(1), &out));
+    let outcome = run(
+        &dir,
+        pdf_request(std::slice::from_ref(&photo), single(1), &out),
+    );
     match previous {
         Some(v) => std::env::set_var("FOTELLA_RAW_WORKER", v),
         None => std::env::remove_var("FOTELLA_RAW_WORKER"),
@@ -359,7 +387,10 @@ fn raw_missing_worker_reports_per_photo_error() {
     match &outcome {
         OutputOutcome::Failed { message, .. } => {
             let name = photo.file_name().unwrap().to_string_lossy();
-            assert!(message.contains(name.as_ref()), "the error does not name the photo: {message}");
+            assert!(
+                message.contains(name.as_ref()),
+                "the error does not name the photo: {message}"
+            );
             assert!(
                 message.contains("RAW worker is missing"),
                 "the error does not give the reason: {message}"
@@ -435,7 +466,11 @@ fn raw_stored_recipe_print_matches_export_pixels() {
         .expect("the CR2 plans an as-shot recipe");
     let mut recipe = as_shot.clone();
     // A quarter turn the as-shot recipe does not have.
-    recipe.orientation = if (5..=8).contains(&as_shot.orientation) { 1 } else { 6 };
+    recipe.orientation = if (5..=8).contains(&as_shot.orientation) {
+        1
+    } else {
+        6
+    };
     let mut stack = fotella_edit::FinalCropStack::default();
     stack.set(fotella_edit::Op::Exposure(0.5)).unwrap();
     stack.set_raw_develop(Some(recipe.clone()));
@@ -532,7 +567,16 @@ fn print_crate_does_not_link_rawler() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let out = std::process::Command::new(cargo)
         .current_dir(&workspace)
-        .args(["tree", "--offline", "-p", "fotella-print", "-e", "normal", "-i", "rawler"])
+        .args([
+            "tree",
+            "--offline",
+            "-p",
+            "fotella-print",
+            "-e",
+            "normal",
+            "-i",
+            "rawler",
+        ])
         .output()
         .expect("cargo tree runs");
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -543,7 +587,10 @@ fn print_crate_does_not_link_rawler() {
         stdout.len(),
         stderr.trim()
     );
-    assert!(stdout.trim().is_empty(), "fotella-print links rawler:\n{stdout}");
+    assert!(
+        stdout.trim().is_empty(),
+        "fotella-print links rawler:\n{stdout}"
+    );
     if !out.status.success() {
         assert!(
             stderr.contains("did not match any packages"),

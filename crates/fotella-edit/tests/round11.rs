@@ -333,8 +333,9 @@ fn glow_rejects_out_of_bounds_at_construction_and_parse() {
 
 #[test]
 fn blur_ops_sit_between_tint_and_grain_and_render_deterministically() {
-    // 25 since Retouch joined between red eye and levels.
-    assert_eq!(OpKind::ALL.len(), 25);
+    // 25 since Retouch joined between red eye and levels, 30 with tabs 4 and 5, 35
+    // with the five frames.
+    assert_eq!(OpKind::ALL.len(), 51);
     let pos = |k| OpKind::ALL.iter().position(|x| *x == k).unwrap();
     assert_eq!(pos(OpKind::SoftFocus), pos(OpKind::Tint) + 1);
     assert_eq!(pos(OpKind::Glow), pos(OpKind::SoftFocus) + 1);

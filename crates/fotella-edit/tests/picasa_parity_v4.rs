@@ -1,0 +1,766 @@
+//! Render versions 4 and 5: the Picasa-parity twins of versions 1 and 3, and the
+//! record plumbing for them.
+
+#[path = "support/picasa_parity.rs"]
+mod picasa_parity;
+
+use fotella_catalog::LosslessIni;
+use fotella_edit::{
+    promote_v1_to_final_crop, read_record, read_stack, write_record, CropRect, EditError,
+    EditStack, Op, RenderVersion, StackRecord, Tint,
+};
+use picasa_parity::{
+    assert_dmean_within, dmean, fixture_dmean, load_fixture, mad, render_at, render_fixture,
+    FIXTURE_H, FIXTURE_W,
+};
+
+/// Picasa `finetune2` shadows at 0.244211 on test1.jpg: mean change per channel.
+const PICASA_SHADOWS: [f64; 3] = [-33.9, -33.7, -15.6];
+const SHADOWS: f32 = 0.244211;
+
+#[test]
+fn shadows_v4_matches_picasa_direction_and_magnitude() {
+    for version in [RenderVersion::V4, RenderVersion::V5] {
+        let d = fixture_dmean(version, &[Op::Shadows(SHADOWS)]);
+        assert!(d.iter().all(|v| *v < 0.0), "{version:?} must darken: {d:?}");
+        assert_dmean_within(d, PICASA_SHADOWS, 5.0);
+    }
+}
+
+#[test]
+fn shadows_v1_v2_v3_output_is_unchanged_and_still_lifts() {
+    // The version 1 to 3 kernels lift; the parity flag must not leak into them.
+    for version in [RenderVersion::V1, RenderVersion::V2, RenderVersion::V3] {
+        let d = fixture_dmean(version, &[Op::Shadows(SHADOWS)]);
+        assert!(d.iter().all(|v| *v > 20.0), "{version:?} lifts: {d:?}");
+    }
+    let v2 = render_fixture(RenderVersion::V2, &[Op::Shadows(SHADOWS)]);
+    let v3 = render_fixture(RenderVersion::V3, &[Op::Shadows(SHADOWS)]);
+    assert_eq!(v2, v3, "v2 and v3 share the shadows kernel byte for byte");
+    let v1 = render_fixture(RenderVersion::V1, &[Op::Shadows(SHADOWS)]);
+    assert_ne!(
+        v1,
+        render_fixture(RenderVersion::V4, &[Op::Shadows(SHADOWS)])
+    );
+    assert_ne!(
+        v3,
+        render_fixture(RenderVersion::V5, &[Op::Shadows(SHADOWS)])
+    );
+}
+
+#[test]
+fn shadows_parity_negative_opens_zero_is_identity_and_other_ops_match() {
+    let src = load_fixture();
+    for version in [RenderVersion::V4, RenderVersion::V5] {
+        let d = fixture_dmean(version, &[Op::Shadows(-0.3)]);
+        assert!(d.iter().all(|v| *v > 0.0), "negative opens: {d:?}");
+        assert_eq!(render_fixture(version, &[Op::Shadows(0.0)]), src);
+    }
+    // Ops other than Shadows are identical between a version and its twin.
+    let ops = [Op::Exposure(0.4), Op::Saturation(1.3)];
+    assert_eq!(
+        render_fixture(RenderVersion::V1, &ops),
+        render_fixture(RenderVersion::V4, &ops)
+    );
+    assert_eq!(
+        render_fixture(RenderVersion::V3, &ops),
+        render_fixture(RenderVersion::V5, &ops)
+    );
+}
+
+#[test]
+fn v4_sidecar_round_trips_and_writes_version_4() {
+    let stack = EditStack::from_ops([Op::Shadows(SHADOWS), Op::Exposure(0.2)])
+        .unwrap()
+        .with_parity(true);
+    let record = StackRecord::V1(stack);
+    assert_eq!(record.render_version(), RenderVersion::V4);
+    assert_eq!(record.schema_version(), 4);
+    let mut ini = LosslessIni::parse("");
+    write_record(&mut ini, "a.jpg", &record);
+    let text = ini.to_string_lossless();
+    assert!(text.contains("schema_version=4"), "{text}");
+    assert!(text.contains("render_version=4"), "{text}");
+    let back = read_record(&LosslessIni::parse(&text), "a.jpg").unwrap();
+    assert_eq!(back, record);
+    assert_eq!(back.render_version(), RenderVersion::V4);
+    // The byte loader reads a v4 record too: it is a byte record.
+    assert!(read_stack(&LosslessIni::parse(&text), "a.jpg")
+        .unwrap()
+        .parity());
+    // A plain version 1 record writes no keys and stays version 1.
+    let v1 = StackRecord::V1(EditStack::from_ops([Op::Exposure(0.2)]).unwrap());
+    let mut ini = LosslessIni::parse("");
+    write_record(&mut ini, "a.jpg", &v1);
+    assert!(!ini.to_string_lossless().contains("render_version"));
+}
+
+#[test]
+fn v5_sidecar_round_trips_and_writes_version_5() {
+    let v4 = EditStack::from_ops([Op::Shadows(SHADOWS)])
+        .unwrap()
+        .with_parity(true);
+    let record = promote_v1_to_final_crop(&v4, 64, 48).unwrap();
+    assert_eq!(record.render_version(), RenderVersion::V5);
+    assert_eq!(record.schema_version(), 5);
+    let mut ini = LosslessIni::parse("");
+    write_record(&mut ini, "a.jpg", &record);
+    let text = ini.to_string_lossless();
+    assert!(text.contains("schema_version=5") && text.contains("render_version=5"));
+    let back = read_record(&LosslessIni::parse(&text), "a.jpg").unwrap();
+    assert_eq!(back, record);
+    assert!(matches!(
+        read_stack(&LosslessIni::parse(&text), "a.jpg"),
+        Err(EditError::WrongRenderVersion { .. })
+    ));
+}
+
+fn retouch() -> Op {
+    let patch = fotella_edit::Patch::new([0.5, 0.5], [0.2, 0.2], 0.05, 0.02, 1.0).unwrap();
+    Op::Retouch(fotella_edit::RetouchStack::from_patches(vec![patch]).unwrap())
+}
+
+#[test]
+fn v4_holds_and_renders_retouch_v5_refuses_it() {
+    assert!(fotella_edit::op_capable(
+        RenderVersion::V4,
+        fotella_edit::OpKind::Retouch
+    ));
+    assert!(!fotella_edit::op_capable(
+        RenderVersion::V5,
+        fotella_edit::OpKind::Retouch
+    ));
+    // Version 4 renders the same pixels as version 1 for a Retouch stack.
+    let ops = [retouch()];
+    assert_eq!(
+        render_fixture(RenderVersion::V4, &ops),
+        render_fixture(RenderVersion::V1, &ops)
+    );
+    // Promotion of a v4 stack that holds Retouch is refused, as v1 to v3 is.
+    let v4 = EditStack::from_ops(ops).unwrap().with_parity(true);
+    assert!(matches!(
+        promote_v1_to_final_crop(&v4, 64, 48),
+        Err(EditError::NotInRenderVersion { .. })
+    ));
+}
+
+#[test]
+fn promotion_keeps_the_kernel_family() {
+    let crop = Op::Crop(CropRect {
+        x: 0.1,
+        y: 0.1,
+        w: 0.8,
+        h: 0.8,
+    });
+    // Old version 1 Shadows(+0.3) lifts; after straighten + crop promotion it
+    // goes to version 3 and still lifts.
+    let v1 = EditStack::from_ops([Op::Shadows(0.3)]).unwrap();
+    let mut ini = LosslessIni::parse("");
+    write_record(&mut ini, "a.jpg", &StackRecord::V1(v1));
+    let loaded = read_record(&ini, "a.jpg").unwrap();
+    let StackRecord::V1(old) = loaded else {
+        panic!("v1")
+    };
+    assert!(!old.parity());
+    let mut old = old;
+    old.set(Op::Straighten(2.0)).unwrap();
+    old.set(crop.clone()).unwrap();
+    let promoted = promote_v1_to_final_crop(&old, 256, 192).unwrap();
+    assert_eq!(promoted.render_version(), RenderVersion::V3);
+    let src = load_fixture();
+    let (w, h, out) = match fotella_edit::render(&promoted, 256, 192, &src, 1).unwrap() {
+        fotella_edit::Rendered::Float(img) => (img.width(), img.height(), img.to_srgb8()),
+        _ => panic!("float"),
+    };
+    // Compare to the same geometry without Shadows: shadows lifts, never darkens.
+    let plain = EditStack::from_ops([Op::Straighten(2.0), crop]).unwrap();
+    let plain = promote_v1_to_final_crop(&plain, 256, 192).unwrap();
+    let fotella_edit::Rendered::Float(base) =
+        fotella_edit::render(&plain, 256, 192, &src, 1).unwrap()
+    else {
+        panic!()
+    };
+    let base = base.to_srgb8();
+    assert_eq!((w * h * 4) as usize, base.len());
+    let lift: f64 = out
+        .iter()
+        .zip(&base)
+        .map(|(a, b)| *a as f64 - *b as f64)
+        .sum::<f64>()
+        / out.len() as f64;
+    assert!(
+        lift > 5.0,
+        "promoted v1 shadows must still lift, mean {lift}"
+    );
+}
+
+#[test]
+fn unknown_version_6_is_still_refused() {
+    let ini = LosslessIni::parse(
+        "[fotella.edit:a.jpg]\nschema_version=6\nrender_version=6\nexposure=0.5\n",
+    );
+    assert!(matches!(
+        read_record(&ini, "a.jpg"),
+        Err(EditError::UnsupportedVersion { .. })
+    ));
+}
+
+#[test]
+fn v3_sidecar_still_reads_as_v3_and_rewrites_as_v3() {
+    let ini = LosslessIni::parse(
+        "[fotella.edit:a.jpg]\nschema_version=3\nrender_version=3\nshadows=0.244211\n",
+    );
+    let rec = read_record(&ini, "a.jpg").unwrap();
+    assert_eq!(rec.render_version(), RenderVersion::V3);
+    let mut out = LosslessIni::parse("");
+    write_record(&mut out, "a.jpg", &rec);
+    assert!(out.to_string_lossless().contains("render_version=3"));
+}
+
+#[test]
+fn shadows_parity_matches_the_fitted_black_point_curve() {
+    // The fitted black point is e' = max(0, (e - b) / (1 - b)) in sRGB bytes.
+    let src = load_fixture();
+    let out = render_fixture(RenderVersion::V4, &[Op::Shadows(SHADOWS)]);
+    let b = SHADOWS as f64;
+    let mut want = src.clone();
+    for px in want.as_chunks_mut::<4>().0 {
+        for c in px.iter_mut().take(3) {
+            let e = *c as f64 / 255.0;
+            *c = (((e - b) / (1.0 - b)).max(0.0) * 255.0).round() as u8;
+        }
+    }
+    assert!(mad(&out, &want) < 1.0, "mad {}", mad(&out, &want));
+}
+
+/// Picasa `finetune2` highlights at 0.244211 on test1.jpg: mean change per channel.
+const PICASA_HIGHLIGHTS: [f64; 3] = [19.1, 18.6, 14.1];
+const HIGHLIGHTS: f32 = 0.244211;
+
+#[test]
+fn highlights_v4_matches_picasa_direction_and_magnitude() {
+    for version in [RenderVersion::V4, RenderVersion::V5] {
+        let d = fixture_dmean(version, &[Op::Highlights(HIGHLIGHTS)]);
+        assert!(
+            d.iter().all(|v| *v > 10.0),
+            "{version:?} must brighten: {d:?}"
+        );
+        assert_dmean_within(d, PICASA_HIGHLIGHTS, 5.0);
+    }
+}
+
+#[test]
+fn highlights_v1_v2_v3_output_is_unchanged() {
+    // The version 1 to 3 kernel barely moves a dark landscape; the parity flag
+    // must not leak into it.
+    for version in [RenderVersion::V1, RenderVersion::V2, RenderVersion::V3] {
+        let d = fixture_dmean(version, &[Op::Highlights(HIGHLIGHTS)]);
+        assert!(
+            d.iter().all(|v| (0.0..3.0).contains(v)),
+            "{version:?}: {d:?}"
+        );
+    }
+    // The old kernel's exact output, pinned: per-pixel luminance-masked maths.
+    let src = load_fixture();
+    let v1 = render_fixture(RenderVersion::V1, &[Op::Highlights(HIGHLIGHTS)]);
+    let mut want = src.clone();
+    fotella_image::ops::highlights(&mut want, HIGHLIGHTS);
+    assert_eq!(v1, want, "v1 is the unchanged byte kernel");
+    let v2 = render_fixture(RenderVersion::V2, &[Op::Highlights(HIGHLIGHTS)]);
+    let v3 = render_fixture(RenderVersion::V3, &[Op::Highlights(HIGHLIGHTS)]);
+    assert_eq!(
+        v2, v3,
+        "v2 and v3 share the highlights kernel byte for byte"
+    );
+    assert_ne!(
+        v1,
+        render_fixture(RenderVersion::V4, &[Op::Highlights(HIGHLIGHTS)])
+    );
+    assert_ne!(
+        v3,
+        render_fixture(RenderVersion::V5, &[Op::Highlights(HIGHLIGHTS)])
+    );
+}
+
+#[test]
+fn highlights_parity_negative_darkens_zero_is_identity_and_follows_the_white_point_curve() {
+    let src = load_fixture();
+    for version in [RenderVersion::V4, RenderVersion::V5] {
+        let d = fixture_dmean(version, &[Op::Highlights(-0.5)]);
+        assert!(d.iter().all(|v| *v <= 0.0), "negative darkens: {d:?}");
+        assert_eq!(render_fixture(version, &[Op::Highlights(0.0)]), src);
+    }
+    // The fitted white point is e' = min(1, e / (1 - a)) in sRGB bytes.
+    let out = render_fixture(RenderVersion::V4, &[Op::Highlights(HIGHLIGHTS)]);
+    let a = HIGHLIGHTS as f64;
+    let mut want = src.clone();
+    for px in want.as_chunks_mut::<4>().0 {
+        for c in px.iter_mut().take(3) {
+            *c = (((*c as f64 / 255.0) / (1.0 - a)).min(1.0) * 255.0).round() as u8;
+        }
+    }
+    assert!(mad(&out, &want) < 1.0, "mad {}", mad(&out, &want));
+}
+
+/// Picasa `fill=1,0.514019` on test1.jpg: mean change per channel.
+const PICASA_FILL_LIGHT: [f64; 3] = [38.5, 37.8, 21.9];
+/// What the slider stores: the sidecar rounds fill light to 2 decimals.
+const FILL_LIGHT: f32 = 0.51;
+
+#[test]
+fn fill_light_v4_matches_picasa() {
+    for version in [RenderVersion::V4, RenderVersion::V5] {
+        let d = fixture_dmean(version, &[Op::FillLight(FILL_LIGHT)]);
+        assert!(
+            d.iter().all(|v| *v > 15.0),
+            "{version:?} must lift strongly: {d:?}"
+        );
+        assert_dmean_within(d, PICASA_FILL_LIGHT, 5.0);
+    }
+    // Zero is an exact no-op.
+    let src = load_fixture();
+    assert_eq!(
+        render_fixture(RenderVersion::V4, &[Op::FillLight(0.0)]),
+        src
+    );
+}
+
+#[test]
+fn fill_light_v1_v2_v3_output_is_unchanged() {
+    let src = load_fixture();
+    let mut want = src.clone();
+    fotella_image::ops::fill_light(&mut want, FILL_LIGHT);
+    for version in [RenderVersion::V1, RenderVersion::V2, RenderVersion::V3] {
+        let d = fixture_dmean(version, &[Op::FillLight(FILL_LIGHT)]);
+        assert!(
+            d.iter().all(|v| (5.0..35.0).contains(v)),
+            "{version:?}: {d:?}"
+        );
+    }
+    assert_eq!(
+        render_fixture(RenderVersion::V1, &[Op::FillLight(FILL_LIGHT)]),
+        want,
+        "v1 is the unchanged byte kernel"
+    );
+    assert_eq!(
+        render_fixture(RenderVersion::V2, &[Op::FillLight(FILL_LIGHT)]),
+        render_fixture(RenderVersion::V3, &[Op::FillLight(FILL_LIGHT)]),
+    );
+    assert_ne!(
+        want,
+        render_fixture(RenderVersion::V4, &[Op::FillLight(FILL_LIGHT)])
+    );
+}
+
+/// Picasa straighten (tilt 5.85 degrees counter-clockwise) on test1.jpg: mean
+/// change per channel. Fotella stores counter-clockwise as a negative angle.
+const PICASA_STRAIGHTEN: [f64; 3] = [-7.34, -7.81, -8.68];
+const STRAIGHTEN: f32 = -5.85;
+
+fn corner_pixels(buf: &[u8], w: u32, h: u32) -> [[u8; 4]; 4] {
+    let at = |x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+    };
+    [at(0, 0), at(w - 1, 0), at(0, h - 1), at(w - 1, h - 1)]
+}
+
+#[test]
+fn straighten_v4_v5_keep_the_size_fill_the_corners_and_match_picasa() {
+    let src = load_fixture();
+    for version in [RenderVersion::V4, RenderVersion::V5] {
+        let (w, h, out) = render_at(
+            version,
+            &[Op::Straighten(STRAIGHTEN)],
+            FIXTURE_W,
+            FIXTURE_H,
+            &src,
+        );
+        assert_eq!((w, h), (FIXTURE_W, FIXTURE_H), "{version:?} keeps the size");
+        for (i, px) in corner_pixels(&out, w, h).iter().enumerate() {
+            assert_eq!(px[3], 255, "{version:?} corner {i} is opaque: {px:?}");
+        }
+        assert!(
+            out.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
+            "{version:?}: no transparent pixel anywhere"
+        );
+        assert_dmean_within(dmean(&src, &out), PICASA_STRAIGHTEN, 5.0);
+    }
+    // The twins share the geometry, one through bytes and one through float.
+    let v4 = render_fixture(RenderVersion::V4, &[Op::Straighten(STRAIGHTEN)]);
+    let v5 = render_fixture(RenderVersion::V5, &[Op::Straighten(STRAIGHTEN)]);
+    assert!(mad(&v4, &v5) < 1.5, "v4 against v5 mad {}", mad(&v4, &v5));
+}
+
+#[test]
+fn straighten_rotates_counter_clockwise_for_a_negative_angle() {
+    // A bright vertical bar in a dark frame: tilting counter-clockwise (the
+    // right side of the picture goes up) moves the bar's top left and its
+    // bottom right.
+    let (w, h) = (64u32, 48u32);
+    let mut src = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            let on = (28..36).contains(&x);
+            src[i..i + 4].copy_from_slice(&[if on { 255 } else { 20 }, 20, 20, 255]);
+        }
+    }
+    let (_, _, out) = render_at(RenderVersion::V4, &[Op::Straighten(-10.0)], w, h, &src);
+    let centre_of_bar = |y: u32| {
+        let (mut sum, mut n) = (0.0, 0.0);
+        for x in 0..w {
+            let v = out[((y * w + x) * 4) as usize] as f64 - 20.0;
+            sum += v * x as f64;
+            n += v;
+        }
+        sum / n
+    };
+    assert!(
+        centre_of_bar(h - 3) > centre_of_bar(2) + 3.0,
+        "negative angle rotates counter-clockwise: top {} bottom {}",
+        centre_of_bar(2),
+        centre_of_bar(h - 3)
+    );
+}
+
+#[test]
+fn straighten_v1_v2_v3_still_grow_the_canvas() {
+    let src = load_fixture();
+    let want = fotella_image::float::geometry::straighten_size(FIXTURE_W, FIXTURE_H, STRAIGHTEN);
+    assert!(want.0 > FIXTURE_W && want.1 > FIXTURE_H);
+    for version in [RenderVersion::V1, RenderVersion::V2, RenderVersion::V3] {
+        let (w, h, out) = render_at(
+            version,
+            &[Op::Straighten(STRAIGHTEN)],
+            FIXTURE_W,
+            FIXTURE_H,
+            &src,
+        );
+        assert_eq!((w, h), want, "{version:?} keeps the bounding-box canvas");
+        assert_eq!(out[3], 0, "{version:?} leaves the corner transparent");
+    }
+}
+
+#[test]
+fn crop_and_straighten_compose_in_v4_and_after_promotion_to_v5() {
+    let src = load_fixture();
+    let crop = Op::Crop(CropRect {
+        x: 0.1,
+        y: 0.1,
+        w: 0.8,
+        h: 0.8,
+    });
+    let stack = EditStack::from_ops([crop.clone(), Op::Straighten(STRAIGHTEN)])
+        .unwrap()
+        .with_parity(true);
+    // Version 4 crops, then straightens the cropped frame: it keeps the crop's
+    // size and fills it.
+    let (w4, h4, v4) = render_at(
+        RenderVersion::V4,
+        &[crop.clone(), Op::Straighten(STRAIGHTEN)],
+        FIXTURE_W,
+        FIXTURE_H,
+        &src,
+    );
+    assert_eq!((w4, h4), (205, 154));
+    assert!(v4.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+    // Promotion straightens the whole frame, then crops the straightened
+    // frame by the mapped rectangle: still opaque everywhere.
+    let promoted = promote_v1_to_final_crop(&stack, FIXTURE_W, FIXTURE_H).unwrap();
+    assert_eq!(promoted.render_version(), RenderVersion::V5);
+    let fotella_edit::Rendered::Float(img) =
+        fotella_edit::render(&promoted, FIXTURE_W, FIXTURE_H, &src, 1).unwrap()
+    else {
+        panic!("float")
+    };
+    let v5 = img.to_srgb8();
+    let (w5, h5) = (img.width(), img.height());
+    assert_eq!((w5, h5), (w4, h4), "the crop keeps its size");
+    assert!(
+        v5.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
+        "no transparent pixel after promotion"
+    );
+    // The promoted crop keeps its size and follows the rotated centre, so it
+    // shows the same scene as the version 4 render (the photo is bright at the
+    // top, dark below).
+    let mean = |b: &[u8]| {
+        let n = (b.len() / 4) as f64;
+        (0..3)
+            .map(|c| {
+                b.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|p| p[c] as f64)
+                    .sum::<f64>()
+                    / n
+            })
+            .collect::<Vec<_>>()
+    };
+    for (a, b) in mean(&v4).iter().zip(mean(&v5)) {
+        assert!((a - b).abs() < 3.0, "mean {a} vs {b}");
+    }
+    // A bounding-box (version 3) promotion of the same stack is unchanged.
+    let plain = EditStack::from_ops([crop, Op::Straighten(STRAIGHTEN)]).unwrap();
+    let v3 = promote_v1_to_final_crop(&plain, FIXTURE_W, FIXTURE_H).unwrap();
+    assert_eq!(v3.render_version(), RenderVersion::V3);
+}
+
+/// Picasa `PicnikTint=1,0.000000,0080cfff` on test1.jpg: mean change per channel.
+const PICASA_TINT: [f64; 3] = [-43.7, 11.5, 73.6];
+const TINT_COLOUR: [u8; 3] = [0x00, 0x80, 0xcf];
+
+fn tint_op() -> Op {
+    Op::Tint(Tint::new(TINT_COLOUR, 1.0).unwrap())
+}
+
+#[test]
+fn tint_v4_matches_picasa() {
+    for version in [RenderVersion::V4, RenderVersion::V5] {
+        let d = fixture_dmean(version, &[tint_op()]);
+        assert!(d[0] < -20.0, "{version:?}: red must fall: {d:?}");
+        assert!(d[2] > 50.0, "{version:?}: blue must rise: {d:?}");
+        assert_dmean_within(d, PICASA_TINT, 5.0);
+    }
+}
+
+#[test]
+fn tint_v1_v2_v3_output_is_unchanged() {
+    // The version 1 to 3 kernel washes toward white, so blue stays well short of
+    // Picasa's rise. The parity flag must not leak into it.
+    let src = load_fixture();
+    let v1 = render_fixture(RenderVersion::V1, &[tint_op()]);
+    let mut want = src.clone();
+    fotella_image::ops::tint(&mut want, TINT_COLOUR, 1.0);
+    assert_eq!(v1, want, "v1 is the unchanged byte kernel");
+    for version in [RenderVersion::V1, RenderVersion::V2, RenderVersion::V3] {
+        let d = fixture_dmean(version, &[tint_op()]);
+        assert!(
+            d[2] < PICASA_TINT[2] - 15.0,
+            "{version:?} keeps the old wash: {d:?}"
+        );
+    }
+    let v2 = render_fixture(RenderVersion::V2, &[tint_op()]);
+    let v3 = render_fixture(RenderVersion::V3, &[tint_op()]);
+    assert_eq!(v2, v3, "v2 and v3 share the tint kernel byte for byte");
+    assert_ne!(v1, render_fixture(RenderVersion::V4, &[tint_op()]));
+    assert_ne!(v3, render_fixture(RenderVersion::V5, &[tint_op()]));
+}
+
+#[test]
+fn tint_parity_zero_amount_is_identity_and_amount_blends() {
+    let src = load_fixture();
+    let zero = Op::Tint(Tint::identity(TINT_COLOUR));
+    assert_eq!(render_fixture(RenderVersion::V4, &[zero]), src);
+    let half = Op::Tint(Tint::new(TINT_COLOUR, 0.5).unwrap());
+    let d = fixture_dmean(RenderVersion::V4, &[half]);
+    let full = fixture_dmean(RenderVersion::V4, &[tint_op()]);
+    for c in 0..3 {
+        assert!(d[c].abs() < full[c].abs(), "half is weaker: {d:?} {full:?}");
+    }
+}
+
+/// Picasa `sepia=1` (one click) on test1.jpg: mean change per channel.
+const PICASA_SEPIA: [f64; 3] = [36.9, 24.2, 29.7];
+
+fn sepia_op() -> Op {
+    Op::Sepia(1.0)
+}
+
+#[test]
+fn sepia_v4_matches_picasa() {
+    for version in [RenderVersion::V4, RenderVersion::V5] {
+        let d = fixture_dmean(version, &[sepia_op()]);
+        assert!(
+            d.iter().all(|v| *v > 15.0),
+            "{version:?}: all three channels must lift: {d:?}"
+        );
+        assert_dmean_within(d, PICASA_SEPIA, 5.0);
+    }
+}
+
+#[test]
+fn sepia_v1_v2_v3_output_is_unchanged() {
+    let src = load_fixture();
+    let v1 = render_fixture(RenderVersion::V1, &[sepia_op()]);
+    let mut want = src.clone();
+    fotella_image::ops::sepia(&mut want, 1.0);
+    assert_eq!(v1, want, "v1 is the unchanged byte kernel");
+    for version in [RenderVersion::V1, RenderVersion::V2, RenderVersion::V3] {
+        let d = fixture_dmean(version, &[sepia_op()]);
+        assert!(
+            d[1] < 10.0 && d[2] < 10.0,
+            "{version:?} keeps the red-only duotone: {d:?}"
+        );
+    }
+    let v2 = render_fixture(RenderVersion::V2, &[sepia_op()]);
+    let v3 = render_fixture(RenderVersion::V3, &[sepia_op()]);
+    assert_eq!(v2, v3, "v2 and v3 share the sepia kernel byte for byte");
+    assert_ne!(v1, render_fixture(RenderVersion::V4, &[sepia_op()]));
+    assert_ne!(v3, render_fixture(RenderVersion::V5, &[sepia_op()]));
+}
+
+#[test]
+fn sepia_parity_zero_amount_is_identity_and_amount_blends() {
+    let src = load_fixture();
+    assert_eq!(render_fixture(RenderVersion::V4, &[Op::Sepia(0.0)]), src);
+    let d = fixture_dmean(RenderVersion::V4, &[Op::Sepia(0.5)]);
+    let full = fixture_dmean(RenderVersion::V4, &[sepia_op()]);
+    for c in 0..3 {
+        assert!(d[c].abs() < full[c].abs(), "half is weaker: {d:?} {full:?}");
+    }
+}
+
+/// Picasa `finetune2=1,0,0,0,00000000,1.000000` (colour temperature slider at 1.0)
+/// on test1.jpg: mean change per channel.
+const PICASA_COLORTEMP: [f64; 3] = [3.8, -0.3, -8.8];
+
+#[test]
+fn color_temperature_v4_matches_picasa() {
+    for version in [RenderVersion::V4, RenderVersion::V5] {
+        let d = fixture_dmean(version, &[Op::ColorTemperature(1.0)]);
+        assert!(d[0] > 0.0 && d[2] < -4.0, "{version:?}: warm shift: {d:?}");
+        assert_dmean_within(d, PICASA_COLORTEMP, 5.0);
+    }
+}
+
+#[test]
+fn color_temperature_v1_v2_v3_output_is_unchanged() {
+    let src = load_fixture();
+    let v1 = render_fixture(RenderVersion::V1, &[Op::ColorTemperature(1.0)]);
+    let mut want = src.clone();
+    fotella_image::ops::color_temperature(&mut want, 1.0);
+    assert_eq!(v1, want, "v1 is the unchanged byte kernel");
+    for version in [RenderVersion::V1, RenderVersion::V2, RenderVersion::V3] {
+        let d = fixture_dmean(version, &[Op::ColorTemperature(1.0)]);
+        assert!(
+            d[2] < -12.0,
+            "{version:?} keeps the full-strength shift: {d:?}"
+        );
+    }
+    let v2 = render_fixture(RenderVersion::V2, &[Op::ColorTemperature(1.0)]);
+    let v3 = render_fixture(RenderVersion::V3, &[Op::ColorTemperature(1.0)]);
+    assert_eq!(v2, v3, "v2 and v3 share the kernel byte for byte");
+    assert_ne!(
+        v1,
+        render_fixture(RenderVersion::V4, &[Op::ColorTemperature(1.0)])
+    );
+    assert_ne!(
+        v3,
+        render_fixture(RenderVersion::V5, &[Op::ColorTemperature(1.0)])
+    );
+}
+
+#[test]
+fn color_temperature_parity_is_half_strength_symmetric_and_zero_is_identity() {
+    let src = load_fixture();
+    for version in [RenderVersion::V4, RenderVersion::V5] {
+        assert_eq!(render_fixture(version, &[Op::ColorTemperature(0.0)]), src);
+        // The negative side cools: red falls, blue rises.
+        let d = fixture_dmean(version, &[Op::ColorTemperature(-1.0)]);
+        assert!(d[0] < 0.0 && d[2] > 0.0, "{version:?}: cool shift: {d:?}");
+        assert!(d[2] < 20.0, "{version:?}: cool shift is sane: {d:?}");
+    }
+    // The parity kernel at 1.0 is the Bradford kernel at 0.5.
+    let out = render_fixture(RenderVersion::V4, &[Op::ColorTemperature(1.0)]);
+    let mut want = src.clone();
+    fotella_image::ops::color_temperature(&mut want, 0.5);
+    assert_eq!(out, want);
+}
+
+#[test]
+fn fill_light_parity_is_monotonic_at_full_amount() {
+    // A 256-step grey ramp through the fresh-edit path and the V5 float path.
+    let ramp: Vec<u8> = (0..=255u8).flat_map(|v| [v, v, v, 255]).collect();
+    for version in [RenderVersion::V4, RenderVersion::V5] {
+        let (w, h, out) = render_at(version, &[Op::FillLight(1.0)], 256, 1, &ramp);
+        assert_eq!((w, h), (256, 1));
+        for x in 1..256 {
+            assert!(
+                out[x * 4] >= out[(x - 1) * 4],
+                "{version:?}: step {x} fell from {} to {}",
+                out[(x - 1) * 4],
+                out[x * 4]
+            );
+        }
+        assert!(out[255 * 4] >= 254, "{version:?}: white stays white");
+    }
+    // No version named: an empty stack plus the op.
+    let stack = EditStack::from_ops([Op::FillLight(1.0)])
+        .unwrap()
+        .with_parity(true);
+    let (_, _, out) = fotella_edit::apply(&stack, 256, 1, &ramp, 1);
+    assert!((1..256).all(|x| out[x * 4] >= out[(x - 1) * 4]));
+}
+
+/// Picasa `warm=1` on test1.jpg: mean change per channel.
+const PICASA_WARMIFY: [f64; 3] = [6.9, -7.6, -10.1];
+
+#[test]
+fn warmify_matches_picasa_and_renders_the_same_in_every_version() {
+    let want = render_fixture(RenderVersion::V1, &[Op::Warmify(1.0)]);
+    for version in [
+        RenderVersion::V1,
+        RenderVersion::V2,
+        RenderVersion::V3,
+        RenderVersion::V4,
+        RenderVersion::V5,
+    ] {
+        assert_eq!(
+            render_fixture(version, &[Op::Warmify(1.0)]),
+            want,
+            "{version:?}"
+        );
+        let d = fixture_dmean(version, &[Op::Warmify(1.0)]);
+        assert_dmean_within(d, PICASA_WARMIFY, 5.0);
+    }
+}
+
+#[test]
+fn warmify_zero_is_identity_and_amount_blends() {
+    let src = load_fixture();
+    for version in [
+        RenderVersion::V1,
+        RenderVersion::V3,
+        RenderVersion::V4,
+        RenderVersion::V5,
+    ] {
+        assert_eq!(
+            render_fixture(version, &[Op::Warmify(0.0)]),
+            src,
+            "{version:?}"
+        );
+    }
+    let half = fixture_dmean(RenderVersion::V4, &[Op::Warmify(0.5)]);
+    let full = fixture_dmean(RenderVersion::V4, &[Op::Warmify(1.0)]);
+    for c in 0..3 {
+        assert!(
+            half[c].abs() < full[c].abs(),
+            "half is weaker: {half:?} {full:?}"
+        );
+    }
+    assert!(Op::Warmify(0.0).is_identity());
+    assert!(Op::Warmify(-0.1).validate().is_err());
+    assert!(Op::Warmify(1.1).validate().is_err());
+}
+
+#[test]
+fn warmify_sidecar_round_trips() {
+    let stack = EditStack::from_ops([Op::Warmify(0.65), Op::Exposure(0.2)])
+        .unwrap()
+        .with_parity(true);
+    let record = StackRecord::V1(stack);
+    let mut ini = LosslessIni::parse("");
+    write_record(&mut ini, "a.jpg", &record);
+    let text = ini.to_string_lossless();
+    assert!(text.contains("warmify=0.65"), "{text}");
+    let back = read_record(&LosslessIni::parse(&text), "a.jpg").unwrap();
+    assert_eq!(back, record);
+    // The fresh-edit path: an empty stack plus the op starts on the parity version.
+    let fresh = EditStack::from_ops([Op::Warmify(1.0)])
+        .unwrap()
+        .with_parity(true);
+    let src = load_fixture();
+    let (_, _, out) = fotella_edit::apply(&fresh, FIXTURE_W, FIXTURE_H, &src, 1);
+    assert_dmean_within(dmean(&src, &out), PICASA_WARMIFY, 5.0);
+}

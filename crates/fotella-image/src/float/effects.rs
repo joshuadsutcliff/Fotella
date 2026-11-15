@@ -17,8 +17,11 @@
 use crate::float::{check_finite, finite_or_saturate};
 use crate::linear::{LinearImage, LinearImageError};
 use crate::ops::{
-    box_blur, filtered_bw_weights, lerp3, luminance, smoothstep, splitmix64, srgb_to_linear,
-    tint_shadow,
+    box_blur, comic_rgb, decode_unit, duo_tone_rgb, encode_unit, filtered_bw_weights,
+    frame_bilinear, heat_map_rgb, infrared_rgb, invert_rgb, lerp3, luminance, neon_rgb,
+    pixelate_block, posterize_rgb, sepia_parity_rgb, sketch_blur, sketch_rgb, smoothstep,
+    sobel_field, splitmix64, srgb_to_linear, tint_parity_offsets, tint_parity_rgb, tint_shadow,
+    vignette_weight, warmify_rgb, FrameLayout, FrameSample,
 };
 
 const SEPIA_SHADOW: [f32; 3] = [0.035, 0.012, 0.004];
@@ -261,6 +264,216 @@ pub fn sepia(image: &mut LinearImage, amount: f32) -> Result<(), LinearImageErro
     Ok(())
 }
 
+/// Sepia with Picasa parity (render version 5; version 4 is the byte twin).
+/// The maths is [`crate::ops::sepia_parity_rgb`], the one parity function. The
+/// result is clamped to `[0, 1]`; `amount == 0` is a no-op. [`sepia`] is
+/// untouched and stays the kernel for versions 1 to 3.
+pub fn sepia_parity(image: &mut LinearImage, amount: f32) -> Result<(), LinearImageError> {
+    check_finite("amount", amount)?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    for p in image.pixels_mut() {
+        let rgb = [p[0], p[1], p[2]];
+        let rgb = if rgb.iter().all(|v| v.is_finite()) {
+            rgb
+        } else {
+            [0.0; 3]
+        };
+        let out = sepia_parity_rgb(rgb, amount);
+        for c in 0..3 {
+            p[c] = finite_or_saturate(out[c], p[c]);
+        }
+    }
+    Ok(())
+}
+
+/// Warmify (Picasa's warm tone). The maths is [`crate::ops::warmify_rgb`], the
+/// one function. The result is clamped to `[0, 1]`; `amount == 0` is a no-op.
+pub fn warmify(image: &mut LinearImage, amount: f32) -> Result<(), LinearImageError> {
+    check_finite("amount", amount)?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    for p in image.pixels_mut() {
+        let rgb = [p[0], p[1], p[2]];
+        let rgb = if rgb.iter().all(|v| v.is_finite()) {
+            rgb
+        } else {
+            [0.0; 3]
+        };
+        let out = warmify_rgb(rgb, amount);
+        for c in 0..3 {
+            p[c] = finite_or_saturate(out[c], p[c]);
+        }
+    }
+    Ok(())
+}
+
+/// Vignette, the float twin of [`crate::ops::vignette`]: the mask is
+/// [`crate::ops::vignette_weight`] from the position in the whole frame, and the
+/// pixel is pulled toward `color` on its encoded value. Pixels with zero weight
+/// are untouched; `amount == 0` is a no-op.
+pub fn vignette(
+    image: &mut LinearImage,
+    amount: f32,
+    size: f32,
+    color: [u8; 3],
+) -> Result<(), LinearImageError> {
+    check_all(&[("amount", amount), ("size", size)])?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    let (w, h) = (image.width() as usize, image.height() as usize);
+    let target = color.map(|c| f32::from(c) / 255.0);
+    for (i, p) in image.pixels_mut().iter_mut().enumerate() {
+        let wgt = vignette_weight(i % w, i / w, w, h, amount, size);
+        if wgt == 0.0 {
+            continue;
+        }
+        vignette_pixel(p, target, wgt);
+    }
+    Ok(())
+}
+
+/// Pull one linear pixel toward the encoded `target` by `wgt`. Shared with the
+/// tiled kernel.
+pub(crate) fn vignette_pixel(p: &mut [f32; 4], target: [f32; 3], wgt: f32) {
+    for c in 0..3 {
+        let e = encode_unit(finite_or_saturate(p[c], 0.0).clamp(0.0, 1.0));
+        p[c] = decode_unit(e + (target[c] - e) * wgt);
+    }
+}
+
+/// Frame effects on a linear image, the float twin of [`crate::ops::frame`]:
+/// [`FrameLayout::sample`] places every pixel, flat colours are written as the
+/// linear value of their encoded channels, and the scaled-down photo is
+/// interpolated bilinearly on the encoded values (as the byte kernel does)
+/// and decoded again. A flat colour is fully opaque. The layout must have
+/// been built for this image's size, or the image is left alone.
+pub fn frame(image: &mut LinearImage, layout: &FrameLayout) -> Result<(), LinearImageError> {
+    let (w, h) = (image.width() as usize, image.height() as usize);
+    if layout.size() != (w, h) {
+        return Ok(());
+    }
+    if !layout.resamples() {
+        for (i, p) in image.pixels_mut().iter_mut().enumerate() {
+            if let FrameSample::Colour(c) = layout.sample(i % w, i / w) {
+                frame_colour(p, c);
+            }
+        }
+        return Ok(());
+    }
+    let src = image.pixels().to_vec();
+    for (i, p) in image.pixels_mut().iter_mut().enumerate() {
+        match layout.sample(i % w, i / w) {
+            FrameSample::Keep => {}
+            FrameSample::Colour(c) => frame_colour(p, c),
+            FrameSample::Photo { x, y } => {
+                let mut fetch = |xx: usize, yy: usize| frame_encoded(src[yy * w + xx]);
+                *p = frame_decoded(frame_bilinear(&mut fetch, x, y, w, h));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Write the encoded colour `c` into a linear pixel, opaque. Shared with the
+/// tiled kernel.
+pub(crate) fn frame_colour(p: &mut [f32; 4], c: [f32; 3]) {
+    *p = [decode_unit(c[0]), decode_unit(c[1]), decode_unit(c[2]), 1.0];
+}
+
+/// A linear pixel as the encoded channels a frame interpolates. Shared with
+/// the tiled kernel.
+pub(crate) fn frame_encoded(p: [f32; 4]) -> [f32; 4] {
+    let e = |v: f32| encode_unit(finite_or_saturate(v, 0.0).clamp(0.0, 1.0));
+    [e(p[0]), e(p[1]), e(p[2]), p[3]]
+}
+
+/// The inverse of [`frame_encoded`]. Shared with the tiled kernel.
+pub(crate) fn frame_decoded(v: [f32; 4]) -> [f32; 4] {
+    [
+        decode_unit(v[0]),
+        decode_unit(v[1]),
+        decode_unit(v[2]),
+        v[3],
+    ]
+}
+
+/// Invert Colors on a linear image: [`crate::ops::invert_rgb`] per pixel.
+pub fn invert(image: &mut LinearImage, amount: f32) -> Result<(), LinearImageError> {
+    check_finite("amount", amount)?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    for p in image.pixels_mut() {
+        let rgb = [p[0], p[1], p[2]];
+        let rgb = if rgb.iter().all(|v| v.is_finite()) {
+            rgb
+        } else {
+            [0.0; 3]
+        };
+        let out = invert_rgb(rgb, amount);
+        p[..3].copy_from_slice(&out);
+    }
+    Ok(())
+}
+
+/// Posterize on a linear image: [`crate::ops::posterize_rgb`] per pixel.
+pub fn posterize(image: &mut LinearImage, levels: u8) -> Result<(), LinearImageError> {
+    if levels == 0 {
+        return Ok(());
+    }
+    for p in image.pixels_mut() {
+        let rgb = [p[0], p[1], p[2]];
+        let rgb = if rgb.iter().all(|v| v.is_finite()) {
+            rgb
+        } else {
+            [0.0; 3]
+        };
+        let out = posterize_rgb(rgb, levels);
+        p[..3].copy_from_slice(&out);
+    }
+    Ok(())
+}
+
+/// Pixelate on a linear image, the float twin of [`crate::ops::pixelate`]: each
+/// `block` by `block` cell, anchored at the frame's top-left, becomes its mean
+/// (summed in `f64`, row by row). Alpha is not written. `fraction == 0` or a
+/// block of one pixel is a no-op.
+pub fn pixelate(image: &mut LinearImage, fraction: f32) -> Result<(), LinearImageError> {
+    check_finite("fraction", fraction)?;
+    let (w, h) = (image.width() as usize, image.height() as usize);
+    let block = pixelate_block(fraction, image.width(), image.height()) as usize;
+    if fraction == 0.0 || block <= 1 {
+        return Ok(());
+    }
+    let px = image.pixels_mut();
+    for by in (0..h).step_by(block) {
+        let y1 = (by + block).min(h);
+        for bx in (0..w).step_by(block) {
+            let x1 = (bx + block).min(w);
+            let mut sum = [0.0f64; 3];
+            for y in by..y1 {
+                for x in bx..x1 {
+                    for c in 0..3 {
+                        sum[c] += f64::from(px[y * w + x][c]);
+                    }
+                }
+            }
+            let n = ((y1 - by) * (x1 - bx)) as f64;
+            let out = sum.map(|s| finite_or_saturate((s / n) as f32, 0.0));
+            for y in by..y1 {
+                for x in bx..x1 {
+                    px[y * w + x][..3].copy_from_slice(&out);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// User-colour duotone: the decoded sRGB `color` times 0.08 is the shadow
 /// endpoint and white is the highlight endpoint, blended in by `amount`. The
 /// luminance is the interpolation fraction, so it is clamped to `[0, 1]` (NaN
@@ -276,6 +489,35 @@ pub fn tint(image: &mut LinearImage, color: [u8; 3], amount: f32) -> Result<(), 
         let duo = lerp3(shadow, [1.0; 3], t);
         for c in 0..3 {
             p[c] = lerp_ch(p[c], duo[c], amount);
+        }
+    }
+    Ok(())
+}
+
+/// Tint with Picasa parity (render version 5; version 4 is the byte twin).
+/// The maths is [`crate::ops::tint_parity_rgb`], the one parity function. The
+/// result is clamped to `[0, 1]`; `amount == 0` is a no-op. [`tint`] is
+/// untouched and stays the kernel for versions 1 to 3.
+pub fn tint_parity(
+    image: &mut LinearImage,
+    color: [u8; 3],
+    amount: f32,
+) -> Result<(), LinearImageError> {
+    check_finite("amount", amount)?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    let offsets = tint_parity_offsets(color);
+    for p in image.pixels_mut() {
+        let rgb = [p[0], p[1], p[2]];
+        let rgb = if rgb.iter().all(|v| v.is_finite()) {
+            rgb
+        } else {
+            [0.0; 3]
+        };
+        let out = tint_parity_rgb(rgb, offsets, amount);
+        for c in 0..3 {
+            p[c] = finite_or_saturate(out[c], p[c]);
         }
     }
     Ok(())
@@ -469,6 +711,179 @@ pub fn red_eye(
         }
         let target = ((rgb[1] as f64 + rgb[2] as f64) * 0.5) as f32;
         p[0] = lerp_ch(rgb[0], target, t);
+    }
+    Ok(())
+}
+
+/// Infrared Film on a linear image: [`crate::ops::infrared_rgb`] per pixel.
+pub fn infrared(image: &mut LinearImage, amount: f32) -> Result<(), LinearImageError> {
+    check_finite("amount", amount)?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    for p in image.pixels_mut() {
+        let out = infrared_rgb([p[0], p[1], p[2]], amount);
+        p[..3].copy_from_slice(&out);
+    }
+    Ok(())
+}
+
+/// Heat Map on a linear image: [`crate::ops::heat_map_rgb`] per pixel.
+pub fn heat_map(image: &mut LinearImage, amount: f32) -> Result<(), LinearImageError> {
+    check_finite("amount", amount)?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    for p in image.pixels_mut() {
+        let out = heat_map_rgb([p[0], p[1], p[2]], amount);
+        p[..3].copy_from_slice(&out);
+    }
+    Ok(())
+}
+
+/// Duo-Tone on a linear image: [`crate::ops::duo_tone_rgb`] per pixel.
+pub fn duo_tone(image: &mut LinearImage, amount: f32) -> Result<(), LinearImageError> {
+    check_finite("amount", amount)?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    for p in image.pixels_mut() {
+        let out = duo_tone_rgb([p[0], p[1], p[2]], amount);
+        p[..3].copy_from_slice(&out);
+    }
+    Ok(())
+}
+
+/// Pencil Sketch on a linear image, the float twin of
+/// [`crate::ops::pencil_sketch`]: the colour dodge of the encoded luma by its
+/// inverse blurred with three box passes at [`crate::ops::sketch_radius`].
+/// Alpha is not written. `amount == 0` is a no-op.
+pub fn pencil_sketch(image: &mut LinearImage, amount: f32) -> Result<(), LinearImageError> {
+    check_finite("amount", amount)?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    let (w, h) = (image.width() as usize, image.height() as usize);
+    let plane = rgb_plane(image);
+    let blurred = sketch_blur(&plane, w, h);
+    for ((p, src), b) in image.pixels_mut().iter_mut().zip(&plane).zip(&blurred) {
+        let out = sketch_rgb(*src, b[0], amount);
+        p[..3].copy_from_slice(&out);
+    }
+    Ok(())
+}
+
+/// Neon on a linear image, the float twin of [`crate::ops::neon`]. Alpha is
+/// not written. `amount == 0` is a no-op.
+pub fn neon(image: &mut LinearImage, amount: f32) -> Result<(), LinearImageError> {
+    check_finite("amount", amount)?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    let (w, h) = (image.width() as usize, image.height() as usize);
+    let plane = rgb_plane(image);
+    let field = sobel_field(&plane, w, h);
+    for ((p, src), m) in image.pixels_mut().iter_mut().zip(&plane).zip(&field) {
+        let out = neon_rgb(*src, *m, amount);
+        p[..3].copy_from_slice(&out);
+    }
+    Ok(())
+}
+
+/// Comic Book on a linear image, the float twin of
+/// [`crate::ops::comic_book`]. Alpha is not written. `amount == 0` is a no-op.
+pub fn comic_book(image: &mut LinearImage, amount: f32) -> Result<(), LinearImageError> {
+    check_finite("amount", amount)?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    let (w, h) = (image.width() as usize, image.height() as usize);
+    let plane = rgb_plane(image);
+    let field = sobel_field(&plane, w, h);
+    for ((p, src), m) in image.pixels_mut().iter_mut().zip(&plane).zip(&field) {
+        let out = comic_rgb(*src, *m, amount);
+        p[..3].copy_from_slice(&out);
+    }
+    Ok(())
+}
+
+/// A [`crate::looks::LocalLook`] on a linear image, per pixel. Alpha is not
+/// written. `amount == 0` is a no-op.
+pub fn local_look(
+    image: &mut LinearImage,
+    look: crate::looks::LocalLook,
+    amount: f32,
+) -> Result<(), LinearImageError> {
+    check_finite("amount", amount)?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    for p in image.pixels_mut() {
+        let out = look.pixel([p[0], p[1], p[2]], amount);
+        p[..3].copy_from_slice(&out);
+    }
+    Ok(())
+}
+
+/// Lomo on a linear image, the float twin of [`crate::looks::lomo`]: the
+/// vignette weight reads the pixel's place in the whole frame. Alpha is not
+/// written. `amount == 0` is a no-op.
+pub fn lomo(image: &mut LinearImage, amount: f32) -> Result<(), LinearImageError> {
+    check_finite("amount", amount)?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    let (w, h) = (image.width() as usize, image.height() as usize);
+    for (i, p) in image.pixels_mut().iter_mut().enumerate() {
+        let vig = crate::looks::lomo_weight(i % w, i / w, w, h);
+        let out = crate::looks::lomo_rgb([p[0], p[1], p[2]], vig, amount);
+        p[..3].copy_from_slice(&out);
+    }
+    Ok(())
+}
+
+/// A [`crate::looks::BlurLook`] on a linear image, the float twin of
+/// [`crate::looks::blur_look`]. Alpha is not written. `amount == 0` is a no-op.
+pub fn blur_look(
+    image: &mut LinearImage,
+    look: crate::looks::BlurLook,
+    amount: f32,
+) -> Result<(), LinearImageError> {
+    check_finite("amount", amount)?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    let (w, h) = (image.width() as usize, image.height() as usize);
+    let plane = rgb_plane(image);
+    let radius = look.radius(image.width(), image.height()) as usize;
+    let prepared: Vec<[f32; 3]> = plane.iter().map(|&p| look.prepare(p)).collect();
+    let blurred = crate::looks::blur_plane(&prepared, w, h, radius);
+    for (i, ((p, src), b)) in image
+        .pixels_mut()
+        .iter_mut()
+        .zip(&plane)
+        .zip(&blurred)
+        .enumerate()
+    {
+        let out = look.pixel((i % w, i / w), (w, h), *src, *b, amount);
+        p[..3].copy_from_slice(&out);
+    }
+    Ok(())
+}
+
+/// Focal Zoom on a linear image, the float twin of
+/// [`crate::looks::focal_zoom`]. Alpha is not written. `amount == 0` is a
+/// no-op.
+pub fn focal_zoom(image: &mut LinearImage, amount: f32) -> Result<(), LinearImageError> {
+    check_finite("amount", amount)?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    let (w, h) = (image.width() as usize, image.height() as usize);
+    let plane = rgb_plane(image);
+    let out = crate::looks::zoom_plane(&plane, w, h, amount);
+    for (p, o) in image.pixels_mut().iter_mut().zip(&out) {
+        p[..3].copy_from_slice(o);
     }
     Ok(())
 }

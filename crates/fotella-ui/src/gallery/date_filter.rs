@@ -121,8 +121,14 @@ mod tests {
         let f = span.whole();
         assert_eq!(f, DateFilter { from: 3, to: 10 });
         assert_eq!(f.with_from(1, span).from, 3);
-        assert_eq!(f.with_to(5, span).with_from(9, span), DateFilter { from: 5, to: 5 });
-        assert_eq!(f.with_from(8, span).with_to(2, span), DateFilter { from: 8, to: 8 });
+        assert_eq!(
+            f.with_to(5, span).with_from(9, span),
+            DateFilter { from: 5, to: 5 }
+        );
+        assert_eq!(
+            f.with_from(8, span).with_to(2, span),
+            DateFilter { from: 8, to: 8 }
+        );
         assert_eq!(undated_line(0), None);
         assert_eq!(undated_line(1).as_deref(), Some("1 photo has no date"));
         assert_eq!(undated_line(12).as_deref(), Some("12 photos have no date"));

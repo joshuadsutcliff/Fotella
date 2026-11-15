@@ -22,6 +22,8 @@ use crate::theme;
 
 pub use fotella_core::output::{OutputJobId, OutputProgress};
 pub use fotella_print::collage::CollageSpec;
+pub use fotella_print::contact::ContactSheetSpec;
+use fotella_print::contact::{DEFAULT_CONTACT_COLS, DEFAULT_CONTACT_ROWS};
 pub use fotella_print::layout::TemplateSpec;
 pub use fotella_print::OutputTarget;
 
@@ -29,6 +31,8 @@ pub use fotella_print::OutputTarget;
 #[derive(Clone, Debug, PartialEq)]
 pub enum OutputContent {
     Print(TemplateSpec),
+    /// A contact sheet: file-name captions and an optional title.
+    ContactSheet(ContactSheetSpec),
     Collage(CollageSpec),
 }
 
@@ -158,11 +162,16 @@ pub const TEMPLATES: [PrintTemplate; 4] = [
     PrintTemplate::MultiUp { rows: 2, cols: 2 },
     PrintTemplate::MultiUp { rows: 3, cols: 3 },
     PrintTemplate::ContactSheet {
-        rows: 6,
-        cols: 4,
+        rows: DEFAULT_CONTACT_ROWS,
+        cols: DEFAULT_CONTACT_COLS,
         show_captions: true,
     },
 ];
+
+/// The column choices of a contact sheet.
+pub const CONTACT_COLS: [u8; 4] = [3, 4, 5, 6];
+/// The row choices of a contact sheet.
+pub const CONTACT_ROWS: [u8; 5] = [3, 4, 5, 6, 8];
 
 /// The margin on every side of a print page, in points.
 pub const PRINT_MARGIN_PT: f32 = 36.0;
@@ -217,6 +226,12 @@ pub enum PrintField {
     Fit(FitMode),
     SavePath(String),
     Queue(String),
+    /// The contact sheet's title; empty for none.
+    Title(String),
+    /// Columns of a contact sheet.
+    ContactCols(u8),
+    /// Rows of a contact sheet.
+    ContactRows(u8),
 }
 
 /// What the print modal has chosen.
@@ -230,6 +245,8 @@ pub struct PrintForm {
     pub fit: FitMode,
     pub save_path: String,
     pub queue: Option<String>,
+    /// The contact sheet's title; empty for none.
+    pub title: String,
 }
 
 impl PrintForm {
@@ -243,6 +260,7 @@ impl PrintForm {
             fit: FitMode::Contain,
             save_path: default_pdf_path(first_source),
             queue: None,
+            title: String::new(),
         }
     }
 
@@ -256,6 +274,17 @@ impl PrintForm {
             PrintField::Fit(f) => self.fit = f,
             PrintField::SavePath(p) => self.save_path = p,
             PrintField::Queue(q) => self.queue = Some(q),
+            PrintField::Title(t) => self.title = t,
+            PrintField::ContactCols(c) => {
+                if let PrintTemplate::ContactSheet { cols, .. } = &mut self.template {
+                    *cols = c.max(1);
+                }
+            }
+            PrintField::ContactRows(r) => {
+                if let PrintTemplate::ContactSheet { rows, .. } = &mut self.template {
+                    *rows = r.max(1);
+                }
+            }
         }
     }
 
@@ -276,14 +305,40 @@ impl PrintForm {
         }
         Ok(OutputRequest {
             sources: sources.to_vec(),
-            content: OutputContent::Print(self.spec(sources.len())),
+            content: self.content(sources.len()),
             target: OutputTarget::PdfFile { path: path.into() },
         })
     }
 
+    /// What the job lays out: a contact sheet (file-name captions, the title)
+    /// for the contact sheet template, else the plain print pages.
+    pub fn content(&self, input_count: usize) -> OutputContent {
+        let spec = self.spec(input_count);
+        match spec.template {
+            PrintTemplate::ContactSheet { rows, cols, .. } => {
+                OutputContent::ContactSheet(ContactSheetSpec {
+                    base: TemplateSpec {
+                        template: PrintTemplate::ContactSheet {
+                            rows,
+                            cols,
+                            show_captions: true,
+                        },
+                        ..spec
+                    },
+                    title: Some(self.title.trim().to_owned()).filter(|t| !t.is_empty()),
+                })
+            }
+            _ => OutputContent::Print(spec),
+        }
+    }
+
     /// The Print request to `queue`, one copy.
     pub fn spool_request(&self, sources: &[PathBuf], queue: &str) -> OutputRequest {
-        spool_request(self.spec(sources.len()), sources, queue)
+        OutputRequest {
+            sources: sources.to_vec(),
+            content: self.content(sources.len()),
+            target: spool_target(queue),
+        }
     }
 }
 
@@ -292,11 +347,15 @@ pub fn spool_request(spec: TemplateSpec, sources: &[PathBuf], queue: &str) -> Ou
     OutputRequest {
         sources: sources.to_vec(),
         content: OutputContent::Print(spec),
-        target: OutputTarget::PrintSpool {
-            queue: queue.to_owned(),
-            title: "Fotella print".into(),
-            copies: NonZeroU32::MIN,
-        },
+        target: spool_target(queue),
+    }
+}
+
+fn spool_target(queue: &str) -> OutputTarget {
+    OutputTarget::PrintSpool {
+        queue: queue.to_owned(),
+        title: "Fotella print".into(),
+        copies: NonZeroU32::MIN,
     }
 }
 
@@ -634,6 +693,41 @@ pub fn print_modal<'a, M: Clone + 'a>(
         ),
     ]
     .spacing(m.pad);
+    if let PrintTemplate::ContactSheet { rows, cols, .. } = f.template {
+        body = body.push(choice_row(
+            m,
+            "Columns",
+            CONTACT_COLS
+                .iter()
+                .map(|c| {
+                    (
+                        c.to_string(),
+                        cols == *c,
+                        field(PrintField::ContactCols(*c)),
+                    )
+                })
+                .collect(),
+        ));
+        body = body.push(choice_row(
+            m,
+            "Rows",
+            CONTACT_ROWS
+                .iter()
+                .map(|r| {
+                    (
+                        r.to_string(),
+                        rows == *r,
+                        field(PrintField::ContactRows(*r)),
+                    )
+                })
+                .collect(),
+        ));
+        body = body.push(
+            text_input("Title (optional)", &f.title)
+                .size(m.text.body)
+                .on_input(move |s| field(PrintField::Title(s))),
+        );
+    }
     body = body.push(
         text_input("File to save as", &f.save_path)
             .size(m.text.body)

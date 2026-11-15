@@ -583,6 +583,71 @@ fn contact_sheet(rig: &Rig, sources: &[PathBuf], captions: bool, out: &Path) -> 
     read_pdf(out)
 }
 
+/// E12: a `ContactSheet` request through the real worker publishes a real PDF
+/// with file-name captions and a title band on every page.
+#[test]
+fn contact_sheet_request_writes_a_titled_pdf_with_file_name_captions() {
+    use fotella_print::contact::ContactSheetSpec;
+    let rig = Rig::new("contact-titled");
+    let colours = [RED, GREEN, BLUE, YELLOW, PURPLE];
+    let sources: Vec<PathBuf> = colours
+        .iter()
+        .enumerate()
+        .map(|(i, c)| solid(&rig.dir, &format!("s{i}.png"), *c))
+        .collect();
+    let base = |title: Option<&str>| ContactSheetSpec {
+        base: template_spec(
+            PrintTemplate::ContactSheet {
+                rows: 2,
+                cols: 2,
+                show_captions: true,
+            },
+            PaperSize::A4,
+            100,
+            sources.len(),
+        ),
+        title: title.map(str::to_owned),
+    };
+    let mut pages = Vec::new();
+    for (name, title) in [("titled.pdf", Some("Holiday")), ("plain.pdf", None)] {
+        let out = rig.out.join(name);
+        let worker = rig.worker(Arc::new(Runner::default()));
+        let id = worker
+            .enqueue(OutputRequest {
+                sources: sources.clone(),
+                content: OutputContent::ContactSheet(base(title)),
+                target: OutputTarget::PdfFile { path: out.clone() },
+            })
+            .unwrap();
+        let v = terminal(&worker, id);
+        assert!(
+            matches!(&v.outcome, Some(OutputOutcome::Published { pages: 2, .. })),
+            "{v:?}"
+        );
+        pages.push(read_pdf(&out));
+    }
+    let (titled, plain) = (&pages[0], &pages[1]);
+    assert_eq!((titled.len(), plain.len()), (2, 2));
+    assert!((titled[0].media.0 - 595.2756).abs() <= 0.01);
+    // Top band, inside the 36 pt margin: ink with a title, blank without.
+    let band_ink = |p: &PdfPage| {
+        let px = |pt: f32| (pt * 100.0 / 72.0) as usize;
+        let mut n = 0;
+        for y in px(36.0)..px(60.0) {
+            for x in px(36.0)..px(300.0) {
+                if p.pixel(x, y) != [255, 255, 255] {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    for page in titled {
+        assert!(band_ink(page) > 30, "the title is on the page");
+    }
+    assert_eq!(band_ink(&plain[0]), 0, "no title, no band ink");
+}
+
 #[test]
 fn contact_sheet_pages_follow_rows_by_cols_and_captions_reach_the_page() {
     let rig = Rig::new("contact");

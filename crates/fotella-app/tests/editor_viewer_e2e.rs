@@ -414,12 +414,14 @@ fn a_fresh_photo_edits_as_v1_and_reopens_byte_identical() {
     assert!(stage(&h).2 == rgba, "reopen changed the V1 stage bytes");
 }
 
-/// WI-15 (step 26): the version 3 twin of the test above. Straighten, then a
-/// crop, on a fresh PNG moves the record to version 3 once. The saved record
-/// keeps the other ops, holds no version 1 undo steps, reopens identical, and
-/// its cropped corner is opaque, because the crop runs after straighten.
+/// WI-15 (step 26): the final-crop twin of the test above. Straighten, then a
+/// crop, on a fresh PNG moves the record to the final-crop engine once (a fresh
+/// photo is version 4, so the move lands on its parity twin, version 5). The
+/// saved record keeps the other ops, holds no version 1 undo steps, reopens
+/// identical, and no corner is bare: the version 5 straighten keeps the frame
+/// and zooms to fill it.
 #[test]
-fn straighten_then_crop_on_a_fresh_photo_saves_v3_and_trims_the_corner() {
+fn straighten_then_crop_on_a_fresh_photo_promotes_once_and_leaves_no_bare_corner() {
     let dir = tempdir("v3-promote");
     let source = wave(320, 240);
     let photo = save_png(&dir, "fresh.png", &source);
@@ -447,20 +449,32 @@ fn straighten_then_crop_on_a_fresh_photo_saves_v3_and_trims_the_corner() {
     // The undo history starts at the move: only the crop is a step.
     let mut undone = v3.clone();
     undone.undo().unwrap();
-    assert!(undone.journal_is_empty(), "version 1 undo steps survived the move");
+    assert!(
+        undone.journal_is_empty(),
+        "version 1 undo steps survived the move"
+    );
 
     let (pw, ph, proxy) = h.stage_proxy().unwrap();
     let Rendered::Float(image) = render(&record, pw, ph, &proxy, h.source_id().unwrap()).unwrap()
     else {
         panic!("a version 3 record rendered bytes");
     };
-    // The drag moved the top-left corner only, so the other three edges
-    // stay at the straightened frame's edge. Under the version 1 order the
-    // straighten runs last and every output corner would be bare, the
-    // top-left one included.
-    let w = image.width() as usize;
-    assert!(image.pixels()[0][3] > 0.99, "the cropped corner is not opaque");
-    assert!(image.pixels()[w - 1][3] < 0.01, "the uncropped corner is not bare");
+    // The drag moved the top-left corner only. The bounding-box straighten of
+    // versions 1 to 3 would leave the other corners bare; the parity
+    // straighten zooms to fill, so all four are opaque.
+    assert_eq!(record.render_version(), fotella_edit::RenderVersion::V5);
+    let (iw, ih) = (image.width() as usize, image.height() as usize);
+    for (name, i) in [
+        ("top-left", 0),
+        ("top-right", iw - 1),
+        ("bottom-left", (ih - 1) * iw),
+        ("bottom-right", ih * iw - 1),
+    ] {
+        assert!(
+            image.pixels()[i][3] > 0.99,
+            "the {name} corner is not opaque"
+        );
+    }
 
     h.reopen();
     h.flush_render().unwrap();

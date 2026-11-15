@@ -53,19 +53,19 @@ pub use error::{EditError, Result};
 pub use execute::{execute_plan, execute_plan_with, last_run_id, Execution, ExportTarget, Output};
 pub use fotella_image::analysis_sample;
 pub use op::{
-    auto_color, auto_levels, neutral_balance_from_sample, Band, Bounds, CropRect, FilmGrain,
-    FilteredBw, FocalBw, Glow, GraduatedTint, Levels, NeutralBalance, Op, OpKind, Patch, RedEye,
-    RetouchStack, Rotate, SoftFocus, TextAlign, TextBox, Tint, MAX_FONT_FAMILY_BYTES,
-    MAX_RED_EYE_REGIONS, MAX_RETOUCH_PATCHES, MAX_TEXT_BYTES, MIN_LEVELS_SPAN,
+    auto_color, auto_levels, auto_redeye_for, neutral_balance_from_sample, Band, Bounds, CropRect,
+    FilmGrain, FilteredBw, Flip, FocalBw, Frame, Glow, GraduatedTint, Levels, NeutralBalance, Op,
+    OpKind, Patch, RedEye, RetouchStack, Rotate, SoftFocus, TextAlign, TextBox, Tint, Vignette,
+    FRAME_MAX_WIDTH, MAX_FONT_FAMILY_BYTES, MAX_RED_EYE_REGIONS, MAX_RETOUCH_PATCHES,
+    MAX_TEXT_BYTES, MIN_LEVELS_SPAN, POSTERIZE_MAX, POSTERIZE_MIN, RETOUCH_MIN_RENDER_VERSION,
     RETOUCH_RENDER_VERSION,
 };
 pub use record::{Applied, EditStack, ExportMetadata, JournalEntry};
 pub use render::{
     apply, apply_band, apply_retouch, apply_v1_export_governed, float_kernel_for,
-    intrinsic_source_fingerprint, op_capable,
-    plan_float_work, render, render_linear_diagnostic, render_tiled, retouch_status,
-    source_fingerprint, source_identity, tiled_cost, Coverage, ExportShape, FloatWork, FrameMap,
-    LeasedV1Render, PatchStatus, Rendered, TileGeometry,
+    intrinsic_source_fingerprint, op_capable, plan_float_work, render, render_linear_diagnostic,
+    render_tiled, retouch_status, source_fingerprint, source_identity, tiled_cost, Coverage,
+    ExportShape, FloatWork, FrameMap, LeasedV1Render, PatchStatus, Rendered, TileGeometry,
 };
 pub use sidecar::{
     clear_metadata, copy_records, edit_section, move_records, move_records_within, read_metadata,

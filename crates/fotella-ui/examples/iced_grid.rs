@@ -251,8 +251,8 @@ impl CellSource for Spike {
         })
     }
 
-    fn caption(&self, index: usize) -> &str {
-        &self.captions[index]
+    fn caption(&self, index: usize) -> String {
+        self.captions[index].clone()
     }
 }
 

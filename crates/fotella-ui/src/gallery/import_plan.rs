@@ -12,9 +12,9 @@ const MAX_DEPTH: usize = 8;
 
 /// File extensions the import offers, lower case.
 const IMPORT_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "png", "tif", "tiff", "heic", "heif", "webp", "gif", "bmp", "dng", "cr2",
-    "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "rw2", "raf", "pef", "srw", "x3f",
-    "3fr", "erf", "kdc", "mrw", "mos", "iiq", "rwl",
+    "jpg", "jpeg", "png", "tif", "tiff", "heic", "heif", "webp", "gif", "bmp", "dng", "cr2", "cr3",
+    "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "rw2", "raf", "pef", "srw", "x3f", "3fr",
+    "erf", "kdc", "mrw", "mos", "iiq", "rwl",
 ];
 
 /// Resolve the pattern for one day into a relative path.
@@ -35,7 +35,9 @@ pub fn resolve_import_pattern(pattern: &str, date: CivilDate) -> Result<PathBuf,
             return Err("The pattern has an empty folder name".to_string());
         }
         if segment == "." || segment == ".." {
-            return Err(format!("The pattern must not contain the folder name {segment}"));
+            return Err(format!(
+                "The pattern must not contain the folder name {segment}"
+            ));
         }
         out.push(resolve_segment(segment, date)?);
     }
@@ -115,8 +117,8 @@ pub struct ImportCandidate {
 /// dates last. An unreadable `folder` is an Err with the reason, an unreadable
 /// subfolder is skipped.
 pub fn list_import_candidates(folder: &Path) -> Result<Vec<ImportCandidate>, String> {
-    let top = std::fs::read_dir(folder)
-        .map_err(|e| format!("Cannot read {}: {e}", folder.display()))?;
+    let top =
+        std::fs::read_dir(folder).map_err(|e| format!("Cannot read {}: {e}", folder.display()))?;
     let mut out = Vec::new();
     walk(top, 0, &mut out);
     out.sort_by(|a, b| {
@@ -166,7 +168,10 @@ impl ImportPick {
     /// Every candidate checked except duplicates.
     pub fn new(candidates: Vec<ImportCandidate>) -> Self {
         let checked = candidates.iter().map(|c| !c.duplicate).collect();
-        ImportPick { candidates, checked }
+        ImportPick {
+            candidates,
+            checked,
+        }
     }
 
     /// All candidates, in order.
@@ -253,11 +258,19 @@ mod tests {
     use super::*;
 
     fn day(y: i32, m: u32, d: u32) -> CivilDate {
-        CivilDate { year: y, month: m, day: d }
+        CivilDate {
+            year: y,
+            month: m,
+            day: d,
+        }
     }
 
     fn cand(name: &str, date: Option<CivilDate>, duplicate: bool) -> ImportCandidate {
-        ImportCandidate { path: PathBuf::from(name), date, duplicate }
+        ImportCandidate {
+            path: PathBuf::from(name),
+            date,
+            duplicate,
+        }
     }
 
     #[test]

@@ -147,6 +147,8 @@ pub struct EditStack {
     redo: Vec<JournalEntry>,
     export_metadata: ExportMetadata,
     history_refusal: Option<String>,
+    // Render version 4: the byte pipeline with the Picasa-parity kernels.
+    parity: bool,
 }
 
 impl EditStack {
@@ -158,7 +160,22 @@ impl EditStack {
             redo: Vec::new(),
             export_metadata: ExportMetadata::Carry,
             history_refusal: None,
+            parity: false,
         }
+    }
+
+    /// Whether this is a render version 4 stack: the version 1 byte pipeline,
+    /// geometry and op order, with the Picasa-parity kernels.
+    pub fn parity(&self) -> bool {
+        self.parity
+    }
+
+    /// The same stack as render version 4 (`true`) or version 1 (`false`).
+    /// Pixels change with the version, so only a new, empty stack or a reader
+    /// that found the stored version calls this.
+    pub fn with_parity(mut self, parity: bool) -> Self {
+        self.parity = parity;
+        self
     }
 
     /// Whether the stack has no operations (the photo is unedited).

@@ -85,7 +85,10 @@ fn write_db3(dir: &Path) {
     }
     let files: [(&str, Vec<u8>); 8] = [
         ("thumbindex.db", index),
-        ("imagedata_fileflags.pmp", words(&[0, PICASA_STAR_FLAG, 0, 0, PICASA_STAR_FLAG])),
+        (
+            "imagedata_fileflags.pmp",
+            words(&[0, PICASA_STAR_FLAG, 0, 0, PICASA_STAR_FLAG]),
+        ),
         (
             "imagedata_caption.pmp",
             strings(PmpTypeTag::String, &["", "Pier", "Gull"]),
@@ -120,7 +123,11 @@ fn photo(dir: &Path, name: &str) -> PathBuf {
 /// Birds already in it, and `b.jpg` already captioned in Fotella.
 fn fixture(tag: &str) -> (PathBuf, SidecarMetadata, [PathBuf; 3]) {
     let dir = scratch(tag);
-    let photos = [photo(&dir, "a.jpg"), photo(&dir, "b.jpg"), photo(&dir, "c.jpg")];
+    let photos = [
+        photo(&dir, "a.jpg"),
+        photo(&dir, "b.jpg"),
+        photo(&dir, "c.jpg"),
+    ];
     write_db3(&dir);
     let mut index = CatalogIndex::open(dir.join("index.db")).unwrap();
     let scanned = Scanner::with_defaults().scan(dir.join("photos")).unwrap();
@@ -196,7 +203,10 @@ fn pmp_import_preview_matches_apply() {
     let ra = store.read(&a).unwrap();
     assert_eq!(ra.star, Some(true));
     assert_eq!(ra.caption.as_deref(), Some("Pier"));
-    assert_eq!(ra.keywords, Some(vec!["sea".to_string(), "boat".to_string()]));
+    assert_eq!(
+        ra.keywords,
+        Some(vec!["sea".to_string(), "boat".to_string()])
+    );
     assert_eq!(ra.albums, Some(vec![summer]));
     let rb = store.read(&b).unwrap();
     assert_eq!(rb.caption.as_deref(), Some("Mine"));
@@ -220,7 +230,10 @@ fn pmp_import_is_idempotent() {
     let second = picasa::apply(&store, &db3, &log).unwrap();
     assert_eq!(second.writes(), 0, "{second:?}");
     assert_eq!(second.new_albums, 0);
-    assert_eq!(second.kept, 4, "star, caption, keywords of a.jpg and b.jpg's caption");
+    assert_eq!(
+        second.kept, 4,
+        "star, caption, keywords of a.jpg and b.jpg's caption"
+    );
     assert_eq!(
         std::fs::read(dir.join("photos").join(".fotella.ini")).unwrap(),
         sidecar
@@ -264,7 +277,10 @@ fn pmp_import_undo_removes_only_its_fields() {
         .unwrap();
 
     let undone = picasa::undo_last(&store, &log).unwrap();
-    assert_eq!(undone.removed, 4, "a.jpg star and keywords, two memberships");
+    assert_eq!(
+        undone.removed, 4,
+        "a.jpg star and keywords, two memberships"
+    );
     assert_eq!(undone.kept, 1, "a.jpg's edited caption");
     assert_eq!(undone.albums_removed, 1, "Summer, which the import created");
 
@@ -278,9 +294,16 @@ fn pmp_import_undo_removes_only_its_fields() {
     assert!(rb.albums.unwrap_or_default().is_empty());
     assert_eq!(store.read(&c).unwrap().star, Some(true));
     assert_eq!(token(&store, "Summer"), None);
-    assert_eq!(token(&store, "Birds"), Some(birds), "Birds was not the import's");
+    assert_eq!(
+        token(&store, "Birds"),
+        Some(birds),
+        "Birds was not the import's"
+    );
 
     assert!(!picasa::has_import(&log));
-    assert!(picasa::undo_last(&store, &log).is_err(), "one undo per import");
+    assert!(
+        picasa::undo_last(&store, &log).is_err(),
+        "one undo per import"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

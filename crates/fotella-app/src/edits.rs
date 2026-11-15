@@ -65,12 +65,16 @@ use fotella_core::backend::{BackendRecord, NodeStage};
 use fotella_core::cancel::{AdmissionError, AdmissionMode, AdmissionRequest};
 use fotella_core::durable::Durability;
 use fotella_core::{CancelToken, ComputeBackend, MemoryGovernor, PressureStep};
-use fotella_edit::{EditStack, FinalCropStack, StackRecord};
+use fotella_edit::{EditStack, FinalCropStack, RenderVersion, StackRecord};
 use fotella_export::{
-    ensure_export_directory, export_rgba_with_report, ExportError, ExportFormat, MetadataPolicy,
-    EXPORT_DIR_NAME, EXPORT_MARKER_NAME,
+    ensure_export_directory, export_rgba_with_options, ExportError, ExportFormat, ExportOptions,
+    MetadataPolicy, EXPORT_DIR_NAME, EXPORT_MARKER_NAME,
 };
-use fotella_ui::edit::{EditStore, ExportedFile, MetadataChoice};
+use fotella_ui::edit::{
+    EditStore, ExportRequest, ExportedFile, HtmlExportRequest, HtmlExported, MetadataChoice,
+};
+
+mod savefile;
 
 use crate::raw::{is_raw, RawSources};
 use crate::sidecar::{self, FaultHook, Stage, FOTELLA_SIDECAR};
@@ -254,6 +258,99 @@ impl SidecarEdits {
         self
     }
 
+    /// The version 1 byte-renderer export, to the album's `fotella-exports`
+    /// or, with a `dest`, to the Export dialog's folder under `options`.
+    fn export_v1(
+        &self,
+        photo: &Path,
+        stack: &EditStack,
+        metadata: MetadataChoice,
+        dest: Option<&FolderDest>,
+        options: &ExportOptions,
+    ) -> Result<ExportedFile, String> {
+        if is_raw(photo) {
+            return self.export_raw(photo, &raw_record(photo, stack)?, metadata, dest);
+        }
+        let request = self.request();
+        // Both leases are taken before `write_export` creates any path, and
+        // are held through the encode, so a refusal leaves nothing on disk.
+        let (d, _decode_lease) = {
+            let _gate = self.bounded_shared_gate()?;
+            fotella_image::decode_file_governed(photo, &self.governor).map_err(|e| e.to_string())?
+        };
+        let source_id = fotella_edit::source_fingerprint(photo).unwrap_or(0);
+        let render = fotella_edit::render::apply_v1_export_governed(
+            stack,
+            d.width,
+            d.height,
+            &d.rgba,
+            source_id,
+            &self.governor,
+        )
+        .map_err(|e| e.to_string())?;
+        let written = write_export(
+            photo,
+            |out, format, policy| match export_rgba_with_options(
+                render.width,
+                render.height,
+                &render.rgba,
+                format,
+                out,
+                policy,
+                options,
+                Some(&fotella_edit::text::paint_watermark),
+            ) {
+                Ok(record) => Ok(record.durability),
+                Err(ExportError::DestinationExists { .. }) => Err(Attempt::Exists),
+                Err(e) => Err(Attempt::Failed(explain(&e, metadata))),
+            },
+            metadata,
+            dest,
+        )?;
+        let v1 = fotella_edit::record_v1(stack, d.width, d.height, NodeStage::Export, request);
+        let mut nodes = BackendRecord {
+            provenance: v1.provenance,
+            ..Default::default()
+        };
+        nodes.push(fotella_edit::decode_node(false, request));
+        nodes.nodes.extend(v1.nodes);
+        self.keep(nodes);
+        Ok(written)
+    }
+
+    /// The Export dialog's export of a RAW photo or a version 2 or 3 record,
+    /// through the streaming executor. That writer has no resize, watermark
+    /// or quality setting yet, so options that change the pixels are refused
+    /// rather than ignored; the defaults export normally.
+    fn export_executed(
+        &self,
+        photo: &Path,
+        open: Option<&EditStack>,
+        record: StackRecord,
+        metadata: MetadataChoice,
+        request: &ExportRequest,
+        dest: &FolderDest,
+    ) -> Result<ExportedFile, String> {
+        if !request.options.is_pixel_default() {
+            return Err(format!(
+                "{}: resize, watermark and JPEG quality are not available for RAW photos or \
+                 for this edit version yet; choose original size, Automatic quality and no \
+                 watermark",
+                photo.display()
+            ));
+        }
+        if is_raw(photo) {
+            let record = match (open, record) {
+                (Some(stack), _) => raw_record(photo, stack)?,
+                (None, StackRecord::V1(stack)) => raw_record(photo, &stack)?,
+                (None, record) => record,
+            };
+            self.export_raw(photo, &record, metadata, Some(dest))
+        } else {
+            self.export_v2(photo, &record, metadata, Some(dest))
+        }
+    }
+
     /// Export a RAW photo through the governed version 2 executor, from the
     /// shared worker decode its thumbnail and preview used. The develop
     /// recipe is the record's stored one when it carries one, else the
@@ -264,6 +361,7 @@ impl SidecarEdits {
         photo: &Path,
         record: &StackRecord,
         metadata: MetadataChoice,
+        dest: Option<&FolderDest>,
     ) -> Result<ExportedFile, String> {
         use fotella_image::tiled::TileSource;
         // WI-14b first step: `Keep` on a RAW exports as `Strip`. Carrying
@@ -358,6 +456,7 @@ impl SidecarEdits {
                 exported_durability(done.output)
             },
             metadata,
+            dest,
         )?;
         self.keep(nodes);
         Ok(written)
@@ -388,6 +487,7 @@ impl SidecarEdits {
         photo: &Path,
         record: &StackRecord,
         metadata: MetadataChoice,
+        dest: Option<&FolderDest>,
     ) -> Result<ExportedFile, String> {
         use fotella_image::tiled::TileSource;
         let request = self.request();
@@ -470,9 +570,203 @@ impl SidecarEdits {
                 exported_durability(done.output)
             },
             metadata,
+            dest,
         )?;
         self.keep(nodes);
         Ok(written)
+    }
+
+    /// The photo with its saved edits, as full-size RGBA. A version 1 record
+    /// renders in memory; RAW and version 2 or 3 records go through the
+    /// executor into `staging`, a folder this call owns, and are read back.
+    fn render_rgba(&self, photo: &Path, staging: &Path) -> Result<(u32, u32, Vec<u8>), String> {
+        let raw = is_raw(photo);
+        let record = self.record(photo)?;
+        if let (StackRecord::V1(stack), false) = (&record, raw) {
+            let (d, _decode_lease) = {
+                let _gate = self.bounded_shared_gate()?;
+                fotella_image::decode_file_governed(photo, &self.governor)
+                    .map_err(|e| e.to_string())?
+            };
+            let source_id = fotella_edit::source_fingerprint(photo).unwrap_or(0);
+            let render = fotella_edit::render::apply_v1_export_governed(
+                stack,
+                d.width,
+                d.height,
+                &d.rgba,
+                source_id,
+                &self.governor,
+            )
+            .map_err(|e| e.to_string())?;
+            return Ok((render.width, render.height, render.rgba.to_vec()));
+        }
+        let dest = FolderDest {
+            dir: staging.to_path_buf(),
+            numbered_stem: None,
+        };
+        let metadata = MetadataChoice::Strip;
+        let staged = if raw {
+            let record = match record {
+                StackRecord::V1(stack) => raw_record(photo, &stack)?,
+                other => other,
+            };
+            self.export_raw(photo, &record, metadata, Some(&dest))?
+        } else {
+            self.export_v2(photo, &record, metadata, Some(&dest))?
+        };
+        let img = image::open(&staged.path)
+            .map_err(|e| format!("{}: {e}", staged.path.display()))?
+            .to_rgba8();
+        let _ = std::fs::remove_file(&staged.path);
+        Ok((img.width(), img.height(), img.into_raw()))
+    }
+
+    /// Folder > Export as HTML Page. Creates a new `<location>/<folder>/` (or
+    /// `<folder>-2`, `-3`... when taken), renders each photo with its saved
+    /// edits, writes `images/<name>.jpg` at the long edge and
+    /// `thumbnails/<name>.jpg` fitted inside 154x118, then the pages. Nothing
+    /// existing is touched; if the export fails, the folder it created is
+    /// removed.
+    fn export_html_site(
+        &self,
+        photos: &[(PathBuf, String)],
+        request: &HtmlExportRequest,
+    ) -> Result<HtmlExported, String> {
+        if photos.is_empty() {
+            return Err("Select the photos to export first".into());
+        }
+        if request.long_edge == 0 {
+            return Err("The image size must be at least 1 pixel".into());
+        }
+        let folder = request.folder.trim();
+        if folder.is_empty()
+            || folder == "."
+            || folder == ".."
+            || folder.contains(['/', '\\', '\0'])
+        {
+            return Err("Type a folder name without slashes for the export".into());
+        }
+        std::fs::create_dir_all(&request.location)
+            .map_err(|e| format!("{}: {e}", request.location.display()))?;
+        // `create_dir` fails on an existing folder, so a name is never shared.
+        let mut dir = None;
+        for n in 1..=EXPORT_NAMES {
+            let name = if n == 1 {
+                folder.to_owned()
+            } else {
+                format!("{folder}-{n}")
+            };
+            let candidate = request.location.join(name);
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => {
+                    dir = Some(candidate);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(format!("{}: {e}", candidate.display())),
+            }
+        }
+        let dir = dir.ok_or_else(|| format!("{EXPORT_NAMES} exports of {folder} already exist"))?;
+        let built = self.build_html_site(&dir, photos, request);
+        match built {
+            Ok(()) => Ok(HtmlExported {
+                index: dir.join("index.html"),
+                dir,
+                photos: photos.len(),
+            }),
+            Err(e) => {
+                // Every file in `dir` was created by this call.
+                let _ = std::fs::remove_dir_all(&dir);
+                Err(e)
+            }
+        }
+    }
+
+    fn build_html_site(
+        &self,
+        dir: &Path,
+        photos: &[(PathBuf, String)],
+        request: &HtmlExportRequest,
+    ) -> Result<(), String> {
+        use fotella_export::html;
+        let images = dir.join("images");
+        let thumbs = dir.join("thumbnails");
+        let staging = dir.join(".staging");
+        for d in [&images, &thumbs, &staging] {
+            std::fs::create_dir(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        let options = ExportOptions {
+            resize_long_edge: Some(request.long_edge),
+            ..Default::default()
+        };
+        let plain = ExportOptions::default();
+        let mut used: Vec<String> = Vec::new();
+        let mut entries = Vec::new();
+        for (photo, caption) in photos {
+            let stem = photo
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "photo".into());
+            let mut file = format!("{stem}.jpg");
+            let mut n = 1;
+            while used.contains(&file.to_lowercase()) {
+                n += 1;
+                file = format!("{stem}-{n}.jpg");
+            }
+            used.push(file.to_lowercase());
+            let (w, h, rgba) = self
+                .render_rgba(photo, &staging)
+                .map_err(|e| format!("{}: {e}", photo.display()))?;
+            let policy = || MetadataPolicy::Strip(photo);
+            let failed = |e: ExportError| format!("{}: {e}", photo.display());
+            export_rgba_with_options(
+                w,
+                h,
+                &rgba,
+                ExportFormat::Jpeg,
+                &images.join(&file),
+                policy(),
+                &options,
+                None,
+            )
+            .map_err(failed)?;
+            let size = fotella_export::resized_dimensions(w, h, Some(request.long_edge));
+            let thumbnail = html::thumbnail_dimensions(w, h);
+            let small;
+            let (tw, th, pixels): (u32, u32, &[u8]) = if thumbnail == (w, h) {
+                (w, h, &rgba)
+            } else {
+                let source = image::RgbaImage::from_raw(w, h, rgba.clone())
+                    .ok_or("the render buffer has the wrong length")?;
+                small = image::imageops::resize(
+                    &source,
+                    thumbnail.0,
+                    thumbnail.1,
+                    image::imageops::FilterType::Lanczos3,
+                )
+                .into_raw();
+                (thumbnail.0, thumbnail.1, &small)
+            };
+            export_rgba_with_options(
+                tw,
+                th,
+                pixels,
+                ExportFormat::Jpeg,
+                &thumbs.join(&file),
+                policy(),
+                &plain,
+                None,
+            )
+            .map_err(failed)?;
+            entries.push(html::HtmlEntry {
+                file,
+                caption: caption.clone(),
+                size,
+                thumbnail: (tw, th),
+            });
+        }
+        std::fs::remove_dir(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
+        html::write_site(dir, &request.title, request.template, &entries).map_err(|e| e.to_string())
     }
 
     fn request(&self) -> ComputeBackend {
@@ -599,6 +893,10 @@ impl EditStore for SidecarEdits {
     /// Read-modify-write of `.fotella.ini` under the folder's slot lock,
     /// preserving outside changes made since the cached read. See `persist`.
     fn save(&self, photo: &Path, stack: &EditStack) -> Result<(), String> {
+        if stack.parity() {
+            // A version 4 stack writes its version keys with the edits.
+            return self.save_record(photo, &StackRecord::V1(stack.clone()));
+        }
         self.persist(photo, |ini, name| {
             fotella_edit::write_stack(ini, name, stack)
         })
@@ -626,71 +924,153 @@ impl EditStore for SidecarEdits {
         stack: &EditStack,
         metadata: MetadataChoice,
     ) -> Result<ExportedFile, String> {
-        if is_raw(photo) {
-            return self.export_raw(photo, &raw_record(photo, stack)?, metadata);
+        self.export_v1(photo, stack, metadata, None, &ExportOptions::default())
+    }
+
+    fn export_to_folder(
+        &self,
+        photo: &Path,
+        stack: Option<&EditStack>,
+        metadata: MetadataChoice,
+        request: &ExportRequest,
+    ) -> Result<ExportedFile, String> {
+        request.options.validate().map_err(|e| e.to_string())?;
+        let dest = FolderDest::new(request)?;
+        let raw = is_raw(photo);
+        // The open stack (the Edit screen) when there is one and the photo is
+        // not RAW; else the saved record, as the plain export chooses.
+        let saved;
+        let open = match stack {
+            Some(stack) if !raw => Some(stack),
+            _ => {
+                saved = match self.record(photo)? {
+                    StackRecord::V1(stack) if !raw => Some(stack),
+                    other => {
+                        // RAW and version 2 or 3 records: the executor.
+                        return self.export_executed(photo, stack, other, metadata, request, &dest);
+                    }
+                };
+                saved.as_ref()
+            }
+        };
+        match open {
+            Some(stack) => self.export_v1(photo, stack, metadata, Some(&dest), &request.options),
+            None => unreachable!("a saved version 1 record was just read"),
         }
-        let request = self.request();
-        // Both leases are taken before `write_export` creates any path, and
-        // are held through the encode, so a refusal leaves nothing on disk.
-        let (d, _decode_lease) = {
-            let _gate = self.bounded_shared_gate()?;
-            fotella_image::decode_file_governed(photo, &self.governor).map_err(|e| e.to_string())?
-        };
-        let source_id = fotella_edit::source_fingerprint(photo).unwrap_or(0);
-        let render = fotella_edit::render::apply_v1_export_governed(
-            stack,
-            d.width,
-            d.height,
-            &d.rgba,
-            source_id,
-            &self.governor,
-        )
-        .map_err(|e| e.to_string())?;
-        let written = write_export(
-            photo,
-            |out, format, policy| match export_rgba_with_report(
-                render.width,
-                render.height,
-                &render.rgba,
-                format,
-                out,
-                policy,
-            ) {
-                Ok(record) => Ok(record.durability),
-                Err(ExportError::DestinationExists { .. }) => Err(Attempt::Exists),
-                Err(e) => Err(Attempt::Failed(explain(&e, metadata))),
-            },
-            metadata,
-        )?;
-        let v1 = fotella_edit::record_v1(stack, d.width, d.height, NodeStage::Export, request);
-        let mut nodes = BackendRecord {
-            provenance: v1.provenance,
-            ..Default::default()
-        };
-        nodes.push(fotella_edit::decode_node(false, request));
-        nodes.nodes.extend(v1.nodes);
-        self.keep(nodes);
-        Ok(written)
+    }
+
+    fn export_html(
+        &self,
+        photos: &[(PathBuf, String)],
+        request: &HtmlExportRequest,
+    ) -> Result<HtmlExported, String> {
+        self.export_html_site(photos, request)
+    }
+
+    fn make_poster(
+        &self,
+        photo: &Path,
+        settings: &fotella_export::poster::PosterSettings,
+    ) -> Result<Vec<PathBuf>, String> {
+        settings.validate()?;
+        let dir = photo
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let staging = std::env::temp_dir().join(format!(
+            "fotella-poster-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
+        let made = self.render_rgba(photo, &staging).and_then(|(w, h, rgba)| {
+            fotella_export::poster::write_poster(w, h, &rgba, photo, dir, settings)
+        });
+        let _ = std::fs::remove_dir_all(&staging);
+        made
     }
 
     /// A RAW photo with no stored record, or only an empty version 1 stack,
-    /// opens as an empty version 3 record, so it is edited as one. A version 1
+    /// opens as an empty version 5 record (version 3 with the parity kernels),
+    /// so it is edited as one. A version 1
     /// RAW record whose history sections are flagged is returned as stored, so
     /// a save keeps those sections byte-identical; any other non-empty version
     /// 1 RAW record is also returned as stored, not migrated.
     fn load_record(&self, photo: &Path) -> Result<StackRecord, String> {
         let record = self.record(photo)?;
+        // A photo with nothing stored yet starts its edits at render version 4,
+        // the classic parity twin. A stack that holds edits or history keeps the
+        // version it was stored under.
+        let record = match record {
+            StackRecord::V1(stack)
+                if !stack.parity()
+                    && stack.is_empty()
+                    && stack.journal_is_empty()
+                    && stack.redo_is_empty()
+                    && stack.history_refusal().is_none() =>
+            {
+                StackRecord::V1(stack.with_parity(true))
+            }
+            // An empty version 3 record starts at version 5, its parity twin.
+            // One that holds ops, history or a RAW recipe stays version 3.
+            StackRecord::V3(stack)
+                if stack.render_version() == RenderVersion::V3 && stack.holds_nothing() =>
+            {
+                StackRecord::V3(FinalCropStack::empty_parity())
+            }
+            record => record,
+        };
         if is_raw(photo) {
             if let StackRecord::V1(stack) = &record {
                 if stack.history_refusal().is_some() {
                     return Ok(record);
                 }
                 if stack.is_empty() {
-                    return Ok(StackRecord::V3(FinalCropStack::default()));
+                    return Ok(StackRecord::V3(FinalCropStack::empty_parity()));
                 }
             }
         }
         Ok(record)
+    }
+
+    fn save_copy(&self, photo: &Path) -> Result<PathBuf, String> {
+        self.save_a_copy(photo)
+    }
+
+    fn save_as_dialog(&self, photo: &Path) -> Result<Option<PathBuf>, String> {
+        let mut dialog = rfd::FileDialog::new().set_title("Save As");
+        if let Some(folder) = photo.parent().filter(|p| !p.as_os_str().is_empty()) {
+            dialog = dialog.set_directory(folder);
+        }
+        if let Some(stem) = photo.file_stem() {
+            let ext = photo.extension().map(|e| e.to_string_lossy().into_owned());
+            dialog = dialog.set_file_name(format!(
+                "{}-edited.{}",
+                stem.to_string_lossy(),
+                ext.as_deref().unwrap_or("jpg")
+            ));
+        }
+        Ok(dialog
+            .add_filter("JPEG image", &["jpg", "jpeg"])
+            .save_file())
+    }
+
+    fn save_as(&self, photo: &Path, dest: &Path, replace: bool) -> Result<PathBuf, String> {
+        SidecarEdits::save_as(self, photo, dest, replace)
+    }
+
+    fn save_in_place(&self, photo: &Path) -> Result<PathBuf, String> {
+        SidecarEdits::save_in_place(self, photo)
+    }
+
+    fn revert_saved(&self, photo: &Path) -> Result<PathBuf, String> {
+        SidecarEdits::revert_saved(self, photo)
+    }
+
+    fn has_saved_original(&self, photo: &Path) -> bool {
+        SidecarEdits::has_saved_original(self, photo)
     }
 
     fn set_backend(&self, request: ComputeBackend) {
@@ -718,12 +1098,12 @@ impl EditStore for SidecarEdits {
                 StackRecord::V1(stack) => raw_record(photo, &stack)?,
                 record => record,
             };
-            return self.export_raw(photo, &record, metadata);
+            return self.export_raw(photo, &record, metadata, None);
         }
         match self.record(photo)? {
             StackRecord::V1(stack) => self.export_reported(photo, &stack, metadata),
             record @ (StackRecord::V2(_) | StackRecord::V3(_)) => {
-                self.export_v2(photo, &record, metadata)
+                self.export_v2(photo, &record, metadata, None)
             }
         }
     }
@@ -754,22 +1134,62 @@ enum Attempt {
     Failed(String),
 }
 
-/// Choose the export directory and the first free `<stem>-fotella<n>.<ext>`
-/// name, and call `write` for each name until one is free. A failed export
-/// removes the directory it created.
+/// Where an Export dialog export goes: `<location>/<folder>/`, and the file
+/// name stem when numbering renames the files.
+struct FolderDest {
+    /// `<location>/<folder_name>`, created when missing.
+    dir: PathBuf,
+    /// `<folder>-NNN` when numbering is on; `None` keeps the photo's own stem.
+    numbered_stem: Option<String>,
+}
+
+impl FolderDest {
+    fn new(request: &ExportRequest) -> Result<FolderDest, String> {
+        let folder = request.options.folder_name.trim();
+        let clean = !folder.is_empty()
+            && folder != "."
+            && folder != ".."
+            && !folder.contains(['/', '\\', '\0']);
+        if !clean {
+            return Err("Type a folder name without slashes for the export".into());
+        }
+        Ok(FolderDest {
+            dir: request.location.join(folder),
+            numbered_stem: request
+                .options
+                .numbering
+                .then(|| fotella_export::numbered_stem(folder, request.index)),
+        })
+    }
+}
+
+/// Choose the export directory and the first free name, and call `write` for
+/// each name until one is free. A failed export removes the directory it
+/// created.
+///
+/// With no `dest` the directory is the album's marked `fotella-exports` and
+/// the names are `<stem>-fotella<n>.<ext>`. With a `dest` they are the Export
+/// dialog's `<location>/<folder>/` and `<stem>.<ext>` (or `<folder>-NNN.<ext>`
+/// when numbering). Either way a taken name is never replaced: the next free
+/// `-2`, `-3`... suffix is used, as the album export always did.
 fn write_export(
     photo: &Path,
     mut write: impl FnMut(&Path, ExportFormat, MetadataPolicy<'_>) -> Result<Durability, Attempt>,
     metadata: MetadataChoice,
+    dest: Option<&FolderDest>,
 ) -> Result<ExportedFile, String> {
     let stem = photo
         .file_stem()
         .ok_or("photo has no file name")?
         .to_string_lossy();
     let album = photo.parent().ok_or("photo has no folder")?;
-    // A photo already inside a marked export directory exports into that
-    // directory; creating `fotella-exports` within it would nest forever.
-    let (exports, created) = if is_export_directory(album) {
+    let (exports, created) = if let Some(dest) = dest {
+        let existed = dest.dir.is_dir();
+        std::fs::create_dir_all(&dest.dir).map_err(|e| format!("{}: {e}", dest.dir.display()))?;
+        (dest.dir.clone(), !existed)
+    } else if is_export_directory(album) {
+        // A photo already inside a marked export directory exports into that
+        // directory; creating `fotella-exports` within it would nest forever.
         (album.to_path_buf(), false)
     } else {
         let existed = album.join(EXPORT_DIR_NAME).exists();
@@ -780,7 +1200,9 @@ fn write_export(
     // `remove_dir` is non-recursive, so anything else in there keeps it.
     let discard = |exports: &Path| {
         if created {
-            let _ = std::fs::remove_file(exports.join(EXPORT_MARKER_NAME));
+            if dest.is_none() {
+                let _ = std::fs::remove_file(exports.join(EXPORT_MARKER_NAME));
+            }
             let _ = std::fs::remove_dir(exports);
         }
     };
@@ -803,7 +1225,14 @@ fn write_export(
         } else {
             format!("-{n}")
         };
-        let out = exports.join(format!("{stem}-fotella{suffix}.{ext}"));
+        let name = match dest {
+            None => format!("{stem}-fotella{suffix}.{ext}"),
+            Some(d) => format!(
+                "{}{suffix}.{ext}",
+                d.numbered_stem.as_deref().unwrap_or(&stem)
+            ),
+        };
+        let out = exports.join(name);
         match write(&out, format, policy) {
             Ok(durability) => {
                 // WI-11 change 4: the watcher must not take the export for an
@@ -891,6 +1320,61 @@ mod tests {
             .save(&p)
             .unwrap();
         p
+    }
+
+    /// Opening a photo promotes an empty stack to version 4 in memory only.
+    /// Neither `load` nor `load_record` writes a sidecar.
+    #[test]
+    fn loading_a_photo_with_no_edits_writes_no_sidecar() {
+        let dir = tempdir("load-writes-nothing");
+        let p = photo(&dir, "a.png");
+        let store = SidecarEdits::new();
+        let stack = store.load(&p).unwrap();
+        assert!(stack.is_empty());
+        match store.load_record(&p).unwrap() {
+            StackRecord::V1(s) => assert!(s.parity() && s.is_empty()),
+            other => panic!("expected an empty version 4 stack, got {other:?}"),
+        }
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("a.png")], "{names:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An empty version 3 record opens at version 5; one that holds an op
+    /// stays version 3.
+    #[test]
+    fn an_empty_version_3_record_opens_at_version_5_and_a_non_empty_one_stays() {
+        let dir = tempdir("v3-to-v5");
+        let empty = photo(&dir, "empty.png");
+        let held = photo(&dir, "held.png");
+        let store = SidecarEdits::new();
+        store
+            .save_record(&empty, &StackRecord::V3(FinalCropStack::default()))
+            .unwrap();
+        let mut stack = FinalCropStack::default();
+        stack.set(Op::Exposure(0.3)).unwrap();
+        store
+            .save_record(&held, &StackRecord::V3(stack.clone()))
+            .unwrap();
+        let fresh = SidecarEdits::new();
+        match fresh.load_record(&empty).unwrap() {
+            StackRecord::V3(s) => {
+                assert_eq!(s.render_version(), RenderVersion::V5);
+                assert!(s.is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
+        match fresh.load_record(&held).unwrap() {
+            StackRecord::V3(s) => {
+                assert_eq!(s.render_version(), RenderVersion::V3);
+                assert_eq!(s.ops(), stack.ops());
+            }
+            other => panic!("{other:?}"),
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1382,7 +1866,7 @@ mod tests {
         }
     }
 
-    /// A RAW photo opens as an empty version 3 record; a version 2 record
+    /// A RAW photo opens as an empty version 5 record; a version 2 record
     /// with a develop recipe saved through `save_record` reopens equal in a
     /// fresh store and exports stripped through the RAW path.
     #[test]
@@ -1405,7 +1889,8 @@ mod tests {
         let store = SidecarEdits::with_governor(governor.clone()).with_raw(raw.clone());
         assert_eq!(
             store.load_record(&p).unwrap(),
-            StackRecord::V3(FinalCropStack::default())
+            StackRecord::V3(FinalCropStack::empty_parity()),
+            "a fresh RAW photo starts at version 5"
         );
 
         let recipe = raw.shared(&p).unwrap().recipe.clone().unwrap();
@@ -1844,6 +2329,787 @@ mod tests {
             assert_eq!(s.granted_bytes, s.returned_bytes, "{label}");
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn big_photo(dir: &Path, name: &str, w: u32, h: u32, shade: u8) -> PathBuf {
+        let p = dir.join(name);
+        image::RgbImage::from_fn(w, h, |x, y| {
+            image::Rgb([
+                shade.wrapping_add((x * 3) as u8),
+                shade.wrapping_add((y * 5) as u8),
+                shade.wrapping_add(((x ^ y) * 7) as u8),
+            ])
+        })
+        .save(&p)
+        .unwrap();
+        p
+    }
+
+    fn folder_request(
+        location: &Path,
+        options: fotella_export::ExportOptions,
+        index: usize,
+    ) -> ExportRequest {
+        ExportRequest {
+            options,
+            location: location.to_path_buf(),
+            index,
+        }
+    }
+
+    /// E9: three photos with numbering on land as `Trip-001.jpg`,
+    /// `Trip-002.jpg` and `Trip-003.jpg` in `<location>/Trip/`, resized to the
+    /// long edge, with the open stack's edits applied and the watermark in the
+    /// bottom right corner only.
+    #[test]
+    fn export_to_folder_numbers_resizes_watermarks_and_applies_edits() {
+        let dir = tempdir("export-folder");
+        let out = dir.join("out");
+        let store = SidecarEdits::new();
+        let photos: Vec<PathBuf> = (0..3)
+            .map(|i| big_photo(&dir, &format!("p{i}.jpg"), 400, 300, 20 * i as u8))
+            .collect();
+        let options = fotella_export::ExportOptions {
+            resize_long_edge: Some(200),
+            jpeg_quality: 70,
+            numbering: true,
+            folder_name: "Trip".into(),
+            ..Default::default()
+        };
+        let marked = fotella_export::ExportOptions {
+            watermark: Some("Mine".into()),
+            ..options.clone()
+        };
+        let mut written = Vec::new();
+        for (i, p) in photos.iter().enumerate() {
+            let f = store
+                .export_to_folder(
+                    p,
+                    None,
+                    MetadataChoice::Strip,
+                    &folder_request(&out, marked.clone(), i + 1),
+                )
+                .unwrap();
+            written.push(f.path);
+        }
+        let want: Vec<PathBuf> = ["Trip-001.jpg", "Trip-002.jpg", "Trip-003.jpg"]
+            .iter()
+            .map(|n| out.join("Trip").join(n))
+            .collect();
+        assert_eq!(written, want);
+        let mut names: Vec<_> = std::fs::read_dir(out.join("Trip"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["Trip-001.jpg", "Trip-002.jpg", "Trip-003.jpg"]);
+        assert!(
+            !dir.join(EXPORT_DIR_NAME).exists(),
+            "nothing beside the source"
+        );
+
+        let marked_img = image::open(&want[0]).unwrap().to_rgba8();
+        assert_eq!((marked_img.width(), marked_img.height()), (200, 150));
+        // The same photo without the watermark: only the bottom right differs.
+        let plain_path = store
+            .export_to_folder(
+                &photos[0],
+                None,
+                MetadataChoice::Strip,
+                &folder_request(
+                    &out,
+                    fotella_export::ExportOptions {
+                        folder_name: "Plain".into(),
+                        ..options.clone()
+                    },
+                    1,
+                ),
+            )
+            .unwrap()
+            .path;
+        let plain_img = image::open(&plain_path).unwrap().to_rgba8();
+        let mut differ = 0;
+        for y in 0..150 {
+            for x in 0..200 {
+                if plain_img.get_pixel(x, y) != marked_img.get_pixel(x, y) {
+                    differ += 1;
+                    assert!(x >= 100 && y >= 112, "watermark pixel at ({x}, {y})");
+                }
+            }
+        }
+        assert!(differ > 50, "the watermark is in the file: {differ} pixels");
+        // Quality 70 is not the default 90: the bytes differ from a default export.
+        let default_path = store
+            .export_to_folder(
+                &photos[0],
+                None,
+                MetadataChoice::Strip,
+                &folder_request(
+                    &out,
+                    fotella_export::ExportOptions {
+                        folder_name: "Default".into(),
+                        resize_long_edge: Some(200),
+                        ..Default::default()
+                    },
+                    1,
+                ),
+            )
+            .unwrap()
+            .path;
+        assert!(
+            std::fs::metadata(&default_path).unwrap().len()
+                > std::fs::metadata(&plain_path).unwrap().len(),
+            "quality 90 is larger than quality 70"
+        );
+
+        // The open stack's edits are applied: exposure brightens the export.
+        let bright = store
+            .export_to_folder(
+                &photos[1],
+                Some(&exposure(1.0)),
+                MetadataChoice::Strip,
+                &folder_request(
+                    &out,
+                    fotella_export::ExportOptions {
+                        folder_name: "Bright".into(),
+                        ..Default::default()
+                    },
+                    1,
+                ),
+            )
+            .unwrap()
+            .path;
+        let (dark, bright) = (
+            image::open(&photos[1]).unwrap().to_rgb8(),
+            image::open(bright).unwrap().to_rgb8(),
+        );
+        assert_eq!(
+            (bright.width(), bright.height()),
+            (400, 300),
+            "original size by default"
+        );
+        let mean = |i: &image::RgbImage| {
+            i.as_raw().iter().map(|&v| f64::from(v)).sum::<f64>() / i.as_raw().len() as f64
+        };
+        assert!(
+            mean(&bright) > mean(&dark) + 10.0,
+            "{} vs {}",
+            mean(&bright),
+            mean(&dark)
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn dims(p: &Path) -> (u32, u32) {
+        let i = image::open(p).unwrap();
+        (i.width(), i.height())
+    }
+
+    /// E11: `prepare_email` writes each photo, shrunk to the long edge, under
+    /// its own name into a new `fotella-email-<timestamp>` folder, and the
+    /// originals stay byte-identical. A second call gets a second folder.
+    #[test]
+    fn prepare_email_resizes_into_a_fresh_folder_and_leaves_originals() {
+        use fotella_ui::edit::{prepare_email_in, EditStore as _};
+        let dir = tempdir("email-resize");
+        let base = dir.join("tmp");
+        std::fs::create_dir_all(&base).unwrap();
+        let store = SidecarEdits::new();
+        let photos = vec![
+            big_photo(&dir, "a.png", 1024, 768, 10),
+            big_photo(&dir, "b.png", 1024, 768, 90),
+        ];
+        let before: Vec<Vec<u8>> = photos.iter().map(|p| std::fs::read(p).unwrap()).collect();
+        let files = prepare_email_in(&store, &base, &photos, Some(480), 90).unwrap();
+        assert_eq!(files.len(), 2);
+        let folder = files[0].parent().unwrap();
+        assert_eq!(folder.parent().unwrap(), base, "inside the temp base");
+        assert!(
+            folder
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("fotella-email-"),
+            "{}",
+            folder.display()
+        );
+        assert!(files.iter().all(|f| f.parent() == Some(folder)));
+        let names: Vec<_> = files
+            .iter()
+            .map(|f| f.file_name().unwrap().to_owned())
+            .collect();
+        assert_eq!(names, ["a.png", "b.png"], "original names");
+        for f in &files {
+            assert_eq!(dims(f), (480, 360), "{}", f.display());
+        }
+        for (p, bytes) in photos.iter().zip(&before) {
+            assert_eq!(
+                &std::fs::read(p).unwrap(),
+                bytes,
+                "{} untouched",
+                p.display()
+            );
+        }
+        assert_eq!(dims(&photos[0]), (1024, 768));
+        let again = prepare_email_in(&store, &base, &photos[..1], Some(480), 90).unwrap();
+        assert_ne!(again[0].parent(), Some(folder), "each call is a new folder");
+
+        // The default entry point lands under the OS temp dir.
+        let real = store.prepare_email(&photos[..1], Some(320), 90).unwrap();
+        assert!(
+            real[0].starts_with(std::env::temp_dir()),
+            "{}",
+            real[0].display()
+        );
+        assert_eq!(dims(&real[0]), (320, 240));
+        let _ = std::fs::remove_dir_all(real[0].parent().unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// E11: an edited photo is mailed with its edits (different pixels from
+    /// the unedited twin); Original keeps 1024x768; a 300x200 photo is not
+    /// enlarged to 480.
+    #[test]
+    fn prepare_email_applies_edits_keeps_original_size_and_never_upscales() {
+        use fotella_ui::edit::{prepare_email_in, EditStore as _};
+        let dir = tempdir("email-edits");
+        let base = dir.join("tmp");
+        std::fs::create_dir_all(&base).unwrap();
+        let store = SidecarEdits::new();
+        let plain = big_photo(&dir, "plain.png", 1024, 768, 40);
+        let edited = big_photo(&dir, "edited.png", 1024, 768, 40);
+        store.save(&edited, &exposure(1.0)).unwrap();
+        let small = big_photo(&dir, "small.png", 300, 200, 40);
+        let out = prepare_email_in(
+            &store,
+            &base,
+            &[plain.clone(), edited.clone(), small.clone()],
+            Some(480),
+            90,
+        )
+        .unwrap();
+        let px = |p: &Path| image::open(p).unwrap().to_rgb8().into_raw();
+        assert_eq!(dims(&out[1]), (480, 360));
+        assert_ne!(
+            px(&out[0]),
+            px(&out[1]),
+            "the saved edit is in the mailed copy"
+        );
+        assert_eq!(dims(&out[2]), (300, 200), "not enlarged");
+
+        let orig = prepare_email_in(&store, &base, &[plain], None, 90).unwrap();
+        assert_eq!(dims(&orig[0]), (1024, 768), "Original keeps the size");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Without numbering the photo's own name is kept, and a second export to
+    /// the same folder never replaces the first: the next free `-2` name is
+    /// used (today's album-export rule).
+    #[test]
+    fn export_to_folder_keeps_names_and_never_overwrites() {
+        let dir = tempdir("export-folder-names");
+        let out = dir.join("out");
+        let store = SidecarEdits::new();
+        let p = big_photo(&dir, "beach.jpg", 64, 48, 90);
+        let request = folder_request(
+            &out,
+            fotella_export::ExportOptions {
+                folder_name: "Beach".into(),
+                ..Default::default()
+            },
+            1,
+        );
+        let first = store
+            .export_to_folder(&p, None, MetadataChoice::Strip, &request)
+            .unwrap()
+            .path;
+        assert_eq!(first, out.join("Beach").join("beach.jpg"));
+        let before = std::fs::read(&first).unwrap();
+        let second = store
+            .export_to_folder(&p, None, MetadataChoice::Strip, &request)
+            .unwrap()
+            .path;
+        assert_eq!(second, out.join("Beach").join("beach-2.jpg"));
+        assert_eq!(
+            std::fs::read(&first).unwrap(),
+            before,
+            "the first file is untouched"
+        );
+
+        for bad in ["", "..", "a/b"] {
+            let request = folder_request(
+                &out,
+                fotella_export::ExportOptions {
+                    folder_name: bad.into(),
+                    ..Default::default()
+                },
+                1,
+            );
+            store
+                .export_to_folder(&p, None, MetadataChoice::Strip, &request)
+                .unwrap_err();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A version 2 record cannot take resize, watermark or a custom quality
+    /// yet: the export says so and writes nothing, instead of exporting at
+    /// full size. With the defaults it exports into the chosen folder.
+    #[test]
+    fn export_to_folder_refuses_pixel_options_on_a_version_2_record() {
+        use fotella_edit::{write_record, FloatStack};
+        let dir = tempdir("export-folder-v2");
+        let out = dir.join("out");
+        let p = photo(&dir, "v2.png");
+        let record = StackRecord::V2(FloatStack::from_ops([Op::Exposure(0.4)]).unwrap());
+        let mut ini = LosslessIni::default();
+        write_record(&mut ini, "v2.png", &record);
+        std::fs::write(dir.join(FOTELLA_SIDECAR), ini.to_string_lossless()).unwrap();
+        let store = SidecarEdits::new();
+        let asks = |options| folder_request(&out, options, 1);
+        let resized = fotella_export::ExportOptions {
+            resize_long_edge: Some(20),
+            folder_name: "V2".into(),
+            ..Default::default()
+        };
+        let err = store
+            .export_to_folder(&p, None, MetadataChoice::Strip, &asks(resized))
+            .unwrap_err();
+        assert!(err.contains("not available"), "{err}");
+        assert!(!out.join("V2").exists(), "nothing was created");
+        let ok = fotella_export::ExportOptions {
+            folder_name: "V2".into(),
+            ..Default::default()
+        };
+        let done = store
+            .export_to_folder(&p, None, MetadataChoice::Strip, &asks(ok))
+            .unwrap();
+        assert_eq!(done.path, out.join("V2").join("v2.png"));
+        assert!(done.path.is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn html_request(out: &Path, template: fotella_export::html::HtmlTemplate) -> HtmlExportRequest {
+        HtmlExportRequest {
+            title: "Trip".into(),
+            template,
+            long_edge: 640,
+            location: out.to_path_buf(),
+            folder: "Site".into(),
+        }
+    }
+
+    fn jpeg_size(path: &Path) -> (u32, u32) {
+        let img = image::open(path).unwrap();
+        (img.width(), img.height())
+    }
+
+    /// E10: two 1024x768 photos make `index.html` linking `target0.html` and
+    /// `target1.html` (both exist), `style.css`, `images/` at 640x480 and
+    /// `thumbnails/` at 154x116 (fit inside 154x118), and no `.picasa.ini`.
+    /// A caption of `<b>&` is escaped in both pages.
+    #[test]
+    fn export_html_writes_pages_images_and_thumbnails() {
+        use fotella_export::html::HtmlTemplate;
+        let dir = tempdir("html-site");
+        let out = dir.join("out");
+        let store = SidecarEdits::new();
+        let a = big_photo(&dir, "a.jpg", 1024, 768, 0);
+        let b = big_photo(&dir, "b.jpg", 1024, 768, 40);
+        let done = store
+            .export_html(
+                &[(a, "<b>&".into()), (b, "second".into())],
+                &html_request(&out, HtmlTemplate::Grid),
+            )
+            .unwrap();
+        let site = out.join("Site");
+        assert_eq!(done.dir, site);
+        assert_eq!(done.index, site.join("index.html"));
+        let index = std::fs::read_to_string(site.join("index.html")).unwrap();
+        assert!(index.contains("href=\"target0.html\"") && index.contains("href=\"target1.html\""));
+        assert!(site.join("target0.html").is_file() && site.join("target1.html").is_file());
+        assert!(std::fs::metadata(site.join("style.css")).unwrap().len() > 0);
+        for name in ["a.jpg", "b.jpg"] {
+            assert_eq!(jpeg_size(&site.join("images").join(name)), (640, 480));
+            assert_eq!(jpeg_size(&site.join("thumbnails").join(name)), (154, 116));
+        }
+        assert!(
+            index.contains("src=\"thumbnails/a.jpg\"")
+                && index.contains("width=\"154\" height=\"116\"")
+        );
+        assert!(index.contains("&lt;b&gt;&amp;") && !index.contains("<b>&"));
+        let t0 = std::fs::read_to_string(site.join("target0.html")).unwrap();
+        assert!(t0.contains("&lt;b&gt;&amp;") && !t0.contains("<b>&"));
+        assert!(t0.contains("src=\"images/a.jpg\""));
+        assert!(!site.join(".picasa.ini").exists() && !site.join(".staging").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// E10: a photo with a saved Sepia edit gives `images/` pixels that
+    /// differ from the same photo exported unedited.
+    #[test]
+    fn export_html_applies_the_saved_edits() {
+        use fotella_export::html::HtmlTemplate;
+        let dir = tempdir("html-edit");
+        let out = dir.join("out");
+        let store = SidecarEdits::new();
+        let plain = big_photo(&dir, "plain.jpg", 640, 480, 10);
+        let edited = big_photo(&dir, "edited.jpg", 640, 480, 10);
+        let mut stack = EditStack::default();
+        stack.set(Op::Sepia(1.0)).unwrap();
+        store.save(&edited, &stack).unwrap();
+        store
+            .export_html(
+                &[(plain, "p".into()), (edited, "e".into())],
+                &html_request(&out, HtmlTemplate::Grid),
+            )
+            .unwrap();
+        let images = out.join("Site").join("images");
+        let p = image::open(images.join("plain.jpg")).unwrap().to_rgb8();
+        let e = image::open(images.join("edited.jpg")).unwrap().to_rgb8();
+        assert_eq!((p.width(), p.height()), (e.width(), e.height()));
+        let diff: u64 = p
+            .as_raw()
+            .iter()
+            .zip(e.as_raw())
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum();
+        assert!(
+            diff > p.as_raw().len() as u64 * 3,
+            "sepia must change the pixels: {diff}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn mad(a: &[u8], b: &[u8]) -> f64 {
+        assert_eq!(a.len(), b.len());
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| f64::from(x.abs_diff(*y)))
+            .sum::<f64>()
+            / a.len() as f64
+    }
+
+    /// RGB bytes of the `(x, y, w, h)` crop of an RGBA render.
+    fn crop_rgb(rgba: &[u8], width: u32, rect: (u32, u32, u32, u32)) -> Vec<u8> {
+        let (x, y, w, h) = rect;
+        let mut out = Vec::new();
+        for row in y..y + h {
+            for col in x..x + w {
+                let at = (row as usize * width as usize + col as usize) * 4;
+                out.extend_from_slice(&rgba[at..at + 3]);
+            }
+        }
+        out
+    }
+
+    fn edited_poster_photo(dir: &Path) -> (SidecarEdits, PathBuf, Vec<u8>) {
+        let store = SidecarEdits::new();
+        let a = big_photo(dir, "a.jpg", 1024, 768, 0);
+        let mut stack = EditStack::default();
+        stack.set(Op::Sepia(1.0)).unwrap();
+        store.save(&a, &stack).unwrap();
+        let render = store.render_rgba(&a, dir).unwrap().2;
+        (store, a, render)
+    }
+
+    /// E16: Set as Desktop renders the photo with its edits at full size to
+    /// `fotella-desktop-<ts>.jpg`: the file decodes to the edited render (and
+    /// is far from the unedited one), the unedited twin differs from the
+    /// Sepia one, the original is untouched, and nothing else is left in the
+    /// folder.
+    #[test]
+    fn prepare_desktop_writes_the_edited_render_to_a_stable_file() {
+        use fotella_ui::edit::prepare_desktop_in;
+        let dir = tempdir("desktop-render");
+        let out = dir.join("data").join("desktop");
+        let (store, edited, render) = edited_poster_photo(&dir);
+        let plain = big_photo(&dir, "plain.jpg", 1024, 768, 0);
+        let before = std::fs::read(&edited).unwrap();
+
+        let e = prepare_desktop_in(&store, &out, &edited).unwrap();
+        let p = prepare_desktop_in(&store, &out, &plain).unwrap();
+        assert_ne!(e, p, "each call is a new name");
+        for f in [&e, &p] {
+            let name = f.file_name().unwrap().to_string_lossy().into_owned();
+            assert_eq!(f.parent(), Some(out.as_path()));
+            assert!(
+                name.starts_with("fotella-desktop-") && name.ends_with(".jpg"),
+                "{name}"
+            );
+        }
+        let mut names: Vec<_> = std::fs::read_dir(&out)
+            .unwrap()
+            .map(|d| d.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 2, "no work folder left behind: {names:?}");
+
+        let got = image::open(&e).unwrap().to_rgb8();
+        assert_eq!((got.width(), got.height()), (1024, 768), "full size");
+        let want: Vec<u8> = render.chunks(4).flat_map(|px| px[..3].to_vec()).collect();
+        let unedited = image::open(&plain).unwrap().to_rgb8().into_raw();
+        let plain_out = image::open(&p).unwrap().to_rgb8().into_raw();
+        assert!(
+            mad(got.as_raw(), &want) < 3.0,
+            "matches the edited render: {}",
+            mad(got.as_raw(), &want)
+        );
+        assert!(
+            mad(got.as_raw(), &unedited) > 8.0,
+            "Sepia moved the pixels: {}",
+            mad(got.as_raw(), &unedited)
+        );
+        assert!(
+            mad(&plain_out, &unedited) < 3.0,
+            "the unedited photo stays itself"
+        );
+        assert_ne!(got.as_raw(), &plain_out, "edited differs from unedited");
+        assert_eq!(
+            std::fs::read(&edited).unwrap(),
+            before,
+            "the original is untouched"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// E12: Make a Poster at the default 2x2 writes exactly `0-0-a.jpg`,
+    /// `0-1-a.jpg`, `1-0-a.jpg`, `1-1-a.jpg` beside the source, each 512x384,
+    /// each within JPEG tolerance (MAD < 3) of its crop of the edited render,
+    /// and the original is byte-identical afterwards.
+    #[test]
+    fn make_poster_2x2_writes_the_four_picasa_named_tiles() {
+        use fotella_export::poster::{tile_rect, PosterSettings};
+        let dir = tempdir("poster-2x2");
+        let (store, a, render) = edited_poster_photo(&dir);
+        let before = std::fs::read(&a).unwrap();
+        let before_sidecar = std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap();
+        let settings = PosterSettings::default();
+        let written = store.make_poster(&a, &settings).unwrap();
+        let names: Vec<String> = written
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["0-0-a.jpg", "0-1-a.jpg", "1-0-a.jpg", "1-1-a.jpg"]);
+        let mut listed: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".jpg") && n != "a.jpg")
+            .collect();
+        listed.sort();
+        assert_eq!(listed, names, "exactly four tiles, nothing else");
+        for (i, path) in written.iter().enumerate() {
+            let (r, c) = (i as u32 / 2, i as u32 % 2);
+            let tile = image::open(path).unwrap().to_rgb8();
+            assert_eq!((tile.width(), tile.height()), (512, 384));
+            let want = crop_rgb(&render, 1024, tile_rect(1024, 768, &settings, r, c));
+            let m = mad(tile.as_raw(), &want);
+            assert!(m < 3.0, "tile {r}-{c} MAD {m}");
+        }
+        assert_eq!(
+            std::fs::read(&a).unwrap(),
+            before,
+            "the original is unchanged"
+        );
+        assert_eq!(
+            std::fs::read(dir.join(FOTELLA_SIDECAR)).unwrap(),
+            before_sidecar
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// E12: a 3x3 poster writes nine tiles of 341x256 (1024/3, 768/3 floored
+    /// by the grid edges), named row-col-stem.
+    #[test]
+    fn make_poster_3x3_writes_nine_tiles() {
+        use fotella_export::poster::PosterSettings;
+        let dir = tempdir("poster-3x3");
+        let (store, a, _) = edited_poster_photo(&dir);
+        let written = store
+            .make_poster(
+                &a,
+                &PosterSettings {
+                    grid: 3,
+                    overlap_percent: 0,
+                },
+            )
+            .unwrap();
+        assert_eq!(written.len(), 9);
+        for r in 0..3 {
+            for c in 0..3 {
+                let p = dir.join(format!("{r}-{c}-a.jpg"));
+                assert!(written.contains(&p), "{}", p.display());
+                let (w, h) = jpeg_size(&p);
+                assert!((340..=342).contains(&w) && h == 256, "{w}x{h}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// E12: a 10% overlap makes the tiles larger (538x404 at 2x2) and the
+    /// strip two neighbours share has equal pixels in both (MAD < 3).
+    #[test]
+    fn make_poster_overlap_enlarges_tiles_and_shares_equal_edges() {
+        use fotella_export::poster::{tile_rect, PosterSettings};
+        let dir = tempdir("poster-overlap");
+        let (store, a, render) = edited_poster_photo(&dir);
+        let settings = PosterSettings {
+            grid: 2,
+            overlap_percent: 10,
+        };
+        store.make_poster(&a, &settings).unwrap();
+        let t00 = image::open(dir.join("0-0-a.jpg")).unwrap().to_rgb8();
+        let t01 = image::open(dir.join("0-1-a.jpg")).unwrap().to_rgb8();
+        let t10 = image::open(dir.join("1-0-a.jpg")).unwrap().to_rgb8();
+        assert_eq!((t00.width(), t00.height()), (538, 404));
+        assert!(t00.width() > 512 && t00.height() > 384);
+        // Columns 486..538 of tile 0-0 are columns 0..52 of tile 0-1.
+        let strip = |t: &image::RgbImage, x0: u32, x1: u32, y1: u32| {
+            let mut v = Vec::new();
+            for y in 0..y1 {
+                for x in x0..x1 {
+                    v.extend_from_slice(&t.get_pixel(x, y).0);
+                }
+            }
+            v
+        };
+        assert_eq!(tile_rect(1024, 768, &settings, 0, 1).0, 486);
+        let left = strip(&t00, 486, 538, 404);
+        let right = strip(&t01, 0, 52, 404);
+        assert!(mad(&left, &right) < 3.0, "shared vertical strip differs");
+        // Rows 364..404 of tile 0-0 are rows 0..40 of tile 1-0.
+        let rows = |t: &image::RgbImage, y0: u32, y1: u32| {
+            let mut v = Vec::new();
+            for y in y0..y1 {
+                for x in 0..538 {
+                    v.extend_from_slice(&t.get_pixel(x, y).0);
+                }
+            }
+            v
+        };
+        assert!(
+            mad(&rows(&t00, 364, 404), &rows(&t10, 0, 40)) < 3.0,
+            "shared horizontal strip differs"
+        );
+        let want = crop_rgb(&render, 1024, tile_rect(1024, 768, &settings, 0, 0));
+        assert!(mad(t00.as_raw(), &want) < 3.0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// E12: a `0-0-a.jpg` that exists is never overwritten. The whole set
+    /// moves to the stem `a-2` (`0-0-a-2.jpg` ...) and the old file keeps its
+    /// bytes; a second poster then uses `a-3`.
+    #[test]
+    fn make_poster_never_overwrites_and_uses_the_next_free_stem() {
+        use fotella_export::poster::PosterSettings;
+        let dir = tempdir("poster-exists");
+        let (store, a, _) = edited_poster_photo(&dir);
+        std::fs::write(dir.join("0-0-a.jpg"), b"mine").unwrap();
+        let first = store.make_poster(&a, &PosterSettings::default()).unwrap();
+        assert_eq!(std::fs::read(dir.join("0-0-a.jpg")).unwrap(), b"mine");
+        let names: Vec<String> = first
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            ["0-0-a-2.jpg", "0-1-a-2.jpg", "1-0-a-2.jpg", "1-1-a-2.jpg"]
+        );
+        assert!(
+            !dir.join("0-1-a.jpg").exists(),
+            "the first set was not partly written"
+        );
+        let second = store.make_poster(&a, &PosterSettings::default()).unwrap();
+        assert!(second[0].ends_with("0-0-a-3.jpg"));
+        assert_eq!(std::fs::read(dir.join("0-0-a.jpg")).unwrap(), b"mine");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// E12: invalid settings are refused and write nothing.
+    #[test]
+    fn make_poster_refuses_bad_settings() {
+        use fotella_export::poster::PosterSettings;
+        let dir = tempdir("poster-bad");
+        let (store, a, _) = edited_poster_photo(&dir);
+        assert!(store
+            .make_poster(
+                &a,
+                &PosterSettings {
+                    grid: 5,
+                    overlap_percent: 0
+                }
+            )
+            .is_err());
+        assert!(store
+            .make_poster(
+                &a,
+                &PosterSettings {
+                    grid: 2,
+                    overlap_percent: 90
+                }
+            )
+            .is_err());
+        assert!(!dir.join("0-0-a.jpg").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// E10: the slideshow template's photo pages link previous and next.
+    #[test]
+    fn export_html_slideshow_pages_link_previous_and_next() {
+        use fotella_export::html::HtmlTemplate;
+        let dir = tempdir("html-slides");
+        let out = dir.join("out");
+        let store = SidecarEdits::new();
+        let photos: Vec<(PathBuf, String)> = (0..3)
+            .map(|i| {
+                (
+                    big_photo(&dir, &format!("s{i}.jpg"), 200, 100, i as u8),
+                    format!("c{i}"),
+                )
+            })
+            .collect();
+        store
+            .export_html(&photos, &html_request(&out, HtmlTemplate::Slideshow))
+            .unwrap();
+        let t1 = std::fs::read_to_string(out.join("Site").join("target1.html")).unwrap();
+        assert!(t1.contains("class=\"prev\" href=\"target0.html\""));
+        assert!(t1.contains("class=\"next\" href=\"target2.html\""));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// E10: an existing folder is never reused: the site goes to `Site-2` and
+    /// every file already in `Site` is byte-identical afterwards.
+    #[test]
+    fn export_html_uses_the_next_free_folder_and_touches_nothing() {
+        use fotella_export::html::HtmlTemplate;
+        let dir = tempdir("html-exists");
+        let out = dir.join("out");
+        let taken = out.join("Site");
+        std::fs::create_dir_all(&taken).unwrap();
+        std::fs::write(taken.join("index.html"), b"mine").unwrap();
+        std::fs::write(taken.join("style.css"), b"keep").unwrap();
+        let store = SidecarEdits::new();
+        let a = big_photo(&dir, "a.jpg", 100, 80, 0);
+        let first = store
+            .export_html(
+                &[(a.clone(), "a".into())],
+                &html_request(&out, HtmlTemplate::Grid),
+            )
+            .unwrap();
+        assert_eq!(first.dir, out.join("Site-2"));
+        let second = store
+            .export_html(&[(a, "a".into())], &html_request(&out, HtmlTemplate::Grid))
+            .unwrap();
+        assert_eq!(second.dir, out.join("Site-3"));
+        assert_eq!(std::fs::read(taken.join("index.html")).unwrap(), b"mine");
+        assert_eq!(std::fs::read(taken.join("style.css")).unwrap(), b"keep");
+        assert_eq!(std::fs::read_dir(&taken).unwrap().count(), 2);
+        // A small photo is not scaled up: images and thumbnails keep 100x80.
+        assert_eq!(
+            jpeg_size(&first.dir.join("images").join("a.jpg")),
+            (100, 80)
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The lightbox reads a saved version 2 record through `load_record`, so

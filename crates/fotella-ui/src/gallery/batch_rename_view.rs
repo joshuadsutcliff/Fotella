@@ -17,7 +17,9 @@ use std::path::{Path, PathBuf};
 use iced::widget::{button, column, container, opaque, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Task};
 
-use super::batch_rename::{blocked, changes, plan, revert_refusal, revert_steps, steps, Member, PlanRow, RenamePattern};
+use super::batch_rename::{
+    blocked, changes, plan, revert_refusal, revert_steps, steps, Member, PlanRow, RenamePattern,
+};
 use super::civil::CivilDate;
 use super::rename::base_name;
 use super::{file_name, Gallery, Message};
@@ -103,7 +105,11 @@ impl Gallery {
                 Some(Message::BatchRename(BatchRenameMsg::RevertAsk)),
                 "",
             ),
-            Some(_) => ("Revert Last Batch Rename".into(), None, "Go back to the library first"),
+            Some(_) => (
+                "Revert Last Batch Rename".into(),
+                None,
+                "Go back to the library first",
+            ),
             None => (
                 "Revert Last Batch Rename".into(),
                 None,
@@ -149,7 +155,10 @@ impl Gallery {
                 d.step = t;
             }),
             BatchRenameMsg::Width(t) => self.batch_field(|d| {
-                d.pattern.width = t.trim().parse::<usize>().map_or(d.pattern.width, |w| w.min(12));
+                d.pattern.width = t
+                    .trim()
+                    .parse::<usize>()
+                    .map_or(d.pattern.width, |w| w.min(12));
                 d.width = t;
             }),
             BatchRenameMsg::Cancel => self.batch_rename = None,
@@ -318,14 +327,20 @@ impl Gallery {
             }
         }
         if !stuck.is_empty() {
-            why.push_str(&format!(". Still on a temporary name: {}", stuck.join(", ")));
+            why.push_str(&format!(
+                ". Still on a temporary name: {}",
+                stuck.join(", ")
+            ));
         }
         why
     }
 
     /// The dialog: pattern fields, the old to new table with the offending
     /// rows marked, and Apply only when nothing blocks.
-    pub(super) fn batch_rename_panel<'a>(&'a self, d: &'a BatchRenameDialog) -> Element<'a, Message> {
+    pub(super) fn batch_rename_panel<'a>(
+        &'a self,
+        d: &'a BatchRenameDialog,
+    ) -> Element<'a, Message> {
         let m = self.m();
         let msg = Message::BatchRename;
         let title = if d.revert {
@@ -335,26 +350,40 @@ impl Gallery {
         };
         let mut content = column![text(title).size(m.text.title + 4.0)].spacing(m.pad);
         if !d.revert {
-            let field = |label: &'a str, value: &'a str, on: fn(String) -> BatchRenameMsg, w: f32| {
-                row![
-                    text(label).size(m.text.small),
-                    text_input("", value)
-                        .on_input(move |t| Message::BatchRename(on(t)))
-                        .size(m.text.small)
-                        .width(Length::Fixed(w)),
-                ]
-                .spacing(m.pad)
-                .align_y(Alignment::Center)
-            };
+            let field =
+                |label: &'a str, value: &'a str, on: fn(String) -> BatchRenameMsg, w: f32| {
+                    row![
+                        text(label).size(m.text.small),
+                        text_input("", value)
+                            .on_input(move |t| Message::BatchRename(on(t)))
+                            .size(m.text.small)
+                            .width(Length::Fixed(w)),
+                    ]
+                    .spacing(m.pad)
+                    .align_y(Alignment::Center)
+                };
             content = content
-                .push(text("Pattern tokens: {name}, {counter}, {date}. Other text is kept.").size(m.text.small))
+                .push(
+                    text("Pattern tokens: {name}, {counter}, {date}. Other text is kept.")
+                        .size(m.text.small),
+                )
                 .push(
                     row![
-                        field("Pattern", &d.pattern.text, BatchRenameMsg::Text, m.icon * 10.0),
+                        field(
+                            "Pattern",
+                            &d.pattern.text,
+                            BatchRenameMsg::Text,
+                            m.icon * 10.0
+                        ),
                         field("Start", &d.start, BatchRenameMsg::Start, m.icon * 2.5),
                         field("Step", &d.step, BatchRenameMsg::Step, m.icon * 2.5),
                         field("Digits", &d.width, BatchRenameMsg::Width, m.icon * 2.0),
-                        field("Date format", &d.pattern.date_format, BatchRenameMsg::DateFormat, m.icon * 5.0),
+                        field(
+                            "Date format",
+                            &d.pattern.date_format,
+                            BatchRenameMsg::DateFormat,
+                            m.icon * 5.0
+                        ),
                     ]
                     .spacing(m.pad * 2.0),
                 );
@@ -365,7 +394,10 @@ impl Gallery {
                 "{}  \u{2192}  {}{}",
                 file_name(&r.old),
                 r.new_name,
-                r.problem.as_ref().map(|p| format!("   ({p})")).unwrap_or_default()
+                r.problem
+                    .as_ref()
+                    .map(|p| format!("   ({p})"))
+                    .unwrap_or_default()
             );
             let t = text(line).size(m.text.small);
             table = table.push(if r.problem.is_some() {
@@ -376,7 +408,11 @@ impl Gallery {
         }
         content = content.push(container(scrollable(table)).height(Length::Fixed(m.row_h * 10.0)));
         if let Some(e) = &d.error {
-            content = content.push(text(e.clone()).size(m.text.small).color(theme::tokens().warn));
+            content = content.push(
+                text(e.clone())
+                    .size(m.text.small)
+                    .color(theme::tokens().warn),
+            );
         }
         let ok = if d.revert {
             d.error.is_none()

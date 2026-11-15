@@ -73,8 +73,12 @@ impl Lib {
             write_photo(&card, &format!("IMG_{i:04}.jpg")).unwrap();
         }
         let db = root.join("library.sqlite");
-        let ui = LibraryController::open_with_source(&db, root.join("import-journal"), Arc::new(NoVolumes))
-            .unwrap();
+        let ui = LibraryController::open_with_source(
+            &db,
+            root.join("import-journal"),
+            Arc::new(NoVolumes),
+        )
+        .unwrap();
         ui.add_root_path(&library).unwrap();
         let lib = Lib {
             root,
@@ -98,7 +102,11 @@ impl Lib {
             if !s.busy && !s.importing && done(&s) {
                 return s;
             }
-            assert!(Instant::now() < deadline, "{what}: never settled: {}", s.status);
+            assert!(
+                Instant::now() < deadline,
+                "{what}: never settled: {}",
+                s.status
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -144,7 +152,10 @@ fn cancel_midway_leaves_catalog_consistent_and_never_erases() {
         std::thread::sleep(Duration::from_millis(1));
     }
     LibrarySurface::cancel_import(&lib.ui).unwrap();
-    let s = lib.settled(|s| s.status.starts_with("Imported "), "the cancelled import");
+    let s = lib.settled(
+        |s| s.status.starts_with("Imported "),
+        "the cancelled import",
+    );
 
     // "Imported N, cancelled M", with N + M the whole card, N > 0 and M > 0.
     let counts: Vec<usize> = s
@@ -153,15 +164,15 @@ fn cancel_midway_leaves_catalog_consistent_and_never_erases() {
         .filter(|t| !t.is_empty())
         .map(|t| t.parse().unwrap())
         .collect();
-    assert!(
-        s.status.contains(", cancelled "),
-        "status: {}",
-        s.status
-    );
+    assert!(s.status.contains(", cancelled "), "status: {}", s.status);
     let (imported, cancelled) = (counts[0], counts[1]);
     println!("cancel_midway: {}", s.status);
     assert_eq!(imported + cancelled, CARD, "{}", s.status);
-    assert!(imported > 0, "the cancel landed before any photo: {}", s.status);
+    assert!(
+        imported > 0,
+        "the cancel landed before any photo: {}",
+        s.status
+    );
     assert!(cancelled > 0, "the cancel landed too late: {}", s.status);
 
     // Never erased: every source is still on the card.
@@ -172,7 +183,10 @@ fn cancel_midway_leaves_catalog_consistent_and_never_erases() {
     // anyway removes nothing from the card.
     assert_eq!(s.imports.len(), 1, "{:?}", s.imports);
     let shoot = &s.imports[0];
-    assert!(!shoot.erase_offered, "erase offered after a cancel: {shoot:?}");
+    assert!(
+        !shoot.erase_offered,
+        "erase offered after a cancel: {shoot:?}"
+    );
     let _ = LibrarySurface::erase_shoot(&lib.ui, &shoot.shoot);
     let after = lib.settled(|_| true, "the refused erase");
     assert_eq!(names(&lib.card), card_before, "erase ran: {}", after.status);

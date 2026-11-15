@@ -57,11 +57,17 @@ fn delete_album_asks_first_and_keeps_the_photos() {
     let _ = g.update(Message::PickAlbum(Some("t1".into())));
     let _ = g.update(Message::AlbumDelete(AlbumDeleteMsg::Ask("t1".into())));
     assert_eq!(g.album_delete.as_deref(), Some("t1"));
-    assert!(store.deleted.lock().unwrap().is_empty(), "asking deletes nothing");
+    assert!(
+        store.deleted.lock().unwrap().is_empty(),
+        "asking deletes nothing"
+    );
     let q = delete_question("Trip", 2);
     assert!(q.contains("2 photos") && q.contains("photos stay"), "{q}");
     let _ = g.update(Message::AlbumDelete(AlbumDeleteMsg::Cancel));
-    assert!(store.deleted.lock().unwrap().is_empty(), "Cancel deletes nothing");
+    assert!(
+        store.deleted.lock().unwrap().is_empty(),
+        "Cancel deletes nothing"
+    );
     let _ = g.update(Message::AlbumDelete(AlbumDeleteMsg::Ask("t1".into())));
     let _ = g.update(Message::AlbumDelete(AlbumDeleteMsg::Confirm("t1".into())));
     assert_eq!(*store.deleted.lock().unwrap(), vec!["t1".to_string()]);

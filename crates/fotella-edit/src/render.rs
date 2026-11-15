@@ -56,7 +56,7 @@ use crate::backend::{
     cpu_node, decl, pixel_kernel, Backends, IDENTITY_RUNS_NOTHING, TILED_PATH_IS_CPU,
 };
 use crate::error::{EditError, Result};
-use crate::op::{Band, CropRect, Op, OpKind, Patch, RetouchStack, Rotate};
+use crate::op::{Band, CropRect, Flip, Op, OpKind, Patch, RetouchStack, Rotate};
 use crate::record::EditStack;
 use crate::version::{RenderVersion, StackRecord};
 use fotella_core::backend::{BackendRecord, ExecutedNode, GpuMemory, NodeStage, Ran};
@@ -164,7 +164,7 @@ pub fn apply(
     let mut h = height;
     let mut buf = rgba.to_vec();
 
-    // Geometry first, in canonical order: rotate, crop, straighten.
+    // Geometry first, in canonical order: rotate, flip, crop, straighten.
     for op in stack.ops() {
         match op {
             Op::Rotate(r) => {
@@ -173,6 +173,7 @@ pub fn apply(
                 h = nh;
                 buf = nb;
             }
+            Op::Flip(f) => buf = flip(w, h, &buf, f),
             Op::Crop(rect) => {
                 let (nw, nh, nb) = crop(w, h, &buf, rect);
                 w = nw;
@@ -180,7 +181,7 @@ pub fn apply(
                 buf = nb;
             }
             Op::Straighten(deg) => {
-                let (nw, nh, nb) = straighten(w, h, &buf, deg);
+                let (nw, nh, nb) = straighten(w, h, &buf, deg, stack.parity());
                 w = nw;
                 h = nh;
                 buf = nb;
@@ -234,6 +235,10 @@ const V1_SHARPEN_TENTHS: u64 = 80;
 /// default box. The masks are bounded by the frame: a frame-sized window holds
 /// at most about 2.5 P of masks (`text::mask_bytes`), so 4.0 P covers it.
 const V1_TEXT_TENTHS: u64 = 40;
+
+/// Peak charge of a frame that scales the photo down (Polaroid, Drop Shadow,
+/// Museum Matte), in tenths of `P`: the frame plus the copy it samples from.
+const V1_FRAME_TENTHS: u64 = 20;
 
 /// What the frozen V1 renderer needs to run one stack on one frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,7 +302,7 @@ pub fn plan_v1_apply(
             }
             Op::Straighten(deg) if deg != 0.0 => {
                 let (sin, cos) = (deg as f64).to_radians().sin_cos();
-                straighten_size(w, h, sin, cos)
+                straighten_size(w, h, sin, cos, stack.parity())
             }
             Op::Straighten(_) => (w, h),
             _ => continue,
@@ -313,9 +318,17 @@ pub fn plan_v1_apply(
     };
     for op in stack.ops() {
         let tenths = match op {
-            Op::SoftFocus(_) | Op::Glow(_) => V1_BLUR_TENTHS,
-            Op::Sharpen(_) => V1_SHARPEN_TENTHS,
+            Op::SoftFocus(_)
+            | Op::Glow(_)
+            | Op::PencilSketch(_)
+            | Op::Soften(_)
+            | Op::Orton(_)
+            | Op::Hdr(_)
+            | Op::Holga(_)
+            | Op::FocalZoom(_) => V1_BLUR_TENTHS,
+            Op::Sharpen(_) | Op::Neon(_) | Op::ComicBook(_) => V1_SHARPEN_TENTHS,
             Op::Text(_) => V1_TEXT_TENTHS,
+            Op::Polaroid(_) | Op::DropShadow(_) | Op::MuseumMatte(_) => V1_FRAME_TENTHS,
             _ => continue,
         };
         peak = peak.max(scaled(tenths)?);
@@ -499,10 +512,12 @@ fn apply_in_place(
             Op::Contrast(mult) => contrast(buf, mult),
             Op::WhiteBalance(shift) => white_balance(buf, shift),
             Op::Saturation(mult) => saturation(buf, mult),
-            Op::FillLight(amount) => pixel::fill_light(buf, amount),
-            Op::Highlights(amount) => pixel::highlights(buf, amount),
-            Op::Shadows(amount) => pixel::shadows(buf, amount),
-            Op::ColorTemperature(amount) => pixel::color_temperature(buf, amount),
+            Op::FillLight(amount) => pixel::fill_light_with(buf, amount, stack.parity()),
+            Op::Highlights(amount) => pixel::highlights_with(buf, amount, stack.parity()),
+            Op::Shadows(amount) => pixel::shadows_with(buf, amount, stack.parity()),
+            Op::ColorTemperature(amount) => {
+                pixel::color_temperature_with(buf, amount, stack.parity());
+            }
             Op::NeutralBalance(balance) => pixel::neutral_balance(buf, balance),
             Op::Sharpen(amount) => pixel::sharpen(buf, w, h, amount),
             Op::FilteredBw(f) => pixel::filtered_bw(buf, f.color(), f.amount()),
@@ -545,8 +560,96 @@ fn apply_in_place(
                 );
                 pixel::glow(buf, w, h, g.intensity(), g.radius());
             }
-            Op::Sepia(amount) => pixel::sepia(buf, amount),
-            Op::Tint(tint) => pixel::tint(buf, tint.color(), tint.amount()),
+            Op::Sepia(amount) => pixel::sepia_with(buf, amount, stack.parity()),
+            Op::Warmify(amount) => pixel::warmify(buf, amount),
+            Op::Invert(amount) => pixel::invert(buf, amount),
+            Op::Posterize(levels) => pixel::posterize(buf, levels),
+            // Pixelate reads whole cells that can cross a band's edge, so like
+            // the blurs it must never see a band.
+            Op::Pixelate(fraction) => {
+                debug_assert!(
+                    band.top == 0 && band.full_height == h,
+                    "Pixelate is a whole-buffer op and must not be banded"
+                );
+                pixel::pixelate(buf, w, h, fraction);
+            }
+            Op::Vignette(v) => pixel::vignette(buf, w, band, v.amount(), v.size(), v.color()),
+            Op::Infrared(amount) => pixel::infrared(buf, amount),
+            Op::HeatMap(amount) => pixel::heat_map(buf, amount),
+            Op::DuoTone(amount) => pixel::duo_tone(buf, amount),
+            // Pencil Sketch, Neon and Comic Book read neighbouring rows, so
+            // like the blurs they must never see a band.
+            Op::PencilSketch(amount) => {
+                debug_assert!(
+                    band.top == 0 && band.full_height == h,
+                    "Pencil Sketch is a whole-buffer op and must not be banded"
+                );
+                pixel::pencil_sketch(buf, w, h, amount);
+            }
+            Op::Neon(amount) => {
+                debug_assert!(
+                    band.top == 0 && band.full_height == h,
+                    "Neon is a whole-buffer op and must not be banded"
+                );
+                pixel::neon(buf, w, h, amount);
+            }
+            Op::ComicBook(amount) => {
+                debug_assert!(
+                    band.top == 0 && band.full_height == h,
+                    "Comic Book is a whole-buffer op and must not be banded"
+                );
+                pixel::comic_book(buf, w, h, amount);
+            }
+            Op::Boost(amount) => {
+                fotella_image::looks::local_look(buf, fotella_image::LocalLook::Boost, amount)
+            }
+            Op::CrossProcess(amount) => {
+                fotella_image::looks::local_look(
+                    buf,
+                    fotella_image::LocalLook::CrossProcess,
+                    amount,
+                );
+            }
+            Op::Sixties(amount) => {
+                fotella_image::looks::local_look(buf, fotella_image::LocalLook::Sixties, amount)
+            }
+            // Lomo reads its place in the frame from the band, like Vignette.
+            Op::Lomo(amount) => fotella_image::looks::lomo(buf, w, band, amount),
+            // The blurred-blend looks and Focal Zoom read neighbouring rows,
+            // so like the blurs they must never see a band.
+            Op::Soften(_) | Op::Orton(_) | Op::Hdr(_) | Op::Holga(_) => {
+                debug_assert!(
+                    band.top == 0 && band.full_height == h,
+                    "a blurred-blend look is a whole-buffer op and must not be banded"
+                );
+                if let Some((look, amount)) = blur_look_of(&op) {
+                    fotella_image::looks::blur_look(buf, w, h, look, amount);
+                }
+            }
+            Op::FocalZoom(amount) => {
+                debug_assert!(
+                    band.top == 0 && band.full_height == h,
+                    "Focal Zoom is a whole-buffer op and must not be banded"
+                );
+                fotella_image::looks::focal_zoom(buf, w, h, amount);
+            }
+            // Border and Cinemascope colour pixels by their place in the frame
+            // and so may be banded; the others scale the photo down and need
+            // the whole frame and a copy of it.
+            Op::Border(_)
+            | Op::Polaroid(_)
+            | Op::DropShadow(_)
+            | Op::MuseumMatte(_)
+            | Op::Cinemascope(_) => {
+                if let Some(layout) = op.frame_layout(w, band.full_height) {
+                    debug_assert!(
+                        !layout.resamples() || (band.top == 0 && band.full_height == h),
+                        "a frame that scales the photo is a whole-buffer op and must not be banded"
+                    );
+                    pixel::frame(buf, w, band, &layout);
+                }
+            }
+            Op::Tint(tint) => pixel::tint_with(buf, tint.color(), tint.amount(), stack.parity()),
             Op::FilmGrain(grain) => {
                 pixel::film_grain(buf, w, h, grain.amount(), grain.seed(), source_id);
             }
@@ -619,7 +722,12 @@ fn heal(frame: &FrameMap, r: &RetouchStack, buf: &mut [u8], w: u32, h: u32) -> V
     }
     for (p, status) in r.patches().iter().zip(&statuses) {
         if status.heals() {
-            pixel::retouch_patch(
+            let kernel = if r.adapts() {
+                pixel::retouch_patch_adapted
+            } else {
+                pixel::retouch_patch
+            };
+            kernel(
                 buf,
                 w,
                 h,
@@ -672,21 +780,30 @@ impl PatchStatus {
 pub struct FrameMap {
     original: (u32, u32),
     rotate: Rotate,
+    /// The mirror applied to the turned frame.
+    flip: Flip,
+    /// Turned frame size, which the mirror reflects about.
+    turned: (u32, u32),
     /// Crop origin in the turned frame and the cropped size.
     crop: (u32, u32, u32, u32),
     /// Sine and cosine of the straighten angle, when there is one.
     straighten: Option<(f64, f64)>,
+    /// Scale of the parity straighten: the rotated photo is zoomed about the
+    /// centre by this factor, and the frame keeps its size. One otherwise.
+    zoom: f64,
+    /// Whether the parity (size-keeping) straighten renders the frame.
+    parity: bool,
     current: (u32, u32),
 }
 
 impl FrameMap {
     /// The map for `stack`'s geometry over a photo `width` by `height`.
     pub fn new(stack: &EditStack, width: u32, height: u32) -> Self {
-        Self::from_ops(&stack.ops(), width, height)
+        Self::from_ops(&stack.ops(), width, height, stack.parity())
     }
 
     /// The same geometry map for either render version's canonical ops.
-    fn from_ops(ops: &[Op], width: u32, height: u32) -> Self {
+    fn from_ops(ops: &[Op], width: u32, height: u32, parity: bool) -> Self {
         let (width, height) = (width.max(1), height.max(1));
         let rotate = match ops.iter().find(|op| op.kind() == OpKind::Rotate) {
             Some(Op::Rotate(r)) => *r,
@@ -696,6 +813,10 @@ impl FrameMap {
             Rotate::Cw90 | Rotate::Cw270 => (height, width),
             Rotate::None | Rotate::Cw180 => (width, height),
         };
+        let flip = match ops.iter().find(|op| op.kind() == OpKind::Flip) {
+            Some(Op::Flip(f)) => *f,
+            _ => Flip::NONE,
+        };
         let crop = match ops.iter().find(|op| op.kind() == OpKind::Crop) {
             Some(Op::Crop(rect)) => {
                 let (x0, y0, cw, ch) = crop_bounds(turned.0, turned.1, *rect);
@@ -703,18 +824,32 @@ impl FrameMap {
             }
             _ => (0, 0, turned.0, turned.1),
         };
-        let (straighten, current) = match ops.iter().find(|op| op.kind() == OpKind::Straighten) {
-            Some(Op::Straighten(deg)) if *deg != 0.0 => {
-                let (sin, cos) = (*deg as f64).to_radians().sin_cos();
-                (Some((sin, cos)), straighten_size(crop.2, crop.3, sin, cos))
-            }
-            _ => (None, (crop.2, crop.3)),
-        };
+        let (straighten, zoom, current) =
+            match ops.iter().find(|op| op.kind() == OpKind::Straighten) {
+                Some(Op::Straighten(deg)) if *deg != 0.0 => {
+                    let (sin, cos) = (*deg as f64).to_radians().sin_cos();
+                    let zoom = if parity {
+                        geometry::straighten_zoom(crop.2, crop.3, *deg)
+                    } else {
+                        1.0
+                    };
+                    (
+                        Some((sin, cos)),
+                        zoom,
+                        straighten_size(crop.2, crop.3, sin, cos, parity),
+                    )
+                }
+                _ => (None, 1.0, (crop.2, crop.3)),
+            };
         Self {
             original: (width, height),
             rotate,
+            flip,
+            turned,
             crop,
             straighten,
+            zoom,
+            parity,
             current,
         }
     }
@@ -745,14 +880,19 @@ impl FrameMap {
             Rotate::Cw180 => (ow - x, oh - y),
             Rotate::Cw270 => (y, ow - x),
         };
+        let (tw, th) = (self.turned.0 as f64, self.turned.1 as f64);
+        let (x, y) = (
+            if self.flip.h { tw - x } else { x },
+            if self.flip.v { th - y } else { y },
+        );
         let (x, y) = (x - self.crop.0 as f64, y - self.crop.1 as f64);
         match self.straighten {
             None => [x, y],
             Some((sin, cos)) => {
                 let (sx, sy) = (x - self.crop.2 as f64 / 2.0, y - self.crop.3 as f64 / 2.0);
                 [
-                    sx * cos - sy * sin + self.current.0 as f64 / 2.0,
-                    sx * sin + sy * cos + self.current.1 as f64 / 2.0,
+                    (sx * cos - sy * sin) * self.zoom + self.current.0 as f64 / 2.0,
+                    (sx * sin + sy * cos) * self.zoom + self.current.1 as f64 / 2.0,
                 ]
             }
         }
@@ -764,6 +904,11 @@ impl FrameMap {
     pub fn to_original(&self, p: [f64; 2]) -> [f64; 2] {
         let [x, y] = self.unstraighten(p);
         let (x, y) = (x + self.crop.0 as f64, y + self.crop.1 as f64);
+        let (tw, th) = (self.turned.0 as f64, self.turned.1 as f64);
+        let (x, y) = (
+            if self.flip.h { tw - x } else { x },
+            if self.flip.v { th - y } else { y },
+        );
         let (ow, oh) = (self.original.0 as f64, self.original.1 as f64);
         let (x, y) = match self.rotate {
             Rotate::None => (x, y),
@@ -784,8 +929,8 @@ impl FrameMap {
                     p[1] - self.current.1 as f64 / 2.0,
                 );
                 [
-                    rx * cos + ry * sin + self.crop.2 as f64 / 2.0,
-                    -rx * sin + ry * cos + self.crop.3 as f64 / 2.0,
+                    (rx * cos + ry * sin) / self.zoom + self.crop.2 as f64 / 2.0,
+                    (-rx * sin + ry * cos) / self.zoom + self.crop.3 as f64 / 2.0,
                 ]
             }
         }
@@ -893,6 +1038,21 @@ fn rotate(w: u32, h: u32, src: &[u8], r: Rotate) -> (u32, u32, Vec<u8>) {
     }
 }
 
+/// Mirror a `w` by `h` buffer horizontally and/or vertically, exactly.
+fn flip(w: u32, h: u32, src: &[u8], f: Flip) -> Vec<u8> {
+    let (wu, hu) = (w as usize, h as usize);
+    let mut dst = vec![0u8; src.len()];
+    for y in 0..hu {
+        let sy = if f.v { hu - 1 - y } else { y };
+        for x in 0..wu {
+            let sx = if f.h { wu - 1 - x } else { x };
+            let (si, di) = ((sy * wu + sx) * 4, (y * wu + x) * 4);
+            dst[di..di + 4].copy_from_slice(&src[si..si + 4]);
+        }
+    }
+    dst
+}
+
 /// Crop to a normalised rectangle. The rectangle is mapped to integer pixel
 /// bounds and clamped to at least one pixel in each axis so a render can never
 /// produce an empty buffer.
@@ -918,8 +1078,12 @@ fn crop_bounds(w: u32, h: u32, rect: CropRect) -> (usize, usize, usize, usize) {
     (x0, y0, cw, ch)
 }
 
-/// The canvas [`straighten`] grows a `w` by `h` image to.
-fn straighten_size(w: u32, h: u32, sin: f64, cos: f64) -> (u32, u32) {
+/// The canvas [`straighten`] grows a `w` by `h` image to. With `parity` the
+/// canvas keeps the input size.
+fn straighten_size(w: u32, h: u32, sin: f64, cos: f64, parity: bool) -> (u32, u32) {
+    if parity {
+        return (w, h);
+    }
     let (wf, hf) = (w as f64, h as f64);
     let nw = (wf * cos.abs() + hf * sin.abs()).ceil().max(1.0) as u32;
     let nh = (wf * sin.abs() + hf * cos.abs()).ceil().max(1.0) as u32;
@@ -930,7 +1094,7 @@ fn straighten_size(w: u32, h: u32, sin: f64, cos: f64) -> (u32, u32) {
 /// the rotated bounding box, sampling bilinearly and filling exposed corners
 /// with transparent pixels. Zero degrees is a no-op (the stack never stores it,
 /// but guard anyway).
-fn straighten(w: u32, h: u32, src: &[u8], deg: f32) -> (u32, u32, Vec<u8>) {
+fn straighten(w: u32, h: u32, src: &[u8], deg: f32, parity: bool) -> (u32, u32, Vec<u8>) {
     if deg == 0.0 {
         return (w, h, src.to_vec());
     }
@@ -939,7 +1103,14 @@ fn straighten(w: u32, h: u32, src: &[u8], deg: f32) -> (u32, u32, Vec<u8>) {
     let (wf, hf) = (w as f64, h as f64);
 
     // Bounding box of the rotated image.
-    let (nw, nh) = straighten_size(w, h, sin, cos);
+    let (nw, nh) = straighten_size(w, h, sin, cos, parity);
+    // The parity straighten zooms about the centre so the rotated photo fills
+    // the unchanged frame, and clamps to the edge pixels to absorb rounding.
+    let zoom = if parity {
+        geometry::straighten_zoom(w, h, deg)
+    } else {
+        1.0
+    };
 
     let (wu, hu) = (w as usize, h as usize);
     let src_cx = wf / 2.0;
@@ -949,6 +1120,14 @@ fn straighten(w: u32, h: u32, src: &[u8], deg: f32) -> (u32, u32, Vec<u8>) {
 
     // Sample the source by rotating each destination pixel back by -theta.
     let sample = |fx: f64, fy: f64| -> [u8; 4] {
+        let (fx, fy) = if parity {
+            (
+                fx.clamp(0.0, (wu - 1) as f64),
+                fy.clamp(0.0, (hu - 1) as f64),
+            )
+        } else {
+            (fx, fy)
+        };
         if fx < 0.0 || fy < 0.0 || fx > (wu - 1) as f64 || fy > (hu - 1) as f64 {
             return [0, 0, 0, 0];
         }
@@ -987,8 +1166,8 @@ fn straighten(w: u32, h: u32, src: &[u8], deg: f32) -> (u32, u32, Vec<u8>) {
             let rx = x as f64 + 0.5 - dst_cx;
             let ry = y as f64 + 0.5 - dst_cy;
             // Rotate back by -theta to find the source coordinate.
-            let sx = rx * cos + ry * sin + src_cx - 0.5;
-            let sy = -rx * sin + ry * cos + src_cy - 0.5;
+            let sx = (rx * cos + ry * sin) / zoom + src_cx - 0.5;
+            let sy = (-rx * sin + ry * cos) / zoom + src_cy - 0.5;
             let p = sample(sx, sy);
             let di = (y * nw as usize + x) * 4;
             dst[di..di + 4].copy_from_slice(&p);
@@ -1099,7 +1278,14 @@ pub fn render(
             })
         }
         StackRecord::V2(stack) => render_float(&stack.ops(), width, height, rgba, source_id),
-        StackRecord::V3(stack) => render_float_v3(&stack.ops(), width, height, rgba, source_id),
+        StackRecord::V3(stack) => render_float_v3(
+            &stack.ops(),
+            width,
+            height,
+            rgba,
+            source_id,
+            stack.render_version() == RenderVersion::V5,
+        ),
     }
 }
 
@@ -1109,11 +1295,17 @@ fn render_float_v3(
     height: u32,
     rgba: &[u8],
     source_id: u64,
+    parity: bool,
 ) -> Result<Rendered> {
     if ops.iter().any(|op| matches!(op, Op::Retouch(_))) {
         return Err(EditError::NotInRenderVersion {
             op: OpKind::Retouch.key(),
-            version: RenderVersion::V3.as_u32(),
+            version: if parity {
+                RenderVersion::V5
+            } else {
+                RenderVersion::V3
+            }
+            .as_u32(),
         });
     }
     ensure_float_kernels(
@@ -1122,7 +1314,7 @@ fn render_float_v3(
     )?;
     let image = LinearImage::from_srgb8(width, height, rgba)?;
     let ordered = final_crop_ops(ops);
-    let out = render_float_ops(&ordered, image, source_id)?;
+    let out = render_float_ops(&ordered, image, source_id, parity)?;
     Ok(Rendered::Float(out))
 }
 
@@ -1147,6 +1339,7 @@ fn float_kernel_available(op: &Op) -> bool {
 pub fn float_kernel_for(kind: OpKind) -> bool {
     match kind {
         OpKind::Rotate
+        | OpKind::Flip
         | OpKind::Crop
         | OpKind::Straighten
         | OpKind::RedEye
@@ -1166,10 +1359,35 @@ pub fn float_kernel_for(kind: OpKind) -> bool {
         | OpKind::FocalBw
         | OpKind::GraduatedTint
         | OpKind::Sepia
+        | OpKind::Warmify
         | OpKind::Tint
+        | OpKind::Invert
+        | OpKind::Posterize
+        | OpKind::Pixelate
+        | OpKind::Vignette
         | OpKind::SoftFocus
         | OpKind::Glow
         | OpKind::FilmGrain
+        | OpKind::Border
+        | OpKind::Polaroid
+        | OpKind::DropShadow
+        | OpKind::MuseumMatte
+        | OpKind::Cinemascope
+        | OpKind::Infrared
+        | OpKind::HeatMap
+        | OpKind::DuoTone
+        | OpKind::PencilSketch
+        | OpKind::Neon
+        | OpKind::ComicBook
+        | OpKind::Lomo
+        | OpKind::Holga
+        | OpKind::Hdr
+        | OpKind::Orton
+        | OpKind::Sixties
+        | OpKind::CrossProcess
+        | OpKind::Boost
+        | OpKind::Soften
+        | OpKind::FocalZoom
         | OpKind::Text => true,
     }
 }
@@ -1184,9 +1402,9 @@ pub fn float_kernel_for(kind: OpKind) -> bool {
 ///   patches in the version 1 and 2 geometry order only.
 pub fn op_capable(version: RenderVersion, kind: OpKind) -> bool {
     match version {
-        RenderVersion::V1 => true,
+        RenderVersion::V1 | RenderVersion::V4 => true,
         RenderVersion::V2 => float_kernel_for(kind),
-        RenderVersion::V3 => float_kernel_for(kind) && kind != OpKind::Retouch,
+        RenderVersion::V3 | RenderVersion::V5 => float_kernel_for(kind) && kind != OpKind::Retouch,
     }
 }
 
@@ -1202,7 +1420,7 @@ fn render_float(
             .map(|op| (op.kind().key(), float_kernel_available(op))),
     )?;
     let image = LinearImage::from_srgb8(width, height, rgba)?;
-    let out = render_float_ops(ops, image, source_id)?;
+    let out = render_float_ops(ops, image, source_id, false)?;
     Ok(Rendered::Float(out))
 }
 
@@ -1220,13 +1438,24 @@ pub fn render_linear_diagnostic(
     source_id: u64,
 ) -> Result<LinearImage> {
     let ops = planned_float_ops(record)?;
-    render_float_ops(&ops, image, source_id)
+    render_float_ops(&ops, image, source_id, uses_parity_kernels(record))
 }
 
-fn render_float_ops(ops: &[Op], mut image: LinearImage, source_id: u64) -> Result<LinearImage> {
-    let frame = FrameMap::from_ops(ops, image.width(), image.height());
+/// Whether the float path renders `record` with the Picasa-parity kernels
+/// (render version 5). Version 4 is a byte record and never reaches it.
+fn uses_parity_kernels(record: &StackRecord) -> bool {
+    record.render_version() == RenderVersion::V5
+}
+
+fn render_float_ops(
+    ops: &[Op],
+    mut image: LinearImage,
+    source_id: u64,
+    parity: bool,
+) -> Result<LinearImage> {
+    let frame = FrameMap::from_ops(ops, image.width(), image.height(), parity);
     for op in ops {
-        image = apply_float_op(op, image, &frame, source_id)?;
+        image = apply_float_op(op, image, &frame, source_id, parity)?;
     }
     Ok(image)
 }
@@ -1238,6 +1467,7 @@ fn apply_float_op(
     mut image: LinearImage,
     frame: &FrameMap,
     source_id: u64,
+    parity: bool,
 ) -> Result<LinearImage> {
     match op {
         Op::Rotate(turn) => {
@@ -1249,17 +1479,23 @@ fn apply_float_op(
             };
             image = geometry::rotate(&image, turn);
         }
+        Op::Flip(f) => image = geometry::flip(&image, f.h, f.v),
         Op::Crop(rect) => {
             let (x, y, w, h) = crop_bounds(image.width(), image.height(), *rect);
             image = geometry::crop(&image, x as u32, y as u32, w as u32, h as u32)?;
         }
-        Op::Straighten(deg) => image = geometry::straighten(&image, *deg)?,
+        Op::Straighten(deg) => image = geometry::straighten_with(&image, *deg, parity)?,
         Op::RedEye(r) => effects::red_eye(&mut image, r.strength(), r.regions())?,
         Op::Retouch(r) => {
             debug_assert_eq!(frame.current_size(), (image.width(), image.height()));
             for patch in r.patches() {
                 if frame.status(patch).heals() {
-                    composite::retouch_patch(
+                    let kernel = if r.adapts() {
+                        composite::retouch_patch_adapted
+                    } else {
+                        composite::retouch_patch
+                    };
+                    kernel(
                         &mut image,
                         frame.to_current(patch.target()),
                         frame.to_current(patch.source()),
@@ -1273,10 +1509,16 @@ fn apply_float_op(
         Op::Levels(l) => tone::levels(&mut image, l.black(), l.white())?,
         Op::Exposure(stops) => tone::exposure(&mut image, *stops)?,
         Op::Contrast(mult) => tone::contrast(&mut image, *mult)?,
+        Op::FillLight(amount) if parity => tone::fill_light_parity(&mut image, *amount)?,
         Op::FillLight(amount) => tone::fill_light(&mut image, *amount)?,
+        Op::Highlights(amount) if parity => tone::highlights_parity(&mut image, *amount)?,
         Op::Highlights(amount) => tone::highlights(&mut image, *amount)?,
+        Op::Shadows(amount) if parity => tone::shadows_parity(&mut image, *amount)?,
         Op::Shadows(amount) => tone::shadows(&mut image, *amount)?,
         Op::WhiteBalance(shift) => tone::white_balance(&mut image, *shift)?,
+        Op::ColorTemperature(amount) if parity => {
+            tone::color_temperature_parity(&mut image, *amount)?;
+        }
         Op::ColorTemperature(amount) => tone::color_temperature(&mut image, *amount)?,
         Op::NeutralBalance(balance) => tone::neutral_balance(&mut image, *balance)?,
         Op::Saturation(mult) => tone::saturation(&mut image, *mult)?,
@@ -1293,7 +1535,45 @@ fn apply_float_op(
             g.feather(),
             g.split(),
         )?,
+        Op::Sepia(amount) if parity => effects::sepia_parity(&mut image, *amount)?,
         Op::Sepia(amount) => effects::sepia(&mut image, *amount)?,
+        Op::Warmify(amount) => effects::warmify(&mut image, *amount)?,
+        Op::Invert(amount) => effects::invert(&mut image, *amount)?,
+        Op::Posterize(levels) => effects::posterize(&mut image, *levels)?,
+        Op::Pixelate(fraction) => effects::pixelate(&mut image, *fraction)?,
+        Op::Vignette(v) => effects::vignette(&mut image, v.amount(), v.size(), v.color())?,
+        Op::Infrared(amount) => effects::infrared(&mut image, *amount)?,
+        Op::HeatMap(amount) => effects::heat_map(&mut image, *amount)?,
+        Op::DuoTone(amount) => effects::duo_tone(&mut image, *amount)?,
+        Op::PencilSketch(amount) => effects::pencil_sketch(&mut image, *amount)?,
+        Op::Neon(amount) => effects::neon(&mut image, *amount)?,
+        Op::ComicBook(amount) => effects::comic_book(&mut image, *amount)?,
+        Op::Boost(amount) => {
+            effects::local_look(&mut image, fotella_image::LocalLook::Boost, *amount)?;
+        }
+        Op::CrossProcess(amount) => {
+            effects::local_look(&mut image, fotella_image::LocalLook::CrossProcess, *amount)?;
+        }
+        Op::Sixties(amount) => {
+            effects::local_look(&mut image, fotella_image::LocalLook::Sixties, *amount)?;
+        }
+        Op::Lomo(amount) => effects::lomo(&mut image, *amount)?,
+        Op::Soften(_) | Op::Orton(_) | Op::Hdr(_) | Op::Holga(_) => {
+            if let Some((look, amount)) = blur_look_of(op) {
+                effects::blur_look(&mut image, look, amount)?;
+            }
+        }
+        Op::FocalZoom(amount) => effects::focal_zoom(&mut image, *amount)?,
+        Op::Border(_)
+        | Op::Polaroid(_)
+        | Op::DropShadow(_)
+        | Op::MuseumMatte(_)
+        | Op::Cinemascope(_) => {
+            if let Some(layout) = op.frame_layout(image.width(), image.height()) {
+                effects::frame(&mut image, &layout)?;
+            }
+        }
+        Op::Tint(t) if parity => effects::tint_parity(&mut image, t.color(), t.amount())?,
         Op::Tint(t) => effects::tint(&mut image, t.color(), t.amount())?,
         Op::SoftFocus(s) => {
             effects::soft_focus(&mut image, s.amount(), s.size(), s.sharpness(), s.centre())?;
@@ -1308,14 +1588,14 @@ fn apply_float_op(
 }
 
 /// Size of the frame after `op` on a `w` by `h` frame.
-fn op_output_size(op: &Op, w: u32, h: u32) -> (u32, u32) {
+fn op_output_size(op: &Op, w: u32, h: u32, parity: bool) -> (u32, u32) {
     match op {
         Op::Rotate(Rotate::Cw90 | Rotate::Cw270) => (h, w),
         Op::Crop(rect) => {
             let (_, _, cw, ch) = crop_bounds(w, h, *rect);
             (cw as u32, ch as u32)
         }
-        Op::Straighten(deg) => geometry::straighten_size(w, h, *deg),
+        Op::Straighten(deg) => geometry::straighten_size_with(w, h, *deg, parity),
         _ => (w, h),
     }
 }
@@ -1324,7 +1604,10 @@ fn op_output_size(op: &Op, w: u32, h: u32) -> (u32, u32) {
 fn is_new_frame(op: &Op) -> bool {
     matches!(
         op,
-        Op::Rotate(Rotate::Cw90 | Rotate::Cw180 | Rotate::Cw270) | Op::Crop(_) | Op::Straighten(_)
+        Op::Rotate(Rotate::Cw90 | Rotate::Cw180 | Rotate::Cw270)
+            | Op::Flip(_)
+            | Op::Crop(_)
+            | Op::Straighten(_)
     )
 }
 
@@ -1351,6 +1634,18 @@ fn retouch_frozen_bytes<'a>(
         })
 }
 
+/// The blur look and amount of a blurred-blend op, or `None` for any other.
+fn blur_look_of(op: &Op) -> Option<(fotella_image::BlurLook, f32)> {
+    use fotella_image::BlurLook;
+    match *op {
+        Op::Soften(v) => Some((BlurLook::Soften, v)),
+        Op::Orton(v) => Some((BlurLook::Orton, v)),
+        Op::Hdr(v) => Some((BlurLook::Hdr, v)),
+        Op::Holga(v) => Some((BlurLook::Holga, v)),
+        _ => None,
+    }
+}
+
 /// Bytes a contiguous operation allocates beyond its input frame, read from
 /// the kernels: the new frame for geometry (a clone at zero degrees of
 /// straighten), `[f64; 3]` source and horizontal planes for sharpen (48 B/px),
@@ -1360,13 +1655,24 @@ fn contiguous_op_extra(op: &Op, w: u32, h: u32, frame: &FrameMap) -> u64 {
     let px = u64::from(w) * u64::from(h);
     match op {
         Op::Rotate(Rotate::None) => 0,
+        Op::Flip(f) if *f == Flip::NONE => 0,
         _ if is_new_frame(op) => {
-            let (ow, oh) = op_output_size(op, w, h);
+            let (ow, oh) = op_output_size(op, w, h, frame.parity);
             fotella_image::tiled::linear_bytes(ow, oh)
         }
         Op::Sharpen(amount) if *amount != 0.0 => 48 * px,
         Op::SoftFocus(s) if s.amount() != 0.0 => 36 * px,
         Op::Glow(g) if g.intensity() != 0.0 => 36 * px,
+        // Pencil Sketch: the RGB plane, the inverse plane and the box scratch.
+        Op::PencilSketch(v) if *v != 0.0 => 36 * px,
+        // Neon and Comic Book: the RGB plane, the luma plane and the field.
+        Op::Neon(v) | Op::ComicBook(v) if *v != 0.0 => 20 * px,
+        // The blurred-blend looks: the RGB plane, its blurred copy and the box
+        // scratch. Focal Zoom: the RGB plane and the zoomed plane.
+        Op::Soften(v) | Op::Orton(v) | Op::Hdr(v) | Op::Holga(v) if *v != 0.0 => 36 * px,
+        Op::FocalZoom(v) if *v != 0.0 => 24 * px,
+        // The frames that scale the photo copy the frame (16 bytes a pixel).
+        Op::Polaroid(_) | Op::DropShadow(_) | Op::MuseumMatte(_) => 16 * px,
         Op::Retouch(r) => retouch_frozen_bytes(r, frame, w, h)
             .map(|b| b.unwrap_or(0))
             .max()
@@ -1386,16 +1692,18 @@ fn contiguous_op_extra(op: &Op, w: u32, h: u32, frame: &FrameMap) -> u64 {
 /// model choose it; each of those nodes is recorded as GPU only after the
 /// accelerator returned its result. A node the CPU ran under a GPU or
 /// Automatic request carries the reason.
+#[allow(clippy::too_many_arguments)]
 fn render_contiguous_governed(
     ops: &[Op],
     image: fotella_image::tiled::LeasedImage,
     source_id: u64,
+    parity: bool,
     governor: &fotella_core::MemoryGovernor,
     backends: &Backends<'_>,
     stage: NodeStage,
     nodes: &mut BackendRecord,
 ) -> Result<fotella_image::tiled::LeasedImage> {
-    let frame = FrameMap::from_ops(ops, image.image().width(), image.image().height());
+    let frame = FrameMap::from_ops(ops, image.image().width(), image.image().height(), parity);
     let (mut image, mut lease) = image.into_parts();
     // A reason for the CPU, and how many of the next nodes it covers.
     let mut pending: Option<(String, usize)> = None;
@@ -1500,7 +1808,12 @@ fn render_contiguous_governed(
                     .map_or(0, |(fw, fh)| (fw as u64) * (fh as u64) * 16);
                     let _frozen =
                         governor.try_acquire(fotella_core::MemoryKind::CpuScratch, frozen)?;
-                    composite::retouch_patch(
+                    let kernel = if r.adapts() {
+                        composite::retouch_patch_adapted
+                    } else {
+                        composite::retouch_patch
+                    };
+                    kernel(
                         &mut image,
                         target,
                         source,
@@ -1515,7 +1828,7 @@ fn render_contiguous_governed(
                     fotella_core::MemoryKind::CpuPixels,
                     contiguous_op_extra(op, w, h, &frame),
                 )?;
-                image = apply_float_op(op, image, &frame, source_id)?;
+                image = apply_float_op(op, image, &frame, source_id, parity)?;
                 lease = next;
             }
             _ => {
@@ -1523,7 +1836,7 @@ fn render_contiguous_governed(
                     fotella_core::MemoryKind::CpuScratch,
                     contiguous_op_extra(op, w, h, &frame),
                 )?;
-                image = apply_float_op(op, image, &frame, source_id)?;
+                image = apply_float_op(op, image, &frame, source_id, parity)?;
             }
         }
         nodes.push(node);
@@ -1569,6 +1882,8 @@ struct FloatCost<'a> {
     height: u32,
     source: &'a dyn fotella_image::tiled::TileSource,
     export: Option<ExportShape>,
+    /// Whether the record renders with the parity kernels and geometry.
+    parity: bool,
 }
 
 fn overflow(context: &'static str) -> fotella_core::MemoryError {
@@ -1590,14 +1905,14 @@ impl FloatCost<'_> {
 
     /// Peak of the contiguous kernels over a `w` by `h` start.
     fn contiguous_ops_peak(&self, w: u32, h: u32) -> (u64, u32, u32) {
-        let frame = FrameMap::from_ops(&self.ops, w, h);
+        let frame = FrameMap::from_ops(&self.ops, w, h, self.parity);
         let (mut w, mut h) = (w, h);
         let mut peak = 0;
         for op in &self.ops {
             peak = peak.max(
                 fotella_image::tiled::linear_bytes(w, h) + contiguous_op_extra(op, w, h, &frame),
             );
-            (w, h) = op_output_size(op, w, h);
+            (w, h) = op_output_size(op, w, h, self.parity);
         }
         (peak, w, h)
     }
@@ -1616,7 +1931,7 @@ impl FloatCost<'_> {
                 .and_then(|tiles| tiles.checked_mul(tile))
                 .ok_or(overflow("tiled spill bytes"))
         };
-        let frame = FrameMap::from_ops(&self.ops, self.width, self.height);
+        let frame = FrameMap::from_ops(&self.ops, self.width, self.height, self.parity);
         let (mut w, mut h) = (self.width, self.height);
         // Building the source frame: its scratch and the output tile.
         let mut peak = self.source_scratch(edge)? + tile;
@@ -1624,10 +1939,11 @@ impl FloatCost<'_> {
         let mut halo = 1u32;
         for op in &self.ops {
             let input = frame_bytes(w, h)?;
-            let (ow, oh) = op_output_size(op, w, h);
+            let (ow, oh) = op_output_size(op, w, h, self.parity);
             let (adds, live) = match op {
                 Op::Rotate(Rotate::None) => (0, input),
-                Op::Rotate(_) | Op::Crop(_) => {
+                Op::Flip(f) if *f == Flip::NONE => (0, input),
+                Op::Rotate(_) | Op::Flip(_) | Op::Crop(_) => {
                     (schedule::rotate_or_crop(edge), input + frame_bytes(ow, oh)?)
                 }
                 Op::Straighten(deg) => (
@@ -1674,6 +1990,59 @@ impl FloatCost<'_> {
                     },
                     input,
                 ),
+                Op::Vignette(v) => (
+                    if v.amount() == 0.0 {
+                        0
+                    } else {
+                        schedule::in_place(edge)
+                    },
+                    input,
+                ),
+                Op::Border(_) | Op::Cinemascope(_) => (schedule::in_place(edge), input),
+                Op::Polaroid(_) | Op::DropShadow(_) | Op::MuseumMatte(_) => {
+                    let side = op
+                        .frame_layout(w, h)
+                        .map_or(0, |layout| layout.window_side(edge));
+                    (schedule::frame_resample(edge, side), 2 * input)
+                }
+                Op::Pixelate(fraction) => {
+                    let block = fotella_image::pixelate_block(*fraction, w, h);
+                    if *fraction != 0.0 && block > 1 {
+                        halo = halo.max(block);
+                    }
+                    (schedule::pixelate(edge, *fraction, w, h), 2 * input)
+                }
+                Op::PencilSketch(v) => {
+                    if *v != 0.0 {
+                        halo = halo.max(fotella_image::sketch_radius(w, h));
+                    }
+                    (schedule::pencil_sketch(edge, *v, w, h), 4 * input)
+                }
+                Op::Neon(v) | Op::ComicBook(v) => (schedule::sobel_style(edge, *v), 2 * input),
+                Op::Infrared(_)
+                | Op::HeatMap(_)
+                | Op::DuoTone(_)
+                | Op::Boost(_)
+                | Op::CrossProcess(_)
+                | Op::Sixties(_)
+                | Op::Lomo(_) => (schedule::pixel_local(edge, h), input),
+                Op::Soften(_) | Op::Orton(_) | Op::Hdr(_) | Op::Holga(_) => {
+                    let (look, amount) =
+                        blur_look_of(op).unwrap_or((fotella_image::BlurLook::Soften, 0.0));
+                    let radius = look.radius(w, h);
+                    if amount != 0.0 {
+                        halo = halo.max(radius);
+                    }
+                    let prepared = look.blurs_encoded();
+                    (
+                        schedule::blur_look(edge, amount, radius, prepared),
+                        if prepared { 4 * input } else { 3 * input },
+                    )
+                }
+                Op::FocalZoom(v) => {
+                    halo = halo.max(fotella_image::zoom_reach(w, h, *v));
+                    (schedule::focal_zoom(edge, *v, w, h), 2 * input)
+                }
                 Op::RedEye(r) => {
                     let idle = r.strength() == 0.0 || r.regions().is_empty();
                     (if idle { 0 } else { schedule::in_place(edge) }, input)
@@ -1701,6 +2070,9 @@ impl FloatCost<'_> {
                 | Op::Saturation(_)
                 | Op::FilteredBw(_)
                 | Op::Sepia(_)
+                | Op::Warmify(_)
+                | Op::Invert(_)
+                | Op::Posterize(_)
                 | Op::Tint(_) => (schedule::pixel_local(edge, h), input),
             };
             // The input frame's one-tile lease is alive through every pass.
@@ -1765,7 +2137,12 @@ impl fotella_core::WorkCost for FloatCost<'_> {
 
 fn final_crop_ops(ops: &[Op]) -> Vec<Op> {
     let mut ordered = Vec::with_capacity(ops.len());
-    for kind in [OpKind::Rotate, OpKind::Straighten, OpKind::Crop] {
+    for kind in [
+        OpKind::Rotate,
+        OpKind::Flip,
+        OpKind::Straighten,
+        OpKind::Crop,
+    ] {
         ordered.extend(ops.iter().filter(|op| op.kind() == kind).cloned());
     }
     ordered.extend(
@@ -1773,7 +2150,7 @@ fn final_crop_ops(ops: &[Op]) -> Vec<Op> {
             .filter(|op| {
                 !matches!(
                     op.kind(),
-                    OpKind::Rotate | OpKind::Straighten | OpKind::Crop
+                    OpKind::Rotate | OpKind::Flip | OpKind::Straighten | OpKind::Crop
                 )
             })
             .cloned(),
@@ -1825,6 +2202,7 @@ pub fn plan_float_work(
         height,
         source: work.source,
         export: work.export,
+        parity: uses_parity_kernels(work.record),
     };
     Ok(fotella_core::plan_image_work(
         governor.budget_bytes(),
@@ -1855,6 +2233,7 @@ pub fn tiled_cost(work: &FloatWork<'_>, edge: u32) -> Result<Option<fotella_core
         height,
         source: work.source,
         export: work.export,
+        parity: uses_parity_kernels(work.record),
     };
     Ok(cost.tiled(edge)?)
 }
@@ -1944,6 +2323,7 @@ pub(crate) fn render_tiled_recorded(
 ) -> Result<fotella_image::tiled::TiledImage> {
     use fotella_image::tiled::schedule;
     let ops = planned_float_ops(record)?;
+    let parity = uses_parity_kernels(record);
     if (image.tile_edge(), image.halo()) != (tiles.edge, tiles.halo) {
         return Err(EditError::PlanMismatch(format!(
             "frame tiles are edge {} halo {}, the plan selected edge {} halo {}",
@@ -1964,7 +2344,7 @@ pub(crate) fn render_tiled_recorded(
         }
     };
     let (width, height) = (image.width(), image.height());
-    let frame = FrameMap::from_ops(&ops, width, height);
+    let frame = FrameMap::from_ops(&ops, width, height, parity);
     for op in &ops {
         let node = cpu_node(
             decl(op, image.width(), image.height(), true),
@@ -1982,6 +2362,11 @@ pub(crate) fn render_tiled_recorded(
                 };
                 image = fotella_image::tiled::rotate_tiled(&image, turn, governor)?;
             }
+            Op::Flip(f) => {
+                if *f != Flip::NONE {
+                    image = fotella_image::tiled::flip_tiled(&image, f.h, f.v, governor)?;
+                }
+            }
             Op::Crop(rect) => {
                 let (x, y, w, h) = crop_bounds(image.width(), image.height(), *rect);
                 image = fotella_image::tiled::crop_tiled(
@@ -1989,7 +2374,8 @@ pub(crate) fn render_tiled_recorded(
                 )?;
             }
             Op::Straighten(deg) => {
-                image = fotella_image::tiled::straighten_tiled(&image, *deg, governor)?;
+                image =
+                    fotella_image::tiled::straighten_tiled_with(&image, *deg, parity, governor)?;
             }
             Op::RedEye(r) => {
                 fotella_image::tiled::red_eye_tiled(
@@ -2003,7 +2389,12 @@ pub(crate) fn render_tiled_recorded(
                 debug_assert_eq!(frame.current_size(), (image.width(), image.height()));
                 for patch in r.patches() {
                     if frame.status(patch).heals() {
-                        fotella_image::tiled::retouch_patch_tiled(
+                        let kernel = if r.adapts() {
+                            fotella_image::tiled::retouch_patch_adapted_tiled
+                        } else {
+                            fotella_image::tiled::retouch_patch_tiled
+                        };
+                        kernel(
                             &mut image,
                             frame.to_current(patch.target()),
                             frame.to_current(patch.source()),
@@ -2026,14 +2417,29 @@ pub(crate) fn render_tiled_recorded(
             Op::Contrast(mult) => {
                 apply_pixel_local_tiled(&mut image, governor, |sub| tone::contrast(sub, *mult))?;
             }
+            Op::FillLight(amount) if parity => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    tone::fill_light_parity(sub, *amount)
+                })?;
+            }
             Op::FillLight(amount) => {
                 apply_pixel_local_tiled(&mut image, governor, |sub| {
                     tone::fill_light(sub, *amount)
                 })?;
             }
+            Op::Highlights(amount) if parity => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    tone::highlights_parity(sub, *amount)
+                })?;
+            }
             Op::Highlights(amount) => {
                 apply_pixel_local_tiled(&mut image, governor, |sub| {
                     tone::highlights(sub, *amount)
+                })?;
+            }
+            Op::Shadows(amount) if parity => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    tone::shadows_parity(sub, *amount)
                 })?;
             }
             Op::Shadows(amount) => {
@@ -2042,6 +2448,11 @@ pub(crate) fn render_tiled_recorded(
             Op::WhiteBalance(shift) => {
                 apply_pixel_local_tiled(&mut image, governor, |sub| {
                     tone::white_balance(sub, *shift)
+                })?;
+            }
+            Op::ColorTemperature(amount) if parity => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    tone::color_temperature_parity(sub, *amount)
                 })?;
             }
             Op::ColorTemperature(amount) => {
@@ -2087,8 +2498,128 @@ pub(crate) fn render_tiled_recorded(
                     governor,
                 )?;
             }
+            Op::Sepia(amount) if parity => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    effects::sepia_parity(sub, *amount)
+                })?;
+            }
             Op::Sepia(amount) => {
                 apply_pixel_local_tiled(&mut image, governor, |sub| effects::sepia(sub, *amount))?;
+            }
+            Op::Warmify(amount) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    effects::warmify(sub, *amount)
+                })?;
+            }
+            Op::Invert(amount) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| effects::invert(sub, *amount))?;
+            }
+            Op::Posterize(levels) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    effects::posterize(sub, *levels)
+                })?;
+            }
+            Op::Pixelate(fraction) => {
+                let block = fotella_image::pixelate_block(*fraction, image.width(), image.height());
+                if *fraction != 0.0 && block > 1 {
+                    needs_halo(block)?;
+                }
+                image = fotella_image::tiled::pixelate_tiled(&image, *fraction, governor)?;
+            }
+            Op::Infrared(amount) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    effects::infrared(sub, *amount)
+                })?;
+            }
+            Op::HeatMap(amount) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    effects::heat_map(sub, *amount)
+                })?;
+            }
+            Op::DuoTone(amount) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    effects::duo_tone(sub, *amount)
+                })?;
+            }
+            Op::PencilSketch(amount) => {
+                if *amount != 0.0 {
+                    needs_halo(fotella_image::sketch_radius(image.width(), image.height()))?;
+                }
+                image = fotella_image::tiled::pencil_sketch_tiled(&image, *amount, governor)?;
+            }
+            Op::Neon(amount) => {
+                if *amount != 0.0 {
+                    needs_halo(1)?;
+                }
+                image = fotella_image::tiled::neon_tiled(&image, *amount, governor)?;
+            }
+            Op::ComicBook(amount) => {
+                if *amount != 0.0 {
+                    needs_halo(1)?;
+                }
+                image = fotella_image::tiled::comic_book_tiled(&image, *amount, governor)?;
+            }
+            Op::Boost(amount) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    effects::local_look(sub, fotella_image::LocalLook::Boost, *amount)
+                })?;
+            }
+            Op::CrossProcess(amount) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    effects::local_look(sub, fotella_image::LocalLook::CrossProcess, *amount)
+                })?;
+            }
+            Op::Sixties(amount) => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    effects::local_look(sub, fotella_image::LocalLook::Sixties, *amount)
+                })?;
+            }
+            Op::Lomo(amount) => {
+                fotella_image::tiled::lomo_tiled(&mut image, *amount, governor)?;
+            }
+            Op::Soften(_) | Op::Orton(_) | Op::Hdr(_) | Op::Holga(_) => {
+                if let Some((look, amount)) = blur_look_of(op) {
+                    if amount != 0.0 {
+                        needs_halo(look.radius(image.width(), image.height()))?;
+                    }
+                    image = fotella_image::tiled::blur_look_tiled(&image, look, amount, governor)?;
+                }
+            }
+            Op::FocalZoom(amount) => {
+                needs_halo(fotella_image::zoom_reach(
+                    image.width(),
+                    image.height(),
+                    *amount,
+                ))?;
+                image = fotella_image::tiled::focal_zoom_tiled(&image, *amount, governor)?;
+            }
+            Op::Vignette(v) => {
+                fotella_image::tiled::vignette_tiled(
+                    &mut image,
+                    v.amount(),
+                    v.size(),
+                    v.color(),
+                    governor,
+                )?;
+            }
+            Op::Border(_)
+            | Op::Polaroid(_)
+            | Op::DropShadow(_)
+            | Op::MuseumMatte(_)
+            | Op::Cinemascope(_) => {
+                if let Some(layout) = op.frame_layout(image.width(), image.height()) {
+                    if layout.resamples() {
+                        image =
+                            fotella_image::tiled::frame_resample_tiled(&image, &layout, governor)?;
+                    } else {
+                        fotella_image::tiled::frame_overlay_tiled(&mut image, &layout, governor)?;
+                    }
+                }
+            }
+            Op::Tint(t) if parity => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    effects::tint_parity(sub, t.color(), t.amount())
+                })?;
             }
             Op::Tint(t) => {
                 apply_pixel_local_tiled(&mut image, governor, |sub| {
@@ -2149,7 +2680,16 @@ pub(crate) fn render_contiguous(
     nodes: &mut BackendRecord,
 ) -> Result<fotella_image::tiled::LeasedImage> {
     let ops = planned_float_ops(record)?;
-    render_contiguous_governed(&ops, image, source_id, governor, backends, stage, nodes)
+    render_contiguous_governed(
+        &ops,
+        image,
+        source_id,
+        uses_parity_kernels(record),
+        governor,
+        backends,
+        stage,
+        nodes,
+    )
 }
 
 #[cfg(test)]

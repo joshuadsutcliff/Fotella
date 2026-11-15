@@ -399,13 +399,13 @@ fn an_unknown_key_inside_the_fotella_section_is_preserved_on_read() {
     let sidecar = "\
 [fotella.edit:IMG_0001.JPG]\r\n\
 exposure=0.5\r\n\
-vignette=0.3\r\n";
+holga=0.3\r\n";
     let ini = LosslessIni::parse(sidecar);
-    // read_stack ignores vignette rather than erroring on it.
+    // read_stack ignores holga rather than erroring on it.
     let stack = read_stack(&ini, "IMG_0001.JPG").unwrap();
     assert_eq!(stack.get(OpKind::Exposure), Some(Op::Exposure(0.5)));
     // And the lossless writer still has it.
-    assert!(ini.to_string_lossless().contains("vignette=0.3"));
+    assert!(ini.to_string_lossless().contains("holga=0.3"));
 }
 
 // ---- Durable undo across a simulated restart ----
@@ -776,11 +776,46 @@ fn crop_changes_dimensions_to_the_cropped_rectangle() {
     );
 }
 
+/// The four corner pixels of an RGBA8 buffer, top-left first.
+fn corners(buf: &[u8], w: u32, h: u32) -> [[u8; 4]; 4] {
+    let at = |x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+    };
+    [at(0, 0), at(w - 1, 0), at(0, h - 1), at(w - 1, h - 1)]
+}
+
+/// A fresh edit starts at render version 4 (the app builds the first stack with
+/// the parity flag). Straighten keeps the frame size and zooms the rotated
+/// photo to fill it, so no corner is black or transparent, at either sign.
 #[test]
-fn straighten_grows_the_canvas_to_the_rotated_bounding_box() {
+fn straighten_keeps_the_size_and_fills_every_corner() {
+    let (w, h) = (20, 10);
+    let src = gradient(w, h);
+    for deg in [15.0, -15.0, 5.85, -5.85] {
+        let mut stack = EditStack::new().with_parity(true);
+        stack.set(Op::Straighten(deg)).unwrap();
+        let (sw, sh, out) = apply(&stack, w, h, &src, 0);
+        assert_eq!((sw, sh), (w, h), "straighten {deg} keeps the input size");
+        assert_eq!(out.len() as u32, sw * sh * 4);
+        for (i, px) in corners(&out, sw, sh).iter().enumerate() {
+            assert_eq!(px[3], 255, "corner {i} is opaque at {deg}: {px:?}");
+            assert!(
+                px[..3] != [0, 0, 0],
+                "corner {i} is not black at {deg}: {px:?}"
+            );
+        }
+    }
+}
+
+/// Version 1 sidecars keep the old behaviour: the canvas grows to the rotated
+/// bounding box and the exposed corners stay transparent.
+#[test]
+fn v1_straighten_grows_the_canvas_to_the_rotated_bounding_box() {
     let (w, h) = (20, 10);
     let src = gradient(w, h);
     let mut stack = EditStack::new();
+    assert!(!stack.parity());
     stack.set(Op::Straighten(15.0)).unwrap();
     let (sw, sh, out) = apply(&stack, w, h, &src, 0);
     assert!(

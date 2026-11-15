@@ -46,8 +46,8 @@
 
 use fotella_edit::{
     apply, neutral_balance_from_sample, render, CropRect, EditError, EditStack, FilmGrain,
-    FilteredBw, FloatStack, FocalBw, Glow, GraduatedTint, Levels, Op, OpKind, Patch, RedEye,
-    Rendered, RetouchStack, Rotate, SoftFocus, StackRecord, TextBox, Tint,
+    FilteredBw, Flip, FloatStack, FocalBw, Frame, Glow, GraduatedTint, Levels, Op, OpKind, Patch,
+    RedEye, Rendered, RetouchStack, Rotate, SoftFocus, StackRecord, TextBox, Tint, Vignette,
 };
 use fotella_image::float::{composite, effects, geometry, tone};
 use fotella_image::ops::{NeutralBalance, TextLayer};
@@ -1012,6 +1012,7 @@ fn v2_record_renders_float_with_the_documented_contrast_formula() {
 fn every_op() -> Vec<Op> {
     vec![
         Op::Rotate(Rotate::Cw90),
+        Op::Flip(Flip { h: true, v: false }),
         Op::Crop(CropRect {
             x: 0.09375,
             y: 0.125,
@@ -1046,10 +1047,35 @@ fn every_op() -> Vec<Op> {
         Op::FocalBw(FocalBw::new(0.68, 0.28, 0.66, 0.43, 0.57).unwrap()),
         Op::GraduatedTint(GraduatedTint::new([82, 138, 212], 0.47, 0.38, 0.54, 0.46).unwrap()),
         Op::Sepia(0.43),
+        Op::Warmify(0.57),
         Op::Tint(Tint::new([196, 92, 144], 0.36).unwrap()),
         Op::SoftFocus(SoftFocus::new(0.42, 0.31, 0.62, 0.56, 0.48).unwrap()),
         Op::Glow(Glow::new(0.38, 0.44).unwrap()),
         Op::FilmGrain(FilmGrain::new(0.34, 0x6A09_E667_F3BC_C909).unwrap()),
+        Op::Invert(0.64),
+        Op::Posterize(6),
+        Op::Pixelate(0.03),
+        Op::Vignette(Vignette::new(0.72, 0.33, [20, 10, 40]).unwrap()),
+        Op::Border(Frame::new(0.04, 0.02, 0.0, [12, 34, 56], [210, 190, 170]).unwrap()),
+        Op::Polaroid(Frame::new(0.05, 0.02, 0.0, [250, 245, 240], [40, 60, 80]).unwrap()),
+        Op::DropShadow(Frame::new(0.08, 0.03, 45.0, [10, 10, 20], [240, 235, 230]).unwrap()),
+        Op::MuseumMatte(Frame::new(0.07, 0.02, 0.0, [90, 60, 30], [230, 220, 200]).unwrap()),
+        Op::Cinemascope(0.8),
+        Op::Infrared(0.7),
+        Op::HeatMap(0.6),
+        Op::DuoTone(0.5),
+        Op::PencilSketch(0.9),
+        Op::Neon(0.8),
+        Op::ComicBook(0.7),
+        Op::Lomo(0.9),
+        Op::Holga(0.8),
+        Op::Hdr(0.7),
+        Op::Orton(0.6),
+        Op::Sixties(0.5),
+        Op::CrossProcess(0.4),
+        Op::Boost(0.9),
+        Op::Soften(0.8),
+        Op::FocalZoom(0.7),
         Op::Text(
             TextBox::new("v2", "Andale Mono")
                 .and_then(|t| t.with_position(0.5, 0.5))

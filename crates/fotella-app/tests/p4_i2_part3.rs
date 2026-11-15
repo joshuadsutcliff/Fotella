@@ -284,7 +284,7 @@ fn option_b_load_record_on_a_raw_with_no_sidecar_is_an_empty_v3_with_no_decode()
     let store = SidecarEdits::with_governor(governor());
     assert_eq!(
         store.load_record(&p).unwrap(),
-        StackRecord::V3(FinalCropStack::default())
+        StackRecord::V3(FinalCropStack::empty_parity())
     );
 }
 
@@ -391,7 +391,7 @@ fn option_b_library_rotate_on_an_unedited_raw_refuses() {
     let mut library = library_for(&p, SidecarEdits::with_governor(governor()));
     library.rotate(RotateDir::Right);
     let status = library.library_status();
-    assert!(status.contains("render version 3"), "{status:?}");
+    assert!(status.contains("render version 5"), "{status:?}");
     assert!(
         !sidecar_path(&dir).exists(),
         "rotate wrote a sidecar: {}",
@@ -400,7 +400,7 @@ fn option_b_library_rotate_on_an_unedited_raw_refuses() {
     let store = SidecarEdits::with_governor(governor());
     assert_eq!(
         store.load_record(&p).unwrap(),
-        StackRecord::V3(FinalCropStack::default())
+        StackRecord::V3(FinalCropStack::empty_parity())
     );
 }
 
@@ -474,7 +474,7 @@ fn q17_clean_empty_v1_raw_still_promotes() {
         let store = SidecarEdits::with_governor(governor());
         assert_eq!(
             store.load_record(&p).unwrap(),
-            StackRecord::V3(FinalCropStack::default()),
+            StackRecord::V3(FinalCropStack::empty_parity()),
             "{name}"
         );
     }

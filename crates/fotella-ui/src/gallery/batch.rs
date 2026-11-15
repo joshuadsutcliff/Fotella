@@ -22,12 +22,13 @@ pub(super) struct HeldEdits {
 const NO_PHOTO: &str = "Open a photo on the Edit screen first";
 const OFF: &str = "Editing is off for this photo";
 
-/// Whether paste adjustments carries this kind. The six left out are tied to
+/// Whether paste adjustments carries this kind. The seven left out are tied to
 /// one photo's geometry or content (contract section 10).
 fn is_adjustment(kind: OpKind) -> bool {
     !matches!(
         kind,
         OpKind::Rotate
+            | OpKind::Flip
             | OpKind::Crop
             | OpKind::Straighten
             | OpKind::RedEye
@@ -66,6 +67,7 @@ fn pastable(version: u32, kind: OpKind) -> bool {
                         kind,
                         OpKind::Sharpen
                             | OpKind::Sepia
+                            | OpKind::Warmify
                             | OpKind::Saturation
                             | OpKind::Tint
                             | OpKind::FilteredBw
@@ -83,6 +85,7 @@ fn pastable(version: u32, kind: OpKind) -> bool {
 fn identity_op(lb: &Lightbox, kind: OpKind) -> Option<Op> {
     match kind {
         OpKind::Rotate => Some(Op::Rotate(fotella_edit::Rotate::None)),
+        OpKind::Flip => Some(Op::Flip(fotella_edit::Flip::NONE)),
         OpKind::Crop => Some(Op::Crop(CropRect::FULL)),
         OpKind::Contrast => Some(Op::Contrast(1.0)),
         _ => neutral_op(lb, kind),
@@ -791,6 +794,10 @@ mod tests {
             .iter()
             .filter_map(|(_, effect)| match effect {
                 Effect::Slider(kind) => Some(*kind),
+                // Sepia's tile applies at once and has no amount slider, but
+                // a pasted Sepia still lands: the tile's Reset takes it off.
+                Effect::Apply(op) if op.kind() == OpKind::Sepia => Some(OpKind::Sepia),
+                Effect::Apply(op) if op.kind() == OpKind::Warmify => Some(OpKind::Warmify),
                 Effect::Apply(_) => None,
             })
             .collect();
@@ -806,8 +813,8 @@ mod tests {
     }
 
     #[test]
-    fn exactly_six_kinds_are_not_adjustments() {
+    fn exactly_seven_kinds_are_not_adjustments() {
         let left_out = OpKind::ALL.iter().filter(|k| !is_adjustment(**k)).count();
-        assert_eq!(left_out, 6);
+        assert_eq!(left_out, 7);
     }
 }

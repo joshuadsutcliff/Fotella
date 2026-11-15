@@ -7,9 +7,9 @@ use fotella_edit::sidecar::{parse_entries, serialize_entry};
 use fotella_edit::{
     copy_records, migrate_final_crop, move_records, read_record, read_stack, write_record,
     write_stack, Applied, CropRect, EditError, EditStack, FilmGrain, FilteredBw, FinalCropStack,
-    FloatStack, FocalBw, Glow, GraduatedTint, JournalEntry, Levels, NeutralBalance, Op, OpKind,
-    Patch, RedEye, RetouchStack, Rotate, SoftFocus, StackRecord, TextBox, Tint, GROUP_ENTRY_WORD,
-    JOURNAL_VERSION, JOURNAL_VERSION_KEY,
+    Flip, FloatStack, FocalBw, Frame, Glow, GraduatedTint, JournalEntry, Levels, NeutralBalance,
+    Op, OpKind, Patch, RedEye, RetouchStack, Rotate, SoftFocus, StackRecord, TextBox, Tint,
+    Vignette, GROUP_ENTRY_WORD, JOURNAL_VERSION, JOURNAL_VERSION_KEY,
 };
 
 const F: &str = "a.jpg";
@@ -720,6 +720,7 @@ fn a_move_carries_a_refused_history_verbatim() {
 fn identity_of(kind: OpKind) -> Op {
     match kind {
         OpKind::Rotate => Op::Rotate(Rotate::None),
+        OpKind::Flip => Op::Flip(Flip::NONE),
         OpKind::Crop => Op::Crop(CropRect::FULL),
         OpKind::Straighten => Op::Straighten(0.0),
         OpKind::RedEye => Op::RedEye(RedEye::EMPTY),
@@ -741,6 +742,41 @@ fn identity_of(kind: OpKind) -> Op {
             Op::GraduatedTint(GraduatedTint::identity([200, 100, 50], 0.5, 0.5, 0.5))
         }
         OpKind::Sepia => Op::Sepia(0.0),
+        OpKind::Warmify => Op::Warmify(0.0),
+        OpKind::Invert => Op::Invert(0.0),
+        OpKind::Posterize => Op::Posterize(0),
+        OpKind::Pixelate => Op::Pixelate(0.0),
+        OpKind::Vignette => Vignette::new(0.0, 0.41, [0, 0, 0])
+            .map(Op::Vignette)
+            .unwrap(),
+        OpKind::Border => Frame::new(0.0, 0.0, 0.0, [0, 0, 0], [255, 255, 255])
+            .map(Op::Border)
+            .unwrap(),
+        OpKind::Polaroid => Frame::new(0.0, 0.0, 0.0, [255; 3], [226; 3])
+            .map(Op::Polaroid)
+            .unwrap(),
+        OpKind::DropShadow => Frame::new(0.0, 0.01, 90.0, [0; 3], [255; 3])
+            .map(Op::DropShadow)
+            .unwrap(),
+        OpKind::MuseumMatte => Frame::new(0.0, 0.0, 0.0, [26, 14, 3], [240, 234, 228])
+            .map(Op::MuseumMatte)
+            .unwrap(),
+        OpKind::Cinemascope => Op::Cinemascope(0.0),
+        OpKind::Infrared => Op::Infrared(0.0),
+        OpKind::HeatMap => Op::HeatMap(0.0),
+        OpKind::DuoTone => Op::DuoTone(0.0),
+        OpKind::PencilSketch => Op::PencilSketch(0.0),
+        OpKind::Neon => Op::Neon(0.0),
+        OpKind::ComicBook => Op::ComicBook(0.0),
+        OpKind::Lomo => Op::Lomo(0.0),
+        OpKind::Holga => Op::Holga(0.0),
+        OpKind::Hdr => Op::Hdr(0.0),
+        OpKind::Orton => Op::Orton(0.0),
+        OpKind::Sixties => Op::Sixties(0.0),
+        OpKind::CrossProcess => Op::CrossProcess(0.0),
+        OpKind::Boost => Op::Boost(0.0),
+        OpKind::Soften => Op::Soften(0.0),
+        OpKind::FocalZoom => Op::FocalZoom(0.0),
         OpKind::Tint => Op::Tint(Tint::identity([200, 100, 50])),
         OpKind::SoftFocus => Op::SoftFocus(SoftFocus::identity(0.5, 0.5, 0.5, 0.5)),
         OpKind::Glow => Op::Glow(Glow::identity(0.5)),
@@ -753,7 +789,7 @@ fn identity_of(kind: OpKind) -> Op {
 /// Text and Retouch, whose UI tests use an in-memory store.
 #[test]
 fn every_kinds_identity_round_trips_through_the_journal() {
-    assert_eq!(OpKind::ALL.len(), 25);
+    assert_eq!(OpKind::ALL.len(), 51);
     let mut stack = EditStack::new();
     for kind in OpKind::ALL {
         let op = identity_of(kind);
@@ -761,7 +797,7 @@ fn every_kinds_identity_round_trips_through_the_journal() {
         stack.set(op).unwrap();
     }
     assert!(stack.is_empty());
-    assert_eq!(stack.journal().len(), 25);
+    assert_eq!(stack.journal().len(), 51);
     let mut ini = LosslessIni::parse("");
     write_stack(&mut ini, F, &stack);
     let back = read_stack(&reparse(&ini), F).unwrap();

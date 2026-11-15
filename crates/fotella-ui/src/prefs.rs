@@ -15,8 +15,8 @@ use std::path::Path;
 pub struct Presentation {
     /// Show a text label beside every icon button.
     pub labels: bool,
-    /// Show each photo's file name under its thumbnail.
-    pub captions: bool,
+    /// What the grid writes under each thumbnail. None by default.
+    pub caption_mode: fotella_core::CaptionMode,
     /// The palette, Classic Light by default.
     pub theme: fotella_core::ThemeChoice,
     /// Whether to reduce motion, following the system by default.
@@ -30,7 +30,7 @@ impl Default for Presentation {
     fn default() -> Self {
         Presentation {
             labels: false,
-            captions: false,
+            caption_mode: fotella_core::CaptionMode::None,
             theme: fotella_core::ThemeChoice::default(),
             reduced_motion: fotella_core::MotionChoice::default(),
             color_management: true,
@@ -63,7 +63,13 @@ impl Presentation {
             };
             match k.trim() {
                 LABELS => p.labels = on,
-                CAPTIONS => p.captions = on,
+                CAPTIONS => {
+                    p.caption_mode = if on {
+                        fotella_core::CaptionMode::Filename
+                    } else {
+                        fotella_core::CaptionMode::None
+                    }
+                }
                 _ => {}
             }
         }
@@ -75,7 +81,7 @@ impl Presentation {
         format!(
             "# fotella presentation preferences, set from the toolbar settings menu\n{LABELS}={}\n{CAPTIONS}={}\n",
             v(self.labels),
-            v(self.captions)
+            v(self.caption_mode == fotella_core::CaptionMode::Filename)
         )
     }
 
@@ -87,7 +93,13 @@ impl Presentation {
         let settings = fotella_core::Settings::load(path);
         Presentation {
             labels: settings.presentation.button_labels,
-            captions: settings.presentation.filename_captions,
+            caption_mode: settings.presentation.caption_mode.unwrap_or(
+                if settings.presentation.filename_captions {
+                    fotella_core::CaptionMode::Filename
+                } else {
+                    fotella_core::CaptionMode::None
+                },
+            ),
             theme: settings.presentation.theme,
             reduced_motion: settings.presentation.reduced_motion,
             color_management: settings.presentation.color_management,
@@ -99,7 +111,9 @@ impl Presentation {
     pub fn save(self, path: &Path) -> io::Result<()> {
         let mut settings = fotella_core::Settings::load(path);
         settings.presentation.button_labels = self.labels;
-        settings.presentation.filename_captions = self.captions;
+        settings.presentation.filename_captions =
+            self.caption_mode == fotella_core::CaptionMode::Filename;
+        settings.presentation.caption_mode = Some(self.caption_mode);
         settings.presentation.theme = self.theme;
         settings.presentation.reduced_motion = self.reduced_motion;
         settings.presentation.color_management = self.color_management;
@@ -154,6 +168,61 @@ pub fn load_session(path: &Path) -> Session {
 pub fn save_session(path: &Path, session: &Session) -> io::Result<()> {
     let mut settings = fotella_core::Settings::load(path);
     settings.session = session.clone();
+    settings.save(path)
+}
+
+/// The Export dialog's remembered choices stored at `path`, or the defaults.
+pub fn load_export_prefs(path: &Path) -> fotella_core::ExportPrefs {
+    load_session(path).export
+}
+
+/// Write the Export dialog's choices into the settings file at `path`,
+/// leaving everything else in the session and the other sections as they are.
+pub fn save_export_prefs(path: &Path, export: &fotella_core::ExportPrefs) -> io::Result<()> {
+    let mut settings = fotella_core::Settings::load(path);
+    settings.session.export = export.clone();
+    settings.save(path)
+}
+
+/// The library rail's folder sort choices stored at `path`, or the defaults.
+pub fn load_folder_view_prefs(path: &Path) -> fotella_core::FolderViewPrefs {
+    load_session(path).folder_view
+}
+
+/// Write the folder sort choices into the settings file at `path`, leaving
+/// everything else in the session and the other sections as they are.
+pub fn save_folder_view_prefs(path: &Path, view: &fotella_core::FolderViewPrefs) -> io::Result<()> {
+    let mut settings = fotella_core::Settings::load(path);
+    settings.session.folder_view = *view;
+    settings.save(path)
+}
+
+/// The E-mail command's remembered choices stored at `path`, or the defaults.
+pub fn load_email_prefs(path: &Path) -> fotella_core::EmailPrefs {
+    load_session(path).email
+}
+
+/// Write the E-mail choices into the settings file at `path`, leaving
+/// everything else in the session and the other sections as they are.
+pub fn save_email_prefs(path: &Path, email: &fotella_core::EmailPrefs) -> io::Result<()> {
+    let mut settings = fotella_core::Settings::load(path);
+    settings.session.email = email.clone();
+    settings.save(path)
+}
+
+/// The slideshow's remembered choices stored at `path`, or the defaults.
+pub fn load_slideshow_prefs(path: &Path) -> fotella_core::SlideshowPrefs {
+    load_session(path).slideshow
+}
+
+/// Write the slideshow choices into the settings file at `path`, leaving
+/// everything else in the session and the other sections as they are.
+pub fn save_slideshow_prefs(
+    path: &Path,
+    slideshow: &fotella_core::SlideshowPrefs,
+) -> io::Result<()> {
+    let mut settings = fotella_core::Settings::load(path);
+    settings.session.slideshow = *slideshow;
     settings.save(path)
 }
 
@@ -216,6 +285,155 @@ mod tests {
         dir
     }
 
+    /// The Export dialog's location, size, quality type and quality survive a
+    /// save and a load, leave the rest of the file alone, and an old file with
+    /// no export section reads as the defaults.
+    #[test]
+    fn the_export_choices_round_trip_through_the_settings_file() {
+        use fotella_core::{ExportPrefs, ExportQualityType};
+        let dir = scratch("export");
+        let path = dir.join("settings.json");
+        assert_eq!(load_export_prefs(&path), ExportPrefs::default());
+        assert_eq!(ExportPrefs::default().quality, 90);
+
+        let p = Presentation {
+            labels: true,
+            ..Presentation::default()
+        };
+        p.save(&path).unwrap();
+        let mut s = load_session(&path);
+        s.thumbnail_size = Some(77.0);
+        save_session(&path, &s).unwrap();
+        // A file written before the dialog has no export section.
+        assert_eq!(load_export_prefs(&path), ExportPrefs::default());
+
+        let chosen = ExportPrefs {
+            location: Some(dir.join("Pictures").join("Out")),
+            size: 1600,
+            quality_type: ExportQualityType::Custom,
+            quality: 72,
+        };
+        save_export_prefs(&path, &chosen).unwrap();
+        assert_eq!(load_export_prefs(&path), chosen);
+        assert!(Presentation::load(&path).labels, "presentation kept");
+        assert_eq!(
+            load_session(&path).thumbnail_size,
+            Some(77.0),
+            "session kept"
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"custom\""), "{text}");
+
+        // The session save the gallery makes at exit must carry them too.
+        let mut again = load_session(&path);
+        again.thumbnail_size = Some(80.0);
+        save_session(&path, &again).unwrap();
+        assert_eq!(load_export_prefs(&path), chosen);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The folder sort, Reverse Sort and Simplified Tree choices survive a
+    /// save and a load, leave the rest of the file alone, and an old file
+    /// reads as the library order.
+    #[test]
+    fn the_folder_view_choices_round_trip_through_the_settings_file() {
+        use fotella_core::{FolderSort, FolderViewPrefs};
+        let dir = scratch("folderview");
+        let path = dir.join("settings.json");
+        assert_eq!(load_folder_view_prefs(&path), FolderViewPrefs::default());
+        let mut s = load_session(&path);
+        s.thumbnail_size = Some(77.0);
+        save_session(&path, &s).unwrap();
+        assert_eq!(load_folder_view_prefs(&path), FolderViewPrefs::default());
+        let chosen = FolderViewPrefs {
+            sort: FolderSort::RecentChanges,
+            reverse: true,
+            simplified: true,
+        };
+        save_folder_view_prefs(&path, &chosen).unwrap();
+        assert_eq!(load_folder_view_prefs(&path), chosen);
+        assert_eq!(
+            load_session(&path).thumbnail_size,
+            Some(77.0),
+            "session kept"
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"recent_changes\""), "{text}");
+        let mut again = load_session(&path);
+        again.thumbnail_size = Some(80.0);
+        save_session(&path, &again).unwrap();
+        assert_eq!(load_folder_view_prefs(&path), chosen);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The E-mail size and "do not ask again" survive a save and a load, leave
+    /// the rest of the file alone, and an old file reads as 480 and asking.
+    #[test]
+    fn the_email_choices_round_trip_through_the_settings_file() {
+        use fotella_core::EmailPrefs;
+        let dir = scratch("email");
+        let path = dir.join("settings.json");
+        assert_eq!(load_email_prefs(&path), EmailPrefs::default());
+        assert_eq!(EmailPrefs::default().size, 480);
+        assert!(!EmailPrefs::default().do_not_prompt);
+        let mut s = load_session(&path);
+        s.thumbnail_size = Some(77.0);
+        save_session(&path, &s).unwrap();
+        assert_eq!(load_email_prefs(&path), EmailPrefs::default());
+
+        let chosen = EmailPrefs {
+            size: 0,
+            do_not_prompt: true,
+        };
+        save_email_prefs(&path, &chosen).unwrap();
+        assert_eq!(load_email_prefs(&path), chosen);
+        assert_eq!(chosen.long_edge(), None, "0 is Original");
+        assert_eq!(EmailPrefs::default().long_edge(), Some(480));
+        assert_eq!(
+            load_session(&path).thumbnail_size,
+            Some(77.0),
+            "session kept"
+        );
+        // The exit-time session save carries them.
+        let mut again = load_session(&path);
+        again.thumbnail_size = Some(80.0);
+        save_session(&path, &again).unwrap();
+        assert_eq!(load_email_prefs(&path), chosen);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// E16: the slideshow Loop choice survives a save and a load, leaves the
+    /// rest of the file alone, and a file without it reads as looping (the
+    /// show's behaviour before the choice existed).
+    #[test]
+    fn the_slideshow_loop_choice_round_trips_through_the_settings_file() {
+        use fotella_core::SlideshowPrefs;
+        let dir = scratch("slideshow");
+        let path = dir.join("settings.json");
+        assert!(load_slideshow_prefs(&path).loop_show, "default is looping");
+        let mut s = load_session(&path);
+        s.thumbnail_size = Some(77.0);
+        save_session(&path, &s).unwrap();
+        assert!(load_slideshow_prefs(&path).loop_show, "an old file loops");
+        save_slideshow_prefs(&path, &SlideshowPrefs { loop_show: false }).unwrap();
+        assert!(!load_slideshow_prefs(&path).loop_show);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"loop\": false"), "{text}");
+        assert_eq!(
+            load_session(&path).thumbnail_size,
+            Some(77.0),
+            "session kept"
+        );
+        let mut again = load_session(&path);
+        again.thumbnail_size = Some(80.0);
+        save_session(&path, &again).unwrap();
+        assert!(
+            !load_slideshow_prefs(&path).loop_show,
+            "the exit save carries it"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// E3: window frame, full screen, folder and view survive a save and a
     /// load through the settings file, beside the other settings.
     #[test]
@@ -224,7 +442,7 @@ mod tests {
         let path = dir.join("settings.json");
         let p = Presentation {
             labels: true,
-            captions: true,
+            caption_mode: fotella_core::CaptionMode::Filename,
             ..Presentation::default()
         };
         p.save(&path).unwrap();
@@ -345,21 +563,29 @@ mod tests {
     fn defaults_are_icons_only_and_no_captions() {
         let p = Presentation::default();
         assert!(!p.labels, "labels are off by default");
-        assert!(!p.captions, "captions are off by default");
+        assert_eq!(
+            p.caption_mode,
+            fotella_core::CaptionMode::None,
+            "captions are off by default"
+        );
     }
 
     #[test]
     fn round_trips_and_tolerates_junk() {
         let p = Presentation {
             labels: true,
-            captions: false,
+            caption_mode: fotella_core::CaptionMode::None,
             ..Presentation::default()
         };
         assert_eq!(Presentation::parse(&p.to_text()), p);
         let junk = "garbage\nbutton_labels=maybe\nfilename_captions = on \n";
         let parsed = Presentation::parse(junk);
         assert!(!parsed.labels, "an unparseable value leaves the default");
-        assert!(parsed.captions, "a padded on is still on");
+        assert_eq!(
+            parsed.caption_mode,
+            fotella_core::CaptionMode::Filename,
+            "a padded on is still on"
+        );
     }
 
     #[test]
@@ -392,7 +618,7 @@ mod tests {
 
         let p = Presentation {
             labels: true,
-            captions: true,
+            caption_mode: fotella_core::CaptionMode::Filename,
             ..Presentation::default()
         };
         p.save(&path).unwrap();
@@ -425,7 +651,7 @@ mod tests {
         let got = Presentation::migrate_legacy(&ini, &path).unwrap();
         let want = Presentation {
             labels: true,
-            captions: false,
+            caption_mode: fotella_core::CaptionMode::None,
             ..Presentation::default()
         };
         assert_eq!(got, Some(want));
@@ -448,8 +674,14 @@ mod tests {
         let (ini, path) = (dir.join("presentation.ini"), dir.join("settings.json"));
         std::fs::write(&ini, "filename_captions=on\n").unwrap();
         let got = Presentation::migrate_legacy(&ini, &path).unwrap();
-        assert_eq!(got.map(|p| p.captions), Some(true));
-        assert!(Presentation::load(&path).captions);
+        assert_eq!(
+            got.map(|p| p.caption_mode),
+            Some(fotella_core::CaptionMode::Filename)
+        );
+        assert_eq!(
+            Presentation::load(&path).caption_mode,
+            fotella_core::CaptionMode::Filename
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -465,6 +697,33 @@ mod tests {
         // And with no ini there is nothing to do.
         let none = dir.join("absent.ini");
         assert_eq!(Presentation::migrate_legacy(&none, &path).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The five caption modes survive a save and a load, and a file written
+    /// before the modes existed reads its file-name flag as Filename.
+    #[test]
+    fn the_caption_mode_round_trips_and_an_old_file_reads_as_filename() {
+        use fotella_core::CaptionMode;
+        let dir = scratch("captionmode");
+        let path = dir.join("settings.json");
+        for mode in CaptionMode::ALL {
+            let p = Presentation {
+                caption_mode: mode,
+                ..Presentation::default()
+            };
+            p.save(&path).unwrap();
+            assert_eq!(Presentation::load(&path).caption_mode, mode);
+        }
+        assert_eq!(
+            CaptionMode::ALL.map(CaptionMode::picasa_value),
+            [0, 1, 2, 3, 4]
+        );
+        std::fs::write(&path, br#"{"presentation":{"filename_captions":true}}"#).unwrap();
+        assert_eq!(
+            Presentation::load(&path).caption_mode,
+            CaptionMode::Filename
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

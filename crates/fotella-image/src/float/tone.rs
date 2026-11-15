@@ -135,6 +135,36 @@ pub fn highlights(image: &mut LinearImage, amount: f32) -> Result<(), LinearImag
     Ok(())
 }
 
+/// Fill light with Picasa parity (render version 5; version 4 is the byte twin).
+/// The maths is [`ops::fill_light_parity_rgb`], the one parity function. Zero is
+/// an exact no-op; the earlier [`fill_light`] is untouched for versions 1 to 3.
+pub fn fill_light_parity(image: &mut LinearImage, amount: f32) -> Result<(), LinearImageError> {
+    check_finite("amount", amount)?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    map_rgb(image, |rgb| ops::fill_light_parity_rgb(rgb, amount));
+    Ok(())
+}
+
+/// Highlights with Picasa parity (render version 5; version 4 is the byte twin).
+/// The maths is [`ops::highlights_parity_rgb`], the one parity function.
+///
+/// A positive `amount` is a white-point control on the sRGB-encoded channels:
+/// `e' = min(1, e / (1 - amount))`, per channel. Fitted to Picasa's `finetune2`
+/// highlights output on the 1024x768 test photo: at 0.244211 the mean change per
+/// channel is within one level of Picasa's. A negative `amount` darkens the
+/// bright end with the earlier luminance kernel. Zero is an exact no-op. The
+/// earlier [`highlights`] is untouched and stays the kernel for versions 1 to 3.
+pub fn highlights_parity(image: &mut LinearImage, amount: f32) -> Result<(), LinearImageError> {
+    check_finite("amount", amount)?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    map_rgb(image, |rgb| ops::highlights_parity_rgb(rgb, amount));
+    Ok(())
+}
+
 /// Shadows: same maths as v1's `ops::shadows` (inverse smoothstep mask from 0
 /// to 0.55 on Rec.709 luminance, luminance scaling).
 ///
@@ -148,6 +178,25 @@ pub fn shadows(image: &mut LinearImage, amount: f32) -> Result<(), LinearImageEr
         return Ok(());
     }
     map_rgb(image, |rgb| ops::shadows_rgb(rgb, amount));
+    Ok(())
+}
+
+/// Shadows with Picasa parity (render version 5; version 4 is the byte twin).
+/// The maths is [`ops::shadows_parity_rgb`], the one parity function.
+///
+/// A positive `amount` is a black-point control on the sRGB-encoded channels:
+/// `e' = max(0, (e - amount) / (1 - amount))`, per channel. Fitted to Picasa's
+/// `finetune2` shadows output on the 1024x768 test photo: at 0.244211 it gives
+/// a per-channel mean change within one level of Picasa's. A negative `amount`
+/// opens the shadows by the earlier luminance kernel at `-amount`. Zero is an
+/// exact no-op. The earlier [`shadows`] is untouched and stays the kernel for
+/// render versions 1 to 3.
+pub fn shadows_parity(image: &mut LinearImage, amount: f32) -> Result<(), LinearImageError> {
+    check_finite("amount", amount)?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    map_rgb(image, |rgb| ops::shadows_parity_rgb(rgb, amount));
     Ok(())
 }
 
@@ -189,6 +238,26 @@ pub fn color_temperature(image: &mut LinearImage, amount: f32) -> Result<(), Lin
         return Ok(());
     }
     let gains = ops::color_temperature_gains(amount);
+    for g in gains {
+        check_finite("gain", g)?;
+    }
+    map_rgb(image, |rgb| ops::apply_bradford_gains(rgb, gains));
+    Ok(())
+}
+
+/// [`color_temperature`] at the Picasa-parity strength (render versions 4 and 5).
+/// The gains are [`ops::color_temperature_parity_gains`], the one parity function;
+/// the slider is run at half strength to match Picasa's `finetune2` colour
+/// temperature. `amount == 0` is an exact no-op.
+pub fn color_temperature_parity(
+    image: &mut LinearImage,
+    amount: f32,
+) -> Result<(), LinearImageError> {
+    check_finite("amount", amount)?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    let gains = ops::color_temperature_parity_gains(amount);
     for g in gains {
         check_finite("gain", g)?;
     }

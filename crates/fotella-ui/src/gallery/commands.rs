@@ -12,9 +12,10 @@
 
 use iced::keyboard::{key::Named, Key, Modifiers};
 
-use super::shell::{check, NO_TAGS, NO_WEB};
+use super::shell::{check, NO_TAGS};
 use super::slideshow::SlideSource;
 use super::{Gallery, Message};
+use crate::edit::FlipDir;
 
 /// The modifier the table's shortcuts use, as it is printed. macOS reads
 /// Command where other systems read Control; the key handler matches either
@@ -56,6 +57,8 @@ pub(super) enum Cmd {
     FocusSearch,
     HelpContents,
     Performance,
+    FlipHorizontal,
+    FlipVertical,
 }
 
 /// A key the table names: a character, or one of the named keys it uses.
@@ -169,7 +172,7 @@ const fn row(
     }
 }
 
-pub(super) const COMMANDS: [Command; 29] = [
+pub(super) const COMMANDS: [Command; 31] = [
     row(Cmd::NewAlbum, "New Album...", &[cmd("n")], true, "File"),
     row(
         Cmd::AddFile,
@@ -178,13 +181,7 @@ pub(super) const COMMANDS: [Command; 29] = [
         false,
         "File",
     ),
-    row(
-        Cmd::ImportFrom,
-        "Import From...",
-        &[cmd("m")],
-        true,
-        "File",
-    ),
+    row(Cmd::ImportFrom, "Import From...", &[cmd("m")], true, "File"),
     row(
         Cmd::OpenInEditor,
         "Open File(s) in an Editor",
@@ -219,7 +216,7 @@ pub(super) const COMMANDS: [Command; 29] = [
         "File",
     ),
     row(Cmd::Print, "Print...", &[cmd("p")], false, "File"),
-    row(Cmd::Email, "E-Mail...", &[cmd("e")], false, "File"),
+    row(Cmd::Email, "E-Mail...", &[cmd("e")], true, "File"),
     row(Cmd::ClosePhoto, "Close Photo", &[cmd("w")], true, "File"),
     row(Cmd::Quit, "Exit", &[cmd("q")], true, "File"),
     row(Cmd::Undo, "Undo", &[cmd("z")], true, "Edit"),
@@ -281,6 +278,20 @@ pub(super) const COMMANDS: [Command; 29] = [
         &[cmd(",")],
         true,
         "Tools",
+    ),
+    row(
+        Cmd::FlipHorizontal,
+        "Flip Horizontal",
+        &[cmd_shift("h")],
+        true,
+        "Picture",
+    ),
+    row(
+        Cmd::FlipVertical,
+        "Flip Vertical",
+        &[cmd_shift("v")],
+        true,
+        "Picture",
     ),
 ];
 
@@ -473,7 +484,12 @@ impl Gallery {
                     Some(why) => off(why),
                 }
             }
-            Cmd::Save => off("Edits save themselves to the sidecar as you make them"),
+            // Saving over the original contradicts the README's guarantee that
+            // the original file is not rewritten, so it waits for a product
+            // ruling. The store has the backup-first engine ready.
+            Cmd::Save => off(
+                "Edits save to the sidecar as you make them; saving over the original needs a product ruling. Use Save a Copy",
+            ),
             // The modal prints the focused photo, or every selected one.
             Cmd::Print => {
                 let targets = self.targets();
@@ -483,7 +499,17 @@ impl Gallery {
                     (Some(_), false) => (label, Some(Message::PrintOpen), ""),
                 }
             }
-            Cmd::Email => off(NO_WEB),
+            // Native mail client only; the target photos, in the library or
+            // the Edit screen. Google Mail is a cloud service and is deferred.
+            Cmd::Email => {
+                let targets = self.targets();
+                let label = counted(label, targets.len());
+                if targets.is_empty() {
+                    (label, None, no_pick)
+                } else {
+                    (label, Some(Message::Email(targets)), "")
+                }
+            }
             // The in-app clipboard: the targets' paths, nothing moves until
             // Paste.
             Cmd::Cut | Cmd::Copy => {
@@ -613,6 +639,23 @@ impl Gallery {
                 "The search field is in the library; go back to it first",
             ),
             Cmd::Performance => (label, Some(Message::Panel(self.panel.is_none())), ""),
+            // The open photo only: a flip is one edit on the Edit screen.
+            Cmd::FlipHorizontal | Cmd::FlipVertical => {
+                let dir = if id == Cmd::FlipHorizontal {
+                    FlipDir::Horizontal
+                } else {
+                    FlipDir::Vertical
+                };
+                (
+                    label,
+                    self.flip_offered().then_some(Message::Flip(dir)),
+                    if in_edit {
+                        "Flip is off for this photo"
+                    } else {
+                        "Open a photo on the Edit screen first"
+                    },
+                )
+            }
         }
     }
 }

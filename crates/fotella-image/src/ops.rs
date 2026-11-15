@@ -76,6 +76,42 @@ pub(crate) fn fill_light_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
     scale_luminance(rgb, y, target)
 }
 
+/// Strength, low-key exponent and highlight-protection exponent of the
+/// Picasa-parity fill light: `target = y + amount * K * y^P * (1 - y)^R`.
+const FILL_LIGHT_PARITY_K: f32 = 2.35;
+const FILL_LIGHT_PARITY_P: f32 = 0.75;
+const FILL_LIGHT_PARITY_R: f32 = 2.0;
+
+/// Fill light with Picasa parity: the one parity function, shared by the byte
+/// ([`fill_light_with`]) and float (`float::tone::fill_light_parity`) dispatches.
+///
+/// Same luminance-scaling structure as [`fill_light_rgb`] with a re-fitted curve.
+/// Picasa's `fill` lifts the 1024x768 test photo by [+38.5, +37.8, +21.9] levels
+/// at 0.514019; the earlier curve (0.65 * sqrt(y)) reached about 20 percent less.
+/// A per-channel encoded-value curve was tried and fits worse (see the tests'
+/// notes); this curve gives per-channel means within 1.5 levels and a pixel MAD
+/// of about 3.6 against Picasa's output at a slider of 0.51. Zero is an exact
+/// no-op. [`fill_light_rgb`] stays the kernel for render versions 1 to 3.
+pub(crate) fn fill_light_parity_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
+    let y = luminance(rgb);
+    let target = y + amount
+        * FILL_LIGHT_PARITY_K
+        * y.max(0.0).powf(FILL_LIGHT_PARITY_P)
+        * (1.0 - y).powf(FILL_LIGHT_PARITY_R);
+    scale_luminance(rgb, y, target)
+}
+
+/// [`fill_light`], or with `parity` the Picasa-parity kernel (render version 4).
+pub fn fill_light_with(buf: &mut [u8], amount: f32, parity: bool) {
+    if !parity {
+        return fill_light(buf, amount);
+    }
+    if amount == 0.0 {
+        return;
+    }
+    map_linear_rgb(buf, |rgb| fill_light_parity_rgb(rgb, amount));
+}
+
 /// Adjust the bright end. `amount` is expected in `[-1, 1]`; positive values
 /// raise highlights and negative values lower them. Zero is an exact no-op.
 /// Linear-light, with Rec.709 luminance; pixel-local.
@@ -96,6 +132,59 @@ pub(crate) fn highlights_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
         y * (1.0 + amount * mask)
     };
     scale_luminance(rgb, y, target)
+}
+
+/// Highest white-point shift the Picasa-parity highlights control reaches.
+/// Keeps `1 - amount` away from zero at a slider of 1.
+const HIGHLIGHTS_PARITY_MAX: f32 = 0.99;
+
+/// Highlights with Picasa parity: the one parity function, shared by the byte
+/// ([`highlights_with`]) and float (`float::tone::highlights_parity`) dispatches.
+///
+/// A positive `amount` is a white-point control on the sRGB-encoded channels:
+/// `e' = min(1, e / (1 - amount))`, per channel. Picasa's `finetune2` highlights
+/// brighten a dark landscape, which the luminance-masked kernel cannot do
+/// because its mask is zero below mid-key. Fitted on the 1024x768 test photo:
+/// at 0.244211 the mean change per channel is within one level of Picasa's and
+/// the pixel MAD against Picasa's output is about 1. A negative `amount`
+/// darkens the bright end with the luminance kernel. Zero is an exact no-op.
+/// [`highlights_rgb`] stays the kernel for render versions 1 to 3.
+pub(crate) fn highlights_parity_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
+    if amount == 0.0 {
+        return rgb;
+    }
+    if amount < 0.0 {
+        return highlights_rgb(rgb, amount);
+    }
+    let scale = 1.0 / (1.0 - amount.min(HIGHLIGHTS_PARITY_MAX));
+    rgb.map(|v| {
+        if v <= 0.0 {
+            v
+        } else {
+            let e = if v <= 0.003_130_8 {
+                12.92 * v
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            };
+            let e = (e * scale).min(1.0);
+            if e <= 0.040_45 {
+                e / 12.92
+            } else {
+                ((e + 0.055) / 1.055).powf(2.4)
+            }
+        }
+    })
+}
+
+/// [`highlights`], or with `parity` the Picasa-parity kernel (render version 4).
+pub fn highlights_with(buf: &mut [u8], amount: f32, parity: bool) {
+    if !parity {
+        return highlights(buf, amount);
+    }
+    if amount == 0.0 {
+        return;
+    }
+    map_linear_rgb(buf, |rgb| highlights_parity_rgb(rgb, amount));
 }
 
 /// Adjust the dark end. `amount` is expected in `[-1, 1]`; positive values
@@ -120,6 +209,58 @@ pub(crate) fn shadows_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
     scale_luminance(rgb, y, target)
 }
 
+/// Highest black point the Picasa-parity shadows control reaches, in encoded
+/// units. Keeps `1 - black` away from zero at a slider of 1.
+const SHADOWS_PARITY_MAX_BLACK: f32 = 0.99;
+
+/// Shadows with Picasa parity: the one parity function, shared by the byte
+/// ([`shadows_with`]) and float (`float::tone::shadows_parity`) dispatches.
+///
+/// A positive `amount` is a black-point control on the sRGB-encoded channels:
+/// `e' = max(0, (e - amount) / (1 - amount))`, per channel. Fitted to Picasa's
+/// `finetune2` shadows output on the 1024x768 test photo: at 0.244211 the mean
+/// change per channel is within one level of Picasa's. A negative `amount`
+/// opens the shadows with the luminance kernel at `-amount`. Zero is an exact
+/// no-op. [`shadows_rgb`] stays the kernel for render versions 1 to 3.
+pub(crate) fn shadows_parity_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
+    if amount == 0.0 {
+        return rgb;
+    }
+    if amount < 0.0 {
+        return shadows_rgb(rgb, -amount);
+    }
+    let black = amount.min(SHADOWS_PARITY_MAX_BLACK);
+    let scale = 1.0 / (1.0 - black);
+    rgb.map(|v| {
+        if v <= 0.0 {
+            v
+        } else {
+            let e = if v <= 0.003_130_8 {
+                12.92 * v
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            };
+            let e = ((e - black) * scale).max(0.0);
+            if e <= 0.040_45 {
+                e / 12.92
+            } else {
+                ((e + 0.055) / 1.055).powf(2.4)
+            }
+        }
+    })
+}
+
+/// [`shadows`], or with `parity` the Picasa-parity kernel (render version 4).
+pub fn shadows_with(buf: &mut [u8], amount: f32, parity: bool) {
+    if !parity {
+        return shadows(buf, amount);
+    }
+    if amount == 0.0 {
+        return;
+    }
+    map_linear_rgb(buf, |rgb| shadows_parity_rgb(rgb, amount));
+}
+
 /// Shift colour temperature using Bradford chromatic adaptation in CIE XYZ.
 /// `amount` is expected in `[-1, 1]`; `-1` maps D65 toward 10,000 K, `0` is
 /// D65 (6504 K), and `1` maps toward 4000 K. Zero is an exact no-op.
@@ -141,6 +282,34 @@ pub(crate) fn color_temperature_gains(amount: f32) -> [f32; 3] {
         6504.0 + (-amount) * 3496.0
     };
     adaptation_gains(D65_XYZ, cct_white_xyz(kelvin as f64))
+}
+
+/// Fraction of the slider the Picasa-parity colour temperature applies. Picasa's
+/// `finetune2` colour temperature at 1.0 moves the 1024x768 test photo by
+/// [+3.8, -0.3, -8.8] levels; the Bradford model at the full slider moves it by
+/// [+13, -3, -17], so the parity path runs it at half strength: [+6.1, -1.3,
+/// -6.2], each channel within 2.7 levels, pixel MAD 2.6. The negative side is
+/// not measured against Picasa and uses the same scale, so it stays symmetric.
+pub(crate) const COLOR_TEMPERATURE_PARITY_SCALE: f32 = 0.5;
+
+/// Bradford LMS gains for the Picasa-parity colour temperature: the one parity
+/// function, shared by the byte ([`color_temperature_with`]) and float
+/// (`float::tone::color_temperature_parity`) dispatches. [`color_temperature_gains`]
+/// stays the kernel for render versions 1 to 3.
+pub(crate) fn color_temperature_parity_gains(amount: f32) -> [f32; 3] {
+    color_temperature_gains(amount * COLOR_TEMPERATURE_PARITY_SCALE)
+}
+
+/// [`color_temperature`], or with `parity` the Picasa-parity strength (render version 4).
+pub fn color_temperature_with(buf: &mut [u8], amount: f32, parity: bool) {
+    if !parity {
+        return color_temperature(buf, amount);
+    }
+    if amount == 0.0 {
+        return;
+    }
+    let gains = color_temperature_parity_gains(amount);
+    map_linear_rgb(buf, |rgb| apply_bradford_gains(rgb, gains));
 }
 
 /// Compute Bradford LMS gains that make an sRGB sample neutral at the same
@@ -272,6 +441,601 @@ pub(crate) fn sepia_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
     lerp3(rgb, duo, amount)
 }
 
+/// Per-channel gain on the encoded luma of the Picasa-parity sepia.
+const SEPIA_PARITY_GAIN: [f32; 3] = [0.838, 0.868, 0.888];
+/// Per-channel lift of the Picasa-parity sepia, in encoded units.
+const SEPIA_PARITY_LIFT: [f32; 3] = [0.203, 0.132, 0.073];
+
+/// Sepia with Picasa parity: the one parity function, shared by the byte
+/// ([`sepia_with`]), float (`float::effects::sepia_parity`) and tiled dispatches.
+///
+/// Picasa's `sepia=1` is a raised, faded, warm look: every channel lifts, not
+/// only red. Fitted on the 1024x768 test photo, per channel the output is
+/// `clamp(g * e_luma + k)` on the sRGB-encoded values, where `e_luma` is the
+/// encoded Rec.709 luminance, `g = [0.838, 0.868, 0.888]` and
+/// `k = [0.203, 0.132, 0.073]`. Against Picasa's output the mean change per
+/// channel is within 0.1 levels and the pixel MAD is about 3.1. `amount` blends
+/// the result with the original in linear light. [`sepia_rgb`] stays the kernel
+/// for render versions 1 to 3.
+pub(crate) fn sepia_parity_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
+    let y = encode_unit(luminance(rgb).clamp(0.0, 1.0));
+    let out = [0, 1, 2]
+        .map(|c| decode_unit((SEPIA_PARITY_GAIN[c] * y + SEPIA_PARITY_LIFT[c]).clamp(0.0, 1.0)));
+    lerp3(rgb, out, amount)
+}
+
+/// [`sepia`], or with `parity` the Picasa-parity kernel (render version 4).
+pub fn sepia_with(buf: &mut [u8], amount: f32, parity: bool) {
+    if !parity {
+        return sepia(buf, amount);
+    }
+    if amount == 0.0 {
+        return;
+    }
+    map_linear_rgb(buf, |rgb| sepia_parity_rgb(rgb, amount));
+}
+
+/// Per-channel gain of the Picasa-parity Warmify, on the encoded channel.
+const WARMIFY_GAIN: [f32; 3] = [0.9227, 0.8858, 0.8627];
+/// Per-channel offset of the Picasa-parity Warmify, in encoded units.
+const WARMIFY_OFFSET: [f32; 3] = [0.0504, 0.0035, -0.0100];
+
+/// Warmify, fitted to Picasa's `warm=1`: the one function shared by the byte
+/// ([`warmify`]), float (`float::effects::warmify`) and tiled dispatches.
+///
+/// Fitted on the 1024x768 test photo, each channel of the output is
+/// `clamp(g * e + k)` on that channel's own sRGB-encoded value `e`, with
+/// `g = [0.9227, 0.8858, 0.8627]` and `k = [0.0504, 0.0035, -0.0100]`: red
+/// lifts, green and blue fall, and the picture keeps its colour. Against
+/// Picasa's output the mean change per channel is within 0.3 levels and the
+/// pixel MAD is about 3.3. `amount` blends the result with the original in
+/// linear light; zero is the identity.
+pub(crate) fn warmify_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
+    let out = [0, 1, 2].map(|c| {
+        let e = encode_unit(rgb[c].clamp(0.0, 1.0));
+        decode_unit((WARMIFY_GAIN[c] * e + WARMIFY_OFFSET[c]).clamp(0.0, 1.0))
+    });
+    lerp3(rgb, out, amount)
+}
+
+/// Warmify, Picasa's warm tone. `amount` is expected in `[0, 1]`; zero is an
+/// exact no-op. See [`warmify_rgb`]. Pixel-local.
+pub fn warmify(buf: &mut [u8], amount: f32) {
+    if amount == 0.0 {
+        return;
+    }
+    map_linear_rgb(buf, |rgb| warmify_rgb(rgb, amount));
+}
+
+/// Exponent of the vignette's superellipse distance. Fitted to Picasa's
+/// `Vignette=1,35,1.4,0,00000000` on the 1024x768 test photo: darkening depends
+/// on `(|dx|^6 + |dy|^6)^(1/6)`, `dx` and `dy` being the offsets from the frame
+/// centre over half the width and half the height, so the contours are close to
+/// the frame's own rounded rectangle, not a circle.
+const VIGNETTE_POWER: i32 = 6;
+/// Default `size` (the distance where the darkening starts), the fitted value
+/// for Picasa's 35.
+pub const VIGNETTE_DEFAULT_SIZE: f32 = 0.41;
+
+/// Weight `w` in `[0, amount]` with which the pixel at column `x`, row `y` of
+/// a `width` by `height` frame is pulled to the vignette colour.
+///
+/// With `d` the superellipse distance above divided by its corner value, so
+/// `d` is 1 at the corners, `t = clamp((d - size) / (1 - size))` and
+/// `w = amount * t^2`. Picasa's measured fall-off is flat inside about 0.38 of
+/// the corner distance and then follows this quadratic (luma ratio 0.74 corner
+/// to centre against 2.26 in the source: the corners reach black).
+/// The one function the byte, float and tiled dispatches share, so all three
+/// compute the same mask from the position in the whole frame.
+pub(crate) fn vignette_weight(
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    amount: f32,
+    size: f32,
+) -> f32 {
+    if size >= 1.0 {
+        return 0.0;
+    }
+    let dx = (x as f32 + 0.5 - 0.5 * width as f32) / (0.5 * width as f32);
+    let dy = (y as f32 + 0.5 - 0.5 * height as f32) / (0.5 * height as f32);
+    let corner = 2.0f32.powf(1.0 / VIGNETTE_POWER as f32);
+    let d = (dx.powi(VIGNETTE_POWER) + dy.powi(VIGNETTE_POWER)).powf(1.0 / VIGNETTE_POWER as f32)
+        / corner;
+    let t = ((d - size) / (1.0 - size)).clamp(0.0, 1.0);
+    amount * t * t
+}
+
+/// Vignette: pull the pixels toward `color` with weight [`vignette_weight`],
+/// on the encoded channel values (Picasa's fall-off fits there). The centre is
+/// untouched. `amount` and `size` are expected in `[0, 1]`; zero `amount` is an
+/// exact no-op. Position comes from `band` alone, so any split of an image
+/// into row bands gives identical bytes.
+pub fn vignette(buf: &mut [u8], width: u32, band: Band, amount: f32, size: f32, color: [u8; 3]) {
+    if amount == 0.0 || width == 0 || band.full_height == 0 {
+        return;
+    }
+    let row_len = width as usize * 4;
+    if buf.is_empty() || !buf.len().is_multiple_of(row_len) {
+        return;
+    }
+    let rows = buf.len() / row_len;
+    if band.top as usize + rows > band.full_height as usize {
+        return;
+    }
+    for (r, row) in buf.chunks_exact_mut(row_len).enumerate() {
+        let y = band.top as usize + r;
+        for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let w = vignette_weight(
+                x,
+                y,
+                width as usize,
+                band.full_height as usize,
+                amount,
+                size,
+            );
+            if w == 0.0 {
+                continue;
+            }
+            for c in 0..3 {
+                let p = px[c] as f32;
+                px[c] = (p + (color[c] as f32 - p) * w).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+/// Which of Picasa's frame effects a [`FrameLayout`] draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameKind {
+    /// Two coloured bands laid over the photo's outer edge.
+    Border,
+    /// The photo scaled down on a card with a thicker bottom margin, on a
+    /// background.
+    Polaroid,
+    /// The photo scaled down on a plain background with a soft shadow.
+    DropShadow,
+    /// The photo scaled down inside a matte, inside a frame band.
+    MuseumMatte,
+    /// Letterbox bars to a 2.35:1 picture.
+    Cinemascope,
+}
+
+/// The values a [`FrameLayout`] reads. `width` and `inner` are fractions of
+/// the longer side (`width` is the bar strength for [`FrameKind::Cinemascope`]),
+/// `angle` is the light direction in degrees, `color` and `color2` the two
+/// colours of the effect.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameParams {
+    /// Main width (border outer band, polaroid card side, shadow margin,
+    /// matte width) as a fraction of the longer side; bar strength for
+    /// Cinemascope.
+    pub width: f32,
+    /// Second width (border inner band, polaroid background margin, shadow
+    /// offset, museum frame band) as a fraction of the longer side.
+    pub inner: f32,
+    /// Direction the light comes from, degrees counter-clockwise from the
+    /// right (drop shadow only).
+    pub angle: f32,
+    /// First colour: border outer band, polaroid card, shadow, matte.
+    pub color: [u8; 3],
+    /// Second colour: border inner band, polaroid background, shadow
+    /// background, museum frame.
+    pub color2: [u8; 3],
+}
+
+/// What one output pixel of a frame is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FrameSample {
+    /// The pixel is left as it is.
+    Keep,
+    /// A flat colour (encoded channels in `[0, 1]`), fully opaque.
+    Colour([f32; 3]),
+    /// The scaled-down photo: sample the source at this column and row.
+    Photo {
+        /// Source column.
+        x: f32,
+        /// Source row.
+        y: f32,
+    },
+}
+
+/// The narrowest scale a frame shrinks the photo to; a wider margin is
+/// clipped by the canvas instead.
+pub const FRAME_MIN_SCALE: f32 = 0.25;
+/// The Cinemascope picture shape, width over height.
+pub const CINEMASCOPE_ASPECT: f32 = 2.35;
+/// The polaroid card's bottom margin as a multiple of its side margin.
+pub const POLAROID_BOTTOM: f32 = 3.5;
+/// The most the drop shadow darkens the background.
+const SHADOW_OPACITY: f32 = 0.6;
+
+/// The geometry of one frame effect on a `w` by `h` canvas, the same size as
+/// the photo. Border and Cinemascope are overlays: they colour pixels near the
+/// edge and keep the rest. Polaroid, Drop Shadow and Museum Matte scale the
+/// photo down (uniformly, to fit) inside the canvas and draw around it.
+/// [`FrameLayout::sample`] is the one function the byte, float and tiled
+/// dispatches share, so all three place every pixel identically.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameLayout {
+    kind: FrameKind,
+    w: usize,
+    h: usize,
+    params: FrameParams,
+    // Border: outer and inner band widths in pixels; Cinemascope: bar rows
+    // (first); Museum Matte: frame band width (first).
+    band: [f32; 2],
+    // The photo's rectangle in whole pixels (left, top, right, bottom) and its
+    // scale on each axis.
+    photo: [f32; 4],
+    scale: [f32; 2],
+    // Polaroid card rectangle.
+    card: [f32; 4],
+    // Drop shadow rectangle and softness.
+    shadow: [f32; 4],
+    soft: f32,
+}
+
+impl FrameLayout {
+    /// The layout of `kind` with `params` on a `width` by `height` canvas.
+    pub fn new(kind: FrameKind, params: FrameParams, width: usize, height: usize) -> Self {
+        let (wf, hf) = (width as f32, height as f32);
+        let long = wf.max(hf);
+        let mut l = FrameLayout {
+            kind,
+            w: width,
+            h: height,
+            params,
+            band: [0.0; 2],
+            photo: [0.0, 0.0, wf, hf],
+            scale: [1.0; 2],
+            card: [0.0; 4],
+            shadow: [0.0; 4],
+            soft: 1.0,
+        };
+        // Scale to fit `margin_w` by `margin_h` pixels of frame, then centre
+        // the whole block `(left, top, right, bottom)` around the photo.
+        let place = |l: &mut FrameLayout, mw: f32, mh: f32, around: [f32; 4]| {
+            let s = ((wf - mw) / wf)
+                .min((hf - mh) / hf)
+                .clamp(FRAME_MIN_SCALE, 1.0);
+            let (pw, ph) = ((s * wf).round().max(1.0), (s * hf).round().max(1.0));
+            let (bw, bh) = (pw + around[0] + around[2], ph + around[1] + around[3]);
+            let x0 = ((wf - bw) / 2.0).round() + around[0];
+            let y0 = ((hf - bh) / 2.0).round() + around[1];
+            l.photo = [x0, y0, x0 + pw, y0 + ph];
+            l.scale = [pw / wf, ph / hf];
+        };
+        match kind {
+            FrameKind::Border => {
+                l.band = [(params.width * long).round(), (params.inner * long).round()];
+            }
+            FrameKind::Cinemascope => {
+                let full = ((hf - wf / CINEMASCOPE_ASPECT) / 2.0).max(0.0);
+                l.band = [(full * params.width).round(), 0.0];
+            }
+            FrameKind::Polaroid => {
+                let side = (params.width * long).round();
+                let bottom = (POLAROID_BOTTOM * side).round();
+                let margin = (params.inner * long).round();
+                place(
+                    &mut l,
+                    2.0 * margin + 2.0 * side,
+                    2.0 * margin + side + bottom,
+                    [side, side, side, bottom],
+                );
+                l.card = [
+                    l.photo[0] - side,
+                    l.photo[1] - side,
+                    l.photo[2] + side,
+                    l.photo[3] + bottom,
+                ];
+            }
+            FrameKind::MuseumMatte => {
+                let frame = (params.inner * long).round();
+                let matte = (params.width * long).round();
+                l.band = [frame, 0.0];
+                place(
+                    &mut l,
+                    2.0 * (frame + matte),
+                    2.0 * (frame + matte),
+                    [0.0; 4],
+                );
+            }
+            FrameKind::DropShadow => {
+                let margin = (params.width * long).round();
+                let offset = params.inner * long;
+                place(&mut l, 2.0 * margin, 2.0 * margin, [0.0; 4]);
+                let a = params.angle.to_radians();
+                // The shadow falls away from the light.
+                let (dx, dy) = (-a.cos() * offset, a.sin() * offset);
+                l.shadow = [
+                    l.photo[0] + dx,
+                    l.photo[1] + dy,
+                    l.photo[2] + dx,
+                    l.photo[3] + dy,
+                ];
+                l.soft = offset.max(1.0);
+            }
+        }
+        l
+    }
+
+    /// Whether this layout rescales the photo, so it needs the whole frame
+    /// and a copy of it, rather than colouring pixels in place.
+    pub fn resamples(&self) -> bool {
+        matches!(
+            self.kind,
+            FrameKind::Polaroid | FrameKind::DropShadow | FrameKind::MuseumMatte
+        )
+    }
+
+    /// The canvas width and height.
+    pub fn size(&self) -> (usize, usize) {
+        (self.w, self.h)
+    }
+
+    /// The photo's rectangle `(left, top, right, bottom)` in whole pixels.
+    pub fn photo_rect(&self) -> [f32; 4] {
+        self.photo
+    }
+
+    /// Side, in source pixels, of the square window that covers the source a
+    /// tile of `edge` output pixels reads; zero when the layout does not
+    /// resample.
+    pub fn window_side(&self, edge: u32) -> u32 {
+        if !self.resamples() {
+            return 0;
+        }
+        let s = self.scale[0].min(self.scale[1]).max(f32::MIN_POSITIVE);
+        (edge as f32 / s).ceil() as u32 + 3
+    }
+
+    /// What the pixel at column `x`, row `y` is.
+    pub fn sample(&self, x: usize, y: usize) -> FrameSample {
+        let (xf, yf) = (x as f32, y as f32);
+        let rgb = |c: [u8; 3]| c.map(|v| f32::from(v) / 255.0);
+        let edge_distance = x.min(y).min(self.w - 1 - x).min(self.h - 1 - y) as f32;
+        match self.kind {
+            FrameKind::Border => {
+                if edge_distance < self.band[0] {
+                    FrameSample::Colour(rgb(self.params.color))
+                } else if edge_distance < self.band[0] + self.band[1] {
+                    FrameSample::Colour(rgb(self.params.color2))
+                } else {
+                    FrameSample::Keep
+                }
+            }
+            FrameKind::Cinemascope => {
+                if yf < self.band[0] || yf >= self.h as f32 - self.band[0] {
+                    FrameSample::Colour([0.0; 3])
+                } else {
+                    FrameSample::Keep
+                }
+            }
+            _ => {
+                let p = self.photo;
+                if xf >= p[0] && xf < p[2] && yf >= p[1] && yf < p[3] {
+                    return FrameSample::Photo {
+                        x: (xf + 0.5 - p[0]) / self.scale[0] - 0.5,
+                        y: (yf + 0.5 - p[1]) / self.scale[1] - 0.5,
+                    };
+                }
+                FrameSample::Colour(match self.kind {
+                    FrameKind::Polaroid => {
+                        let c = self.card;
+                        rgb(if xf >= c[0] && xf < c[2] && yf >= c[1] && yf < c[3] {
+                            self.params.color
+                        } else {
+                            self.params.color2
+                        })
+                    }
+                    FrameKind::MuseumMatte => rgb(if edge_distance < self.band[0] {
+                        self.params.color2
+                    } else {
+                        self.params.color
+                    }),
+                    _ => {
+                        let s = self.shadow;
+                        let (cx, cy) = (xf + 0.5, yf + 0.5);
+                        let ramp = |v: f32, lo: f32, hi: f32| {
+                            smoothstep(lo - self.soft, lo + self.soft, v)
+                                * (1.0 - smoothstep(hi - self.soft, hi + self.soft, v))
+                        };
+                        let a = SHADOW_OPACITY * ramp(cx, s[0], s[2]) * ramp(cy, s[1], s[3]);
+                        let (bg, fg) = (rgb(self.params.color2), rgb(self.params.color));
+                        [0, 1, 2].map(|c| bg[c] + (fg[c] - bg[c]) * a)
+                    }
+                })
+            }
+        }
+    }
+}
+
+/// Bilinear sample of a `w` by `h` image at column `x`, row `y` (clamped to
+/// the image), channels as `fetch` returns them. The one interpolation the
+/// byte, float and tiled frame renders share.
+pub(crate) fn frame_bilinear(
+    fetch: &mut impl FnMut(usize, usize) -> [f32; 4],
+    x: f32,
+    y: f32,
+    w: usize,
+    h: usize,
+) -> [f32; 4] {
+    let x = x.clamp(0.0, (w - 1) as f32);
+    let y = y.clamp(0.0, (h - 1) as f32);
+    let (x0, y0) = (x.floor() as usize, y.floor() as usize);
+    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+    let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+    let (p00, p10) = (fetch(x0, y0), fetch(x1, y0));
+    let (p01, p11) = (fetch(x0, y1), fetch(x1, y1));
+    let mut out = [0.0f32; 4];
+    for c in 0..4 {
+        let top = p00[c] + (p10[c] - p00[c]) * fx;
+        let bot = p01[c] + (p11[c] - p01[c]) * fx;
+        out[c] = top + (bot - top) * fy;
+    }
+    out
+}
+
+/// Frame effects (Border, Polaroid, Drop Shadow, Museum Matte, Cinemascope)
+/// in place, dimensions unchanged. `layout` was built for this `width` and
+/// `band.full_height`. A layout that only colours pixels near the edge
+/// (Border, Cinemascope) works on any row band; one that rescales the photo
+/// needs the whole frame (`band` covering all rows) and is skipped otherwise.
+/// Bilinear interpolation runs on the encoded bytes.
+pub fn frame(buf: &mut [u8], width: u32, band: Band, layout: &FrameLayout) {
+    let w = width as usize;
+    let row_len = w * 4;
+    if w == 0 || buf.is_empty() || !buf.len().is_multiple_of(row_len) {
+        return;
+    }
+    let rows = buf.len() / row_len;
+    if layout.size() != (w, band.full_height as usize)
+        || band.top as usize + rows > band.full_height as usize
+    {
+        return;
+    }
+    let colour = |px: &mut [u8], c: [f32; 3]| {
+        for k in 0..3 {
+            px[k] = (c[k] * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        px[3] = 255;
+    };
+    if layout.resamples() {
+        if band.top != 0 || rows != band.full_height as usize {
+            return;
+        }
+        let src = buf.to_vec();
+        let h = rows;
+        for (i, px) in buf.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            match layout.sample(i % w, i / w) {
+                FrameSample::Keep => {}
+                FrameSample::Colour(c) => colour(px, c),
+                FrameSample::Photo { x, y } => {
+                    let mut fetch = |xx: usize, yy: usize| {
+                        let o = (yy * w + xx) * 4;
+                        [
+                            f32::from(src[o]) / 255.0,
+                            f32::from(src[o + 1]) / 255.0,
+                            f32::from(src[o + 2]) / 255.0,
+                            f32::from(src[o + 3]) / 255.0,
+                        ]
+                    };
+                    let v = frame_bilinear(&mut fetch, x, y, w, h);
+                    for k in 0..4 {
+                        px[k] = (v[k] * 255.0).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+        return;
+    }
+    for (r, row) in buf.chunks_exact_mut(row_len).enumerate() {
+        let y = band.top as usize + r;
+        for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if let FrameSample::Colour(c) = layout.sample(x, y) {
+                colour(px, c);
+            }
+        }
+    }
+}
+
+/// Invert Colors: every colour channel `v` moves toward `255 - v` by `amount`
+/// (`[0, 1]`, on the encoded value), alpha is kept. At `amount == 1`, the
+/// tile's value, the result is exactly `255 - v`, so inverting twice is the
+/// identity; zero is an exact no-op. Pixel-local.
+pub fn invert(buf: &mut [u8], amount: f32) {
+    if amount == 0.0 {
+        return;
+    }
+    for px in buf.as_chunks_mut::<4>().0 {
+        for v in px.iter_mut().take(3) {
+            *v = if amount == 1.0 {
+                255 - *v
+            } else {
+                let p = f32::from(*v);
+                (p + (255.0 - 2.0 * p) * amount).round().clamp(0.0, 255.0) as u8
+            };
+        }
+    }
+}
+
+/// Invert on a linear channel, the float kernel's body: the encoded value `e`
+/// moves toward `1 - e` by `amount`, `decode(e + (1 - 2e) * amount)`.
+pub(crate) fn invert_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
+    rgb.map(|v| {
+        let e = encode_unit(v.clamp(0.0, 1.0));
+        decode_unit(e + (1.0 - 2.0 * e) * amount)
+    })
+}
+
+/// Posterize one linear pixel to `levels` evenly spaced encoded values per
+/// channel: `round(e * (levels - 1)) / (levels - 1)` on the encoded value `e`.
+/// Always at most `levels` distinct output values per channel. `levels` is
+/// expected in `[2, 255]`; a smaller value is treated as 2. Callers skip zero,
+/// the identity.
+pub(crate) fn posterize_rgb(rgb: [f32; 3], levels: u8) -> [f32; 3] {
+    let steps = f32::from(levels.max(2) - 1);
+    rgb.map(|v| {
+        let e = encode_unit(v.clamp(0.0, 1.0));
+        decode_unit((e * steps).round() / steps)
+    })
+}
+
+/// Posterize (Picasa's `QuantizePalette`): see [`posterize_rgb`]. Pixel-local.
+pub fn posterize(buf: &mut [u8], levels: u8) {
+    if levels == 0 {
+        return;
+    }
+    map_linear_rgb(buf, |rgb| posterize_rgb(rgb, levels));
+}
+
+/// The side in pixels of a pixelate block: `fraction` of the longer side,
+/// rounded, at least 1. A side of 1 leaves the image as it is.
+pub fn pixelate_block(fraction: f32, width: u32, height: u32) -> u32 {
+    let side = f64::from(fraction) * f64::from(width.max(height));
+    (side.round() as u32).max(1)
+}
+
+/// Pixelate: replace every `block` by `block` cell, the grid anchored at the
+/// top-left of the whole frame (cells on the right and bottom edges are
+/// clipped), with its mean in linear light. The sum runs row by row over the
+/// cell in `f64`, the order the float and tiled kernels use. A neighbourhood
+/// op: it reads the whole cell, so it is a whole-buffer pass, never banded.
+/// `fraction` zero, or a block of one pixel, is an exact no-op.
+pub fn pixelate(buf: &mut [u8], width: u32, height: u32, fraction: f32) {
+    let block = pixelate_block(fraction, width, height) as usize;
+    let (w, h) = (width as usize, height as usize);
+    if fraction == 0.0 || block <= 1 || w == 0 || h == 0 || buf.len() != w * h * 4 {
+        return;
+    }
+    for by in (0..h).step_by(block) {
+        let y1 = (by + block).min(h);
+        for bx in (0..w).step_by(block) {
+            let x1 = (bx + block).min(w);
+            let mut sum = [0.0f64; 3];
+            for y in by..y1 {
+                for x in bx..x1 {
+                    let i = (y * w + x) * 4;
+                    for c in 0..3 {
+                        sum[c] += f64::from(srgb_to_linear(buf[i + c]));
+                    }
+                }
+            }
+            let n = ((y1 - by) * (x1 - bx)) as f64;
+            let out = sum.map(|s| linear_to_srgb((s / n) as f32));
+            for y in by..y1 {
+                for x in bx..x1 {
+                    let i = (y * w + x) * 4;
+                    buf[i..i + 3].copy_from_slice(&out);
+                }
+            }
+        }
+    }
+}
+
 /// User-colour duotone. The selected sRGB colour supplies the shadow endpoint
 /// at 8 percent intensity and white supplies the highlight endpoint. `amount`
 /// is expected in `[0, 1]`; zero is an exact no-op. Linear-light, with Rec.709
@@ -300,6 +1064,65 @@ pub(crate) fn tint_shadow(color: [u8; 3]) -> [f32; 3] {
 pub(crate) fn tint_rgb(rgb: [f32; 3], shadow: [f32; 3], amount: f32) -> [f32; 3] {
     let duo = lerp3(shadow, [1.0; 3], luminance(rgb));
     lerp3(rgb, duo, amount)
+}
+
+/// Gain on the encoded luma of the Picasa-parity tint.
+const TINT_PARITY_GAIN: f32 = 1.085;
+/// How far the picked colour pulls the encoded channels off the luma line.
+const TINT_PARITY_PULL: f32 = 0.608;
+/// Constant lift of the Picasa-parity tint, in encoded units.
+const TINT_PARITY_LIFT: f32 = 0.019;
+
+/// Per-channel encoded offset of [`tint_parity_rgb`] for a picked sRGB colour,
+/// computed once per call.
+pub(crate) fn tint_parity_offsets(color: [u8; 3]) -> [f32; 3] {
+    color.map(|c| TINT_PARITY_PULL * (c as f32 / 255.0 - 0.5) + TINT_PARITY_LIFT)
+}
+
+/// Tint with Picasa parity: the one parity function, shared by the byte
+/// ([`tint_with`]) and float (`float::effects::tint_parity`) dispatches.
+///
+/// Picasa's `PicnikTint` maps the picked colour across the whole tonal range
+/// instead of washing the photo toward white. Fitted on the 1024x768 test photo
+/// with colour `0080cf`: per channel the output is
+/// `clamp(1.085 * e_luma + 0.608 * (colour - 0.5) + 0.019)` on the sRGB-encoded
+/// values, where `e_luma` is the encoded Rec.709 luminance. Against Picasa's
+/// output the mean change per channel is within 2.3 levels and the pixel MAD is
+/// about 3.4. `offsets` come from [`tint_parity_offsets`]; `amount` blends the
+/// result with the original in linear light. [`tint_rgb`] stays the kernel for
+/// render versions 1 to 3.
+pub(crate) fn tint_parity_rgb(rgb: [f32; 3], offsets: [f32; 3], amount: f32) -> [f32; 3] {
+    let y = encode_unit(luminance(rgb).clamp(0.0, 1.0));
+    let out = offsets.map(|o| decode_unit((TINT_PARITY_GAIN * y + o).clamp(0.0, 1.0)));
+    lerp3(rgb, out, amount)
+}
+
+pub(crate) fn encode_unit(v: f32) -> f32 {
+    if v <= 0.003_130_8 {
+        12.92 * v
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+pub(crate) fn decode_unit(e: f32) -> f32 {
+    if e <= 0.040_45 {
+        e / 12.92
+    } else {
+        ((e + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// [`tint`], or with `parity` the Picasa-parity kernel (render version 4).
+pub fn tint_with(buf: &mut [u8], color: [u8; 3], amount: f32, parity: bool) {
+    if !parity {
+        return tint(buf, color, amount);
+    }
+    if amount == 0.0 {
+        return;
+    }
+    let offsets = tint_parity_offsets(color);
+    map_linear_rgb(buf, |rgb| tint_parity_rgb(rgb, offsets, amount));
 }
 
 /// Black and white through a coloured optical filter, in linear-light Rec.709.
@@ -965,6 +1788,157 @@ pub fn red_eye(buf: &mut [u8], width: u32, band: Band, strength: f32, regions: &
     }
 }
 
+/// Smallest blob diameter, in pixels, that [`detect_red_eyes`] accepts.
+pub const RED_EYE_DETECT_MIN_PX: u32 = 3;
+/// Blob diameter bounds as fractions of the image's short side.
+pub const RED_EYE_DETECT_MIN_FRAC: f32 = 0.002;
+/// See [`RED_EYE_DETECT_MIN_FRAC`].
+pub const RED_EYE_DETECT_MAX_FRAC: f32 = 0.03;
+/// Least fill of the bounding circle (blob area over circle area) accepted.
+/// Real pupils carry a catchlight, so this is well under 1.
+pub const RED_EYE_DETECT_MIN_FILL: f32 = 0.6;
+/// Widest bounding-box aspect ratio accepted.
+pub const RED_EYE_DETECT_MAX_ASPECT: f32 = 1.6;
+/// Most red pixels, as a fraction of the area of a one-diameter ring around
+/// the blob's bounding box, that still counts as isolated.
+pub const RED_EYE_DETECT_MAX_RING_RED: f32 = 0.15;
+
+/// Heuristic automatic red-eye finder. There is no face or eye detector: it
+/// looks for compact, roughly circular blobs of strongly red pixels and
+/// nothing else, so a small round red object (a berry, a tail light) is a
+/// false positive and a pupil with a weak red cast is a miss.
+///
+/// A pixel is red by the same test as the manual [`red_eye`]: linear `r /
+/// max(g, b)` at least [`RED_EYE_RATIO_LO`], above the luminance floor, and
+/// not transparent. 4-connected blobs must then pass: diameter (longer
+/// bounding-box side) between [`RED_EYE_DETECT_MIN_FRAC`] and
+/// [`RED_EYE_DETECT_MAX_FRAC`] of the short side (and at least
+/// [`RED_EYE_DETECT_MIN_PX`]); bounding-box aspect under
+/// [`RED_EYE_DETECT_MAX_ASPECT`]; fill of the bounding circle at least
+/// [`RED_EYE_DETECT_MIN_FILL`]; and isolation, meaning red pixels fill under
+/// [`RED_EYE_DETECT_MAX_RING_RED`] of a one-diameter ring around the blob.
+///
+/// Returns at most [`RED_EYE_MAX_REGIONS`] normalised `x, y, w, h` rectangles
+/// (the manual tool's convention), best blobs first kept, then ordered top to
+/// bottom, left to right. Each rectangle is centred on the blob and sized so
+/// the blob sits inside the region's un-feathered core. Empty for a buffer
+/// whose length does not match the dimensions.
+pub fn detect_red_eyes(rgba: &[u8], width: u32, height: u32) -> Vec<[f32; 4]> {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 || rgba.len() != w * h * 4 {
+        return Vec::new();
+    }
+    let short = width.min(height) as f32;
+    let min_d = (short * RED_EYE_DETECT_MIN_FRAC).max(RED_EYE_DETECT_MIN_PX as f32);
+    let max_d = short * RED_EYE_DETECT_MAX_FRAC;
+    if min_d > max_d {
+        return Vec::new();
+    }
+    let lut: Vec<f32> = (0..=255u8).map(srgb_to_linear).collect();
+    // 0 not red, 1 red, 2 red and already in a blob.
+    let mut mask = vec![0u8; w * h];
+    for (m, px) in mask.iter_mut().zip(rgba.as_chunks::<4>().0) {
+        if px[3] == 0 {
+            continue;
+        }
+        let rgb = [
+            lut[px[0] as usize],
+            lut[px[1] as usize],
+            lut[px[2] as usize],
+        ];
+        if luminance(rgb) < RED_EYE_MIN_LUMINANCE {
+            continue;
+        }
+        if rgb[0] / rgb[1].max(rgb[2]).max(1.0e-6) >= RED_EYE_RATIO_LO {
+            *m = 1;
+        }
+    }
+    let mut found: Vec<(f32, [f32; 4])> = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    for start in 0..w * h {
+        if mask[start] != 1 {
+            continue;
+        }
+        mask[start] = 2;
+        stack.push(start);
+        let (mut x0, mut x1, mut y0, mut y1) = (w, 0usize, h, 0usize);
+        let mut area = 0usize;
+        while let Some(i) = stack.pop() {
+            let (x, y) = (i % w, i / w);
+            area += 1;
+            x0 = x0.min(x);
+            x1 = x1.max(x);
+            y0 = y0.min(y);
+            y1 = y1.max(y);
+            let mut visit = |j: usize| {
+                if mask[j] == 1 {
+                    mask[j] = 2;
+                    stack.push(j);
+                }
+            };
+            if x > 0 {
+                visit(i - 1);
+            }
+            if x + 1 < w {
+                visit(i + 1);
+            }
+            if y > 0 {
+                visit(i - w);
+            }
+            if y + 1 < h {
+                visit(i + w);
+            }
+        }
+        let (bw, bh) = ((x1 - x0 + 1) as f32, (y1 - y0 + 1) as f32);
+        let d = bw.max(bh);
+        if d < min_d || d > max_d || d / bw.min(bh) > RED_EYE_DETECT_MAX_ASPECT {
+            continue;
+        }
+        let fill = area as f32 / (std::f32::consts::FRAC_PI_4 * d * d);
+        if fill < RED_EYE_DETECT_MIN_FILL {
+            continue;
+        }
+        // Isolation: red pixels in the one-diameter ring around the box.
+        let pad = d.ceil() as usize;
+        let (rx0, rx1) = (x0.saturating_sub(pad), (x1 + pad).min(w - 1));
+        let (ry0, ry1) = (y0.saturating_sub(pad), (y1 + pad).min(h - 1));
+        let (mut ring, mut ring_red) = (0usize, 0usize);
+        for y in ry0..=ry1 {
+            for x in rx0..=rx1 {
+                if (x0..=x1).contains(&x) && (y0..=y1).contains(&y) {
+                    continue;
+                }
+                ring += 1;
+                ring_red += usize::from(mask[y * w + x] != 0);
+            }
+        }
+        if ring > 0 && ring_red as f32 > RED_EYE_DETECT_MAX_RING_RED * ring as f32 {
+            continue;
+        }
+        // Region: centred on the box, 1.6 diameters wide so the blob stays
+        // inside the 0.75 un-feathered core; kept inside the image.
+        let (cx, cy) = ((x0 + x1 + 1) as f32 * 0.5, (y0 + y1 + 1) as f32 * 0.5);
+        let half = (d * 0.8)
+            .max(2.0)
+            .min(cx)
+            .min(cy)
+            .min(w as f32 - cx)
+            .min(h as f32 - cy);
+        let region = [
+            (cx - half) / w as f32,
+            (cy - half) / h as f32,
+            2.0 * half / w as f32,
+            2.0 * half / h as f32,
+        ];
+        found.push((fill * area as f32, region));
+    }
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    found.truncate(RED_EYE_MAX_REGIONS);
+    let mut out: Vec<[f32; 4]> = found.into_iter().map(|(_, r)| r).collect();
+    out.sort_by(|a, b| (a[1], a[0]).partial_cmp(&(b[1], b[0])).unwrap());
+    out
+}
+
 /// Add deterministic monochrome film grain. `amount` is expected in `[0, 1]`;
 /// zero is an exact no-op. A photo fingerprint and pixel index are mixed with
 /// `seed` through SplitMix64, so repeated preview and export renders of the
@@ -1266,6 +2240,71 @@ pub fn retouch_patch(
     feather: f32,
     opacity: f32,
 ) {
+    retouch_patch_impl(
+        buf, width, height, target, source, radius, feather, opacity, false,
+    );
+}
+
+/// Width of the ring just outside the target disc whose mean the adapted
+/// patch matches, in pixels: a tenth of the radius, at least two pixels.
+pub fn retouch_ring_width(radius: f64) -> f64 {
+    (radius * 0.1).max(2.0)
+}
+
+/// The per-channel linear-light shift an adapted patch adds to the copied
+/// pixels: the mean of the target ring minus the mean of the copied source
+/// over the target disc. Zero when either mean has no pixels behind it.
+pub fn retouch_adapt_offset(
+    source_sum: [f64; 3],
+    source_n: u64,
+    ring_sum: [f64; 3],
+    ring_n: u64,
+) -> [f32; 3] {
+    if source_n == 0 || ring_n == 0 {
+        return [0.0; 3];
+    }
+    let mut off = [0.0f32; 3];
+    for c in 0..3 {
+        off[c] = (ring_sum[c] / ring_n as f64 - source_sum[c] / source_n as f64) as f32;
+    }
+    off
+}
+
+/// [`retouch_patch`] under retouch render version 2: the copied pixels are
+/// first shifted so their mean over the target disc equals the mean of the
+/// ring of pixels just outside it ([`retouch_ring_width`] wide), in linear
+/// light per channel, then feathered in as before. A clone from a darker or
+/// lighter part of the photo therefore takes the brightness and colour of the
+/// target's surroundings instead of carrying its own. With no ring pixel in
+/// the buffer the shift is zero and this is [`retouch_patch`].
+#[allow(clippy::too_many_arguments)]
+pub fn retouch_patch_adapted(
+    buf: &mut [u8],
+    width: u32,
+    height: u32,
+    target: [f64; 2],
+    source: [f64; 2],
+    radius: f64,
+    feather: f32,
+    opacity: f32,
+) {
+    retouch_patch_impl(
+        buf, width, height, target, source, radius, feather, opacity, true,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn retouch_patch_impl(
+    buf: &mut [u8],
+    width: u32,
+    height: u32,
+    target: [f64; 2],
+    source: [f64; 2],
+    radius: f64,
+    feather: f32,
+    opacity: f32,
+    adapt: bool,
+) {
     if !valid_rgba(buf, width, height)
         || !radius.is_finite()
         || radius <= 0.0
@@ -1328,6 +2367,84 @@ pub fn retouch_patch(
     };
 
     let (dx, dy) = (source[0] - target[0], source[1] - target[1]);
+    // The copied pixel at a centre `(cx, cy)` of the target and its coverage,
+    // by bilinear read at the fractional source position.
+    let source_at = |cx: f64, cy: f64| -> Option<([f32; 3], f32)> {
+        let (fx, fy) = (cx + dx - 0.5, cy + dy - 0.5);
+        let (x0, y0) = (fx.floor(), fy.floor());
+        let (ax, ay) = ((fx - x0) as f32, (fy - y0) as f32);
+        let (x0, y0) = (x0 as i64, y0 as i64);
+        let mut acc = [0.0f32; 4];
+        for (tx, ty, k) in [
+            (x0, y0, (1.0 - ax) * (1.0 - ay)),
+            (x0 + 1, y0, ax * (1.0 - ay)),
+            (x0, y0 + 1, (1.0 - ax) * ay),
+            (x0 + 1, y0 + 1, ax * ay),
+        ] {
+            if let Some(p) = tap(tx, ty) {
+                for c in 0..4 {
+                    acc[c] += p[c] * k;
+                }
+            }
+        }
+        let coverage = acc[3];
+        if coverage <= 0.0 {
+            return None;
+        }
+        Some((
+            [acc[0] / coverage, acc[1] / coverage, acc[2] / coverage],
+            coverage,
+        ))
+    };
+
+    // Version 2: the shift that makes the copy's mean match the target ring.
+    let mut offset = [0.0f32; 3];
+    if adapt {
+        let (mut source_sum, mut source_n) = ([0.0f64; 3], 0u64);
+        for y in ty0..=ty1 {
+            for x in tx0..=tx1 {
+                let (cx, cy) = (x as f64 + 0.5, y as f64 + 0.5);
+                if (cx - target[0]).hypot(cy - target[1]) >= radius {
+                    continue;
+                }
+                if let Some((src, _)) = source_at(cx, cy) {
+                    for c in 0..3 {
+                        source_sum[c] += src[c] as f64;
+                    }
+                    source_n += 1;
+                }
+            }
+        }
+        let outer = radius + retouch_ring_width(radius);
+        let (rx0, rx1) = (
+            ((target[0] - outer - 0.5).floor() as i64).max(0),
+            ((target[0] + outer - 0.5).ceil() as i64).min(w - 1),
+        );
+        let (ry0, ry1) = (
+            ((target[1] - outer - 0.5).floor() as i64).max(0),
+            ((target[1] + outer - 0.5).ceil() as i64).min(h - 1),
+        );
+        let (mut ring_sum, mut ring_n) = ([0.0f64; 3], 0u64);
+        for y in ry0..=ry1 {
+            for x in rx0..=rx1 {
+                let (cx, cy) = (x as f64 + 0.5, y as f64 + 0.5);
+                let dist = (cx - target[0]).hypot(cy - target[1]);
+                if dist < radius || dist >= outer {
+                    continue;
+                }
+                let i = ((y * w + x) * 4) as usize;
+                if buf[i + 3] == 0 {
+                    continue;
+                }
+                for c in 0..3 {
+                    ring_sum[c] += srgb_to_linear(buf[i + c]) as f64;
+                }
+                ring_n += 1;
+            }
+        }
+        offset = retouch_adapt_offset(source_sum, source_n, ring_sum, ring_n);
+    }
+
     for y in ty0..=ty1 {
         for x in tx0..=tx1 {
             let (cx, cy) = (x as f64 + 0.5, y as f64 + 0.5);
@@ -1340,29 +2457,14 @@ pub fn retouch_patch(
             if weight <= 0.0 {
                 continue;
             }
-            // Bilinear read at the fractional source position.
-            let (fx, fy) = (cx + dx - 0.5, cy + dy - 0.5);
-            let (x0, y0) = (fx.floor(), fy.floor());
-            let (ax, ay) = ((fx - x0) as f32, (fy - y0) as f32);
-            let (x0, y0) = (x0 as i64, y0 as i64);
-            let mut acc = [0.0f32; 4];
-            for (tx, ty, k) in [
-                (x0, y0, (1.0 - ax) * (1.0 - ay)),
-                (x0 + 1, y0, ax * (1.0 - ay)),
-                (x0, y0 + 1, (1.0 - ax) * ay),
-                (x0 + 1, y0 + 1, ax * ay),
-            ] {
-                if let Some(p) = tap(tx, ty) {
-                    for c in 0..4 {
-                        acc[c] += p[c] * k;
-                    }
+            let Some((mut src, coverage)) = source_at(cx, cy) else {
+                continue;
+            };
+            if adapt {
+                for c in 0..3 {
+                    src[c] = (src[c] + offset[c]).clamp(0.0, 1.0);
                 }
             }
-            let coverage = acc[3];
-            if coverage <= 0.0 {
-                continue;
-            }
-            let src = [acc[0] / coverage, acc[1] / coverage, acc[2] / coverage];
             let mix = weight * coverage.min(1.0);
             let i = ((y * w + x) * 4) as usize;
             let dst = [
@@ -1387,7 +2489,7 @@ fn valid_rgba(buf: &[u8], width: u32, height: u32) -> bool {
             == buf.len()
 }
 
-fn map_linear_rgb(buf: &mut [u8], mut map: impl FnMut([f32; 3]) -> [f32; 3]) {
+pub(crate) fn map_linear_rgb(buf: &mut [u8], mut map: impl FnMut([f32; 3]) -> [f32; 3]) {
     for px in buf.as_chunks_mut::<4>().0 {
         let rgb = [
             srgb_to_linear(px[0]),
@@ -1410,7 +2512,7 @@ pub(crate) fn srgb_to_linear(v: u8) -> f32 {
     }
 }
 
-fn linear_to_srgb(v: f32) -> u8 {
+pub(crate) fn linear_to_srgb(v: f32) -> u8 {
     let v = v.clamp(0.0, 1.0);
     let x = if v <= 0.003_130_8 {
         12.92 * v
@@ -1519,9 +2621,309 @@ pub(crate) fn splitmix64(mut value: u64) -> u64 {
     value ^ (value >> 31)
 }
 
+// ---------------------------------------------------------------------------
+// Stylise effects (Picasa tabs 4 and 5): Infrared Film, Heat Map, Duo-Tone,
+// Pencil Sketch, Neon and Comic Book. Each takes an `amount` in `[0, 1]` that
+// blends the effect over the photo in linear light; zero is an exact no-op and
+// one is the tile. The arguments of Picasa's own filter lines are not decoded,
+// so every look here is a reconstruction from the effect's description.
+// ---------------------------------------------------------------------------
+
+/// A linear pixel with every channel finite; a non-finite pixel reads as black.
+pub(crate) fn finite_rgb(rgb: [f32; 3]) -> [f32; 3] {
+    if rgb.iter().all(|v| v.is_finite()) {
+        rgb
+    } else {
+        [0.0; 3]
+    }
+}
+
+/// The encoded value of a linear channel, clamped to `[0, 1]` first.
+pub(crate) fn enc_unit(v: f32) -> f32 {
+    encode_unit(v.clamp(0.0, 1.0))
+}
+
+/// The encoded luma of a linear pixel in `[0, 1]`: the Rec.709 luminance of the
+/// pixel clamped to `[0, 1]`, then encoded. A non-finite pixel reads as black.
+pub(crate) fn encoded_luma(rgb: [f32; 3]) -> f32 {
+    enc_unit(luminance(finite_rgb(rgb).map(|v| v.clamp(0.0, 1.0))))
+}
+
+/// Infrared Film on one linear pixel: false-colour infrared. Foliage reflects
+/// near infrared, so green is lifted and blue is cut: the encoded mix
+/// `1.3 g + 0.15 r - 0.6 b + 0.1` sets a bright base for greens and a dark one
+/// for sky, with a faint warm cast, blended in by `amount`.
+pub(crate) fn infrared_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
+    let rgb = finite_rgb(rgb);
+    let e = rgb.map(enc_unit);
+    let l = (1.3 * e[1] + 0.15 * e[0] - 0.6 * e[2] + 0.1).clamp(0.0, 1.0);
+    let out = [(l * 1.04).min(1.0), l, l * 0.94].map(decode_unit);
+    lerp3(rgb, out, amount)
+}
+
+/// The thermal gradient of Heat Map: blue, cyan, green, yellow, red, in
+/// encoded colour.
+const HEAT_STOPS: [[f32; 3]; 5] = [
+    [0.0, 0.0, 1.0],
+    [0.0, 1.0, 1.0],
+    [0.0, 1.0, 0.0],
+    [1.0, 1.0, 0.0],
+    [1.0, 0.0, 0.0],
+];
+
+/// Heat Map on one linear pixel: the encoded luma picks a point on the
+/// gradient, cold (dark) to hot (bright).
+pub(crate) fn heat_map_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
+    let rgb = finite_rgb(rgb);
+    let t = encoded_luma(rgb) * 4.0;
+    let i = (t.floor() as usize).min(3);
+    let f = t - i as f32;
+    let (a, b) = (HEAT_STOPS[i], HEAT_STOPS[i + 1]);
+    let out = lerp3(a, b, f).map(decode_unit);
+    lerp3(rgb, out, amount)
+}
+
+/// Duo-Tone's dark colour, `004488`, and light colour, `ffff00`, in encoded
+/// units.
+const DUO_DARK: [f32; 3] = [0.0, 68.0 / 255.0, 136.0 / 255.0];
+const DUO_LIGHT: [f32; 3] = [1.0, 1.0, 0.0];
+
+/// Duo-Tone on one linear pixel: the encoded luma blends from the dark colour
+/// to the light colour.
+pub(crate) fn duo_tone_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
+    let rgb = finite_rgb(rgb);
+    let out = lerp3(DUO_DARK, DUO_LIGHT, encoded_luma(rgb)).map(decode_unit);
+    lerp3(rgb, out, amount)
+}
+
+/// Infrared Film on RGBA8 bytes. Pixel-local; zero `amount` is an exact no-op.
+pub fn infrared(buf: &mut [u8], amount: f32) {
+    if amount == 0.0 {
+        return;
+    }
+    map_linear_rgb(buf, |rgb| infrared_rgb(rgb, amount));
+}
+
+/// Heat Map on RGBA8 bytes. Pixel-local; zero `amount` is an exact no-op.
+pub fn heat_map(buf: &mut [u8], amount: f32) {
+    if amount == 0.0 {
+        return;
+    }
+    map_linear_rgb(buf, |rgb| heat_map_rgb(rgb, amount));
+}
+
+/// Duo-Tone on RGBA8 bytes. Pixel-local; zero `amount` is an exact no-op.
+pub fn duo_tone(buf: &mut [u8], amount: f32) {
+    if amount == 0.0 {
+        return;
+    }
+    map_linear_rgb(buf, |rgb| duo_tone_rgb(rgb, amount));
+}
+
+/// Box radius, in pixels, of the blur Pencil Sketch dodges by on a `width` by
+/// `height` frame: 2 on a small frame, growing with the long side.
+pub fn sketch_radius(width: u32, height: u32) -> u32 {
+    ((0.004 * f64::from(width.max(height))).round() as u32).max(2)
+}
+
+/// The Pencil Sketch plane value of a linear pixel: the inverted encoded luma.
+pub(crate) fn sketch_inverse(rgb: [f32; 3]) -> f32 {
+    1.0 - encoded_luma(rgb)
+}
+
+/// Pencil Sketch on one linear pixel: the colour dodge of the encoded luma `g`
+/// by the blurred inverse `b`, `g / (1 - b)` capped at 1, written to all three
+/// channels and blended in by `amount`. A flat area dodges to white; an edge
+/// keeps a dark line.
+pub(crate) fn sketch_rgb(rgb: [f32; 3], blurred_inverse: f32, amount: f32) -> [f32; 3] {
+    let rgb = finite_rgb(rgb);
+    let g = encoded_luma(rgb);
+    let den = 1.0 - blurred_inverse.clamp(0.0, 1.0);
+    let v = if den <= 1.0e-4 {
+        1.0
+    } else {
+        (g / den).min(1.0)
+    };
+    lerp3(rgb, [decode_unit(v); 3], amount)
+}
+
+/// The Sobel gradient magnitude at `(x, y)` of the encoded luma plane
+/// `luma`, `width` by `height`, edges clamped. Shared by the byte, float and
+/// tiled kernels through [`sobel_window`].
+fn sobel_at(luma: &[f32], width: usize, height: usize, x: usize, y: usize) -> f32 {
+    let mut win = [[0.0f32; 3]; 3];
+    for (dy, row) in win.iter_mut().enumerate() {
+        for (dx, v) in row.iter_mut().enumerate() {
+            let sx = (x as isize + dx as isize - 1).clamp(0, width as isize - 1) as usize;
+            let sy = (y as isize + dy as isize - 1).clamp(0, height as isize - 1) as usize;
+            *v = luma[sy * width + sx];
+        }
+    }
+    sobel_window(win)
+}
+
+/// The Sobel gradient magnitude of a 3 by 3 window of encoded luma, rows top
+/// to bottom. A step of `s` between two flat areas reads `4 s` on the pixel
+/// beside it.
+pub(crate) fn sobel_window(w: [[f32; 3]; 3]) -> f32 {
+    let gx = (w[0][2] + 2.0 * w[1][2] + w[2][2]) - (w[0][0] + 2.0 * w[1][0] + w[2][0]);
+    let gy = (w[2][0] + 2.0 * w[2][1] + w[2][2]) - (w[0][0] + 2.0 * w[0][1] + w[0][2]);
+    (gx * gx + gy * gy).sqrt()
+}
+
+/// Neon on one linear pixel given its Sobel magnitude `mag`: glowing red edges
+/// on black, the edge strength `e = min(1, 0.75 mag)` driving red and a white
+/// hot core, blended in by `amount`. A flat area goes black.
+pub(crate) fn neon_rgb(rgb: [f32; 3], mag: f32, amount: f32) -> [f32; 3] {
+    let rgb = finite_rgb(rgb);
+    let e = (mag * 0.75).clamp(0.0, 1.0);
+    let core = e * e * e * 0.35;
+    lerp3(rgb, [e, core, core].map(decode_unit), amount)
+}
+
+/// Levels per channel of the Comic Book posterise.
+pub const COMIC_LEVELS: u8 = 4;
+
+/// Comic Book on one linear pixel given its Sobel magnitude `mag`: the colour
+/// posterised to [`COMIC_LEVELS`] levels, darkened to black along edges by
+/// `smoothstep(0.6, 1.4, mag)`, blended in by `amount`.
+pub(crate) fn comic_rgb(rgb: [f32; 3], mag: f32, amount: f32) -> [f32; 3] {
+    let rgb = finite_rgb(rgb);
+    let ink = 1.0 - smoothstep(0.6, 1.4, mag);
+    let out = posterize_rgb(rgb, COMIC_LEVELS).map(|v| v * ink);
+    lerp3(rgb, out, amount)
+}
+
+/// The linear RGB plane of an RGBA8 buffer.
+pub(crate) fn linear_plane(buf: &[u8]) -> Vec<[f32; 3]> {
+    buf.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|px| {
+            [
+                srgb_to_linear(px[0]),
+                srgb_to_linear(px[1]),
+                srgb_to_linear(px[2]),
+            ]
+        })
+        .collect()
+}
+
+/// The Sobel magnitude of every pixel of a linear RGB plane.
+pub(crate) fn sobel_field(plane: &[[f32; 3]], width: usize, height: usize) -> Vec<f32> {
+    let luma: Vec<f32> = plane.iter().map(|&p| encoded_luma(p)).collect();
+    let mut out = Vec::with_capacity(luma.len());
+    for y in 0..height {
+        for x in 0..width {
+            out.push(sobel_at(&luma, width, height, x, y));
+        }
+    }
+    out
+}
+
+/// The blurred inverted-luma plane Pencil Sketch dodges by: three box passes at
+/// [`sketch_radius`].
+pub(crate) fn sketch_blur(plane: &[[f32; 3]], width: usize, height: usize) -> Vec<[f32; 3]> {
+    let mut inv: Vec<[f32; 3]> = plane.iter().map(|&p| [sketch_inverse(p); 3]).collect();
+    let mut scratch = vec![[0.0f32; 3]; width * height];
+    let r = sketch_radius(width as u32, height as u32) as usize;
+    for _ in 0..3 {
+        box_blur(&mut inv, width, height, r, &mut scratch);
+    }
+    inv
+}
+
+/// Whether `buf` is a non-empty `width` by `height` RGBA8 buffer.
+pub(crate) fn stylise_buf_ok(buf: &[u8], width: u32, height: u32) -> bool {
+    width != 0 && height != 0 && buf.len() == width as usize * height as usize * 4
+}
+
+/// Pencil Sketch on RGBA8 bytes: a neighbourhood op that reads the blurred
+/// inverse across rows, so a whole-buffer pass, never banded. Zero `amount` is
+/// an exact no-op.
+pub fn pencil_sketch(buf: &mut [u8], width: u32, height: u32, amount: f32) {
+    if amount == 0.0 || !stylise_buf_ok(buf, width, height) {
+        return;
+    }
+    let (w, h) = (width as usize, height as usize);
+    let plane = linear_plane(buf);
+    let blurred = sketch_blur(&plane, w, h);
+    for ((px, p), b) in buf
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(&plane)
+        .zip(&blurred)
+    {
+        let out = sketch_rgb(*p, b[0], amount);
+        for c in 0..3 {
+            px[c] = linear_to_srgb(out[c]);
+        }
+    }
+}
+
+/// Neon on RGBA8 bytes: a one-pixel neighbourhood op, a whole-buffer pass,
+/// never banded. Zero `amount` is an exact no-op.
+pub fn neon(buf: &mut [u8], width: u32, height: u32, amount: f32) {
+    if amount == 0.0 || !stylise_buf_ok(buf, width, height) {
+        return;
+    }
+    let plane = linear_plane(buf);
+    let field = sobel_field(&plane, width as usize, height as usize);
+    for ((px, p), m) in buf
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(&plane)
+        .zip(&field)
+    {
+        let out = neon_rgb(*p, *m, amount);
+        for c in 0..3 {
+            px[c] = linear_to_srgb(out[c]);
+        }
+    }
+}
+
+/// Comic Book on RGBA8 bytes: a one-pixel neighbourhood op, a whole-buffer
+/// pass, never banded. Zero `amount` is an exact no-op.
+pub fn comic_book(buf: &mut [u8], width: u32, height: u32, amount: f32) {
+    if amount == 0.0 || !stylise_buf_ok(buf, width, height) {
+        return;
+    }
+    let plane = linear_plane(buf);
+    let field = sobel_field(&plane, width as usize, height as usize);
+    for ((px, p), m) in buf
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(&plane)
+        .zip(&field)
+    {
+        let out = comic_rgb(*p, *m, amount);
+        for c in 0..3 {
+            px[c] = linear_to_srgb(out[c]);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fill_light_parity_is_monotonic_at_full_amount() {
+        // Sweep linear luminance 0..=1 on a grey ramp at the top of the slider:
+        // a brighter input never comes out darker.
+        let steps = 4096;
+        let mut last = -1.0f32;
+        for i in 0..=steps {
+            let y = i as f32 / steps as f32;
+            let out = fill_light_parity_rgb([y; 3], 1.0)[0];
+            assert!(out >= last, "y {y}: {out} fell below {last}");
+            last = out;
+        }
+        assert!((last - 1.0).abs() < 1e-4, "white stays white: {last}");
+    }
 
     /// Float colour transforms are asserted within one RGBA8 code value. The
     /// tolerance covers the final f32 transfer-function rounding only; alpha
@@ -2087,5 +3489,105 @@ mod tests {
         assert!(ratio([220, 170, 140]) < RED_EYE_RATIO_LO - 1.0);
         assert!(ratio([230, 150, 120]) < RED_EYE_RATIO_LO - 1.0);
         assert!(ratio([200, 30, 30]) > RED_EYE_RATIO_HI * 2.0);
+    }
+
+    const SKIN: [u8; 4] = [220, 170, 140, 255];
+    const PUPIL: [u8; 4] = [200, 30, 30, 255];
+
+    fn skin(w: u32, h: u32) -> Vec<u8> {
+        SKIN.iter()
+            .copied()
+            .cycle()
+            .take((w * h * 4) as usize)
+            .collect()
+    }
+
+    fn paint(buf: &mut [u8], w: u32, cx: f32, cy: f32, r: f32, c: [u8; 4]) {
+        for (i, px) in buf.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = ((i as u32 % w) as f32 + 0.5, (i as u32 / w) as f32 + 0.5);
+            if (x - cx).hypot(y - cy) <= r {
+                px.copy_from_slice(&c);
+            }
+        }
+    }
+
+    #[test]
+    fn detect_red_eyes_finds_two_discs_and_the_fix_changes_only_them() {
+        let (w, h) = (640u32, 480u32);
+        let discs = [(160.0f32, 200.0f32), (480.0, 210.0)];
+        let mut img = skin(w, h);
+        for (cx, cy) in discs {
+            paint(&mut img, w, cx, cy, 6.0, PUPIL);
+        }
+        let regions = detect_red_eyes(&img, w, h);
+        assert_eq!(regions.len(), 2, "{regions:?}");
+        for (region, (cx, cy)) in regions.iter().zip(discs) {
+            let (rx, ry) = (
+                (region[0] + region[2] / 2.0) * w as f32,
+                (region[1] + region[3] / 2.0) * h as f32,
+            );
+            assert!(
+                (rx - cx).abs() <= 2.0 && (ry - cy).abs() <= 2.0,
+                "{region:?} vs {cx},{cy}"
+            );
+        }
+        let mut fixed = img.clone();
+        red_eye(&mut fixed, w, Band::whole(h), 1.0, &regions);
+        for (i, (a, b)) in img
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(fixed.as_chunks::<4>().0)
+            .enumerate()
+        {
+            let (x, y) = ((i as u32 % w) as f32 + 0.5, (i as u32 / w) as f32 + 0.5);
+            let inside = discs.iter().any(|(cx, cy)| (x - cx).hypot(y - cy) <= 6.0);
+            if inside {
+                let lin = |v: u8| srgb_to_linear(v);
+                assert!(
+                    lin(b[0]) < 2.0 * lin(b[1]).max(lin(b[2])),
+                    "disc pixel {i} still red: {b:?}"
+                );
+            } else {
+                assert_eq!(a, b, "pixel {i} outside the discs changed");
+            }
+        }
+    }
+
+    #[test]
+    fn detect_red_eyes_finds_nothing_in_a_red_free_image() {
+        let mut img = skin(640, 480);
+        paint(&mut img, 640, 300.0, 200.0, 7.0, [40, 40, 40, 255]);
+        paint(&mut img, 640, 100.0, 100.0, 6.0, [230, 150, 120, 255]);
+        assert!(detect_red_eyes(&img, 640, 480).is_empty());
+        assert!(detect_red_eyes(&img, 640, 479).is_empty(), "bad length");
+    }
+
+    #[test]
+    fn detect_red_eyes_ignores_large_red_objects_and_elongated_ones() {
+        let (w, h) = (640u32, 480u32);
+        // A red square covering 30 percent of the image.
+        let side = ((w * h) as f32 * 0.3).sqrt() as u32;
+        let mut img = skin(w, h);
+        for y in 50..50 + side {
+            for x in 50..50 + side {
+                let i = ((y * w + x) * 4) as usize;
+                img[i..i + 4].copy_from_slice(&PUPIL);
+            }
+        }
+        assert!(detect_red_eyes(&img, w, h).is_empty());
+        // A thin red bar of eye size is not round.
+        let mut bar = skin(w, h);
+        for y in 200..206 {
+            for x in 300..330 {
+                let i = ((y * w + x) * 4) as usize;
+                bar[i..i + 4].copy_from_slice(&PUPIL);
+            }
+        }
+        assert!(detect_red_eyes(&bar, w, h).is_empty());
+        // A pupil-sized dot beside a big red object is not isolated.
+        let mut near = img.clone();
+        paint(&mut near, w, 50.0 + side as f32 + 10.0, 100.0, 5.0, PUPIL);
+        assert!(detect_red_eyes(&near, w, h).is_empty());
     }
 }

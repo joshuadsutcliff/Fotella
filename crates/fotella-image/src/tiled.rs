@@ -34,10 +34,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use fotella_core::{MemoryGovernor, MemoryKind, MemoryLease};
 
-use crate::float::geometry::{straighten_size, QuarterTurn};
+use crate::float::geometry::{straighten_size_with, straighten_zoom, QuarterTurn};
 use crate::linear::{LinearImage, LinearImageError};
 use crate::ops::{
-    lerp3, luminance, smoothstep, splitmix64, srgb_to_linear, TextLayer, RETOUCH_MIN_FEATHER,
+    lerp3, luminance, retouch_adapt_offset, retouch_ring_width, smoothstep, splitmix64,
+    srgb_to_linear, TextLayer, RETOUCH_MIN_FEATHER,
 };
 
 /// Default interior tile edge in pixels. A 2560 x 2560 RGBA `f32` tile is
@@ -313,6 +314,58 @@ pub mod schedule {
         ((e + 2) * (e + 2) + e * e) * PIXEL_BYTES + e * (e + 2) * 24
     }
 
+    /// Scratch of [`super::pixelate_tiled`] at `halo` (the block side): a
+    /// padded tile and a source tile.
+    pub fn pixelate_scratch_bytes(edge: u32, halo: u32) -> u64 {
+        let (e, p) = (u64::from(edge), u64::from(edge) + 2 * u64::from(halo));
+        (p * p + e * e) * PIXEL_BYTES
+    }
+
+    /// A Sobel style pass (Neon, Comic Book) over a spilled frame: a one-pixel
+    /// padded tile and a source tile, plus the output tile.
+    pub fn sobel_style(edge: u32, amount: f32) -> u64 {
+        if amount == 0.0 {
+            return copy(edge);
+        }
+        pixelate_scratch_bytes(edge, 1) + tile_bytes(edge)
+    }
+
+    /// A blurred-blend look (Soften, Orton, HDR, Holga) with a box blur of
+    /// `radius`: the blurred frame, a sharp tile and the in-place scratch, as
+    /// for soft focus; `prepared` when the blur reads a prepared copy of the frame.
+    pub fn blur_look(edge: u32, amount: f32, radius: u32, prepared: bool) -> u64 {
+        if amount == 0.0 {
+            return copy(edge);
+        }
+        let blur = box_blur_three_pass(edge, radius);
+        if prepared {
+            // As for glow: the prepared frame stays leased through the blur.
+            (tile_bytes(edge) + blur).max(3 * tile_bytes(edge))
+        } else {
+            blur.max(3 * tile_bytes(edge))
+        }
+    }
+
+    /// Focal Zoom on a `width` by `height` frame: a padded tile at the zoom
+    /// reach and a source tile, plus the output tile.
+    pub fn focal_zoom(edge: u32, amount: f32, width: u32, height: u32) -> u64 {
+        if amount == 0.0 {
+            return copy(edge);
+        }
+        pixelate_scratch_bytes(edge, crate::looks::zoom_reach(width, height, amount))
+            + tile_bytes(edge)
+    }
+
+    /// Pencil Sketch on a `width` by `height` frame: the inverse plane stays
+    /// leased while the three box passes run over it, as for glow.
+    pub fn pencil_sketch(edge: u32, amount: f32, width: u32, height: u32) -> u64 {
+        if amount == 0.0 {
+            return copy(edge);
+        }
+        let blur = box_blur_three_pass(edge, crate::ops::sketch_radius(width, height));
+        (tile_bytes(edge) + blur).max(3 * tile_bytes(edge))
+    }
+
     /// Scratch of one [`super::box_blur_one_pass_tiled`] pass of `radius`: a
     /// padded tile, a source tile and `edge * (edge + 2 * radius)` `[f32; 3]`
     /// horizontal sums.
@@ -341,6 +394,28 @@ pub mod schedule {
     pub fn glow_radius(radius: f32, width: u32, height: u32) -> u32 {
         let pixels = (1.0 + 24.0 * radius as f64) * width.max(height) as f64 / 1024.0;
         (pixels.round() as u32).max(1)
+    }
+
+    /// Pixelate at `fraction` of the long side of a `width` by `height` frame.
+    pub fn pixelate(edge: u32, fraction: f32, width: u32, height: u32) -> u64 {
+        let block = crate::ops::pixelate_block(fraction, width, height);
+        if fraction == 0.0 || block <= 1 {
+            return copy(edge);
+        }
+        pixelate_scratch_bytes(edge, block) + tile_bytes(edge)
+    }
+
+    /// Scratch of [`super::frame_resample_tiled`]: a source tile and a square
+    /// window of `window_side` source pixels.
+    pub fn frame_scratch_bytes(edge: u32, window_side: u32) -> u64 {
+        let (e, s) = (u64::from(edge), u64::from(window_side));
+        (e * e + s * s) * PIXEL_BYTES
+    }
+
+    /// A frame effect that rescales the photo: the scratch above plus the new
+    /// frame's output tile.
+    pub fn frame_resample(edge: u32, window_side: u32) -> u64 {
+        frame_scratch_bytes(edge, window_side) + tile_bytes(edge)
     }
 
     /// A pass that writes a new frame with no scratch (a zero-amount copy).
@@ -1560,6 +1635,66 @@ pub fn rotate_tiled(
     )
 }
 
+/// Mirror a [`TiledImage`] horizontally (`h`) and/or vertically (`v`),
+/// streaming tile by tile. Each destination tile intersects at most four
+/// source tiles, which are read once each. The size is kept.
+pub fn flip_tiled(
+    frame: &TiledImage,
+    h: bool,
+    v: bool,
+    governor: &MemoryGovernor,
+) -> Result<TiledImage, TiledImageError> {
+    let (w, ht) = (frame.width as usize, frame.height as usize);
+    let edge = frame.edge as usize;
+    let scratch_bytes = ((edge * edge) as u64) * PIXEL_BYTES;
+    let _scratch_lease = governor.try_acquire(MemoryKind::CpuScratch, scratch_bytes)?;
+    let mut src_tile = vec![[0.0f32; 4]; edge * edge];
+
+    TiledImage::from_fn(
+        frame.width,
+        frame.height,
+        frame.edge,
+        frame.halo,
+        frame.is_spilled(),
+        governor,
+        |tx, ty, interior_w, interior_h, dst_tile| {
+            let dx0 = tx as usize * edge;
+            let dy0 = ty as usize * edge;
+            let dx1 = dx0 + interior_w - 1;
+            let dy1 = dy0 + interior_h - 1;
+            let (sx_min, sx_max) = if h {
+                (w - 1 - dx1, w - 1 - dx0)
+            } else {
+                (dx0, dx1)
+            };
+            let (sy_min, sy_max) = if v {
+                (ht - 1 - dy1, ht - 1 - dy0)
+            } else {
+                (dy0, dy1)
+            };
+            for sty in (sy_min / edge)..=(sy_max / edge) {
+                let sy_lo = (sty * edge).max(sy_min);
+                let sy_hi = ((sty + 1) * edge - 1).min(sy_max);
+                for stx in (sx_min / edge)..=(sx_max / edge) {
+                    let sx_lo = (stx * edge).max(sx_min);
+                    let sx_hi = ((stx + 1) * edge - 1).min(sx_max);
+                    frame.read_tile(stx as u32, sty as u32, &mut src_tile)?;
+                    for sy in sy_lo..=sy_hi {
+                        let s_row_base = (sy % edge) * edge;
+                        let dy = if v { ht - 1 - sy } else { sy };
+                        for sx in sx_lo..=sx_hi {
+                            let dx = if h { w - 1 - sx } else { sx };
+                            dst_tile[(dy - dy0) * edge + (dx - dx0)] =
+                                src_tile[s_row_base + (sx % edge)];
+                        }
+                    }
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
 /// Crop a [`TiledImage`] to the `w` by `h` window at `(x0, y0)`, streaming tile
 /// by tile and reading each intersecting source tile once per destination tile.
 pub fn crop_tiled(
@@ -1648,6 +1783,17 @@ pub fn straighten_tiled(
     deg: f32,
     governor: &MemoryGovernor,
 ) -> Result<TiledImage, TiledImageError> {
+    straighten_tiled_with(frame, deg, false, governor)
+}
+
+/// [`straighten_tiled`], or with `parity` the size-keeping zoom-to-fill
+/// straighten matching [`crate::float::geometry::straighten_with`].
+pub fn straighten_tiled_with(
+    frame: &TiledImage,
+    deg: f32,
+    parity: bool,
+    governor: &MemoryGovernor,
+) -> Result<TiledImage, TiledImageError> {
     if !deg.is_finite() {
         return Err(TiledImageError::Linear(
             LinearImageError::NonFiniteParameter {
@@ -1670,7 +1816,12 @@ pub fn straighten_tiled(
     let theta = (deg as f64).to_radians();
     let (sin, cos) = theta.sin_cos();
     let (w, h) = (frame.width, frame.height);
-    let (nw, nh) = straighten_size(w, h, deg);
+    let (nw, nh) = straighten_size_with(w, h, deg, parity);
+    let zoom = if parity {
+        straighten_zoom(w, h, deg)
+    } else {
+        1.0
+    };
     let (wu, hu) = (w as usize, h as usize);
     let (src_cx, src_cy) = (w as f64 / 2.0, h as f64 / 2.0);
     let (dst_cx, dst_cy) = (nw as f64 / 2.0, nh as f64 / 2.0);
@@ -1719,8 +1870,8 @@ pub fn straighten_tiled(
             for (cx, cy) in corners {
                 let rx = cx - dst_cx;
                 let ry = cy - dst_cy;
-                let sx = rx * cos + ry * sin + src_cx - 0.5;
-                let sy = -rx * sin + ry * cos + src_cy - 0.5;
+                let sx = (rx * cos + ry * sin) / zoom + src_cx - 0.5;
+                let sy = (-rx * sin + ry * cos) / zoom + src_cy - 0.5;
                 sx_min_f = sx_min_f.min(sx);
                 sx_max_f = sx_max_f.max(sx);
                 sy_min_f = sy_min_f.min(sy);
@@ -1780,8 +1931,16 @@ pub fn straighten_tiled(
                         for ldx in 0..interior_w {
                             let x = dx0 + ldx;
                             let rx = x as f64 + 0.5 - dst_cx;
-                            let sx = rx * cos + ry * sin + src_cx - 0.5;
-                            let sy = -rx * sin + ry * cos + src_cy - 0.5;
+                            let sx = (rx * cos + ry * sin) / zoom + src_cx - 0.5;
+                            let sy = (-rx * sin + ry * cos) / zoom + src_cy - 0.5;
+                            let (sx, sy) = if parity {
+                                (
+                                    sx.clamp(0.0, (wu - 1) as f64),
+                                    sy.clamp(0.0, (hu - 1) as f64),
+                                )
+                            } else {
+                                (sx, sy)
+                            };
                             if sx < 0.0 || sy < 0.0 || sx > (wu - 1) as f64 || sy > (hu - 1) as f64
                             {
                                 continue;
@@ -2239,6 +2398,268 @@ pub fn graduated_tint_tiled(
     })
 }
 
+/// Tiled [`crate::float::effects::vignette`]: the mask reads the pixel's
+/// position in the whole frame, so tile boundaries change nothing.
+pub fn vignette_tiled(
+    frame: &mut TiledImage,
+    amount: f32,
+    size: f32,
+    color: [u8; 3],
+    governor: &MemoryGovernor,
+) -> Result<(), TiledImageError> {
+    for (name, value) in [("amount", amount), ("size", size)] {
+        if !value.is_finite() {
+            return Err(TiledImageError::Linear(
+                LinearImageError::NonFiniteParameter { name, value },
+            ));
+        }
+    }
+    if amount == 0.0 {
+        return Ok(());
+    }
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    let target = color.map(|c| f32::from(c) / 255.0);
+    let edge = frame.edge as usize;
+    frame.map_tiles_in_place(governor, |tx, ty, interior_w, interior_h, tile| {
+        let x0 = tx as usize * edge;
+        let y0 = ty as usize * edge;
+        for row in 0..interior_h {
+            let row_base = row * edge;
+            for col in 0..interior_w {
+                let wgt = crate::ops::vignette_weight(x0 + col, y0 + row, w, h, amount, size);
+                if wgt == 0.0 {
+                    continue;
+                }
+                crate::float::effects::vignette_pixel(&mut tile[row_base + col], target, wgt);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Tiled [`crate::float::effects::frame`] for a layout that only colours
+/// pixels in place (Border, Cinemascope): the layout reads the pixel's place in
+/// the whole frame, so tile boundaries change nothing.
+pub fn frame_overlay_tiled(
+    frame: &mut TiledImage,
+    layout: &crate::ops::FrameLayout,
+    governor: &MemoryGovernor,
+) -> Result<(), TiledImageError> {
+    if layout.resamples() || layout.size() != (frame.width as usize, frame.height as usize) {
+        return Ok(());
+    }
+    let edge = frame.edge as usize;
+    frame.map_tiles_in_place(governor, |tx, ty, interior_w, interior_h, tile| {
+        let x0 = tx as usize * edge;
+        let y0 = ty as usize * edge;
+        for row in 0..interior_h {
+            for col in 0..interior_w {
+                if let crate::ops::FrameSample::Colour(c) = layout.sample(x0 + col, y0 + row) {
+                    crate::float::effects::frame_colour(&mut tile[row * edge + col], c);
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Tiled [`crate::float::effects::frame`] for a layout that rescales the photo
+/// (Polaroid, Drop Shadow, Museum Matte). Each output tile reads the window
+/// of the source its pixels interpolate from, gathered from the source tiles
+/// it overlaps, and runs the contiguous kernel's own interpolation, so the
+/// result is bit-identical to it. The window is
+/// [`crate::ops::FrameLayout::window_side`] pixels square; the pass leases
+/// [`schedule::frame_scratch_bytes`] for it.
+pub fn frame_resample_tiled(
+    frame: &TiledImage,
+    layout: &crate::ops::FrameLayout,
+    governor: &MemoryGovernor,
+) -> Result<TiledImage, TiledImageError> {
+    use crate::ops::{frame_bilinear, FrameSample};
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    let edge = frame.edge as usize;
+    if !layout.resamples() || layout.size() != (w, h) {
+        return TiledImage::from_fn(
+            frame.width,
+            frame.height,
+            frame.edge,
+            frame.halo,
+            frame.is_spilled(),
+            governor,
+            |tx, ty, _iw, _ih, out_tile| frame.read_tile(tx, ty, out_tile),
+        );
+    }
+    let side = layout.window_side(frame.edge) as usize;
+    let _scratch = governor.try_acquire(
+        MemoryKind::CpuScratch,
+        schedule::frame_scratch_bytes(frame.edge, side as u32),
+    )?;
+    let mut src_tile = vec![[0.0f32; 4]; edge * edge];
+    let mut window = vec![[0.0f32; 4]; side * side];
+    TiledImage::from_fn(
+        frame.width,
+        frame.height,
+        frame.edge,
+        frame.halo,
+        frame.is_spilled(),
+        governor,
+        |tx, ty, interior_w, interior_h, out_tile| {
+            out_tile.fill([0.0; 4]);
+            let (x0, y0) = (tx as usize * edge, ty as usize * edge);
+            // The source rectangle this tile's photo pixels interpolate from.
+            let (mut lx, mut ly, mut hx, mut hy) = (usize::MAX, usize::MAX, 0usize, 0usize);
+            for row in 0..interior_h {
+                for col in 0..interior_w {
+                    if let FrameSample::Photo { x, y } = layout.sample(x0 + col, y0 + row) {
+                        let x = x.clamp(0.0, (w - 1) as f32);
+                        let y = y.clamp(0.0, (h - 1) as f32);
+                        let (fx, fy) = (x.floor() as usize, y.floor() as usize);
+                        lx = lx.min(fx);
+                        ly = ly.min(fy);
+                        hx = hx.max((fx + 1).min(w - 1));
+                        hy = hy.max((fy + 1).min(h - 1));
+                    }
+                }
+            }
+            let has_photo = lx != usize::MAX;
+            let (ww, wh) = if has_photo {
+                (hx - lx + 1, hy - ly + 1)
+            } else {
+                (0, 0)
+            };
+            if ww * wh > side * side {
+                return Err(TiledImageError::Overflow {
+                    context: "frame source window",
+                });
+            }
+            if has_photo {
+                for sty in ly / edge..=hy / edge {
+                    for stx in lx / edge..=hx / edge {
+                        frame.read_tile(stx as u32, sty as u32, &mut src_tile)?;
+                        let (tx0, ty0) = (stx * edge, sty * edge);
+                        for y in ly.max(ty0)..(hy + 1).min(ty0 + edge) {
+                            for x in lx.max(tx0)..(hx + 1).min(tx0 + edge) {
+                                window[(y - ly) * ww + (x - lx)] =
+                                    src_tile[(y - ty0) * edge + (x - tx0)];
+                            }
+                        }
+                    }
+                }
+            }
+            for row in 0..interior_h {
+                for col in 0..interior_w {
+                    let out = &mut out_tile[row * edge + col];
+                    match layout.sample(x0 + col, y0 + row) {
+                        FrameSample::Keep => {}
+                        FrameSample::Colour(c) => crate::float::effects::frame_colour(out, c),
+                        FrameSample::Photo { x, y } => {
+                            let mut fetch = |xx: usize, yy: usize| {
+                                crate::float::effects::frame_encoded(
+                                    window[(yy - ly) * ww + (xx - lx)],
+                                )
+                            };
+                            *out = crate::float::effects::frame_decoded(frame_bilinear(
+                                &mut fetch, x, y, w, h,
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
+/// Tiled [`crate::float::effects::pixelate`]. A cell can start in one tile and
+/// end in the next, so each output tile reads a window padded by `block`
+/// pixels (the cell side) and sums each overlapping cell whole, in the
+/// contiguous kernel's row order, so the result is bit-identical to it. The
+/// caller must have admitted a halo of at least the block side
+/// ([`crate::ops::pixelate_block`]); a block of one pixel, or zero `fraction`,
+/// returns a copy.
+pub fn pixelate_tiled(
+    frame: &TiledImage,
+    fraction: f32,
+    governor: &MemoryGovernor,
+) -> Result<TiledImage, TiledImageError> {
+    if !fraction.is_finite() {
+        return Err(TiledImageError::Linear(
+            LinearImageError::NonFiniteParameter {
+                name: "fraction",
+                value: fraction,
+            },
+        ));
+    }
+    let block = crate::ops::pixelate_block(fraction, frame.width, frame.height) as usize;
+    let edge = frame.edge as usize;
+    if fraction == 0.0 || block <= 1 {
+        return TiledImage::from_fn(
+            frame.width,
+            frame.height,
+            frame.edge,
+            frame.halo,
+            frame.is_spilled(),
+            governor,
+            |tx, ty, _iw, _ih, out_tile| frame.read_tile(tx, ty, out_tile),
+        );
+    }
+    let halo = block as u32;
+    let padded_edge = edge + 2 * block;
+    let scratch_bytes = schedule::pixelate_scratch_bytes(frame.edge, halo);
+    let _scratch_lease = governor.try_acquire(MemoryKind::CpuScratch, scratch_bytes)?;
+    let mut padded = vec![[0.0f32; 4]; padded_edge * padded_edge];
+    let mut tile_scratch = vec![[0.0f32; 4]; edge * edge];
+    let (w, h) = (frame.width as usize, frame.height as usize);
+
+    TiledImage::from_fn(
+        frame.width,
+        frame.height,
+        frame.edge,
+        frame.halo,
+        frame.is_spilled(),
+        governor,
+        |tx, ty, interior_w, interior_h, out_tile| {
+            frame.gather_padded_with_halo(tx, ty, halo, &mut tile_scratch, &mut padded)?;
+            let view = TileView {
+                pixels: &padded,
+                padded_edge,
+                halo: block,
+                interior_w,
+                interior_h,
+            };
+            let (x0, y0) = (tx as usize * edge, ty as usize * edge);
+            // Cells that overlap this tile's interior.
+            let first_by = y0 / block * block;
+            let first_bx = x0 / block * block;
+            for by in (first_by..y0 + interior_h).step_by(block) {
+                let y1 = (by + block).min(h);
+                for bx in (first_bx..x0 + interior_w).step_by(block) {
+                    let x1 = (bx + block).min(w);
+                    let mut sum = [0.0f64; 3];
+                    for y in by..y1 {
+                        for x in bx..x1 {
+                            let p = view.at(x as i64 - x0 as i64, y as i64 - y0 as i64);
+                            for c in 0..3 {
+                                sum[c] += f64::from(p[c]);
+                            }
+                        }
+                    }
+                    let n = ((y1 - by) * (x1 - bx)) as f64;
+                    let out = sum.map(|s| crate::float::finite_or_saturate((s / n) as f32, 0.0));
+                    for y in by.max(y0)..y1.min(y0 + interior_h) {
+                        for x in bx.max(x0)..x1.min(x0 + interior_w) {
+                            let src = view.at(x as i64 - x0 as i64, y as i64 - y0 as i64);
+                            let o = &mut out_tile[(y - y0) * edge + (x - x0)];
+                            *o = [out[0], out[1], out[2], src[3]];
+                        }
+                    }
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
 /// Tiled [`crate::float::effects::film_grain`]: preserves full-image linear pixel
 /// index `i = y * width + x` so grain is bit-identical to the contiguous kernel.
 pub fn film_grain_tiled(
@@ -2386,6 +2807,39 @@ pub fn retouch_patch_tiled(
     opacity: f32,
     governor: &MemoryGovernor,
 ) -> Result<(), TiledImageError> {
+    retouch_patch_tiled_impl(
+        frame, target, source, radius, feather, opacity, governor, false,
+    )
+}
+
+/// Tiled [`crate::float::composite::retouch_patch_adapted`]: the ring mean is
+/// streamed from the tiles around the target, one tile at a time through the
+/// scratch the source freeze already holds.
+pub fn retouch_patch_adapted_tiled(
+    frame: &mut TiledImage,
+    target: [f64; 2],
+    source: [f64; 2],
+    radius: f64,
+    feather: f32,
+    opacity: f32,
+    governor: &MemoryGovernor,
+) -> Result<(), TiledImageError> {
+    retouch_patch_tiled_impl(
+        frame, target, source, radius, feather, opacity, governor, true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn retouch_patch_tiled_impl(
+    frame: &mut TiledImage,
+    target: [f64; 2],
+    source: [f64; 2],
+    radius: f64,
+    feather: f32,
+    opacity: f32,
+    governor: &MemoryGovernor,
+    adapt: bool,
+) -> Result<(), TiledImageError> {
     for (name, value) in [
         ("target_x", target[0]),
         ("target_y", target[1]),
@@ -2486,6 +2940,93 @@ pub fn retouch_patch_tiled(
     };
 
     let (dx, dy) = (source[0] - target[0], source[1] - target[1]);
+    let source_at = |cx: f64, cy: f64| -> Option<([f32; 3], f32)> {
+        let (fx, fy) = (cx + dx - 0.5, cy + dy - 0.5);
+        let (x0_f, y0_f) = (fx.floor(), fy.floor());
+        let (ax, ay) = ((fx - x0_f) as f32, (fy - y0_f) as f32);
+        let (x0, y0) = (x0_f as i64, y0_f as i64);
+        let mut acc = [0.0f32; 4];
+        for (tap_x, tap_y, k) in [
+            (x0, y0, (1.0 - ax) * (1.0 - ay)),
+            (x0 + 1, y0, ax * (1.0 - ay)),
+            (x0, y0 + 1, (1.0 - ax) * ay),
+            (x0 + 1, y0 + 1, ax * ay),
+        ] {
+            if let Some(p) = tap(tap_x, tap_y) {
+                for c in 0..4 {
+                    acc[c] += p[c] * k;
+                }
+            }
+        }
+        let coverage = acc[3];
+        if coverage <= 0.0 {
+            return None;
+        }
+        Some((
+            [acc[0] / coverage, acc[1] / coverage, acc[2] / coverage],
+            coverage,
+        ))
+    };
+
+    let mut offset = [0.0f32; 3];
+    if adapt {
+        let (mut source_sum, mut source_n) = ([0.0f64; 3], 0u64);
+        for y in ty0..=ty1 {
+            for x in tx0..=tx1 {
+                let (cx, cy) = (x as f64 + 0.5, y as f64 + 0.5);
+                if (cx - target[0]).hypot(cy - target[1]) >= radius {
+                    continue;
+                }
+                if let Some((src, _)) = source_at(cx, cy) {
+                    for c in 0..3 {
+                        source_sum[c] += src[c] as f64;
+                    }
+                    source_n += 1;
+                }
+            }
+        }
+        // The ring is outside the disc, so this patch never writes it: its
+        // tiles are read before or after the in-place pass alike.
+        let outer = radius + retouch_ring_width(radius);
+        let rx0 = ((target[0] - outer - 0.5).floor() as i64).max(0);
+        let rx1 = ((target[0] + outer - 0.5).ceil() as i64).min(w - 1);
+        let ry0 = ((target[1] - outer - 0.5).floor() as i64).max(0);
+        let ry1 = ((target[1] + outer - 0.5).ceil() as i64).min(h - 1);
+        let (mut ring_sum, mut ring_n) = ([0.0f64; 3], 0u64);
+        if rx0 <= rx1 && ry0 <= ry1 {
+            let scratch_bytes = tile_bytes(frame.edge);
+            let _ring_lease = governor.try_acquire(MemoryKind::CpuScratch, scratch_bytes)?;
+            let mut ring_tile = vec![[0.0f32; 4]; edge * edge];
+            for sty in (ry0 as usize / edge)..=(ry1 as usize / edge) {
+                for stx in (rx0 as usize / edge)..=(rx1 as usize / edge) {
+                    frame.read_tile(stx as u32, sty as u32, &mut ring_tile)?;
+                    let y_lo = (sty * edge).max(ry0 as usize);
+                    let y_hi = ((sty + 1) * edge - 1).min(ry1 as usize);
+                    let x_lo = (stx * edge).max(rx0 as usize);
+                    let x_hi = ((stx + 1) * edge - 1).min(rx1 as usize);
+                    for y in y_lo..=y_hi {
+                        for x in x_lo..=x_hi {
+                            let (cx, cy) = (x as f64 + 0.5, y as f64 + 0.5);
+                            let dist = (cx - target[0]).hypot(cy - target[1]);
+                            if dist < radius || dist >= outer {
+                                continue;
+                            }
+                            let p = ring_tile[(y % edge) * edge + (x % edge)];
+                            if p[3] <= 0.0 {
+                                continue;
+                            }
+                            for c in 0..3 {
+                                ring_sum[c] += p[c] as f64;
+                            }
+                            ring_n += 1;
+                        }
+                    }
+                }
+            }
+        }
+        offset = retouch_adapt_offset(source_sum, source_n, ring_sum, ring_n);
+    }
+
     frame.map_tiles_in_place(governor, |tx, ty, interior_w, interior_h, tile| {
         let tile_x0 = (tx as usize * edge) as i64;
         let tile_y0 = (ty as usize * edge) as i64;
@@ -2511,28 +3052,14 @@ pub fn retouch_patch_tiled(
                 if weight <= 0.0 {
                     continue;
                 }
-                let (fx, fy) = (cx + dx - 0.5, cy + dy - 0.5);
-                let (x0_f, y0_f) = (fx.floor(), fy.floor());
-                let (ax, ay) = ((fx - x0_f) as f32, (fy - y0_f) as f32);
-                let (x0, y0) = (x0_f as i64, y0_f as i64);
-                let mut acc = [0.0f32; 4];
-                for (tap_x, tap_y, k) in [
-                    (x0, y0, (1.0 - ax) * (1.0 - ay)),
-                    (x0 + 1, y0, ax * (1.0 - ay)),
-                    (x0, y0 + 1, (1.0 - ax) * ay),
-                    (x0 + 1, y0 + 1, ax * ay),
-                ] {
-                    if let Some(p) = tap(tap_x, tap_y) {
-                        for c in 0..4 {
-                            acc[c] += p[c] * k;
-                        }
+                let Some((mut src, coverage)) = source_at(cx, cy) else {
+                    continue;
+                };
+                if adapt {
+                    for c in 0..3 {
+                        src[c] = (src[c] + offset[c]).max(0.0);
                     }
                 }
-                let coverage = acc[3];
-                if coverage <= 0.0 {
-                    continue;
-                }
-                let src = [acc[0] / coverage, acc[1] / coverage, acc[2] / coverage];
                 let mix = weight * coverage.min(1.0);
                 let px = &mut tile[row_base + (x - tile_x0) as usize];
                 let out = lerp3([px[0], px[1], px[2]], src, mix);
@@ -2659,6 +3186,338 @@ pub fn composite_text_tiled(
     })
 }
 
+/// Tiled Neon and Comic Book: a Sobel pass over the encoded luma. Each output
+/// tile reads a window padded by one pixel, edges clamped as the whole-frame
+/// kernel clamps, and calls `style` with the pixel and its gradient magnitude,
+/// so the result is bit-identical to the contiguous kernel. The caller must
+/// have admitted a halo of at least one pixel.
+fn sobel_style_tiled(
+    frame: &TiledImage,
+    governor: &MemoryGovernor,
+    style: impl Fn([f32; 3], f32) -> [f32; 3],
+) -> Result<TiledImage, TiledImageError> {
+    let edge = frame.edge as usize;
+    let halo = 1u32;
+    let padded_edge = edge + 2;
+    let scratch_bytes = schedule::pixelate_scratch_bytes(frame.edge, halo);
+    let _scratch_lease = governor.try_acquire(MemoryKind::CpuScratch, scratch_bytes)?;
+    let mut padded = vec![[0.0f32; 4]; padded_edge * padded_edge];
+    let mut tile_scratch = vec![[0.0f32; 4]; edge * edge];
+    TiledImage::from_fn(
+        frame.width,
+        frame.height,
+        frame.edge,
+        frame.halo,
+        frame.is_spilled(),
+        governor,
+        |tx, ty, interior_w, interior_h, out_tile| {
+            frame.gather_padded_with_halo(tx, ty, halo, &mut tile_scratch, &mut padded)?;
+            let view = TileView {
+                pixels: &padded,
+                padded_edge,
+                halo: 1,
+                interior_w,
+                interior_h,
+            };
+            for row in 0..interior_h {
+                for col in 0..interior_w {
+                    let mut win = [[0.0f32; 3]; 3];
+                    for (dy, wrow) in win.iter_mut().enumerate() {
+                        for (dx, v) in wrow.iter_mut().enumerate() {
+                            let q = view.at(col as i64 + dx as i64 - 1, row as i64 + dy as i64 - 1);
+                            *v = crate::ops::encoded_luma([q[0], q[1], q[2]]);
+                        }
+                    }
+                    let mag = crate::ops::sobel_window(win);
+                    let src = view.at(col as i64, row as i64);
+                    let out = style([src[0], src[1], src[2]], mag);
+                    out_tile[row * edge + col] = [out[0], out[1], out[2], src[3]];
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
+fn copy_tiled(
+    frame: &TiledImage,
+    governor: &MemoryGovernor,
+) -> Result<TiledImage, TiledImageError> {
+    TiledImage::from_fn(
+        frame.width,
+        frame.height,
+        frame.edge,
+        frame.halo,
+        frame.is_spilled(),
+        governor,
+        |tx, ty, _iw, _ih, out_tile| frame.read_tile(tx, ty, out_tile),
+    )
+}
+
+fn check_amount(amount: f32) -> Result<(), TiledImageError> {
+    if amount.is_finite() {
+        Ok(())
+    } else {
+        Err(TiledImageError::Linear(
+            LinearImageError::NonFiniteParameter {
+                name: "amount",
+                value: amount,
+            },
+        ))
+    }
+}
+
+/// Tiled [`crate::float::effects::neon`]. A halo of one pixel is needed;
+/// `amount == 0` returns a copy.
+pub fn neon_tiled(
+    frame: &TiledImage,
+    amount: f32,
+    governor: &MemoryGovernor,
+) -> Result<TiledImage, TiledImageError> {
+    check_amount(amount)?;
+    if amount == 0.0 {
+        return copy_tiled(frame, governor);
+    }
+    sobel_style_tiled(frame, governor, |rgb, mag| {
+        crate::ops::neon_rgb(rgb, mag, amount)
+    })
+}
+
+/// Tiled [`crate::float::effects::comic_book`]. A halo of one pixel is needed;
+/// `amount == 0` returns a copy.
+pub fn comic_book_tiled(
+    frame: &TiledImage,
+    amount: f32,
+    governor: &MemoryGovernor,
+) -> Result<TiledImage, TiledImageError> {
+    check_amount(amount)?;
+    if amount == 0.0 {
+        return copy_tiled(frame, governor);
+    }
+    sobel_style_tiled(frame, governor, |rgb, mag| {
+        crate::ops::comic_rgb(rgb, mag, amount)
+    })
+}
+
+/// Tiled [`crate::float::effects::pencil_sketch`]: the inverted encoded luma
+/// is blurred with three box passes at [`crate::ops::sketch_radius`] and the
+/// photo's tiles are dodged by it. The caller must have admitted a halo of at
+/// least that radius; `amount == 0` returns a copy.
+pub fn pencil_sketch_tiled(
+    frame: &TiledImage,
+    amount: f32,
+    governor: &MemoryGovernor,
+) -> Result<TiledImage, TiledImageError> {
+    check_amount(amount)?;
+    if amount == 0.0 {
+        return copy_tiled(frame, governor);
+    }
+    let edge = frame.edge as usize;
+    let inverse = TiledImage::from_fn(
+        frame.width,
+        frame.height,
+        frame.edge,
+        frame.halo,
+        frame.is_spilled(),
+        governor,
+        |tx, ty, interior_w, interior_h, tile| {
+            frame.read_tile(tx, ty, tile)?;
+            for row in 0..interior_h {
+                let row_base = row * edge;
+                for col in 0..interior_w {
+                    let p = &mut tile[row_base + col];
+                    let i = crate::ops::sketch_inverse([p[0], p[1], p[2]]);
+                    *p = [i, i, i, p[3]];
+                }
+            }
+            Ok(())
+        },
+    )?;
+    let r = crate::ops::sketch_radius(frame.width, frame.height);
+    let mut blurred = box_blur_three_pass_tiled(&inverse, r, governor)?;
+    drop(inverse);
+
+    let scratch_bytes = ((edge * edge) as u64) * PIXEL_BYTES;
+    let _scratch_lease = governor.try_acquire(MemoryKind::CpuScratch, scratch_bytes)?;
+    let mut sharp_tile = vec![[0.0f32; 4]; edge * edge];
+    blurred.map_tiles_in_place(governor, |tx, ty, interior_w, interior_h, blur_tile| {
+        frame.read_tile(tx, ty, &mut sharp_tile)?;
+        for row in 0..interior_h {
+            let row_base = row * edge;
+            for col in 0..interior_w {
+                let p = sharp_tile[row_base + col];
+                let b = blur_tile[row_base + col];
+                let out = crate::ops::sketch_rgb([p[0], p[1], p[2]], b[0], amount);
+                blur_tile[row_base + col] = [out[0], out[1], out[2], p[3]];
+            }
+        }
+        Ok(())
+    })?;
+    Ok(blurred)
+}
+
+/// Tiled [`crate::float::effects::lomo`]: the vignette weight reads the
+/// pixel's place in the whole frame, so tile boundaries change nothing.
+pub fn lomo_tiled(
+    frame: &mut TiledImage,
+    amount: f32,
+    governor: &MemoryGovernor,
+) -> Result<(), TiledImageError> {
+    check_amount(amount)?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    let edge = frame.edge as usize;
+    frame.map_tiles_in_place(governor, |tx, ty, interior_w, interior_h, tile| {
+        let x0 = tx as usize * edge;
+        let y0 = ty as usize * edge;
+        for row in 0..interior_h {
+            let row_base = row * edge;
+            for col in 0..interior_w {
+                let p = &mut tile[row_base + col];
+                let vig = crate::looks::lomo_weight(x0 + col, y0 + row, w, h);
+                let out = crate::looks::lomo_rgb([p[0], p[1], p[2]], vig, amount);
+                p[..3].copy_from_slice(&out);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Tiled [`crate::float::effects::blur_look`]: blurs the frame with three box
+/// passes at [`crate::looks::BlurLook::radius`] and combines the blurred and
+/// sharp tiles. The caller must have admitted a halo of at least that radius;
+/// `amount == 0` returns a copy.
+pub fn blur_look_tiled(
+    frame: &TiledImage,
+    look: crate::looks::BlurLook,
+    amount: f32,
+    governor: &MemoryGovernor,
+) -> Result<TiledImage, TiledImageError> {
+    check_amount(amount)?;
+    if amount == 0.0 {
+        return copy_tiled(frame, governor);
+    }
+    let radius = look.radius(frame.width, frame.height);
+    let edge = frame.edge as usize;
+    let mut blurred = if look.blurs_encoded() {
+        // The blur reads the encoded picture: a prepared copy, blurred, then dropped.
+        let prepared = TiledImage::from_fn(
+            frame.width,
+            frame.height,
+            frame.edge,
+            frame.halo,
+            frame.is_spilled(),
+            governor,
+            |tx, ty, interior_w, interior_h, tile| {
+                frame.read_tile(tx, ty, tile)?;
+                for row in 0..interior_h {
+                    for col in 0..interior_w {
+                        let p = &mut tile[row * edge + col];
+                        let e = look.prepare([p[0], p[1], p[2]]);
+                        p[..3].copy_from_slice(&e);
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        let blurred = box_blur_three_pass_tiled(&prepared, radius, governor)?;
+        drop(prepared);
+        blurred
+    } else {
+        box_blur_three_pass_tiled(frame, radius, governor)?
+    };
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    let scratch_bytes = ((edge * edge) as u64) * PIXEL_BYTES;
+    let _scratch_lease = governor.try_acquire(MemoryKind::CpuScratch, scratch_bytes)?;
+    let mut sharp_tile = vec![[0.0f32; 4]; edge * edge];
+    blurred.map_tiles_in_place(governor, |tx, ty, interior_w, interior_h, blur_tile| {
+        frame.read_tile(tx, ty, &mut sharp_tile)?;
+        let x0 = tx as usize * edge;
+        let y0 = ty as usize * edge;
+        for row in 0..interior_h {
+            let row_base = row * edge;
+            for col in 0..interior_w {
+                let p = sharp_tile[row_base + col];
+                let b = blur_tile[row_base + col];
+                let out = look.pixel(
+                    (x0 + col, y0 + row),
+                    (w, h),
+                    [p[0], p[1], p[2]],
+                    [b[0], b[1], b[2]],
+                    amount,
+                );
+                blur_tile[row_base + col] = [out[0], out[1], out[2], p[3]];
+            }
+        }
+        Ok(())
+    })?;
+    Ok(blurred)
+}
+
+/// Tiled [`crate::float::effects::focal_zoom`]. Each output tile reads a window
+/// padded by [`crate::looks::zoom_reach`], edges clamped as the whole-frame
+/// kernel clamps, so the result is bit-identical to the contiguous kernel. The
+/// caller must have admitted a halo of at least that reach; `amount == 0`
+/// returns a copy.
+pub fn focal_zoom_tiled(
+    frame: &TiledImage,
+    amount: f32,
+    governor: &MemoryGovernor,
+) -> Result<TiledImage, TiledImageError> {
+    check_amount(amount)?;
+    if amount == 0.0 {
+        return copy_tiled(frame, governor);
+    }
+    let edge = frame.edge as usize;
+    let halo = crate::looks::zoom_reach(frame.width, frame.height, amount);
+    let padded_edge = edge + 2 * halo as usize;
+    let scratch_bytes = schedule::pixelate_scratch_bytes(frame.edge, halo);
+    let _scratch_lease = governor.try_acquire(MemoryKind::CpuScratch, scratch_bytes)?;
+    let mut padded = vec![[0.0f32; 4]; padded_edge * padded_edge];
+    let mut tile_scratch = vec![[0.0f32; 4]; edge * edge];
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    TiledImage::from_fn(
+        frame.width,
+        frame.height,
+        frame.edge,
+        frame.halo,
+        frame.is_spilled(),
+        governor,
+        |tx, ty, interior_w, interior_h, out_tile| {
+            frame.gather_padded_with_halo(tx, ty, halo, &mut tile_scratch, &mut padded)?;
+            let view = TileView {
+                pixels: &padded,
+                padded_edge,
+                halo: halo as usize,
+                interior_w,
+                interior_h,
+            };
+            let (x0, y0) = (tx as i64 * edge as i64, ty as i64 * edge as i64);
+            for row in 0..interior_h {
+                for col in 0..interior_w {
+                    let (x, y) = (x0 as usize + col, y0 as usize + row);
+                    let out = crate::looks::zoom_blur_rgb(
+                        |sx, sy| {
+                            let q = view.at(sx as i64 - x0, sy as i64 - y0);
+                            [q[0], q[1], q[2]]
+                        },
+                        x,
+                        y,
+                        w,
+                        h,
+                        amount,
+                    );
+                    let src = view.at(col as i64, row as i64);
+                    out_tile[row * edge + col] = [out[0], out[1], out[2], src[3]];
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2741,6 +3600,41 @@ mod tests {
     }
 
     #[test]
+    fn parity_straighten_tiled_matches_contiguous_and_fills_the_frame() {
+        let gov = governor();
+        let src = synthetic_linear(50, 38);
+        for (edge, halo, spill) in [(16u32, 4u32, true), (16, 4, false), (7, 2, true)] {
+            let tiled = if spill {
+                TiledImage::spill_from_linear(&src, edge, halo, &gov).unwrap()
+            } else {
+                TiledImage::from_linear(&src, edge, halo, &gov).unwrap()
+            };
+            for deg in [6.5f32, -6.5, 33.0] {
+                let want = geometry::straighten_with(&src, deg, true).unwrap();
+                let got = straighten_tiled_with(&tiled, deg, true, &gov)
+                    .unwrap()
+                    .to_linear_diagnostic()
+                    .unwrap();
+                assert_eq!((got.width(), got.height()), (50, 38));
+                assert_linear_close(&got, &want, 1e-6, 1e-5);
+                assert!(
+                    got.pixels().iter().all(|p| p[3] == 1.0),
+                    "edge {edge} deg {deg}: a pixel is not opaque"
+                );
+            }
+            // The non-parity wrapper still grows the canvas.
+            let grown = straighten_tiled(&tiled, 6.5, &gov)
+                .unwrap()
+                .to_linear_diagnostic()
+                .unwrap();
+            assert_eq!(
+                (grown.width(), grown.height()),
+                geometry::straighten_size(50, 38, 6.5)
+            );
+        }
+    }
+
+    #[test]
     fn geometry_and_blur_tiled_match_contiguous() {
         let gov = governor();
         let src = synthetic_linear(50, 38);
@@ -2754,6 +3648,18 @@ mod tests {
                 .unwrap();
             assert_eq!(got, want);
         }
+
+        for (h, v) in [(true, false), (false, true), (true, true)] {
+            let want = geometry::flip(&src, h, v);
+            let got = flip_tiled(&tiled, h, v, &gov)
+                .unwrap()
+                .to_linear_diagnostic()
+                .unwrap();
+            assert_eq!(got, want, "flip h={h} v={v}");
+        }
+        // The contiguous flip moves pixels exactly: the corners swap.
+        let flipped = geometry::flip(&src, true, true);
+        assert_eq!(flipped.pixels()[0], src.pixels()[50 * 38 - 1]);
 
         let want_crop = geometry::crop(&src, 7, 5, 31, 23).unwrap();
         let got_crop = crop_tiled(&tiled, 7, 5, 31, 23, &gov)

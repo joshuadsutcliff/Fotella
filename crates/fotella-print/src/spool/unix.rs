@@ -534,7 +534,11 @@ impl SpoolRunner for CupsRunner {
                     create_temp(&self.temp_dir, "test").map_err(|e| e.to_string())?;
                 write!(file, "{{\n NAME \"jobs\"\n OPERATION Get-Jobs\n GROUP operation-attributes-tag\n ATTR charset attributes-charset utf-8\n ATTR naturalLanguage attributes-natural-language en\n ATTR uri printer-uri $uri\n ATTR name requesting-user-name $user\n ATTR boolean my-jobs true\n ATTR keyword which-jobs {which}\n ATTR keyword requested-attributes job-id,job-name,job-state\n STATUS successful-ok\n}}\n").map_err(|e| e.to_string())?;
                 drop(file);
-                let args = ["-X".into(), uri.clone(), test.0.to_string_lossy().into_owned()];
+                let args = [
+                    "-X".into(),
+                    uri.clone(),
+                    test.0.to_string_lossy().into_owned(),
+                ];
                 let out = self.run("ipptool", &args, until)?;
                 if !out.success {
                     return Err(format!("ipptool failed: {}", out.stderr));

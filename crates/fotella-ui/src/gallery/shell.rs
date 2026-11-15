@@ -28,11 +28,13 @@ use super::{
     date_label, file_name, photos, ContextTarget, Gallery, MenuId, Message, Slot, CELL_DEFAULT,
     CELL_MAX, CELL_MIN, GRID_ID, ROTATE_ONE, SEARCH_ID,
 };
+use super::{BatchCmd, BatchEditMsg, ExportDialogMsg, HtmlDialogMsg};
 use crate::edit::RotateDir;
 use crate::icons::{icon, Glyph};
 use crate::metrics::Metrics;
 use crate::photo_grid::{HeaderStyle, PhotoGrid};
 use crate::theme;
+use fotella_core::{CaptionMode, FolderSort};
 
 /// The selection tray's share of the status bar, per `library-photo-tray.png`.
 const TRAY_SHARE: f32 = 0.3;
@@ -107,6 +109,19 @@ impl Gallery {
                     row![space().width(Length::Fill), list, space().width(m.gutter)]
                 ]
                 .into()
+            } else if menu == MenuId::BatchEdit {
+                // A flyout beside the Picture menu, level with its Batch Edit row.
+                let picture = MENUS
+                    .iter()
+                    .position(|(id, _)| *id == MenuId::Picture)
+                    .unwrap_or(0) as f32
+                    * m.menu_w
+                    + m.gutter;
+                column![
+                    space().height(m.menu_h + m.row_h * 7.0),
+                    row![space().width(picture + m.menu_list_w), list]
+                ]
+                .into()
             } else if let MenuId::Context(_) = menu {
                 // At the pointer, moved in from the window's edges so it fits.
                 let (x, y) = self.context_origin(menu);
@@ -163,8 +178,23 @@ impl Gallery {
         if let Some(r) = &self.rename {
             layers = layers.push(self.rename_panel(r));
         }
+        if let Some(d) = &self.new_folder {
+            layers = layers.push(self.new_folder_panel(d));
+        }
         if let Some(d) = &self.batch_rename {
             layers = layers.push(self.batch_rename_panel(d));
+        }
+        if let Some(d) = &self.export_dialog {
+            layers = layers.push(self.export_dialog_panel(d));
+        }
+        if let Some(d) = &self.html_dialog {
+            layers = layers.push(self.html_dialog_panel(d));
+        }
+        if let Some(d) = &self.poster_dialog {
+            layers = layers.push(self.poster_dialog_panel(d));
+        }
+        if self.batch_edit.ask {
+            layers = layers.push(self.batch_undo_panel());
         }
         if let Some(token) = &self.album_delete {
             layers = layers.push(self.album_delete_panel(token));
@@ -395,31 +425,32 @@ impl Gallery {
                 );
                 if source.supported {
                     for folder in &source.folders {
-                        content = content.push(
-                            row![
-                                text(folder.display().to_string())
-                                    .size(m.text.small)
-                                    .width(Length::Fill),
-                                // One import at a time: the buttons are off
-                                // while one runs, and Cancel is offered.
-                                button(text("Choose Photos...").size(m.text.small))
-                                    .style(theme::raised)
-                                    .on_press_maybe((!snapshot.importing).then(|| {
-                                        Message::Import(super::ImportMsg::Open(folder.clone()))
-                                    })),
-                                button(text("Import All").size(m.text.small))
-                                    .style(theme::raised)
-                                    .on_press_maybe((!snapshot.importing).then(|| {
-                                        Message::LibraryImport(folder.clone(), false)
-                                    })),
-                                button(text("Import All, then offer erase").size(m.text.small))
-                                    .style(theme::raised)
-                                    .on_press_maybe((!snapshot.importing).then(|| {
-                                        Message::LibraryImport(folder.clone(), true)
-                                    })),
-                            ]
-                            .spacing(m.pad),
-                        );
+                        content =
+                            content.push(
+                                row![
+                                    text(folder.display().to_string())
+                                        .size(m.text.small)
+                                        .width(Length::Fill),
+                                    // One import at a time: the buttons are off
+                                    // while one runs, and Cancel is offered.
+                                    button(text("Choose Photos...").size(m.text.small))
+                                        .style(theme::raised)
+                                        .on_press_maybe((!snapshot.importing).then(|| {
+                                            Message::Import(super::ImportMsg::Open(folder.clone()))
+                                        })),
+                                    button(text("Import All").size(m.text.small))
+                                        .style(theme::raised)
+                                        .on_press_maybe((!snapshot.importing).then(|| {
+                                            Message::LibraryImport(folder.clone(), false)
+                                        })),
+                                    button(text("Import All, then offer erase").size(m.text.small))
+                                        .style(theme::raised)
+                                        .on_press_maybe((!snapshot.importing).then(|| {
+                                            Message::LibraryImport(folder.clone(), true)
+                                        })),
+                                ]
+                                .spacing(m.pad),
+                            );
                     }
                 }
             }
@@ -728,8 +759,11 @@ impl Gallery {
         let no_pick = "Select a photo first";
         let editable = self.lightbox.as_ref().is_some_and(|lb| lb.stack.is_ok());
         let export_one = match (in_edit, current) {
-            (true, _) => editable.then_some(Message::Export),
-            (false, Some(_)) => (!self.album_running).then_some(Message::ExportTray),
+            (true, _) => (editable && !self.album_running)
+                .then_some(Message::ExportDialog(ExportDialogMsg::Open)),
+            (false, Some(_)) => {
+                (!self.album_running).then_some(Message::ExportDialog(ExportDialogMsg::Open))
+            }
             (false, None) => None,
         };
         let rotate = |dir| self.rotate_offered().then_some(Message::Rotate(dir));
@@ -756,7 +790,12 @@ impl Gallery {
                 match target {
                     ContextTarget::Thumb(_) => PHOTO_CONTEXT.iter().map(|id| id.map_or(MenuEntry::Sep, cmd)).collect(),
                     ContextTarget::FolderHeader(_) | ContextTarget::RailRow(_) => {
-                        FOLDER_CONTEXT.iter().map(|id| id.map_or(MenuEntry::Sep, folder)).collect()
+                        let mut entries: Vec<MenuEntry> =
+                            FOLDER_CONTEXT.iter().map(|id| id.map_or(MenuEntry::Sep, folder)).collect();
+                        let (label, on, why) = self.hide_folder_offer(Some(f));
+                        entries.push(MenuEntry::Sep);
+                        entries.push(MenuEntry::Item(label, on, why, None));
+                        entries
                     }
                 }
             }
@@ -788,7 +827,16 @@ impl Gallery {
                 sep(),
                 cmd(Cmd::OpenInEditor),
                 sep(),
-                item("Move to New Folder...", None, "Moving photos is not built yet"),
+                {
+                    let refusal = self.move_to_new_folder_refusal();
+                    item(
+                        "Move to New Folder...",
+                        refusal
+                            .is_none()
+                            .then_some(Message::NewFolder(super::new_folder::NewFolderMsg::Open)),
+                        refusal.unwrap_or(""),
+                    )
+                },
                 cmd(Cmd::Rename),
                 sep(),
                 cmd(Cmd::Save),
@@ -797,8 +845,16 @@ impl Gallery {
                     item("Revert", on, why)
                 },
                 sep(),
-                item("Save As...", None, "Use Export Picture to Folder"),
-                item("Save a Copy", None, "Use Export Picture to Folder"),
+                item(
+                    "Save As...",
+                    (in_edit && editable).then_some(Message::SaveAs),
+                    "Open a photo for editing first",
+                ),
+                item(
+                    "Save a Copy",
+                    (in_edit && editable).then_some(Message::SaveCopy),
+                    "Open a photo for editing first",
+                ),
                 item(
                     "Export Picture to Folder...",
                     export_one,
@@ -819,6 +875,14 @@ impl Gallery {
                 cmd(Cmd::DeleteFromDisk),
                 sep(),
                 cmd(Cmd::Print),
+                {
+                    let (_, on, why) = self.command(Cmd::Print);
+                    item(
+                        "Print Contact Sheet...",
+                        on.map(|_| Message::PrintContactSheetOpen),
+                        why,
+                    )
+                },
                 cmd(Cmd::Email),
                 item("Order Prints...", None, NO_WEB),
                 sep(),
@@ -932,26 +996,113 @@ impl Gallery {
                 ),
                 sep(),
                 item(
-                    &format!("{}Thumbnail Caption: File Name", check(self.prefs.captions)),
-                    Some(Message::Captions(!self.prefs.captions)),
+                    &format!("{}Thumbnail Caption: None", check(self.prefs.caption_mode == CaptionMode::None)),
+                    Some(Message::CaptionMode(CaptionMode::None)),
                     "",
                 ),
-                item("Folder View", None, "The flat folder list is the only folder view"),
+                item(
+                    &format!("{}Thumbnail Caption: File Name", check(self.prefs.caption_mode == CaptionMode::Filename)),
+                    Some(Message::CaptionMode(CaptionMode::Filename)),
+                    "",
+                ),
+                item(
+                    &format!("{}Thumbnail Caption: Caption", check(self.prefs.caption_mode == CaptionMode::Caption)),
+                    Some(Message::CaptionMode(CaptionMode::Caption)),
+                    "",
+                ),
+                item(
+                    &format!("{}Thumbnail Caption: Resolution", check(self.prefs.caption_mode == CaptionMode::Resolution)),
+                    Some(Message::CaptionMode(CaptionMode::Resolution)),
+                    "",
+                ),
+                item(
+                    &format!("{}Thumbnail Caption: Tags", check(self.prefs.caption_mode == CaptionMode::Tags)),
+                    Some(Message::CaptionMode(CaptionMode::Tags)),
+                    "",
+                ),
             ],
             MenuId::Folder => vec![
                 item("Add a Description...", None, "Folder descriptions are not stored yet"),
                 sep(),
                 item("Refresh Thumbnails", None, "Thumbnails refresh when a photo's file changes"),
-                item("Sort by", None, "Folders sort by date only"),
-                item("Hide Folder", None, "Hiding folders is not built yet"),
-                item("Locate on Disk", None, "Revealing files is not built yet"),
+                item(
+                    &format!("{}Sort by Library Order", check(self.tree.view.sort == FolderSort::Library)),
+                    Some(Message::Tree(super::TreeMsg::Sort(FolderSort::Library))),
+                    "",
+                ),
+                {
+                    let sort = self.tree.view.sort;
+                    item(
+                        &format!("{}Sort by Creation Date", check(sort == FolderSort::CreationDate)),
+                        Some(Message::Tree(super::TreeMsg::Sort(FolderSort::CreationDate))),
+                        "",
+                    )
+                },
+                {
+                    let sort = self.tree.view.sort;
+                    item(
+                        &format!("{}Sort by Recent Changes", check(sort == FolderSort::RecentChanges)),
+                        Some(Message::Tree(super::TreeMsg::Sort(FolderSort::RecentChanges))),
+                        "",
+                    )
+                },
+                {
+                    let sort = self.tree.view.sort;
+                    item(
+                        &format!("{}Sort by Size", check(sort == FolderSort::Size)),
+                        Some(Message::Tree(super::TreeMsg::Sort(FolderSort::Size))),
+                        "",
+                    )
+                },
+                {
+                    let sort = self.tree.view.sort;
+                    item(
+                        &format!("{}Sort by Name", check(sort == FolderSort::Name)),
+                        Some(Message::Tree(super::TreeMsg::Sort(FolderSort::Name))),
+                        "",
+                    )
+                },
+                item(
+                    &format!("{}Reverse Sort", check(self.tree.view.reverse)),
+                    Some(Message::Tree(super::TreeMsg::Reverse(!self.tree.view.reverse))),
+                    "",
+                ),
+                item(
+                    &format!("{}Simplified Tree View", check(self.tree.view.simplified)),
+                    Some(Message::Tree(super::TreeMsg::Simplified(!self.tree.view.simplified))),
+                    "",
+                ),
+                {
+                    let (label, on, why) = self.hide_folder_offer(self.menu_folder());
+                    item(&label, on, why)
+                },
+                {
+                    // The folder picked in the rail, else the focused photo's.
+                    let folder = self.folder.or_else(|| current.map(|i| self.folder_of[i]));
+                    match folder {
+                        Some(f) => {
+                            let (label, on, why) = self.folder_command(Cmd::LocateOnDisk, f);
+                            MenuEntry::Item(label, on, why, None)
+                        }
+                        None => item("Locate on Disk", None, "Pick a folder first"),
+                    }
+                },
                 sep(),
                 item("Remove from Library", None, "fotella shows the folder it was opened on"),
                 item("Move Folder...", None, "Moving folders is not built yet"),
                 item("Delete Folder", None, "Deleting folders is not built yet"),
                 sep(),
                 item("Upload to Web Albums...", None, NO_WEB),
-                item("Export as HTML Page...", None, "No HTML export yet"),
+                item(
+                    "Export as HTML Page...",
+                    self.html_export_offered()
+                        .then_some(Message::HtmlDialog(HtmlDialogMsg::Open)),
+                    if self.album_running {
+                        "An export is running"
+                    } else {
+                        "No photos to export"
+                    },
+                ),
             ],
             MenuId::Picture => vec![
                 item(
@@ -962,8 +1113,24 @@ impl Gallery {
                 sep(),
                 item("Rotate Clockwise", rotate(RotateDir::Right), rotate_why),
                 item("Rotate Counter-Clockwise", rotate(RotateDir::Left), rotate_why),
+                cmd(Cmd::FlipHorizontal),
+                cmd(Cmd::FlipVertical),
                 sep(),
-                item("Batch Edit", None, "No batch editor yet"),
+                item(
+                    "Batch Edit",
+                    self.batch_edit_offer()
+                        .is_ok()
+                        .then_some(Message::Menu(Some(MenuId::BatchEdit))),
+                    self.batch_edit_offer().err().unwrap_or(""),
+                ),
+                item(
+                    "Auto Red Eye",
+                    self.lightbox
+                        .as_ref()
+                        .is_some_and(|lb| lb.base.is_some() && lb.final_frame_editable())
+                        .then_some(Message::AutoRedEye),
+                    if in_edit { "This photo cannot take red-eye edits" } else { "Open the photo first" },
+                ),
                 item(
                     "Batch Rename...",
                     (!in_edit && !self.targets().is_empty())
@@ -986,6 +1153,47 @@ impl Gallery {
                     no_pick,
                 ),
             ],
+            MenuId::BatchEdit => {
+                let why = self.batch_edit_offer().err().unwrap_or("");
+                let on = self.batch_edit_offer().is_ok();
+                let run = |label: &str, cmd: BatchCmd| {
+                    item(
+                        label,
+                        on.then_some(Message::BatchEdit(BatchEditMsg::Run(cmd))),
+                        why,
+                    )
+                };
+                vec![
+                    run("Rotate Clockwise", BatchCmd::RotateCw),
+                    run("Rotate Counter-Clockwise", BatchCmd::RotateCcw),
+                    sep(),
+                    run("Auto Contrast", BatchCmd::AutoContrast),
+                    run("Auto Color", BatchCmd::AutoColor),
+                    run("I'm Feeling Lucky", BatchCmd::Lucky),
+                    sep(),
+                    run("Sepia", BatchCmd::Effect("Sepia")),
+                    run("Sharpen", BatchCmd::Effect("Sharpen")),
+                    run("Warmify", BatchCmd::Effect("Warmify")),
+                    run("Film Grain", BatchCmd::Effect("Film Grain")),
+                    run("B&W", BatchCmd::Effect("B&W")),
+                    sep(),
+                    run("Auto Red Eye", BatchCmd::AutoRedEye),
+                    item("Show Text", None, "Fotella has no text visibility setting"),
+                    item("Hide Text", None, "Fotella has no text visibility setting"),
+                    sep(),
+                    item(
+                        "Rename...",
+                        on.then_some(Message::BatchRename(super::BatchRenameMsg::Open)),
+                        why,
+                    ),
+                    sep(),
+                    item(
+                        "Undo All Edits...",
+                        on.then_some(Message::BatchEdit(BatchEditMsg::Ask)),
+                        why,
+                    ),
+                ]
+            }
             MenuId::Create => vec![
                 item("Make a Gift CD...", None, "No disc writer yet"),
                 {
@@ -993,8 +1201,14 @@ impl Gallery {
                     item("Picture Collage...", on, why)
                 },
                 item("Movie", None, "No movie maker yet"),
-                item("Make a Poster...", None, "No poster engine yet"),
-                item("Set as Desktop", None, "Setting the desktop is not built yet"),
+                {
+                    let (on, why) = self.poster_offer();
+                    item("Make a Poster...", on, why)
+                },
+                {
+                    let (on, why) = self.desktop_offer();
+                    item("Set as Desktop", on, why)
+                },
                 item("Screensaver", None, "No screensaver yet"),
             ],
             MenuId::Tools => vec![
@@ -1058,8 +1272,11 @@ impl Gallery {
                     "",
                 ),
                 item(
-                    &format!("{}Show File Names Under Thumbnails", check(self.prefs.captions)),
-                    Some(Message::Captions(!self.prefs.captions)),
+                    &format!(
+                        "{}Show File Names Under Thumbnails",
+                        check(self.prefs.caption_mode == CaptionMode::Filename)
+                    ),
+                    Some(Message::Captions(self.prefs.caption_mode != CaptionMode::Filename)),
                     "",
                 ),
                 sep(),
@@ -1298,14 +1515,20 @@ impl Gallery {
             "\u{25be}"
         };
         let mut col = column![header(
-            format!("{arrow} Folders ({})", self.folders.len()),
+            format!(
+                "{arrow} Folders ({})",
+                (0..self.folders.len())
+                    .filter(|&f| self.folder_listed(f))
+                    .count()
+            ),
             Some(Message::Collapse(0))
         )]
         .spacing(0);
         if !self.collapsed[0] && self.tree.on {
             col = self.tree_rail(col);
         } else if !self.collapsed[0] {
-            for (f, folder) in self.folders.iter().enumerate() {
+            for f in self.rail_order() {
+                let folder = &self.folders[f];
                 // The count always shows; only the name is cut to make room.
                 let count = format!(" ({})", self.folder_size(f));
                 let full = format!("{}{count}", folder.name);
@@ -2105,7 +2328,6 @@ pub(super) fn off_slider<'a>(at: f32, width: f32, m: &Metrics) -> Element<'a, Me
     ]
     .into()
 }
-
 
 /// The erase confirmation's question (WI-16 point 5): what goes and what
 /// stays.

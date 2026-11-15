@@ -35,8 +35,7 @@ pub fn rename_no_replace_with(
         #[cfg(target_os = "linux")]
         // SAFETY: both pointers come from live CStrings, NUL-terminated and
         // valid for the duration of the call. -100 is AT_FDCWD.
-        let result =
-            unsafe { renameat2(-100, c_from.as_ptr(), -100, c_to.as_ptr(), 0x0000_0001) };
+        let result = unsafe { renameat2(-100, c_from.as_ptr(), -100, c_to.as_ptr(), 0x0000_0001) };
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let result = {
             return Err(io::Error::new(
@@ -282,7 +281,9 @@ mod tests {
             let mount = dir.join("mnt");
             fs::create_dir_all(&mount).unwrap();
             let made = Command::new("/usr/bin/hdiutil")
-                .args(["create", "-size", "20m", "-fs", "ExFAT", "-volname", "FTEXFAT"])
+                .args([
+                    "create", "-size", "20m", "-fs", "ExFAT", "-volname", "FTEXFAT",
+                ])
                 .arg(&image)
                 .output();
             match made {

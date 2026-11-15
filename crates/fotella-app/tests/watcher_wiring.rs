@@ -151,7 +151,10 @@ impl Lib {
             self.ui.snapshot();
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(self.ui.snapshot().watching, "the snapshot says nothing is watched");
+        assert!(
+            self.ui.snapshot().watching,
+            "the snapshot says nothing is watched"
+        );
         // FSEvents and inotify arm a moment after the call returns.
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -206,13 +209,21 @@ fn watcher_running_app_sees_external_add_rename_delete() {
     let before = lib.ui.watch_stats();
 
     write_photo(&lib.photos, "c.jpg").unwrap();
-    lib.within(SEEN_WITHIN, |s| shown(s) == ["a.jpg", "b.jpg", "c.jpg"], "an add");
+    lib.within(
+        SEEN_WITHIN,
+        |s| shown(s) == ["a.jpg", "b.jpg", "c.jpg"],
+        "an add",
+    );
 
     let c = lib.photos.join("c.jpg");
     let d = lib.photos.join("d.jpg");
     let id = lib.row_id(&c).expect("the added photo has a row");
     std::fs::rename(&c, &d).unwrap();
-    lib.within(SEEN_WITHIN, |s| shown(s) == ["a.jpg", "b.jpg", "d.jpg"], "a rename");
+    lib.within(
+        SEEN_WITHIN,
+        |s| shown(s) == ["a.jpg", "b.jpg", "d.jpg"],
+        "a rename",
+    );
     // A paired rename keeps the row's id. An unpaired one makes a new row.
     // Both are a correct watcher outcome, so only the photo is asserted.
     let renamed = lib.row_id(&d);
@@ -235,11 +246,17 @@ fn overflow_triggers_rescan() {
     // brings it back.
     let b = lib.photos.join("b.jpg");
     assert_eq!(
-        CatalogIndex::open(&lib.db).unwrap().delete_by_path(&b).unwrap(),
+        CatalogIndex::open(&lib.db)
+            .unwrap()
+            .delete_by_path(&b)
+            .unwrap(),
         1
     );
     lib.ui.reread();
-    lib.settled_with(|s| shown(s) == ["a.jpg"], "the row removed behind the watcher");
+    lib.settled_with(
+        |s| shown(s) == ["a.jpg"],
+        "the row removed behind the watcher",
+    );
     let rescans = lib.ui.watch_stats().rescans;
 
     // The OS cannot be made to overflow on demand, so the event is handed to
@@ -399,7 +416,11 @@ fn sidecar_and_temp_files_never_reindex() {
     write_photo(&exports, "a-fotella.jpg").unwrap();
     // A real photo last, so the test knows the watcher has caught up.
     write_photo(&lib.photos, "z.jpg").unwrap();
-    lib.within(SEEN_WITHIN, |s| shown(s).contains(&"z.jpg".into()), "the photo");
+    lib.within(
+        SEEN_WITHIN,
+        |s| shown(s).contains(&"z.jpg".into()),
+        "the photo",
+    );
     std::thread::sleep(Duration::from_millis(500));
     lib.within(SEEN_WITHIN, |s| !s.busy, "settle");
     let mut expected = rows.clone();

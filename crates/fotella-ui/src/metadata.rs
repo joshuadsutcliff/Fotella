@@ -228,6 +228,38 @@ pub trait MetadataStore: Send + Sync + 'static {
     fn move_photo(&self, _photo: &Path, _folder: &Path) -> Result<PathBuf, String> {
         Err("moving photos is not supported in this session".to_string())
     }
+    /// Whether `folder` is marked hidden. `Err` means this store keeps no
+    /// folder flags, so the gallery offers no Hide Folder.
+    fn folder_hidden(&self, _folder: &Path) -> Result<bool, String> {
+        Err("folder flags are not stored in this session".to_string())
+    }
+    /// Mark `folder` hidden or shown again, durably. Only the flag changes;
+    /// no photo's own hidden state is touched.
+    fn set_folder_hidden(&self, _folder: &Path, _hidden: bool) -> Result<(), String> {
+        Err("folder flags are not stored in this session".to_string())
+    }
+    /// Whether this store can move photos between folders.
+    fn can_move_photos(&self) -> bool {
+        false
+    }
+    /// Move `photos` into `parent/name`, creating that folder when it does not
+    /// exist. Each photo goes through the same journaled move as
+    /// [`MetadataStore::move_photo`], so its sidecar records and edit stack
+    /// travel with it. Every name is checked against the target first: if any
+    /// file already holds one, nothing is created or moved. Returns the new
+    /// paths of the photos that moved (a prefix of `photos`, in order) and
+    /// the refusal that stopped the rest, if any.
+    fn move_to_new_folder(
+        &self,
+        _photos: &[PathBuf],
+        _parent: &Path,
+        _name: &str,
+    ) -> (Vec<PathBuf>, Option<String>) {
+        (
+            Vec::new(),
+            Some("moving photos is not supported in this session".to_string()),
+        )
+    }
     /// Rename the photo in its folder (WI-22). `base` is the new base name;
     /// the extension stays. The store checks the name with
     /// [`crate::gallery::check_photo_name`], refuses a name another file in

@@ -14,10 +14,14 @@ use std::path::PathBuf;
 use iced::widget::{button, container, mouse_area, row, text, Column};
 use iced::{Alignment, Length, Task};
 
-use super::folder_tree::{ancestors, build_tree, in_subtree, tree_key, visible_rows, TreeKey, TreeRow};
+use super::folder_tree::{
+    ancestors, build_tree_with, in_subtree, sort_order, tree_key, visible_rows, FolderMeta,
+    TreeKey, TreeOptions, TreeRow,
+};
 use super::{Gallery, Message};
 use crate::icons::Glyph;
 use crate::theme;
+use fotella_core::{FolderSort, FolderViewPrefs};
 
 /// What the tree view does.
 #[derive(Debug, Clone)]
@@ -25,6 +29,12 @@ pub(crate) enum TreeMsg {
     /// Tree (true) or flat (false), from the toolbar, the View menu or the
     /// shortcut.
     Mode(bool),
+    /// Folder > Sort by: how the rail orders its folders.
+    Sort(FolderSort),
+    /// Folder > Reverse Sort.
+    Reverse(bool),
+    /// Folder > Simplified Tree View.
+    Simplified(bool),
     /// Pick a node: the grid shows it and its descendants.
     Pick(PathBuf),
     /// Expand or collapse one node, from its arrow.
@@ -38,6 +48,11 @@ pub(super) struct TreeState {
     pub expanded: BTreeSet<PathBuf>,
     /// The picked node, which narrows the grid in tree mode.
     pub node: Option<PathBuf>,
+    /// The folder sort, Reverse Sort and Simplified Tree choices.
+    pub view: FolderViewPrefs,
+    /// What the size and date sorts read, one per folder; empty until a sort
+    /// that needs it is chosen.
+    pub meta: Vec<FolderMeta>,
 }
 
 impl TreeState {
@@ -48,6 +63,7 @@ impl TreeState {
             on,
             expanded: expanded.iter().filter(|p| p.is_dir()).cloned().collect(),
             node: None,
+            ..Default::default()
         }
     }
 }
@@ -55,7 +71,7 @@ impl TreeState {
 impl Gallery {
     /// The library roots the tree hangs from: the persisted library's roots,
     /// else the folder the window was opened on.
-    fn tree_roots(&self) -> Vec<PathBuf> {
+    pub(super) fn tree_roots(&self) -> Vec<PathBuf> {
         match &self.library_snapshot {
             Some(s) if !s.roots.is_empty() => s.roots.iter().map(|r| r.path.clone()).collect(),
             _ => self.config.root.iter().cloned().collect(),
@@ -68,9 +84,115 @@ impl Gallery {
             .folders
             .iter()
             .enumerate()
+            .filter(|&(f, _)| self.folder_listed(f))
             .map(|(f, folder)| (folder.path.clone(), self.folder_library_count(f)))
             .collect();
-        build_tree(&self.tree_roots(), &folders)
+        let opts = TreeOptions {
+            sort: self.tree.view.sort,
+            reverse: self.tree.view.reverse,
+            simplified: self.tree.view.simplified,
+        };
+        build_tree_with(&self.tree_roots(), &folders, &self.tree.meta, opts)
+    }
+
+    /// What the size and date sorts read for folder `f`. Size is the total
+    /// bytes of its photos (unknown if any file cannot be read, so the sort
+    /// falls back to photo counts). Creation date is the earliest photo date
+    /// (the file's creation time, else its modification time), else the
+    /// folder's own date. Recent changes is the latest modification time of
+    /// the folder or any photo. Reads the files, so it runs when a sort is
+    /// chosen or the folders change, not on every draw.
+    fn read_folder_meta(&self) -> Vec<FolderMeta> {
+        let mut metas: Vec<FolderMeta> = self
+            .folders
+            .iter()
+            .map(|_| FolderMeta {
+                bytes: Some(0),
+                ..Default::default()
+            })
+            .collect();
+        for (i, entry) in self.config.entries.iter().enumerate() {
+            let Some(&f) = self.folder_of.get(i) else {
+                continue;
+            };
+            if self.trashed.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let m = &mut metas[f];
+            m.count += 1;
+            match std::fs::metadata(&entry.path) {
+                Ok(md) => {
+                    m.bytes = m.bytes.map(|b| b + md.len());
+                    let modified = md.modified().ok();
+                    let born = md.created().ok().or(modified);
+                    m.created = [m.created, born].into_iter().flatten().min();
+                    m.changed = [m.changed, modified].into_iter().flatten().max();
+                }
+                Err(_) => m.bytes = None,
+            }
+        }
+        for (m, folder) in metas.iter_mut().zip(&self.folders) {
+            if m.created.is_none() {
+                m.created = folder.date;
+            }
+            let dir = std::fs::metadata(&folder.path)
+                .ok()
+                .and_then(|d| d.modified().ok());
+            m.changed = [m.changed, dir].into_iter().flatten().max();
+        }
+        metas
+    }
+
+    /// Read the sort data again when the chosen sort needs it.
+    pub(super) fn refresh_folder_meta(&mut self) {
+        self.tree.meta = match self.tree.view.sort {
+            FolderSort::CreationDate | FolderSort::RecentChanges | FolderSort::Size => {
+                self.read_folder_meta()
+            }
+            FolderSort::Library | FolderSort::Name => Vec::new(),
+        };
+    }
+
+    /// The folders in the order the flat rail lists them.
+    pub(super) fn rail_order(&self) -> Vec<usize> {
+        let items: Vec<(String, FolderMeta)> = self
+            .folders
+            .iter()
+            .enumerate()
+            .map(|(f, folder)| {
+                let meta = self
+                    .tree
+                    .meta
+                    .get(f)
+                    .copied()
+                    .unwrap_or_else(|| FolderMeta {
+                        count: self.folder_library_count(f),
+                        ..Default::default()
+                    });
+                (folder.name.clone(), meta)
+            })
+            .collect();
+        sort_order(&items, self.tree.view.sort, self.tree.view.reverse)
+            .into_iter()
+            .filter(|&f| self.folder_listed(f))
+            .collect()
+    }
+
+    /// The names of the folders the rail shows, top to bottom. In tree mode
+    /// these are the visible rows' names.
+    pub(super) fn rail_row_names(&self) -> Vec<String> {
+        if self.tree.on {
+            let rows = self.tree_rows();
+            visible_rows(&rows, &self.tree.expanded)
+                .into_iter()
+                .map(|i| rows[i].name.clone())
+                .collect()
+        } else {
+            self.rail_order()
+                .into_iter()
+                .map(|f| self.folders[f].name.clone())
+                .collect()
+        }
     }
 
     /// Whether entry `i` shows under the tree's picked node. Always true in
@@ -101,7 +223,10 @@ impl Gallery {
     /// Whether Left and Right drive the tree: tree mode, a node picked and no
     /// photo focused, so the grid's own arrows are not taken.
     pub(super) fn tree_keys_active(&self) -> bool {
-        self.tree.on && self.tree.node.is_some() && self.selected.is_none() && self.lightbox.is_none()
+        self.tree.on
+            && self.tree.node.is_some()
+            && self.selected.is_none()
+            && self.lightbox.is_none()
     }
 
     pub(super) fn tree_update(&mut self, msg: TreeMsg) -> Task<Message> {
@@ -113,6 +238,22 @@ impl Gallery {
                 }
                 self.save_tree();
                 self.filter_changed()
+            }
+            TreeMsg::Sort(sort) => {
+                self.tree.view.sort = sort;
+                self.refresh_folder_meta();
+                self.save_tree();
+                Task::none()
+            }
+            TreeMsg::Reverse(on) => {
+                self.tree.view.reverse = on;
+                self.save_tree();
+                Task::none()
+            }
+            TreeMsg::Simplified(on) => {
+                self.tree.view.simplified = on;
+                self.save_tree();
+                Task::none()
             }
             TreeMsg::Pick(path) => {
                 let rows = self.tree_rows();
@@ -160,6 +301,7 @@ impl Gallery {
         let mut session = crate::prefs::load_session(path);
         session.folder_view_tree = self.tree.on;
         session.expanded_folders = self.tree.expanded.iter().cloned().collect();
+        session.folder_view = self.tree.view;
         if let Err(e) = crate::prefs::save_session(path, &session) {
             eprintln!("folder view: could not save to {}: {e}", path.display());
         }
@@ -207,7 +349,9 @@ impl Gallery {
             ]
             .align_y(Alignment::Center);
             col = col.push(match r.folder {
-                Some(f) => mouse_area(line).on_right_press(Message::RailContext(f)).into(),
+                Some(f) => mouse_area(line)
+                    .on_right_press(Message::RailContext(f))
+                    .into(),
                 None => iced::Element::from(line),
             });
         }

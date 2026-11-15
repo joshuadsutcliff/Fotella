@@ -52,6 +52,7 @@ pub mod error;
 pub mod ext;
 pub mod float;
 pub mod linear;
+pub mod looks;
 pub mod ops;
 pub mod raw;
 
@@ -59,8 +60,11 @@ pub mod raw;
 /// at startup (WI-34). The worker and the app compile it from this one
 /// constant, so a worker built from other source answers with another line,
 /// and a worker older than the handshake answers with its usage error.
-pub const RAW_WORKER_HANDSHAKE: &str =
-    concat!("fotella-raw-worker ", env!("CARGO_PKG_VERSION"), " protocol 1");
+pub const RAW_WORKER_HANDSHAKE: &str = concat!(
+    "fotella-raw-worker ",
+    env!("CARGO_PKG_VERSION"),
+    " protocol 1"
+);
 pub mod source;
 pub mod tiled;
 
@@ -76,12 +80,19 @@ pub use ext::{
     PHOTO_EXTENSIONS, RASTER_EXTENSIONS, RAW_EXTENSIONS,
 };
 pub use linear::{LinearImage, LinearImageError};
+pub use looks::{
+    blur_look, focal_zoom, local_look, lomo, zoom_reach, BlurLook, LocalLook, ZOOM_MAX,
+};
 pub use ops::{
-    analysis_sample, auto_color, auto_levels, box_blur, color_temperature, composite_text,
-    fill_light, film_grain, filtered_bw, focal_bw, glow, graduated_tint, highlights, levels,
+    analysis_sample, auto_color, auto_levels, box_blur, color_temperature, comic_book,
+    composite_text, detect_red_eyes, duo_tone, fill_light, film_grain, filtered_bw, focal_bw,
+    frame, glow, graduated_tint, heat_map, highlights, infrared, invert, levels, neon,
     neutral_balance, neutral_balance_from_linear, neutral_balance_from_sample, outline_coverage,
-    red_eye, retouch_patch, sepia, shadows, sharpen, soft_focus, tint, Band, NeutralBalance,
-    TextLayer, RED_EYE_MAX_REGIONS, RETOUCH_MIN_FEATHER,
+    pencil_sketch, pixelate, pixelate_block, posterize, red_eye, retouch_adapt_offset,
+    retouch_patch, retouch_patch_adapted, retouch_ring_width, sepia, shadows, sharpen,
+    sketch_radius, soft_focus, tint, vignette, warmify, Band, FrameKind, FrameLayout, FrameParams,
+    FrameSample, NeutralBalance, TextLayer, CINEMASCOPE_ASPECT, COMIC_LEVELS, FRAME_MIN_SCALE,
+    POLAROID_BOTTOM, RED_EYE_MAX_REGIONS, RETOUCH_MIN_FEATHER, VIGNETTE_DEFAULT_SIZE,
 };
 pub use raw::{
     develop_as_shot_tiled, develop_tiled, CfaPattern, ColorMatrix, Demosaic, DevelopError,
@@ -97,9 +108,12 @@ pub use source::{
     CONTRACT_EXTENSIONS, VIDEO_EXTENSIONS,
 };
 pub use tiled::{
-    box_blur_one_pass_tiled, box_blur_three_pass_tiled, composite_text_tiled, crop_tiled,
-    film_grain_tiled, focal_bw_tiled, glow_tiled, graduated_tint_tiled, red_eye_tiled,
-    retouch_patch_tiled, rotate_tiled, sharpen_tiled_diagnostic, sharpen_to_tiled,
-    soft_focus_tiled, straighten_tiled, tile_bytes, FnTileSource, TileSource, TileView, TiledImage,
-    TiledImageError, DEFAULT_TILE_EDGE, DEFAULT_TILE_HALO,
+    blur_look_tiled, box_blur_one_pass_tiled, box_blur_three_pass_tiled, comic_book_tiled,
+    composite_text_tiled, crop_tiled, film_grain_tiled, flip_tiled, focal_bw_tiled,
+    focal_zoom_tiled, frame_overlay_tiled, frame_resample_tiled, glow_tiled, graduated_tint_tiled,
+    lomo_tiled, neon_tiled, pencil_sketch_tiled, pixelate_tiled, red_eye_tiled,
+    retouch_patch_adapted_tiled, retouch_patch_tiled, rotate_tiled, sharpen_tiled_diagnostic,
+    sharpen_to_tiled, soft_focus_tiled, straighten_tiled, straighten_tiled_with, tile_bytes,
+    vignette_tiled, FnTileSource, TileSource, TileView, TiledImage, TiledImageError,
+    DEFAULT_TILE_EDGE, DEFAULT_TILE_HALO,
 };

@@ -49,6 +49,9 @@ pub struct ProjectReport {
     pub refused: Vec<(PathBuf, String)>,
 }
 
+/// The sidecar section that holds a folder's own flags.
+pub const FOLDER_SECTION: &str = "fotella.folder";
+
 /// A step of [`SidecarMetadata::move_photo`], named in the move fault seam.
 /// The numbers are those of the move order in contract section 5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -381,7 +384,11 @@ impl SidecarMetadata {
     /// Remove the star, caption and keyword fields of `wrote` that still hold
     /// the value written, and return how many were removed. A field changed
     /// since is kept. Holds the folder lock (WI-17 import undo).
-    pub fn clear_if_unchanged(&self, photo: &Path, wrote: &DurableMetadata) -> Result<usize, String> {
+    pub fn clear_if_unchanged(
+        &self,
+        photo: &Path,
+        wrote: &DurableMetadata,
+    ) -> Result<usize, String> {
         let (folder, name) = folder_and_name(photo)?;
         with_folder_lock(folder, |guard| {
             let mut ini = load_sidecar(folder)?;
@@ -705,14 +712,7 @@ impl SidecarMetadata {
         let (src_folder, _) = folder_and_name(photo)?;
         let (folder, _) = folder_and_name(dest)?;
         with_two_folder_locks(src_folder, folder, |src_guard, dst_guard| {
-            self.recover_move_locked(
-                photo,
-                dest,
-                expect,
-                index_was_rebuilt,
-                src_guard,
-                dst_guard,
-            )
+            self.recover_move_locked(photo, dest, expect, index_was_rebuilt, src_guard, dst_guard)
         })
     }
 
@@ -924,7 +924,10 @@ impl SidecarMetadata {
         };
         if let Some(hook) = &self.intent_fault {
             hook().map_err(|reason| {
-                format!("{}: move stopped after the intent was journaled: {reason}", t.name)
+                format!(
+                    "{}: move stopped after the intent was journaled: {reason}",
+                    t.name
+                )
             })?;
         }
 
@@ -1028,9 +1031,8 @@ impl SidecarMetadata {
             fotella_ui::gallery::rename_extension(old),
         ));
         let at = self.move_photo_to(photo, &temp)?;
-        self.move_photo_to(&at, &dest).map_err(|e| {
-            format!("{e}. The photo is kept as {}", at.display())
-        })
+        self.move_photo_to(&at, &dest)
+            .map_err(|e| format!("{e}. The photo is kept as {}", at.display()))
     }
 
     /// The body of `copy_photo`, under both folders' locks (the source read
@@ -1322,6 +1324,99 @@ impl MetadataStore for SidecarMetadata {
     fn move_photo(&self, photo: &Path, folder: &Path) -> Result<PathBuf, String> {
         let (_, name) = folder_and_name(photo)?;
         self.move_photo_to(photo, &folder.join(name))
+    }
+
+    fn folder_hidden(&self, folder: &Path) -> Result<bool, String> {
+        let ini = load_sidecar(folder)?;
+        Ok(ini
+            .section(FOLDER_SECTION)
+            .and_then(|s| {
+                s.get(KEY_HIDDEN)
+                    .map(|v| v.trim().eq_ignore_ascii_case("yes"))
+            })
+            .unwrap_or(false))
+    }
+
+    fn set_folder_hidden(&self, folder: &Path, hidden: bool) -> Result<(), String> {
+        with_folder_lock(folder, |guard| {
+            let mut ini = load_sidecar(folder)?;
+            let held = ini
+                .section(FOLDER_SECTION)
+                .and_then(|s| {
+                    s.get(KEY_HIDDEN)
+                        .map(|v| v.trim().eq_ignore_ascii_case("yes"))
+                })
+                .unwrap_or(false);
+            if held == hidden {
+                return Ok(());
+            }
+            if hidden {
+                ini.set(FOLDER_SECTION, KEY_HIDDEN, "yes");
+            } else {
+                ini.remove(FOLDER_SECTION, KEY_HIDDEN);
+                ini.remove_section_if_empty(FOLDER_SECTION);
+            }
+            self.commit(guard, &ini)
+        })
+    }
+
+    fn can_move_photos(&self) -> bool {
+        true
+    }
+
+    fn move_to_new_folder(
+        &self,
+        photos: &[PathBuf],
+        parent: &Path,
+        name: &str,
+    ) -> (Vec<PathBuf>, Option<String>) {
+        let refuse = |why: String| (Vec::new(), Some(why));
+        if let Err(e) = fotella_ui::gallery::check_folder_name(name) {
+            return refuse(e);
+        }
+        if photos.is_empty() {
+            return refuse("no photos to move".to_string());
+        }
+        if !parent.is_dir() {
+            return refuse(format!("{} is not an existing folder", parent.display()));
+        }
+        let target = parent.join(name);
+        // Never overwrite: every name is checked before anything is created
+        // or moved, and two photos of one name cannot land together.
+        let mut seen = BTreeSet::new();
+        for photo in photos {
+            let Ok((_, file)) = folder_and_name(photo) else {
+                return refuse(format!("{} has no file name", photo.display()));
+            };
+            if std::fs::symlink_metadata(target.join(file)).is_ok() {
+                return refuse(format!(
+                    "{file} already exists in {}; nothing was moved",
+                    target.display()
+                ));
+            }
+            if !seen.insert(file.to_lowercase()) {
+                return refuse(format!(
+                    "two selected photos are named {file}; nothing was moved"
+                ));
+            }
+            if canon(photo.parent().unwrap_or(photo)) == canon(&target) {
+                return refuse(format!("{file} is already in {}", target.display()));
+            }
+        }
+        if target.exists() && !target.is_dir() {
+            return refuse(format!("{} exists and is not a folder", target.display()));
+        }
+        if let Err(e) = std::fs::create_dir_all(&target) {
+            return refuse(format!("cannot create {}: {e}", target.display()));
+        }
+        let mut moved = Vec::new();
+        for photo in photos {
+            match self.move_photo(photo, &target) {
+                Ok(at) => moved.push(at),
+                Err(e) => return (moved, Some(e)),
+            }
+        }
+        (moved, None)
     }
 
     /// See [`SidecarMetadata::rename_photo`].

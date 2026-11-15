@@ -118,7 +118,9 @@ impl Gallery {
             DateMsg::Failed(serial, e) => {
                 // The last good days and range stay. The slider says why.
                 if serial == self.date.serial {
-                    self.date.off = Some(format!("Date filter: the capture dates could not be read: {e}"));
+                    self.date.off = Some(format!(
+                        "Date filter: the capture dates could not be read: {e}"
+                    ));
                 }
                 Task::none()
             }
@@ -185,7 +187,10 @@ impl Gallery {
             })
             .count();
         Some(match undated_line(undated) {
-            Some(line) => format!("Dates {}. {line}, hidden while the date filter is on", f.label()),
+            Some(line) => format!(
+                "Dates {}. {line}, hidden while the date filter is on",
+                f.label()
+            ),
             None => format!("Dates {}", f.label()),
         })
     }
@@ -196,13 +201,24 @@ impl Gallery {
         let f = self.date.filter.unwrap_or(span.whole());
         let (lo, hi) = (span.first as f64, span.last.max(span.first + 1) as f64);
         let handle = |value: i64, on: fn(i64) -> DateMsg| {
-            slider(lo..=hi, value as f64, move |v| Message::Date(on(v.round() as i64)))
-                .step(1.0)
-                .width(Length::Fixed(width / 2.0))
+            slider(lo..=hi, value as f64, move |v| {
+                Message::Date(on(v.round() as i64))
+            })
+            .step(1.0)
+            .width(Length::Fixed(width / 2.0))
         };
         let m = self.m();
-        let body = column![row![handle(f.from, DateMsg::From), handle(f.to, DateMsg::To)].spacing(m.hairline),]
-            .push(text(if self.date.filter.is_some() { f.label() } else { String::new() }).size(m.text.small * 0.85));
+        let body = column![
+            row![handle(f.from, DateMsg::From), handle(f.to, DateMsg::To)].spacing(m.hairline),
+        ]
+        .push(
+            text(if self.date.filter.is_some() {
+                f.label()
+            } else {
+                String::new()
+            })
+            .size(m.text.small * 0.85),
+        );
         let tip = match self.date.filter {
             Some(f) => format!("Date filter: {}. Double-click or Esc resets", f.label()),
             None => format!("Date filter: drag to narrow {} by capture date", f.label()),

@@ -170,10 +170,7 @@ pub trait LoadedLinear {
 
     fn with_tile_source(
         &mut self,
-        render: &mut dyn FnMut(
-            &mut dyn TileSource,
-            u64,
-        ) -> Result<LinearOutput, OutputError>,
+        render: &mut dyn FnMut(&mut dyn TileSource, u64) -> Result<LinearOutput, OutputError>,
     ) -> Result<LinearOutput, OutputError>;
 }
 
@@ -207,10 +204,7 @@ impl LoadedLinear for RasterLoaded {
 
     fn with_tile_source(
         &mut self,
-        render: &mut dyn FnMut(
-            &mut dyn TileSource,
-            u64,
-        ) -> Result<LinearOutput, OutputError>,
+        render: &mut dyn FnMut(&mut dyn TileSource, u64) -> Result<LinearOutput, OutputError>,
     ) -> Result<LinearOutput, OutputError> {
         let retained = self.decoded.leased_bytes();
         let raster = self
@@ -236,11 +230,11 @@ impl SourceLoader for RasterSourceLoader {
         }
         let pixels = u64::from(facts.width) * u64::from(facts.height);
         let native = u64::from(facts.channels) * (u64::from(facts.bits_per_sample) / 8).max(1);
-        let retained = pixels
-            .checked_mul(native)
-            .ok_or(OutputError::Memory(MemoryError::ArithmeticOverflow {
+        let retained = pixels.checked_mul(native).ok_or(OutputError::Memory(
+            MemoryError::ArithmeticOverflow {
                 context: "source probe bytes",
-            }))?;
+            },
+        ))?;
         let per_pixel = 2 * native
             + if facts.family == SourceFamily::WebP {
                 8
@@ -514,6 +508,15 @@ fn caption_strip_px(caption: bool, rect: PxRect, dpi: u32) -> u32 {
     want.min(rect.h / 2)
 }
 
+/// The caption strip of `slot`: all of a header slot, else the usual strip.
+fn slot_strip_px(slot: &crate::layout::PlacementSlot, rect: PxRect, dpi: u32) -> u32 {
+    if slot.is_header() {
+        rect.h
+    } else {
+        caption_strip_px(slot.caption.is_some(), rect, dpi)
+    }
+}
+
 fn caption_render_bytes(width: u32, strip_h: u32) -> u64 {
     let n = u64::from(width) * u64::from(strip_h);
     17 * n + 24 * u64::from(width) + (64 << 10)
@@ -522,7 +525,7 @@ fn caption_render_bytes(width: u32, strip_h: u32) -> u64 {
 fn used_sources(doc: &LayoutDocument, sources: &OutputSources) -> Result<Vec<usize>, OutputError> {
     let mut used = Vec::new();
     for page in &doc.pages {
-        for slot in &page.slots {
+        for slot in page.slots.iter().filter(|s| !s.is_header()) {
             if slot.source_index >= sources.0.len() {
                 return Err(OutputError::LayoutBounds(format!(
                     "slot names source {} of {}",
@@ -589,7 +592,7 @@ fn geometry(doc: &LayoutDocument) -> Geometry {
             .collect();
         for (slot, rect) in page.slots.iter().zip(&rects) {
             g.max_cols = g.max_cols.max(u64::from(rect.w));
-            let strip = caption_strip_px(slot.caption.is_some(), *rect, doc.dpi);
+            let strip = slot_strip_px(slot, *rect, doc.dpi);
             if strip > 0 {
                 g.caption_bytes = g.caption_bytes.max(caption_render_bytes(rect.w, strip));
             }
@@ -1236,7 +1239,7 @@ impl<'a> BandComposer<'a> {
         for px in rgb.as_chunks_mut::<3>().0 {
             px.copy_from_slice(&self.background);
         }
-        let strip = caption_strip_px(slot.caption.is_some(), rect, self.doc.dpi);
+        let strip = slot_strip_px(slot, rect, self.doc.dpi);
         let area_h = rect.h - strip;
         if area_h > 0 {
             let frame = self.render_source(slot.source_index, cancel)?;
@@ -1273,11 +1276,9 @@ impl<'a> BandComposer<'a> {
         if let StackRecord::V1(stack) = &record {
             return self.render_v1(src, stack, cancel);
         }
-        let mut loaded = self.loader.load_linear(
-            src,
-            self.permit.governor(),
-            cancel,
-        )?;
+        let mut loaded = self
+            .loader
+            .load_linear(src, self.permit.governor(), cancel)?;
         let budget = self.budgets.get(&index).copied().unwrap_or_else(|| {
             loaded
                 .retained_bytes()

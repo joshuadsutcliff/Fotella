@@ -42,7 +42,12 @@ pub fn log_path(state_dir: &Path) -> PathBuf {
 pub fn suggested_db3_folders() -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        out.push(PathBuf::from(local).join("Google").join("Picasa2").join("db3"));
+        out.push(
+            PathBuf::from(local)
+                .join("Google")
+                .join("Picasa2")
+                .join("db3"),
+        );
     }
     if let Some(home) = std::env::var_os("HOME") {
         let home = PathBuf::from(home);
@@ -73,7 +78,8 @@ fn canon(p: &Path) -> PathBuf {
 }
 
 fn open_library(db3: &Path) -> Result<PicasaLibrary, String> {
-    PicasaLibrary::open(db3).map_err(|e| format!("{}: not a readable Picasa database: {e}", db3.display()))
+    PicasaLibrary::open(db3)
+        .map_err(|e| format!("{}: not a readable Picasa database: {e}", db3.display()))
 }
 
 fn plan(store: &SidecarMetadata, db3: &Path) -> Result<Plan, String> {
@@ -228,7 +234,11 @@ impl LogWriter {
 /// missing albums, and log every write in the log at `log`. Returns what
 /// was written. A second run over the same database writes nothing and
 /// logs nothing.
-pub fn apply(store: &SidecarMetadata, db3: &Path, log: &Path) -> Result<PicasaImportReport, String> {
+pub fn apply(
+    store: &SidecarMetadata,
+    db3: &Path,
+    log: &Path,
+) -> Result<PicasaImportReport, String> {
     let plan = plan(store, db3)?;
     if plan.report.writes() == 0 {
         return Ok(plan.report);
@@ -328,8 +338,12 @@ pub struct UndoReport {
 pub fn undo_last(store: &SidecarMetadata, log: &Path) -> Result<UndoReport, String> {
     with_file_lock(log, |guard| {
         let bytes = read_optional(log)?.unwrap_or_default();
-        let text = String::from_utf8(bytes)
-            .map_err(|_| format!("Picasa-import log {}: not UTF-8; left untouched", log.display()))?;
+        let text = String::from_utf8(bytes).map_err(|_| {
+            format!(
+                "Picasa-import log {}: not UTF-8; left untouched",
+                log.display()
+            )
+        })?;
         let mut start = None;
         let mut offset = 0;
         for line in text.split_inclusive('\n') {

@@ -110,7 +110,10 @@ fn late_success_is_unknown_and_the_copy_is_gone_on_return() {
         &calls[0].1[..6],
         &["-d", "queue", "-t", "unique", "-n", "2"]
     );
-    assert!(!lp_copy(&fake).exists(), "the copy goes when the child is dead");
+    assert!(
+        !lp_copy(&fake).exists(),
+        "the copy goes when the child is dead"
+    );
 }
 #[test]
 fn nonzero_exit_is_refused_and_releases_owned_copy() {
@@ -189,7 +192,10 @@ fn deadline_kills_and_reaps_child() {
         .status()
         .unwrap()
         .success();
-    assert!(!alive, "kill -0 {pid} must fail: the child is killed and reaped");
+    assert!(
+        !alive,
+        "kill -0 {pid} must fail: the child is killed and reaped"
+    );
     assert!(copy.starts_with(&spool));
     assert!(!copy.exists(), "the spool copy is gone");
     assert!(runner.workers().is_empty());
@@ -211,7 +217,11 @@ fn system_executor_returns_output_and_exit_status() {
     assert_eq!(out.stdout, "to stdout");
     assert_eq!(out.stderr, "to stderr");
     let ok = SystemExecutor
-        .run("/bin/sh", &["-c".to_owned(), "exit 0".to_owned()], Duration::from_secs(30))
+        .run(
+            "/bin/sh",
+            &["-c".to_owned(), "exit 0".to_owned()],
+            Duration::from_secs(30),
+        )
         .unwrap();
     assert!(ok.success);
 }
@@ -256,7 +266,10 @@ fn settled_workers_are_reclaimed() {
     );
     for n in 0..100u32 {
         let (gate, outcome) = match n % 3 {
-            0 => (None, result(true, &format!("request id is queue-{} (1 file(s))", n + 1))),
+            0 => (
+                None,
+                result(true, &format!("request id is queue-{} (1 file(s))", n + 1)),
+            ),
             1 => (None, result(false, "")),
             _ => (Some(FakeGate::default()), result(true, "")),
         };

@@ -1672,7 +1672,10 @@ fn recovery_refuses_what_it_cannot_do_safely() {
     let snap = unlocked(tree_snapshot(&store, &[&dir, &moved], &[&b]));
     let err = store.recover_move(&b, &moved).unwrap_err();
     assert!(err.contains("has not started"), "{err}");
-    assert_eq!(unlocked(tree_snapshot(&store, &[&dir, &moved], &[&b])), snap);
+    assert_eq!(
+        unlocked(tree_snapshot(&store, &[&dir, &moved], &[&b])),
+        snap
+    );
 
     // The file is at neither path.
     let gone = dir.join("gone.jpg");
@@ -1692,11 +1695,19 @@ fn recovery_refuses_what_it_cannot_do_safely() {
     let mut dst = load_sidecar(&moved);
     dst.set("fotella.meta:b.jpg", "caption", "someone else");
     save_sidecar(&moved, &dst);
-    let snap = unlocked(tree_snapshot(&store, &[&dir, &moved], &[&b, &moved.join("b.jpg")]));
+    let snap = unlocked(tree_snapshot(
+        &store,
+        &[&dir, &moved],
+        &[&b, &moved.join("b.jpg")],
+    ));
     let err = store.recover_move(&b, &moved).unwrap_err();
     assert!(err.contains("never merged"), "{err}");
     assert_eq!(
-        unlocked(tree_snapshot(&store, &[&dir, &moved], &[&b, &moved.join("b.jpg")])),
+        unlocked(tree_snapshot(
+            &store,
+            &[&dir, &moved],
+            &[&b, &moved.join("b.jpg")]
+        )),
         snap
     );
     assert_legacy_untouched(&dir);

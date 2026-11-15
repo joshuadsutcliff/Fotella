@@ -1245,7 +1245,11 @@ fn e_a_corrupt_journal_is_set_aside_whole_and_file_output_works() {
 
     let runner = FakeRunner::new();
     let worker = rig.worker(runner.clone());
-    assert!(worker.journal_error().is_none(), "{:?}", worker.journal_error());
+    assert!(
+        worker.journal_error().is_none(),
+        "{:?}",
+        worker.journal_error()
+    );
     let notice = worker.journal_notice().expect("one notice");
     assert_eq!(
         std::fs::read(&notice.preserved).unwrap(),
