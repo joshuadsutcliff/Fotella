@@ -579,6 +579,46 @@ pub fn soft_focus(
     Ok(())
 }
 
+/// Picasa-parity soft focus (render version 5): the one parity kernel of
+/// `ops::soft_focus_with` with `parity` (see `ops::SoftFocusParityBlur`,
+/// `ops::soft_focus_parity_mask` and `ops::soft_focus_parity_code`), run on
+/// the 8-bit codes each pixel would encode to, so a version 5 render writes
+/// the same bytes as version 4 for the same input. `amount == 0` is a no-op.
+pub fn soft_focus_parity(
+    image: &mut LinearImage,
+    amount: f32,
+    size: f32,
+    sharpness: f32,
+    centre: [f32; 2],
+) -> Result<(), LinearImageError> {
+    check_all(&[
+        ("amount", amount),
+        ("size", size),
+        ("sharpness", sharpness),
+        ("centre_x", centre[0]),
+        ("centre_y", centre[1]),
+    ])?;
+    if amount == 0.0 {
+        return Ok(());
+    }
+    let (width, height) = (image.width(), image.height());
+    let w = width as usize;
+    let mut blur = crate::ops::SoftFocusParityBlur::new(width, height);
+    for (i, p) in image.pixels().iter().enumerate() {
+        let code = |c: usize| crate::ops::parity_code_of(p[c]);
+        blur.add(i % w, i / w, [code(0), code(1), code(2)]);
+    }
+    blur.finish();
+    for (i, p) in image.pixels_mut().iter_mut().enumerate() {
+        let (x, y) = (i % w, i / w);
+        let m = crate::ops::soft_focus_parity_mask(
+            x, y, width, height, amount, size, sharpness, centre,
+        );
+        crate::ops::soft_focus_parity_linear(p, blur.at(x, y), m);
+    }
+    Ok(())
+}
+
 /// Glow: bloom the bright parts of the photo. The source is bright-biased,
 /// `h = p * Y(p)` with `Y` the Rec.709 luminance, blurred with three box passes
 /// at `r = max(1, round((1 + 24 * radius) * max(W, H) / 1024))` and screened
@@ -1496,6 +1536,37 @@ mod tests {
             1,
             "red_eye",
         );
+    }
+
+    /// Version 5 (float) and version 4 (byte) parity soft focus write the same
+    /// bytes, on odd dimensions too, and keep alpha; zero amount is identity.
+    #[test]
+    fn soft_focus_parity_float_matches_the_byte_kernel() {
+        for (w, h) in [(64u32, 48u32), (61, 37), (300, 7)] {
+            let mut src = Vec::with_capacity((w * h * 4) as usize);
+            for i in 0..w * h {
+                let c = (i % 256) as u8;
+                src.extend([c, c.wrapping_mul(7), c.wrapping_mul(13), (i % 251) as u8]);
+            }
+            for (amount, size, sharp, centre) in [
+                (1.0f32, 0.0f32, 0.0f32, [0.5f32, 0.5f32]),
+                (0.6, 0.2, 0.7, [0.3, 0.6]),
+                (1.0, 0.5, 1.0, [0.9, 0.1]),
+            ] {
+                let mut bytes = src.clone();
+                ops::soft_focus_with(&mut bytes, w, h, amount, size, sharp, centre, true);
+                assert_ne!(bytes, src, "{w}x{h} {amount} {size} {sharp}");
+                let mut im = LinearImage::from_srgb8(w, h, &src).unwrap();
+                soft_focus_parity(&mut im, amount, size, sharp, centre).unwrap();
+                assert_eq!(im.to_srgb8(), bytes, "{w}x{h} {amount} {size} {sharp}");
+                for (o, s) in bytes.chunks(4).zip(src.chunks(4)) {
+                    assert_eq!(o[3], s[3]);
+                }
+            }
+            let mut im = LinearImage::from_srgb8(w, h, &src).unwrap();
+            soft_focus_parity(&mut im, 0.0, 0.0, 0.0, [0.5, 0.5]).unwrap();
+            assert_eq!(im, LinearImage::from_srgb8(w, h, &src).unwrap());
+        }
     }
 
     /// The Picasa-parity grain's `J` is `ceil(2.55 a)` for Picasa `a = 50 *

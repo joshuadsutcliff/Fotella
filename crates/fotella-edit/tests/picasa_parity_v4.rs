@@ -1106,3 +1106,217 @@ fn film_grain_v1_v2_v3_output_is_unchanged() {
     assert_ne!(v3, v5);
     assert!(dmean(&src, &v4).iter().all(|v| *v < -3.0));
 }
+
+// ---- Soft Focus (render versions 4 and 5) ----
+
+/// The Picasa default Soft Focus record `radblur=1,0.5,0.5,0,0` in Fotella
+/// terms for the parity kernel: amount 1, size 0, sharpness 0, centred.
+fn picasa_default_soft_focus() -> Op {
+    Op::SoftFocus(fotella_edit::SoftFocus::new(1.0, 0.0, 0.0, 0.5, 0.5).unwrap())
+}
+
+const SF_W: u32 = 1024;
+const SF_H: u32 = 768;
+
+/// The fixture Picasa was measured on: a 1024x768 0/200 checker of 2 px cells.
+fn checker() -> Vec<u8> {
+    let mut px = Vec::with_capacity((SF_W * SF_H * 4) as usize);
+    for y in 0..SF_H {
+        for x in 0..SF_W {
+            let v = if (x / 2 + y / 2) % 2 == 1 { 200 } else { 0 };
+            px.extend([v, v, v, 255]);
+        }
+    }
+    px
+}
+
+/// Green-channel (mean, std) of the pixels whose centre lies at a distance in
+/// `[r0, r1)` from the image centre.
+fn ring_stats(out: &[u8], r0: f64, r1: f64) -> (f64, f64) {
+    let vals: Vec<f64> = out
+        .chunks(4)
+        .enumerate()
+        .filter(|(i, _)| {
+            let (x, y) = ((*i as u32 % SF_W) as f64, (*i as u32 / SF_W) as f64);
+            let r = (x + 0.5 - 512.0).hypot(y + 0.5 - 384.0);
+            r >= r0 && r < r1
+        })
+        .map(|(_, p)| p[1] as f64)
+        .collect();
+    let n = vals.len() as f64;
+    let mean = vals.iter().sum::<f64>() / n;
+    let var = vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n;
+    (mean, var.sqrt())
+}
+
+/// Picasa 3.9 `radblur=1,0.5,0.5,0,0` on the checker: green std by 20 px ring
+/// (from the centre at 512, 384). Evidence: PicasaToolchain
+/// dossier-2026-11-11/editeval/retest-2026-11-15/closeout-refs-2026-11-16/
+/// sf-measure.out and RESULTS.md section 4; fit in
+/// logs-1p0-closeout-2026-11-16/F/FIT.md (model std residual at most 0.37).
+const PICASA_SF_STD: [(f64, f64); 7] = [
+    (0.0, 99.13),
+    (80.0, 85.77),
+    (180.0, 50.48),
+    (280.0, 14.94),
+    (300.0, 9.63),
+    (340.0, 2.26),
+    (380.0, 0.09),
+];
+/// Picasa's checker means (sf-summary.out): inside r < 40 and outside r > 400.
+const PICASA_SF_MEAN_IN: f64 = 99.503;
+const PICASA_SF_MEAN_OUT: f64 = 98.042;
+/// FIT.md residual (std 0.37, mean 0.04) plus a margin.
+const SF_STD_TOL: f64 = 0.75;
+const SF_MEAN_TOL: f64 = 0.25;
+
+#[test]
+fn soft_focus_parity_checker_matches_picasa_means_and_radial_std_profile() {
+    let src = checker();
+    let op = [picasa_default_soft_focus()];
+    let v4 = render_at(RenderVersion::V4, &op, SF_W, SF_H, &src).2;
+    let v5 = render_at(RenderVersion::V5, &op, SF_W, SF_H, &src).2;
+    assert_eq!(v4, v5, "v4 and v5 write the same bytes");
+    let (mean_in, _) = ring_stats(&v4, 0.0, 40.0);
+    let (mean_out, std_out) = ring_stats(&v4, 400.0, 1.0e9);
+    assert!(
+        (mean_in - PICASA_SF_MEAN_IN).abs() <= SF_MEAN_TOL,
+        "inside r<40 mean {mean_in:.3}, Picasa {PICASA_SF_MEAN_IN}"
+    );
+    // The blur works on encoded values: the checker stays near 100 (Picasa
+    // 98.04), not the 146 a linear-light blur gives.
+    assert!(
+        (mean_out - PICASA_SF_MEAN_OUT).abs() <= SF_MEAN_TOL,
+        "outside r>400 mean {mean_out:.3}, Picasa {PICASA_SF_MEAN_OUT}"
+    );
+    assert!(std_out < 1.0, "outside r>400 std {std_out:.3}");
+    for (r0, want) in PICASA_SF_STD {
+        let (_, sd) = ring_stats(&v4, r0, r0 + 20.0);
+        assert!(
+            (sd - want).abs() <= SF_STD_TOL,
+            "ring {r0}-{}: std {sd:.3}, Picasa {want}",
+            r0 + 20.0
+        );
+    }
+    // Grey in, grey out; alpha kept.
+    assert!(v4
+        .chunks(4)
+        .all(|p| p[0] == p[1] && p[1] == p[2] && p[3] == 255));
+}
+
+#[test]
+fn soft_focus_parity_flat_stays_flat_exactly() {
+    for rgb in [[128u8, 128, 128], [0, 0, 0], [255, 255, 255], [201, 87, 13]] {
+        let src: Vec<u8> = (0..SF_W * SF_H)
+            .flat_map(|_| [rgb[0], rgb[1], rgb[2], 255])
+            .collect();
+        for version in [RenderVersion::V4, RenderVersion::V5] {
+            let out = render_at(version, &[picasa_default_soft_focus()], SF_W, SF_H, &src).2;
+            assert!(
+                out == src,
+                "{version:?} {rgb:?}: a flat photo must not change"
+            );
+        }
+    }
+}
+
+#[test]
+fn soft_focus_parity_blurs_the_corner_and_keeps_the_centre() {
+    let src = checker();
+    for version in [RenderVersion::V4, RenderVersion::V5] {
+        let out = render_at(version, &[picasa_default_soft_focus()], SF_W, SF_H, &src).2;
+        // The corners: the 2 px checker is gone (Picasa std 0.57 for r > 500).
+        for (x0, y0) in [
+            (0u32, 0u32),
+            (SF_W - 32, 0),
+            (0, SF_H - 32),
+            (SF_W - 32, SF_H - 32),
+        ] {
+            let block: Vec<f64> = (y0 + 16..y0 + 32)
+                .flat_map(|y| (x0..x0 + 32).map(move |x| (x, y)))
+                .map(|(x, y)| out[((y * SF_W + x) * 4 + 1) as usize] as f64)
+                .collect();
+            let n = block.len() as f64;
+            let mean = block.iter().sum::<f64>() / n;
+            let sd = (block.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n).sqrt();
+            assert!(
+                sd < 8.0,
+                "{version:?} corner ({x0},{y0}) still sharp: std {sd:.2}"
+            );
+        }
+        // The centre stays the checker, a 200 square at most one level down.
+        let i = ((384 * SF_W + 512) * 4) as usize;
+        let j = ((384 * SF_W + 514) * 4) as usize;
+        assert!(out[i] == src[i] || out[i] + 1 == src[i]);
+        assert!(out[j] == src[j] || out[j] + 1 == src[j]);
+    }
+}
+
+#[test]
+fn soft_focus_parity_v4_is_the_byte_kernel_and_repeats_exactly() {
+    let src = load_fixture();
+    let op = Op::SoftFocus(fotella_edit::SoftFocus::new(0.8, 0.2, 0.4, 0.45, 0.55).unwrap());
+    let mut want = src.clone();
+    fotella_image::ops::soft_focus_with(
+        &mut want,
+        FIXTURE_W,
+        FIXTURE_H,
+        0.8,
+        0.2,
+        0.4,
+        [0.45, 0.55],
+        true,
+    );
+    let v4 = render_fixture(RenderVersion::V4, std::slice::from_ref(&op));
+    assert_eq!(v4, want);
+    assert_eq!(
+        v4,
+        render_fixture(RenderVersion::V4, std::slice::from_ref(&op))
+    );
+    let v5 = render_fixture(RenderVersion::V5, std::slice::from_ref(&op));
+    assert_eq!(v5, v4);
+    assert_eq!(
+        v5,
+        render_fixture(RenderVersion::V5, std::slice::from_ref(&op))
+    );
+    let zero = Op::SoftFocus(fotella_edit::SoftFocus::new(0.0, 0.2, 0.4, 0.45, 0.55).unwrap());
+    for version in [RenderVersion::V4, RenderVersion::V5] {
+        assert_eq!(render_fixture(version, std::slice::from_ref(&zero)), src);
+    }
+}
+
+#[test]
+fn soft_focus_v1_v2_v3_output_is_unchanged() {
+    let src = load_fixture();
+    let (amount, size, sharp, centre) = (0.8f32, 0.2f32, 0.4f32, [0.45f32, 0.55f32]);
+    let op = [Op::SoftFocus(
+        fotella_edit::SoftFocus::new(amount, size, sharp, centre[0], centre[1]).unwrap(),
+    )];
+    let v1 = render_fixture(RenderVersion::V1, &op);
+    let mut want = src.clone();
+    fotella_image::ops::soft_focus(&mut want, FIXTURE_W, FIXTURE_H, amount, size, sharp, centre);
+    assert_eq!(v1, want, "v1 is the unchanged linear-light byte kernel");
+    let v2 = render_fixture(RenderVersion::V2, &op);
+    let v3 = render_fixture(RenderVersion::V3, &op);
+    let mut im =
+        fotella_image::linear::LinearImage::from_srgb8(FIXTURE_W, FIXTURE_H, &src).unwrap();
+    fotella_image::float::effects::soft_focus(&mut im, amount, size, sharp, centre).unwrap();
+    let float_want = im.to_srgb8();
+    assert_eq!(
+        v2, float_want,
+        "v2 is the unchanged linear-light float kernel"
+    );
+    assert_eq!(
+        v3, float_want,
+        "v3 is the unchanged linear-light float kernel"
+    );
+    assert_ne!(v1, render_fixture(RenderVersion::V4, &op));
+    assert_ne!(v3, render_fixture(RenderVersion::V5, &op));
+    // On the checker the v1 kernel still blurs in linear light (outside mean
+    // near 146), the parity one does not.
+    let src = checker();
+    let pd = [picasa_default_soft_focus()];
+    let v1 = render_at(RenderVersion::V1, &pd, SF_W, SF_H, &src).2;
+    let (mean_out, _) = ring_stats(&v1, 400.0, 1.0e9);
+    assert!(mean_out > 140.0, "v1 outside mean {mean_out:.3}");
+}

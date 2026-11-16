@@ -551,7 +551,16 @@ fn apply_in_place(
                     band.top == 0 && band.full_height == h,
                     "SoftFocus is a whole-buffer op and must not be banded"
                 );
-                pixel::soft_focus(buf, w, h, s.amount(), s.size(), s.sharpness(), s.centre());
+                pixel::soft_focus_with(
+                    buf,
+                    w,
+                    h,
+                    s.amount(),
+                    s.size(),
+                    s.sharpness(),
+                    s.centre(),
+                    stack.parity(),
+                );
             }
             Op::Glow(g) => {
                 debug_assert!(
@@ -1583,6 +1592,15 @@ fn apply_float_op(
         }
         Op::Tint(t) if parity => effects::tint_parity(&mut image, t.color(), t.amount())?,
         Op::Tint(t) => effects::tint(&mut image, t.color(), t.amount())?,
+        Op::SoftFocus(s) if parity => {
+            effects::soft_focus_parity(
+                &mut image,
+                s.amount(),
+                s.size(),
+                s.sharpness(),
+                s.centre(),
+            )?;
+        }
         Op::SoftFocus(s) => {
             effects::soft_focus(&mut image, s.amount(), s.size(), s.sharpness(), s.centre())?;
         }
@@ -1962,6 +1980,11 @@ impl FloatCost<'_> {
                     input + frame_bytes(ow, oh)?,
                 ),
                 Op::Sharpen(amount) => (schedule::sharpen(edge, *amount), 2 * input),
+                // The parity soft focus reads whole tiles into a
+                // half-resolution plane and blends in place: no halo.
+                Op::SoftFocus(s) if self.parity => {
+                    (schedule::soft_focus_parity(edge, s.amount(), w, h), input)
+                }
                 Op::SoftFocus(s) => {
                     if s.amount() != 0.0 {
                         halo = halo.max(schedule::soft_focus_radius(w, h));
@@ -2636,6 +2659,16 @@ pub(crate) fn render_tiled_recorded(
                 apply_pixel_local_tiled(&mut image, governor, |sub| {
                     effects::tint(sub, t.color(), t.amount())
                 })?;
+            }
+            Op::SoftFocus(s) if parity => {
+                fotella_image::tiled::soft_focus_parity_tiled(
+                    &mut image,
+                    s.amount(),
+                    s.size(),
+                    s.sharpness(),
+                    s.centre(),
+                    governor,
+                )?;
             }
             Op::SoftFocus(s) => {
                 if s.amount() != 0.0 {

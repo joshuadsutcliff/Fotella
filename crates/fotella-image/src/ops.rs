@@ -1436,6 +1436,254 @@ pub fn soft_focus(
     }
 }
 
+/// Box radius, in half-resolution pixels, of the Picasa-parity soft focus
+/// (render versions 4 and 5): `max(1, round(6 * max(W, H) / 1024))`. Six at a
+/// 1024 px long side was fitted to Picasa 3.9 on test1; that the radius scales
+/// with the long side is assumed (only 1024x768 was measured).
+pub(crate) fn soft_focus_parity_radius(width: u32, height: u32) -> usize {
+    ((6.0 * width.max(height) as f64 / 1024.0).round() as usize).max(1)
+}
+
+/// The Picasa-parity soft focus mask at pixel `(x, y)` of a `width` by
+/// `height` image: `amount * smoothstep(size, size + delta, d)` with the
+/// pixel centre's distance from `centre` measured in units of HALF THE IMAGE
+/// DIAGONAL (versions 1 to 3 use half the long side) and v1's
+/// `delta = max(0.60 * (1 - sharpness), 0.02)`, clamped to `[0, 1]`. Picasa's
+/// default record `radblur=1,0.5,0.5,0,0` is amount 1, size 0, sharpness 0:
+/// its blend rises as a smoothstep from the centre to 383 px on 1024x768
+/// (0.598 of the half-diagonal). On 4:3 photos the half-diagonal and 1.67
+/// times half the short side are the same length, so which one Picasa uses is
+/// not settled by the measurements. One function for the byte, float and
+/// tiled kernels so they agree to the bit.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn soft_focus_parity_mask(
+    x: usize,
+    y: usize,
+    width: u32,
+    height: u32,
+    amount: f32,
+    size: f32,
+    sharpness: f32,
+    centre: [f32; 2],
+) -> f32 {
+    let (cx, cy) = (centre[0] * width as f32, centre[1] * height as f32);
+    let half_diag = 0.5 * (width as f32).hypot(height as f32);
+    let d = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy) / half_diag;
+    let delta = (0.60 * (1.0 - sharpness)).max(0.02);
+    let m = amount * smoothstep(size, size + delta, d);
+    if m.is_nan() {
+        0.0
+    } else {
+        m.clamp(0.0, 1.0)
+    }
+}
+
+/// The blend of the Picasa-parity soft focus on one 8-bit sRGB code:
+/// `s + floor(m * (b - s))`. The floor is Picasa's: a sharp pixel under any
+/// mask above zero loses up to one level (a 200 checker square at the centre
+/// reads 199), and flat areas, where `b == s`, never change.
+pub(crate) fn soft_focus_parity_code(sharp: u8, blurred: u8, m: f32) -> u8 {
+    let step = (m * (blurred as f32 - sharp as f32)).floor();
+    (sharp as f32 + step).clamp(0.0, 255.0) as u8
+}
+
+/// The 8-bit code a linear-light channel encodes to, exactly as
+/// `LinearImage::to_srgb8` does (clamp, sRGB OETF, round).
+pub(crate) fn parity_code_of(c: f32) -> u8 {
+    (encode_unit(c.clamp(0.0, 1.0)) * 255.0)
+        .round()
+        .clamp(0.0, 255.0) as u8
+}
+
+/// The blurred copy of the Picasa-parity soft focus, built from the 8-bit sRGB
+/// codes of the whole image (render versions 4 and 5). Picasa blurs encoded
+/// values with integer arithmetic at half resolution:
+///
+/// 1. each 2x2 block is averaged, `floor(sum / 4)` (an odd last row or column
+///    is repeated);
+/// 2. two rounds of a horizontal then a vertical box of width `2r + 1`
+///    ([`soft_focus_parity_radius`]), each pass `floor(sum / (2r + 1))`, the
+///    edges clamped;
+/// 3. each half-resolution pixel covers its 2x2 block again (nearest).
+///
+/// The five floors darken detail by about two levels while flat areas stay
+/// exact: Picasa turns a 0/200 checker into 98.04 (this blur 98.01) and test1
+/// by -2.03 (this kernel -2.08, -2.07, -2.02 in the model, logs-1p0-closeout-2026-11-16/F/
+/// FIT.md). Feed every pixel once through [`Self::add`], then call
+/// [`Self::finish`].
+pub(crate) struct SoftFocusParityBlur {
+    width: usize,
+    height: usize,
+    half_w: usize,
+    half_h: usize,
+    radius: usize,
+    sums: Vec<[u16; 3]>,
+    blurred: Vec<[u8; 3]>,
+}
+
+impl SoftFocusParityBlur {
+    /// Bytes the blur holds at its peak for a `width` by `height` image: the
+    /// 2x2 sums (6 bytes) plus two half-resolution code planes (3 bytes each)
+    /// per half-resolution pixel.
+    pub(crate) fn bytes(width: u32, height: u32) -> u64 {
+        let half = u64::from(width.div_ceil(2)) * u64::from(height.div_ceil(2));
+        half * 12
+    }
+
+    pub(crate) fn new(width: u32, height: u32) -> Self {
+        let (half_w, half_h) = (width.div_ceil(2) as usize, height.div_ceil(2) as usize);
+        Self {
+            width: width as usize,
+            height: height as usize,
+            half_w,
+            half_h,
+            radius: soft_focus_parity_radius(width, height),
+            sums: vec![[0; 3]; half_w * half_h],
+            blurred: Vec::new(),
+        }
+    }
+
+    /// Add the codes of pixel `(x, y)`. A pixel on an odd last row or column
+    /// counts for the repeated row or column too.
+    pub(crate) fn add(&mut self, x: usize, y: usize, rgb: [u8; 3]) {
+        let wx = if self.width % 2 == 1 && x + 1 == self.width {
+            2
+        } else {
+            1
+        };
+        let wy = if self.height % 2 == 1 && y + 1 == self.height {
+            2
+        } else {
+            1
+        };
+        let cell = &mut self.sums[(y / 2) * self.half_w + x / 2];
+        for c in 0..3 {
+            cell[c] += rgb[c] as u16 * wx * wy;
+        }
+    }
+
+    /// Average the 2x2 blocks and run the two rounds of box passes.
+    pub(crate) fn finish(&mut self) {
+        let mut plane: Vec<[u8; 3]> = self
+            .sums
+            .iter()
+            .map(|s| [(s[0] / 4) as u8, (s[1] / 4) as u8, (s[2] / 4) as u8])
+            .collect();
+        self.sums = Vec::new();
+        let mut scratch = vec![[0u8; 3]; plane.len()];
+        let (hw, hh, r) = (self.half_w, self.half_h, self.radius);
+        for _ in 0..2 {
+            int_box_pass(&plane, &mut scratch, hh, hw, hw, 1, r);
+            int_box_pass(&scratch, &mut plane, hw, hh, 1, hw, r);
+        }
+        self.blurred = plane;
+    }
+
+    /// The blurred codes at full-resolution pixel `(x, y)`.
+    pub(crate) fn at(&self, x: usize, y: usize) -> [u8; 3] {
+        self.blurred[(y / 2) * self.half_w + x / 2]
+    }
+}
+
+/// One integer box pass of width `2r + 1` along `lines` lines of `len` codes
+/// (line `n` starts at `n * line_stride`, pixels `step` apart), edges clamped,
+/// `floor(sum / (2r + 1))`.
+fn int_box_pass(
+    src: &[[u8; 3]],
+    dst: &mut [[u8; 3]],
+    lines: usize,
+    len: usize,
+    line_stride: usize,
+    step: usize,
+    r: usize,
+) {
+    let window = (2 * r + 1) as u32;
+    let last = len as isize - 1;
+    let r = r as isize;
+    for line in 0..lines {
+        let start = line * line_stride;
+        let at = |i: isize| src[start + i.clamp(0, last) as usize * step];
+        let mut sum = [0u32; 3];
+        for i in -r..=r {
+            let p = at(i);
+            for c in 0..3 {
+                sum[c] += p[c] as u32;
+            }
+        }
+        for i in 0..len as isize {
+            let out = &mut dst[start + i as usize * step];
+            for c in 0..3 {
+                out[c] = (sum[c] / window) as u8;
+            }
+            let (add, sub) = (at(i + r + 1), at(i - r));
+            for c in 0..3 {
+                sum[c] = sum[c] + add[c] as u32 - sub[c] as u32;
+            }
+        }
+    }
+}
+
+/// [`soft_focus`], or with `parity` the Picasa-parity kernel (render versions
+/// 4 and 5): the integer half-resolution blur of [`SoftFocusParityBlur`] on
+/// the 8-bit sRGB codes, blended with [`soft_focus_parity_code`] under
+/// [`soft_focus_parity_mask`]. Pixels with a zero mask keep their bytes; alpha
+/// is never changed. Zero `amount`, a zero dimension or a buffer that is not
+/// `width * height * 4` bytes is an exact no-op. Needs the whole image.
+#[allow(clippy::too_many_arguments)]
+pub fn soft_focus_with(
+    buf: &mut [u8],
+    width: u32,
+    height: u32,
+    amount: f32,
+    size: f32,
+    sharpness: f32,
+    centre: [f32; 2],
+    parity: bool,
+) {
+    if !parity {
+        return soft_focus(buf, width, height, amount, size, sharpness, centre);
+    }
+    if amount == 0.0 || !valid_rgba(buf, width, height) {
+        return;
+    }
+    let w = width as usize;
+    let mut blur = SoftFocusParityBlur::new(width, height);
+    for (i, px) in buf.as_chunks::<4>().0.iter().enumerate() {
+        blur.add(i % w, i / w, [px[0], px[1], px[2]]);
+    }
+    blur.finish();
+    for (i, px) in buf.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (i % w, i / w);
+        let m = soft_focus_parity_mask(x, y, width, height, amount, size, sharpness, centre);
+        if m == 0.0 {
+            continue;
+        }
+        let b = blur.at(x, y);
+        for c in 0..3 {
+            px[c] = soft_focus_parity_code(px[c], b[c], m);
+        }
+    }
+}
+
+/// [`soft_focus_parity_code`] on one linear-light pixel of the float pipeline:
+/// the pixel's codes (as `LinearImage::to_srgb8` would write them) are
+/// blended with the blurred codes `b`, and a channel whose code changes takes
+/// the decode-table value, so the float render writes the same bytes as the
+/// byte kernel. A channel whose code does not change keeps its float value.
+pub(crate) fn soft_focus_parity_linear(p: &mut [f32; 4], b: [u8; 3], m: f32) {
+    if m == 0.0 {
+        return;
+    }
+    let table = crate::linear::decode_table();
+    for (c, v) in p.iter_mut().take(3).enumerate() {
+        let code = parity_code_of(*v);
+        let out = soft_focus_parity_code(code, b[c], m);
+        if out != code {
+            *v = table[out as usize];
+        }
+    }
+}
+
 /// Glow: bloom the bright parts of the photo, in linear light. The source is
 /// bright-biased, `h = p * Y(p)` per channel with `Y` the Rec.709 luminance;
 /// it is blurred with three box passes at

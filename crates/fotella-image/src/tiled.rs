@@ -460,6 +460,21 @@ pub mod schedule {
         blur.max(3 * tile_bytes(edge))
     }
 
+    /// Half-resolution planes of the Picasa-parity soft focus blur on a
+    /// `width` by `height` frame.
+    pub fn soft_focus_parity_plane_bytes(width: u32, height: u32) -> u64 {
+        crate::ops::SoftFocusParityBlur::bytes(width, height)
+    }
+
+    /// Picasa-parity soft focus (render version 5), in place: the blur planes
+    /// and one scratch tile.
+    pub fn soft_focus_parity(edge: u32, amount: f32, width: u32, height: u32) -> u64 {
+        if amount == 0.0 {
+            return 0;
+        }
+        soft_focus_parity_plane_bytes(width, height) + in_place(edge)
+    }
+
     /// Glow on a `width` by `height` frame: the bright-pass frame stays
     /// leased while the three box passes run over it.
     pub fn glow(edge: u32, intensity: f32, radius: f32, width: u32, height: u32) -> u64 {
@@ -2180,6 +2195,76 @@ pub fn soft_focus_tiled(
     Ok(blurred)
 }
 
+/// Tiled [`crate::float::effects::soft_focus_parity`] (render version 5): the
+/// tiles are read once to build the half-resolution blur of
+/// `ops::SoftFocusParityBlur` (it needs no halo), then each tile is blended in
+/// place with full-image coordinates, so the result is bit-identical to the
+/// contiguous parity kernel. Leases one scratch tile and
+/// [`schedule::soft_focus_parity_plane_bytes`].
+pub fn soft_focus_parity_tiled(
+    frame: &mut TiledImage,
+    amount: f32,
+    size: f32,
+    sharpness: f32,
+    centre: [f32; 2],
+    governor: &MemoryGovernor,
+) -> Result<(), TiledImageError> {
+    for (name, value) in [
+        ("amount", amount),
+        ("size", size),
+        ("sharpness", sharpness),
+        ("centre_x", centre[0]),
+        ("centre_y", centre[1]),
+    ] {
+        if !value.is_finite() {
+            return Err(TiledImageError::Linear(
+                LinearImageError::NonFiniteParameter { name, value },
+            ));
+        }
+    }
+    if amount == 0.0 {
+        return Ok(());
+    }
+    let (width, height) = (frame.width, frame.height);
+    let edge = frame.edge as usize;
+    let _plane_lease = governor.try_acquire(
+        MemoryKind::CpuScratch,
+        schedule::soft_focus_parity_plane_bytes(width, height),
+    )?;
+    let mut blur = crate::ops::SoftFocusParityBlur::new(width, height);
+    {
+        let _tile_lease = governor.try_acquire(MemoryKind::CpuScratch, tile_bytes(frame.edge))?;
+        let mut tile = vec![[0.0f32; 4]; edge * edge];
+        for ty in 0..frame.tiles_y {
+            for tx in 0..frame.tiles_x {
+                let (iw, ih) = frame.read_tile_into(tx, ty, &mut tile)?;
+                let (x0, y0) = (tx as usize * edge, ty as usize * edge);
+                for row in 0..ih {
+                    for col in 0..iw {
+                        let p = tile[row * edge + col];
+                        let code = |c: usize| crate::ops::parity_code_of(p[c]);
+                        blur.add(x0 + col, y0 + row, [code(0), code(1), code(2)]);
+                    }
+                }
+            }
+        }
+    }
+    blur.finish();
+    frame.map_tiles_in_place(governor, |tx, ty, interior_w, interior_h, tile| {
+        let (x0, y0) = (tx as usize * edge, ty as usize * edge);
+        for row in 0..interior_h {
+            for col in 0..interior_w {
+                let (x, y) = (x0 + col, y0 + row);
+                let m = crate::ops::soft_focus_parity_mask(
+                    x, y, width, height, amount, size, sharpness, centre,
+                );
+                crate::ops::soft_focus_parity_linear(&mut tile[row * edge + col], blur.at(x, y), m);
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Tiled [`crate::float::effects::glow`]: bright-biases `frame`, blurs with
 /// three box passes at `max(1, round((1 + 24 * radius) * max(W, H) / 1024))`,
 /// and screens the bloom over the original tiles.
@@ -3730,6 +3815,26 @@ mod tests {
             .to_linear_diagnostic()
             .unwrap();
         assert_linear_close(&got_glow, &want_glow, 1e-6, 1e-5);
+    }
+
+    #[test]
+    fn parity_soft_focus_tiled_matches_contiguous_across_tile_seams() {
+        let gov = governor();
+        // 600 px long side: a half-resolution box radius of 4, odd tile seams.
+        let src = synthetic_linear(600, 201);
+        assert_eq!(crate::ops::soft_focus_parity_radius(600, 201), 4);
+        let mut want = src.clone();
+        crate::float::effects::soft_focus_parity(&mut want, 0.9, 0.1, 0.3, [0.45, 0.55]).unwrap();
+        assert_ne!(want, src);
+        for spill in [false, true] {
+            let mut tiled = if spill {
+                TiledImage::spill_from_linear(&src, 48, 2, &gov).unwrap()
+            } else {
+                TiledImage::from_linear(&src, 48, 2, &gov).unwrap()
+            };
+            soft_focus_parity_tiled(&mut tiled, 0.9, 0.1, 0.3, [0.45, 0.55], &gov).unwrap();
+            assert_eq!(tiled.to_linear_diagnostic().unwrap(), want, "spill {spill}");
+        }
     }
 
     #[test]

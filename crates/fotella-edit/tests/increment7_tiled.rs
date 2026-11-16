@@ -683,3 +683,69 @@ fn executor_proxy_path_renders_at_the_plan_size() {
     drop(proxy);
     assert_settled("proxy", &governor);
 }
+
+/// Render version 5 Soft Focus (the Picasa-parity kernel): the tiled render
+/// writes the same pixels as the contiguous one, and its planned schedule is
+/// the governor's measured peak, as for every v2 op above.
+#[test]
+fn parity_soft_focus_tiled_matches_contiguous_and_its_schedule() {
+    let source = small_source();
+    let stack = fotella_edit::EditStack::from_ops([Op::SoftFocus(
+        SoftFocus::new(0.9, 0.1, 0.3, 0.45, 0.55).unwrap(),
+    )])
+    .unwrap()
+    .with_parity(true);
+    let record =
+        fotella_edit::promote_v1_to_final_crop(&stack, source.width(), source.height()).unwrap();
+    assert_eq!(record.render_version(), fotella_edit::RenderVersion::V5);
+    let want = render_linear_diagnostic(&record, source.clone(), SOURCE_ID).unwrap();
+    assert_ne!(want, source);
+    let tiles = TileGeometry { edge: 16, halo: 5 };
+    for spill in [false, true] {
+        let governor = MemoryGovernor::new(64 << 20).unwrap();
+        let tiled = if spill {
+            TiledImage::spill_from_linear(&source, 16, 5, &governor).unwrap()
+        } else {
+            TiledImage::from_linear(&source, 16, 5, &governor).unwrap()
+        };
+        let out = render_tiled(&record, tiled, SOURCE_ID, &governor, tiles).unwrap();
+        assert_eq!(out.to_linear_diagnostic().unwrap(), want, "spill {spill}");
+        drop(out);
+        assert_settled("parity soft focus", &governor);
+    }
+    let scratch = Scratch::new("parity-sf");
+    let shape = ExportShape {
+        format: ExportFormat::Png,
+        metadata_bytes: fotella_export::metadata_lease_bytes(
+            MetadataPolicy::Strip(scratch.0.as_path()),
+            ExportFormat::Png,
+        )
+        .unwrap(),
+    };
+    let src = source_of(&source);
+    let work = FloatWork {
+        record: &record,
+        source: &src,
+        retained_bytes: 0,
+        interactive: false,
+        export: Some(shape),
+        available_temporary_bytes: u64::MAX,
+    };
+    let planned = tiled_cost(&work, 16).unwrap().unwrap();
+    let governor = MemoryGovernor::new(64 << 20).unwrap();
+    let mut src = source_of(&source);
+    let frame = TiledImage::from_source(&mut src, 16, 5, true, &governor).unwrap();
+    let out = render_tiled(&record, frame, SOURCE_ID, &governor, tiles).unwrap();
+    let path = scratch.0.join("parity-sf.png");
+    export_tiled(
+        &out,
+        &SourceColour::AssumedSrgb,
+        ExportFormat::Png,
+        &path,
+        MetadataPolicy::Strip(&path),
+        &governor,
+    )
+    .unwrap();
+    drop(out);
+    assert_eq!(governor.snapshot().peak_bytes, planned.peak_bytes);
+}
