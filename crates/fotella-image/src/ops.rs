@@ -209,36 +209,18 @@ pub(crate) fn shadows_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
     scale_luminance(rgb, y, target)
 }
 
-/// Slider value up to which the Picasa-parity shadows black point equals the
-/// slider. Picasa's 0.244211 sample sits below it, so the fit is exact there.
-const SHADOWS_PARITY_FIT_END: f32 = 0.25;
-
-/// Black point, in encoded units, that the Picasa-parity shadows control
-/// reaches at a slider of 1. Above [`SHADOWS_PARITY_FIT_END`] the black point
-/// rises at a third of the slider rate, so the full slider clips the shadows
-/// up to mid-grey and never turns an ordinary photo solid black. The only
-/// Picasa measurement is the one at 0.244211; this tail is not fitted to it.
-const SHADOWS_PARITY_MAX_BLACK: f32 = 0.5;
-
-/// Black point for a positive parity shadows `amount`.
-fn shadows_parity_black(amount: f32) -> f32 {
-    if amount <= SHADOWS_PARITY_FIT_END {
-        return amount;
-    }
-    let rate = (SHADOWS_PARITY_MAX_BLACK - SHADOWS_PARITY_FIT_END) / (1.0 - SHADOWS_PARITY_FIT_END);
-    (SHADOWS_PARITY_FIT_END + (amount - SHADOWS_PARITY_FIT_END) * rate)
-        .min(SHADOWS_PARITY_MAX_BLACK)
-}
-
 /// Shadows with Picasa parity: the one parity function, shared by the byte
 /// ([`shadows_with`]) and float (`float::tone::shadows_parity`) dispatches.
 ///
 /// A positive `amount` is a black-point control on the sRGB-encoded channels:
-/// `e' = max(0, (e - amount) / (1 - amount))`, per channel. Fitted to Picasa's
-/// `finetune2` shadows output on the 1024x768 test photo: at 0.244211 the mean
-/// change per channel is within one level of Picasa's. A negative `amount`
-/// opens the shadows with the luminance kernel at `-amount`. Zero is an exact
-/// no-op. [`shadows_rgb`] stays the kernel for render versions 1 to 3.
+/// `e' = max(0, (e - amount) / (1 - amount))`, per channel. Picasa's black
+/// point is the slider itself (255 * s levels) at every measured value up to 1,
+/// where every pixel is 0, so `amount >= 1` returns black without dividing by
+/// zero. Evidence: Picasa 3.9 `finetune2` exports at s = 0.25 to 1.00 on a
+/// ramp, a high-key photo and a neutral-cast holdout (closeout-refs-2026-11-16
+/// and shadows-colortemp-2026-11-16 RESULTS.md, PicasaToolchain dossier). A
+/// negative `amount` opens the shadows with the luminance kernel at `-amount`.
+/// Zero is an exact no-op. [`shadows_rgb`] stays the kernel for render versions 1 to 3.
 pub(crate) fn shadows_parity_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
     if amount == 0.0 {
         return rgb;
@@ -246,7 +228,10 @@ pub(crate) fn shadows_parity_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
     if amount < 0.0 {
         return shadows_rgb(rgb, -amount);
     }
-    let black = shadows_parity_black(amount);
+    if amount >= 1.0 {
+        return [0.0; 3];
+    }
+    let black = amount;
     let scale = 1.0 / (1.0 - black);
     rgb.map(|v| {
         if v <= 0.0 {
@@ -307,30 +292,86 @@ fn color_temperature_kelvin(amount: f32) -> f64 {
     kelvin as f64
 }
 
-/// Fraction of the slider the Picasa-parity colour temperature applies. Picasa's
-/// `finetune2` colour temperature at 1.0 moves the 1024x768 test photo by
-/// [+3.8, -0.3, -8.8] levels; the Bradford model at the full slider moves it by
-/// [+13, -3, -17], so the parity path runs it at half strength: [+4.7, -0.7,
-/// -7.5] on the 256x192 fixture, each channel within 1.4 levels. The negative
-/// side is not measured against Picasa and uses the same scale, so it stays
-/// symmetric.
-pub(crate) const COLOR_TEMPERATURE_PARITY_SCALE: f32 = 0.5;
-
-/// Bradford LMS gains for the Picasa-parity colour temperature: the one parity
-/// function, shared by the byte ([`color_temperature_with`]) and float
-/// (`float::tone::color_temperature_parity`) dispatches. [`color_temperature_gains`]
-/// stays the kernel for render versions 1 to 3.
+/// Picasa-parity colour temperature: a per-channel gain on the sRGB-encoded
+/// value, `e' = min(1, g_c(t) * e)`, with `ln g_c = C0 + poly(t)`. `C0` is one
+/// offset shared by both sides because Picasa has a step next to zero: exact 0
+/// is a no-op, and +0.01 and -0.01 render pixel-identical. The warm side (t > 0)
+/// is a quadratic, the cool side (t < 0) a cubic. Columns are R, G, B.
 ///
-/// The source white is the curve's own 6504 K point, not the D65 constant. The
-/// curve at 6504 K is not exactly D65, so adapting from D65 left a small tint
-/// step at every slider value next to zero, where the exact no-op at zero
-/// meets it: the red mean change went +0.4 at -0.2, 0 at 0 and +2.3 at 0.2.
-pub(crate) fn color_temperature_parity_gains(amount: f32) -> [f32; 3] {
-    let kelvin = color_temperature_kelvin(amount * COLOR_TEMPERATURE_PARITY_SCALE);
-    adaptation_gains(cct_white_xyz(6504.0), cct_white_xyz(kelvin))
+/// Fitted to Picasa 3.9 `finetune2` exports (test1, a synthetic ramp and a
+/// high-key photo; a neutral-cast photo held out), rendered from the source
+/// file. Evidence and residuals: PicasaToolchain dossier-2026-11-11/editeval/
+/// retest-2026-11-15/{shadows-colortemp,closeout-refs}-2026-11-16/RESULTS.md.
+/// The cool end (t <= -0.5) has cross-channel coupling a diagonal gain cannot
+/// fit: holdout per-channel mean error up to 4.9 and MAD 4.6 at t = -1.
+const CT_PARITY_C0: [f32; 3] = [-0.017_415, 0.003_275, -0.015_688];
+const CT_PARITY_WARM: [[f32; 3]; 2] = [
+    [0.109_974, -0.006_630, -0.215_123],
+    [-0.036_820, -0.001_885, 0.062_667],
+];
+const CT_PARITY_COOL: [[f32; 3]; 3] = [
+    [0.267_289, -0.048_760, -0.389_035],
+    [0.455_960, -0.108_247, -0.408_067],
+    [0.608_227, -0.165_380, -0.674_852],
+];
+/// Below this magnitude Picasa renders one constant step (+0.01 and -0.01 are
+/// pixel-identical), so the gain is the same for both signs.
+const CT_PARITY_DEAD_ZONE: f32 = 0.01;
+
+fn ct_parity_poly(t: f32, c: usize) -> f32 {
+    if t > 0.0 {
+        CT_PARITY_WARM[0][c] * t + CT_PARITY_WARM[1][c] * t * t
+    } else {
+        CT_PARITY_COOL[0][c] * t + CT_PARITY_COOL[1][c] * t * t + CT_PARITY_COOL[2][c] * t * t * t
+    }
 }
 
-/// [`color_temperature`], or with `parity` the Picasa-parity strength (render version 4).
+/// Encoded per-channel gains for the Picasa-parity colour temperature: the one
+/// parity function, shared by the byte ([`color_temperature_with`]) and float
+/// (`float::tone::color_temperature_parity`) dispatches. Exactly 1 at zero;
+/// the same step for every `|amount|` below [`CT_PARITY_DEAD_ZONE`].
+/// [`color_temperature_gains`] stays the kernel for render versions 1 to 3.
+pub(crate) fn color_temperature_parity_gains(amount: f32) -> [f32; 3] {
+    if amount == 0.0 {
+        return [1.0; 3];
+    }
+    let mut gains = [1.0; 3];
+    for (c, gain) in gains.iter_mut().enumerate() {
+        let poly = if amount.abs() < CT_PARITY_DEAD_ZONE {
+            0.5 * (ct_parity_poly(CT_PARITY_DEAD_ZONE, c) + ct_parity_poly(-CT_PARITY_DEAD_ZONE, c))
+        } else {
+            ct_parity_poly(amount, c)
+        };
+        *gain = (CT_PARITY_C0[c] + poly).exp();
+    }
+    gains
+}
+
+/// Apply [`color_temperature_parity_gains`] to one linear-light pixel: encode,
+/// multiply, clamp at 1, decode.
+pub(crate) fn color_temperature_parity_rgb(rgb: [f32; 3], gains: [f32; 3]) -> [f32; 3] {
+    let mut out = rgb;
+    for c in 0..3 {
+        let v = rgb[c];
+        if v <= 0.0 {
+            continue;
+        }
+        let e = if v <= 0.003_130_8 {
+            12.92 * v
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        };
+        let e = (e * gains[c]).min(1.0);
+        out[c] = if e <= 0.040_45 {
+            e / 12.92
+        } else {
+            ((e + 0.055) / 1.055).powf(2.4)
+        };
+    }
+    out
+}
+
+/// [`color_temperature`], or with `parity` the Picasa-parity kernel (render version 4).
 pub fn color_temperature_with(buf: &mut [u8], amount: f32, parity: bool) {
     if !parity {
         return color_temperature(buf, amount);
@@ -339,7 +380,7 @@ pub fn color_temperature_with(buf: &mut [u8], amount: f32, parity: bool) {
         return;
     }
     let gains = color_temperature_parity_gains(amount);
-    map_linear_rgb(buf, |rgb| apply_bradford_gains(rgb, gains));
+    map_linear_rgb(buf, |rgb| color_temperature_parity_rgb(rgb, gains));
 }
 
 /// Compute Bradford LMS gains that make an sRGB sample neutral at the same
@@ -2939,6 +2980,33 @@ pub fn comic_book(buf: &mut [u8], width: u32, height: u32, amount: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_temperature_parity_gains_are_one_at_zero_and_step_next_to_it() {
+        for g in color_temperature_parity_gains(0.0) {
+            assert!((g - 1.0).abs() < 1e-6, "{g}");
+        }
+        // Picasa's step: the same gains for +-1e-4 and +-0.01, not 1.
+        assert_eq!(
+            color_temperature_parity_gains(1e-4),
+            color_temperature_parity_gains(-1e-4)
+        );
+        assert_eq!(
+            color_temperature_parity_gains(0.005),
+            color_temperature_parity_gains(-0.009)
+        );
+        assert!((color_temperature_parity_gains(1e-4)[0] - 1.0).abs() > 0.01);
+    }
+
+    #[test]
+    fn shadows_parity_black_point_is_the_slider_and_one_is_black() {
+        // 0.5 of encoded 0.75 -> (0.75 - 0.5) / 0.5 = 0.5 encoded.
+        let lin = |e: f32| ((e + 0.055) / 1.055).powf(2.4);
+        let out = shadows_parity_rgb([lin(0.75); 3], 0.5);
+        assert!((out[0] - lin(0.5)).abs() < 1e-5, "{out:?}");
+        assert_eq!(shadows_parity_rgb([0.9; 3], 1.0), [0.0; 3]);
+        assert_eq!(shadows_parity_rgb([0.9; 3], 1.5), [0.0; 3]);
+    }
 
     #[test]
     fn fill_light_parity_is_monotonic_at_full_amount() {

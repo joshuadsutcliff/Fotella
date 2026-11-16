@@ -652,28 +652,174 @@ fn color_temperature_v1_v2_v3_output_is_unchanged() {
 }
 
 #[test]
-fn color_temperature_parity_is_half_strength_symmetric_and_zero_is_identity() {
+fn color_temperature_parity_zero_is_identity_and_cool_side_cools() {
     let src = load_fixture();
     for version in [RenderVersion::V4, RenderVersion::V5] {
         assert_eq!(render_fixture(version, &[Op::ColorTemperature(0.0)]), src);
         // The negative side cools: red falls, blue rises.
         let d = fixture_dmean(version, &[Op::ColorTemperature(-1.0)]);
         assert!(d[0] < 0.0 && d[2] > 0.0, "{version:?}: cool shift: {d:?}");
-        assert!(d[2] < 20.0, "{version:?}: cool shift is sane: {d:?}");
     }
-    // The parity kernel at 1.0 is the Bradford kernel at 0.5, except that it
-    // adapts from the curve's own 6504 K white instead of D65. That removes the
-    // small tint step the D65 reference left next to zero, so the two differ by
-    // that tint only: a mean absolute difference of a level or two, not equal.
+}
+
+#[test]
+fn color_temperature_v4_render_is_the_parity_kernel_exactly() {
+    // Test 1: the V4 render of Op::ColorTemperature(1.0) is the byte parity kernel.
+    let src = load_fixture();
     let out = render_fixture(RenderVersion::V4, &[Op::ColorTemperature(1.0)]);
     let mut want = src.clone();
-    fotella_image::ops::color_temperature(&mut want, 0.5);
-    assert_ne!(
-        out, want,
-        "the parity kernel no longer carries the D65 tint"
-    );
-    let gap = mad(&out, &want);
-    assert!(gap < 2.0, "same half-strength shift, mad {gap}");
+    fotella_image::ops::color_temperature_with(&mut want, 1.0, true);
+    assert_eq!(out, want);
+    assert_eq!(mad(&out, &want), 0.0);
+}
+
+#[test]
+fn color_temperature_parity_has_picasas_step_next_to_zero() {
+    // Test 3. Picasa 3.9 finetune2 colour temperature: exact 0 is a no-op, but
+    // +0.01 and -0.01 are pixel-identical to each other on every fixture and
+    // both differ from no edit (test1 dmean [-1.65, +0.13, -0.79]). So the
+    // kernel is NOT continuous at zero, and render(+-1e-4) is one step, not
+    // render(0). This replaces the earlier "render(0) == render(+-1e-4)" clause,
+    // which the measurement contradicts. Evidence: PicasaToolchain
+    // dossier-2026-11-11/editeval/retest-2026-11-15/closeout-refs-2026-11-16/
+    // RESULTS.md (section 2) and ss-ct-measure.out ("CT +0.01 vs -0.01").
+    let src = load_fixture();
+    for version in [RenderVersion::V4, RenderVersion::V5] {
+        let plus = render_fixture(version, &[Op::ColorTemperature(1e-4)]);
+        let minus = render_fixture(version, &[Op::ColorTemperature(-1e-4)]);
+        assert_eq!(
+            plus, minus,
+            "{version:?}: the step is the same for both signs"
+        );
+        assert_ne!(plus, src, "{version:?}: a tiny nonzero value is the step");
+        let d = dmean(&src, &plus);
+        assert!(d[0] < -0.5 && d[2] < -0.3, "{version:?}: step {d:?}");
+    }
+}
+
+const RAMP_CSV: &str = include_str!("fixtures/picasa_parity/ramp_picasa_levels.csv");
+const RAMP_PATCH_COLOURS: [[u8; 3]; 6] = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+    [0, 1, 1],
+    [1, 0, 1],
+    [1, 1, 0],
+];
+
+/// Grey levels (level, mean RGB) and patch mean RGBs for one condition.
+type RampReference = (Vec<(u8, [f64; 3])>, Vec<[f64; 3]>);
+
+/// Picasa per-level means for one condition: grey levels and 18 patches.
+fn ramp_reference(cond: &str) -> RampReference {
+    let (mut grey, mut patches) = (Vec::new(), Vec::new());
+    for line in RAMP_CSV.lines().filter(|l| !l.starts_with('#')) {
+        let f: Vec<&str> = line.split(',').collect();
+        if f[0] != cond {
+            continue;
+        }
+        let rgb = [f[3], f[4], f[5]].map(|v| v.parse::<f64>().unwrap());
+        if f[1] == "g" {
+            grey.push((f[2].parse().unwrap(), rgb));
+        } else {
+            patches.push(rgb);
+        }
+    }
+    assert_eq!((grey.len(), patches.len()), (65, 18), "{cond}");
+    (grey, patches)
+}
+
+/// The synthetic ramp's inputs: the sampled grey levels, then the 18 patches
+/// (R, G, B, C, M, Y at 64, 128 and 255), one pixel each, as RGBA8.
+fn ramp_input(levels: &[u8]) -> Vec<u8> {
+    let mut px = Vec::new();
+    for l in levels {
+        px.extend([*l, *l, *l, 255]);
+    }
+    for c in RAMP_PATCH_COLOURS {
+        for lv in [64u8, 128, 255] {
+            px.extend([c[0] * lv, c[1] * lv, c[2] * lv, 255]);
+        }
+    }
+    px
+}
+
+/// Tests 4: Picasa-referenced bounds on the synthetic ramp (a grey ramp plus
+/// colour patches; no personal photo). Reference: Picasa 3.9 finetune2 exports
+/// of ramp.jpg, per-level means in fixtures/picasa_parity/ramp_picasa_levels.csv
+/// (source: PicasaToolchain dossier-2026-11-11/editeval/retest-2026-11-15/
+/// closeout-refs-2026-11-16/, RESULTS.md and picasa/ramp__*.jpg). Bounds are the
+/// measured fit residual of the shipped kernel plus a margin, frozen. The
+/// cool end (t = -1) has cross-channel coupling a diagonal gain cannot fit, so
+/// its bounds are wide on purpose and say so.
+///
+/// Per row: condition, op, max |per-channel mean error| over the grey ramp, max
+/// |per-channel mean error| in each of 8 bands of 32 levels, max |error| of any
+/// patch channel.
+const RAMP_BOUNDS: [(&str, f32, f64, f64, f64); 10] = [
+    ("ct-1.00", -1.0, 6.0, 10.5, 50.0),
+    ("ct-0.50", -0.5, 3.5, 5.5, 9.5),
+    ("ct-0.25", -0.25, 2.5, 3.5, 7.5),
+    ("ct+0.01", 0.01, 1.5, 2.5, 4.5),
+    ("ct+0.25", 0.25, 1.5, 2.5, 4.5),
+    ("ct+0.50", 0.5, 1.75, 2.5, 8.5),
+    ("ct+1.00", 1.0, 1.5, 3.0, 10.5),
+    ("sh+0.25", 0.25, 1.5, 1.5, 4.0),
+    ("sh+0.48", 0.48, 1.5, 1.5, 4.0),
+    ("sh+0.75", 0.75, 1.5, 1.5, 6.5),
+];
+
+#[test]
+fn parity_ramp_stays_within_the_picasa_measured_bounds() {
+    for (cond, value, grey_bound, band_bound, patch_bound) in RAMP_BOUNDS {
+        let op = if cond.starts_with("ct") {
+            Op::ColorTemperature(value)
+        } else {
+            Op::Shadows(value)
+        };
+        let (grey, patches) = ramp_reference(cond);
+        let levels: Vec<u8> = grey.iter().map(|(l, _)| *l).collect();
+        let input = ramp_input(&levels);
+        let n = (levels.len() + patches.len()) as u32;
+        for version in [RenderVersion::V4, RenderVersion::V5] {
+            let (_, _, out) = render_at(version, std::slice::from_ref(&op), n, 1, &input);
+            let err = |i: usize, want: [f64; 3]| -> [f64; 3] {
+                [0, 1, 2].map(|c| out[i * 4 + c] as f64 - want[c])
+            };
+            let mut mean = [0.0f64; 3];
+            let mut bands = [[0.0f64; 3]; 8];
+            let mut counts = [0.0f64; 8];
+            for (i, (l, want)) in grey.iter().enumerate() {
+                let e = err(i, *want);
+                let band = (*l as usize / 32).min(7);
+                counts[band] += 1.0;
+                for c in 0..3 {
+                    mean[c] += e[c] / grey.len() as f64;
+                    bands[band][c] += e[c];
+                }
+            }
+            for c in 0..3 {
+                assert!(
+                    mean[c].abs() <= grey_bound,
+                    "{version:?} {cond}: grey mean error {mean:?} over {grey_bound}"
+                );
+                for b in 0..8 {
+                    let m = bands[b][c] / counts[b];
+                    assert!(
+                        m.abs() <= band_bound,
+                        "{version:?} {cond}: band {b} channel {c} mean error {m} over {band_bound}"
+                    );
+                }
+            }
+            for (i, want) in patches.iter().enumerate() {
+                let e = err(grey.len() + i, *want);
+                assert!(
+                    e.iter().all(|v| v.abs() <= patch_bound),
+                    "{version:?} {cond}: patch {i} error {e:?} over {patch_bound}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

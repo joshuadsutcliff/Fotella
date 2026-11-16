@@ -185,9 +185,8 @@ pub fn shadows(image: &mut LinearImage, amount: f32) -> Result<(), LinearImageEr
 /// The maths is [`ops::shadows_parity_rgb`], the one parity function.
 ///
 /// A positive `amount` is a black-point control on the sRGB-encoded channels:
-/// `e' = max(0, (e - amount) / (1 - amount))`, per channel. Fitted to Picasa's
-/// `finetune2` shadows output on the 1024x768 test photo: at 0.244211 it gives
-/// a per-channel mean change within one level of Picasa's. A negative `amount`
+/// `e' = max(0, (e - amount) / (1 - amount))`, per channel; `amount >= 1` is
+/// solid black, as in Picasa's `finetune2`. A negative `amount`
 /// opens the shadows by the earlier luminance kernel at `-amount`. Zero is an
 /// exact no-op. The earlier [`shadows`] is untouched and stays the kernel for
 /// render versions 1 to 3.
@@ -245,10 +244,9 @@ pub fn color_temperature(image: &mut LinearImage, amount: f32) -> Result<(), Lin
     Ok(())
 }
 
-/// [`color_temperature`] at the Picasa-parity strength (render versions 4 and 5).
-/// The gains are [`ops::color_temperature_parity_gains`], the one parity function;
-/// the slider is run at half strength to match Picasa's `finetune2` colour
-/// temperature. `amount == 0` is an exact no-op.
+/// [`color_temperature`] with the Picasa-parity kernel (render versions 4 and 5):
+/// per-channel gains on the encoded value from [`ops::color_temperature_parity_gains`],
+/// the one parity function. `amount == 0` is an exact no-op.
 pub fn color_temperature_parity(
     image: &mut LinearImage,
     amount: f32,
@@ -261,7 +259,7 @@ pub fn color_temperature_parity(
     for g in gains {
         check_finite("gain", g)?;
     }
-    map_rgb(image, |rgb| ops::apply_bradford_gains(rgb, gains));
+    map_rgb(image, |rgb| ops::color_temperature_parity_rgb(rgb, gains));
     Ok(())
 }
 
