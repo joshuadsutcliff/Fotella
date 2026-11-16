@@ -293,28 +293,41 @@ pub fn color_temperature(buf: &mut [u8], amount: f32) {
 /// Bradford LMS gains for [`color_temperature`], computed once per call. Apply
 /// them per pixel with `apply_bradford_gains`.
 pub(crate) fn color_temperature_gains(amount: f32) -> [f32; 3] {
+    adaptation_gains(D65_XYZ, cct_white_xyz(color_temperature_kelvin(amount)))
+}
+
+/// Target colour temperature of the slider: 6504 K at zero, 4000 K at 1 and
+/// 10000 K at -1.
+fn color_temperature_kelvin(amount: f32) -> f64 {
     let kelvin = if amount > 0.0 {
         6504.0 - amount * 2504.0
     } else {
         6504.0 + (-amount) * 3496.0
     };
-    adaptation_gains(D65_XYZ, cct_white_xyz(kelvin as f64))
+    kelvin as f64
 }
 
 /// Fraction of the slider the Picasa-parity colour temperature applies. Picasa's
 /// `finetune2` colour temperature at 1.0 moves the 1024x768 test photo by
 /// [+3.8, -0.3, -8.8] levels; the Bradford model at the full slider moves it by
-/// [+13, -3, -17], so the parity path runs it at half strength: [+6.1, -1.3,
-/// -6.2], each channel within 2.7 levels, pixel MAD 2.6. The negative side is
-/// not measured against Picasa and uses the same scale, so it stays symmetric.
+/// [+13, -3, -17], so the parity path runs it at half strength: [+4.7, -0.7,
+/// -7.5] on the 256x192 fixture, each channel within 1.4 levels. The negative
+/// side is not measured against Picasa and uses the same scale, so it stays
+/// symmetric.
 pub(crate) const COLOR_TEMPERATURE_PARITY_SCALE: f32 = 0.5;
 
 /// Bradford LMS gains for the Picasa-parity colour temperature: the one parity
 /// function, shared by the byte ([`color_temperature_with`]) and float
 /// (`float::tone::color_temperature_parity`) dispatches. [`color_temperature_gains`]
 /// stays the kernel for render versions 1 to 3.
+///
+/// The source white is the curve's own 6504 K point, not the D65 constant. The
+/// curve at 6504 K is not exactly D65, so adapting from D65 left a small tint
+/// step at every slider value next to zero, where the exact no-op at zero
+/// meets it: the red mean change went +0.4 at -0.2, 0 at 0 and +2.3 at 0.2.
 pub(crate) fn color_temperature_parity_gains(amount: f32) -> [f32; 3] {
-    color_temperature_gains(amount * COLOR_TEMPERATURE_PARITY_SCALE)
+    let kelvin = color_temperature_kelvin(amount * COLOR_TEMPERATURE_PARITY_SCALE);
+    adaptation_gains(cct_white_xyz(6504.0), cct_white_xyz(kelvin))
 }
 
 /// [`color_temperature`], or with `parity` the Picasa-parity strength (render version 4).
