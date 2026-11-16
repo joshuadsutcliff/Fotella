@@ -3798,6 +3798,9 @@ enum Message {
     OsTheme(theme::OsMode),
     /// Open the settings panel, or close it.
     Panel(bool),
+    /// Open the settings panel with the keyboard on this row. File > File
+    /// Types... opens it on the first File Types checkbox.
+    PanelAt(PanelRow),
     /// Settings: remove the quarantined index file the user picked.
     QuarantineRemove(PathBuf),
     /// Move the panel's keyboard focus to this row.
@@ -7205,6 +7208,11 @@ impl Gallery {
                     self.quarantine_note.clear();
                     self.refresh_quarantine();
                 }
+                Task::none()
+            }
+            Message::PanelAt(row) => {
+                let _ = self.update(Message::Panel(true));
+                self.panel = Some(row);
                 Task::none()
             }
             Message::QuarantineRemove(path) => {
@@ -20496,6 +20504,60 @@ mod tests {
         ));
         let _ = g.update(Message::Panel(true));
         let _ = g.view();
+    }
+
+    /// File > File Types... is on the toolbar File menu, is enabled, and opens
+    /// the settings panel with the keyboard on the first File Types checkbox.
+    #[test]
+    fn the_file_menu_opens_the_file_types_settings() {
+        use fotella_core::FileKind;
+        let mut g = menu_gallery(3);
+        assert!(g.panel.is_none());
+        let msg = g
+            .menu_entries(MenuId::File)
+            .into_iter()
+            .find_map(|e| match e {
+                shell::MenuEntry::Item(l, on, _, _) if l == "File Types..." => Some(on),
+                _ => None,
+            })
+            .expect("no File menu item File Types...")
+            .expect("File Types... is disabled");
+        let _ = g.update(msg);
+        assert_eq!(g.panel, Some(PanelRow::FileType(FileKind::Bmp)));
+        let _ = g.view();
+    }
+
+    /// A fresh settings file shows every File Types row on; a choice made in
+    /// the panel is written to the settings file and a new launch reads it
+    /// back (the deselected type stays off, the others stay on).
+    #[test]
+    fn a_file_types_choice_made_in_the_panel_survives_a_relaunch() {
+        use fotella_core::{FileKind, FileTypes};
+        let dir = std::env::temp_dir().join(format!("gf-ftpersist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+
+        let mut g = prefs_gallery(&path);
+        assert_eq!(g.file_types, FileTypes::default(), "fresh launch: all on");
+        assert!(FileKind::ALL.iter().all(|k| g.file_types.get(*k)));
+
+        let _ = g.update(Message::FileType(FileKind::Tga, false));
+        assert!(!g.file_types.tga);
+        let (saved, _) = crate::prefs::load_file_type_prefs(&path);
+        assert!(!saved.tga, "written to the settings file");
+        assert!(saved.png && saved.gif && saved.bmp && saved.raw);
+
+        let g2 = prefs_gallery(&path);
+        assert!(!g2.file_types.tga, "a new launch reads it back");
+        assert_eq!(g2.file_types, saved);
+
+        let _ = g.update(Message::FileType(FileKind::Tga, true));
+        assert_eq!(
+            crate::prefs::load_file_type_prefs(&path).0,
+            FileTypes::default()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// E16: the Loop choice from the settings panel reaches the session save

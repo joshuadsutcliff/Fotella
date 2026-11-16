@@ -846,6 +846,11 @@ impl Gallery {
                     "No Picasa import to undo",
                 ),
                 item("Import from Web Albums...", None, NO_WEB),
+                item(
+                    "File Types...",
+                    Some(Message::PanelAt(super::PanelRow::FileType(fotella_core::FileKind::Bmp))),
+                    "",
+                ),
                 sep(),
                 cmd(Cmd::OpenInEditor),
                 sep(),
