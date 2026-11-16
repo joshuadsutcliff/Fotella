@@ -11,10 +11,10 @@
 
 use std::path::{Path, PathBuf};
 
-use fotella_core::{
-    recommended_setup_answers, SetupAnswers, Settings, ThemeChoice,
+use fotella_core::{recommended_setup_answers, Settings, SetupAnswers, ThemeChoice};
+use iced::widget::{
+    button, checkbox, column, container, mouse_area, opaque, row, space, text, text_input,
 };
-use iced::widget::{button, checkbox, column, container, mouse_area, opaque, row, space, text, text_input};
 use iced::{Alignment, Element, Length, Task};
 
 use super::{Gallery, Message};
@@ -122,17 +122,21 @@ impl SetupWizard {
         home: Option<PathBuf>,
         shots: &ScreenshotState,
     ) -> Self {
-        let folder = settings
-            .screenshot
-            .folder
-            .clone()
-            .or_else(|| home.as_deref().map(fotella_core::screenshot::default_folder));
+        let folder = settings.screenshot.folder.clone().or_else(|| {
+            home.as_deref()
+                .map(fotella_core::screenshot::default_folder)
+        });
         let mut folders: Vec<(PathBuf, bool)> = Vec::new();
         if let Some(h) = &home {
             let watched = &settings.watched_folders;
-            for (name, default_on) in [("Pictures", true), ("Desktop", false), ("Documents", false)] {
+            for (name, default_on) in [("Pictures", true), ("Desktop", false), ("Documents", false)]
+            {
                 let p = h.join(name);
-                let on = if watched.is_empty() { default_on } else { watched.contains(&p) };
+                let on = if watched.is_empty() {
+                    default_on
+                } else {
+                    watched.contains(&p)
+                };
                 folders.push((p, on));
             }
         }
@@ -179,7 +183,11 @@ impl SetupWizard {
 
     /// The folders ticked on the folders page.
     pub fn watched(&self) -> Vec<PathBuf> {
-        self.folders.iter().filter(|(_, on)| *on).map(|(p, _)| p.clone()).collect()
+        self.folders
+            .iter()
+            .filter(|(_, on)| *on)
+            .map(|(p, _)| p.clone())
+            .collect()
     }
 
     fn folder_path(&self) -> Option<PathBuf> {
@@ -442,14 +450,14 @@ impl Gallery {
                 self.setup = None;
                 Task::none()
             }
-            SetupEffect::PickScreenshotFolder(start) => Task::perform(
-                pick_folder("Screenshot folder", start),
-                |p| Message::Setup(SetupMsg::FolderPicked(p)),
-            ),
-            SetupEffect::PickWatchedFolder => Task::perform(
-                pick_folder("Add Folder", None),
-                |p| Message::Setup(SetupMsg::FolderAdded(p)),
-            ),
+            SetupEffect::PickScreenshotFolder(start) => {
+                Task::perform(pick_folder("Screenshot folder", start), |p| {
+                    Message::Setup(SetupMsg::FolderPicked(p))
+                })
+            }
+            SetupEffect::PickWatchedFolder => Task::perform(pick_folder("Add Folder", None), |p| {
+                Message::Setup(SetupMsg::FolderAdded(p))
+            }),
             SetupEffect::Finished { watched, theme } => {
                 let surface = self.config.library.clone();
                 let closed = wizard.add_folders(surface.as_deref(), &watched, path.as_deref());
@@ -486,14 +494,24 @@ impl Gallery {
         let (title, body): (&str, Element<'_, Message>) = match w.page {
             SetupPage::Theme => {
                 let sel = w.selected_theme();
-                let mut c = column![
-                    row![
-                        pick("System", sel == Some(ThemeChoice::Auto), SetupMsg::Theme(ThemeChoice::Auto)),
-                        pick("Light", sel == Some(ThemeChoice::ClassicLight), SetupMsg::Theme(ThemeChoice::ClassicLight)),
-                        pick("Dark", sel == Some(ThemeChoice::Dark), SetupMsg::Theme(ThemeChoice::Dark)),
-                    ]
-                    .spacing(m.pad),
+                let mut c = column![row![
+                    pick(
+                        "System",
+                        sel == Some(ThemeChoice::Auto),
+                        SetupMsg::Theme(ThemeChoice::Auto)
+                    ),
+                    pick(
+                        "Light",
+                        sel == Some(ThemeChoice::ClassicLight),
+                        SetupMsg::Theme(ThemeChoice::ClassicLight)
+                    ),
+                    pick(
+                        "Dark",
+                        sel == Some(ThemeChoice::Dark),
+                        SetupMsg::Theme(ThemeChoice::Dark)
+                    ),
                 ]
+                .spacing(m.pad),]
                 .spacing(m.pad);
                 if sel.is_none() {
                     c = c.push(small(&format!("Current: {}", theme_name(w.theme))));
@@ -502,11 +520,10 @@ impl Gallery {
             }
             SetupPage::Screenshot => {
                 let (line, bad) = w.hotkey_line();
-                let status = text(line).size(m.text.small).color(if bad {
-                    t.warn
-                } else {
-                    t.hist_text
-                });
+                let status =
+                    text(line)
+                        .size(m.text.small)
+                        .color(if bad { t.warn } else { t.hist_text });
                 let mut c = column![
                     small("Screenshot folder"),
                     row![
@@ -547,8 +564,10 @@ impl Gallery {
                 ("Screenshots", c.into())
             }
             SetupPage::Folders => {
-                let mut c = column![small("Fotella scans the ticked folders each time it starts.")]
-                    .spacing(m.pad);
+                let mut c = column![small(
+                    "Fotella scans the ticked folders each time it starts."
+                )]
+                .spacing(m.pad);
                 for (i, (p, on)) in w.folders.iter().enumerate() {
                     c = c.push(
                         checkbox(*on)
@@ -560,7 +579,9 @@ impl Gallery {
                 }
                 c = c
                     .push(btn("Add Folder...", SetupMsg::AddFolder))
-                    .push(small("Fotella puts a hidden .fotella-root file in each folder."));
+                    .push(small(
+                        "Fotella puts a hidden .fotella-root file in each folder.",
+                    ));
                 ("Folders to scan", c.into())
             }
             SetupPage::Done => {
@@ -568,7 +589,11 @@ impl Gallery {
                 let folders = if watched.is_empty() {
                     "none".to_owned()
                 } else {
-                    watched.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
+                    watched
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 };
                 let (hk, _) = w.hotkey_line();
                 let c = column![
@@ -584,7 +609,11 @@ impl Gallery {
         let last = w.page == SetupPage::Done;
         let nav = row![
             btn("Back", SetupMsg::Back),
-            if last { btn("Done", SetupMsg::Done) } else { btn("Next", SetupMsg::Next) },
+            if last {
+                btn("Done", SetupMsg::Done)
+            } else {
+                btn("Next", SetupMsg::Next)
+            },
             space().width(Length::Fill),
             btn("Use Recommended Settings", SetupMsg::UseRecommended),
             btn("Close", SetupMsg::Close),
@@ -596,13 +625,11 @@ impl Gallery {
             card = card.push(text(e.clone()).size(m.text.small).color(t.warn));
         }
         card = card.push(nav).max_width(m.side_w * 3.0);
-        Some(opaque(
-            mouse_area(
-                container(container(card).padding(m.gutter * 2.0).style(theme::popup))
-                    .center(Length::Fill)
-                    .style(|_| container::Style::default().background(theme::tokens().scrim)),
-            ),
-        ))
+        Some(opaque(mouse_area(
+            container(container(card).padding(m.gutter * 2.0).style(theme::popup))
+                .center(Length::Fill)
+                .style(|_| container::Style::default().background(theme::tokens().scrim)),
+        )))
     }
 }
 
@@ -618,7 +645,10 @@ fn theme_name(t: ThemeChoice) -> &'static str {
 
 async fn pick_folder(title: &'static str, start: Option<PathBuf>) -> Option<PathBuf> {
     let mut dialog = rfd::AsyncFileDialog::new().set_title(title);
-    if let Some(dir) = start.as_deref().and_then(|p| p.ancestors().find(|a| a.is_dir())) {
+    if let Some(dir) = start
+        .as_deref()
+        .and_then(|p| p.ancestors().find(|a| a.is_dir()))
+    {
         dialog = dialog.set_directory(dir);
     }
     dialog.pick_folder().await.map(|h| h.path().to_path_buf())
@@ -627,8 +657,8 @@ async fn pick_folder(title: &'static str, start: Option<PathBuf>) -> Option<Path
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fotella_core::CURRENT_SETUP_VERSION;
     use crate::screenshot::{RegisterError, Registrar};
+    use fotella_core::CURRENT_SETUP_VERSION;
 
     struct Fake {
         fail: bool,
@@ -665,7 +695,12 @@ mod tests {
         let mut shots = ScreenshotState::live(settings.screenshot.clone(), Some(home.clone()));
         shots.boot(Ok(Box::new(Fake { fail })));
         let w = SetupWizard::open(&settings, true, Some(home), &shots);
-        Rig { dir, path, shots, w }
+        Rig {
+            dir,
+            path,
+            shots,
+            w,
+        }
     }
 
     impl Rig {
@@ -686,7 +721,10 @@ mod tests {
     #[test]
     fn theme_click_is_saved() {
         let mut r = rig("theme", false, true);
-        assert_eq!(r.send(SetupMsg::Theme(ThemeChoice::Dark)), SetupEffect::Theme(ThemeChoice::Dark));
+        assert_eq!(
+            r.send(SetupMsg::Theme(ThemeChoice::Dark)),
+            SetupEffect::Theme(ThemeChoice::Dark)
+        );
         assert_eq!(r.disk().presentation.theme, ThemeChoice::Dark);
         r.send(SetupMsg::Theme(ThemeChoice::Auto));
         assert_eq!(r.disk().presentation.theme, ThemeChoice::Auto);
@@ -698,7 +736,11 @@ mod tests {
         let mut r = rig("pro", false, true);
         r.w.theme = ThemeChoice::Pro;
         assert_eq!(r.w.selected_theme(), None);
-        assert_eq!(r.w.theme, ThemeChoice::Pro, "nothing changes without a click");
+        assert_eq!(
+            r.w.theme,
+            ThemeChoice::Pro,
+            "nothing changes without a click"
+        );
         r.send(SetupMsg::Theme(ThemeChoice::ClassicLight));
         assert_eq!(r.w.selected_theme(), Some(ThemeChoice::ClassicLight));
     }
@@ -738,7 +780,10 @@ mod tests {
         let d = r.disk();
         assert_eq!(d.setup_version, CURRENT_SETUP_VERSION);
         let home = r.w.home.clone().unwrap();
-        assert_eq!(d.watched_folders, vec![home.join("Pictures"), home.join("Desktop"), extra]);
+        assert_eq!(
+            d.watched_folders,
+            vec![home.join("Pictures"), home.join("Desktop"), extra]
+        );
     }
 
     #[test]
@@ -820,14 +865,21 @@ mod tests {
         assert!(!closed);
         assert_eq!(r.w.page, SetupPage::Done);
         let e = r.w.error.clone().unwrap();
-        assert!(e.contains(&home.join("Pictures").display().to_string()), "{e}");
+        assert!(
+            e.contains(&home.join("Pictures").display().to_string()),
+            "{e}"
+        );
         assert!(e.contains("disk full"), "{e}");
         let d = r.disk();
         assert_eq!(d.setup_version, 0);
         assert_eq!(d.watched_folders, r.w.watched());
         // Retry with a library that works.
         assert!(finish_with(&mut r, Some(&Adder(None))));
-        assert_eq!(r.disk().setup_version, CURRENT_SETUP_VERSION, "Done again marks setup done");
+        assert_eq!(
+            r.disk().setup_version,
+            CURRENT_SETUP_VERSION,
+            "Done again marks setup done"
+        );
     }
 
     #[test]
@@ -835,7 +887,10 @@ mod tests {
         let mut r = rig("nolib", false, true);
         assert!(!finish_with(&mut r, None));
         let e = r.w.error.clone().unwrap();
-        assert!(e.contains("This library cannot add a folder from setup"), "{e}");
+        assert!(
+            e.contains("This library cannot add a folder from setup"),
+            "{e}"
+        );
         assert_eq!(r.disk().setup_version, 0);
     }
 

@@ -62,10 +62,9 @@ pub use op::{
 pub use record::{Applied, EditStack, ExportMetadata, JournalEntry};
 pub use render::{
     apply, apply_band, apply_retouch, apply_v1_export_governed, float_kernel_for,
-    intrinsic_source_fingerprint, op_capable,
-    plan_float_work, render, render_linear_diagnostic, render_tiled, retouch_status,
-    source_fingerprint, source_identity, tiled_cost, Coverage, ExportShape, FloatWork, FrameMap,
-    LeasedV1Render, PatchStatus, Rendered, TileGeometry,
+    intrinsic_source_fingerprint, op_capable, plan_float_work, render, render_linear_diagnostic,
+    render_tiled, retouch_status, source_fingerprint, source_identity, tiled_cost, Coverage,
+    ExportShape, FloatWork, FrameMap, LeasedV1Render, PatchStatus, Rendered, TileGeometry,
 };
 pub use sidecar::{
     clear_metadata, copy_records, edit_section, move_records, move_records_within, read_metadata,

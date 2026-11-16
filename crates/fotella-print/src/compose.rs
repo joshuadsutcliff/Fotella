@@ -170,10 +170,7 @@ pub trait LoadedLinear {
 
     fn with_tile_source(
         &mut self,
-        render: &mut dyn FnMut(
-            &mut dyn TileSource,
-            u64,
-        ) -> Result<LinearOutput, OutputError>,
+        render: &mut dyn FnMut(&mut dyn TileSource, u64) -> Result<LinearOutput, OutputError>,
     ) -> Result<LinearOutput, OutputError>;
 }
 
@@ -207,10 +204,7 @@ impl LoadedLinear for RasterLoaded {
 
     fn with_tile_source(
         &mut self,
-        render: &mut dyn FnMut(
-            &mut dyn TileSource,
-            u64,
-        ) -> Result<LinearOutput, OutputError>,
+        render: &mut dyn FnMut(&mut dyn TileSource, u64) -> Result<LinearOutput, OutputError>,
     ) -> Result<LinearOutput, OutputError> {
         let retained = self.decoded.leased_bytes();
         let raster = self
@@ -236,11 +230,11 @@ impl SourceLoader for RasterSourceLoader {
         }
         let pixels = u64::from(facts.width) * u64::from(facts.height);
         let native = u64::from(facts.channels) * (u64::from(facts.bits_per_sample) / 8).max(1);
-        let retained = pixels
-            .checked_mul(native)
-            .ok_or(OutputError::Memory(MemoryError::ArithmeticOverflow {
+        let retained = pixels.checked_mul(native).ok_or(OutputError::Memory(
+            MemoryError::ArithmeticOverflow {
                 context: "source probe bytes",
-            }))?;
+            },
+        ))?;
         let per_pixel = 2 * native
             + if facts.family == SourceFamily::WebP {
                 8
@@ -1273,11 +1267,9 @@ impl<'a> BandComposer<'a> {
         if let StackRecord::V1(stack) = &record {
             return self.render_v1(src, stack, cancel);
         }
-        let mut loaded = self.loader.load_linear(
-            src,
-            self.permit.governor(),
-            cancel,
-        )?;
+        let mut loaded = self
+            .loader
+            .load_linear(src, self.permit.governor(), cancel)?;
         let budget = self.budgets.get(&index).copied().unwrap_or_else(|| {
             loaded
                 .retained_bytes()

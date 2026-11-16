@@ -4292,7 +4292,10 @@ fn kill_during_import_resumes_without_duplicates() {
     let mut plan = fx.plan(sources.clone());
     plan.erase_requested = false;
     let crashed = imp.run(&plan);
-    assert!(matches!(crashed, Err(ImportError::Crashed(_))), "{crashed:?}");
+    assert!(
+        matches!(crashed, Err(ImportError::Crashed(_))),
+        "{crashed:?}"
+    );
     drop(imp);
     let mut resumed = fx.importer();
     resumed.recover().unwrap();
@@ -4308,9 +4311,18 @@ fn kill_during_import_resumes_without_duplicates() {
         .find(|id| *id != earlier)
         .expect("the crashed shoot has a journal file");
     let states = dup_states(&resumed, shoot, 3);
-    assert!(matches!(states[0], StateDetail::Duplicate { .. }), "{states:?}");
-    assert!(matches!(states[1], StateDetail::Cataloged { .. }), "{states:?}");
-    assert!(matches!(states[2], StateDetail::Cataloged { .. }), "{states:?}");
+    assert!(
+        matches!(states[0], StateDetail::Duplicate { .. }),
+        "{states:?}"
+    );
+    assert!(
+        matches!(states[1], StateDetail::Cataloged { .. }),
+        "{states:?}"
+    );
+    assert!(
+        matches!(states[2], StateDetail::Cataloged { .. }),
+        "{states:?}"
+    );
     // One copy of each photo, no suffixed twin, no staging file.
     assert_eq!(dest_names(&fx.dest), ["a.jpg", "b.jpg", "c.jpg"]);
     assert!(no_staging_left(&fx.dest));

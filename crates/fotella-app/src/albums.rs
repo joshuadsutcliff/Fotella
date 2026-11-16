@@ -22,9 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fotella_catalog::{
-    decode_text, encode_text, hash_bytes, HiddenFilter, LosslessIni, Query,
-};
+use fotella_catalog::{decode_text, encode_text, hash_bytes, HiddenFilter, LosslessIni, Query};
 use fotella_ui::metadata::MetadataStore;
 
 use crate::metadata::SidecarMetadata;

@@ -76,21 +76,38 @@ fn day(s: &str) -> i64 {
 
 #[test]
 fn date_filter_uses_effective_capture_date() {
-    let days: std::collections::HashMap<_, _> =
-        read_capture_days(&DatedMeta).unwrap().unwrap().into_iter().collect();
-    assert_eq!(days[&PathBuf::from("a.png")], Some(day("2024-01-01")), "the override wins");
+    let days: std::collections::HashMap<_, _> = read_capture_days(&DatedMeta)
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(
+        days[&PathBuf::from("a.png")],
+        Some(day("2024-01-01")),
+        "the override wins"
+    );
     assert_eq!(days[&PathBuf::from("b.png")], Some(day("2024-01-05")));
     assert_eq!(days[&PathBuf::from("c.png")], None);
     // A store with no dates gives none, and the slider stays off.
-    assert_eq!(read_capture_days(&crate::metadata::NoMetadata).unwrap(), None);
+    assert_eq!(
+        read_capture_days(&crate::metadata::NoMetadata).unwrap(),
+        None
+    );
 }
 
 #[test]
 fn date_filter_spans_the_library_and_hides_undated() {
     let mut g = dated_gallery();
     let span = g.date.span.unwrap();
-    assert_eq!((span.first, span.last), (day("2024-01-01"), day("2024-01-05")));
-    assert_eq!(names(&g), ["a.png", "b.png", "c.png"], "no filter shows all");
+    assert_eq!(
+        (span.first, span.last),
+        (day("2024-01-01"), day("2024-01-05"))
+    );
+    assert_eq!(
+        names(&g),
+        ["a.png", "b.png", "c.png"],
+        "no filter shows all"
+    );
     let _ = g.update(Message::Date(DateMsg::To(day("2024-01-04"))));
     assert_eq!(names(&g), ["a.png"]);
     let banner = g.date_banner().unwrap();

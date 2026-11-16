@@ -224,7 +224,14 @@ mod tests {
 
     fn shape(rows: &[TreeRow]) -> Vec<(String, usize, usize, usize)> {
         rows.iter()
-            .map(|r| (r.path.to_string_lossy().into_owned(), r.depth, r.own, r.total))
+            .map(|r| {
+                (
+                    r.path.to_string_lossy().into_owned(),
+                    r.depth,
+                    r.own,
+                    r.total,
+                )
+            })
             .collect()
     }
 
@@ -233,7 +240,10 @@ mod tests {
     }
 
     fn small() -> Vec<TreeRow> {
-        build_tree(&[p("/lib")], &folders(&[("/lib/2024/trip", 3), ("/lib/2024", 2), ("/lib/b", 1)]))
+        build_tree(
+            &[p("/lib")],
+            &folders(&[("/lib/2024/trip", 3), ("/lib/2024", 2), ("/lib/b", 1)]),
+        )
     }
 
     #[test]
@@ -359,7 +369,13 @@ mod tests {
 
         // A top-level collapsed row has no parent, a leaf does nothing on Right.
         assert_eq!(tree_key(&rows, &mut open, &p("/lib"), TreeKey::Left), None);
-        assert_eq!(tree_key(&rows, &mut open, &p("/lib/a/b"), TreeKey::Right), None);
-        assert_eq!(tree_key(&rows, &mut open, &p("/nope"), TreeKey::Right), None);
+        assert_eq!(
+            tree_key(&rows, &mut open, &p("/lib/a/b"), TreeKey::Right),
+            None
+        );
+        assert_eq!(
+            tree_key(&rows, &mut open, &p("/nope"), TreeKey::Right),
+            None
+        );
     }
 }

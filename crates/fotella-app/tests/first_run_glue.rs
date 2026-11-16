@@ -12,7 +12,10 @@ use fotella_ui::gallery::{setup_due, LibrarySurface};
 fn tempdir(name: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("fotella-firstrun-{name}-{n}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "fotella-firstrun-{name}-{n}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir.canonicalize().unwrap()
@@ -60,9 +63,16 @@ fn done_path_stores_folders_in_settings_and_roots_file() {
     assert_eq!(disk.watched_folders, vec![a.clone(), b.clone()]);
     let file = roots_file(&work);
     // The roots file stores paths hex-encoded, one `root` line each.
-    assert_eq!(file.lines().filter(|l| l.starts_with("root ")).count(), 2, "{file}");
+    assert_eq!(
+        file.lines().filter(|l| l.starts_with("root ")).count(),
+        2,
+        "{file}"
+    );
     let reopened = roots(&open(&work));
-    assert!(reopened.contains(&a) && reopened.contains(&b), "{reopened:?}");
+    assert!(
+        reopened.contains(&a) && reopened.contains(&b),
+        "{reopened:?}"
+    );
 }
 
 #[test]
@@ -125,7 +135,8 @@ fn pending_setup_with_existing_roots_still_loads_them() {
     // A new launch of that profile, with setup pending.
     let persisted = roots(&open(&work));
     assert_eq!(persisted, vec![keep.clone()]);
-    let (root, add) = launch_folder(None, &persisted, true, || panic!("no default needed")).unwrap();
+    let (root, add) =
+        launch_folder(None, &persisted, true, || panic!("no default needed")).unwrap();
     assert_eq!(root, keep);
     assert!(!add);
 }
@@ -146,7 +157,15 @@ fn failing_add_surfaces_error_and_folders_stay_in_settings() {
     let error = c.add_watched_folder(&missing).unwrap_err();
     assert!(!error.is_empty());
     assert!(roots(&c).is_empty());
-    assert_eq!(c.snapshot().status, error, "the library status shows the same error");
+    assert_eq!(
+        c.snapshot().status,
+        error,
+        "the library status shows the same error"
+    );
     let disk = Settings::try_load(&settings_path).unwrap();
-    assert_eq!(disk.watched_folders, vec![missing], "the chosen folder is not lost");
+    assert_eq!(
+        disk.watched_folders,
+        vec![missing],
+        "the chosen folder is not lost"
+    );
 }

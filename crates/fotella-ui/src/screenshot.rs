@@ -418,8 +418,8 @@ mod platform {
 
     impl Registrar for Carbon {
         fn register(&mut self, normalized: &str) -> Result<u32, RegisterError> {
-            let key = HotKey::from_str(normalized)
-                .map_err(|e| RegisterError::Failed(e.to_string()))?;
+            let key =
+                HotKey::from_str(normalized).map_err(|e| RegisterError::Failed(e.to_string()))?;
             match self.manager.register(key) {
                 Ok(()) => {
                     self.key = Some(key);
@@ -560,7 +560,10 @@ mod tests {
         }
 
         fn unregister(&mut self, normalized: &str) -> Result<(), String> {
-            self.0.borrow_mut().calls.push(format!("unregister {normalized}"));
+            self.0
+                .borrow_mut()
+                .calls
+                .push(format!("unregister {normalized}"));
             Ok(())
         }
     }
@@ -607,7 +610,10 @@ mod tests {
         state.apply_hotkey("Ctrl+Shift+9").unwrap();
         assert_eq!(
             log.borrow().calls[1..],
-            ["unregister super+alt+shift+KeyS", "register control+shift+Digit9"]
+            [
+                "unregister super+alt+shift+KeyS",
+                "register control+shift+Digit9"
+            ]
         );
         assert_eq!(state.settings.hotkey, "Ctrl+Shift+9");
         assert_eq!(state.menu_shortcut().as_deref(), Some("Ctrl+Shift+9"));
@@ -641,11 +647,17 @@ mod tests {
     fn disabling_releases_the_key_and_enabling_registers_it() {
         let (mut state, log) = booted(true);
         state.set_enabled(false);
-        assert_eq!(log.borrow().calls.last().unwrap(), "unregister super+alt+shift+KeyS");
+        assert_eq!(
+            log.borrow().calls.last().unwrap(),
+            "unregister super+alt+shift+KeyS"
+        );
         assert!(state.menu_shortcut().is_none());
         assert!(!state.is_hotkey("super+alt+shift+KeyS".len() as u32));
         state.set_enabled(true);
-        assert_eq!(log.borrow().calls.last().unwrap(), "register super+alt+shift+KeyS");
+        assert_eq!(
+            log.borrow().calls.last().unwrap(),
+            "register super+alt+shift+KeyS"
+        );
         assert!(state.hotkey_error.is_none());
     }
 
@@ -728,6 +740,9 @@ mod tests {
     fn the_default_hotkey_parses_in_the_hotkey_crate() {
         use std::str::FromStr;
         let text = normalize_hotkey(fotella_core::screenshot::DEFAULT_HOTKEY).unwrap();
-        assert!(global_hotkey::hotkey::HotKey::from_str(&text).is_ok(), "{text}");
+        assert!(
+            global_hotkey::hotkey::HotKey::from_str(&text).is_ok(),
+            "{text}"
+        );
     }
 }

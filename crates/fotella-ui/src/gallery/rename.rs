@@ -250,7 +250,11 @@ impl Gallery {
         ]
         .spacing(m.pad);
         if let Some(e) = &f.error {
-            list = list.push(text(e.clone()).size(m.text.small).color(theme::tokens().title));
+            list = list.push(
+                text(e.clone())
+                    .size(m.text.small)
+                    .color(theme::tokens().title),
+            );
         }
         list = list.push(
             row![

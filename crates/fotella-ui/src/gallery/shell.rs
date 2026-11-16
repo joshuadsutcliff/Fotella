@@ -401,31 +401,32 @@ impl Gallery {
                 );
                 if source.supported {
                     for folder in &source.folders {
-                        content = content.push(
-                            row![
-                                text(folder.display().to_string())
-                                    .size(m.text.small)
-                                    .width(Length::Fill),
-                                // One import at a time: the buttons are off
-                                // while one runs, and Cancel is offered.
-                                button(text("Choose Photos...").size(m.text.small))
-                                    .style(theme::raised)
-                                    .on_press_maybe((!snapshot.importing).then(|| {
-                                        Message::Import(super::ImportMsg::Open(folder.clone()))
-                                    })),
-                                button(text("Import All").size(m.text.small))
-                                    .style(theme::raised)
-                                    .on_press_maybe((!snapshot.importing).then(|| {
-                                        Message::LibraryImport(folder.clone(), false)
-                                    })),
-                                button(text("Import All, then offer erase").size(m.text.small))
-                                    .style(theme::raised)
-                                    .on_press_maybe((!snapshot.importing).then(|| {
-                                        Message::LibraryImport(folder.clone(), true)
-                                    })),
-                            ]
-                            .spacing(m.pad),
-                        );
+                        content =
+                            content.push(
+                                row![
+                                    text(folder.display().to_string())
+                                        .size(m.text.small)
+                                        .width(Length::Fill),
+                                    // One import at a time: the buttons are off
+                                    // while one runs, and Cancel is offered.
+                                    button(text("Choose Photos...").size(m.text.small))
+                                        .style(theme::raised)
+                                        .on_press_maybe((!snapshot.importing).then(|| {
+                                            Message::Import(super::ImportMsg::Open(folder.clone()))
+                                        })),
+                                    button(text("Import All").size(m.text.small))
+                                        .style(theme::raised)
+                                        .on_press_maybe((!snapshot.importing).then(|| {
+                                            Message::LibraryImport(folder.clone(), false)
+                                        })),
+                                    button(text("Import All, then offer erase").size(m.text.small))
+                                        .style(theme::raised)
+                                        .on_press_maybe((!snapshot.importing).then(|| {
+                                            Message::LibraryImport(folder.clone(), true)
+                                        })),
+                                ]
+                                .spacing(m.pad),
+                            );
                     }
                 }
             }
@@ -2050,9 +2051,7 @@ impl Gallery {
                     .size(m.text.body)
                     .wrapping(text::Wrapping::None),
                 space().width(Length::Fill),
-                text(keys)
-                    .size(m.text.body)
-                    .wrapping(text::Wrapping::None),
+                text(keys).size(m.text.body).wrapping(text::Wrapping::None),
             ]
             .spacing(m.gutter),
         )
@@ -2131,7 +2130,6 @@ pub(super) fn off_slider<'a>(at: f32, width: f32, m: &Metrics) -> Element<'a, Me
     ]
     .into()
 }
-
 
 /// The erase confirmation's question (WI-16 point 5): what goes and what
 /// stays.

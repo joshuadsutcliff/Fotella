@@ -166,10 +166,7 @@ pub fn plan(
         let key = lower_path(&to);
         if shared.get(&key).copied().unwrap_or(0) > 1 {
             row.problem = Some("Two photos in this batch would get this name".into());
-        } else if key != lower_path(&row.old)
-            && !currents.contains(&key)
-            && exists(&to)
-        {
+        } else if key != lower_path(&row.old) && !currents.contains(&key) && exists(&to) {
             row.problem = Some("A file outside this batch already has this name".into());
         }
     }
@@ -381,8 +378,9 @@ mod tests {
         };
         let rows = plan(&same, &members, |_| false);
         assert!(blocked(&rows));
-        assert!(rows.iter().all(|r| r.problem.as_deref()
-            == Some("Two photos in this batch would get this name")));
+        assert!(rows
+            .iter()
+            .all(|r| r.problem.as_deref() == Some("Two photos in this batch would get this name")));
 
         let case_dup = vec![member("/p/a.jpg", None), member("/p/b.jpg", None)];
         let counter = RenamePattern {

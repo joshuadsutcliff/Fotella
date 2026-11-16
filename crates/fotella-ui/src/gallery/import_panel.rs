@@ -100,7 +100,10 @@ impl ImportState {
                 .unwrap_or_default(),
             pattern: pattern.unwrap_or(DEFAULT_IMPORT_PATTERN).to_owned(),
             erase_ask: None,
-            remembered: (destination.map(Path::to_path_buf), pattern.map(str::to_owned)),
+            remembered: (
+                destination.map(Path::to_path_buf),
+                pattern.map(str::to_owned),
+            ),
         }
     }
 
@@ -129,10 +132,7 @@ impl Gallery {
                     return Task::none();
                 };
                 if self.import.destination.trim().is_empty() {
-                    if let Some(root) = self
-                        .library_snapshot
-                        .as_ref()
-                        .and_then(|s| s.roots.first())
+                    if let Some(root) = self.library_snapshot.as_ref().and_then(|s| s.roots.first())
                     {
                         self.import.destination = root.path.display().to_string();
                     }
@@ -303,7 +303,10 @@ impl Gallery {
         session.import_destination = Some(request.destination.clone());
         session.import_pattern = Some(request.pattern.clone());
         if let Err(e) = crate::prefs::save_session(path, &session) {
-            eprintln!("import: could not remember the destination in {}: {e}", path.display());
+            eprintln!(
+                "import: could not remember the destination in {}: {e}",
+                path.display()
+            );
         }
     }
 
@@ -410,10 +413,8 @@ impl Gallery {
         if !supported {
             content = content.push(text(PHOTO_IMPORT_OFF).size(m.text.small));
         }
-        let ready = supported
-            && !importing
-            && pick.count() > 0
-            && self.import.preview(today).is_ok();
+        let ready =
+            supported && !importing && pick.count() > 0 && self.import.preview(today).is_ok();
         content.push(
             row![
                 button(text(format!("Import {}", super::photos(pick.count()))).size(m.text.body))

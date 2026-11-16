@@ -487,7 +487,9 @@ impl BackendSelection {
     /// says so and names why.
     pub fn status_line(&self) -> String {
         match self.requested {
-            ComputeBackend::Gpu => format!("{USING_CPU}. {GPU_CHOICE_FACE}: {GPU_NOT_IN_BUILD_REASON}."),
+            ComputeBackend::Gpu => {
+                format!("{USING_CPU}. {GPU_CHOICE_FACE}: {GPU_NOT_IN_BUILD_REASON}.")
+            }
             ComputeBackend::Auto | ComputeBackend::Cpu => format!("{USING_CPU}."),
         }
     }
@@ -701,17 +703,29 @@ mod tests {
             )
             .unwrap();
             let read = Settings::try_load(&p).expect("a saved GPU choice loads");
-            assert_eq!(read.performance.backend, ComputeBackend::Gpu, "the value is kept");
+            assert_eq!(
+                read.performance.backend,
+                ComputeBackend::Gpu,
+                "the value is kept"
+            );
             let sel = read.performance.backend_selection();
             assert_eq!(sel.active, ComputeBackend::Cpu);
-            assert!(sel.status_line().starts_with(USING_CPU), "{}", sel.status_line());
+            assert!(
+                sel.status_line().starts_with(USING_CPU),
+                "{}",
+                sel.status_line()
+            );
             assert!(sel.status_line().contains(GPU_CHOICE_FACE));
             let _ = std::fs::remove_file(&p);
         }
 
         #[test]
         fn every_choice_says_using_cpu() {
-            for b in [ComputeBackend::Auto, ComputeBackend::Cpu, ComputeBackend::Gpu] {
+            for b in [
+                ComputeBackend::Auto,
+                ComputeBackend::Cpu,
+                ComputeBackend::Gpu,
+            ] {
                 let sel = resolve_backend(b);
                 assert_eq!(sel.active, ComputeBackend::Cpu);
                 assert!(sel.status_line().starts_with(USING_CPU));

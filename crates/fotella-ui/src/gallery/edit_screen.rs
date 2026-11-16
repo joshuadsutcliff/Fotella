@@ -120,12 +120,7 @@ impl Gallery {
                     | "Auto Contrast"
                     | "Auto Color"
             ) {
-                maybe(
-                    n,
-                    lb.base.is_some()
-                        && tool_editable(lb, n),
-                    why,
-                )
+                maybe(n, lb.base.is_some() && tool_editable(lb, n), why)
             } else {
                 off(n, why)
             }
@@ -660,8 +655,7 @@ impl Gallery {
         let m = self.m();
         let grid = column(BASIC.chunks(3).map(|three| {
             row(three.iter().map(|&(name, why)| {
-                let live = lb.base.is_some()
-                    && tool_editable(lb, name);
+                let live = lb.base.is_some() && tool_editable(lb, name);
                 let press = match name {
                     "Crop" => Some(Message::CropTool(lb.crop.is_none())),
                     "Straighten" => Some(Message::StraightenPanel(!lb.straighten)),
@@ -1256,7 +1250,10 @@ impl Gallery {
                         button(self.well(c, size, c == lb.tint))
                             .padding(0)
                             .style(|_, _| button::Style::default())
-                            .on_press_maybe(lb.op_editable(OpKind::Tint).then_some(Message::TintColour(c)))
+                            .on_press_maybe(
+                                lb.op_editable(OpKind::Tint)
+                                    .then_some(Message::TintColour(c)),
+                            )
                             .into()
                     });
                     col = col.push(row(swatches).spacing(m.pad));
@@ -1267,7 +1264,10 @@ impl Gallery {
                         button(self.well(c, size, c == lb.filter))
                             .padding(0)
                             .style(|_, _| button::Style::default())
-                            .on_press_maybe(lb.op_editable(OpKind::FilteredBw).then_some(Message::FilterColour(c)))
+                            .on_press_maybe(
+                                lb.op_editable(OpKind::FilteredBw)
+                                    .then_some(Message::FilterColour(c)),
+                            )
                             .into()
                     });
                     col = col.push(row(swatches).spacing(m.pad));
@@ -1280,9 +1280,9 @@ impl Gallery {
                         ("Centre X", FocalField::CentreX, cx),
                         ("Centre Y", FocalField::CentreY, cy),
                     ] {
-                        col = col.push(
-                            self.shape_slider(lb, OpKind::FocalBw, name, v, move |v| Message::FocalShape(field, v)),
-                        );
+                        col = col.push(self.shape_slider(lb, OpKind::FocalBw, name, v, move |v| {
+                            Message::FocalShape(field, v)
+                        }));
                     }
                 }
                 if kind == OpKind::SoftFocus {
@@ -1293,9 +1293,10 @@ impl Gallery {
                         ("Centre X", FocalField::CentreX, cx),
                         ("Centre Y", FocalField::CentreY, cy),
                     ] {
-                        col = col.push(
-                            self.shape_slider(lb, OpKind::SoftFocus, name, v, move |v| Message::SoftShape(field, v)),
-                        );
+                        col =
+                            col.push(self.shape_slider(lb, OpKind::SoftFocus, name, v, move |v| {
+                                Message::SoftShape(field, v)
+                            }));
                     }
                 }
                 if kind == OpKind::Glow {
@@ -1313,7 +1314,10 @@ impl Gallery {
                         button(self.well(c, size, c == lb.grad_colour))
                             .padding(0)
                             .style(|_, _| button::Style::default())
-                            .on_press_maybe(lb.op_editable(OpKind::GraduatedTint).then_some(Message::GradColour(c)))
+                            .on_press_maybe(
+                                lb.op_editable(OpKind::GraduatedTint)
+                                    .then_some(Message::GradColour(c)),
+                            )
                             .into()
                     });
                     col = col.push(row(swatches).spacing(m.pad));
@@ -1322,9 +1326,13 @@ impl Gallery {
                         ("Feather", GradField::Feather, lb.grad.feather()),
                         ("Split", GradField::Split, lb.grad.split()),
                     ] {
-                        col = col.push(
-                            self.shape_slider(lb, OpKind::GraduatedTint, name, v, move |v| Message::GradShape(field, v)),
-                        );
+                        col = col.push(self.shape_slider(
+                            lb,
+                            OpKind::GraduatedTint,
+                            name,
+                            v,
+                            move |v| Message::GradShape(field, v),
+                        ));
                     }
                 }
                 if kind == OpKind::FilmGrain {

@@ -134,7 +134,10 @@ fn tempdir(name: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or_default();
-    let d = std::env::temp_dir().join(format!("fotella-wi09-{}-{name}-{nanos}", std::process::id()));
+    let d = std::env::temp_dir().join(format!(
+        "fotella-wi09-{}-{name}-{nanos}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d.canonicalize().unwrap()
@@ -234,7 +237,9 @@ fn sidecar(dir: &Path) -> LosslessIni {
 }
 
 fn has_records(dir: &Path, name: &str) -> bool {
-    sidecar(dir).section(&format!("fotella.meta:{name}")).is_some()
+    sidecar(dir)
+        .section(&format!("fotella.meta:{name}"))
+        .is_some()
 }
 
 fn stop_at(stop: MoveStep) -> Arc<MoveHook> {
@@ -307,7 +312,10 @@ fn move_killed_after_each_step_recovers_on_startup() {
         assert!(here.is_file() && !gone.exists(), "{stop:?}: one image");
         assert_eq!(std::fs::read(here).unwrap(), b"photo b bytes");
         assert!(has_records(here_dir, "b.jpg"), "{stop:?}: records here");
-        assert!(!has_records(gone_dir, "b.jpg"), "{stop:?}: no records there");
+        assert!(
+            !has_records(gone_dir, "b.jpg"),
+            "{stop:?}: no records there"
+        );
         assert_eq!(lib.rows_named("b.jpg").len(), 1, "{stop:?}: one row");
         assert!(lib.row_at(here).is_some() && lib.row_at(gone).is_none());
         // The photo's values survived the move.
@@ -361,7 +369,10 @@ fn recover_refuses_when_destination_differs_and_overwrites_nothing() {
     assert_eq!(std::fs::read(&lib.b).unwrap(), src_before);
     assert_eq!(std::fs::read(&dest).unwrap(), dst_before);
     let records = read_journal(&lib.journal).unwrap().records;
-    assert!(matches!(records.as_slice(), [Record::Intent(_), Record::Refused(_)]));
+    assert!(matches!(
+        records.as_slice(),
+        [Record::Intent(_), Record::Refused(_)]
+    ));
     lib.cleanup();
 }
 

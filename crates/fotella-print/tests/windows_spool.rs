@@ -207,7 +207,12 @@ fn windows_deadline_refuses_resubmit_while_outstanding() {
         "{second:?}"
     );
     assert_eq!(
-        api.calls.lock().unwrap().iter().filter(|c| *c == "create").count(),
+        api.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| *c == "create")
+            .count(),
         1,
         "the refused submit made no GDI call"
     );
@@ -218,7 +223,11 @@ fn windows_deadline_refuses_resubmit_while_outstanding() {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(outstanding_submits(&api, &queue), 0, "the thread is reaped on return");
+    assert_eq!(
+        outstanding_submits(&api, &queue),
+        0,
+        "the thread is reaped on return"
+    );
     let third = submit(api.clone(), make(&api), Duration::from_secs(2));
     assert!(matches!(third, SpoolAttempt::Acknowledged(_)), "{third:?}");
     assert_eq!(outstanding_submits(&api, &queue), 0);

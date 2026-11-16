@@ -250,7 +250,11 @@ impl std::fmt::Display for SidecarLockError {
                 waited.as_millis()
             ),
             Self::Io { lock, source } => {
-                write!(f, "cannot lock {}: {source}; nothing was written", lock.display())
+                write!(
+                    f,
+                    "cannot lock {}: {source}; nothing was written",
+                    lock.display()
+                )
             }
         }
     }
@@ -297,7 +301,10 @@ pub fn with_lock_deadline<R>(deadline: Duration, f: impl FnOnce() -> R) -> R {
 #[allow(dead_code)]
 #[doc(hidden)]
 pub fn with_os_lock_unsupported<R>(f: impl FnOnce() -> R) -> R {
-    let _restore = Restore(&FORCE_UNSUPPORTED, FORCE_UNSUPPORTED.with(|c| c.replace(true)));
+    let _restore = Restore(
+        &FORCE_UNSUPPORTED,
+        FORCE_UNSUPPORTED.with(|c| c.replace(true)),
+    );
     f()
 }
 
@@ -574,7 +581,9 @@ fn locked<R>(
     }
     // The owner, for a person diagnosing a stuck lock; nothing reads it.
     let owner = format!("pid={}\nhost={}\n", std::process::id(), host_name());
-    let _ = file.set_len(0).and_then(|()| file.write_all(owner.as_bytes()));
+    let _ = file
+        .set_len(0)
+        .and_then(|()| file.write_all(owner.as_bytes()));
     let guard = FileGuard {
         target: target.to_path_buf(),
         cross_process,
@@ -658,7 +667,13 @@ pub fn host_name() -> &'static str {
         let raw = raw_host_name().unwrap_or_default();
         let clean: String = raw
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '-'
+                }
+            })
             .collect();
         if clean.is_empty() {
             "unknown-host".to_string()
@@ -849,9 +864,7 @@ fn temp_is_stale(path: &Path, middle: &str) -> bool {
         .split_once('-')
         .and_then(|(pid, _)| pid.parse::<u32>().ok());
     match pid {
-        Some(pid) if host == host_name() => {
-            pid == std::process::id() || !pid_alive(pid) || old()
-        }
+        Some(pid) if host == host_name() => pid == std::process::id() || !pid_alive(pid) || old(),
         _ => old(),
     }
 }

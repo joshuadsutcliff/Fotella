@@ -447,7 +447,10 @@ fn straighten_then_crop_on_a_fresh_photo_saves_v3_and_trims_the_corner() {
     // The undo history starts at the move: only the crop is a step.
     let mut undone = v3.clone();
     undone.undo().unwrap();
-    assert!(undone.journal_is_empty(), "version 1 undo steps survived the move");
+    assert!(
+        undone.journal_is_empty(),
+        "version 1 undo steps survived the move"
+    );
 
     let (pw, ph, proxy) = h.stage_proxy().unwrap();
     let Rendered::Float(image) = render(&record, pw, ph, &proxy, h.source_id().unwrap()).unwrap()
@@ -459,8 +462,14 @@ fn straighten_then_crop_on_a_fresh_photo_saves_v3_and_trims_the_corner() {
     // straighten runs last and every output corner would be bare, the
     // top-left one included.
     let w = image.width() as usize;
-    assert!(image.pixels()[0][3] > 0.99, "the cropped corner is not opaque");
-    assert!(image.pixels()[w - 1][3] < 0.01, "the uncropped corner is not bare");
+    assert!(
+        image.pixels()[0][3] > 0.99,
+        "the cropped corner is not opaque"
+    );
+    assert!(
+        image.pixels()[w - 1][3] < 0.01,
+        "the uncropped corner is not bare"
+    );
 
     h.reopen();
     h.flush_render().unwrap();

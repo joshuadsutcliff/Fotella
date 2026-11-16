@@ -8,8 +8,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
@@ -271,10 +271,9 @@ fn run_watch_worker(
             match commands.try_recv() {
                 Ok(WatchCommand::Watch(id)) => {
                     if let Err(error) = app.reload_roots() {
-                        lock_shared(shared)
-                            .delta
-                            .banners
-                            .push(format!("The folder watcher cannot read the folders: {error}"));
+                        lock_shared(shared).delta.banners.push(format!(
+                            "The folder watcher cannot read the folders: {error}"
+                        ));
                         continue;
                     }
                     // A watch already running may be on an old path (a
@@ -351,9 +350,9 @@ fn apply_watch(
     // window added or removed since the last command is not undone.
     if matches!(event.kind, WatchKind::RootFound { .. }) {
         if let Err(error) = app.reload_roots() {
-            delta
-                .banners
-                .push(format!("The folder watcher cannot read the folders: {error}"));
+            delta.banners.push(format!(
+                "The folder watcher cannot read the folders: {error}"
+            ));
             return;
         }
     }
@@ -385,9 +384,9 @@ fn apply_watch(
         }
         Err(reason) => {
             delta.changed = true;
-            delta
-                .banners
-                .push(format!("Folder {name}: a change could not be applied: {reason}"));
+            delta.banners.push(format!(
+                "Folder {name}: a change could not be applied: {reason}"
+            ));
         }
     }
 }
@@ -1153,7 +1152,11 @@ impl LibraryController {
     pub fn state_dir(&self) -> PathBuf {
         match self.state_dir.get() {
             Some(dir) => dir.clone(),
-            None => self.db_path.parent().map(Path::to_path_buf).unwrap_or_default(),
+            None => self
+                .db_path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_default(),
         }
     }
 
@@ -1244,30 +1247,29 @@ impl LibrarySurface for LibraryController {
 
     fn pick_picasa_db3(&self) -> Result<Option<PathBuf>, String> {
         self.picasa_store()?;
-        let mut dialog = rfd::FileDialog::new().set_title("Import Picasa Library: choose the db3 folder");
+        let mut dialog =
+            rfd::FileDialog::new().set_title("Import Picasa Library: choose the db3 folder");
         if let Some(start) = crate::picasa::suggested_db3_folders().into_iter().next() {
             dialog = dialog.set_directory(start);
         }
         Ok(dialog.pick_folder())
     }
 
-    fn picasa_preview(&self, db3: &Path) -> Result<fotella_ui::metadata::PicasaImportReport, String> {
+    fn picasa_preview(
+        &self,
+        db3: &Path,
+    ) -> Result<fotella_ui::metadata::PicasaImportReport, String> {
         crate::picasa::preview(&self.picasa_store()?, db3)
     }
 
     fn picasa_apply(&self, db3: &Path) -> Result<fotella_ui::metadata::PicasaImportReport, String> {
-        let report = crate::picasa::apply(
-            &self.picasa_store()?,
-            db3,
-            &self.picasa_log(),
-        )?;
+        let report = crate::picasa::apply(&self.picasa_store()?, db3, &self.picasa_log())?;
         self.reread();
         Ok(report)
     }
 
     fn picasa_undo(&self) -> Result<String, String> {
-        let undone =
-            crate::picasa::undo_last(&self.picasa_store()?, &self.picasa_log())?;
+        let undone = crate::picasa::undo_last(&self.picasa_store()?, &self.picasa_log())?;
         self.reread();
         Ok(format!(
             "Picasa import undone: {} removed, {} kept because they changed, {} albums removed",
@@ -1276,7 +1278,10 @@ impl LibrarySurface for LibraryController {
     }
 
     fn trash_journal_path(&self) -> Option<PathBuf> {
-        Some(self.state_dir().join(fotella_ui::gallery::TRASH_UNDO_JOURNAL))
+        Some(
+            self.state_dir()
+                .join(fotella_ui::gallery::TRASH_UNDO_JOURNAL),
+        )
     }
 
     fn picasa_undo_available(&self) -> bool {

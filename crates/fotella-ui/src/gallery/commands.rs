@@ -178,13 +178,7 @@ pub(super) const COMMANDS: [Command; 29] = [
         false,
         "File",
     ),
-    row(
-        Cmd::ImportFrom,
-        "Import From...",
-        &[cmd("m")],
-        true,
-        "File",
-    ),
+    row(Cmd::ImportFrom, "Import From...", &[cmd("m")], true, "File"),
     row(
         Cmd::OpenInEditor,
         "Open File(s) in an Editor",
@@ -467,12 +461,10 @@ impl Gallery {
                 (counted(label, targets.len()), on, why)
             }
             // One photo, in the library. The field edits its base name.
-            Cmd::Rename => {
-                match super::rename::rename_refusal(in_edit, self.targets().len()) {
-                    None => (label, Some(Message::RenameOpen), ""),
-                    Some(why) => off(why),
-                }
-            }
+            Cmd::Rename => match super::rename::rename_refusal(in_edit, self.targets().len()) {
+                None => (label, Some(Message::RenameOpen), ""),
+                Some(why) => off(why),
+            },
             Cmd::Save => off("Edits save themselves to the sidecar as you make them"),
             // The modal prints the focused photo, or every selected one.
             Cmd::Print => {

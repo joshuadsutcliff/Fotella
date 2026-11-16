@@ -559,7 +559,9 @@ mod tests {
         let why = handshake(&missing, HANDSHAKE_TIMEOUT).expect_err("no worker, no handshake");
         assert!(why.contains("not found"), "{why}");
         let governor = MemoryGovernor::new(64 << 20).unwrap();
-        let raw = Arc::new(RawSources::new(missing, governor.clone()).with_unavailable(Some(why.clone())));
+        let raw = Arc::new(
+            RawSources::new(missing, governor.clone()).with_unavailable(Some(why.clone())),
+        );
         let loader = ThumbLoader::open_with_governor(&dir.join("thumbs"), 64, governor)
             .unwrap()
             .with_raw(raw.clone());
@@ -569,9 +571,14 @@ mod tests {
             let p = dir.join(name);
             std::fs::write(&p, b"not a real raw").unwrap();
             assert_eq!(loader.refusal(&p), Some(notice.clone()), "{name}");
-            let err = loader.load(&p, 64).expect_err("a refused RAW does not decode");
+            let err = loader
+                .load(&p, 64)
+                .expect_err("a refused RAW does not decode");
             assert!(err.contains(RAW_UNAVAILABLE), "{err}");
-            let err = raw.output_probe(&p).expect_err("print refuses too").to_string();
+            let err = raw
+                .output_probe(&p)
+                .expect_err("print refuses too")
+                .to_string();
             assert!(err.contains(RAW_UNAVAILABLE), "{err}");
         }
         assert_eq!(loader.refusal(&dir.join("e.jpg")), None);
@@ -580,14 +587,19 @@ mod tests {
 
     #[test]
     fn raw_handshake_compare_matches_only_this_build() {
-        assert_eq!(compare_handshake(fotella_image::RAW_WORKER_HANDSHAKE), Ok(()));
+        assert_eq!(
+            compare_handshake(fotella_image::RAW_WORKER_HANDSHAKE),
+            Ok(())
+        );
         assert_eq!(
             compare_handshake(&format!("{}\n", fotella_image::RAW_WORKER_HANDSHAKE)),
             Ok(())
         );
         let other = compare_handshake("fotella-raw-worker 0.9.0 protocol 1").unwrap_err();
         assert!(other.contains("different version"), "{other}");
-        assert!(compare_handshake("").unwrap_err().contains("no version answer"));
+        assert!(compare_handshake("")
+            .unwrap_err()
+            .contains("no version answer"));
     }
 
     /// A worker older than the handshake answers `version` with its usage

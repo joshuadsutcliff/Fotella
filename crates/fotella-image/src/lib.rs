@@ -59,8 +59,11 @@ pub mod raw;
 /// at startup (WI-34). The worker and the app compile it from this one
 /// constant, so a worker built from other source answers with another line,
 /// and a worker older than the handshake answers with its usage error.
-pub const RAW_WORKER_HANDSHAKE: &str =
-    concat!("fotella-raw-worker ", env!("CARGO_PKG_VERSION"), " protocol 1");
+pub const RAW_WORKER_HANDSHAKE: &str = concat!(
+    "fotella-raw-worker ",
+    env!("CARGO_PKG_VERSION"),
+    " protocol 1"
+);
 pub mod source;
 pub mod tiled;
 

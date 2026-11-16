@@ -127,8 +127,8 @@ pub use rename::{
     base_name as rename_base, check_photo_name, fixed_extension as rename_extension, NAME_MAX_BYTES,
 };
 mod screenshot_ui;
-mod setup_wizard;
 mod settings_panel;
+mod setup_wizard;
 mod shell;
 mod slideshow;
 mod timeline;
@@ -252,8 +252,7 @@ const EFFECTS: [(&str, Effect); 12] = [
 /// WI-14b first step: what the status line adds after a RAW export that
 /// keeps metadata. The export embeds the sRGB profile and carries no camera
 /// EXIF, caption, keywords or capture date.
-pub const RAW_EXIF_NOT_CARRIED: &str =
-    ", colour profile kept, camera EXIF is not carried from RAW";
+pub const RAW_EXIF_NOT_CARRIED: &str = ", colour profile kept, camera EXIF is not carried from RAW";
 
 /// WI-15: the one status note when a version 1 photo moves to version 3
 /// because an edit combined Straighten and Crop.
@@ -827,9 +826,8 @@ pub fn run(config: Config) -> iced::Result {
             let (mut g, boot) = Gallery::new(config.clone());
             // The first-run gate: a launch whose settings say setup is not
             // done opens the setup window. A scripted run never waits on it.
-            let scripted = config.smoke
-                || !config.edit_script.is_empty()
-                || config.viewer.is_some();
+            let scripted =
+                config.smoke || !config.edit_script.is_empty() || config.viewer.is_some();
             if !scripted && config.performance.path.as_deref().is_some_and(setup_due) {
                 g.open_setup_wizard();
             }
@@ -3714,7 +3712,9 @@ impl Gallery {
             folder_manager: false,
             guided_import: false,
             import: import_panel::ImportState::restored(
-                session.as_ref().and_then(|s| s.import_destination.as_deref()),
+                session
+                    .as_ref()
+                    .and_then(|s| s.import_destination.as_deref()),
                 session.as_ref().and_then(|s| s.import_pattern.as_deref()),
             ),
             picasa_import: None,
@@ -3879,7 +3879,12 @@ impl Gallery {
         if let Ok(None) = g.config.metadata.capture_months() {
             g.timeline_off = Some(timeline::NO_DATES);
         }
-        if let Some(path) = g.config.library.as_ref().and_then(|l| l.trash_journal_path()) {
+        if let Some(path) = g
+            .config
+            .library
+            .as_ref()
+            .and_then(|l| l.trash_journal_path())
+        {
             g.attach_trash_journal(&path);
         }
         g.load_duplicates();
@@ -5340,7 +5345,11 @@ impl Gallery {
                 self.render()
             }
             Message::FocalShape(field, v) => {
-                if self.lightbox.as_ref().is_none_or(|lb| !lb.op_editable(OpKind::FocalBw)) {
+                if self
+                    .lightbox
+                    .as_ref()
+                    .is_none_or(|lb| !lb.op_editable(OpKind::FocalBw))
+                {
                     return Task::none();
                 }
                 // Moving a second slider releases the first.
@@ -5378,7 +5387,11 @@ impl Gallery {
                 self.render()
             }
             Message::SoftShape(field, v) => {
-                if self.lightbox.as_ref().is_none_or(|lb| !lb.op_editable(OpKind::SoftFocus)) {
+                if self
+                    .lightbox
+                    .as_ref()
+                    .is_none_or(|lb| !lb.op_editable(OpKind::SoftFocus))
+                {
                     return Task::none();
                 }
                 // Moving a second slider releases the first.
@@ -5416,7 +5429,11 @@ impl Gallery {
                 self.render()
             }
             Message::GlowRadius(v) => {
-                if self.lightbox.as_ref().is_none_or(|lb| !lb.op_editable(OpKind::Glow)) {
+                if self
+                    .lightbox
+                    .as_ref()
+                    .is_none_or(|lb| !lb.op_editable(OpKind::Glow))
+                {
                     return Task::none();
                 }
                 // Moving a second slider releases the first.
@@ -5444,7 +5461,11 @@ impl Gallery {
                 self.render()
             }
             Message::GradShape(field, v) => {
-                if self.lightbox.as_ref().is_none_or(|lb| !lb.op_editable(OpKind::GraduatedTint)) {
+                if self
+                    .lightbox
+                    .as_ref()
+                    .is_none_or(|lb| !lb.op_editable(OpKind::GraduatedTint))
+                {
                     return Task::none();
                 }
                 // Moving a second slider releases the first.
@@ -5508,7 +5529,11 @@ impl Gallery {
                 }
             }
             Message::TintColour(c) => {
-                let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.op_editable(OpKind::Tint)) else {
+                let Some(lb) = self
+                    .lightbox
+                    .as_mut()
+                    .filter(|lb| lb.op_editable(OpKind::Tint))
+                else {
                     return Task::none();
                 };
                 lb.tint = c;
@@ -5521,7 +5546,11 @@ impl Gallery {
                 }
             }
             Message::FilterColour(c) => {
-                let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.op_editable(OpKind::FilteredBw)) else {
+                let Some(lb) = self
+                    .lightbox
+                    .as_mut()
+                    .filter(|lb| lb.op_editable(OpKind::FilteredBw))
+                else {
                     return Task::none();
                 };
                 lb.filter = c;
@@ -5534,7 +5563,11 @@ impl Gallery {
                 }
             }
             Message::GradColour(c) => {
-                let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.op_editable(OpKind::GraduatedTint)) else {
+                let Some(lb) = self
+                    .lightbox
+                    .as_mut()
+                    .filter(|lb| lb.op_editable(OpKind::GraduatedTint))
+                else {
                     return Task::none();
                 };
                 lb.grad_colour = c;
@@ -5555,7 +5588,11 @@ impl Gallery {
             }
             Message::NeutralPick(on) => {
                 let mut was_cropping = false;
-                if let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.op_editable(OpKind::NeutralBalance)) {
+                if let Some(lb) = self
+                    .lightbox
+                    .as_mut()
+                    .filter(|lb| lb.op_editable(OpKind::NeutralBalance))
+                {
                     was_cropping = on && lb.crop.take().is_some();
                     was_cropping |= on && lb.drop_retouch();
                     was_cropping |= on && lb.leave_compare();
@@ -6471,9 +6508,8 @@ impl Gallery {
                     Some(surface) => match surface.remove_quarantined_index_file(&path) {
                         Ok(()) => format!(
                             "Removed {}.",
-                            path.file_name().map_or_else(String::new, |n| n
-                                .to_string_lossy()
-                                .into_owned())
+                            path.file_name()
+                                .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
                         ),
                         Err(error) => format!("Could not remove: {error}"),
                     },
@@ -6832,7 +6868,10 @@ impl Gallery {
         if !moved.is_empty() {
             if let Some(journal) = self.trash_journal.as_mut() {
                 if let Err(e) = journal.trashed(&moved) {
-                    self.status = format!("{}. Undo Delete may not survive a restart: {e}", self.status);
+                    self.status = format!(
+                        "{}. Undo Delete may not survive a restart: {e}",
+                        self.status
+                    );
                 }
             }
             self.trash_undo.push(moved);
@@ -8032,7 +8071,11 @@ impl Gallery {
     /// drops a blemish clicked but not yet matched and its preview.
     fn open_retouch(&mut self, on: bool) -> Task<Message> {
         self.commit();
-        let Some(lb) = self.lightbox.as_mut().filter(|lb| lb.op_editable(OpKind::Retouch)) else {
+        let Some(lb) = self
+            .lightbox
+            .as_mut()
+            .filter(|lb| lb.op_editable(OpKind::Retouch))
+        else {
             return Task::none();
         };
         let mut redraw = lb.drop_retouch();
@@ -11481,7 +11524,11 @@ mod tests {
             // makes it, runs on the CPU and says so.
             let _ = g.update(Message::Perf(PerfSet::Backend(ComputeBackend::Gpu)));
             assert_eq!(g.perf.backend_selection().active, ComputeBackend::Cpu);
-            assert!(g.perf_note.contains(fotella_core::USING_CPU), "{}", g.perf_note);
+            assert!(
+                g.perf_note.contains(fotella_core::USING_CPU),
+                "{}",
+                g.perf_note
+            );
             assert!(
                 g.perf_note.contains(fotella_core::GPU_CHOICE_FACE),
                 "{}",
@@ -11491,11 +11538,14 @@ mod tests {
             // no row on the GPU.
             let rows = g.backend_rows();
             assert!(
-                rows.last().is_some_and(|r| r.starts_with("Thumbnails: CPU")),
+                rows.last()
+                    .is_some_and(|r| r.starts_with("Thumbnails: CPU")),
                 "{rows:#?}"
             );
             assert!(
-                !rows.iter().any(|r| r.contains(": GPU") || r.contains("on GPU")),
+                !rows
+                    .iter()
+                    .any(|r| r.contains(": GPU") || r.contains("on GPU")),
                 "{rows:#?}"
             );
             // The panel builds with the disabled GPU face.
@@ -11517,7 +11567,11 @@ mod tests {
                 },
                 ..prefs_config(None)
             });
-            assert_eq!(g.perf.backend, ComputeBackend::Gpu, "the saved value is kept");
+            assert_eq!(
+                g.perf.backend,
+                ComputeBackend::Gpu,
+                "the saved value is kept"
+            );
             assert_eq!(g.perf.backend_selection().active, ComputeBackend::Cpu);
             assert!(g
                 .perf
@@ -11631,10 +11685,10 @@ mod tests {
     /// a retained observation for this platform and pixel format.
     /// WI-20: View > Use Color Management.
     mod color_management {
+        use super::shell::MenuEntry;
         use super::*;
         use crate::display::{DisplayConfig, DisplayRuntime, NOT_VERIFIED_HERE, TURNED_OFF};
         use fotella_image::display::DisplayTarget;
-        use super::shell::MenuEntry;
 
         fn declared() -> crate::surface::SurfaceDeclaration {
             crate::surface::SurfaceDeclaration {
@@ -11659,7 +11713,9 @@ mod tests {
             g.menu_entries(MenuId::View)
                 .into_iter()
                 .find_map(|e| match e {
-                    MenuEntry::Item(label, on, why, _) if label.ends_with("Use Color Management") => {
+                    MenuEntry::Item(label, on, why, _)
+                        if label.ends_with("Use Color Management") =>
+                    {
                         Some((label, on.is_some(), why))
                     }
                     _ => None,
@@ -11677,7 +11733,10 @@ mod tests {
             let proven = declared().observed().is_some();
             assert_eq!(d.color_management_available(), proven);
             if !proven {
-                assert_eq!(d.color_management_disabled_reason(), Some(NOT_VERIFIED_HERE));
+                assert_eq!(
+                    d.color_management_disabled_reason(),
+                    Some(NOT_VERIFIED_HERE)
+                );
             }
             // A colour-matched layer is never proven.
             let _ = d.set_surface(Ok(crate::surface::SurfaceDeclaration {
@@ -11688,10 +11747,10 @@ mod tests {
             assert!(d.color_management_disabled_reason().is_some());
 
             // The menu item follows the runtime: no message when disabled.
-            let mut g = prefs_gallery(&std::env::temp_dir().join(format!(
-                "gf-cm-menu-{}/settings.json",
-                std::process::id()
-            )));
+            let mut g = prefs_gallery(
+                &std::env::temp_dir()
+                    .join(format!("gf-cm-menu-{}/settings.json", std::process::id())),
+            );
             let (label, enabled, why) = view_item(&g);
             assert!(!enabled, "no display runtime: disabled");
             assert_eq!(why, NOT_VERIFIED_HERE);
@@ -11720,7 +11779,10 @@ mod tests {
                 }
                 assert!(d.rows()[0].contains(TURNED_OFF), "{:?}", d.rows());
                 assert!(d.set_color_management(true));
-                assert!(matches!(d.transform().target(), DisplayTarget::Managed { .. }));
+                assert!(matches!(
+                    d.transform().target(),
+                    DisplayTarget::Managed { .. }
+                ));
             } else {
                 // No observation covers this platform: the path is already
                 // the fallback, and its own reason stays.
@@ -12029,14 +12091,19 @@ mod tests {
     /// A refused quarantine removal shows its reason in the panel.
     #[test]
     fn settings_quarantine_removal_error_shows_in_the_panel() {
-        let dir = std::env::temp_dir().join(format!("fotella-quarantine-ui-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("fotella-quarantine-ui-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut g = prefs_gallery(&dir.join("settings.json"));
         let _ = g.update(Message::Panel(true));
         assert!(g.quarantine.is_empty());
         let _ = g.update(Message::QuarantineRemove(dir.join("x")));
-        assert!(g.quarantine_note.starts_with("Could not remove"), "{}", g.quarantine_note);
+        assert!(
+            g.quarantine_note.starts_with("Could not remove"),
+            "{}",
+            g.quarantine_note
+        );
         drop(g.view());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -13882,7 +13949,10 @@ mod tests {
         library.0.lock().unwrap().revision = 6;
         let _ = g.library_tick();
         assert!(!g.library_polling(), "idle, so no frames");
-        assert!(g.library_watch_ticking(), "an idle watched library ticks on the timer");
+        assert!(
+            g.library_watch_ticking(),
+            "an idle watched library ticks on the timer"
+        );
 
         // Busy: the frame tick polls, and the timer is not also asked for.
         library.0.lock().unwrap().busy = true;
@@ -15072,9 +15142,15 @@ mod tests {
             );
         }
         let _ = g.update(Message::RetouchTool(true));
-        assert!(!g.lightbox.as_ref().unwrap().retouch_tool, "Retouch opened on version 3");
+        assert!(
+            !g.lightbox.as_ref().unwrap().retouch_tool,
+            "Retouch opened on version 3"
+        );
         let _ = g.update(Message::NeutralPick(true));
-        assert!(g.lightbox.as_ref().unwrap().picking, "the neutral picker is on");
+        assert!(
+            g.lightbox.as_ref().unwrap().picking,
+            "the neutral picker is on"
+        );
         let _ = g.update(Message::NeutralPick(false));
         for (name, m) in [
             ("focal shape", Message::FocalShape(FocalField::Size, 0.5)),
@@ -15179,9 +15255,13 @@ mod tests {
             rgba: vec![0; 40 * 20 * 4],
             source: None,
         };
-        let close = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
+        let close =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
         let none = EditStack::new();
-        assert!(close(final_crop_to_source(&none, &base, 0.3, 0.7), (0.3, 0.7)));
+        assert!(close(
+            final_crop_to_source(&none, &base, 0.3, 0.7),
+            (0.3, 0.7)
+        ));
         let crop = CropRect {
             x: 0.5,
             y: 0.0,
@@ -15189,13 +15269,22 @@ mod tests {
             h: 0.5,
         };
         let cropped = EditStack::from_ops([Op::Crop(crop)]).unwrap();
-        assert!(close(final_crop_to_source(&cropped, &base, 0.0, 0.0), (0.5, 0.0)));
+        assert!(close(
+            final_crop_to_source(&cropped, &base, 0.0, 0.0),
+            (0.5, 0.0)
+        ));
         // A straighten turns about the centre, so the centre stays put.
         let straight = EditStack::from_ops([Op::Straighten(10.0)]).unwrap();
-        assert!(close(final_crop_to_source(&straight, &base, 0.5, 0.5), (0.5, 0.5)));
+        assert!(close(
+            final_crop_to_source(&straight, &base, 0.5, 0.5),
+            (0.5, 0.5)
+        ));
         // A quarter turn matches the version 1 map when nothing else is set.
         let turned = EditStack::from_ops([Op::Rotate(Rotate::Cw90)]).unwrap();
-        assert!(close(final_crop_to_source(&turned, &base, 0.25, 0.75), (0.75, 0.75)));
+        assert!(close(
+            final_crop_to_source(&turned, &base, 0.25, 0.75),
+            (0.75, 0.75)
+        ));
         // Off the centre, the straighten moves the point.
         let off = final_crop_to_source(&straight, &base, 0.9, 0.5);
         assert!(!close(off, (0.9, 0.5)), "{off:?}");
@@ -15253,7 +15342,8 @@ mod tests {
             ],
         ));
         assert!(
-            g.album_status.contains("1 RAW with camera EXIF not carried"),
+            g.album_status
+                .contains("1 RAW with camera EXIF not carried"),
             "{}",
             g.album_status
         );
@@ -15284,11 +15374,17 @@ mod tests {
         assert_eq!(store.get(OpKind::Straighten), Some(Op::Straighten(8.0)));
         assert!(store.get(OpKind::Crop).is_some(), "the crop was kept");
         let lb = g.lightbox.as_ref().unwrap();
-        assert!(lb.stack.is_err() && lb.v3().is_some(), "the lightbox edits version 3");
+        assert!(
+            lb.stack.is_err() && lb.v3().is_some(),
+            "the lightbox edits version 3"
+        );
         let _ = g.update(Message::Slide(OpKind::Straighten, 5.0));
         let _ = g.update(Message::Commit);
         let status = g.lightbox.as_ref().unwrap().status.clone();
-        assert!(!status.contains(PROMOTED_NOTE), "the note came twice: {status}");
+        assert!(
+            !status.contains(PROMOTED_NOTE),
+            "the note came twice: {status}"
+        );
         assert_eq!(store.get(OpKind::Straighten), Some(Op::Straighten(5.0)));
     }
 
@@ -15320,7 +15416,12 @@ mod tests {
             ),
         ];
         for op in &want {
-            assert_eq!(store.get(op.kind()).as_ref(), Some(op), "{:?} not saved", op.kind());
+            assert_eq!(
+                store.get(op.kind()).as_ref(),
+                Some(op),
+                "{:?} not saved",
+                op.kind()
+            );
         }
         drop(g);
         let mut again = one_photo(store.clone());
@@ -16915,7 +17016,10 @@ mod tests {
         /// A gallery over the files already in `dir`, `0.png` to `n - 1`, with
         /// the fake Trash `dir/bin` and the journal `dir/trash-undo.journal`, as
         /// a fresh launch would build it.
-        fn journal_gallery(dir: &std::path::Path, n: usize) -> (Gallery, Arc<crate::gallery::desk::tests::FakeDesk>) {
+        fn journal_gallery(
+            dir: &std::path::Path,
+            n: usize,
+        ) -> (Gallery, Arc<crate::gallery::desk::tests::FakeDesk>) {
             let (mut g, fake) = desk_gallery(n, Some(dir.join("bin")));
             for (i, e) in g.config.entries.iter_mut().enumerate() {
                 e.path = dir.join(format!("{i}.png"));
@@ -16951,7 +17055,10 @@ mod tests {
             drop(g);
 
             let (g, _fake) = journal_gallery(&dir, 3);
-            assert!(g.trash_undo.is_empty(), "a settled delete is not offered again");
+            assert!(
+                g.trash_undo.is_empty(),
+                "a settled delete is not offered again"
+            );
             drop(g);
             std::fs::remove_dir_all(&dir).unwrap();
         }
@@ -17017,7 +17124,11 @@ mod tests {
                 // cannot be built. The restore then simply works.
                 assert!(dir.join("0.png").exists());
             } else {
-                assert!(g.status.contains("the Trash could not be read"), "{}", g.status);
+                assert!(
+                    g.status.contains("the Trash could not be read"),
+                    "{}",
+                    g.status
+                );
                 assert_eq!(g.trash_undo.len(), 1, "the undo is kept");
                 let _ = g.update(Message::UndoTrash);
                 assert_eq!(std::fs::read(dir.join("0.png")).unwrap(), b"photo 0");
@@ -17555,7 +17666,11 @@ mod tests {
         }
 
         fn rename_photo(&self, photo: &std::path::Path, base: &str) -> Result<PathBuf, String> {
-            let old = photo.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let old = photo
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
             if self.refuse.lock().unwrap().as_deref() == Some(old.as_str()) {
                 return Err("a file of that name is already there".into());
             }
@@ -18667,8 +18782,14 @@ mod tests {
         assert_eq!(g.config.entries[0].path, at);
         assert_eq!(g.sizes.get(&at), Some(&Some((4, 3))));
         assert!(!g.sizes.contains_key(&old));
-        assert!(g.dupes.as_ref().is_some_and(|d| d.contains(&at) && !d.contains(&old)));
-        assert!(g.found.as_ref().is_some_and(|f| f.contains(&at) && !f.contains(&old)));
+        assert!(g
+            .dupes
+            .as_ref()
+            .is_some_and(|d| d.contains(&at) && !d.contains(&old)));
+        assert!(g
+            .found
+            .as_ref()
+            .is_some_and(|f| f.contains(&at) && !f.contains(&old)));
     }
 
     #[test]
@@ -18697,7 +18818,10 @@ mod tests {
         let _ = g.update(Message::RenameInput("b".into()));
         let _ = g.update(Message::RenameCommit);
         let f = g.rename.as_ref().expect("the field stays open");
-        assert_eq!(f.error.as_deref(), Some("a file of that name is already there"));
+        assert_eq!(
+            f.error.as_deref(),
+            Some("a file of that name is already there")
+        );
         assert_eq!(g.config.entries[0].path, PathBuf::from("/lib/A/a1.jpg"));
     }
 
@@ -19331,9 +19455,9 @@ mod tests {
 
     // Lane G acceptance tests, one module per item so each plan gate's
     // filter selects them by module path.
-    mod import;
-    mod folder_tree;
-    mod date_filter;
     mod batch;
+    mod date_filter;
     mod delete_album;
+    mod folder_tree;
+    mod import;
 }

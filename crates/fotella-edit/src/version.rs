@@ -420,8 +420,7 @@ pub fn migrate_final_crop(record: &StackRecord, width: u32, height: u32) -> Resu
 /// straighten, so its crop cannot trim straighten's transparent corners.
 pub fn combines_straighten_and_crop(stack: &EditStack, op: &Op) -> bool {
     let cropped = matches!(stack.get(OpKind::Crop), Some(Op::Crop(r)) if r != CropRect::FULL);
-    let straightened =
-        matches!(stack.get(OpKind::Straighten), Some(Op::Straighten(d)) if d != 0.0);
+    let straightened = matches!(stack.get(OpKind::Straighten), Some(Op::Straighten(d)) if d != 0.0);
     match op {
         Op::Straighten(d) => *d != 0.0 && cropped,
         Op::Crop(r) => *r != CropRect::FULL && straightened,

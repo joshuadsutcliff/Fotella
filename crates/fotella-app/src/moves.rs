@@ -365,9 +365,9 @@ impl MoveJournal {
         if let Some(notice) = &open.notice {
             eprintln!("{notice}");
         }
-        open.journal.append(record, None).map_err(|f| {
-            format!("move journal {}: {}", self.path.display(), f.error)
-        })
+        open.journal
+            .append(record, None)
+            .map_err(|f| format!("move journal {}: {}", self.path.display(), f.error))
     }
 
     /// Journal the intent to move `src` to `dst`. Returns its id.
@@ -531,7 +531,11 @@ fn open_records(records: &[Record]) -> Vec<Record> {
 /// this reads that file.
 fn adopt_legacy(old: &Path, open: &mut OpenJournal, notices: &mut Vec<String>) {
     let adopting = PathBuf::from(format!("{}.adopting", old.display()));
-    let source = if adopting.exists() { adopting } else { old.to_path_buf() };
+    let source = if adopting.exists() {
+        adopting
+    } else {
+        old.to_path_buf()
+    };
     let bytes = match std::fs::read(&source) {
         Ok(b) if legacy::is_legacy(&b) => b,
         _ => return,
@@ -720,9 +724,11 @@ pub fn recover_pending_moves(
                             _ => refused.insert(intent.id),
                         };
                     }
-                    Err(f) => out
-                        .notices
-                        .push(format!("move journal {}: {}", journal_path.display(), f.error)),
+                    Err(f) => out.notices.push(format!(
+                        "move journal {}: {}",
+                        journal_path.display(),
+                        f.error
+                    )),
                 }
             }
             out.outcomes.push((intent, outcome));

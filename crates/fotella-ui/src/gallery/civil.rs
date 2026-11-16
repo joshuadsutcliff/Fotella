@@ -109,7 +109,11 @@ mod tests {
         }
         assert_eq!(
             CivilDate::from_days(0),
-            CivilDate { year: 1970, month: 1, day: 1 }
+            CivilDate {
+                year: 1970,
+                month: 1,
+                day: 1
+            }
         );
         // 2000-02-29 is day 11_016.
         assert_eq!(CivilDate::from_days(11_016).ymd(), "2000-02-29");
@@ -133,7 +137,15 @@ mod tests {
             CivilDate::parse_ymd("2024-02-29").map(CivilDate::ymd),
             Some("2024-02-29".into())
         );
-        for bad in ["2023-02-29", "2024-13-01", "2024-00-10", "24-01-01", "2024/01/01", "2024-01-01x", ""] {
+        for bad in [
+            "2023-02-29",
+            "2024-13-01",
+            "2024-00-10",
+            "24-01-01",
+            "2024/01/01",
+            "2024-01-01x",
+            "",
+        ] {
             assert_eq!(CivilDate::parse_ymd(bad), None, "{bad}");
         }
     }

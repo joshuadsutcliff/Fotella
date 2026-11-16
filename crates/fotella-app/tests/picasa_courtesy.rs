@@ -13,8 +13,8 @@ use fotella_catalog::{CatalogIndex, DurableMetadata, Scanner};
 const PICASA: &str = "[a.jpg]\r\nstar=yes\r\ncaption=Harbour at dusk\r\nkeywords=boat,sea\r\n";
 
 fn scratch(tag: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("picasa-{tag}-{}", std::process::id()));
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("picasa-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("photos")).unwrap();
     dir
@@ -88,7 +88,11 @@ fn courtesy_seed_fills_absent_fields_only() {
     let report = store.project_all(std::slice::from_ref(&a)).unwrap();
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     let row = store.photo(&a).unwrap().unwrap();
-    assert_eq!(row.caption.as_deref(), Some("Mine"), "a Fotella field is kept");
+    assert_eq!(
+        row.caption.as_deref(),
+        Some("Mine"),
+        "a Fotella field is kept"
+    );
     assert_eq!(row.star, Some(true), "an absent field is seeded");
     assert_eq!(row.keywords, vec!["boat", "sea"]);
     let _ = std::fs::remove_dir_all(&dir);

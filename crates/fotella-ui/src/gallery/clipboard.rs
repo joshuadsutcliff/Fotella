@@ -193,7 +193,9 @@ impl Gallery {
         let caption = source.map_or_else(String::new, |s| self.config.entries[s].caption.clone());
         let meta = self.config.metadata.load(&at).ok();
         // The copy carries the source's capture date (WI-24).
-        if let Some(day) = source.and_then(|s| self.date.days.get(&self.config.entries[s].path).copied()) {
+        if let Some(day) =
+            source.and_then(|s| self.date.days.get(&self.config.entries[s].path).copied())
+        {
             self.date.days.insert(at.clone(), day);
         }
         self.pipeline.set_path(i, at.clone());

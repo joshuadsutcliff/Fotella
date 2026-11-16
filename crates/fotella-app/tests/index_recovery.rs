@@ -316,7 +316,10 @@ fn settings_lists_quarantined_index_files_older_than_retention() {
     // The date is a YYYY-MM-DD day, 40 days back.
     let date = &rows[0].date;
     assert_eq!(date.len(), 10, "{date}");
-    assert!(date.as_bytes()[4] == b'-' && date.as_bytes()[7] == b'-', "{date}");
+    assert!(
+        date.as_bytes()[4] == b'-' && date.as_bytes()[7] == b'-',
+        "{date}"
+    );
     // Listing removes nothing.
     assert!(old.exists() && young.exists());
 }

@@ -61,7 +61,10 @@ fn tempdir(name: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or_default();
-    let d = std::env::temp_dir().join(format!("fotella-wi22-{}-{name}-{nanos}", std::process::id()));
+    let d = std::env::temp_dir().join(format!(
+        "fotella-wi22-{}-{name}-{nanos}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d.canonicalize().unwrap()
@@ -271,7 +274,11 @@ fn rename_keeps_index_id_stars_caption_album_membership_and_edit_stack() {
     assert!(store.in_album(&c, &album.token).unwrap());
     let listed = store.albums().unwrap();
     assert_eq!(
-        listed.iter().find(|i| i.token == album.token).unwrap().members,
+        listed
+            .iter()
+            .find(|i| i.token == album.token)
+            .unwrap()
+            .members,
         1
     );
     drop(store);
@@ -318,7 +325,9 @@ fn rename_invalid_names_are_refused_by_the_store() {
 fn case_only_rename_on_case_insensitive_volume() {
     let lib = Lib::new("case");
     let insensitive = lib.dir.join("B.jpg").exists();
-    println!("case_only_rename_on_case_insensitive_volume: volume case-insensitive = {insensitive}");
+    println!(
+        "case_only_rename_on_case_insensitive_volume: volume case-insensitive = {insensitive}"
+    );
     let store = lib.store();
     let id = lib.row_at(&lib.b);
     let at = store.rename_photo(&lib.b, "B").unwrap();
@@ -391,7 +400,10 @@ fn rename_killed_at_each_step_recovers() {
     let id = lib.row_at(&lib.b);
     let store = lib.store().with_move_fault(stop_at_nth(MoveStep::File, 2));
     let err = store.rename_photo(&lib.b, "B").unwrap_err();
-    assert!(err.contains("injected crash") && err.contains("kept as"), "{err}");
+    assert!(
+        err.contains("injected crash") && err.contains("kept as"),
+        "{err}"
+    );
     drop(store);
     let report = recover_pending_moves(&lib.db, &lib.journal, false);
     assert_eq!(report.outcomes.len(), 1, "{:?}", report.outcomes);
@@ -406,7 +418,9 @@ fn rename_killed_at_each_step_recovers() {
     // user renames it again.
     let lib = Lib::new("kill-case-hop1");
     let id = lib.row_at(&lib.b);
-    let store = lib.store().with_move_fault(stop_at_nth(MoveStep::IndexRow, 1));
+    let store = lib
+        .store()
+        .with_move_fault(stop_at_nth(MoveStep::IndexRow, 1));
     store.rename_photo(&lib.b, "B").unwrap_err();
     drop(store);
     let report = recover_pending_moves(&lib.db, &lib.journal, false);
@@ -476,7 +490,11 @@ fn rename_does_not_trigger_watcher_reindex() {
         std::thread::sleep(Duration::from_millis(20));
     }
     std::thread::sleep(Duration::from_millis(500));
-    let id = CatalogIndex::open(&db).unwrap().id_for(&b).unwrap().unwrap();
+    let id = CatalogIndex::open(&db)
+        .unwrap()
+        .id_for(&b)
+        .unwrap()
+        .unwrap();
     let before = ui.watch_stats();
 
     let store = SidecarMetadata::new(CatalogIndex::open(&db).unwrap(), None);
@@ -544,7 +562,9 @@ mod exfat {
         let mount = root.join("mnt");
         std::fs::create_dir_all(&mount).unwrap();
         let made = Command::new("/usr/bin/hdiutil")
-            .args(["create", "-size", "20m", "-fs", "ExFAT", "-volname", "FTRENAME"])
+            .args([
+                "create", "-size", "20m", "-fs", "ExFAT", "-volname", "FTRENAME",
+            ])
             .arg(&image)
             .output();
         match made {
@@ -587,7 +607,10 @@ mod exfat {
         assert_records_at(&lib, "C.jpg", "b.jpg");
         assert_no_records(&lib, "b.jpg");
         assert_no_records(&lib, "c.jpg");
-        println!("rename_on_exfat_volume: ran on an exFAT image at {}", mount.display());
+        println!(
+            "rename_on_exfat_volume: ran on an exFAT image at {}",
+            mount.display()
+        );
         drop(guard);
         let _ = std::fs::remove_dir_all(&root);
     }

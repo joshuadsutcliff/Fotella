@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use fotella_core::screenshot::DEFAULT_HOTKEY;
 use fotella_core::{
-    recommended_setup_answers, SetupAnswers, Settings, ThemeChoice, CURRENT_SETUP_VERSION,
+    recommended_setup_answers, Settings, SetupAnswers, ThemeChoice, CURRENT_SETUP_VERSION,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);

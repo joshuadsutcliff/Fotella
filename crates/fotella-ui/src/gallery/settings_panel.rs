@@ -343,15 +343,14 @@ impl Gallery {
             );
         }
         if !self.quarantine_note.is_empty() {
-            quarantine = quarantine.push(
-                text(self.quarantine_note.clone())
-                    .size(m.text.small)
-                    .color(if self.quarantine_note.starts_with("Could not") {
+            quarantine =
+                quarantine.push(text(self.quarantine_note.clone()).size(m.text.small).color(
+                    if self.quarantine_note.starts_with("Could not") {
                         theme::tokens().warn
                     } else {
                         theme::tokens().ink
-                    }),
-            );
+                    },
+                ));
         }
         // Screenshots: mouse-only rows, so the keyboard rows above are
         // unchanged. Off macOS the section says why it does nothing.

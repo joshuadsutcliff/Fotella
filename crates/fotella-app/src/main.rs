@@ -580,9 +580,8 @@ fn main() -> Result<()> {
             Some(why)
         }
     };
-    let raw_sources = Arc::new(
-        raw::RawSources::new(worker, memory_governor.clone()).with_unavailable(raw_off),
-    );
+    let raw_sources =
+        Arc::new(raw::RawSources::new(worker, memory_governor.clone()).with_unavailable(raw_off));
     let loader = Arc::new(
         ThumbLoader::open_with_governor(&thumbs_dir, THUMB_EDGE, memory_governor.clone())
             .with_context(|| format!("cannot open thumbnail cache {}", thumbs_dir.display()))?

@@ -1349,8 +1349,8 @@ impl Inner {
 
     fn run_file(&self, id: u64, work: &Work, cancel: &CancelToken) {
         let report = match &work.target {
-            OutputTarget::PdfFile { path } => {
-                prepared_loader(work, &self.governor, cancel).and_then(|loader| {
+            OutputTarget::PdfFile { path } => prepared_loader(work, &self.governor, cancel)
+                .and_then(|loader| {
                     write_pdf_observed_with_loader(
                         &work.doc,
                         &work.sources,
@@ -1361,8 +1361,7 @@ impl Inner {
                         &self.watch(id, true, false),
                         &loader,
                     )
-                })
-            }
+                }),
             OutputTarget::RasterFile { path, format } => {
                 let watch = self.watch(id, true, true);
                 watch.stage(OutputStage::Reserving);

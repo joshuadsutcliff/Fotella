@@ -14,7 +14,9 @@ use std::path::PathBuf;
 use iced::widget::{button, container, mouse_area, row, text, Column};
 use iced::{Alignment, Length, Task};
 
-use super::folder_tree::{ancestors, build_tree, in_subtree, tree_key, visible_rows, TreeKey, TreeRow};
+use super::folder_tree::{
+    ancestors, build_tree, in_subtree, tree_key, visible_rows, TreeKey, TreeRow,
+};
 use super::{Gallery, Message};
 use crate::icons::Glyph;
 use crate::theme;
@@ -101,7 +103,10 @@ impl Gallery {
     /// Whether Left and Right drive the tree: tree mode, a node picked and no
     /// photo focused, so the grid's own arrows are not taken.
     pub(super) fn tree_keys_active(&self) -> bool {
-        self.tree.on && self.tree.node.is_some() && self.selected.is_none() && self.lightbox.is_none()
+        self.tree.on
+            && self.tree.node.is_some()
+            && self.selected.is_none()
+            && self.lightbox.is_none()
     }
 
     pub(super) fn tree_update(&mut self, msg: TreeMsg) -> Task<Message> {
@@ -207,7 +212,9 @@ impl Gallery {
             ]
             .align_y(Alignment::Center);
             col = col.push(match r.folder {
-                Some(f) => mouse_area(line).on_right_press(Message::RailContext(f)).into(),
+                Some(f) => mouse_area(line)
+                    .on_right_press(Message::RailContext(f))
+                    .into(),
                 None => iced::Element::from(line),
             });
         }

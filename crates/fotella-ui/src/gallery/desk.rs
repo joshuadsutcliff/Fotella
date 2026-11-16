@@ -636,7 +636,10 @@ mod windows {
         if code > 32 {
             Ok(())
         } else {
-            Err(format!("the shell could not open {} (code {code})", path.display()))
+            Err(format!(
+                "the shell could not open {} (code {code})",
+                path.display()
+            ))
         }
     }
 }
@@ -846,8 +849,7 @@ pub(super) mod tests {
         let landed = freedesktop::trash(&photo, &home, when).unwrap();
         assert_eq!(landed, home.join("Trash/files/a photo%.jpg"));
         assert!(!photo.exists());
-        let info =
-            std::fs::read_to_string(home.join("Trash/info/a photo%.jpg.trashinfo")).unwrap();
+        let info = std::fs::read_to_string(home.join("Trash/info/a photo%.jpg.trashinfo")).unwrap();
         let abs = std::path::absolute(&photo).unwrap();
         let want_path = percent_path(&path_bytes(&abs));
         assert_eq!(
@@ -876,8 +878,14 @@ pub(super) mod tests {
     fn deletion_dates_are_civil_utc() {
         let at = |s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
         assert_eq!(freedesktop::deletion_date(at(0)), "1970-01-01T00:00:00");
-        assert_eq!(freedesktop::deletion_date(at(951_782_400)), "2000-02-29T00:00:00");
-        assert_eq!(freedesktop::deletion_date(at(4_102_444_799)), "2099-12-31T23:59:59");
+        assert_eq!(
+            freedesktop::deletion_date(at(951_782_400)),
+            "2000-02-29T00:00:00"
+        );
+        assert_eq!(
+            freedesktop::deletion_date(at(4_102_444_799)),
+            "2099-12-31T23:59:59"
+        );
     }
 
     /// WI-18 Linux half on the host: the system desk trashes into the user's
@@ -892,7 +900,13 @@ pub(super) mod tests {
         let name = landed.file_name().unwrap().to_os_string();
         let mut info_name = name.clone();
         info_name.push(".trashinfo");
-        let info = landed.parent().unwrap().parent().unwrap().join("info").join(info_name);
+        let info = landed
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("info")
+            .join(info_name);
         let text = std::fs::read_to_string(&info).unwrap_or_default();
         let restored = SystemDesk.restore(&landed, &file);
         assert!(restored.is_ok(), "restore: {restored:?}");
@@ -934,8 +948,14 @@ pub(super) mod tests {
         let calls = Mutex::new(Vec::new());
         let bus_up = std::sync::atomic::AtomicBool::new(true);
         let runner = |program: &str, args: &[&std::ffi::OsStr]| -> Result<(), String> {
-            let line: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-            calls.lock().unwrap().push(format!("{program} {}", line.join(" ")));
+            let line: Vec<String> = args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            calls
+                .lock()
+                .unwrap()
+                .push(format!("{program} {}", line.join(" ")));
             if program == "gdbus" && !bus_up.load(std::sync::atomic::Ordering::Relaxed) {
                 Err("no file manager".into())
             } else {
@@ -946,7 +966,10 @@ pub(super) mod tests {
         freedesktop_reveal(std::slice::from_ref(&photo), &runner).unwrap();
         let got = std::mem::take(&mut *calls.lock().unwrap());
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].contains("ShowItems ['file:///home/j/a%20b.jpg']"), "{got:?}");
+        assert!(
+            got[0].contains("ShowItems ['file:///home/j/a%20b.jpg']"),
+            "{got:?}"
+        );
         bus_up.store(false, std::sync::atomic::Ordering::Relaxed);
         freedesktop_reveal(&[photo], &runner).unwrap();
         let got = std::mem::take(&mut *calls.lock().unwrap());

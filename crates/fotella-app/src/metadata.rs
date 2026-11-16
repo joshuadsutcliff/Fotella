@@ -381,7 +381,11 @@ impl SidecarMetadata {
     /// Remove the star, caption and keyword fields of `wrote` that still hold
     /// the value written, and return how many were removed. A field changed
     /// since is kept. Holds the folder lock (WI-17 import undo).
-    pub fn clear_if_unchanged(&self, photo: &Path, wrote: &DurableMetadata) -> Result<usize, String> {
+    pub fn clear_if_unchanged(
+        &self,
+        photo: &Path,
+        wrote: &DurableMetadata,
+    ) -> Result<usize, String> {
         let (folder, name) = folder_and_name(photo)?;
         with_folder_lock(folder, |guard| {
             let mut ini = load_sidecar(folder)?;
@@ -705,14 +709,7 @@ impl SidecarMetadata {
         let (src_folder, _) = folder_and_name(photo)?;
         let (folder, _) = folder_and_name(dest)?;
         with_two_folder_locks(src_folder, folder, |src_guard, dst_guard| {
-            self.recover_move_locked(
-                photo,
-                dest,
-                expect,
-                index_was_rebuilt,
-                src_guard,
-                dst_guard,
-            )
+            self.recover_move_locked(photo, dest, expect, index_was_rebuilt, src_guard, dst_guard)
         })
     }
 
@@ -924,7 +921,10 @@ impl SidecarMetadata {
         };
         if let Some(hook) = &self.intent_fault {
             hook().map_err(|reason| {
-                format!("{}: move stopped after the intent was journaled: {reason}", t.name)
+                format!(
+                    "{}: move stopped after the intent was journaled: {reason}",
+                    t.name
+                )
             })?;
         }
 
@@ -1028,9 +1028,8 @@ impl SidecarMetadata {
             fotella_ui::gallery::rename_extension(old),
         ));
         let at = self.move_photo_to(photo, &temp)?;
-        self.move_photo_to(&at, &dest).map_err(|e| {
-            format!("{e}. The photo is kept as {}", at.display())
-        })
+        self.move_photo_to(&at, &dest)
+            .map_err(|e| format!("{e}. The photo is kept as {}", at.display()))
     }
 
     /// The body of `copy_photo`, under both folders' locks (the source read

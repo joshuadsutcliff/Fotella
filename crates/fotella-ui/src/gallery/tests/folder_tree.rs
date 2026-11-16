@@ -9,7 +9,10 @@ use crate::gallery::tree_view::TreeMsg;
 fn tree_config(name: &str) -> (Config, PathBuf) {
     let dir = desk::tests::scratch(name);
     let mut c = menu_gallery(0).config;
-    for (f, folder) in ["home", "trip", "trip/day1", "trip/day2"].iter().enumerate() {
+    for (f, folder) in ["home", "trip", "trip/day1", "trip/day2"]
+        .iter()
+        .enumerate()
+    {
         let path = dir.join(folder);
         std::fs::create_dir_all(&path).unwrap();
         for i in 0..2 {
@@ -50,7 +53,14 @@ fn selecting_parent_shows_descendants_grouped() {
     names.sort();
     assert_eq!(
         names,
-        ["trip-day10.png", "trip-day11.png", "trip-day20.png", "trip-day21.png", "trip0.png", "trip1.png"]
+        [
+            "trip-day10.png",
+            "trip-day11.png",
+            "trip-day20.png",
+            "trip-day21.png",
+            "trip0.png",
+            "trip1.png"
+        ]
     );
     // Grouped by folder as the flat view groups them: one section each.
     assert_eq!(g.sections.len(), 3, "{:?}", g.sections);
@@ -77,7 +87,10 @@ fn tree_expansion_persists_across_restart() {
     let _ = g.update(Message::Tree(TreeMsg::Toggle(dir.clone())));
     let _ = g.update(Message::Tree(TreeMsg::Toggle(dir.join("trip"))));
     let saved = crate::prefs::load_session(c.prefs_path.as_ref().unwrap());
-    assert!(saved.folder_view_tree, "saved when changed, not only at exit");
+    assert!(
+        saved.folder_view_tree,
+        "saved when changed, not only at exit"
+    );
     assert_eq!(saved.expanded_folders, vec![dir.clone(), dir.join("trip")]);
     let (g2, _) = Gallery::new(c.clone());
     assert!(g2.tree.on);
@@ -103,7 +116,10 @@ fn keyboard_collapse_expand_in_the_rail() {
     assert!(g.tree.expanded.contains(&dir.join("trip")));
     assert_eq!(g.tree.node.as_deref(), Some(dir.join("trip").as_path()));
     let _ = g.update(right());
-    assert_eq!(g.tree.node.as_deref(), Some(dir.join("trip/day1").as_path()));
+    assert_eq!(
+        g.tree.node.as_deref(),
+        Some(dir.join("trip/day1").as_path())
+    );
     // Left on a leaf moves to the parent, then collapses it.
     let _ = g.update(left());
     assert_eq!(g.tree.node.as_deref(), Some(dir.join("trip").as_path()));
@@ -122,7 +138,9 @@ fn tree_and_flat_mirror_toolbar_menu_and_shortcut() {
     let tree = Message::Key(keyboard::Event::KeyPressed {
         modified_key: Key::Character("t".into()),
         key: Key::Character("t".into()),
-        physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+        physical_key: keyboard::key::Physical::Unidentified(
+            keyboard::key::NativeCode::Unidentified,
+        ),
         location: keyboard::Location::Standard,
         modifiers: keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT,
         text: None,

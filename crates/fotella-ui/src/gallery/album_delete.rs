@@ -73,7 +73,9 @@ impl Gallery {
                             return self.pick_album(None);
                         }
                     }
-                    Err(e) => self.set_status(format!("Could not delete the album \"{title}\": {e}")),
+                    Err(e) => {
+                        self.set_status(format!("Could not delete the album \"{title}\": {e}"))
+                    }
                 }
                 Task::none()
             }
@@ -83,18 +85,19 @@ impl Gallery {
     /// The confirmation dialog for the album waiting in `album_delete`.
     pub(super) fn album_delete_panel<'a>(&'a self, token: &'a str) -> Element<'a, Message> {
         let m = self.m();
-        let (title, members) = self
-            .albums
-            .iter()
-            .find(|a| a.token == token)
-            .map_or_else(|| (UNNAMED_ALBUM.to_owned(), 0), |a| (shown_title(a), a.members));
+        let (title, members) = self.albums.iter().find(|a| a.token == token).map_or_else(
+            || (UNNAMED_ALBUM.to_owned(), 0),
+            |a| (shown_title(a), a.members),
+        );
         let content = column![
             text("Delete Album").size(m.text.title + 4.0),
             text(delete_question(&title, members)).size(m.text.body),
             row![
                 button(text("Delete Album").size(m.text.body))
                     .style(theme::raised)
-                    .on_press(Message::AlbumDelete(AlbumDeleteMsg::Confirm(token.to_owned()))),
+                    .on_press(Message::AlbumDelete(AlbumDeleteMsg::Confirm(
+                        token.to_owned()
+                    ))),
                 button(text("Cancel").size(m.text.body))
                     .style(theme::raised)
                     .on_press(Message::AlbumDelete(AlbumDeleteMsg::Cancel)),

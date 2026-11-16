@@ -137,8 +137,7 @@ impl Gallery {
                     .or_else(|| self.shots.default_folder());
                 Task::perform(
                     async move {
-                        let mut dialog =
-                            rfd::AsyncFileDialog::new().set_title("Screenshot folder");
+                        let mut dialog = rfd::AsyncFileDialog::new().set_title("Screenshot folder");
                         // The default folder may not exist yet; start at the
                         // nearest folder that does.
                         if let Some(dir) = start
@@ -147,10 +146,7 @@ impl Gallery {
                         {
                             dialog = dialog.set_directory(dir);
                         }
-                        dialog
-                            .pick_folder()
-                            .await
-                            .map(|h| h.path().to_path_buf())
+                        dialog.pick_folder().await.map(|h| h.path().to_path_buf())
                     },
                     |chosen| wrap(ScreenshotMsg::FolderChosen(chosen)),
                 )
@@ -175,7 +171,10 @@ impl Gallery {
 
     fn choose_folder(&mut self, folder: std::path::PathBuf) {
         self.shots.first_run = false;
-        self.shot_say(format!("Screenshots will be saved to {}.", folder.display()));
+        self.shot_say(format!(
+            "Screenshots will be saved to {}.",
+            folder.display()
+        ));
         self.shots.settings.folder = Some(folder);
         self.shot_save();
     }

@@ -50,9 +50,8 @@ impl LibrarySurface for PickLibrary {
     }
     fn import_photos(&self, request: &ImportRequest) -> Result<(), String> {
         for photo in &request.photos {
-            let day = CivilDate::from_system_time(
-                std::fs::metadata(photo).unwrap().modified().unwrap(),
-            );
+            let day =
+                CivilDate::from_system_time(std::fs::metadata(photo).unwrap().modified().unwrap());
             let dir = import_destination(&request.destination, &request.pattern, day)?;
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::copy(photo, dir.join(photo.file_name().unwrap())).unwrap();
@@ -124,7 +123,9 @@ fn only_checked_photos_are_copied() {
         .position(|c| c.path.ends_with("IMG_2.JPG"))
         .unwrap();
     let _ = g.update(Message::Import(ImportMsg::Toggle(two)));
-    let _ = g.update(Message::Import(ImportMsg::Destination(dest.display().to_string())));
+    let _ = g.update(Message::Import(ImportMsg::Destination(
+        dest.display().to_string(),
+    )));
     let _ = g.update(Message::Import(ImportMsg::Pattern("{YYYY}".into())));
     let _ = g.update(Message::Import(ImportMsg::Run));
     let requests = library.requests.lock().unwrap().clone();
@@ -135,7 +136,10 @@ fn only_checked_photos_are_copied() {
     assert!(!requests[0].erase, "erase was not asked for");
     let landed = files_under(&dest);
     assert_eq!(landed.len(), 2, "{landed:?}");
-    assert!(landed.iter().all(|f| !f.ends_with("IMG_2.JPG")), "{landed:?}");
+    assert!(
+        landed.iter().all(|f| !f.ends_with("IMG_2.JPG")),
+        "{landed:?}"
+    );
     // Select None leaves nothing to import, and Run refuses.
     let _ = g.update(Message::Import(ImportMsg::Open(card.clone())));
     let _ = g.update(Message::Import(ImportMsg::None));
@@ -156,10 +160,17 @@ fn destination_pattern_resolves_and_is_remembered() {
     // A fresh session starts on the default pattern.
     assert_eq!(g.import.pattern, DEFAULT_IMPORT_PATTERN);
     let _ = g.update(Message::Import(ImportMsg::Open(card.clone())));
-    let _ = g.update(Message::Import(ImportMsg::Destination(dest.display().to_string())));
-    let _ = g.update(Message::Import(ImportMsg::Pattern("Shoots/{YYYY-MM}".into())));
+    let _ = g.update(Message::Import(ImportMsg::Destination(
+        dest.display().to_string(),
+    )));
+    let _ = g.update(Message::Import(ImportMsg::Pattern(
+        "Shoots/{YYYY-MM}".into(),
+    )));
     let day = CivilDate::from_system_time(
-        std::fs::metadata(card.join("IMG_1.JPG")).unwrap().modified().unwrap(),
+        std::fs::metadata(card.join("IMG_1.JPG"))
+            .unwrap()
+            .modified()
+            .unwrap(),
     );
     let want = dest.join(format!("Shoots/{:04}-{:02}", day.year, day.month));
     let today = CivilDate::from_system_time(SystemTime::now());
@@ -169,15 +180,23 @@ fn destination_pattern_resolves_and_is_remembered() {
     assert!(g.import.preview(today).is_err());
     let _ = g.update(Message::Import(ImportMsg::Run));
     assert!(library.requests.lock().unwrap().is_empty());
-    let _ = g.update(Message::Import(ImportMsg::Pattern("Shoots/{YYYY-MM}".into())));
+    let _ = g.update(Message::Import(ImportMsg::Pattern(
+        "Shoots/{YYYY-MM}".into(),
+    )));
     let _ = g.update(Message::Import(ImportMsg::Run));
     assert_eq!(library.requests.lock().unwrap().len(), 1, "{}", g.status);
-    assert!(want.join("IMG_1.JPG").is_file(), "the photo landed at the preview path");
+    assert!(
+        want.join("IMG_1.JPG").is_file(),
+        "the photo landed at the preview path"
+    );
     // Remembered now, before exit, and again by the exit save.
     let saved = crate::prefs::load_session(&prefs);
     assert_eq!(saved.import_destination.as_deref(), Some(dest.as_path()));
     assert_eq!(saved.import_pattern.as_deref(), Some("Shoots/{YYYY-MM}"));
-    assert_eq!(g.session().import_pattern.as_deref(), Some("Shoots/{YYYY-MM}"));
+    assert_eq!(
+        g.session().import_pattern.as_deref(),
+        Some("Shoots/{YYYY-MM}")
+    );
     // The next launch starts from them.
     let g2 = pick_gallery(&library, Some(prefs.clone()));
     assert_eq!(g2.import.destination, dest.display().to_string());
@@ -220,10 +239,16 @@ fn erase_runs_only_from_its_confirmation() {
     let _ = g.update(Message::GuidedImport(true));
     let _ = g.update(Message::Import(ImportMsg::EraseAsk("ab".into())));
     assert_eq!(g.import.erase_ask.as_deref(), Some("ab"));
-    assert!(library.erased.lock().unwrap().is_empty(), "asking erases nothing");
+    assert!(
+        library.erased.lock().unwrap().is_empty(),
+        "asking erases nothing"
+    );
     let _ = g.update(Message::Import(ImportMsg::EraseCancel));
     assert_eq!(g.import.erase_ask, None);
-    assert!(library.erased.lock().unwrap().is_empty(), "Cancel erases nothing");
+    assert!(
+        library.erased.lock().unwrap().is_empty(),
+        "Cancel erases nothing"
+    );
     let _ = g.update(Message::Import(ImportMsg::EraseAsk("ab".into())));
     let _ = g.update(Message::LibraryErase("ab".into()));
     assert_eq!(*library.erased.lock().unwrap(), vec!["ab".to_string()]);

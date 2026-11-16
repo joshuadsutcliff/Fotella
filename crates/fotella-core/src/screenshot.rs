@@ -110,7 +110,9 @@ impl fmt::Display for HotkeyError {
                 "The hotkey needs at least one modifier (Cmd, Option, Ctrl or Shift)."
             ),
             HotkeyError::NoKey => write!(f, "The hotkey needs a key, such as S, 5 or F9."),
-            HotkeyError::TwoKeys => write!(f, "The hotkey can have only one key besides modifiers."),
+            HotkeyError::TwoKeys => {
+                write!(f, "The hotkey can have only one key besides modifiers.")
+            }
             HotkeyError::Unknown(name) => write!(f, "\"{name}\" is not a key or modifier name."),
             HotkeyError::RepeatedModifier(name) => {
                 write!(f, "The modifier \"{name}\" appears more than once.")

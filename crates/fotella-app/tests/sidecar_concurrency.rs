@@ -42,7 +42,10 @@ fn edits() -> SidecarEdits {
 }
 
 fn metadata(index_dir: &Path) -> SidecarMetadata {
-    SidecarMetadata::new(CatalogIndex::open(index_dir.join("index.db")).unwrap(), None)
+    SidecarMetadata::new(
+        CatalogIndex::open(index_dir.join("index.db")).unwrap(),
+        None,
+    )
 }
 
 /// A non-zero exposure for iteration `i` (zero is the identity, not stored).
@@ -93,7 +96,11 @@ fn star_and_edit_interleaved_both_survive() {
         for i in 0..N {
             if i > 0 {
                 let got = m.read(&pa).unwrap();
-                assert_eq!(got.caption.as_deref(), Some(format!("c{}", i - 1).as_str()), "i={i}");
+                assert_eq!(
+                    got.caption.as_deref(),
+                    Some(format!("c{}", i - 1).as_str()),
+                    "i={i}"
+                );
                 assert_eq!(got.star, Some((i - 1).is_multiple_of(2)), "i={i}");
             }
             let change = DurableMetadata {
@@ -143,7 +150,11 @@ fn child_role_writer() {
     for i in 0..CHILD_SAVES {
         if i > 0 {
             let got = exposure_on_disk(&store, &photo);
-            assert!(close(got, exposure(i)), "{}: lost save {i}: {got:?}", photo.display());
+            assert!(
+                close(got, exposure(i)),
+                "{}: lost save {i}: {got:?}",
+                photo.display()
+            );
         }
         store.save(&photo, &stack_of(exposure(i + 1))).unwrap();
     }
@@ -161,12 +172,24 @@ fn two_processes_save_different_photos_in_one_folder() {
         let mut cb = child("writer", "child_role_writer", &dir, "b.jpg")
             .spawn()
             .unwrap();
-        assert!(ca.wait().unwrap().success(), "round {round}: child a failed");
-        assert!(cb.wait().unwrap().success(), "round {round}: child b failed");
+        assert!(
+            ca.wait().unwrap().success(),
+            "round {round}: child a failed"
+        );
+        assert!(
+            cb.wait().unwrap().success(),
+            "round {round}: child b failed"
+        );
         let store = edits();
         let want = exposure(CHILD_SAVES);
-        assert!(close(exposure_on_disk(&store, &a), want), "round {round}: a");
-        assert!(close(exposure_on_disk(&store, &b), want), "round {round}: b");
+        assert!(
+            close(exposure_on_disk(&store, &a), want),
+            "round {round}: a"
+        );
+        assert!(
+            close(exposure_on_disk(&store, &b), want),
+            "round {round}: b"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -226,8 +249,14 @@ fn stale_temp_cleanup_spares_a_live_peer() {
     sidecar::remove_stale_temps(&dir).unwrap();
     assert!(live_tmp.exists(), "a live peer's temp file is kept");
     assert!(!dead_tmp.exists(), "a dead process's temp file is removed");
-    assert!(foreign_fresh.exists(), "a fresh temp file of another host is kept");
-    assert!(!foreign_old.exists(), "an old temp file of another host is removed");
+    assert!(
+        foreign_fresh.exists(),
+        "a fresh temp file of another host is kept"
+    );
+    assert!(
+        !foreign_old.exists(),
+        "an old temp file of another host is removed"
+    );
     drop(live);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -281,10 +310,20 @@ fn lock_timeout_returns_folder_busy_and_writes_nothing() {
     assert!(sidecar::is_folder_busy(&err), "{err}");
     let err = sidecar::with_lock_deadline(short, || store.save(&b, &stack_of(1.0))).unwrap_err();
     assert!(sidecar::is_folder_busy(&err), "{err}");
-    assert_eq!(std::fs::read(&target).unwrap(), before, "nothing was written");
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        before,
+        "nothing was written"
+    );
     let temps = std::fs::read_dir(&dir)
         .unwrap()
-        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".tmp"))
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp")
+        })
         .count();
     assert_eq!(temps, 0, "no temp file was staged");
 
@@ -297,7 +336,10 @@ fn lock_timeout_returns_folder_busy_and_writes_nothing() {
     // and its guard dropped, and after a guard dropped with no write.
     assert!(lock_path.exists(), "the lock file persists after a write");
     sidecar::try_with_file_lock(&target, |_| ()).unwrap();
-    assert!(lock_path.exists(), "the lock file persists after a guard drops");
+    assert!(
+        lock_path.exists(),
+        "the lock file persists after a guard drops"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
     // Close the index first: Windows refuses to delete an open file.
     drop(meta);
@@ -345,7 +387,6 @@ fn a_waiting_writer_is_not_starved_by_a_busy_peer() {
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(failure.is_none(), "{}", failure.unwrap_or_default());
 }
-
 
 /// Busy peers in `a_waiting_writer_is_not_starved_by_a_busy_peer`.
 const HOLDERS: usize = 1;
@@ -398,7 +439,10 @@ impl ExfatImage {
             .join(format!("fotella-wi08-{name}-{}", std::process::id()));
         let mount = base.join("mnt");
         let image = base.join("volume.dmg");
-        let _ = Command::new(HDIUTIL).args(["detach", "-force"]).arg(&mount).output();
+        let _ = Command::new(HDIUTIL)
+            .args(["detach", "-force"])
+            .arg(&mount)
+            .output();
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&mount).unwrap();
         let run = |args: &[&std::ffi::OsStr]| {
