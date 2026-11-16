@@ -40,6 +40,30 @@ impl Gallery {
         Task::done(wrap(ScreenshotMsg::Boot))
     }
 
+    /// A key press while a hotkey field is recording: the setup window's
+    /// field first, then the settings panel's. `None` when nothing records,
+    /// so the key goes on to the shortcuts.
+    pub(super) fn record_hotkey_key(
+        &mut self,
+        physical: &iced::keyboard::key::Physical,
+        modifiers: iced::keyboard::Modifiers,
+    ) -> Option<Task<Message>> {
+        if self.panel.is_none() {
+            // A closed panel cannot show that it is recording.
+            self.shots.recording = false;
+        }
+        let setup = self.setup.as_ref().is_some_and(|w| w.recording);
+        if !setup && !self.shots.recording {
+            return None;
+        }
+        let capture = screenshot::capture_hotkey(physical, modifiers);
+        Some(if setup {
+            self.setup_update(super::setup_wizard::SetupMsg::Captured(capture))
+        } else {
+            self.screenshot_update(ScreenshotMsg::HotkeyCaptured(capture))
+        })
+    }
+
     /// The settings file the screenshot settings are read from and saved to.
     fn screenshot_path(&self) -> Option<std::path::PathBuf> {
         self.config
@@ -159,6 +183,23 @@ impl Gallery {
             ScreenshotMsg::UseDefaultFolder => {
                 if let Some(folder) = self.shots.default_folder() {
                     self.choose_folder(folder);
+                }
+                Task::none()
+            }
+            ScreenshotMsg::Record => {
+                self.shots.recording = !self.shots.recording;
+                self.shots.hotkey_error = None;
+                Task::none()
+            }
+            ScreenshotMsg::HotkeyCaptured(capture) => {
+                let shots = &mut self.shots;
+                if screenshot::settle_capture(
+                    &mut shots.recording,
+                    &mut shots.hotkey_draft,
+                    &mut shots.hotkey_error,
+                    capture,
+                ) {
+                    return self.screenshot_update(ScreenshotMsg::ApplyHotkey);
                 }
                 Task::none()
             }

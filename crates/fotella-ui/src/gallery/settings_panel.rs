@@ -460,10 +460,27 @@ impl Gallery {
                 .push(
                     row![
                         label("Hotkey"),
-                        text_input("Cmd+Option+Shift+S", &shots.hotkey_draft)
-                            .size(m.text.body)
-                            .on_input(|t| Message::Screenshot(ScreenshotMsg::HotkeyDraft(t)))
-                            .on_submit(Message::Screenshot(apply.clone())),
+                        if shots.recording {
+                            Element::from(
+                                text("Press the new hotkey (Esc to stop)...").size(m.text.body),
+                            )
+                        } else {
+                            text_input("Cmd+Option+Shift+S", &shots.hotkey_draft)
+                                .size(m.text.body)
+                                .on_input(|t| Message::Screenshot(ScreenshotMsg::HotkeyDraft(t)))
+                                .on_submit(Message::Screenshot(apply.clone()))
+                                .into()
+                        },
+                        button(
+                            text(if shots.recording { "Stop" } else { "Record" }).size(m.text.body)
+                        )
+                        .padding([m.pad * 0.25, m.pad])
+                        .style(if shots.recording {
+                            theme::tool_on
+                        } else {
+                            theme::raised
+                        })
+                        .on_press(Message::Screenshot(ScreenshotMsg::Record)),
                         button(text("Apply").size(m.text.body))
                             .padding([m.pad * 0.25, m.pad])
                             .style(theme::raised)

@@ -18,7 +18,7 @@ use iced::widget::{
 use iced::{Alignment, Element, Length, Task};
 
 use super::{Gallery, Message};
-use crate::screenshot::ScreenshotState;
+use crate::screenshot::{settle_capture, Capture, ScreenshotState};
 use crate::theme;
 
 /// The pages, in order.
@@ -66,6 +66,10 @@ pub enum SetupMsg {
     ChangeHotkey,
     HotkeyDraft(String),
     ApplyHotkey,
+    /// The "Record" button: the next key press becomes the hotkey.
+    Record,
+    /// A key press while recording, read by `capture_hotkey`.
+    Captured(Capture),
     ToggleFolder(usize),
     AddFolder,
     FolderAdded(Option<PathBuf>),
@@ -111,6 +115,8 @@ pub struct SetupWizard {
     pub hotkey: String,
     pub hotkey_draft: String,
     pub editing_hotkey: bool,
+    /// The next key press becomes the hotkey.
+    pub recording: bool,
     /// Why the hotkey is not registered, shown in red. Never blocks Next.
     pub hotkey_error: Option<String>,
     /// The folders page: each folder and whether it is ticked.
@@ -162,6 +168,7 @@ impl SetupWizard {
             hotkey: settings.screenshot.hotkey.clone(),
             hotkey_draft: settings.screenshot.hotkey.clone(),
             editing_hotkey: false,
+            recording: false,
             hotkey_error: shots.hotkey_error.clone(),
             folders,
             error: None,
@@ -335,6 +342,23 @@ impl SetupWizard {
             }
             SetupMsg::ChangeHotkey => {
                 self.editing_hotkey = !self.editing_hotkey;
+                self.recording = false;
+                SetupEffect::None
+            }
+            SetupMsg::Record => {
+                self.recording = !self.recording;
+                self.hotkey_error = None;
+                SetupEffect::None
+            }
+            SetupMsg::Captured(capture) => {
+                if settle_capture(
+                    &mut self.recording,
+                    &mut self.hotkey_draft,
+                    &mut self.hotkey_error,
+                    capture,
+                ) {
+                    return self.update(SetupMsg::ApplyHotkey, shots, path);
+                }
                 SetupEffect::None
             }
             SetupMsg::HotkeyDraft(t) => {
@@ -559,15 +583,29 @@ impl Gallery {
                 ]
                 .spacing(m.pad);
                 if w.editing_hotkey {
+                    let field: Element<'_, Message> = if w.recording {
+                        text("Press the new hotkey (Esc to stop)...")
+                            .size(m.text.body)
+                            .into()
+                    } else {
+                        text_input("Cmd+Option+Shift+S", &w.hotkey_draft)
+                            .size(m.text.body)
+                            .on_input(|s| Message::Setup(SetupMsg::HotkeyDraft(s)))
+                            .on_submit(Message::Setup(SetupMsg::ApplyHotkey))
+                            .into()
+                    };
                     c = c.push(
                         row![
-                            text_input("Cmd+Option+Shift+S", &w.hotkey_draft)
-                                .size(m.text.body)
-                                .on_input(|s| Message::Setup(SetupMsg::HotkeyDraft(s)))
-                                .on_submit(Message::Setup(SetupMsg::ApplyHotkey)),
+                            field,
+                            pick(
+                                if w.recording { "Stop" } else { "Record" },
+                                w.recording,
+                                SetupMsg::Record
+                            ),
                             btn("Apply", SetupMsg::ApplyHotkey),
                         ]
-                        .spacing(m.pad),
+                        .spacing(m.pad)
+                        .align_y(Alignment::Center),
                     );
                 }
                 c = c
@@ -848,6 +886,58 @@ mod tests {
         assert!(d.screenshot.hotkey_enabled);
         assert_eq!(d.screenshot.hotkey, rec.hotkey);
         assert_eq!(d.watched_folders, rec.watched_folders);
+    }
+
+    #[test]
+    fn recording_a_key_sets_applies_and_saves_the_hotkey() {
+        let mut r = rig("record", false, true);
+        r.send(SetupMsg::ChangeHotkey);
+        r.send(SetupMsg::Record);
+        assert!(r.w.recording);
+        // Keys that do not finish: a modifier, a bad key.
+        r.send(SetupMsg::Captured(Capture::Ignore));
+        assert!(r.w.recording);
+        r.send(SetupMsg::Captured(Capture::Rejected("nope".to_owned())));
+        assert!(r.w.recording);
+        assert_eq!(r.w.hotkey_error.as_deref(), Some("nope"));
+        r.send(SetupMsg::Captured(Capture::Got("Cmd+Ctrl+K".to_owned())));
+        assert!(!r.w.recording);
+        assert!(!r.w.editing_hotkey, "applied, so the field closes");
+        assert_eq!(r.w.hotkey, "Cmd+Ctrl+K");
+        assert_eq!(r.w.hotkey_error, None);
+        assert_eq!(r.disk().screenshot.hotkey, "Cmd+Ctrl+K");
+    }
+
+    #[test]
+    fn recording_cancel_and_ignored_keys_change_nothing() {
+        let mut r = rig("recordcancel", false, true);
+        let before = r.w.hotkey.clone();
+        r.send(SetupMsg::ChangeHotkey);
+        r.send(SetupMsg::Record);
+        r.send(SetupMsg::Captured(Capture::Cancel));
+        assert!(!r.w.recording);
+        assert_eq!(r.w.hotkey, before);
+        // Keys while not recording are ignored.
+        r.send(SetupMsg::Captured(Capture::Got("Cmd+J".to_owned())));
+        assert_eq!(r.w.hotkey, before);
+        // Record twice stops.
+        r.send(SetupMsg::Record);
+        r.send(SetupMsg::Record);
+        assert!(!r.w.recording);
+    }
+
+    #[test]
+    fn recording_a_taken_key_keeps_the_old_hotkey_and_shows_the_error() {
+        let mut r = rig("recordfail", true, true);
+        let before = r.w.hotkey.clone();
+        r.send(SetupMsg::ChangeHotkey);
+        r.send(SetupMsg::Record);
+        r.send(SetupMsg::Captured(Capture::Got("Cmd+Ctrl+K".to_owned())));
+        assert!(!r.w.recording);
+        assert!(r.w.editing_hotkey, "the apply failed, so the field stays");
+        assert_eq!(r.w.hotkey, before);
+        let (line, bad) = r.w.hotkey_line();
+        assert!(bad && line.contains("already used"), "{line}");
     }
 
     struct Adder(Option<&'static str>);

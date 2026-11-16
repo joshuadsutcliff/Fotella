@@ -5779,7 +5779,16 @@ impl Gallery {
                 }
                 self.render()
             }
-            Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+            Message::Key(keyboard::Event::KeyPressed {
+                key,
+                modifiers,
+                physical_key,
+                ..
+            }) => {
+                // A hotkey field that is recording takes the key first.
+                if let Some(task) = self.record_hotkey_key(&physical_key, modifiers) {
+                    return task;
+                }
                 // Shortcuts dispatch from the command table and run what
                 // their menu item runs; a disabled one does nothing. The
                 // table's screen keys (Enter) and the navigation keys go to

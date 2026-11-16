@@ -50,8 +50,128 @@ pub enum ScreenshotMsg {
     FolderChosen(Option<PathBuf>),
     /// The first-run "Use This Folder" button.
     UseDefaultFolder,
+    /// The "Record" button: the next key press becomes the hotkey (press it
+    /// again, or Esc, to stop without a change).
+    Record,
+    /// A key press while recording, already read by [`capture_hotkey`].
+    HotkeyCaptured(Capture),
     /// The OK button of the alert layer.
     DismissAlert,
+}
+
+/// What one key press means to a hotkey that is being recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Capture {
+    /// A modifier on its own, or a release: keep waiting.
+    Ignore,
+    /// Esc with no modifier: stop recording, change nothing.
+    Cancel,
+    /// A key that cannot be a hotkey; the reason. Keep recording.
+    Rejected(String),
+    /// The hotkey text, in the form `normalize_hotkey` accepts.
+    Got(String),
+}
+
+/// The key name `normalize_hotkey` accepts for a physical key: a letter, a
+/// digit or F1 to F12. The physical key is used so that the hotkey does not
+/// depend on the keyboard layout or on what Option types.
+fn key_name(code: iced::keyboard::key::Code) -> Option<String> {
+    let name = format!("{code:?}");
+    if let Some(l) = name.strip_prefix("Key") {
+        return (l.len() == 1).then(|| l.to_owned());
+    }
+    if let Some(d) = name.strip_prefix("Digit") {
+        return (d.len() == 1).then(|| d.to_owned());
+    }
+    let n: u32 = name.strip_prefix('F')?.parse().ok()?;
+    (1..=12).contains(&n).then(|| format!("F{n}"))
+}
+
+/// Read one key press while a hotkey is being recorded. The text is
+/// `Cmd+Option+Ctrl+Shift` (those held) plus the key, and is checked with
+/// `normalize_hotkey`, so what is returned is what registration parses.
+pub fn capture_hotkey(
+    physical: &iced::keyboard::key::Physical,
+    modifiers: iced::keyboard::Modifiers,
+) -> Capture {
+    use iced::keyboard::key::{Code, Physical};
+    let Physical::Code(code) = physical else {
+        return Capture::Rejected("That key cannot be used in a hotkey.".to_owned());
+    };
+    let held = modifiers.logo() || modifiers.alt() || modifiers.control() || modifiers.shift();
+    if *code == Code::Escape && !held {
+        return Capture::Cancel;
+    }
+    if matches!(
+        code,
+        Code::ShiftLeft
+            | Code::ShiftRight
+            | Code::ControlLeft
+            | Code::ControlRight
+            | Code::AltLeft
+            | Code::AltRight
+            | Code::SuperLeft
+            | Code::SuperRight
+            | Code::Meta
+            | Code::Fn
+            | Code::CapsLock
+    ) {
+        return Capture::Ignore;
+    }
+    let Some(key) = key_name(*code) else {
+        return Capture::Rejected(
+            "Use a letter, a digit or F1 to F12 as the key, with a modifier.".to_owned(),
+        );
+    };
+    let mut text = String::new();
+    for (on, word) in [
+        (modifiers.logo(), "Cmd"),
+        (modifiers.alt(), "Option"),
+        (modifiers.control(), "Ctrl"),
+        (modifiers.shift(), "Shift"),
+    ] {
+        if on {
+            text.push_str(word);
+            text.push('+');
+        }
+    }
+    text.push_str(&key);
+    match normalize_hotkey(&text) {
+        Ok(_) => Capture::Got(text),
+        Err(e) => Capture::Rejected(e.to_string()),
+    }
+}
+
+/// Apply `capture` to a recording hotkey field. Returns true when `draft`
+/// now holds a new hotkey to apply (recording has stopped). A rejected key
+/// sets `error` and keeps recording.
+pub fn settle_capture(
+    recording: &mut bool,
+    draft: &mut String,
+    error: &mut Option<String>,
+    capture: Capture,
+) -> bool {
+    if !*recording {
+        return false;
+    }
+    match capture {
+        Capture::Ignore => false,
+        Capture::Cancel => {
+            *recording = false;
+            *error = None;
+            false
+        }
+        Capture::Rejected(why) => {
+            *error = Some(why);
+            false
+        }
+        Capture::Got(text) => {
+            *recording = false;
+            *error = None;
+            *draft = text;
+            true
+        }
+    }
 }
 
 /// Why a registration failed.
@@ -102,6 +222,8 @@ pub struct ScreenshotState {
     pub settings: ScreenshotSettings,
     /// The hotkey field's text.
     pub hotkey_draft: String,
+    /// The settings panel is recording the next key press as the hotkey.
+    pub recording: bool,
     /// Why the hotkey is not registered, shown beside the hotkey field.
     pub hotkey_error: Option<String>,
     /// What the last screenshot action did, shown in the settings panel.
@@ -127,6 +249,7 @@ impl Default for ScreenshotState {
             live: false,
             settings: ScreenshotSettings::default(),
             hotkey_draft: ScreenshotSettings::default().hotkey,
+            recording: false,
             hotkey_error: None,
             notice: String::new(),
             alert: None,
@@ -535,6 +658,116 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+
+    use iced::keyboard::key::{Code, Physical};
+    use iced::keyboard::Modifiers;
+
+    fn cap(code: Code, mods: Modifiers) -> Capture {
+        capture_hotkey(&Physical::Code(code), mods)
+    }
+
+    #[test]
+    fn key_event_becomes_hotkey_text_that_normalizes() {
+        let all = Modifiers::LOGO | Modifiers::ALT | Modifiers::SHIFT;
+        assert_eq!(
+            cap(Code::KeyS, all),
+            Capture::Got("Cmd+Option+Shift+S".to_owned())
+        );
+        assert_eq!(
+            cap(Code::Digit5, Modifiers::CTRL | Modifiers::SHIFT),
+            Capture::Got("Ctrl+Shift+5".to_owned())
+        );
+        assert_eq!(
+            cap(Code::F9, Modifiers::LOGO),
+            Capture::Got("Cmd+F9".to_owned())
+        );
+        for (code, mods) in [
+            (Code::KeyS, all),
+            (Code::Digit5, Modifiers::CTRL | Modifiers::SHIFT),
+            (Code::F12, Modifiers::ALT),
+        ] {
+            let Capture::Got(text) = cap(code, mods) else {
+                panic!("{code:?} is a hotkey");
+            };
+            assert!(normalize_hotkey(&text).is_ok(), "{text}");
+        }
+        assert_eq!(
+            normalize_hotkey("Cmd+Option+Shift+S").unwrap(),
+            normalize_hotkey(&match cap(Code::KeyS, all) {
+                Capture::Got(t) => t,
+                other => panic!("{other:?}"),
+            })
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn modifiers_alone_wait_and_bad_keys_are_rejected() {
+        assert_eq!(cap(Code::ShiftLeft, Modifiers::SHIFT), Capture::Ignore);
+        assert_eq!(cap(Code::SuperRight, Modifiers::LOGO), Capture::Ignore);
+        assert_eq!(cap(Code::Escape, Modifiers::empty()), Capture::Cancel);
+        // Esc with a modifier is a key press, but Esc is not a hotkey key.
+        assert!(matches!(
+            cap(Code::Escape, Modifiers::LOGO),
+            Capture::Rejected(_)
+        ));
+        assert!(matches!(
+            cap(Code::Space, Modifiers::LOGO),
+            Capture::Rejected(_)
+        ));
+        // A letter with no modifier fails the same check as typed text.
+        let Capture::Rejected(why) = cap(Code::KeyS, Modifiers::empty()) else {
+            panic!("no modifier");
+        };
+        assert!(why.contains("modifier"), "{why}");
+        assert!(matches!(
+            capture_hotkey(
+                &Physical::Unidentified(iced::keyboard::key::NativeCode::Unidentified),
+                Modifiers::LOGO
+            ),
+            Capture::Rejected(_)
+        ));
+    }
+
+    #[test]
+    fn recording_state_transitions() {
+        let mut rec = true;
+        let mut draft = "old".to_owned();
+        let mut err = None;
+        // Waiting: a modifier changes nothing.
+        assert!(!settle_capture(
+            &mut rec,
+            &mut draft,
+            &mut err,
+            Capture::Ignore
+        ));
+        assert!(rec);
+        // A rejected key keeps recording and says why.
+        let rejected = Capture::Rejected("no".to_owned());
+        assert!(!settle_capture(&mut rec, &mut draft, &mut err, rejected));
+        assert!(rec);
+        assert_eq!(err.as_deref(), Some("no"));
+        // A hotkey ends recording, sets the draft and clears the error.
+        let got = Capture::Got("Cmd+K".to_owned());
+        assert!(settle_capture(&mut rec, &mut draft, &mut err, got));
+        assert!(!rec);
+        assert_eq!(draft, "Cmd+K");
+        assert_eq!(err, None);
+        // Not recording: keys are not taken.
+        let late = Capture::Got("Cmd+J".to_owned());
+        assert!(!settle_capture(&mut rec, &mut draft, &mut err, late));
+        assert_eq!(draft, "Cmd+K");
+        // Cancel stops with the draft unchanged.
+        rec = true;
+        assert!(!settle_capture(
+            &mut rec,
+            &mut draft,
+            &mut err,
+            Capture::Cancel
+        ));
+        assert!(!rec);
+        assert_eq!(draft, "Cmd+K");
+    }
     use super::*;
     use std::cell::RefCell;
     use std::rc::Rc;
