@@ -144,7 +144,7 @@ impl Gallery {
                 self.date.off = span.is_none().then(|| NO_DATED_PHOTOS.to_owned());
                 // A range outside the new span is held inside it.
                 self.date.filter = match (self.date.filter, span) {
-                    (Some(f), Some(s)) => Some(f.with_from(f.from, s).with_to(f.to, s)),
+                    (Some(f), Some(s)) => Some(f.held_in(s)),
                     _ => None,
                 };
                 self.refilter();

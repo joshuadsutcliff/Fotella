@@ -67,6 +67,15 @@ impl DateFilter {
         DateFilter { to, ..self }
     }
 
+    /// The range held inside `span` after the library's span changed, both
+    /// ends independently, then ordered. Moving one end and then the other
+    /// leaves an end outside the span when the whole range lies beyond it.
+    pub fn held_in(self, span: DateSpan) -> DateFilter {
+        let from = self.from.clamp(span.first, span.last);
+        let to = self.to.clamp(span.first, span.last).max(from);
+        DateFilter { from, to }
+    }
+
     /// `2024-01-02 to 2024-03-04`, for the tooltip and the status line.
     pub fn label(self) -> String {
         format!(
@@ -132,6 +141,38 @@ mod tests {
         assert_eq!(undated_line(0), None);
         assert_eq!(undated_line(1).as_deref(), Some("1 photo has no date"));
         assert_eq!(undated_line(12).as_deref(), Some("12 photos have no date"));
+    }
+
+    #[test]
+    fn a_range_beyond_a_changed_span_is_held_inside_it() {
+        let span = DateSpan {
+            first: 100,
+            last: 110,
+        };
+        let held = |from, to| DateFilter { from, to }.held_in(span);
+        assert_eq!(held(102, 108), DateFilter { from: 102, to: 108 }, "inside");
+        assert_eq!(held(90, 120), span.whole(), "wider than the span");
+        assert_eq!(
+            held(10, 20),
+            DateFilter { from: 100, to: 100 },
+            "all before"
+        );
+        assert_eq!(
+            held(200, 300),
+            DateFilter { from: 110, to: 110 },
+            "all after"
+        );
+        assert_eq!(
+            held(95, 105),
+            DateFilter { from: 100, to: 105 },
+            "straddles"
+        );
+        // A one-day span holds every range to that day.
+        let one = DateSpan { first: 7, last: 7 };
+        assert_eq!(
+            DateFilter { from: 1, to: 99 }.held_in(one),
+            DateFilter { from: 7, to: 7 }
+        );
     }
 
     #[test]
