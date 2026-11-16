@@ -91,11 +91,20 @@ pub fn import_destination(base: &Path, pattern: &str, date: CivilDate) -> Result
     Ok(base.join(resolve_import_pattern(pattern, date)?))
 }
 
-/// Whether the file is one the import offers (case-insensitive extension).
+/// Whether the file is one the import offers (case-insensitive extension),
+/// and its type is on in Options > File Types.
 pub fn is_import_candidate(path: &Path) -> bool {
+    is_import_candidate_with(path, &fotella_core::active_file_types())
+}
+
+/// [`is_import_candidate`] against explicit File Types choices.
+pub fn is_import_candidate_with(path: &Path, types: &fotella_core::FileTypes) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .map(|e| IMPORT_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+        .map(|e| {
+            IMPORT_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())
+                && fotella_image::extension_allowed(types, e)
+        })
         .unwrap_or(false)
 }
 
@@ -370,6 +379,23 @@ mod tests {
             ]
         );
         assert!(ImportPick::default().groups().is_empty());
+    }
+
+    #[test]
+    fn a_file_type_switched_off_is_not_offered_by_the_import() {
+        use fotella_core::{FileKind, FileTypes};
+        let on = FileTypes::default();
+        let mut off = FileTypes::default();
+        off.set(FileKind::Png, false);
+        off.set(FileKind::Raw, false);
+        for name in ["a.png", "A.PNG", "x.cr2", "y.NEF"] {
+            assert!(is_import_candidate_with(Path::new(name), &on), "{name}");
+            assert!(!is_import_candidate_with(Path::new(name), &off), "{name}");
+        }
+        for name in ["a.jpg", "b.tif", "c.gif", "d.heic"] {
+            assert!(is_import_candidate_with(Path::new(name), &off), "{name}");
+        }
+        assert!(!is_import_candidate_with(Path::new("e.txt"), &on));
     }
 
     #[test]

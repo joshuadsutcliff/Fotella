@@ -3,6 +3,7 @@
 pub mod backend;
 pub mod cancel;
 pub mod durable;
+pub mod file_types;
 pub mod fs_ops;
 pub mod journal;
 mod memory;
@@ -14,6 +15,10 @@ pub mod screenshot;
 pub mod state;
 
 pub use cancel::CancelToken;
+pub use file_types::{
+    active_file_types, detect_duplicates_active, set_active_file_types,
+    set_detect_duplicates_active, FileKind, FileTypes, ImportPrefs,
+};
 pub use fs_ops::{rename_no_replace, rename_no_replace_with};
 pub use memory::{
     disk_refusal, free_disk_bytes, plan_image_work, MemoryError, MemoryEstimate,

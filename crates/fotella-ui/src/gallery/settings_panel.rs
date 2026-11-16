@@ -377,6 +377,48 @@ impl Gallery {
             .into(),
         );
 
+        let detect_duplicates = framed(
+            PanelRow::DetectDuplicates,
+            column![
+                row![
+                    label("Detect duplicates while importing"),
+                    toggle(
+                        self.import_prefs.detect_duplicates,
+                        Message::DetectDuplicates(!self.import_prefs.detect_duplicates)
+                    )
+                ]
+                .align_y(Alignment::Center),
+                small(
+                    "On (the default): a photo whose bytes are already in the library is not copied again. \
+                     Off: it is copied under a free name."
+                        .into()
+                ),
+            ]
+            .spacing(m.pad * 0.5)
+            .into(),
+        );
+
+        // File Types: one toggle per optional type. JPEG has none. Off keeps the
+        // files on disk and takes them out of the library on the next scan.
+        let mut file_types = column![small(
+            "JPEG is always included. A type switched off is left out of the library; \
+             the files stay on disk and come back when it is switched on."
+                .into()
+        )]
+        .spacing(m.pad * 0.25);
+        for kind in fotella_core::FileKind::ALL {
+            let on = self.file_types.get(kind);
+            file_types = file_types.push(framed(
+                PanelRow::FileType(kind),
+                row![
+                    label(kind.label()),
+                    toggle(on, Message::FileType(kind, !on))
+                ]
+                .align_y(Alignment::Center)
+                .into(),
+            ));
+        }
+
         // The display path names the transform that actually runs and, on a
         // fallback, why: one row each, as the backend report requires.
         let display_rows = self.display_rows();
@@ -533,6 +575,10 @@ impl Gallery {
             email_size,
             email_prompt,
             slideshow_loop,
+            heading("Import"),
+            detect_duplicates,
+            heading("File Types"),
+            file_types,
             heading("Screenshots"),
             screenshots,
             heading("Setup"),

@@ -214,6 +214,10 @@ pub struct SessionSettings {
     pub email: EmailPrefs,
     /// The slideshow's remembered choices.
     pub slideshow: SlideshowPrefs,
+    /// Tools > Options > File Types: which optional types the library admits.
+    pub file_types: crate::file_types::FileTypes,
+    /// Tools > Options > General > Detect duplicates while importing.
+    pub import: crate::file_types::ImportPrefs,
 }
 
 /// What the grid writes under each thumbnail (Picasa View > Thumbnail

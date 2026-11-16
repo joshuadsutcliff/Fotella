@@ -541,6 +541,54 @@ impl Gallery {
         }
     }
 
+    /// Keep a File Types choice in memory, apply it to the scanner, the watcher
+    /// and the import candidates, ask the library for a rescan so rows of a
+    /// type just switched off drop out (the files stay) and rows of one just
+    /// switched on appear, and save it (not in a scripted or smoke run).
+    pub(super) fn remember_file_type(&mut self, kind: fotella_core::FileKind, on: bool) {
+        self.file_types.set(kind, on);
+        fotella_core::set_active_file_types(self.file_types);
+        self.say(format!(
+            "{} files {}",
+            kind.label(),
+            if on {
+                "included"
+            } else {
+                "left out of the library"
+            }
+        ));
+        if let Some(surface) = self.config.library.clone() {
+            if let Err(e) = surface.rescan() {
+                self.say(format!("{}. The library did not rescan: {e}", self.status));
+            }
+        }
+        self.save_import_side_prefs();
+    }
+
+    /// Keep the duplicate-detection choice, apply it to the next import and
+    /// save it (not in a scripted or smoke run).
+    pub(super) fn remember_detect_duplicates(&mut self, on: bool) {
+        self.import_prefs.detect_duplicates = on;
+        fotella_core::set_detect_duplicates_active(on);
+        self.save_import_side_prefs();
+    }
+
+    fn save_import_side_prefs(&mut self) {
+        if self.config.smoke || !self.config.edit_script.is_empty() {
+            return;
+        }
+        if let Some(path) = &self.config.prefs_path {
+            if let Err(e) =
+                crate::prefs::save_file_type_prefs(path, &self.file_types, &self.import_prefs)
+            {
+                eprintln!(
+                    "options: could not remember the File Types choices in {}: {e}",
+                    path.display()
+                );
+            }
+        }
+    }
+
     pub(super) fn slideshow_wants_frames(&self) -> bool {
         self.slideshow
             .as_ref()

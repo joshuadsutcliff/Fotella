@@ -169,6 +169,11 @@ pub struct ScanOptions {
     pub cancel: Option<CancelToken>,
     /// Bound on walked entries (contract section 17.1). `None` by default.
     pub max_entries: Option<u64>,
+    /// The Options > File Types choices. A file whose proved extension has its
+    /// checkbox off is not yielded, so a rescan drops its row (the file is not
+    /// touched). All on by default; [`ScanOptions::library_default`] reads the
+    /// running process's choices.
+    pub file_types: fotella_core::FileTypes,
 }
 
 impl Default for ScanOptions {
@@ -189,6 +194,7 @@ impl Default for ScanOptions {
             skip_hidden_dirs: false,
             cancel: None,
             max_entries: None,
+            file_types: fotella_core::FileTypes::default(),
         }
     }
 }
@@ -199,6 +205,7 @@ impl ScanOptions {
     pub fn library_default() -> Self {
         ScanOptions {
             max_entries: Some(LIBRARY_SCAN_MAX_ENTRIES),
+            file_types: fotella_core::active_file_types(),
             ..ScanOptions::default()
         }
     }
@@ -566,7 +573,9 @@ impl Scanner {
                 }
                 if entry.file_type().is_file() {
                     let path = entry.path();
-                    if let Some(admission) = admit(path) {
+                    if let Some(admission) = admit(path).filter(|a| {
+                        fotella_image::extension_allowed(&self.options.file_types, &a.extension)
+                    }) {
                         match entry.metadata() {
                             Ok(meta) => {
                                 end.photos += 1;

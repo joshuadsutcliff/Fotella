@@ -266,6 +266,19 @@ fn main() -> Result<()> {
         Some(p) => println!("panic log: {}", p.display()),
         None => println!("panic log: none (no home directory); panics go to stderr only"),
     }
+    // Options > File Types and Detect duplicates while importing, before the
+    // library opens, so the first scan and the watcher already follow them. A
+    // scripted or smoke run keeps the defaults, as its session does.
+    if !args.smoke && args.edit_script.is_empty() {
+        let saved = args
+            .prefs
+            .clone()
+            .or_else(|| args.settings.clone())
+            .unwrap_or_else(fotella_core::default_path);
+        let (types, import) = fotella_ui::prefs::load_file_type_prefs(&saved);
+        fotella_core::set_active_file_types(types);
+        fotella_core::set_detect_duplicates_active(import.detect_duplicates);
+    }
     // The folder the launch names, and the photo when it names one: a photo
     // opens its folder with that photo selected.
     let (named, selected) = match &args.folder {

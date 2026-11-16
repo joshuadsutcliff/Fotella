@@ -1040,6 +1040,10 @@ fn scan_root(
 
     progress(tally.report(ScanPhase::Reconciling));
     let mut vanished = Vec::new();
+    // Rows whose file is still there but whose type is now off in Options >
+    // File Types. The walk no longer yields them, so they are dropped from the
+    // index like a vanished row. The file and its sidecar are not touched.
+    let mut switched_off: Vec<String> = Vec::new();
     for (i, candidate) in index.unwalked_rows(root)?.into_iter().enumerate() {
         if cancelled() {
             return stopped(end);
@@ -1049,6 +1053,12 @@ fn scan_root(
         let unread = end.unreadable.iter().any(|u| is_under(&candidate.path, u));
         if !unread && file_absent(&candidate.path) {
             vanished.push(candidate);
+        } else if !unread
+            && crate::scan::admit(Path::new(&candidate.path)).is_some_and(|a| {
+                !fotella_image::extension_allowed(&options.file_types, &a.extension)
+            })
+        {
+            switched_off.push(candidate.path.clone());
         }
         if ((i + 1) as u64).is_multiple_of(SCAN_PROGRESS_ENTRIES) {
             progress(tally.report(ScanPhase::Reconciling));
@@ -1072,6 +1082,7 @@ fn scan_root(
     // The relink has committed. The last report before the delete transaction,
     // so a row counted as committed is visible while the prune is still owed.
     progress(tally.report(ScanPhase::Reconciling));
-    let pruned = index.prune_doomed(root, &doomed, &root_ok)?;
+    let mut pruned = index.prune_doomed(root, &doomed, &root_ok)?;
+    pruned.extend(index.prune_switched_off(root, &switched_off, &root_ok)?);
     Ok(scanned(end, report.relinked.len(), pruned))
 }

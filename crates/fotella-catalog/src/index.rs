@@ -870,6 +870,36 @@ impl CatalogIndex {
         Ok(pruned)
     }
 
+    /// Delete the rows of files that still exist but whose type is switched off
+    /// in Options > File Types. The same guard as [`Self::prune_doomed`] on the
+    /// root, without its absence check: the file is deliberately kept.
+    pub(crate) fn prune_switched_off(
+        &mut self,
+        root: &Path,
+        paths: &[String],
+        root_ok: &dyn Fn() -> bool,
+    ) -> Result<Vec<String>> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !root_ok() {
+            return Err(CatalogError::RootUnavailable {
+                root: root.to_path_buf(),
+            });
+        }
+        let mut pruned = Vec::new();
+        {
+            let mut delete = tx.prepare("DELETE FROM photos WHERE path = ?1")?;
+            for path in paths {
+                if delete.execute([path])? > 0 {
+                    pruned.push(path.clone());
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(pruned)
+    }
+
     /// Up to `limit` rows with no cached hash, ordered by id.
     pub fn pending_hashes(&self, limit: usize) -> Result<Vec<PendingHash>> {
         let mut stmt = self.conn.prepare(

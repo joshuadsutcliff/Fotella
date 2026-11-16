@@ -718,6 +718,7 @@ pub struct Importer {
     verify: Box<dyn VerifyRead>,
     hook: Option<FaultHook>,
     cancel: Arc<AtomicBool>,
+    detect_duplicates: bool,
 }
 
 /// The library photo whose bytes equal `source`, as `(photo id, path)`.
@@ -1002,7 +1003,17 @@ impl Importer {
             verify: Box::new(UncachedRead),
             hook: None,
             cancel: Arc::default(),
+            detect_duplicates: fotella_core::detect_duplicates_active(),
         }
+    }
+
+    /// Picasa's "Detect duplicates while importing" for this engine. On, a
+    /// source whose bytes match a library photo is recorded as a duplicate and
+    /// not copied. Off, it is copied under a free name. [`Importer::new`] reads
+    /// the running process's choice ([`fotella_core::detect_duplicates_active`]).
+    pub fn with_detect_duplicates(mut self, on: bool) -> Self {
+        self.detect_duplicates = on;
+        self
     }
 
     /// Replace the verification read (contract section 14 R2, ruling 7).
@@ -1255,7 +1266,7 @@ impl Importer {
                         return Ok(());
                     }
                 }
-                if !self.cancelled() {
+                if !self.cancelled() && self.detect_duplicates {
                     if let Some((photo_id, _)) = self.duplicate_of_source(shoot, entry)? {
                         self.journal
                             .advance(shoot, entry, StateDetail::Duplicate { photo_id })?;

@@ -237,6 +237,26 @@ pub fn save_screenshot(
     settings.save(path)
 }
 
+/// The File Types and duplicate-detection choices stored at `path`, or the
+/// defaults (every type on, duplicates detected).
+pub fn load_file_type_prefs(path: &Path) -> (fotella_core::FileTypes, fotella_core::ImportPrefs) {
+    let session = load_session(path);
+    (session.file_types, session.import)
+}
+
+/// Write the File Types and duplicate-detection choices into the settings
+/// file at `path`, leaving everything else as it is.
+pub fn save_file_type_prefs(
+    path: &Path,
+    types: &fotella_core::FileTypes,
+    import: &fotella_core::ImportPrefs,
+) -> io::Result<()> {
+    let mut settings = fotella_core::Settings::load(path);
+    settings.session.file_types = *types;
+    settings.session.import = *import;
+    settings.save(path)
+}
+
 /// A window's size, and its top left when one is known.
 pub type Placed = ((f32, f32), Option<(f32, f32)>);
 
@@ -410,6 +430,49 @@ mod tests {
         again.thumbnail_size = Some(80.0);
         save_session(&path, &again).unwrap();
         assert_eq!(load_email_prefs(&path), chosen);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// E17: the File Types toggles and the duplicate choice survive a save and
+    /// a load, leave the rest of the file alone, and an old file with neither
+    /// reads as every type on and duplicates detected.
+    #[test]
+    fn the_file_types_round_trip_through_the_settings_file() {
+        use fotella_core::{FileKind, FileTypes, ImportPrefs};
+        let dir = scratch("filetypes");
+        let path = dir.join("settings.json");
+        assert_eq!(
+            load_file_type_prefs(&path),
+            (FileTypes::default(), ImportPrefs::default())
+        );
+        let mut s = load_session(&path);
+        s.thumbnail_size = Some(77.0);
+        save_session(&path, &s).unwrap();
+        assert_eq!(
+            load_file_type_prefs(&path).0,
+            FileTypes::default(),
+            "old file"
+        );
+        assert!(load_file_type_prefs(&path).1.detect_duplicates);
+
+        let mut types = FileTypes::default();
+        types.set(FileKind::Png, false);
+        types.set(FileKind::Quicktime, false);
+        let import = ImportPrefs {
+            detect_duplicates: false,
+        };
+        save_file_type_prefs(&path, &types, &import).unwrap();
+        assert_eq!(load_file_type_prefs(&path), (types, import));
+        assert_eq!(
+            load_session(&path).thumbnail_size,
+            Some(77.0),
+            "session kept"
+        );
+        // The exit-time session save carries them.
+        let mut again = load_session(&path);
+        again.thumbnail_size = Some(80.0);
+        save_session(&path, &again).unwrap();
+        assert_eq!(load_file_type_prefs(&path), (types, import));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -4203,6 +4203,48 @@ fn reimport_same_card_skips_duplicates_and_erase_still_eligible() {
     fx.cleanup();
 }
 
+/// E17: Picasa's "Detect duplicates while importing" switched off. The same
+/// card imported again lands under free names, every entry catalogued, none
+/// failed with a destination collision, bytes equal to the card; and with the
+/// choice back on, the same sources are duplicates again.
+#[test]
+fn with_duplicate_detection_off_a_reimport_copies_under_free_names() {
+    let fx = Fx::new("e17-dup-off");
+    let sources = fx.sources(&["a.jpg", "b.jpg"]);
+    let mut imp = fx.importer();
+    let first = imp.run(&fx.plan(sources.clone())).unwrap();
+    assert!(dup_states(&imp, first, 2)
+        .iter()
+        .all(|d| matches!(d, StateDetail::Cataloged { .. })));
+
+    let mut off = fx.importer().with_detect_duplicates(false);
+    let second = off.run(&fx.plan(sources.clone())).unwrap();
+    for d in dup_states(&off, second, 2) {
+        assert!(matches!(d, StateDetail::Cataloged { .. }), "{d:?}");
+    }
+    assert_eq!(
+        dest_names(&fx.dest),
+        ["a-1.jpg", "a.jpg", "b-1.jpg", "b.jpg"]
+    );
+    for (copy, source) in [("a-1.jpg", &sources[0]), ("b-1.jpg", &sources[1])] {
+        assert_eq!(
+            fs::read(fx.dest.join(copy)).unwrap(),
+            fs::read(source).unwrap(),
+            "{copy} holds the card bytes"
+        );
+    }
+    assert!(no_staging_left(&fx.dest));
+
+    let mut on = fx.importer().with_detect_duplicates(true);
+    let third = on.run(&fx.plan(sources.clone())).unwrap();
+    for d in dup_states(&on, third, 2) {
+        assert!(matches!(d, StateDetail::Duplicate { .. }), "{d:?}");
+    }
+    assert_eq!(dest_names(&fx.dest).len(), 4, "nothing more copied");
+    drop((imp, off, on));
+    fx.cleanup();
+}
+
 #[test]
 fn reimport_detects_duplicate_of_unhashed_library_file() {
     let fx = Fx::new("wi16-unhashed");
