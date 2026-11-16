@@ -1223,6 +1223,18 @@ impl LibrarySurface for LibraryController {
         LibraryController::start_scan(self)
     }
 
+    fn rescan(&self) -> Result<(), String> {
+        {
+            let mut state = self.lock();
+            if state.app.is_some() {
+                state.scan_wanted = true;
+                state.stale = true;
+                state.bump();
+            }
+        }
+        LibraryController::start_scan(self)
+    }
+
     fn reread(&self) {
         let mut state = self.lock();
         state.stale = true;

@@ -184,6 +184,33 @@ pub fn is_decodable_extension(ext: &str) -> bool {
     DECODABLE_EXTENSIONS.contains(&lower.as_str())
 }
 
+/// The File Types checkbox that governs `ext` (any case, no leading dot), or
+/// `None` for a type with no checkbox (JPEG, HEIC and the rest are always on).
+pub fn file_kind_for_extension(ext: &str) -> Option<fotella_core::FileKind> {
+    use fotella_core::FileKind;
+    let lower = ext.to_ascii_lowercase();
+    let e = lower.as_str();
+    Some(match e {
+        "bmp" => FileKind::Bmp,
+        "gif" => FileKind::Gif,
+        "png" => FileKind::Png,
+        "tga" => FileKind::Tga,
+        "tif" | "tiff" => FileKind::Tif,
+        "webp" => FileKind::Webp,
+        "psd" | "psb" => FileKind::Psd,
+        "mov" => FileKind::Quicktime,
+        _ if RAW_EXTENSIONS.contains(&e) => FileKind::Raw,
+        _ if crate::source::VIDEO_EXTENSIONS.contains(&e) => FileKind::Movies,
+        _ => return None,
+    })
+}
+
+/// Whether the File Types choices in `types` admit a file with extension
+/// `ext`. An extension with no checkbox is always admitted.
+pub fn extension_allowed(types: &fotella_core::FileTypes, ext: &str) -> bool {
+    file_kind_for_extension(ext).is_none_or(|kind| types.get(kind))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +268,52 @@ mod tests {
                 PHOTO_EXTENSIONS.contains(e),
                 "decodable {e} not recognised as a photo"
             );
+        }
+    }
+
+    #[test]
+    fn file_types_govern_exactly_their_own_extensions() {
+        use fotella_core::{FileKind, FileTypes};
+        let cases = [
+            ("bmp", FileKind::Bmp),
+            ("GIF", FileKind::Gif),
+            ("png", FileKind::Png),
+            ("tga", FileKind::Tga),
+            ("tiff", FileKind::Tif),
+            ("tif", FileKind::Tif),
+            ("webp", FileKind::Webp),
+            ("psb", FileKind::Psd),
+            ("cr2", FileKind::Raw),
+            ("dng", FileKind::Raw),
+            ("avi", FileKind::Movies),
+            ("mp4", FileKind::Movies),
+            ("mov", FileKind::Quicktime),
+        ];
+        for (ext, kind) in cases {
+            let mut off = FileTypes::default();
+            off.set(kind, false);
+            assert!(!extension_allowed(&off, ext), "{ext} off");
+            assert!(extension_allowed(&FileTypes::default(), ext), "{ext} on");
+            for other in FileKind::ALL.into_iter().filter(|k| *k != kind) {
+                let mut other_off = FileTypes::default();
+                other_off.set(other, false);
+                assert!(extension_allowed(&other_off, ext), "{ext} vs {other:?}");
+            }
+        }
+        let none = FileTypes {
+            bmp: false,
+            gif: false,
+            png: false,
+            tga: false,
+            tif: false,
+            webp: false,
+            psd: false,
+            raw: false,
+            movies: false,
+            quicktime: false,
+        };
+        for always in ["jpg", "jpeg", "jfif", "heic", "avif"] {
+            assert!(extension_allowed(&none, always), "{always} has no checkbox");
         }
     }
 

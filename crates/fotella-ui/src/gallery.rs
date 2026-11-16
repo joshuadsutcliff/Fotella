@@ -619,6 +619,11 @@ pub struct QuarantinedIndexFile {
 pub trait LibrarySurface: Send + Sync {
     fn snapshot(&self) -> LibrarySnapshot;
     fn start_scan(&self) -> Result<(), String>;
+    /// Walk every root again now, whatever is owed. A File Types change asks
+    /// for it. The default is [`LibrarySurface::start_scan`].
+    fn rescan(&self) -> Result<(), String> {
+        self.start_scan()
+    }
     /// Read the roots, the rows and the journal again, because the disk may
     /// have changed under them.
     fn reread(&self);
@@ -799,10 +804,14 @@ enum PanelRow {
     EmailSize,
     EmailPrompt,
     SlideshowLoop,
+    /// Options > File Types: one checkbox per optional type.
+    FileType(fotella_core::FileKind),
+    /// Options > General > Detect duplicates while importing.
+    DetectDuplicates,
 }
 
 impl PanelRow {
-    const ALL: [PanelRow; 10] = [
+    const ALL: [PanelRow; 21] = [
         PanelRow::Labels,
         PanelRow::Captions,
         PanelRow::Theme,
@@ -813,6 +822,17 @@ impl PanelRow {
         PanelRow::EmailSize,
         PanelRow::EmailPrompt,
         PanelRow::SlideshowLoop,
+        PanelRow::DetectDuplicates,
+        PanelRow::FileType(fotella_core::FileKind::Bmp),
+        PanelRow::FileType(fotella_core::FileKind::Gif),
+        PanelRow::FileType(fotella_core::FileKind::Png),
+        PanelRow::FileType(fotella_core::FileKind::Tga),
+        PanelRow::FileType(fotella_core::FileKind::Tif),
+        PanelRow::FileType(fotella_core::FileKind::Webp),
+        PanelRow::FileType(fotella_core::FileKind::Psd),
+        PanelRow::FileType(fotella_core::FileKind::Raw),
+        PanelRow::FileType(fotella_core::FileKind::Movies),
+        PanelRow::FileType(fotella_core::FileKind::Quicktime),
     ];
 }
 
@@ -3761,6 +3781,12 @@ enum Message {
     /// The slideshow's Loop, from the settings panel or the L key: applied to
     /// a running show and saved.
     SlideshowLoop(bool),
+    /// Options > File Types: one type on or off. Applied to the running scanner
+    /// and watcher, saved, and followed by a library rescan.
+    FileType(fotella_core::FileKind, bool),
+    /// Options > General > Detect duplicates while importing, applied to the
+    /// next import and saved.
+    DetectDuplicates(bool),
     /// View > Use Color Management, flipped, applied live and saved. It
     /// changes the display path only on a proven surface.
     ToggleColorManagement,
@@ -3904,6 +3930,8 @@ struct Gallery {
     /// The E-mail command's remembered size and "do not ask again".
     email_prefs: fotella_core::EmailPrefs,
     slideshow_prefs: fotella_core::SlideshowPrefs,
+    file_types: fotella_core::FileTypes,
+    import_prefs: fotella_core::ImportPrefs,
     /// Picture > Batch Edit: the running batch and the Undo All confirmation.
     batch_edit: batch_edit::BatchEditState,
     /// The last completed batch rename, for Revert Last Batch Rename.
@@ -4238,6 +4266,8 @@ impl Gallery {
                 .map(|s| s.email.clone())
                 .unwrap_or_default(),
             slideshow_prefs: session.as_ref().map(|s| s.slideshow).unwrap_or_default(),
+            file_types: session.as_ref().map(|s| s.file_types).unwrap_or_default(),
+            import_prefs: session.as_ref().map(|s| s.import).unwrap_or_default(),
             batch_edit: batch_edit::BatchEditState::default(),
             last_batch: None,
             album_delete: None,
@@ -4884,6 +4914,8 @@ impl Gallery {
             export: self.export_prefs.clone(),
             email: self.email_prefs.clone(),
             slideshow: self.slideshow_prefs,
+            file_types: self.file_types,
+            import: self.import_prefs,
         }
     }
 
@@ -5118,6 +5150,10 @@ impl Gallery {
             }
             PanelRow::EmailPrompt => Message::EmailNoPrompt(!self.email_prefs.do_not_prompt),
             PanelRow::SlideshowLoop => Message::SlideshowLoop(!self.slideshow_prefs.loop_show),
+            PanelRow::DetectDuplicates => {
+                Message::DetectDuplicates(!self.import_prefs.detect_duplicates)
+            }
+            PanelRow::FileType(kind) => Message::FileType(kind, !self.file_types.get(kind)),
         })
     }
 
@@ -5167,6 +5203,13 @@ impl Gallery {
                 )),
                 PanelRow::SlideshowLoop => Some(Message::SlideshowLoop(
                     fotella_core::SlideshowPrefs::default().loop_show,
+                )),
+                PanelRow::DetectDuplicates => Some(Message::DetectDuplicates(
+                    fotella_core::ImportPrefs::default().detect_duplicates,
+                )),
+                PanelRow::FileType(kind) => Some(Message::FileType(
+                    kind,
+                    fotella_core::FileTypes::default().get(kind),
                 )),
             },
             _ => None,
@@ -6962,6 +7005,14 @@ impl Gallery {
             }
             Message::SlideshowLoop(on) => {
                 self.remember_slideshow_loop(on);
+                Task::none()
+            }
+            Message::FileType(kind, on) => {
+                self.remember_file_type(kind, on);
+                Task::none()
+            }
+            Message::DetectDuplicates(on) => {
+                self.remember_detect_duplicates(on);
                 Task::none()
             }
             Message::TrashAsk(items) => {
@@ -14917,11 +14968,18 @@ mod tests {
     #[derive(Default)]
     struct FakeLibrary(std::sync::Mutex<LibrarySnapshot>);
 
+    /// How many times a test library was asked to rescan.
+    static FAKE_RESCANS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
     impl LibrarySurface for FakeLibrary {
         fn snapshot(&self) -> LibrarySnapshot {
             self.0.lock().unwrap().clone()
         }
         fn start_scan(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn rescan(&self) -> Result<(), String> {
+            FAKE_RESCANS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         }
         fn reread(&self) {}
@@ -20343,6 +20401,55 @@ mod tests {
         assert_eq!(g.status, "Desktop set to fotella-desktop-5.jpg");
         g.desktop_done(Err("no permission".into()));
         assert_eq!(g.status, "Could not set the desktop: no permission");
+        let _ = g.view();
+    }
+
+    /// E17: a File Types toggle from the settings panel reaches the running
+    /// process, the library rescan and the session save; duplicate detection
+    /// does the same without a rescan; the panel draws with its rows and the
+    /// keyboard reaches every one of them.
+    #[test]
+    fn the_file_types_and_duplicate_choices_reach_the_process_and_the_session() {
+        use fotella_core::{FileKind, FileTypes};
+        use std::sync::atomic::Ordering;
+        let library = Arc::new(FakeLibrary::default());
+        let mut g = library_gallery(&library);
+        assert_eq!(g.file_types, FileTypes::default());
+        assert!(g.import_prefs.detect_duplicates);
+
+        let before = FAKE_RESCANS.load(Ordering::SeqCst);
+        let _ = g.update(Message::FileType(FileKind::Png, false));
+        assert!(!g.file_types.png && g.file_types.gif);
+        assert!(!g.session().file_types.png, "the exit save carries it");
+        assert!(
+            !fotella_core::active_file_types().png,
+            "the scanner sees it"
+        );
+        assert_eq!(FAKE_RESCANS.load(Ordering::SeqCst), before + 1);
+        let _ = g.update(Message::FileType(FileKind::Png, true));
+        assert!(fotella_core::active_file_types().png);
+        assert_eq!(FAKE_RESCANS.load(Ordering::SeqCst), before + 2);
+
+        let _ = g.update(Message::DetectDuplicates(false));
+        assert!(!g.session().import.detect_duplicates);
+        assert!(!fotella_core::detect_duplicates_active());
+        assert_eq!(FAKE_RESCANS.load(Ordering::SeqCst), before + 2, "no rescan");
+        let _ = g.update(Message::DetectDuplicates(true));
+        assert!(fotella_core::detect_duplicates_active());
+
+        // Every File Types row is on the keyboard path, and Enter flips it.
+        for kind in FileKind::ALL {
+            assert!(PanelRow::ALL.contains(&PanelRow::FileType(kind)));
+            assert!(matches!(
+                g.nudge(PanelRow::FileType(kind), true),
+                Some(Message::FileType(k, false)) if k == kind
+            ));
+        }
+        assert!(matches!(
+            g.nudge(PanelRow::DetectDuplicates, true),
+            Some(Message::DetectDuplicates(false))
+        ));
+        let _ = g.update(Message::Panel(true));
         let _ = g.view();
     }
 

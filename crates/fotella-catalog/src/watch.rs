@@ -287,7 +287,8 @@ pub fn watch_admits(path: &Path) -> Option<Admission> {
     if name.as_deref().is_some_and(is_watch_ignored) {
         return None;
     }
-    admit(path)
+    let types = fotella_core::active_file_types();
+    admit(path).filter(|a| fotella_image::extension_allowed(&types, &a.extension))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
