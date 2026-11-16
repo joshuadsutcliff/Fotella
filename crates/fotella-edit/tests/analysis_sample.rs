@@ -61,14 +61,17 @@ fn gradient(w: u32, h: u32) -> Vec<u8> {
     })
 }
 
-/// Period-5 texture: every fifth column a bright neutral, the rest a dark
-/// warm tone, plus noise. 5 is the sampling stride for a 24 MP photo.
+/// Period-5 texture: every fifth column a dark, strongly warm tone, the rest a
+/// bright, slightly warm tone, plus noise. 5 is the sampling stride for a
+/// 24 MP photo. Auto Colour reads the brightest tenth of the pixels, so the
+/// full image (and an unbiased sample) sees the bright columns, while a fixed
+/// lattice at stride 5 sees only the dark columns and finds a different cast.
 fn texture(w: u32, h: u32) -> Vec<u8> {
     build(w, h, |x, _y, r| {
         let [a, b, c] = if x % 5 == 0 {
-            [200, 200, 200]
-        } else {
             [90, 70, 50]
+        } else {
+            [200, 195, 180]
         };
         [
             clamp8(a + r.noise(6)),

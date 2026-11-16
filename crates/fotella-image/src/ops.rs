@@ -1943,7 +1943,7 @@ pub fn auto_levels(rgba: &[u8]) -> Option<(f32, f32)> {
 }
 
 /// Auto colour pixels with linear luminance below this are excluded from the
-/// grey-world mean: near-black pixels carry mostly noise and bias the colour.
+/// illuminant estimate: near-black pixels carry mostly noise and bias the colour.
 pub const AUTO_COLOR_MIN_LUMINANCE: f32 = 0.01;
 /// Auto colour excludes a pixel when any channel byte is at or above this:
 /// clipped highlights have lost their true colour.
@@ -1954,63 +1954,109 @@ pub const AUTO_COLOR_MAX_GAIN: f32 = 2.0;
 /// Auto colour returns `None` when every gain is within this of 1.0, so it
 /// never stores an invisible nudge.
 pub const AUTO_COLOR_DEAD_BAND: f32 = 0.02;
+/// Auto colour estimates the illuminant from the brightest usable pixels: the
+/// top tenth by luminance (ties at the threshold code included).
+pub const AUTO_COLOR_HIGHLIGHT_FRACTION: f64 = 0.10;
+/// Auto colour applies this power of the full Bradford gains (a partial
+/// adaptation): 0.5 corrects half of the highlight cast in log terms.
+pub const AUTO_COLOR_STRENGTH: f32 = 0.5;
 
-/// Grey-world automatic colour: average the linear-light colour of the usable
-/// pixels, treat that mean as the illuminant (a white point), and return the
-/// Bradford gains that make it neutral, as a stored [`NeutralBalance`].
-/// Linear-light sRGB through CIE XYZ and Bradford LMS; the usable-pixel test uses
-/// Rec.709 luminance. Whole-buffer statistic.
+/// Whether auto colour may use a pixel for its estimate, and its linear colour.
+fn auto_color_usable(px: &[u8; 4]) -> Option<[f32; 3]> {
+    if px[3] == 0
+        || px[0] >= AUTO_COLOR_CLIP_BYTE
+        || px[1] >= AUTO_COLOR_CLIP_BYTE
+        || px[2] >= AUTO_COLOR_CLIP_BYTE
+    {
+        return None;
+    }
+    let rgb = [
+        srgb_to_linear(px[0]),
+        srgb_to_linear(px[1]),
+        srgb_to_linear(px[2]),
+    ];
+    (luminance(rgb) >= AUTO_COLOR_MIN_LUMINANCE).then_some(rgb)
+}
+
+/// Highlight-based automatic colour: average the linear-light colour of the
+/// brightest usable pixels, treat that mean as the illuminant (a white point),
+/// and return a partial Bradford adaptation that moves it toward neutral, as a
+/// stored [`NeutralBalance`]. Linear-light sRGB through CIE XYZ and Bradford
+/// LMS; the usable-pixel test and the brightness rank use Rec.709 luminance.
+/// Whole-buffer statistic.
 ///
-/// Why grey-world: the only capture evidence (the reverse-engineering
-/// dossier in the vault, filters/neutral-colour-picker.md:22) says the legacy app's one-click Auto Colour is
-/// a white-point adjustment applied through the same Bradford engine as the
-/// neutral picker. Grey-world estimates an illuminant, which is what the
-/// Bradford adaptation needs, while white-patch keys off the brightest pixels
-/// and is thrown by one hot pixel. Neither estimator was measured.
+/// Why this estimator: Picasa 3.9's Auto Color (measured offline from its
+/// exports; Fotella round 2, logs-1p0-round2-2026-11-16/34-colour/FINDINGS.md)
+/// is close to a per-channel gain set by the highlights, at partial strength,
+/// with luminance kept. It leaves test1.jpg and a neutral-cast photo nearly
+/// unchanged (dmean under 1 level), although test1 is yellow on average, so a
+/// grey-world mean (the earlier estimator, which pushed test1's blue up by
+/// about 5 levels) is the wrong statistic. On three cast copies of test1 the
+/// fitted gains follow the top 5-25 % brightest pixels at about half strength
+/// in log terms. The stored op stays a Bradford [`NeutralBalance`], so sidecars
+/// written by the earlier estimator render exactly as before.
 ///
 /// Pixels with alpha 0, linear luminance below [`AUTO_COLOR_MIN_LUMINANCE`], or
-/// any channel byte at or above [`AUTO_COLOR_CLIP_BYTE`] are ignored. The sum is
-/// accumulated in `f64` in fixed sequential order, so the result is
-/// deterministic. `None` when no pixel is usable or every clamped gain is within
+/// any channel byte at or above [`AUTO_COLOR_CLIP_BYTE`] are ignored. The usable
+/// pixels are ranked by encoded luminance code in a 256-bin histogram; the
+/// threshold is the highest code at which at least
+/// [`AUTO_COLOR_HIGHLIGHT_FRACTION`] of them are at or above it. The full gains
+/// from [`neutral_balance_from_linear`] are raised to [`AUTO_COLOR_STRENGTH`],
+/// then clamped to [`AUTO_COLOR_MAX_GAIN`]. Sums are `f64` in fixed sequential
+/// order, so the result is deterministic. Equal channels give the identity.
+/// `None` when no pixel is usable or every gain is within
 /// [`AUTO_COLOR_DEAD_BAND`] of 1.0.
 pub fn auto_color(rgba: &[u8]) -> Option<NeutralBalance> {
-    let mut sum = [0.0f64; 3];
+    let pixels = rgba.as_chunks::<4>().0;
+    let mut hist = [0u64; 256];
     let mut n = 0u64;
-    for px in rgba.as_chunks::<4>().0 {
-        if px[3] == 0
-            || px[0] >= AUTO_COLOR_CLIP_BYTE
-            || px[1] >= AUTO_COLOR_CLIP_BYTE
-            || px[2] >= AUTO_COLOR_CLIP_BYTE
-        {
-            continue;
+    for px in pixels {
+        if let Some(rgb) = auto_color_usable(px) {
+            hist[linear_to_srgb(luminance(rgb)) as usize] += 1;
+            n += 1;
         }
-        let rgb = [
-            srgb_to_linear(px[0]),
-            srgb_to_linear(px[1]),
-            srgb_to_linear(px[2]),
-        ];
-        if luminance(rgb) < AUTO_COLOR_MIN_LUMINANCE {
+    }
+    if n == 0 {
+        return None;
+    }
+    let keep = ((n as f64 * AUTO_COLOR_HIGHLIGHT_FRACTION).ceil() as u64).max(1);
+    let mut cum = 0u64;
+    let mut threshold = 0u8;
+    for code in (0..=255u8).rev() {
+        cum += hist[code as usize];
+        if cum >= keep {
+            threshold = code;
+            break;
+        }
+    }
+    let mut sum = [0.0f64; 3];
+    let mut count = 0u64;
+    for px in pixels {
+        let Some(rgb) = auto_color_usable(px) else {
+            continue;
+        };
+        if linear_to_srgb(luminance(rgb)) < threshold {
             continue;
         }
         for c in 0..3 {
             sum[c] += rgb[c] as f64;
         }
-        n += 1;
-    }
-    if n == 0 {
-        return None;
+        count += 1;
     }
     let mean = [
-        (sum[0] / n as f64) as f32,
-        (sum[1] / n as f64) as f32,
-        (sum[2] / n as f64) as f32,
+        (sum[0] / count as f64) as f32,
+        (sum[1] / count as f64) as f32,
+        (sum[2] / count as f64) as f32,
     ];
     let raw = neutral_balance_from_linear(mean);
-    let clamp = |g: f32| g.clamp(1.0 / AUTO_COLOR_MAX_GAIN, AUTO_COLOR_MAX_GAIN);
+    let adapt = |g: f32| {
+        g.powf(AUTO_COLOR_STRENGTH)
+            .clamp(1.0 / AUTO_COLOR_MAX_GAIN, AUTO_COLOR_MAX_GAIN)
+    };
     let balance = NeutralBalance {
-        l: clamp(raw.l),
-        m: clamp(raw.m),
-        s: clamp(raw.s),
+        l: adapt(raw.l),
+        m: adapt(raw.m),
+        s: adapt(raw.s),
     };
     if [balance.l, balance.m, balance.s]
         .iter()
@@ -3325,6 +3371,43 @@ pub fn comic_book(buf: &mut [u8], width: u32, height: u32, amount: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn auto_color_image(dark: [u8; 3], bright: [u8; 3]) -> Vec<u8> {
+        // 85 dark pixels and 15 bright ones: the bright 15 % hold the top tenth.
+        let mut px = Vec::new();
+        for i in 0..100 {
+            let c = if i < 85 { dark } else { bright };
+            px.extend([c[0], c[1], c[2], 255]);
+        }
+        px
+    }
+
+    #[test]
+    fn auto_color_reads_the_highlights_not_the_whole_frame_mean() {
+        // A strongly yellow majority under neutral highlights: Picasa leaves
+        // such a photo (test1.jpg) nearly unchanged, so no balance is stored,
+        // although a grey-world mean would push blue up hard.
+        let px = auto_color_image([120, 100, 40], [200, 200, 200]);
+        assert_eq!(auto_color(&px), None);
+        // The same majority under bluish highlights is corrected toward warm.
+        let px = auto_color_image([120, 100, 40], [180, 200, 230]);
+        let b = auto_color(&px).expect("bluish highlights are corrected");
+        assert!(b.s < 1.0 && b.l > 1.0, "{b:?}");
+    }
+
+    #[test]
+    fn auto_color_applies_half_strength_of_the_full_highlight_gains() {
+        let bright = [180u8, 200, 230];
+        let px = auto_color_image([120, 100, 40], bright);
+        let full = neutral_balance_from_sample(bright);
+        let b = auto_color(&px).unwrap();
+        for (half, full) in [(b.l, full.l), (b.m, full.m), (b.s, full.s)] {
+            assert!((half - full.sqrt()).abs() < 1e-6, "{half} vs sqrt({full})");
+        }
+        // Equal channels everywhere: no balance, so an R=G=B photo is untouched.
+        let grey = auto_color_image([90, 90, 90], [210, 210, 210]);
+        assert_eq!(auto_color(&grey), None);
+    }
 
     #[test]
     fn color_temperature_parity_gains_are_one_at_zero_and_step_next_to_it() {

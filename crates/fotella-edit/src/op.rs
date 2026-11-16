@@ -39,7 +39,7 @@ pub fn neutral_balance_from_sample(sample: [u8; 3]) -> NeutralBalance {
     fotella_image::neutral_balance_from_sample(sample)
 }
 
-/// Analyse RGBA8 pixels and return the grey-world Bradford balance for Auto
+/// Analyse RGBA8 pixels and return the highlight-based Bradford balance for Auto
 /// Colour, or `None` when the photo is already neutral. Stored as
 /// [`Op::NeutralBalance`]; see [`fotella_image::auto_color`].
 pub fn auto_color(rgba: &[u8]) -> Option<NeutralBalance> {
