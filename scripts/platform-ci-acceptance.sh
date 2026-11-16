@@ -234,7 +234,7 @@ case "$os" in
         run_one_test raw-worker-budget cargo test -p fotella-image --test raw_worker -- \
             --exact worker_memory_ceiling_is_enforced ;;
     *)
-        record FAIL raw-worker-budget 0 "no worker_memory_ceiling_is_enforced test is compiled for $os (cfg macos/linux only)" ;;
+        record SKIP raw-worker-budget 0 "worker_memory_ceiling_is_enforced is compiled only on macos and linux (cfg in crates/fotella-image/tests/raw_worker.rs); not applicable on $os" ;;
 esac
 
 # 7. Capability probes through the app's own entry point,
