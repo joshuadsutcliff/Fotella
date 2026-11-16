@@ -8714,7 +8714,7 @@ impl Gallery {
         }
     }
 
-    /// Auto Color: store a grey-world neutral balance from the kept pixels, or
+    /// Auto Color: store a highlight-based neutral balance from the kept pixels, or
     /// say the photo is already neutral and store nothing.
     fn auto_colour(&mut self) -> Task<Message> {
         if !self

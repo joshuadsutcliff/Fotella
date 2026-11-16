@@ -120,7 +120,7 @@ the figure originally claimed (622 ms against 275 to 294 ms), and that discrepan
   - [x] Crop: interactive tool with Apply, Reset, and Cancel. Guides, aspect presets, and rotate handle remain open.
   - [x] Straighten: live slider and reset. Horizon grid remains open.
   - [x] Auto contrast: `levels(black,white)` in linear light, from 0.5% luma percentiles; a no-op on an image that already spans its range.
-  - [x] Auto colour: grey-world in linear light, stored as an ordinary `neutralbalance`, gains clamped to [0.5, 2]; a no-op within 0.02 of neutral.
+  - [x] Auto colour: highlight-based (top 10 % by luminance) Bradford gains at half strength in linear light (Picasa-measured, round 2), stored as an ordinary `neutralbalance`, gains clamped to [0.5, 2]; a no-op within 0.02 of neutral.
   - [x] Red eye, manual: dragged regions (up to 8) and strength stored as `redeye(...)`, feathered elliptical mask.
   - [ ] [1.x] Red eye, automatic detector.
   - [x] Retouch: non-destructive patch vectors under one `retouch(1;...)` key, placed in the original frame,

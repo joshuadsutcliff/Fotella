@@ -274,26 +274,68 @@ fn auto_color_is_none_on_a_neutral_image() {
 }
 
 #[test]
-fn auto_color_neutralises_a_blue_cast_within_two_code_values() {
-    // Tolerance: the mean of the grey patches lands within 2 code values per
-    // channel after the stored balance is applied.
+fn auto_color_corrects_half_of_a_blue_cast_measured_in_the_highlights() {
+    // Picasa-measured behaviour (round 2): Auto Colour reads the brightest
+    // tenth of the pixels and corrects about half of their cast in log terms,
+    // so it is a partial correction, not a full neutralisation. Here the
+    // brightest patch (grey 190) carries a linear cast of R 0.8, B 1.25 against
+    // G. After the stored balance, ln(R/G) and ln(B/G) of that patch, in linear
+    // light, must be 0.4 to 0.6 of what they were (half, plus a margin for the
+    // Bradford cross terms and 8-bit rounding).
     let src = cast_patches([0.8, 1.0, 1.25], &[70, 100, 130, 160, 190]);
     let balance = auto_color(&src).expect("a blue cast must be corrected");
     for g in [balance.l, balance.m, balance.s] {
         assert!((0.5..=2.0).contains(&g), "gain {g}");
     }
     let (_, _, out) = apply(&set(Op::NeutralBalance(balance)), 50, 10, &src, 0);
-    let mut mean = [0f64; 3];
-    for px in out.chunks(4) {
-        for c in 0..3 {
-            mean[c] += px[c] as f64;
+    let lin = |v: u8| {
+        let e = v as f64 / 255.0;
+        if e <= 0.040_45 {
+            e / 12.92
+        } else {
+            ((e + 0.055) / 1.055).powf(2.4)
         }
+    };
+    // The last 100 pixels are the grey-190 patch.
+    let log_ratios = |px: &[u8]| {
+        let mut m = [0f64; 3];
+        for p in px[px.len() - 400..].chunks(4) {
+            for c in 0..3 {
+                m[c] += lin(p[c]);
+            }
+        }
+        [(m[0] / m[1]).ln(), (m[2] / m[1]).ln()]
+    };
+    let (before, after) = (log_ratios(&src), log_ratios(&out));
+    for i in 0..2 {
+        let kept = after[i] / before[i];
+        assert!(
+            (0.4..=0.6).contains(&kept),
+            "channel {i}: log ratio {} -> {} keeps {kept}",
+            before[i],
+            after[i]
+        );
     }
-    let n = (out.len() / 4) as f64;
-    let mean = mean.map(|m| m / n);
-    let spread = mean.iter().cloned().fold(f64::MIN, f64::max)
-        - mean.iter().cloned().fold(f64::MAX, f64::min);
-    assert!(spread <= 2.0, "channel means {mean:?}");
+}
+
+#[test]
+fn a_balance_stored_by_the_earlier_grey_world_estimator_renders_as_before() {
+    // Auto Colour stores concrete Bradford gains, so changing the estimator
+    // does not touch old sidecars. This is the line the grey-world estimator
+    // stored for test1.jpg (closeout G row 6b); it still parses to the same
+    // gains and renders through the unchanged neutral-balance kernel.
+    let op = Op::parse(OpKind::NeutralBalance, "balance(0.9789,1.0051,1.1263)").unwrap();
+    let want = NeutralBalance {
+        l: 0.9789,
+        m: 1.0051,
+        s: 1.1263,
+    };
+    assert_eq!(op, Op::NeutralBalance(want));
+    let src = cast_patches([1.0, 1.0, 0.8], &[70, 100, 130, 160, 190]);
+    let (_, _, out) = apply(&set(op), 50, 10, &src, 0);
+    let mut direct = src.clone();
+    fotella_image::neutral_balance(&mut direct, want);
+    assert_eq!(out, direct);
 }
 
 #[test]
