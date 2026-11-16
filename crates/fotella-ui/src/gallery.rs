@@ -126,6 +126,8 @@ mod rename;
 pub use rename::{
     base_name as rename_base, check_photo_name, fixed_extension as rename_extension, NAME_MAX_BYTES,
 };
+mod screenshot_ui;
+mod setup_wizard;
 mod settings_panel;
 mod shell;
 mod slideshow;
@@ -508,6 +510,12 @@ pub trait LibrarySurface: Send + Sync {
     /// have changed under them.
     fn reread(&self);
     fn pick_add_folder(&self) -> Result<(), String>;
+    /// Add `folder` as a library root without a dialog (the setup window's
+    /// ticked folders). The default refuses, so a library that cannot do it
+    /// says so.
+    fn add_watched_folder(&self, _folder: &std::path::Path) -> Result<(), String> {
+        Err("This library cannot add a folder from setup".into())
+    }
     fn pick_add_file(&self) -> Result<(), String>;
     fn remove_root(&self, id: &str) -> Result<(), String>;
     fn pick_root(&self, id: &str) -> Result<(), String>;
@@ -800,6 +808,13 @@ fn shortcut_insertion(old: &str, new: &str, modifiers: keyboard::Modifiers) -> b
     rest_matches && field_passes_through(&Key::Character(c.to_string().into()), modifiers)
 }
 
+/// True when the settings file at `path` says the first-run setup is not done
+/// (`setup_version` below the current one, or no file yet). The startup gate
+/// for the setup window and for the silent default root.
+pub fn setup_due(path: &std::path::Path) -> bool {
+    fotella_core::Settings::load(path).needs_first_run_setup()
+}
+
 /// Open the gallery window. Blocks until it is closed.
 pub fn run(config: Config) -> iced::Result {
     let (size, at) = opening_frame(
@@ -808,7 +823,21 @@ pub fn run(config: Config) -> iced::Result {
         &crate::surface::displays(),
     );
     let app = iced::application(
-        move || Gallery::new(config.clone()),
+        move || {
+            let (mut g, boot) = Gallery::new(config.clone());
+            // The first-run gate: a launch whose settings say setup is not
+            // done opens the setup window. A scripted run never waits on it.
+            let scripted = config.smoke
+                || !config.edit_script.is_empty()
+                || config.viewer.is_some();
+            if !scripted && config.performance.path.as_deref().is_some_and(setup_due) {
+                g.open_setup_wizard();
+            }
+            // Only the real app turns the screenshot service on; a gallery a
+            // test builds with `Gallery::new` registers and captures nothing.
+            let shots = g.enable_screenshots();
+            (g, Task::batch([boot, shots]))
+        },
         Gallery::update,
         Gallery::view_with_index_notice,
     )
@@ -2950,6 +2979,13 @@ pub(super) enum GradField {
 
 #[derive(Debug, Clone)]
 enum Message {
+    /// The screenshot hotkey, capture and settings (`screenshot_ui.rs`).
+    Screenshot(crate::screenshot::ScreenshotMsg),
+    /// The first-run setup window (`setup_wizard.rs`).
+    Setup(setup_wizard::SetupMsg),
+    /// Open the setup window (startup while setup is not done; Preferences).
+    /// Sent by the Preferences button "Run Setup Again...".
+    OpenSetupWizard,
     /// Start a slideshow.
     SlideshowStart(slideshow::SlideSource),
     TimelineOpen,
@@ -3574,6 +3610,11 @@ struct Gallery {
     /// the launch's photo, or the one the viewer over a library closed on.
     /// Taken once it is found.
     initial_photo: Option<PathBuf>,
+    /// The screenshot hotkey, capture and settings; off unless the real app
+    /// turned it on with [`Gallery::enable_screenshots`].
+    shots: crate::screenshot::ScreenshotState,
+    /// The first-run setup window while it is open.
+    setup: Option<setup_wizard::SetupWizard>,
 }
 
 /// The session a launch restores: none for a scripted or smoke run, which
@@ -3801,6 +3842,8 @@ impl Gallery {
             exit_requested: false,
             exit_issued: false,
             initial_photo: None,
+            shots: Default::default(),
+            setup: None,
         };
         // Read once, as the app starts: the overlay must be in before the
         // first preset is applied.
@@ -6042,6 +6085,12 @@ impl Gallery {
                     window::Mode::Windowed
                 };
                 window::latest().and_then(move |id| window::set_mode(id, mode))
+            }
+            Message::Screenshot(msg) => self.screenshot_update(msg),
+            Message::Setup(msg) => self.setup_update(msg),
+            Message::OpenSetupWizard => {
+                self.open_setup_wizard();
+                Task::none()
             }
             Message::About(on) => {
                 self.about = on;
@@ -9901,6 +9950,9 @@ impl Gallery {
                 _ => None,
             }),
         ];
+        if self.shots.live {
+            subs.push(crate::screenshot::subscription().map(Message::Screenshot));
+        }
         if self.pending > 0
             || self.settle > 0
             || self.shot.is_some()

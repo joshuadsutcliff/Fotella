@@ -154,6 +154,12 @@ impl Gallery {
                 .on_press(Message::About(false)),
             ));
         }
+        if let Some(setup) = self.setup_wizard_layer() {
+            layers = layers.push(setup);
+        }
+        if let Some(alert) = self.screenshot_alert() {
+            layers = layers.push(alert);
+        }
         if let Some(p) = &self.props {
             layers = layers.push(self.properties_panel(p));
         }
@@ -998,6 +1004,16 @@ impl Gallery {
                 item("Screensaver", None, "No screensaver yet"),
             ],
             MenuId::Tools => vec![
+                {
+                    let (on, why) = self.screenshot_offer();
+                    item("Take Screenshot", on, why)
+                },
+                item(
+                    "Screenshot Settings...",
+                    crate::screenshot::SUPPORTED.then_some(Message::Panel(true)),
+                    crate::screenshot::MAC_ONLY,
+                ),
+                sep(),
                 item(
                     "Folder Manager...",
                     self.config.library.as_ref().map(|_| Message::FolderManager(true)),
@@ -1103,6 +1119,15 @@ impl Gallery {
             .enumerate()
             .map(|(i, entry)| match entry {
                 MenuEntry::Item(label, on, why, keys) => {
+                    // The Take Screenshot item shows the user's own hotkey,
+                    // which the static shortcut table cannot hold.
+                    let keys = match keys {
+                        Some(k) => k.text(),
+                        None if label == "Take Screenshot" => {
+                            self.shots.menu_shortcut().unwrap_or_default()
+                        }
+                        None => String::new(),
+                    };
                     self.item(&label, keys, on, why, self.menu_cursor == Some(i))
                 }
                 MenuEntry::Sep => self.separator(),
@@ -2005,10 +2030,11 @@ impl Gallery {
 
     /// A menu item: picks `on` and closes the menu, or is disabled with `why`.
     /// `lit` is the keyboard highlight, drawn as the pointer's hover is.
+    /// One menu row; `keys` is the shortcut column's text, empty for none.
     fn item<'a>(
         &self,
         label: &str,
-        keys: Option<Shortcut>,
+        keys: String,
         on: Option<Message>,
         why: &'a str,
         lit: bool,
@@ -2024,7 +2050,7 @@ impl Gallery {
                     .size(m.text.body)
                     .wrapping(text::Wrapping::None),
                 space().width(Length::Fill),
-                text(keys.map(Shortcut::text).unwrap_or_default())
+                text(keys)
                     .size(m.text.body)
                     .wrapping(text::Wrapping::None),
             ]
