@@ -184,3 +184,98 @@ fn date_filter_reads_dates_once_a_scan_ends() {
     assert_eq!(g.date.serial, before + 1, "one read when the scan ends");
     assert!(!g.date.needs_read);
 }
+
+/// A re-read whose span moved away from the active range keeps both handles
+/// inside the new span, on the same days the label shows, and the grid follows.
+#[test]
+fn date_filter_holds_both_handles_inside_a_moved_span() {
+    let mut g = dated_gallery();
+    let _ = g.update(Message::Date(DateMsg::From(day("2024-01-01"))));
+    let _ = g.update(Message::Date(DateMsg::To(day("2024-01-02"))));
+    assert_eq!(names(&g), ["a.png"]);
+
+    // The library is read again and every photo is now dated later: a.png on
+    // 2024-03-01, b.png on 2024-03-09.
+    let moved = vec![
+        (PathBuf::from("a.png"), Some(day("2024-03-01"))),
+        (PathBuf::from("b.png"), Some(day("2024-03-09"))),
+        (PathBuf::from("c.png"), None),
+    ];
+    let _ = g.read_dates();
+    let serial = g.date.serial;
+    let _ = g.update(Message::Date(DateMsg::Loaded(serial, Some(moved))));
+    let (span, f) = (g.date.span.unwrap(), g.date.filter.unwrap());
+    assert_eq!(span.first, day("2024-03-01"));
+    assert!(
+        span.first <= f.from && f.from <= f.to && f.to <= span.last,
+        "{f:?}"
+    );
+    assert_eq!(f.label(), "2024-03-01 to 2024-03-01");
+    assert_eq!(names(&g), ["a.png"], "the grid follows the held range");
+
+    // The same, the other way: every photo is now dated earlier.
+    let earlier = vec![
+        (PathBuf::from("a.png"), Some(day("2023-05-01"))),
+        (PathBuf::from("b.png"), Some(day("2023-05-04"))),
+    ];
+    let _ = g.read_dates();
+    let serial = g.date.serial;
+    let _ = g.update(Message::Date(DateMsg::Loaded(serial, Some(earlier))));
+    let (span, f) = (g.date.span.unwrap(), g.date.filter.unwrap());
+    assert!(
+        span.first <= f.from && f.from <= f.to && f.to <= span.last,
+        "{f:?}"
+    );
+}
+
+/// Dragging one handle past the other stops it on the other, a one-day span
+/// still filters, and a library with no dated photo switches the slider off
+/// and drops the range.
+#[test]
+fn date_filter_handles_cross_a_one_day_span_and_an_empty_one() {
+    let mut g = dated_gallery();
+    let _ = g.update(Message::Date(DateMsg::To(day("2024-01-02"))));
+    let _ = g.update(Message::Date(DateMsg::From(day("2024-01-05"))));
+    let f = g.date.filter.unwrap();
+    assert_eq!(f.from, f.to, "the from handle stops on the to handle");
+    assert_eq!(f.from, day("2024-01-02"));
+    let _ = g.update(Message::Date(DateMsg::To(day("2023-01-01"))));
+    let f = g.date.filter.unwrap();
+    assert_eq!(
+        (f.from, f.to),
+        (day("2024-01-02"), day("2024-01-02")),
+        "the to handle stops on the from handle"
+    );
+
+    // One dated day: the slider still has a span, and the range shows it.
+    let one = vec![
+        (PathBuf::from("a.png"), Some(day("2024-02-02"))),
+        (PathBuf::from("b.png"), Some(day("2024-02-02"))),
+        (PathBuf::from("c.png"), None),
+    ];
+    let _ = g.read_dates();
+    let serial = g.date.serial;
+    let _ = g.update(Message::Date(DateMsg::Loaded(serial, Some(one))));
+    let span = g.date.span.unwrap();
+    assert_eq!(span.first, span.last);
+    let _ = g.update(Message::Date(DateMsg::From(day("2024-02-02"))));
+    assert_eq!(names(&g), ["a.png", "b.png"], "undated c.png is hidden");
+    let _ = g.view();
+
+    // No dated photo at all: the slider is off with its reason, no range.
+    let none = vec![
+        (PathBuf::from("a.png"), None),
+        (PathBuf::from("b.png"), None),
+    ];
+    let _ = g.read_dates();
+    let serial = g.date.serial;
+    let _ = g.update(Message::Date(DateMsg::Loaded(serial, Some(none))));
+    assert!(g.date.span.is_none() && g.date.filter.is_none());
+    assert!(g.date.off.is_some());
+    assert_eq!(names(&g), ["a.png", "b.png", "c.png"]);
+    let _ = g.update(Message::Date(DateMsg::From(day("2024-02-02"))));
+    assert!(
+        g.date.filter.is_none(),
+        "a handle move with no span is ignored"
+    );
+}
