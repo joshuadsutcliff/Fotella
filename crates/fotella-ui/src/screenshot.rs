@@ -297,6 +297,21 @@ impl ScreenshotState {
             .then(|| self.settings.hotkey.clone())
     }
 
+    /// The line under the hotkey field in the settings panel and whether it
+    /// is a problem.
+    pub fn hotkey_status(&self) -> (String, bool) {
+        const HELP: &str = "Use a modifier (Cmd, Option, Ctrl, Shift) and a key: S, 5 or F9.";
+        match &self.hotkey_error {
+            Some(e) => (format!("Hotkey problem: {e}"), true),
+            None if !self.settings.hotkey_enabled => ("The hotkey is off.".to_owned(), false),
+            None if !self.live => (HELP.to_owned(), false),
+            None => (
+                format!("{} is registered. {HELP}", self.settings.hotkey),
+                false,
+            ),
+        }
+    }
+
     /// Start the hotkey service with `registrar` and register the saved key.
     /// A failed start is kept as the hotkey error.
     pub fn boot(&mut self, registrar: Result<Box<dyn Registrar>, String>) {
@@ -863,6 +878,83 @@ mod tests {
         assert_eq!(
             log.borrow().calls.last().unwrap(),
             "register super+alt+shift+KeyS"
+        );
+    }
+
+    /// Refuses every key with an OS-style failure, not a conflict.
+    struct Refuses;
+
+    impl Registrar for Refuses {
+        fn register(&mut self, _: &str) -> Result<u32, RegisterError> {
+            Err(RegisterError::Failed("the OS refused".to_owned()))
+        }
+        fn unregister(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_saved_key_that_is_taken_at_start_is_reported_as_a_conflict() {
+        let log = Rc::new(RefCell::new(Log::default()));
+        log.borrow_mut().taken.push("super+alt+shift+KeyS".into());
+        let mut state = ScreenshotState::live(ScreenshotSettings::default(), None);
+        state.boot(Ok(Box::new(Fake(log))));
+        let err = state.hotkey_error.clone().unwrap();
+        assert_eq!(
+            err,
+            "Cmd+Option+Shift+S is already used by another program or another copy of Fotella. Choose a different hotkey."
+        );
+        assert!(!state.is_hotkey("super+alt+shift+KeyS".len() as u32));
+        // The settings panel line carries the same text, flagged as a problem.
+        assert_eq!(
+            state.hotkey_status(),
+            (format!("Hotkey problem: {err}"), true)
+        );
+    }
+
+    #[test]
+    fn turning_the_hotkey_on_over_a_taken_key_keeps_the_conflict_message() {
+        let (mut state, log) = booted(false);
+        log.borrow_mut().taken.push("super+alt+shift+KeyS".into());
+        state.set_enabled(true);
+        let err = state.hotkey_error.clone().unwrap();
+        assert!(err.contains("already used"), "{err}");
+        assert!(state.settings.hotkey_enabled, "the switch stays on");
+        // Off clears the error: nothing is registered, so nothing conflicts.
+        state.set_enabled(false);
+        assert!(state.hotkey_error.is_none());
+        assert_eq!(
+            state.hotkey_status(),
+            ("The hotkey is off.".to_owned(), false)
+        );
+    }
+
+    #[test]
+    fn an_os_refusal_shows_the_reason_and_is_not_called_a_conflict() {
+        let mut state = ScreenshotState::live(ScreenshotSettings::default(), None);
+        state.boot(Ok(Box::new(Refuses)));
+        let err = state.hotkey_error.clone().unwrap();
+        assert_eq!(
+            err,
+            "Cmd+Option+Shift+S could not be registered: the OS refused"
+        );
+        assert!(!err.contains("already used"));
+        let err = state.apply_hotkey("Cmd+K").unwrap_err();
+        assert_eq!(err, "Cmd+K could not be registered: the OS refused");
+        assert_eq!(
+            state.settings.hotkey, "Cmd+Option+Shift+S",
+            "saved text kept"
+        );
+    }
+
+    #[test]
+    fn a_healthy_registration_reads_as_registered() {
+        let (state, _) = booted(true);
+        let (line, bad) = state.hotkey_status();
+        assert!(!bad);
+        assert!(
+            line.starts_with("Cmd+Option+Shift+S is registered."),
+            "{line}"
         );
     }
 

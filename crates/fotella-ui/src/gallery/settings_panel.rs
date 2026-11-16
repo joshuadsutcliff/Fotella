@@ -489,18 +489,11 @@ impl Gallery {
                     .spacing(m.pad * 0.5)
                     .align_y(Alignment::Center),
                 );
-            screenshots = screenshots.push(match &shots.hotkey_error {
-                Some(e) => text(format!("Hotkey problem: {e}"))
-                    .size(m.text.small)
-                    .color(theme::tokens().warn),
-                None if !saved.hotkey_enabled => small("The hotkey is off.".into()),
-                None if !shots.live => small(
-                    "Use a modifier (Cmd, Option, Ctrl, Shift) and a key: S, 5 or F9.".into(),
-                ),
-                None => small(format!(
-                    "{} is registered. Use a modifier (Cmd, Option, Ctrl, Shift) and a key: S, 5 or F9.",
-                    saved.hotkey
-                )),
+            let (line, bad) = shots.hotkey_status();
+            screenshots = screenshots.push(if bad {
+                text(line).size(m.text.small).color(theme::tokens().warn)
+            } else {
+                small(line)
             });
             screenshots = screenshots.push(
                 row![

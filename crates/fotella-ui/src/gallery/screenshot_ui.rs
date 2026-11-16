@@ -64,6 +64,20 @@ impl Gallery {
         })
     }
 
+    /// Start the hotkey service with `registrar` (the OS one, or a fake in
+    /// tests). A hotkey that does not register is reported in the status line
+    /// and in an alert that needs a click.
+    pub(super) fn boot_hotkey(
+        &mut self,
+        registrar: Result<Box<dyn screenshot::Registrar>, String>,
+    ) {
+        self.shots.boot(registrar);
+        if let Some(e) = self.shots.hotkey_error.clone() {
+            self.status = format!("Screenshot hotkey: {e}");
+            self.shots.alert = Some(format!("The screenshot hotkey is off. {e}"));
+        }
+    }
+
     /// The settings file the screenshot settings are read from and saved to.
     fn screenshot_path(&self) -> Option<std::path::PathBuf> {
         self.config
@@ -106,11 +120,7 @@ impl Gallery {
         }
         match msg {
             ScreenshotMsg::Boot => {
-                self.shots.boot(screenshot::new_registrar());
-                if let Some(e) = self.shots.hotkey_error.clone() {
-                    self.status = format!("Screenshot hotkey: {e}");
-                    self.shots.alert = Some(format!("The screenshot hotkey is off. {e}"));
-                }
+                self.boot_hotkey(screenshot::new_registrar());
                 Task::none()
             }
             ScreenshotMsg::HotkeyPressed(id) => {

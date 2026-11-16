@@ -20916,4 +20916,5 @@ mod tests {
     mod html_dialog;
     mod import;
     mod poster_dialog;
+    mod screenshot_hotkey;
 }
