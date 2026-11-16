@@ -209,9 +209,26 @@ pub(crate) fn shadows_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
     scale_luminance(rgb, y, target)
 }
 
-/// Highest black point the Picasa-parity shadows control reaches, in encoded
-/// units. Keeps `1 - black` away from zero at a slider of 1.
-const SHADOWS_PARITY_MAX_BLACK: f32 = 0.99;
+/// Slider value up to which the Picasa-parity shadows black point equals the
+/// slider. Picasa's 0.244211 sample sits below it, so the fit is exact there.
+const SHADOWS_PARITY_FIT_END: f32 = 0.25;
+
+/// Black point, in encoded units, that the Picasa-parity shadows control
+/// reaches at a slider of 1. Above [`SHADOWS_PARITY_FIT_END`] the black point
+/// rises at a third of the slider rate, so the full slider clips the shadows
+/// up to mid-grey and never turns an ordinary photo solid black. The only
+/// Picasa measurement is the one at 0.244211; this tail is not fitted to it.
+const SHADOWS_PARITY_MAX_BLACK: f32 = 0.5;
+
+/// Black point for a positive parity shadows `amount`.
+fn shadows_parity_black(amount: f32) -> f32 {
+    if amount <= SHADOWS_PARITY_FIT_END {
+        return amount;
+    }
+    let rate = (SHADOWS_PARITY_MAX_BLACK - SHADOWS_PARITY_FIT_END) / (1.0 - SHADOWS_PARITY_FIT_END);
+    (SHADOWS_PARITY_FIT_END + (amount - SHADOWS_PARITY_FIT_END) * rate)
+        .min(SHADOWS_PARITY_MAX_BLACK)
+}
 
 /// Shadows with Picasa parity: the one parity function, shared by the byte
 /// ([`shadows_with`]) and float (`float::tone::shadows_parity`) dispatches.
@@ -229,7 +246,7 @@ pub(crate) fn shadows_parity_rgb(rgb: [f32; 3], amount: f32) -> [f32; 3] {
     if amount < 0.0 {
         return shadows_rgb(rgb, -amount);
     }
-    let black = amount.min(SHADOWS_PARITY_MAX_BLACK);
+    let black = shadows_parity_black(amount);
     let scale = 1.0 / (1.0 - black);
     rgb.map(|v| {
         if v <= 0.0 {
