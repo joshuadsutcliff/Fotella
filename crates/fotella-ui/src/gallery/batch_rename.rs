@@ -64,8 +64,14 @@ fn file_name_of(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn lower_path(path: &Path) -> String {
-    path.to_string_lossy().to_lowercase()
+/// A case-folded key for comparing two paths. It is rebuilt from the path
+/// components, so on Windows `/p/b.jpg` and `/p\b.jpg` (what `with_file_name`
+/// gives for a `/`-spelled path) are one key and a swap is seen as a swap.
+pub(crate) fn lower_path(path: &Path) -> String {
+    path.components()
+        .collect::<PathBuf>()
+        .to_string_lossy()
+        .to_lowercase()
 }
 
 fn format_date(format: &str, date: CivilDate) -> String {

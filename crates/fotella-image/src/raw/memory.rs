@@ -877,17 +877,34 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock"),
         )
         .unwrap();
-        let (_, block) = lock.split_once("name = \"rawler\"\n").unwrap();
-        let version = block
-            .lines()
-            .next()
-            .and_then(|line| line.strip_prefix("version = \""))
-            .and_then(|line| line.strip_suffix('"'))
-            .unwrap();
+        let version = locked_version(&lock, "rawler").expect("rawler in Cargo.lock");
         assert_eq!(
             version, MEASURED_RAWLER_VERSION,
             "rawler moved: measure again with measurements/raw-reservations/measure.py"
         );
+    }
+
+    /// The version line under `name = "<package>"` in a Cargo.lock. Line based,
+    /// so a checkout with CRLF endings (Git for Windows, core.autocrlf=true)
+    /// reads the same as LF.
+    fn locked_version<'a>(lock: &'a str, package: &str) -> Option<&'a str> {
+        let name_line = format!("name = \"{package}\"");
+        let mut lines = lock.lines();
+        lines.find(|line| *line == name_line)?;
+        lines
+            .next()?
+            .strip_prefix("version = \"")?
+            .strip_suffix('"')
+    }
+
+    #[test]
+    fn locked_version_reads_lf_and_crlf_lock_files() {
+        let lf = "[[package]]\nname = \"rawler-x\"\nversion = \"9.9.9\"\n\n[[package]]\nname = \"rawler\"\nversion = \"0.7.1\"\nsource = \"x\"\n";
+        let crlf = lf.replace('\n', "\r\n");
+        assert_eq!(locked_version(lf, "rawler"), Some("0.7.1"));
+        assert_eq!(locked_version(&crlf, "rawler"), Some("0.7.1"));
+        assert_eq!(locked_version(&crlf, "rawler-x"), Some("9.9.9"));
+        assert_eq!(locked_version(lf, "absent"), None);
     }
 
     fn cr3_probe(width: usize, height: usize, source_bytes: u64) -> RawProbeRecord {

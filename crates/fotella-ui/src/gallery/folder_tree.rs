@@ -384,21 +384,15 @@ mod tests {
         list.iter().map(|(s, n)| (p(s), *n)).collect()
     }
 
-    fn shape(rows: &[TreeRow]) -> Vec<(String, usize, usize, usize)> {
+    // Compare PathBuf, not strings: below a root Path::push joins with `\` on Windows.
+    fn shape(rows: &[TreeRow]) -> Vec<(PathBuf, usize, usize, usize)> {
         rows.iter()
-            .map(|r| {
-                (
-                    r.path.to_string_lossy().into_owned(),
-                    r.depth,
-                    r.own,
-                    r.total,
-                )
-            })
+            .map(|r| (r.path.clone(), r.depth, r.own, r.total))
             .collect()
     }
 
-    fn row(path: &str, depth: usize, own: usize, total: usize) -> (String, usize, usize, usize) {
-        (path.to_string(), depth, own, total)
+    fn row(path: &str, depth: usize, own: usize, total: usize) -> (PathBuf, usize, usize, usize) {
+        (p(path), depth, own, total)
     }
 
     fn small() -> Vec<TreeRow> {
@@ -552,18 +546,12 @@ mod tests {
             ..Default::default()
         };
         let rows = build_tree_with(&[p("/lib")], &list, &[], opts);
-        let got: Vec<(String, String, usize, usize)> = rows
+        // Paths compare as PathBuf: Path::push joins with `\` on Windows (see `shape`).
+        let got: Vec<(String, PathBuf, usize, usize)> = rows
             .iter()
-            .map(|r| {
-                (
-                    r.name.clone(),
-                    r.path.to_string_lossy().into_owned(),
-                    r.depth,
-                    r.total,
-                )
-            })
+            .map(|r| (r.name.clone(), r.path.clone(), r.depth, r.total))
             .collect();
-        let want = |n: &str, path: &str, d, t| (n.to_string(), path.to_string(), d, t);
+        let want = |n: &str, path: &str, d, t| (n.to_string(), p(path), d, t);
         assert_eq!(
             got,
             vec![

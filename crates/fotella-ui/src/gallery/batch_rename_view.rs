@@ -18,7 +18,8 @@ use iced::widget::{button, column, container, opaque, row, scrollable, text, tex
 use iced::{Alignment, Element, Length, Task};
 
 use super::batch_rename::{
-    blocked, changes, plan, revert_refusal, revert_steps, steps, Member, PlanRow, RenamePattern,
+    blocked, changes, lower_path, plan, revert_refusal, revert_steps, steps, Member, PlanRow,
+    RenamePattern,
 };
 use super::civil::CivilDate;
 use super::rename::base_name;
@@ -248,11 +249,10 @@ impl Gallery {
     /// holds. Checked before anything moves.
     fn revert_blocked(&self, batch: &BatchRecord) -> Option<String> {
         revert_refusal(batch, |p| self.batch_member_current(p)).or_else(|| {
-            let lower = |p: &Path| p.to_string_lossy().to_lowercase();
-            let renamed: Vec<String> = batch.iter().map(|(_, n)| lower(n)).collect();
+            let renamed: Vec<String> = batch.iter().map(|(_, n)| lower_path(n)).collect();
             batch
                 .iter()
-                .find(|(old, _)| old.exists() && !renamed.contains(&lower(old)))
+                .find(|(old, _)| old.exists() && !renamed.contains(&lower_path(old)))
                 .map(|(old, _)| format!("{} is now held by another file", file_name(old)))
         })
     }
