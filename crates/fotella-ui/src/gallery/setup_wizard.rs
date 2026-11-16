@@ -88,7 +88,11 @@ pub enum SetupEffect {
         theme: ThemeChoice,
     },
     /// The window closed without finishing; `setup_version` is unchanged.
-    Closed,
+    /// Apply `theme`, the one active before the window opened (it is
+    /// already saved again).
+    Closed {
+        theme: ThemeChoice,
+    },
 }
 
 /// The setup window's state.
@@ -97,6 +101,8 @@ pub struct SetupWizard {
     pub page: SetupPage,
     /// The theme in force now; `Pro` and `Oled` have no button.
     pub theme: ThemeChoice,
+    /// The theme active when the window opened; Close puts it back.
+    pub original_theme: ThemeChoice,
     /// No settings file existed when the window opened.
     pub new_profile: bool,
     pub home: Option<PathBuf>,
@@ -148,6 +154,7 @@ impl SetupWizard {
         Self {
             page: SetupPage::Theme,
             theme: settings.presentation.theme,
+            original_theme: settings.presentation.theme,
             new_profile,
             home,
             folder_text: folder.map(|p| p.display().to_string()).unwrap_or_default(),
@@ -300,7 +307,12 @@ impl SetupWizard {
                 self.page = self.page.next();
                 SetupEffect::None
             }
-            SetupMsg::Close => SetupEffect::Closed,
+            SetupMsg::Close => {
+                let original = self.original_theme;
+                self.theme = original;
+                self.save(path, |s| s.presentation.theme = original);
+                SetupEffect::Closed { theme: original }
+            }
             SetupMsg::FolderText(t) => {
                 self.folder_text = t;
                 shots.settings.folder = self.folder_path();
@@ -446,9 +458,9 @@ impl Gallery {
         match wizard.update(msg, &mut self.shots, path.as_deref()) {
             SetupEffect::None => Task::none(),
             SetupEffect::Theme(choice) => self.update(Message::ThemeChoice(choice)),
-            SetupEffect::Closed => {
+            SetupEffect::Closed { theme } => {
                 self.setup = None;
-                Task::none()
+                self.update(Message::ThemeChoice(theme))
             }
             SetupEffect::PickScreenshotFolder(start) => {
                 Task::perform(pick_folder("Screenshot folder", start), |p| {
@@ -789,9 +801,35 @@ mod tests {
     #[test]
     fn closing_without_done_leaves_version_zero() {
         let mut r = rig("close", false, true);
+        let original = r.w.original_theme;
         r.send(SetupMsg::Theme(ThemeChoice::Dark));
         r.send(SetupMsg::Next);
-        assert_eq!(r.send(SetupMsg::Close), SetupEffect::Closed);
+        assert_eq!(
+            r.send(SetupMsg::Close),
+            SetupEffect::Closed { theme: original }
+        );
+        assert_eq!(r.disk().setup_version, 0);
+    }
+
+    #[test]
+    fn close_restores_the_theme_active_before_the_window_opened() {
+        let mut r = rig("closetheme", false, true);
+        // Start from a saved Light theme, then preview two others.
+        r.w.original_theme = ThemeChoice::ClassicLight;
+        r.w.theme = ThemeChoice::ClassicLight;
+        r.send(SetupMsg::Theme(ThemeChoice::ClassicLight));
+        r.send(SetupMsg::Theme(ThemeChoice::Dark));
+        r.send(SetupMsg::Theme(ThemeChoice::Auto));
+        assert_eq!(r.disk().presentation.theme, ThemeChoice::Auto);
+        let fx = r.send(SetupMsg::Close);
+        assert_eq!(
+            fx,
+            SetupEffect::Closed {
+                theme: ThemeChoice::ClassicLight
+            }
+        );
+        assert_eq!(r.w.theme, ThemeChoice::ClassicLight);
+        assert_eq!(r.disk().presentation.theme, ThemeChoice::ClassicLight);
         assert_eq!(r.disk().setup_version, 0);
     }
 
