@@ -10,6 +10,7 @@ pub mod output;
 pub mod panic_log;
 mod performance;
 pub mod platform_capability;
+pub mod screenshot;
 pub mod state;
 
 pub use cancel::CancelToken;
@@ -21,9 +22,9 @@ pub use memory::{
     MIB, THUMBNAIL_SHARE_DIVISOR,
 };
 pub use performance::{
-    default_path, load, resolve_backend, try_load, BackendSelection, ComputeBackend, MotionChoice,
-    PerformanceSettings, PresentationSettings, SessionSettings, SessionView, Settings,
-    SettingsLoadError, ThemeChoice, WindowFrame, GPU_CHOICE_FACE, GPU_NOT_IN_BUILD_REASON,
+    default_path, load, recommended_setup_answers, resolve_backend, try_load, BackendSelection, ComputeBackend, MotionChoice,
+    PerformanceSettings, PresentationSettings, SessionSettings, SetupAnswers, SessionView, Settings,
+    SettingsLoadError, ThemeChoice, WindowFrame, CURRENT_SETUP_VERSION, GPU_CHOICE_FACE, GPU_NOT_IN_BUILD_REASON,
     GPU_UNAVAILABLE_REASON, USING_CPU,
 };
 pub use platform_capability::{

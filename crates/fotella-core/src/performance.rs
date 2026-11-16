@@ -214,6 +214,44 @@ pub struct Settings {
     /// leaves the rest of the file in force.
     #[serde(deserialize_with = "lenient")]
     pub session: SessionSettings,
+    /// A damaged screenshot section reads as the defaults and leaves the rest
+    /// of the file in force.
+    #[serde(default, deserialize_with = "lenient")]
+    pub screenshot: crate::screenshot::ScreenshotSettings,
+    /// 0 (or missing) means the first-run setup has not been completed. Done
+    /// and "Use Recommended Settings" store [`CURRENT_SETUP_VERSION`].
+    #[serde(default, deserialize_with = "lenient")]
+    pub setup_version: u32,
+    /// Folders the user ticked in setup. They are scanned and watched at launch.
+    #[serde(default, deserialize_with = "lenient")]
+    pub watched_folders: Vec<PathBuf>,
+}
+
+/// The setup version this build writes when setup is finished. Raise it to
+/// show the setup window again, for a later release that adds a page.
+pub const CURRENT_SETUP_VERSION: u32 = 1;
+
+/// What the first-run setup window collects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetupAnswers {
+    pub theme: ThemeChoice,
+    pub screenshot_folder: PathBuf,
+    pub hotkey_enabled: bool,
+    pub hotkey: String,
+    pub watched_folders: Vec<PathBuf>,
+}
+
+/// The answers "Use Recommended Settings" gives for a user whose home folder
+/// is `home`: System theme, the default screenshot folder, the hotkey on with
+/// its default key, and `home`/Pictures watched.
+pub fn recommended_setup_answers(home: &Path) -> SetupAnswers {
+    SetupAnswers {
+        theme: ThemeChoice::Auto,
+        screenshot_folder: crate::screenshot::default_folder(home),
+        hotkey_enabled: true,
+        hotkey: crate::screenshot::DEFAULT_HOTKEY.to_string(),
+        watched_folders: vec![home.join("Pictures")],
+    }
 }
 
 /// `T` from the value, or `T`'s default when the value does not fit.
@@ -227,6 +265,22 @@ where
 }
 
 impl Settings {
+    /// True while the first-run setup has not been completed.
+    pub fn needs_first_run_setup(&self) -> bool {
+        self.setup_version < CURRENT_SETUP_VERSION
+    }
+
+    /// Store every setup answer and mark setup done. Pure: the caller saves
+    /// the settings afterwards and applies `watched_folders` to the roots.
+    pub fn commit_setup(&mut self, answers: &SetupAnswers) {
+        self.presentation.theme = answers.theme;
+        self.screenshot.folder = Some(answers.screenshot_folder.clone());
+        self.screenshot.hotkey_enabled = answers.hotkey_enabled;
+        self.screenshot.hotkey = answers.hotkey.clone();
+        self.watched_folders = answers.watched_folders.clone();
+        self.setup_version = CURRENT_SETUP_VERSION;
+    }
+
     /// Load the file, falling back to defaults for a missing or malformed one.
     pub fn load(path: &Path) -> Self {
         Self::try_load(path).unwrap_or_default()
