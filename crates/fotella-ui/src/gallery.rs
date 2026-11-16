@@ -17155,14 +17155,22 @@ mod tests {
         let mut g = menu_gallery(0);
         let _ = g.update(key(Named::F10));
         assert_eq!(g.menu, Some(MenuId::File));
-        // With no photos, File's enabled items are New Album, the metadata
-        // choice and Exit.
+        // With no photos, File's enabled items are New Album, File Types, the
+        // metadata choice and Exit.
         let live = enabled_items(&g, MenuId::File);
         let labels: Vec<&str> = live
             .iter()
             .map(|(_, l)| l.trim_start_matches('\u{2713}').trim())
             .collect();
-        assert_eq!(labels, ["New Album...", "Keep Metadata on Export", "Exit"]);
+        assert_eq!(
+            labels,
+            [
+                "New Album...",
+                "File Types...",
+                "Keep Metadata on Export",
+                "Exit"
+            ]
+        );
         assert_eq!(
             g.menu_cursor,
             Some(live[0].0),
@@ -17173,11 +17181,13 @@ mod tests {
         let _ = g.update(key(Named::ArrowDown));
         assert_eq!(g.menu_cursor, Some(live[2].0));
         let _ = g.update(key(Named::ArrowDown));
+        assert_eq!(g.menu_cursor, Some(live[3].0));
+        let _ = g.update(key(Named::ArrowDown));
         assert_eq!(g.menu_cursor, Some(live[0].0), "Down wraps to the top");
         let _ = g.update(key(Named::ArrowUp));
-        assert_eq!(g.menu_cursor, Some(live[2].0), "Up wraps to the bottom");
+        assert_eq!(g.menu_cursor, Some(live[3].0), "Up wraps to the bottom");
         let _ = g.update(key(Named::ArrowUp));
-        assert_eq!(g.menu_cursor, Some(live[1].0));
+        assert_eq!(g.menu_cursor, Some(live[2].0));
 
         // Enter picks the highlighted item and closes the menu.
         let before = g.keep_metadata;
