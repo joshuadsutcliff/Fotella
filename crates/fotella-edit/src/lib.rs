@@ -41,6 +41,7 @@
 pub mod backend;
 pub mod error;
 pub mod execute;
+pub mod legacy_filters;
 pub mod op;
 pub mod record;
 pub mod render;
@@ -52,6 +53,9 @@ pub use backend::{decode_node, record_v1, source_decode_node, Backends};
 pub use error::{EditError, Result};
 pub use execute::{execute_plan, execute_plan_with, last_run_id, Execution, ExportTarget, Output};
 pub use fotella_image::analysis_sample;
+pub use legacy_filters::{
+    read_filters, seed_edits_from_legacy, FiltersRead, ImportedFilter, SeedEdits,
+};
 pub use op::{
     auto_color, auto_levels, auto_redeye_for, neutral_balance_from_sample, Band, Bounds, CropRect,
     FilmGrain, FilteredBw, Flip, FocalBw, Frame, Glow, GraduatedTint, Levels, NeutralBalance, Op,
