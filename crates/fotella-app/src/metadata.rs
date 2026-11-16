@@ -24,7 +24,7 @@ use fotella_catalog::{
 };
 use fotella_edit::{
     clear_metadata, copy_records, edit_section, move_records, move_records_within, read_metadata,
-    seed_metadata_from_legacy, write_metadata,
+    seed_edits_from_legacy, seed_metadata_from_legacy, write_metadata,
 };
 use fotella_ui::metadata::{
     AlbumInfo, CaptureDate, CaptureSource, MetaField, MetaFilter, MetadataStore, PhotoMeta,
@@ -270,6 +270,17 @@ impl SidecarMetadata {
                     for photo in &members {
                         let (_, name) = folder_and_name(photo)?;
                         if !seed_metadata_from_legacy(&mut ini, legacy, name).is_empty() {
+                            seeded = true;
+                        }
+                        // E18: the legacy `filters=` ids Fotella has an op for,
+                        // once, never over a Fotella edit record. A RAW photo
+                        // is left alone (its record is a different version). A
+                        // line that cannot be read is skipped, not fatal.
+                        if !photo.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                            fotella_image::RAW_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())
+                        }) && seed_edits_from_legacy(&mut ini, legacy, name)
+                            .is_ok_and(|s| s.seeded())
+                        {
                             seeded = true;
                         }
                     }

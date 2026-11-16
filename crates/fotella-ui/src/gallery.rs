@@ -20404,6 +20404,51 @@ mod tests {
         let _ = g.view();
     }
 
+    /// E18: every tile of tabs 4 and 5 and Warmify applies the same op the
+    /// `.picasa.ini` import produces for that tile's Picasa filter id, so the
+    /// two cannot drift apart.
+    #[test]
+    fn the_effects_tiles_and_the_legacy_filter_import_agree() {
+        let pairs = [
+            ("Warmify", "warm"),
+            ("Invert", "Invert"),
+            ("Posterize", "QuantizePalette"),
+            ("Infrared Film", "IR"),
+            ("Heat Map", "HeatMap"),
+            ("Duo-Tone", "TwoTone"),
+            ("Lomo-ish", "Lomo"),
+            ("Holga-ish", "Holga"),
+            ("HDR-ish", "HDR"),
+            ("Orton-ish", "Orton"),
+            ("1960's", "Sixties"),
+            ("Cross Process", "CrossProcess"),
+            ("Vignette", "Vignette"),
+            ("Pixelate", "Pixelate"),
+            ("Border", "Border"),
+            ("Polaroid", "Polaroid"),
+            ("Drop Shadow", "DropShadow"),
+            ("Museum Matte", "MuseumMatte"),
+            ("Cinemascope", "Cinemascope"),
+            ("Pencil Sketch", "PencilSketch"),
+            ("Neon", "Neon"),
+            ("Comic Book", "Comicize"),
+            ("Boost", "Boost"),
+            ("Soften", "Soften"),
+            ("Focal Zoom", "FocalZoom"),
+        ];
+        for (tile, id) in pairs {
+            let Some((_, Effect::Apply(op))) = EFFECTS.iter().find(|(n, _)| *n == tile) else {
+                panic!("no applying tile named {tile}");
+            };
+            let read = fotella_edit::read_filters(&format!("{id}=1;"));
+            let imported = read
+                .imported
+                .first()
+                .unwrap_or_else(|| panic!("{id} not read"));
+            assert_eq!(&imported.op, op, "{tile} vs {id}");
+        }
+    }
+
     /// E17: a File Types toggle from the settings panel reaches the running
     /// process, the library rescan and the session save; duplicate detection
     /// does the same without a rescan; the panel draws with its rows and the
