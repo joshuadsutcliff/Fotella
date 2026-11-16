@@ -661,11 +661,19 @@ fn color_temperature_parity_is_half_strength_symmetric_and_zero_is_identity() {
         assert!(d[0] < 0.0 && d[2] > 0.0, "{version:?}: cool shift: {d:?}");
         assert!(d[2] < 20.0, "{version:?}: cool shift is sane: {d:?}");
     }
-    // The parity kernel at 1.0 is the Bradford kernel at 0.5.
+    // The parity kernel at 1.0 is the Bradford kernel at 0.5, except that it
+    // adapts from the curve's own 6504 K white instead of D65. That removes the
+    // small tint step the D65 reference left next to zero, so the two differ by
+    // that tint only: a mean absolute difference of a level or two, not equal.
     let out = render_fixture(RenderVersion::V4, &[Op::ColorTemperature(1.0)]);
     let mut want = src.clone();
     fotella_image::ops::color_temperature(&mut want, 0.5);
-    assert_eq!(out, want);
+    assert_ne!(
+        out, want,
+        "the parity kernel no longer carries the D65 tint"
+    );
+    let gap = mad(&out, &want);
+    assert!(gap < 2.0, "same half-strength shift, mad {gap}");
 }
 
 #[test]
