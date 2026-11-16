@@ -426,23 +426,43 @@ fn main() -> Result<()> {
     // added, so a first launch never scans the whole home folder.
     // `--print-capabilities` opens no library, so it resolves no folder: it
     // names the named folder, if any, only to tag its thumbnail cache.
+    // While the first-run setup is pending the silent Pictures default is not
+    // added. Persisted roots still load and scan. A scripted run (smoke, edit
+    // script, a photo argument) never waits on the setup window.
+    let setup_pending = !args.print_capabilities
+        && !args.smoke
+        && args.edit_script.is_empty()
+        && selected.is_none()
+        && fotella_ui::gallery::setup_due(
+            args.settings
+                .clone()
+                .unwrap_or_else(fotella_core::default_path)
+                .as_path(),
+        );
     let (root, add) = match named {
         named if args.print_capabilities => (named.unwrap_or_default(), false),
-        Some(root) => (root, true),
-        None => match persisted.first() {
-            Some(first) => {
+        named => {
+            if named.is_none() && !persisted.is_empty() {
                 println!("launch: {} persisted library roots", persisted.len());
-                (first.clone(), false)
             }
-            None => {
-                let (dir, pictures) = default_folder()?;
+            let dir_note = |dir: &Path| {
                 println!(
                     "launch: no persisted library roots, opening {}",
                     dir.display()
                 );
-                (dir, pictures)
-            }
-        },
+            };
+            library_ui::launch_folder(named, &persisted, setup_pending, || {
+                let (dir, pictures) = match default_folder() {
+                    Ok(found) => found,
+                    // The setup window needs no folder to open on.
+                    Err(_) if setup_pending => (PathBuf::new(), false),
+                    Err(error) => return Err(error.to_string()),
+                };
+                dir_note(&dir);
+                Ok((dir, pictures))
+            })
+            .map_err(anyhow::Error::msg)?
+        }
     };
     if let (Some(library), true) = (&library, add) {
         if let Err(reason) = library.add_root_path(&root) {

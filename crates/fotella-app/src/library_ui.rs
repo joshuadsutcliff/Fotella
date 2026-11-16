@@ -1176,6 +1176,29 @@ impl LibraryController {
     }
 }
 
+/// The folder a launch opens and whether it joins the roots, once the named
+/// folder and the persisted roots are known. A named folder is added. With no
+/// named folder, the first persisted root is opened and nothing is added, so
+/// an existing profile keeps its roots. With neither, the silent default
+/// (`default`, normally ~/Pictures) is opened and added, unless the first-run
+/// setup is pending: then it is only opened, never added, so no scan starts
+/// before the user leaves the setup window.
+pub fn launch_folder(
+    named: Option<PathBuf>,
+    persisted: &[PathBuf],
+    setup_pending: bool,
+    default: impl FnOnce() -> Result<(PathBuf, bool), String>,
+) -> Result<(PathBuf, bool), String> {
+    if let Some(root) = named {
+        return Ok((root, true));
+    }
+    if let Some(first) = persisted.first() {
+        return Ok((first.clone(), false));
+    }
+    let (dir, pictures) = default()?;
+    Ok((dir, pictures && !setup_pending))
+}
+
 impl LibrarySurface for LibraryController {
     fn snapshot(&self) -> LibrarySnapshot {
         self.serve_open_requests();
@@ -1211,6 +1234,12 @@ impl LibrarySurface for LibraryController {
             Some(path) => self.add_root_path(path).map(|_| ()),
             None => Ok(()),
         }
+    }
+
+    fn add_watched_folder(&self, folder: &Path) -> Result<(), String> {
+        // A folder that is already a root is success: `add_root_path` answers
+        // `AlreadyPresent` and adds nothing.
+        self.add_root_path(folder).map(|_| ())
     }
 
     fn pick_picasa_db3(&self) -> Result<Option<PathBuf>, String> {
