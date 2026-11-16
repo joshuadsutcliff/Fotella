@@ -39,7 +39,17 @@ fotella-gpu = { path = "../fotella-gpu" }
 # (src/surface.rs). Already in Cargo.lock at 0.6.2 through winit and wgpu.
 raw-window-handle = "0.6"
 
+# Native folder picker for the screenshot folder (src/screenshot.rs). Same pin
+# and default features as fotella-app, so the graph keeps one rfd.
+rfd = "=0.17.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
+# Global screenshot hotkey (src/screenshot.rs): Carbon RegisterEventHotKey, no
+# Accessibility permission. One GlobalHotKeyManager per process. macOS only.
+global-hotkey = "0.10.0"
+# localtime_r for the screenshot file name stamp. Already in Cargo.lock at this
+# exact version through fotella-core and std's dependencies.
+libc = "=0.2.190"
 # Reads the CAMetalLayer's pixel format and colour space from the live window
 # (src/surface.rs). Already in Cargo.lock at 0.6.5 through winit.
 objc2 = "0.6"

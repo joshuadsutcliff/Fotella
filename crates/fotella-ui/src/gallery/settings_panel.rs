@@ -13,7 +13,9 @@
 //! managed or the sRGB fallback with its reason, the transform that runs,
 //! and the surface the window declares.
 
-use iced::widget::{button, column, container, mouse_area, opaque, row, scrollable, space, text};
+use iced::widget::{
+    button, column, container, mouse_area, opaque, row, scrollable, space, text, text_input,
+};
 use iced::{Alignment, Color, Element, Length};
 
 use fotella_core::{
@@ -22,6 +24,7 @@ use fotella_core::{
 
 use super::{budget_step, Gallery, Message, PanelRow, BUDGET_MAX, BUDGET_MIN, WORKERS_MAX};
 use crate::edit::PerfSet;
+use crate::screenshot::{ScreenshotMsg, MAC_ONLY};
 use crate::theme;
 
 impl Gallery {
@@ -434,6 +437,75 @@ impl Gallery {
                     },
                 ));
         }
+        // Screenshots: mouse-only rows, so the keyboard rows above are
+        // unchanged. Off macOS the section says why it does nothing.
+        let mut screenshots = column![].spacing(m.pad);
+        if !crate::screenshot::SUPPORTED {
+            screenshots = screenshots.push(small(MAC_ONLY.into()));
+        } else {
+            let shots = &self.shots;
+            let saved = &shots.settings;
+            let apply = ScreenshotMsg::ApplyHotkey;
+            screenshots = screenshots
+                .push(
+                    row![
+                        label("Screenshot hotkey"),
+                        toggle(
+                            saved.hotkey_enabled,
+                            Message::Screenshot(ScreenshotMsg::Enabled(!saved.hotkey_enabled)),
+                        ),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .push(
+                    row![
+                        label("Hotkey"),
+                        text_input("Cmd+Option+Shift+S", &shots.hotkey_draft)
+                            .size(m.text.body)
+                            .on_input(|t| Message::Screenshot(ScreenshotMsg::HotkeyDraft(t)))
+                            .on_submit(Message::Screenshot(apply.clone())),
+                        button(text("Apply").size(m.text.body))
+                            .padding([m.pad * 0.25, m.pad])
+                            .style(theme::raised)
+                            .on_press(Message::Screenshot(apply)),
+                    ]
+                    .spacing(m.pad * 0.5)
+                    .align_y(Alignment::Center),
+                );
+            screenshots = screenshots.push(match &shots.hotkey_error {
+                Some(e) => text(format!("Hotkey problem: {e}"))
+                    .size(m.text.small)
+                    .color(theme::tokens().warn),
+                None if !saved.hotkey_enabled => small("The hotkey is off.".into()),
+                None if !shots.live => small(
+                    "Use a modifier (Cmd, Option, Ctrl, Shift) and a key: S, 5 or F9.".into(),
+                ),
+                None => small(format!(
+                    "{} is registered. Use a modifier (Cmd, Option, Ctrl, Shift) and a key: S, 5 or F9.",
+                    saved.hotkey
+                )),
+            });
+            screenshots = screenshots.push(
+                row![
+                    label("Save screenshots to"),
+                    text(match &saved.folder {
+                        Some(p) => p.display().to_string(),
+                        None => "Not chosen yet".to_owned(),
+                    })
+                    .size(m.text.small)
+                    .width(Length::Fill),
+                    button(text("Choose...").size(m.text.body))
+                        .padding([m.pad * 0.25, m.pad])
+                        .style(theme::raised)
+                        .on_press(Message::Screenshot(ScreenshotMsg::ChooseFolder)),
+                ]
+                .spacing(m.pad * 0.5)
+                .align_y(Alignment::Center),
+            );
+            if !shots.notice.is_empty() {
+                screenshots = screenshots.push(small(shots.notice.clone()));
+            }
+        }
         let saved_to = |what: &str, p: Option<&std::path::PathBuf>| match p {
             Some(p) => format!("{what} are saved to {}.", p.display()),
             None => format!("{what} are kept for this session only."),
@@ -461,6 +533,20 @@ impl Gallery {
             email_size,
             email_prompt,
             slideshow_loop,
+            heading("Screenshots"),
+            screenshots,
+            heading("Setup"),
+            row![
+                text("Theme, screenshots and watched folders.")
+                    .size(m.text.small)
+                    .width(Length::Fill),
+                button(text("Run Setup Again...").size(m.text.body))
+                    .padding([m.pad * 0.25, m.pad])
+                    .style(theme::raised)
+                    .on_press(Message::OpenSetupWizard),
+            ]
+            .spacing(m.pad * 0.5)
+            .align_y(Alignment::Center),
             heading("Backends"),
             backends,
             heading("Display"),

@@ -37,5 +37,6 @@ pub mod metrics;
 pub mod photo_grid;
 pub mod prefs;
 pub mod print_view;
+pub mod screenshot;
 pub mod surface;
 pub mod theme;

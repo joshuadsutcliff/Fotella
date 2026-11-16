@@ -226,6 +226,17 @@ pub fn save_slideshow_prefs(
     settings.save(path)
 }
 
+/// Write `screenshot` into the settings file at `path`, leaving everything
+/// else in it untouched.
+pub fn save_screenshot(
+    path: &Path,
+    screenshot: &fotella_core::screenshot::ScreenshotSettings,
+) -> io::Result<()> {
+    let mut settings = fotella_core::Settings::load(path);
+    settings.screenshot = screenshot.clone();
+    settings.save(path)
+}
+
 /// A window's size, and its top left when one is known.
 pub type Placed = ((f32, f32), Option<(f32, f32)>);
 
