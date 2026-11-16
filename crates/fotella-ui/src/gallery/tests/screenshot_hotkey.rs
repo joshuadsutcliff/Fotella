@@ -100,3 +100,98 @@ fn applying_a_taken_hotkey_reports_it_and_saves_nothing() {
     assert!(!path.exists(), "a refused hotkey is not saved");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn temp_settings(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("fotella-hotkey-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    (dir.clone(), dir.join("settings.json"))
+}
+
+/// Off in the settings panel is stored as `hotkey_enabled: false`, and a new
+/// launch (`enable_screenshots`, which reads the file) reads false back.
+#[test]
+fn settings_panel_off_is_saved_and_reads_back_off() {
+    let (dir, path) = temp_settings("panel-off");
+    let mut g = live_gallery();
+    g.config.prefs_path = Some(path.clone());
+    g.boot_hotkey(Ok(Box::new(Holds(&[], None))));
+    assert!(g.shots.settings.hotkey_enabled);
+
+    let _ = g.update(Message::Screenshot(ScreenshotMsg::Enabled(false)));
+    assert!(!g.shots.settings.hotkey_enabled);
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(raw.contains("\"hotkey_enabled\": false"), "{raw}");
+    assert!(
+        !fotella_core::Settings::try_load(&path)
+            .unwrap()
+            .screenshot
+            .hotkey_enabled
+    );
+
+    // A fresh launch.
+    let edits: Arc<dyn EditStore> = Arc::new(Memory(Default::default()));
+    let mut config = three_photos(edits);
+    config.prefs_path = Some(path.clone());
+    let mut relaunched = Gallery::new(config).0;
+    let _ = relaunched.enable_screenshots();
+    assert!(relaunched.shots.live);
+    assert!(!relaunched.shots.settings.hotkey_enabled);
+    assert!(relaunched.shots.menu_shortcut().is_none());
+    relaunched.boot_hotkey(Ok(Box::new(Holds(&[], None))));
+    assert!(
+        !relaunched.shots.is_hotkey(1),
+        "Off at launch registers nothing"
+    );
+    assert_eq!(
+        relaunched.shots.hotkey_status(),
+        ("The hotkey is off.".to_owned(), false)
+    );
+
+    // On again is stored and read back too.
+    let _ = g.update(Message::Screenshot(ScreenshotMsg::Enabled(true)));
+    assert!(
+        fotella_core::Settings::try_load(&path)
+            .unwrap()
+            .screenshot
+            .hotkey_enabled
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Off in the setup window, then Done: the saved file says off and the
+/// window reopened from it (Preferences) shows Off.
+#[test]
+fn setup_off_then_done_is_saved_and_reopens_off() {
+    use crate::gallery::setup_wizard::SetupMsg;
+    let (dir, path) = temp_settings("setup-off");
+    let mut g = live_gallery();
+    g.config.prefs_path = Some(path.clone());
+    g.shots.home = Some(dir.join("home"));
+    g.open_setup_wizard();
+    assert!(g.setup.as_ref().unwrap().hotkey_enabled, "On by default");
+    g.boot_hotkey(Ok(Box::new(Holds(&[], None))));
+    let _ = g.update(Message::Setup(SetupMsg::HotkeyOn(false)));
+    assert!(!g.setup.as_ref().unwrap().hotkey_enabled);
+    assert!(
+        !fotella_core::Settings::try_load(&path)
+            .unwrap()
+            .screenshot
+            .hotkey_enabled,
+        "saved at once"
+    );
+    // Untick Pictures (on by default): this gallery has no library to add
+    // a folder to, and a failed add reopens setup by design.
+    let _ = g.update(Message::Setup(SetupMsg::ToggleFolder(0)));
+    assert!(g.setup.as_ref().unwrap().watched().is_empty());
+    let _ = g.update(Message::Setup(SetupMsg::Done));
+    let saved = fotella_core::Settings::try_load(&path).unwrap();
+    assert!(!saved.screenshot.hotkey_enabled);
+    assert_eq!(saved.setup_version, fotella_core::CURRENT_SETUP_VERSION);
+
+    g.open_setup_wizard();
+    let w = g.setup.as_ref().unwrap();
+    assert!(!w.hotkey_enabled);
+    assert_eq!(w.hotkey_line(), ("Off".to_owned(), false));
+    let _ = std::fs::remove_dir_all(&dir);
+}

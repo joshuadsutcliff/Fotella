@@ -940,6 +940,39 @@ mod tests {
         assert!(bad && line.contains("already used"), "{line}");
     }
 
+    #[test]
+    fn off_then_done_is_stored_false_and_reloads_false() {
+        let mut r = rig("offdone", false, true);
+        r.send(SetupMsg::HotkeyOn(false));
+        assert!(!r.disk().screenshot.hotkey_enabled, "saved at once");
+        let fx = r.send(SetupMsg::Done);
+        assert!(matches!(fx, SetupEffect::Finished { .. }));
+        let d = r.disk();
+        assert!(!d.screenshot.hotkey_enabled);
+        assert_eq!(d.setup_version, CURRENT_SETUP_VERSION);
+        // Reload: a new state and a new window from the file.
+        let shots = ScreenshotState::live(d.screenshot.clone(), r.w.home.clone());
+        assert!(!shots.settings.hotkey_enabled);
+        assert!(shots.menu_shortcut().is_none());
+        let w = SetupWizard::open(&d, false, r.w.home.clone(), &shots);
+        assert!(!w.hotkey_enabled);
+        assert_eq!(w.hotkey_line(), ("Off".to_owned(), false));
+    }
+
+    #[test]
+    fn off_with_a_changed_hotkey_text_stays_off() {
+        let mut r = rig("offchange", false, true);
+        r.send(SetupMsg::HotkeyOn(false));
+        r.send(SetupMsg::ChangeHotkey);
+        r.send(SetupMsg::HotkeyDraft("Cmd+Ctrl+K".to_owned()));
+        r.send(SetupMsg::ApplyHotkey);
+        let d = r.disk();
+        assert!(!d.screenshot.hotkey_enabled);
+        assert_eq!(d.screenshot.hotkey, "Cmd+Ctrl+K");
+        r.send(SetupMsg::Done);
+        assert!(!r.disk().screenshot.hotkey_enabled);
+    }
+
     struct Adder(Option<&'static str>);
 
     impl crate::gallery::LibrarySurface for Adder {
