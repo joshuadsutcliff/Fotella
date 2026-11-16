@@ -918,3 +918,191 @@ fn warmify_sidecar_round_trips() {
     let (_, _, out) = fotella_edit::apply(&fresh, FIXTURE_W, FIXTURE_H, &src, 1);
     assert_dmean_within(dmean(&src, &out), PICASA_WARMIFY, 5.0);
 }
+
+// ---- Film Grain (render versions 4 and 5) ----
+
+fn grain(amount: f32, seed: u64) -> Op {
+    Op::FilmGrain(fotella_edit::FilmGrain::new(amount, seed).unwrap())
+}
+
+/// The synthetic flat-grey wedge Picasa was measured on: steps 0, 32, 64, 128,
+/// 192 and 255, each a 192 by 192 patch, side by side.
+const WEDGE_STEPS: [u8; 6] = [0, 32, 64, 128, 192, 255];
+const WEDGE_PATCH: u32 = 192;
+
+fn wedge() -> (u32, u32, Vec<u8>) {
+    let (w, h) = (WEDGE_PATCH * WEDGE_STEPS.len() as u32, WEDGE_PATCH);
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for _ in 0..h {
+        for x in 0..w {
+            let v = WEDGE_STEPS[(x / WEDGE_PATCH) as usize];
+            px.extend([v, v, v, 255]);
+        }
+    }
+    (w, h, px)
+}
+
+/// Per wedge step: (mean of out minus the step, std of out), channel `c`.
+fn wedge_stats(out: &[u8], w: u32, c: usize) -> Vec<(f64, f64)> {
+    WEDGE_STEPS
+        .iter()
+        .enumerate()
+        .map(|(k, &step)| {
+            let vals: Vec<f64> = out
+                .chunks(4)
+                .enumerate()
+                .filter(|(i, _)| (*i as u32 % w) / WEDGE_PATCH == k as u32)
+                .map(|(_, p)| p[c] as f64)
+                .collect();
+            let n = vals.len() as f64;
+            let mean = vals.iter().sum::<f64>() / n;
+            let var = vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n;
+            (mean - step as f64, var.sqrt())
+        })
+        .collect()
+}
+
+/// Picasa 3.9 `PicnikGrain=1,<a>,0` on the flat-grey wedge: per step (0, 32,
+/// 64, 128, 192, 255) the mean shift and std, in 8-bit levels, inner 192x192
+/// of each patch (R = G = B). Fotella amount = a / 50. Evidence: PicasaToolchain
+/// dossier-2026-11-11/editeval/retest-2026-11-15/closeout-refs-2026-11-16/
+/// grain-measure.out (wedge__grain5a, 10a, 25a, 50a) and RESULTS.md; the model
+/// fit: logs-1p0-closeout-2026-11-16/E/FIT.md (candidate e5, max mean error
+/// 0.144, max std error 0.123).
+#[allow(clippy::type_complexity)]
+const PICASA_WEDGE_GRAIN: [(f32, [f64; 6], [f64; 6]); 4] = [
+    (
+        0.1,
+        [0.0, -1.363, -2.219, -3.941, -5.423, -6.463],
+        [0.0, 0.71, 1.217, 2.176, 3.164, 4.057],
+    ),
+    (
+        0.2,
+        [0.0, -2.182, -3.854, -7.209, -10.298, -13.034],
+        [0.0, 1.133, 2.077, 4.018, 5.945, 7.834],
+    ),
+    (
+        0.5,
+        [0.0, -4.55, -8.627, -16.764, -24.471, -32.045],
+        [0.0, 2.422, 4.761, 9.479, 14.155, 18.811],
+    ),
+    (
+        1.0,
+        [0.0, -8.588, -16.499, -32.804, -48.687, -63.868],
+        [0.0, 4.689, 9.359, 18.667, 28.029, 37.361],
+    ),
+];
+/// The FIT.md residual (0.144 mean, 0.123 std) plus sampling noise and margin.
+const WEDGE_MEAN_TOL: f64 = 0.5;
+const WEDGE_STD_TOL: f64 = 0.5;
+
+#[test]
+fn film_grain_parity_wedge_matches_picasa_mean_shift_and_std() {
+    let (w, h, src) = wedge();
+    for (amount, want_mean, want_std) in PICASA_WEDGE_GRAIN {
+        let v4 = render_at(RenderVersion::V4, &[grain(amount, 7)], w, h, &src).2;
+        let v5 = render_at(RenderVersion::V5, &[grain(amount, 7)], w, h, &src).2;
+        assert_eq!(v4, v5, "amount {amount}: v4 and v5 write the same bytes");
+        for (version, out) in [(RenderVersion::V4, &v4), (RenderVersion::V5, &v5)] {
+            for c in 0..3 {
+                for (k, (dm, sd)) in wedge_stats(out, w, c).into_iter().enumerate() {
+                    let step = WEDGE_STEPS[k];
+                    assert!(
+                        (dm - want_mean[k]).abs() <= WEDGE_MEAN_TOL
+                            && (sd - want_std[k]).abs() <= WEDGE_STD_TOL,
+                        "{version:?} amount {amount} step {step} channel {c}: \
+                         mean shift {dm:.3} std {sd:.3}, Picasa {} {}",
+                        want_mean[k],
+                        want_std[k]
+                    );
+                }
+            }
+            for (o, s) in out.chunks(4).zip(src.chunks(4)) {
+                assert!(
+                    o[..3].iter().zip(&s[..3]).all(|(a, b)| a <= b),
+                    "brightened"
+                );
+                if s[0] == 0 {
+                    assert_eq!(&o[..3], &[0, 0, 0], "step 0 stays 0");
+                }
+                assert_eq!(o[3], s[3], "alpha");
+            }
+        }
+    }
+}
+
+#[test]
+fn film_grain_parity_is_monochrome_and_never_brightens() {
+    // Grey in, grey out on the wedge.
+    let (w, h, src) = wedge();
+    for version in [RenderVersion::V4, RenderVersion::V5] {
+        let out = render_at(version, &[grain(0.5, 3)], w, h, &src).2;
+        assert!(out.chunks(4).all(|p| p[0] == p[1] && p[1] == p[2]));
+    }
+    // On the colour fixture every pixel is one factor (255 - j) / 255 on all
+    // three channels, j in 0..=J (J = 64 at amount 0.5).
+    let src = load_fixture();
+    for version in [RenderVersion::V4, RenderVersion::V5] {
+        let out = render_fixture(version, &[grain(0.5, 3)]);
+        for (o, s) in out.chunks(4).zip(src.chunks(4)) {
+            let ok =
+                (0u32..=64).any(|j| (0..3).all(|c| o[c] as u32 == s[c] as u32 * (255 - j) / 255));
+            assert!(ok, "{version:?}: {s:?} -> {o:?} is not one shared factor");
+            assert_eq!(o[3], s[3]);
+        }
+    }
+}
+
+#[test]
+fn film_grain_parity_zero_is_identity_deterministic_and_follows_the_seed() {
+    let src = load_fixture();
+    for version in [RenderVersion::V4, RenderVersion::V5] {
+        assert_eq!(render_fixture(version, &[grain(0.0, 9)]), src);
+        let a = render_fixture(version, &[grain(0.3, 9)]);
+        assert_eq!(a, render_fixture(version, &[grain(0.3, 9)]));
+        assert_ne!(a, render_fixture(version, &[grain(0.3, 10)]));
+        assert_ne!(a, src);
+    }
+    // The V4 render is the byte parity kernel exactly.
+    let mut want = src.clone();
+    fotella_image::ops::film_grain_with(
+        &mut want,
+        FIXTURE_W,
+        FIXTURE_H,
+        0.3,
+        9,
+        picasa_parity::SOURCE_ID,
+        true,
+    );
+    assert_eq!(render_fixture(RenderVersion::V4, &[grain(0.3, 9)]), want);
+}
+
+#[test]
+fn film_grain_v1_v2_v3_output_is_unchanged() {
+    let src = load_fixture();
+    let op = [grain(0.4, 7)];
+    let v1 = render_fixture(RenderVersion::V1, &op);
+    let mut want = src.clone();
+    fotella_image::ops::film_grain(
+        &mut want,
+        FIXTURE_W,
+        FIXTURE_H,
+        0.4,
+        7,
+        picasa_parity::SOURCE_ID,
+    );
+    assert_eq!(v1, want, "v1 is the unchanged byte kernel");
+    let v2 = render_fixture(RenderVersion::V2, &op);
+    let v3 = render_fixture(RenderVersion::V3, &op);
+    assert_eq!(v2, v3, "v2 and v3 share the grain kernel byte for byte");
+    // The v1 to v3 kernel is zero-mean: it does not darken like the parity one.
+    for version in [RenderVersion::V1, RenderVersion::V2, RenderVersion::V3] {
+        let d = fixture_dmean(version, &op);
+        assert!(d.iter().all(|v| v.abs() < 3.0), "{version:?}: {d:?}");
+    }
+    let v4 = render_fixture(RenderVersion::V4, &op);
+    let v5 = render_fixture(RenderVersion::V5, &op);
+    assert_ne!(v1, v4);
+    assert_ne!(v3, v5);
+    assert!(dmean(&src, &v4).iter().all(|v| *v < -3.0));
+}

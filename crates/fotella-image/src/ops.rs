@@ -2039,6 +2039,103 @@ pub fn film_grain(buf: &mut [u8], width: u32, height: u32, amount: f32, seed: u6
     }
 }
 
+/// Picasa-parity film grain (render versions 4 and 5): a one-sided integer
+/// multiply on the 8-bit sRGB code, the same factor on R, G and B, alpha
+/// untouched. Per pixel `e' = floor(e * (255 - j) / 255)` with `j` uniform in
+/// `0..=J`, so grain never brightens a channel, black stays black and a grey
+/// pixel stays grey. There is no density term: the mean darkening is the
+/// expectation of the multiply plus the floor.
+///
+/// `J = ceil(127.5 * amount)`, guarded by a small epsilon so exact products
+/// (0.2 -> 26, 0.4 -> 51, 1.0 -> 128) do not round up in f32. Picasa stores the
+/// grain as `PicnikGrain=1,<a>,<lighten>` with `a` in `0..=50` and
+/// `J = ceil(2.55 a)`, so Fotella `amount = a / 50` (the Picasa default 10 is
+/// 0.2, and Fotella 1.0 is Picasa 50). `PicnikGrain` is not imported; this
+/// mapping is documentation only. Only `lighten = 0` was measured.
+///
+/// Fitted to Picasa 3.9 exports of a flat-grey wedge at a = 5, 10, 25, 50 (and
+/// a GUI holdout at 43.27 and test1 at 10): max mean error 0.144 and max std
+/// error 0.123 levels, with no free parameter. Evidence: PicasaToolchain
+/// dossier-2026-11-11/editeval/retest-2026-11-15/closeout-refs-2026-11-16/
+/// RESULTS.md and grain-measure.out; the model fit in
+/// logs-1p0-closeout-2026-11-16/E/FIT.md (candidate e5).
+///
+/// The noise draw keeps v1's keying, `splitmix64(seed ^ source_id ^ i *
+/// 0x9e3779b97f4a7c15)` for pixel index `i`, so the grain is deterministic and
+/// follows the source photo. These three helpers are the one parity function,
+/// shared by the byte ([`film_grain_with`]), float
+/// (`float::effects::film_grain_parity`) and tiled dispatches.
+pub(crate) fn film_grain_parity_jmax(amount: f32) -> u32 {
+    if amount.is_nan() || amount <= 0.0 {
+        return 0;
+    }
+    (127.5 * amount.min(1.0) as f64 - 1e-4).ceil().max(0.0) as u32
+}
+
+/// The grain draw `j` in `0..=jmax` for pixel index `i` (Lemire multiply-shift
+/// on the top 32 bits of the SplitMix64 draw; bias below 2^-24).
+pub(crate) fn film_grain_parity_j(seed: u64, source_id: u64, i: u64, jmax: u32) -> u32 {
+    let random = splitmix64(seed ^ source_id ^ i.wrapping_mul(0x9e3779b97f4a7c15));
+    (((random >> 32) * (jmax as u64 + 1)) >> 32) as u32
+}
+
+/// `floor(code * (255 - j) / 255)` in exact integer arithmetic.
+pub(crate) fn film_grain_parity_code(code: u8, j: u32) -> u8 {
+    let j = j.min(255);
+    ((code as u32 * (255 - j)) / 255) as u8
+}
+
+/// [`film_grain_parity_code`] on one linear-light pixel of the float pipeline:
+/// encode each channel to the 8-bit code exactly as `LinearImage::to_srgb8`
+/// does (clamp, sRGB OETF, round), apply the integer kernel and decode through
+/// the table `LinearImage::from_srgb8` uses, so the float render writes the
+/// same bytes as the byte kernel. A channel whose code does not change keeps
+/// its float value. Alpha is not touched.
+pub(crate) fn film_grain_parity_linear(p: &mut [f32; 4], j: u32) {
+    if j == 0 {
+        return;
+    }
+    let table = crate::linear::decode_table();
+    for c in p.iter_mut().take(3) {
+        let code = (encode_unit(c.clamp(0.0, 1.0)) * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        let out = film_grain_parity_code(code, j);
+        if out != code {
+            *c = table[out as usize];
+        }
+    }
+}
+
+/// [`film_grain`], or with `parity` the Picasa-parity kernel (render versions 4
+/// and 5). Runs on the whole image, numbering pixels across the whole buffer.
+pub fn film_grain_with(
+    buf: &mut [u8],
+    width: u32,
+    height: u32,
+    amount: f32,
+    seed: u64,
+    source_id: u64,
+    parity: bool,
+) {
+    if !parity {
+        return film_grain(buf, width, height, amount, seed, source_id);
+    }
+    if amount == 0.0 || !valid_rgba(buf, width, height) {
+        return;
+    }
+    let jmax = film_grain_parity_jmax(amount);
+    if jmax == 0 {
+        return;
+    }
+    for (i, px) in buf.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let j = film_grain_parity_j(seed, source_id, i as u64, jmax);
+        for c in px.iter_mut().take(3) {
+            *c = film_grain_parity_code(*c, j);
+        }
+    }
+}
+
 /// The grain must depend on the SOURCE PHOTO, not on the buffer it is applied to.
 /// Two different inputs with the same source id get the same noise field, so an
 /// earlier edit (exposure, crop, a different resolution) cannot reshuffle it.

@@ -2713,6 +2713,46 @@ pub fn film_grain_tiled(
     })
 }
 
+/// Tiled [`crate::float::effects::film_grain_parity`] (render version 5):
+/// preserves full-image linear pixel index `i = y * width + x` so grain is
+/// bit-identical to the contiguous parity kernel.
+pub fn film_grain_parity_tiled(
+    frame: &mut TiledImage,
+    amount: f32,
+    seed: u64,
+    source_id: u64,
+    governor: &MemoryGovernor,
+) -> Result<(), TiledImageError> {
+    if !amount.is_finite() {
+        return Err(TiledImageError::Linear(
+            LinearImageError::NonFiniteParameter {
+                name: "amount",
+                value: amount,
+            },
+        ));
+    }
+    let jmax = crate::ops::film_grain_parity_jmax(amount);
+    if amount == 0.0 || jmax == 0 {
+        return Ok(());
+    }
+    let w = frame.width as usize;
+    let edge = frame.edge as usize;
+    frame.map_tiles_in_place(governor, |tx, ty, interior_w, interior_h, tile| {
+        let x0 = tx as usize * edge;
+        let y0 = ty as usize * edge;
+        for row in 0..interior_h {
+            let y = y0 + row;
+            let row_base = row * edge;
+            for col in 0..interior_w {
+                let i = y * w + x0 + col;
+                let j = crate::ops::film_grain_parity_j(seed, source_id, i as u64, jmax);
+                crate::ops::film_grain_parity_linear(&mut tile[row_base + col], j);
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Tiled [`crate::float::effects::red_eye`]: preserves full-image ellipse
 /// coordinates across tile boundaries.
 pub fn red_eye_tiled(
@@ -3690,5 +3730,23 @@ mod tests {
             .to_linear_diagnostic()
             .unwrap();
         assert_linear_close(&got_glow, &want_glow, 1e-6, 1e-5);
+    }
+
+    #[test]
+    fn parity_film_grain_tiled_matches_contiguous_across_tile_seams() {
+        let gov = governor();
+        let src = synthetic_linear(70, 37);
+        let mut want = src.clone();
+        crate::float::effects::film_grain_parity(&mut want, 0.5, 11, 0xbeef).unwrap();
+        assert_ne!(want, src);
+        for spill in [false, true] {
+            let mut tiled = if spill {
+                TiledImage::spill_from_linear(&src, 16, 2, &gov).unwrap()
+            } else {
+                TiledImage::from_linear(&src, 16, 2, &gov).unwrap()
+            };
+            film_grain_parity_tiled(&mut tiled, 0.5, 11, 0xbeef, &gov).unwrap();
+            assert_eq!(tiled.to_linear_diagnostic().unwrap(), want, "spill {spill}");
+        }
     }
 }

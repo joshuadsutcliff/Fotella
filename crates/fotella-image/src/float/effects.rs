@@ -648,6 +648,29 @@ pub fn film_grain(
     Ok(())
 }
 
+/// Picasa-parity film grain (render version 5): the one parity kernel of
+/// `ops::film_grain_with` with `parity` (see `ops::film_grain_parity_jmax`),
+/// applied to the 8-bit code each pixel would encode to, so a version 5 render
+/// writes the same bytes as version 4 for the same input. Same noise keying
+/// and pixel numbering as [`film_grain`]. `amount == 0` is a no-op.
+pub fn film_grain_parity(
+    image: &mut LinearImage,
+    amount: f32,
+    seed: u64,
+    source_id: u64,
+) -> Result<(), LinearImageError> {
+    check_finite("amount", amount)?;
+    let jmax = crate::ops::film_grain_parity_jmax(amount);
+    if amount == 0.0 || jmax == 0 {
+        return Ok(());
+    }
+    for (i, p) in image.pixels_mut().iter_mut().enumerate() {
+        let j = crate::ops::film_grain_parity_j(seed, source_id, i as u64, jmax);
+        crate::ops::film_grain_parity_linear(p, j);
+    }
+    Ok(())
+}
+
 /// Manual red-eye reduction over normalised rectangles `x, y, w, h` of the
 /// whole image, as v1: ellipse inscribed in each rectangle, smoothstep feather
 /// over the outer 25 percent of the radius, overlapping regions take the
@@ -1473,5 +1496,69 @@ mod tests {
             1,
             "red_eye",
         );
+    }
+
+    /// The Picasa-parity grain's `J` is `ceil(2.55 a)` for Picasa `a = 50 *
+    /// amount`, exactly, for every whole Picasa value (the f32 epsilon guard
+    /// keeps 0.4 at 51, not 52).
+    #[test]
+    fn film_grain_parity_jmax_is_ceil_2_55_a_exactly() {
+        for (amount, want) in [
+            (0.0f32, 0u32),
+            (0.1, 13),
+            (0.2, 26),
+            (0.4, 51),
+            (0.5, 64),
+            (0.8, 102),
+            (1.0, 128),
+        ] {
+            assert_eq!(ops::film_grain_parity_jmax(amount), want, "{amount}");
+        }
+        for a in 0u32..=50 {
+            let want = (255 * a).div_ceil(100);
+            assert_eq!(ops::film_grain_parity_jmax(a as f32 / 50.0), want, "a={a}");
+        }
+        assert_eq!(ops::film_grain_parity_jmax(-0.5), 0);
+        assert_eq!(ops::film_grain_parity_jmax(f32::NAN), 0);
+    }
+
+    /// `floor(e * (255 - j) / 255)` in integers: never brighter, 0 stays 0, and
+    /// `j = 0` is the identity.
+    #[test]
+    fn film_grain_parity_code_is_the_floor_of_the_one_sided_multiply() {
+        for e in 0u32..=255 {
+            for j in 0u32..=128 {
+                let got = ops::film_grain_parity_code(e as u8, j);
+                assert_eq!(got as u32, e * (255 - j) / 255);
+                assert!(got as u32 <= e);
+            }
+            assert_eq!(ops::film_grain_parity_code(e as u8, 0) as u32, e);
+        }
+    }
+
+    /// Version 5 (float) and version 4 (byte) parity grain write the same bytes
+    /// for every 8-bit code and keep alpha.
+    #[test]
+    fn film_grain_parity_float_matches_the_byte_kernel_for_every_code() {
+        let (w, h) = (64u32, 12u32);
+        let mut src = Vec::with_capacity((w * h * 4) as usize);
+        for i in 0..w * h {
+            let c = (i % 256) as u8;
+            src.extend([c, c.wrapping_mul(7), c.wrapping_mul(13), (i % 251) as u8]);
+        }
+        for amount in [0.02f32, 0.1, 0.2, 0.4, 0.5, 1.0] {
+            let mut bytes = src.clone();
+            ops::film_grain_with(&mut bytes, w, h, amount, 99, 0xfeed, true);
+            let mut im = LinearImage::from_srgb8(w, h, &src).unwrap();
+            film_grain_parity(&mut im, amount, 99, 0xfeed).unwrap();
+            assert_eq!(im.to_srgb8(), bytes, "amount {amount}");
+            for (o, s) in bytes.chunks(4).zip(src.chunks(4)) {
+                assert_eq!(o[3], s[3]);
+                assert!(o[..3].iter().zip(&s[..3]).all(|(a, b)| a <= b));
+            }
+        }
+        let mut im = LinearImage::from_srgb8(w, h, &src).unwrap();
+        film_grain_parity(&mut im, 0.0, 99, 0xfeed).unwrap();
+        assert_eq!(im, LinearImage::from_srgb8(w, h, &src).unwrap());
     }
 }

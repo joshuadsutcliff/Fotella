@@ -651,7 +651,15 @@ fn apply_in_place(
             }
             Op::Tint(tint) => pixel::tint_with(buf, tint.color(), tint.amount(), stack.parity()),
             Op::FilmGrain(grain) => {
-                pixel::film_grain(buf, w, h, grain.amount(), grain.seed(), source_id);
+                pixel::film_grain_with(
+                    buf,
+                    w,
+                    h,
+                    grain.amount(),
+                    grain.seed(),
+                    source_id,
+                    stack.parity(),
+                );
             }
             // Text reads its position in the whole image and a turned glyph
             // crosses rows, so like the blurs it must never see a band.
@@ -1579,6 +1587,9 @@ fn apply_float_op(
             effects::soft_focus(&mut image, s.amount(), s.size(), s.sharpness(), s.centre())?;
         }
         Op::Glow(g) => effects::glow(&mut image, g.intensity(), g.radius())?,
+        Op::FilmGrain(g) if parity => {
+            effects::film_grain_parity(&mut image, g.amount(), g.seed(), source_id)?;
+        }
         Op::FilmGrain(g) => {
             effects::film_grain(&mut image, g.amount(), g.seed(), source_id)?;
         }
@@ -2649,6 +2660,15 @@ pub(crate) fn render_tiled_recorded(
                 }
                 image =
                     fotella_image::tiled::glow_tiled(&image, g.intensity(), g.radius(), governor)?;
+            }
+            Op::FilmGrain(g) if parity => {
+                fotella_image::tiled::film_grain_parity_tiled(
+                    &mut image,
+                    g.amount(),
+                    g.seed(),
+                    source_id,
+                    governor,
+                )?;
             }
             Op::FilmGrain(g) => {
                 fotella_image::tiled::film_grain_tiled(
