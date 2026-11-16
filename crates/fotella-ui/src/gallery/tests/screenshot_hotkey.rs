@@ -195,3 +195,66 @@ fn setup_off_then_done_is_saved_and_reopens_off() {
     assert_eq!(w.hotkey_line(), ("Off".to_owned(), false));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn screenshot_row(g: &Gallery) -> Vec<String> {
+    g.shortcut_rows()
+        .into_iter()
+        .filter(|(_, label, _)| *label == "Take Screenshot")
+        .map(|(group, _, keys)| format!("{group}: {keys}"))
+        .collect()
+}
+
+/// The shortcuts window lists Take Screenshot once, with the configured
+/// hotkey, and says Off when the hotkey is off. The rows are what the window
+/// draws; the drawing itself is not looked at here.
+#[test]
+fn the_shortcuts_window_lists_the_screenshot_hotkey_or_off() {
+    let mut g = live_gallery();
+    if !crate::screenshot::SUPPORTED {
+        assert_eq!(screenshot_row(&g), ["Tools: Not available"]);
+        return;
+    }
+    assert_eq!(screenshot_row(&g), ["Tools: Cmd+Option+Shift+S"], "default");
+    g.shots.settings.hotkey = "Ctrl+Shift+9".to_owned();
+    assert_eq!(screenshot_row(&g), ["Tools: Ctrl+Shift+9"], "configured");
+    g.shots.settings.hotkey_enabled = false;
+    assert_eq!(screenshot_row(&g), ["Tools: Off"]);
+    // The table's own rows are all still there, in order.
+    let without: Vec<_> = g
+        .shortcut_rows()
+        .into_iter()
+        .filter(|(_, label, _)| *label != "Take Screenshot")
+        .collect();
+    assert_eq!(without, commands::listed());
+}
+
+/// A gallery that never turned screenshots on (a test or scripted run) still
+/// shows the default hotkey.
+#[test]
+fn a_gallery_without_the_service_lists_the_default_hotkey() {
+    let edits: Arc<dyn EditStore> = Arc::new(Memory(Default::default()));
+    let g = Gallery::new(three_photos(edits)).0;
+    let rows = screenshot_row(&g);
+    if crate::screenshot::SUPPORTED {
+        assert_eq!(rows, ["Tools: Cmd+Option+Shift+S"]);
+    } else {
+        assert_eq!(rows, ["Tools: Not available"]);
+    }
+}
+
+/// The window prints a heading whenever the group changes, so the screenshot
+/// row must sit inside the Tools rows: no group may appear in two runs.
+#[test]
+fn the_screenshot_row_does_not_split_a_group_into_two_headings() {
+    let g = live_gallery();
+    let mut seen: Vec<&str> = Vec::new();
+    let mut last = "";
+    for (group, _, _) in g.shortcut_rows() {
+        if group != last {
+            assert!(!seen.contains(&group), "{group} has two headings");
+            seen.push(group);
+            last = group;
+        }
+    }
+    assert!(seen.contains(&"Tools"));
+}

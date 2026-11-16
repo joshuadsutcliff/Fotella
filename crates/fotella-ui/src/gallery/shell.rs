@@ -673,6 +673,22 @@ impl Gallery {
         })
     }
 
+    /// What the shortcuts window lists: the command table's bound rows, then
+    /// the Take Screenshot row with the user's own hotkey (the static table
+    /// cannot hold it).
+    pub(super) fn shortcut_rows(&self) -> Vec<(&'static str, &'static str, String)> {
+        let mut rows = listed();
+        let row = self.shots.shortcut_row();
+        // After the table's last row of the same group, so the window prints
+        // one heading for it.
+        let at = rows
+            .iter()
+            .rposition(|(g, _, _)| *g == row.0)
+            .map_or(rows.len(), |i| i + 1);
+        rows.insert(at, row);
+        rows
+    }
+
     /// Help > Keyboard Shortcuts: the command table's bound rows, under
     /// their menu's heading, label left and keys right. Closed by Escape,
     /// its Close button or a click anywhere, as the About box is.
@@ -680,7 +696,7 @@ impl Gallery {
         let m = self.m();
         let mut list = column![text("Keyboard Shortcuts").size(m.text.title + 4.0)].spacing(m.pad);
         let mut group = "";
-        for (g, label, keys) in listed() {
+        for (g, label, keys) in self.shortcut_rows() {
             if g != group {
                 group = g;
                 list = list.push(space().height(m.pad));

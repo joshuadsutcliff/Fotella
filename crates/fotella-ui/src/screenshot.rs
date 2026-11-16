@@ -297,6 +297,21 @@ impl ScreenshotState {
             .then(|| self.settings.hotkey.clone())
     }
 
+    /// The Take Screenshot row of the Keyboard Shortcuts window: its group,
+    /// label and the configured hotkey, or "Off" when the hotkey is off. A
+    /// hotkey that failed to register is still listed; the settings panel
+    /// says why it does not work.
+    pub fn shortcut_row(&self) -> (&'static str, &'static str, String) {
+        let keys = if !SUPPORTED {
+            "Not available".to_owned()
+        } else if self.settings.hotkey_enabled {
+            self.settings.hotkey.clone()
+        } else {
+            "Off".to_owned()
+        };
+        ("Tools", "Take Screenshot", keys)
+    }
+
     /// The line under the hotkey field in the settings panel and whether it
     /// is a problem.
     pub fn hotkey_status(&self) -> (String, bool) {
