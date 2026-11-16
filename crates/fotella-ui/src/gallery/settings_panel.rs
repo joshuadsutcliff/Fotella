@@ -419,6 +419,56 @@ impl Gallery {
             ));
         }
 
+        // Watched Folders: the library's roots, read from the same snapshot as
+        // the Folder Manager and changed by the same messages, so an edit here
+        // reaches the roots file and the index exactly as it does there.
+        let mut watched = column![small(
+            "The folders in the library, kept in the library's roots file. \
+             Adding or removing one here is the same as in the Folder Manager."
+                .into()
+        )]
+        .spacing(m.pad * 0.25);
+        match &self.library_snapshot {
+            None => watched = watched.push(small("No library is open.".into())),
+            Some(snapshot) if snapshot.roots.is_empty() => {
+                watched = watched.push(small("No folders are in this library.".into()))
+            }
+            Some(snapshot) => {
+                for root in &snapshot.roots {
+                    let mut line = row![text(format!(
+                        "{}  [{}]",
+                        root.path.display(),
+                        root.status.label()
+                    ))
+                    .size(m.text.body)
+                    .width(Length::Fill)]
+                    .spacing(m.pad)
+                    .align_y(Alignment::Center);
+                    // A library that could not be read has no row to act on.
+                    if !root.id.is_empty() {
+                        line = line.push(
+                            button(text("Remove").size(m.text.small))
+                                .padding([m.pad * 0.25, m.pad])
+                                .style(theme::raised)
+                                .on_press(Message::LibraryRemoveRoot(root.id.clone())),
+                        );
+                    }
+                    watched = watched.push(line);
+                }
+            }
+        }
+        watched = watched.push(
+            button(text("Add Folder...").size(m.text.body))
+                .padding([m.pad * 0.25, m.pad])
+                .style(theme::raised)
+                .on_press_maybe(
+                    self.config
+                        .library
+                        .as_ref()
+                        .map(|_| Message::LibraryAddFolder),
+                ),
+        );
+
         // The display path names the transform that actually runs and, on a
         // fallback, why: one row each, as the backend report requires.
         let display_rows = self.display_rows();
@@ -589,6 +639,8 @@ impl Gallery {
             detect_duplicates,
             heading("File Types"),
             file_types,
+            heading("Watched Folders"),
+            watched,
             heading("Screenshots"),
             screenshots,
             heading("Setup"),

@@ -603,6 +603,13 @@ pub struct LibrarySnapshot {
     pub watching: bool,
 }
 
+/// The watched folders as the library's roots file holds them, in file order.
+/// The settings panel's Watched Folders list and the copy kept in the
+/// settings file are both read from this, so they cannot differ from it.
+pub fn watched_folder_paths(snapshot: &LibrarySnapshot) -> Vec<PathBuf> {
+    snapshot.roots.iter().map(|r| r.path.clone()).collect()
+}
+
 /// One quarantined library index file, as the Settings panel lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuarantinedIndexFile {
@@ -3935,6 +3942,10 @@ struct Gallery {
     slideshow_prefs: fotella_core::SlideshowPrefs,
     file_types: fotella_core::FileTypes,
     import_prefs: fotella_core::ImportPrefs,
+    /// The watched-folder list last copied from the roots file into the
+    /// settings file (`None` before the first snapshot). See
+    /// `mirror_watched_folders`.
+    watched_mirror: Option<Vec<PathBuf>>,
     /// Picture > Batch Edit: the running batch and the Undo All confirmation.
     batch_edit: batch_edit::BatchEditState,
     /// The last completed batch rename, for Revert Last Batch Rename.
@@ -4271,6 +4282,7 @@ impl Gallery {
             slideshow_prefs: session.as_ref().map(|s| s.slideshow).unwrap_or_default(),
             file_types: session.as_ref().map(|s| s.file_types).unwrap_or_default(),
             import_prefs: session.as_ref().map(|s| s.import).unwrap_or_default(),
+            watched_mirror: None,
             batch_edit: batch_edit::BatchEditState::default(),
             last_batch: None,
             album_delete: None,
@@ -4653,6 +4665,7 @@ impl Gallery {
                 self.say(snapshot.status.clone());
             }
             self.library_snapshot = Some(snapshot.clone());
+            self.mirror_watched_folders();
         }
         let mut tasks = Vec::new();
         // Rebuilding the grid costs a pipeline, so a running scan is adopted
@@ -14970,6 +14983,75 @@ mod tests {
             output: None,
             viewer: None,
         }
+    }
+
+    /// The settings file's `watched_folders` is a copy of the library's roots
+    /// file, refreshed after each change: a stale list is replaced, a removal
+    /// is followed, a new profile stays without a file, and a damaged file is
+    /// never overwritten.
+    #[test]
+    fn the_settings_copy_of_the_watched_folders_follows_the_roots() {
+        use fotella_core::Settings;
+        let dir = std::env::temp_dir().join(format!("gf-watched-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let stale = Settings {
+            watched_folders: vec![PathBuf::from("/stale")],
+            ..Settings::default()
+        };
+        stale.save(&path).unwrap();
+
+        let root = |id: &str, p: &str| LibraryRootView {
+            id: id.into(),
+            path: p.into(),
+            status: LibraryRootStatus::Available,
+            folders: Vec::new(),
+            unreadable: Vec::new(),
+            nested_roots: Vec::new(),
+        };
+        let library = Arc::new(FakeLibrary::default());
+        library.0.lock().unwrap().roots = vec![root("fr-0", "/a"), root("fr-1", "/b")];
+        library.0.lock().unwrap().revision = 1;
+        let mut config = three_photos(Arc::new(Memory(Default::default())));
+        config.library = Some(library.clone() as Arc<dyn LibrarySurface>);
+        config.prefs_path = Some(path.clone());
+        let mut g = Gallery::new(config).0;
+        let _ = g.library_tick();
+        let on_disk = || Settings::try_load(&path).unwrap().watched_folders;
+        assert_eq!(on_disk(), vec![PathBuf::from("/a"), PathBuf::from("/b")]);
+
+        // A removal in the panel changes the roots; the copy follows.
+        {
+            let mut snap = library.0.lock().unwrap();
+            snap.roots.remove(0);
+            snap.revision = 2;
+        }
+        let _ = g.library_tick();
+        assert_eq!(on_disk(), vec![PathBuf::from("/b")]);
+        // The panel draws the list it holds.
+        let _ = g.update(Message::Panel(true));
+        let _ = g.view();
+
+        // The last folder removed leaves an empty list, once roots were seen.
+        {
+            let mut snap = library.0.lock().unwrap();
+            snap.roots.clear();
+            snap.revision = 3;
+        }
+        let _ = g.library_tick();
+        assert!(on_disk().is_empty());
+
+        // A damaged settings file is left as it is.
+        std::fs::write(&path, b"{ not json").unwrap();
+        {
+            let mut snap = library.0.lock().unwrap();
+            snap.roots = vec![root("fr-2", "/c")];
+            snap.revision = 4;
+        }
+        let _ = g.library_tick();
+        assert_eq!(std::fs::read(&path).unwrap(), b"{ not json");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A library whose next snapshot a test sets by hand.

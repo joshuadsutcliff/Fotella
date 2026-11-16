@@ -466,6 +466,50 @@ impl Gallery {
         ));
     }
 
+    /// Keep `watched_folders` in the settings file equal to the library's
+    /// roots file. The roots file is the one source of truth (it carries each
+    /// root's identity and the add, remove and relocate rules); the settings
+    /// copy is derived from it after every change, so setup reads a list that
+    /// is current. Nothing is written when the library has not been read
+    /// (no roots yet, never seen any), when the settings file does not exist
+    /// (a new profile stays new) or cannot be read (it is never overwritten),
+    /// or when the copy already matches.
+    pub(super) fn mirror_watched_folders(&mut self) {
+        // The setup window keeps the folders it could not add saved, so the
+        // user can retry; it is left alone while it is open.
+        if self.setup.is_some() {
+            return;
+        }
+        let Some(snapshot) = &self.library_snapshot else {
+            return;
+        };
+        // A row with no id is the library's read-failure row, not a root.
+        if snapshot.roots.iter().any(|r| r.id.is_empty()) {
+            return;
+        }
+        let paths = super::watched_folder_paths(snapshot);
+        if self.watched_mirror.as_ref() == Some(&paths) {
+            return;
+        }
+        let seen_roots = self.watched_mirror.as_ref().is_some_and(|p| !p.is_empty());
+        if paths.is_empty() && !seen_roots {
+            return;
+        }
+        let Some(path) = self.setup_settings_path().filter(|p| p.exists()) else {
+            return;
+        };
+        let Ok(mut settings) = Settings::try_load(&path) else {
+            return;
+        };
+        if settings.watched_folders != paths {
+            settings.watched_folders = paths.clone();
+            if settings.save(&path).is_err() {
+                return;
+            }
+        }
+        self.watched_mirror = Some(paths);
+    }
+
     fn setup_settings_path(&self) -> Option<PathBuf> {
         self.config
             .performance
