@@ -520,7 +520,9 @@ fn apply_in_place(
             Op::ColorTemperature(amount) => {
                 pixel::color_temperature_with(buf, amount, stack.parity());
             }
-            Op::NeutralBalance(balance) => pixel::neutral_balance(buf, balance),
+            Op::NeutralBalance(balance) => {
+                pixel::neutral_balance_with(buf, balance, stack.parity());
+            }
             Op::Sharpen(amount) => pixel::sharpen(buf, w, h, amount),
             Op::FilteredBw(f) => pixel::filtered_bw(buf, f.color(), f.amount()),
             Op::FocalBw(f) => {
@@ -1540,6 +1542,9 @@ fn apply_float_op(
             tone::color_temperature_parity(&mut image, *amount)?;
         }
         Op::ColorTemperature(amount) => tone::color_temperature(&mut image, *amount)?,
+        Op::NeutralBalance(balance) if parity => {
+            tone::neutral_balance_parity(&mut image, *balance)?;
+        }
         Op::NeutralBalance(balance) => tone::neutral_balance(&mut image, *balance)?,
         Op::Saturation(mult) => tone::saturation(&mut image, *mult)?,
         Op::Sharpen(amount) => effects::sharpen(&mut image, *amount)?,
@@ -2503,6 +2508,11 @@ pub(crate) fn render_tiled_recorded(
             Op::ColorTemperature(amount) => {
                 apply_pixel_local_tiled(&mut image, governor, |sub| {
                     tone::color_temperature(sub, *amount)
+                })?;
+            }
+            Op::NeutralBalance(balance) if parity => {
+                apply_pixel_local_tiled(&mut image, governor, |sub| {
+                    tone::neutral_balance_parity(sub, *balance)
                 })?;
             }
             Op::NeutralBalance(balance) => {

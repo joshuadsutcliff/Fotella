@@ -172,7 +172,8 @@ impl Gallery {
             let tidy = Levels::new(r(l.black()), r(l.white())).unwrap_or(l);
             Op::Levels(tidy)
         });
-        let balance = fotella_edit::auto_color(&px).map(|b| {
+        let parity = self.lightbox.as_ref().is_some_and(|lb| lb.tile_parity());
+        let balance = fotella_edit::auto_color_with(&px, parity).map(|b| {
             Op::NeutralBalance(NeutralBalance {
                 l: r(b.l),
                 m: r(b.m),

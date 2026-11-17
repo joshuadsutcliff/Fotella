@@ -11,7 +11,9 @@
 //! happen to reproduce the input. The one exception to the alpha rule is
 //! [`composite_text`], which draws over the image and may raise alpha.
 
-/// Bradford LMS gains for a neutral-colour correction.
+/// Gains for a neutral-colour correction. In render versions 1 to 3 they are
+/// Bradford LMS gains on linear light; in the Picasa-parity versions 4 and 5
+/// they are Picasa's cone gains (`neutral_balance_with`, [`auto_color`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NeutralBalance {
     /// Long-cone gain.
@@ -2104,129 +2106,263 @@ pub fn auto_levels(rgba: &[u8]) -> Option<(f32, f32)> {
     Some((black, white))
 }
 
-/// Auto colour pixels with linear luminance below this are excluded from the
-/// illuminant estimate: near-black pixels carry mostly noise and bias the colour.
-pub const AUTO_COLOR_MIN_LUMINANCE: f32 = 0.01;
-/// Auto colour excludes a pixel when any channel byte is at or above this:
-/// clipped highlights have lost their true colour.
-pub const AUTO_COLOR_CLIP_BYTE: u8 = 250;
-/// Auto colour clamps each Bradford gain to `[1/AUTO_COLOR_MAX_GAIN, AUTO_COLOR_MAX_GAIN]`
-/// (0.5..2.0), tighter than the stored op's validator range of 0.25..4.0.
-pub const AUTO_COLOR_MAX_GAIN: f32 = 2.0;
-/// Auto colour returns `None` when every gain is within this of 1.0, so it
-/// never stores an invisible nudge.
-pub const AUTO_COLOR_DEAD_BAND: f32 = 0.02;
-/// Auto colour estimates the illuminant from the brightest usable pixels: the
-/// top tenth by luminance (ties at the threshold code included).
-pub const AUTO_COLOR_HIGHLIGHT_FRACTION: f64 = 0.10;
-/// Auto colour applies this power of the full Bradford gains (a partial
-/// adaptation): 0.5 corrects half of the highlight cast in log terms.
-pub const AUTO_COLOR_STRENGTH: f32 = 0.5;
+/// Picasa 3's cone-to-RGB matrix, rows `(l, m, s)` to `(r, g, b)`: the nine
+/// floats at Picasa3.exe `0xcf47b0..=0xcf47d0` (stored last element first),
+/// read by the colour stage at `0x90eda0`. Its inverse is the RGB-to-cone
+/// matrix (the stage inverts it in place with `0xa4a140`).
+const PICASA_CONE_TO_RGB: [[f32; 3]; 3] = [
+    [1.9044, 0.4508, -0.3826],
+    [-0.0532, 1.8018, 0.1995],
+    [0.0491, -0.3057, 1.8576],
+];
 
-/// Whether auto colour may use a pixel for its estimate, and its linear colour.
-fn auto_color_usable(px: &[u8; 4]) -> Option<[f32; 3]> {
-    if px[3] == 0
-        || px[0] >= AUTO_COLOR_CLIP_BYTE
-        || px[1] >= AUTO_COLOR_CLIP_BYTE
-        || px[2] >= AUTO_COLOR_CLIP_BYTE
-    {
-        return None;
-    }
-    let rgb = [
-        srgb_to_linear(px[0]),
-        srgb_to_linear(px[1]),
-        srgb_to_linear(px[2]),
+/// Inverse of [`PICASA_CONE_TO_RGB`] the way Picasa computes it (`0xa4a0a0`,
+/// `0xa4a140`): float adjugate over a float determinant, intermediates at
+/// double precision (the 32-bit Windows x87 default), every stored value a
+/// float.
+fn picasa_rgb_to_cone() -> [[f32; 3]; 3] {
+    let m: Vec<f64> = PICASA_CONE_TO_RGB
+        .iter()
+        .flatten()
+        .map(|&v| f64::from(v))
+        .collect();
+    let adj = [
+        m[8] * m[4] - m[7] * m[5],
+        m[7] * m[2] - m[1] * m[8],
+        m[5] * m[1] - m[4] * m[2],
+        m[5] * m[6] - m[3] * m[8],
+        m[8] * m[0] - m[6] * m[2],
+        m[3] * m[2] - m[5] * m[0],
+        m[7] * m[3] - m[6] * m[4],
+        m[1] * m[6] - m[7] * m[0],
+        m[4] * m[0] - m[3] * m[1],
     ];
-    (luminance(rgb) >= AUTO_COLOR_MIN_LUMINANCE).then_some(rgb)
+    let det = (m[0] * m[4] * m[8] - m[5] * m[0] * m[7] - m[3] * m[1] * m[8]
+        + m[5] * m[1] * m[6]
+        + m[2] * m[3] * m[7]
+        - m[2] * m[4] * m[6]) as f32;
+    let r = (1.0 / f64::from(det)) as f32;
+    let at = |i: usize| (f64::from(adj[i] as f32) * f64::from(r)) as f32;
+    [
+        [at(0), at(1), at(2)],
+        [at(3), at(4), at(5)],
+        [at(6), at(7), at(8)],
+    ]
 }
 
-/// Highlight-based automatic colour: average the linear-light colour of the
-/// brightest usable pixels, treat that mean as the illuminant (a white point),
-/// and return a partial Bradford adaptation that moves it toward neutral, as a
-/// stored [`NeutralBalance`]. Linear-light sRGB through CIE XYZ and Bradford
-/// LMS; the usable-pixel test and the brightness rank use Rec.709 luminance.
-/// Whole-buffer statistic.
-///
-/// Why this estimator: Picasa 3.9's Auto Color (measured offline from its
-/// exports; Fotella round 2, logs-1p0-round2-2026-11-16/34-colour/FINDINGS.md)
-/// is close to a per-channel gain set by the highlights, at partial strength,
-/// with luminance kept. It leaves test1.jpg and a neutral-cast photo nearly
-/// unchanged (dmean under 1 level), although test1 is yellow on average, so a
-/// grey-world mean (the earlier estimator, which pushed test1's blue up by
-/// about 5 levels) is the wrong statistic. On three cast copies of test1 the
-/// fitted gains follow the top 5-25 % brightest pixels at about half strength
-/// in log terms. The stored op stays a Bradford [`NeutralBalance`], so sidecars
-/// written by the earlier estimator render exactly as before.
-///
-/// Pixels with alpha 0, linear luminance below [`AUTO_COLOR_MIN_LUMINANCE`], or
-/// any channel byte at or above [`AUTO_COLOR_CLIP_BYTE`] are ignored. The usable
-/// pixels are ranked by encoded luminance code in a 256-bin histogram; the
-/// threshold is the highest code at which at least
-/// [`AUTO_COLOR_HIGHLIGHT_FRACTION`] of them are at or above it. The full gains
-/// from [`neutral_balance_from_linear`] are raised to [`AUTO_COLOR_STRENGTH`],
-/// then clamped to [`AUTO_COLOR_MAX_GAIN`]. Sums are `f64` in fixed sequential
-/// order, so the result is deterministic. Equal channels give the identity.
-/// `None` when no pixel is usable or every gain is within
-/// [`AUTO_COLOR_DEAD_BAND`] of 1.0.
-pub fn auto_color(rgba: &[u8]) -> Option<NeutralBalance> {
-    let pixels = rgba.as_chunks::<4>().0;
-    let mut hist = [0u64; 256];
-    let mut n = 0u64;
-    for px in pixels {
-        if let Some(rgb) = auto_color_usable(px) {
-            hist[linear_to_srgb(luminance(rgb)) as usize] += 1;
-            n += 1;
+/// Picasa's colour matrix for cone gains `g` (the stored [`NeutralBalance`] of
+/// a version 4 or 5 render): `F = M diag(g) A` with `A` the RGB-to-cone matrix
+/// and `M` the cone-to-RGB matrix, rounded to float as Picasa stores it
+/// (`0x90eda0`). Gains of exactly 1 give the identity up to float rounding.
+pub(crate) fn picasa_balance_matrix(balance: NeutralBalance) -> [[f32; 3]; 3] {
+    let a = picasa_rgb_to_cone();
+    let g = [balance.l, balance.m, balance.s].map(f64::from);
+    let mut f = [[0.0f32; 3]; 3];
+    for (i, row) in f.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            let mut acc = 0.0f64;
+            for (k, gk) in g.iter().enumerate() {
+                acc += f64::from(PICASA_CONE_TO_RGB[i][k]) * (gk * f64::from(a[k][j]));
+            }
+            *v = acc as f32;
         }
+    }
+    f
+}
+
+/// Cone gains that take Picasa's white estimate `white` (`r, g, b` as bytes)
+/// to the grey of the same luma, `g_i = (A grey)_i / (A white)_i` with
+/// `grey = (r * 77 + g * 151 + b * 28) >> 8` (`0x90eda0`, zero channels read as
+/// 1). Each gain is a float, as Picasa stores it.
+fn picasa_cone_gains(white: [u32; 3]) -> NeutralBalance {
+    let [r, g, b] = white.map(|v| v.max(1));
+    let luma = (g * 0x97 + r * 0x4d + b * 0x1c) >> 8;
+    let a = picasa_rgb_to_cone();
+    let dot = |row: [f32; 3], c: [u32; 3]| {
+        (0..3)
+            .map(|k| f64::from(row[k]) * f64::from(c[k]))
+            .sum::<f64>() as f32
+    };
+    let gain = |i: usize| {
+        let grey = dot(a[i], [luma; 3]);
+        let white = dot(a[i], [r, g, b]);
+        (f64::from(grey) / f64::from(white)) as f32
+    };
+    NeutralBalance {
+        l: gain(0),
+        m: gain(1),
+        s: gain(2),
+    }
+}
+
+/// Picasa's white estimate of a photo (`0x90f8f0`): a weighted centroid of the
+/// colour-ratio histogram of its neutral-ish pixels, as `[r, 128, b]` bytes.
+///
+/// A pixel counts when its green is 32 to 224 and every channel is within a
+/// factor of two of green (strict). Its coordinates are
+/// `a = trunc((r - g) * 32 / min(r, g)) + 32` and the same for blue, clamped
+/// to `0..=63`; the 64 x 64 histogram cell `(b, a)` is incremented. Cell
+/// `(i, j)` is then weighted: with `w = (32 - max(|i - 32|, |j - 32|))^3 >> 5`
+/// the cell becomes `(count * w) >> 8`, and is dropped when `w < 1`. The
+/// centroid of the weighted cells, truncated toward zero to a whole cell and clamped to `-32..=32`,
+/// becomes a byte ratio: `(c + 32) * 4` for `c >= 0` and `4096 / (32 - c)` below,
+/// that is `128 * r / g`. Green is fixed at `0x80`. `None` when no pixel counts.
+/// Pixels with alpha 0 are skipped (Picasa has no alpha).
+fn picasa_white_estimate(rgba: &[u8]) -> Option<[u32; 3]> {
+    let mut hist = [[0u64; 64]; 64];
+    let mut n = 0u64;
+    for px in rgba.as_chunks::<4>().0 {
+        if px[3] == 0 {
+            continue;
+        }
+        let (r, g, b) = (i32::from(px[0]), i32::from(px[1]), i32::from(px[2]));
+        if !(0x20..=0xe0).contains(&g) || g >= 2 * r || r >= 2 * g || g >= 2 * b || b >= 2 * g {
+            continue;
+        }
+        let a = ((r - g) * 32 / r.min(g) + 32).clamp(0, 63) as usize;
+        let bb = ((b - g) * 32 / b.min(g) + 32).clamp(0, 63) as usize;
+        hist[bb][a] += 1;
+        n += 1;
     }
     if n == 0 {
         return None;
     }
-    let keep = ((n as f64 * AUTO_COLOR_HIGHLIGHT_FRACTION).ceil() as u64).max(1);
-    let mut cum = 0u64;
-    let mut threshold = 0u8;
-    for code in (0..=255u8).rev() {
-        cum += hist[code as usize];
-        if cum >= keep {
-            threshold = code;
-            break;
+    let (mut total, mut sum_a, mut sum_b) = (0i64, 0i64, 0i64);
+    for (i, row) in hist.iter().enumerate() {
+        for (j, &count) in row.iter().enumerate() {
+            let d = (i as i32 - 32).abs().max((j as i32 - 32).abs());
+            let weight = (32 - d).pow(3) >> 5;
+            if weight < 1 || count == 0 {
+                continue;
+            }
+            // Picasa's unsigned 32-bit product, then a floor shift.
+            let cell = i64::from((count as u32).wrapping_mul(weight as u32) >> 8);
+            total += cell;
+            sum_a += (j as i64 - 32) * cell;
+            sum_b += (i as i64 - 32) * cell;
         }
     }
-    let mut sum = [0.0f64; 3];
-    let mut count = 0u64;
-    for px in pixels {
-        let Some(rgb) = auto_color_usable(px) else {
-            continue;
-        };
-        if linear_to_srgb(luminance(rgb)) < threshold {
-            continue;
-        }
-        for c in 0..3 {
-            sum[c] += rgb[c] as f64;
-        }
-        count += 1;
-    }
-    let mean = [
-        (sum[0] / count as f64) as f32,
-        (sum[1] / count as f64) as f32,
-        (sum[2] / count as f64) as f32,
-    ];
-    let raw = neutral_balance_from_linear(mean);
-    let adapt = |g: f32| {
-        g.powf(AUTO_COLOR_STRENGTH)
-            .clamp(1.0 / AUTO_COLOR_MAX_GAIN, AUTO_COLOR_MAX_GAIN)
-    };
-    let balance = NeutralBalance {
-        l: adapt(raw.l),
-        m: adapt(raw.m),
-        s: adapt(raw.s),
-    };
-    if [balance.l, balance.m, balance.s]
-        .iter()
-        .all(|g| (g - 1.0).abs() <= AUTO_COLOR_DEAD_BAND)
-    {
+    if total <= 0 {
         return None;
     }
-    Some(balance)
+    let ratio = |sum: i64| -> u32 {
+        // Truncating division, as Picasa's `idiv`.
+        let c = (sum / total).clamp(-32, 32) as i32;
+        let v = if c < 0 { 4096 / (32 - c) } else { (c + 32) * 4 };
+        v.clamp(0, 255) as u32
+    };
+    Some([ratio(sum_a), 0x80, ratio(sum_b)])
+}
+
+/// Picasa 3's Auto Color, re-derived from Picasa3.exe (the `autocolor` filter
+/// table entry at `0xcd06c8`: wrapper `0x8f82a0`, estimate `0x90f8f0`, apply
+/// `0x90eda0`), as a stored [`NeutralBalance`].
+///
+/// [`picasa_white_estimate`] finds the photo's white as a bounded
+/// colour-ratio centroid over its neutral-ish pixels; the gains are the cone
+/// gains that take that white to the grey of equal luma
+/// ([`picasa_cone_gains`]). Render versions 4 and 5 apply them as Picasa does,
+/// `M diag(g) A` on the sRGB-encoded channels (`neutral_balance_with`).
+/// There is no strength factor and no dead band: Picasa corrects a 3 % cast
+/// as it corrects a 30 % one, and the white ratio is clamped to 0.5..2. The
+/// white is a whole-buffer statistic, so a small [`analysis_sample`] gives it
+/// to within one cell of the full photo. `None` when no pixel counts or the
+/// estimate is exactly neutral (`128, 128, 128`), where Picasa's own matrix is
+/// the identity.
+pub fn auto_color(rgba: &[u8]) -> Option<NeutralBalance> {
+    auto_color_with(rgba, true)
+}
+
+/// [`auto_color`] for the kernel the stack renders with: with `parity` (render
+/// versions 4 and 5) the cone gains of Picasa's white estimate; otherwise the
+/// full Bradford gains that neutralise that same white
+/// ([`neutral_balance_from_sample`]), which is what versions 1 to 3 can render.
+/// Picasa's own matrix is the identity at a neutral white up to one level of
+/// truncation (its R and B diagonals are 65535/65536); `None` there is a
+/// deliberate deviation of at most one level.
+pub fn auto_color_with(rgba: &[u8], parity: bool) -> Option<NeutralBalance> {
+    let white = picasa_white_estimate(rgba)?;
+    if white == [0x80; 3] {
+        return None;
+    }
+    Some(if parity {
+        picasa_cone_gains(white)
+    } else {
+        neutral_balance_from_sample(white.map(|v| v as u8))
+    })
+}
+
+/// The balance Picasa's neutral colour picker stores for a picked sRGB
+/// `sample` (render versions 4 and 5): the picked colour goes straight into
+/// the colour stage `0x90eda0` as the white (the `finetune` filters 0x8f7cf0 and
+/// 0x8f7ee0 pass their stored colour to it), so the gains are
+/// [`picasa_cone_gains`] of the sample, clamped to the stored range
+/// `[0.25, 4.0]`. A black or grey sample is the identity.
+pub fn picasa_neutral_balance_from_sample(sample: [u8; 3]) -> NeutralBalance {
+    let g = picasa_cone_gains(sample.map(u32::from));
+    let fix = |v: f32| {
+        if v.is_finite() {
+            v.clamp(0.25, 4.0)
+        } else {
+            1.0
+        }
+    };
+    let b = NeutralBalance {
+        l: fix(g.l),
+        m: fix(g.m),
+        s: fix(g.s),
+    };
+    if sample[0] == sample[1] && sample[1] == sample[2] {
+        NeutralBalance::IDENTITY
+    } else {
+        b
+    }
+}
+
+/// [`picasa_balance_matrix`] in Picasa's 16.16 fixed point: each entry is
+/// `trunc(F * 65536)` (`0xc29990`, a truncating float to integer conversion).
+pub(crate) fn picasa_balance_fixed(balance: NeutralBalance) -> [[i64; 3]; 3] {
+    picasa_balance_matrix(balance).map(|row| row.map(|v| (f64::from(v) * 65536.0) as i64))
+}
+
+/// One pixel through Picasa's fixed-point colour matrix (`0x90eda0`): each
+/// output is `(row . rgb) >> 16`, a floor shift, clamped to `0..=255`.
+pub(crate) fn picasa_balance_px(f: &[[i64; 3]; 3], px: [u8; 3]) -> [u8; 3] {
+    let c = px.map(i64::from);
+    let mut out = [0u8; 3];
+    for (o, row) in out.iter_mut().zip(f) {
+        *o = ((row[0] * c[0] + row[1] * c[1] + row[2] * c[2]) >> 16).clamp(0, 255) as u8;
+    }
+    out
+}
+
+/// [`neutral_balance`], or with `parity` Picasa's colour kernel (render
+/// version 4): the gains are cone gains and the matrix of
+/// [`picasa_balance_matrix`] is applied to the encoded bytes the way Picasa
+/// does ([`picasa_balance_px`]). Alpha is unchanged. Identity gains are an
+/// exact no-op.
+pub fn neutral_balance_with(buf: &mut [u8], balance: NeutralBalance, parity: bool) {
+    if !parity {
+        return neutral_balance(buf, balance);
+    }
+    if balance.is_identity() {
+        return;
+    }
+    let f = picasa_balance_fixed(balance);
+    for px in buf.as_chunks_mut::<4>().0 {
+        let out = picasa_balance_px(&f, [px[0], px[1], px[2]]);
+        px[..3].copy_from_slice(&out);
+    }
+}
+
+/// Per-pixel Picasa colour kernel on linear RGB for the float path (render
+/// version 5). Picasa works on bytes, so the linear value is encoded and
+/// rounded to its 8-bit code, put through [`picasa_balance_px`] (the same
+/// arithmetic as [`neutral_balance_with`], so versions 4 and 5 agree), and the
+/// result decoded again.
+pub(crate) fn neutral_balance_parity_rgb(rgb: [f32; 3], f: &[[i64; 3]; 3]) -> [f32; 3] {
+    let code = rgb.map(|c| (encode_unit(c.clamp(0.0, 1.0)) * 255.0).round() as u8);
+    picasa_balance_px(f, code).map(|v| decode_unit(f32::from(v) / 255.0))
 }
 
 /// Maximum number of red-eye regions in one operation.
@@ -3963,41 +4099,144 @@ pub fn comic_book(buf: &mut [u8], width: u32, height: u32, amount: f32) {
 mod tests {
     use super::*;
 
-    fn auto_color_image(dark: [u8; 3], bright: [u8; 3]) -> Vec<u8> {
-        // 85 dark pixels and 15 bright ones: the bright 15 % hold the top tenth.
-        let mut px = Vec::new();
-        for i in 0..100 {
-            let c = if i < 85 { dark } else { bright };
-            px.extend([c[0], c[1], c[2], 255]);
-        }
-        px
+    fn flat_rgba(c: [u8; 3], count: usize) -> Vec<u8> {
+        (0..count).flat_map(|_| [c[0], c[1], c[2], 255]).collect()
     }
 
     #[test]
-    fn auto_color_reads_the_highlights_not_the_whole_frame_mean() {
-        // A strongly yellow majority under neutral highlights: Picasa leaves
-        // such a photo (test1.jpg) nearly unchanged, so no balance is stored,
-        // although a grey-world mean would push blue up hard.
-        let px = auto_color_image([120, 100, 40], [200, 200, 200]);
-        assert_eq!(auto_color(&px), None);
-        // The same majority under bluish highlights is corrected toward warm.
-        let px = auto_color_image([120, 100, 40], [180, 200, 230]);
-        let b = auto_color(&px).expect("bluish highlights are corrected");
-        assert!(b.s < 1.0 && b.l > 1.0, "{b:?}");
+    fn picasa_white_estimate_is_a_truncated_ratio_centroid_with_green_fixed() {
+        // (140, 128, 117): a = 12*32/128 + 32 = 35, b = trunc(-11*32/117) + 32 = 29,
+        // so the centroid is (+3, -3) cells: red 35 * 4 = 140, blue 4096 / 35 = 117.
+        let px = flat_rgba([140, 128, 117], 400);
+        assert_eq!(picasa_white_estimate(&px), Some([140, 128, 117]));
+        // A mirrored cast: red (c = -3) 4096 / 35 = 117, blue (c = +3) 140.
+        let px = flat_rgba([117, 128, 140], 400);
+        assert_eq!(picasa_white_estimate(&px), Some([117, 128, 140]));
+        // Less than one cell off neutral truncates to neutral.
+        let px = flat_rgba([129, 128, 128], 400);
+        assert_eq!(picasa_white_estimate(&px), Some([128, 128, 128]));
     }
 
     #[test]
-    fn auto_color_applies_half_strength_of_the_full_highlight_gains() {
-        let bright = [180u8, 200, 230];
-        let px = auto_color_image([120, 100, 40], bright);
-        let full = neutral_balance_from_sample(bright);
+    fn picasa_white_estimate_counts_only_neutral_ish_opaque_pixels() {
+        // Green outside 32..=224, a channel at twice green or more, and alpha 0
+        // are all skipped; with nothing left there is no estimate.
+        let mut px = flat_rgba([30, 31, 29], 50);
+        px.extend(flat_rgba([230, 225, 220], 50));
+        px.extend(flat_rgba([200, 100, 120], 50));
+        px.extend(flat_rgba([120, 100, 200], 50));
+        px.extend((0..50).flat_map(|_| [140u8, 128, 117, 0]));
+        assert_eq!(picasa_white_estimate(&px), None);
+        // Counted pixels around them decide alone.
+        px.extend(flat_rgba([140, 128, 117], 400));
+        assert_eq!(picasa_white_estimate(&px), Some([140, 128, 117]));
+        // A cast beyond the weight window (ratio 1.95: cell 62, weight 0) is not seen.
+        assert_eq!(picasa_white_estimate(&flat_rgba([250, 128, 65], 400)), None);
+    }
+
+    #[test]
+    fn auto_color_is_none_for_a_neutral_photo_and_no_dead_band_otherwise() {
+        assert_eq!(auto_color(&flat_rgba([90, 90, 90], 100)), None);
+        assert_eq!(auto_color(&[]), None);
+        // Picasa corrects a small cast as it corrects a large one: one
+        // cell (3 %) is already a stored balance.
+        let b = auto_color(&flat_rgba([132, 128, 128], 400)).expect("a one-cell cast is corrected");
+        assert!(b.l < 1.0 && b.s > 1.0, "{b:?}");
+    }
+
+    #[test]
+    fn auto_color_gains_take_the_white_to_the_grey_of_equal_luma() {
+        // The gains are (A grey) / (A white) in Picasa's cone space, so the
+        // fixed-point matrix maps the white estimate itself onto its luma
+        // (140 * 77 + 128 * 151 + 117 * 28) >> 8 = 130, within one level.
+        let px = flat_rgba([140, 128, 117], 400);
         let b = auto_color(&px).unwrap();
-        for (half, full) in [(b.l, full.l), (b.m, full.m), (b.s, full.s)] {
-            assert!((half - full.sqrt()).abs() < 1e-6, "{half} vs sqrt({full})");
+        assert!(b.l < 1.0 && b.s > 1.0, "{b:?}");
+        let mut out = px.clone();
+        neutral_balance_with(&mut out, b, true);
+        for c in 0..3 {
+            assert!((i32::from(out[c]) - 130).abs() <= 1, "{:?}", &out[..4]);
         }
-        // Equal channels everywhere: no balance, so an R=G=B photo is untouched.
-        let grey = auto_color_image([90, 90, 90], [210, 210, 210]);
-        assert_eq!(auto_color(&grey), None);
+        assert_eq!(out[3], 255);
+    }
+
+    #[test]
+    fn picasa_picker_takes_the_picked_colour_to_its_luma_and_greys_to_identity() {
+        // Picasa's picker feeds the picked colour to the colour stage as the
+        // white: (200, 150, 100) lands on its luma, (150 * 151 + 200 * 77 +
+        // 100 * 28) >> 8 = 159.
+        let b = picasa_neutral_balance_from_sample([200, 150, 100]);
+        assert!(b.l < 1.0 && b.s > 1.0, "{b:?}");
+        let mut px = [200u8, 150, 100, 255];
+        neutral_balance_with(&mut px, b, true);
+        for c in 0..3 {
+            assert!((i32::from(px[c]) - 159).abs() <= 1, "{px:?}");
+        }
+        assert_eq!(
+            picasa_neutral_balance_from_sample([90, 90, 90]),
+            NeutralBalance::IDENTITY
+        );
+        let extreme = picasa_neutral_balance_from_sample([255, 0, 0]);
+        assert!([extreme.l, extreme.m, extreme.s]
+            .iter()
+            .all(|g| (0.25..=4.0).contains(g)));
+    }
+
+    #[test]
+    fn auto_color_below_parity_stores_the_bradford_gains_of_the_same_white() {
+        let px = flat_rgba([140, 128, 117], 400);
+        let b = auto_color_with(&px, false).unwrap();
+        assert_eq!(b, neutral_balance_from_sample([140, 128, 117]));
+        assert_eq!(auto_color_with(&px, true), auto_color(&px));
+    }
+
+    #[test]
+    fn picasa_balance_matrix_is_near_identity_for_unit_gains_and_a_no_op_for_identity() {
+        let f = picasa_balance_matrix(NeutralBalance::IDENTITY);
+        for (i, row) in f.iter().enumerate() {
+            for (j, v) in row.iter().enumerate() {
+                let want = if i == j { 1.0 } else { 0.0 };
+                assert!((v - want).abs() < 1e-5, "f[{i}][{j}] = {v}");
+            }
+        }
+        let src: Vec<u8> = (0..=255u8).flat_map(|v| [v, 255 - v, v / 2, 200]).collect();
+        let mut out = src.clone();
+        neutral_balance_with(&mut out, NeutralBalance::IDENTITY, true);
+        assert_eq!(out, src);
+    }
+
+    #[test]
+    fn neutral_balance_with_keeps_the_bradford_kernel_below_parity() {
+        let b = NeutralBalance {
+            l: 0.95,
+            m: 1.02,
+            s: 1.1,
+        };
+        let src: Vec<u8> = (0..=255u8).flat_map(|v| [v, 255 - v, v / 2, 200]).collect();
+        let mut old = src.clone();
+        neutral_balance(&mut old, b);
+        let mut with = src.clone();
+        neutral_balance_with(&mut with, b, false);
+        assert_eq!(with, old);
+        let mut parity = src.clone();
+        neutral_balance_with(&mut parity, b, true);
+        assert_ne!(parity, old);
+        assert!(parity.chunks(4).all(|p| p[3] == 200));
+    }
+
+    #[test]
+    fn picasa_cone_matrix_inverse_matches_the_float_inverse() {
+        let a = picasa_rgb_to_cone();
+        for i in 0..3 {
+            for j in 0..3 {
+                let mut acc = 0.0f64;
+                for k in 0..3 {
+                    acc += f64::from(PICASA_CONE_TO_RGB[i][k]) * f64::from(a[k][j]);
+                }
+                let want = if i == j { 1.0 } else { 0.0 };
+                assert!((acc - want).abs() < 1e-5, "M A [{i}][{j}] = {acc}");
+            }
+        }
     }
 
     #[test]

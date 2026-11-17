@@ -39,11 +39,25 @@ pub fn neutral_balance_from_sample(sample: [u8; 3]) -> NeutralBalance {
     fotella_image::neutral_balance_from_sample(sample)
 }
 
-/// Analyse RGBA8 pixels and return the highlight-based Bradford balance for Auto
-/// Colour, or `None` when the photo is already neutral. Stored as
-/// [`Op::NeutralBalance`]; see [`fotella_image::auto_color`].
+/// Picasa's Auto Color (see [`fotella_image::auto_color`]): analyse RGBA8
+/// pixels and return the balance for a parity (render version 4 or 5) stack,
+/// or `None` when Picasa's white estimate is neutral. Stored as
+/// [`Op::NeutralBalance`].
 pub fn auto_color(rgba: &[u8]) -> Option<NeutralBalance> {
     fotella_image::auto_color(rgba)
+}
+
+/// [`auto_color`] for a stack that renders with the parity kernels (`parity`)
+/// or the version 1 to 3 Bradford kernel; see [`fotella_image::auto_color_with`].
+pub fn auto_color_with(rgba: &[u8], parity: bool) -> Option<NeutralBalance> {
+    fotella_image::auto_color_with(rgba, parity)
+}
+
+/// The balance Picasa's neutral colour picker stores for a picked sample on a
+/// parity (render version 4 or 5) stack; see
+/// [`fotella_image::picasa_neutral_balance_from_sample`].
+pub fn picasa_neutral_balance_from_sample(sample: [u8; 3]) -> NeutralBalance {
+    fotella_image::picasa_neutral_balance_from_sample(sample)
 }
 
 /// Automatic red-eye for one photo's pixels: run the heuristic

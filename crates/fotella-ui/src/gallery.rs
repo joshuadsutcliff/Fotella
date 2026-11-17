@@ -1198,6 +1198,17 @@ impl Harness {
         let _ = self.g.update(Message::Commit);
     }
 
+    /// Store `balance` as the neutral balance through the ordinary edit route (what
+    /// the colour picker and Auto Color do once they have their gains).
+    pub fn set_neutral_balance(&mut self, balance: fotella_edit::NeutralBalance) {
+        let _ = self.g.edit_now(Op::NeutralBalance(balance));
+    }
+
+    /// Press the Auto Color button.
+    pub fn press_auto_color(&mut self) {
+        let _ = self.g.update(Message::AutoColor);
+    }
+
     /// Drag the Straighten slider to `degrees` and release it.
     pub fn set_straighten(&mut self, degrees: f32) {
         let _ = self.g.update(Message::Slide(OpKind::Straighten, degrees));
@@ -8567,7 +8578,13 @@ impl Gallery {
         } else {
             sample_under(&stack, &base, x, y, source_id)
         };
-        let b = fotella_edit::neutral_balance_from_sample(rgb);
+        // A parity record (version 4 or 5) renders Picasa's cone gains, which
+        // is what Picasa's own picker stores; older records keep Bradford.
+        let b = if stack.parity() {
+            fotella_edit::picasa_neutral_balance_from_sample(rgb)
+        } else {
+            fotella_edit::neutral_balance_from_sample(rgb)
+        };
         // Four decimals keep the sidecar tidy and stay within the gains' bounds.
         let r = |g: f32| (g * 1e4).round() / 1e4;
         let balance = NeutralBalance {
@@ -8727,7 +8744,10 @@ impl Gallery {
         {
             return Task::none();
         }
-        let balance = self.kept_pixels().map(|px| fotella_edit::auto_color(&px));
+        let parity = self.lightbox.as_ref().is_some_and(|lb| lb.tile_parity());
+        let balance = self
+            .kept_pixels()
+            .map(|px| fotella_edit::auto_color_with(&px, parity));
         let Some(balance) = balance else {
             return Task::none();
         };

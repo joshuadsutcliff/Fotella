@@ -283,6 +283,27 @@ pub fn neutral_balance(
     Ok(())
 }
 
+/// Neutral balance with Picasa parity (render version 5): the gains are
+/// Picasa's cone gains and the colour matrix `M diag(g) A` of
+/// `ops::picasa_balance_matrix` is applied to the 8-bit sRGB codes in fixed
+/// point, as Picasa does (`ops::neutral_balance_parity_rgb`). Identity gains are an exact no-op; a
+/// non-finite gain returns [`LinearImageError::NonFiniteParameter`] named `l`,
+/// `m` or `s`. [`neutral_balance`] stays the kernel for versions 2 and 3.
+pub fn neutral_balance_parity(
+    image: &mut LinearImage,
+    balance: NeutralBalance,
+) -> Result<(), LinearImageError> {
+    check_finite("l", balance.l)?;
+    check_finite("m", balance.m)?;
+    check_finite("s", balance.s)?;
+    if balance.is_identity() {
+        return Ok(());
+    }
+    let f = ops::picasa_balance_fixed(balance);
+    map_rgb(image, |rgb| ops::neutral_balance_parity_rgb(rgb, &f));
+    Ok(())
+}
+
 /// Saturation about Rec.709 luminance in linear light:
 /// `c' = Y + (c - Y) * mult` per channel, unclamped.
 ///
@@ -721,5 +742,38 @@ mod tests {
             s: 0.8,
         };
         cross_check(|b| ops::neutral_balance(b, nb), |i| neutral_balance(i, nb));
+    }
+
+    #[test]
+    fn neutral_balance_parity_float_agrees_with_the_byte_kernel() {
+        // The float kernel quantises to the 8-bit codes Picasa works on, so it
+        // is the byte kernel exactly (render versions 4 and 5 agree).
+        for nb in [
+            NeutralBalance {
+                l: 0.9622,
+                m: 0.999,
+                s: 1.0668,
+            },
+            NeutralBalance {
+                l: 1.0887,
+                m: 0.9867,
+                s: 0.8721,
+            },
+        ] {
+            cross_check(
+                |b| ops::neutral_balance_with(b, nb, true),
+                |i| neutral_balance_parity(i, nb),
+            );
+        }
+        let mut img = LinearImage::from_srgb8(16, 16, &pattern()).unwrap();
+        let before = img.to_srgb8();
+        neutral_balance_parity(&mut img, NeutralBalance::IDENTITY).unwrap();
+        assert_eq!(img.to_srgb8(), before);
+        let bad = NeutralBalance {
+            l: f32::NAN,
+            m: 1.0,
+            s: 1.0,
+        };
+        assert!(neutral_balance_parity(&mut img, bad).is_err());
     }
 }

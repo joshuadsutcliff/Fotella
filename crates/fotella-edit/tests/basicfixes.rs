@@ -274,47 +274,22 @@ fn auto_color_is_none_on_a_neutral_image() {
 }
 
 #[test]
-fn auto_color_corrects_half_of_a_blue_cast_measured_in_the_highlights() {
-    // Picasa-measured behaviour (round 2): Auto Colour reads the brightest
-    // tenth of the pixels and corrects about half of their cast in log terms,
-    // so it is a partial correction, not a full neutralisation. Here the
-    // brightest patch (grey 190) carries a linear cast of R 0.8, B 1.25 against
-    // G. After the stored balance, ln(R/G) and ln(B/G) of that patch, in linear
-    // light, must be 0.4 to 0.6 of what they were (half, plus a margin for the
-    // Bradford cross terms and 8-bit rounding).
-    let src = cast_patches([0.8, 1.0, 1.25], &[70, 100, 130, 160, 190]);
-    let balance = auto_color(&src).expect("a blue cast must be corrected");
+fn auto_color_takes_a_uniform_cast_to_its_own_grey_under_picasa_parity() {
+    // Picasa 3's Auto Color (Picasa3.exe 0x90f8f0 / 0x90eda0): the white
+    // estimate of a flat (140, 128, 117) photo is that colour, and the stored
+    // gains map it onto its luma, (140 * 77 + 128 * 151 + 117 * 28) >> 8 = 130.
+    let src = flat([140, 128, 117, 255], 500);
+    let balance = auto_color(&src).expect("a cast must be corrected");
     for g in [balance.l, balance.m, balance.s] {
         assert!((0.5..=2.0).contains(&g), "gain {g}");
     }
-    let (_, _, out) = apply(&set(Op::NeutralBalance(balance)), 50, 10, &src, 0);
-    let lin = |v: u8| {
-        let e = v as f64 / 255.0;
-        if e <= 0.040_45 {
-            e / 12.92
-        } else {
-            ((e + 0.055) / 1.055).powf(2.4)
+    let stack = set(Op::NeutralBalance(balance)).with_parity(true);
+    let (_, _, out) = apply(&stack, 50, 10, &src, 0);
+    for p in out.chunks(4) {
+        for c in 0..3 {
+            assert!((i32::from(p[c]) - 130).abs() <= 1, "{p:?}");
         }
-    };
-    // The last 100 pixels are the grey-190 patch.
-    let log_ratios = |px: &[u8]| {
-        let mut m = [0f64; 3];
-        for p in px[px.len() - 400..].chunks(4) {
-            for c in 0..3 {
-                m[c] += lin(p[c]);
-            }
-        }
-        [(m[0] / m[1]).ln(), (m[2] / m[1]).ln()]
-    };
-    let (before, after) = (log_ratios(&src), log_ratios(&out));
-    for i in 0..2 {
-        let kept = after[i] / before[i];
-        assert!(
-            (0.4..=0.6).contains(&kept),
-            "channel {i}: log ratio {} -> {} keeps {kept}",
-            before[i],
-            after[i]
-        );
+        assert_eq!(p[3], 255);
     }
 }
 
@@ -339,23 +314,24 @@ fn a_balance_stored_by_the_earlier_grey_world_estimator_renders_as_before() {
 }
 
 #[test]
-fn auto_color_clamps_gains_on_an_extreme_cast() {
-    let src = cast_patches([0.0, 0.05, 1.0], &[150, 170, 190, 210]);
-    let balance = auto_color(&src).expect("an extreme cast is still corrected");
+fn auto_color_leaves_a_cast_beyond_picasas_window_and_bounds_the_rest() {
+    // Ratios near 2 fall outside the weighted histogram window: Picasa sees no
+    // white and changes nothing.
+    assert!(auto_color(&flat([250, 128, 65, 255], 400)).is_none());
+    // A strong cast inside the window gives gains inside the validator range.
+    let balance = auto_color(&flat([220, 128, 80, 255], 400)).expect("a strong cast is corrected");
     let gains = [balance.l, balance.m, balance.s];
     assert!(gains.iter().all(|g| (0.5..=2.0).contains(g)), "{gains:?}");
-    assert!(
-        gains.iter().any(|g| *g == 0.5 || *g == 2.0),
-        "expected a clamped gain in {gains:?}"
-    );
     assert!(Op::NeutralBalance(balance).validate().is_ok());
 }
 
 #[test]
 fn auto_color_is_deterministic_and_survives_a_sidecar_reload() {
-    let src = cast_patches([1.2, 1.0, 0.8], &[70, 100, 130, 160, 190]);
+    let src = flat([117, 128, 140, 255], 500);
     let first = auto_color(&src).unwrap();
     assert_eq!(first, auto_color(&src).unwrap());
+    // The legacy (non-parity) sidecar writer keeps the gains; the parity
+    // record and its kernel are pinned in picasa_parity_v4.rs.
     let stack = set(Op::NeutralBalance(first));
     let (_, _, a) = apply(&stack, 50, 10, &src, 4);
     let (_, _, b) = apply(&stack, 50, 10, &src, 4);
@@ -387,8 +363,8 @@ fn auto_color_balance_rejects_bad_gains_and_bands_like_apply() {
         assert!(Op::parse(OpKind::NeutralBalance, text).is_err(), "{text}");
     }
 
-    let src = cast_patches([0.8, 1.0, 1.25], &[70, 100, 130, 160, 190]);
-    let stack = set(Op::NeutralBalance(auto_color(&src).unwrap()));
+    let src = flat([140, 128, 117, 255], 500);
+    let stack = set(Op::NeutralBalance(auto_color(&src).unwrap())).with_parity(true);
     let (_, _, expected) = apply(&stack, 50, 10, &src, 1);
     assert_ne!(expected, src);
     banded_matches(&stack, 50, 10, &src, &expected);

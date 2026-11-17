@@ -548,6 +548,46 @@ fn tint_v1_v2_v3_output_is_unchanged() {
     assert_ne!(v3, render_fixture(RenderVersion::V5, &[tint_op()]));
 }
 
+/// Picasa 3's Auto Color matrix (Picasa3.exe 0x90eda0) renders only in the
+/// parity versions: v4 (bytes) and v5 (float) give the same bytes, and v1 to v3
+/// keep the Bradford kernel.
+#[test]
+fn neutral_balance_renders_picasa_cone_gains_in_v4_and_v5_only() {
+    use fotella_edit::NeutralBalance;
+    // Gains the estimator stores for a white of (110, 128, 148).
+    let op = Op::NeutralBalance(NeutralBalance {
+        l: 1.0887,
+        m: 0.9867,
+        s: 0.8721,
+    });
+    let src = load_fixture();
+    let v1 = render_fixture(RenderVersion::V1, &[op.clone()]);
+    let mut want = src.clone();
+    fotella_image::neutral_balance(
+        &mut want,
+        NeutralBalance {
+            l: 1.0887,
+            m: 0.9867,
+            s: 0.8721,
+        },
+    );
+    assert_eq!(v1, want, "v1 is the unchanged Bradford byte kernel");
+    let v4 = render_fixture(RenderVersion::V4, &[op.clone()]);
+    let v5 = render_fixture(RenderVersion::V5, &[op.clone()]);
+    assert_ne!(v1, v4);
+    let worst = v4
+        .iter()
+        .zip(&v5)
+        .map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs())
+        .max()
+        .unwrap();
+    assert!(worst <= 1, "v4 and v5 agree within one code: {worst}");
+    let v2 = render_fixture(RenderVersion::V2, &[op.clone()]);
+    let v3 = render_fixture(RenderVersion::V3, &[op]);
+    assert_eq!(v2, v3);
+    assert_ne!(v3, v5);
+}
+
 #[test]
 fn tint_parity_zero_amount_is_identity_and_amount_blends() {
     let src = load_fixture();

@@ -85,15 +85,16 @@ pub use looks::{
     blur_look, focal_zoom, local_look, lomo, zoom_reach, BlurLook, LocalLook, ZOOM_MAX,
 };
 pub use ops::{
-    analysis_sample, auto_color, auto_levels, box_blur, color_temperature, comic_book,
-    composite_text, detect_red_eyes, duo_tone, fill_light, film_grain, filtered_bw, focal_bw,
-    frame, glow, graduated_tint, heat_map, highlights, infrared, invert, levels, neon,
-    neutral_balance, neutral_balance_from_linear, neutral_balance_from_sample, outline_coverage,
-    pencil_sketch, pixelate, pixelate_block, posterize, red_eye, retouch_adapt_offset,
-    retouch_patch, retouch_patch_adapted, retouch_ring_width, sepia, shadows, sharpen,
-    sketch_radius, soft_focus, tint, vignette, warmify, Band, FrameKind, FrameLayout, FrameParams,
-    FrameSample, NeutralBalance, TextLayer, CINEMASCOPE_ASPECT, COMIC_LEVELS, FRAME_MIN_SCALE,
-    POLAROID_BOTTOM, RED_EYE_MAX_REGIONS, RETOUCH_MIN_FEATHER, VIGNETTE_DEFAULT_SIZE,
+    analysis_sample, auto_color, auto_color_with, auto_levels, box_blur, color_temperature,
+    comic_book, composite_text, detect_red_eyes, duo_tone, fill_light, film_grain, filtered_bw,
+    focal_bw, frame, glow, graduated_tint, heat_map, highlights, infrared, invert, levels, neon,
+    neutral_balance, neutral_balance_from_linear, neutral_balance_from_sample,
+    neutral_balance_with, outline_coverage, pencil_sketch, picasa_neutral_balance_from_sample,
+    pixelate, pixelate_block, posterize, red_eye, retouch_adapt_offset, retouch_patch,
+    retouch_patch_adapted, retouch_ring_width, sepia, shadows, sharpen, sketch_radius, soft_focus,
+    tint, vignette, warmify, Band, FrameKind, FrameLayout, FrameParams, FrameSample,
+    NeutralBalance, TextLayer, CINEMASCOPE_ASPECT, COMIC_LEVELS, FRAME_MIN_SCALE, POLAROID_BOTTOM,
+    RED_EYE_MAX_REGIONS, RETOUCH_MIN_FEATHER, VIGNETTE_DEFAULT_SIZE,
 };
 pub use raw::{
     develop_as_shot_tiled, develop_tiled, CfaPattern, ColorMatrix, Demosaic, DevelopError,

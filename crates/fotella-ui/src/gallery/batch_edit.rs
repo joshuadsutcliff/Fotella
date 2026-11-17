@@ -266,13 +266,14 @@ fn run_one(cmd: BatchCmd, edits: &dyn EditStore, loader: &dyn Loader, path: &Pat
                 Err(e) => return Outcome::Failed(format!("could not read the photo: {e}")),
             };
             let (_, _, px) = kept_frame(&base, &stack, source_id(), true);
+            let parity = stack.parity();
             drop(base);
             let levels = (cmd != BatchCmd::AutoColor)
                 .then(|| fotella_edit::auto_levels(&px))
                 .flatten()
                 .map(|l| Op::Levels(Levels::new(r4(l.black()), r4(l.white())).unwrap_or(l)));
             let balance = (cmd != BatchCmd::AutoContrast)
-                .then(|| fotella_edit::auto_color(&px))
+                .then(|| fotella_edit::auto_color_with(&px, parity))
                 .flatten()
                 .map(|b| {
                     Op::NeutralBalance(NeutralBalance {

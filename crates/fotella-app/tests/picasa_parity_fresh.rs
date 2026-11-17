@@ -81,6 +81,25 @@ fn a_fresh_tint_edit_is_a_strong_blue_like_picasa_after_a_sidecar_round_trip() {
     picasa_parity::assert_dmean_within(d, PICASA_TINT, 5.0);
 }
 
+#[test]
+fn a_fresh_neutral_balance_renders_picasas_colour_matrix_after_a_sidecar_round_trip() {
+    // The gains Auto Color stores for a white estimate of (110, 128, 148). A
+    // fresh edit lands in a parity (version 4) record, so the sidecar render
+    // is Picasa's matrix, not the Bradford kernel.
+    let b = fotella_edit::NeutralBalance {
+        l: 1.0887,
+        m: 0.9867,
+        s: 0.8721,
+    };
+    let (src, _, out) = fresh_edit_render("balance", |h| h.set_neutral_balance(b));
+    let mut want = src.clone();
+    fotella_image::neutral_balance_with(&mut want, b, true);
+    assert_eq!(out, want);
+    let mut bradford = src;
+    fotella_image::neutral_balance(&mut bradford, b);
+    assert_ne!(out, bradford);
+}
+
 /// Picasa `sepia=1` (one click) on test1.jpg.
 const PICASA_SEPIA: [f64; 3] = [36.9, 24.2, 29.7];
 
