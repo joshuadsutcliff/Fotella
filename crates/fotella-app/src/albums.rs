@@ -121,6 +121,12 @@ impl AlbumBook {
 
     /// Run the read-modify-write `f` under the book's lock.
     fn locked<R>(&self, f: impl FnOnce(&FileGuard) -> Result<R, String>) -> Result<R, String> {
+        // The lock file sits beside the book, so the folder must exist first
+        // (a clean config home has none until the first write).
+        if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("album book {}: {e}", self.path.display()))?;
+        }
         with_file_lock(&self.path, f).map_err(|e| {
             if e.starts_with("album book") {
                 e
@@ -406,6 +412,19 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("fotella-albums.ini");
         (dir, AlbumBook::new(path))
+    }
+
+    #[test]
+    fn create_in_a_config_folder_that_does_not_exist_yet() {
+        let (dir, _) = book_in("fresh");
+        let book = AlbumBook::new(
+            dir.join("config")
+                .join("fotella")
+                .join("fotella-albums.ini"),
+        );
+        let made = book.create("First", "d", &BTreeSet::new()).unwrap();
+        assert_eq!(book.record(&made.token).unwrap(), Some(made));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
