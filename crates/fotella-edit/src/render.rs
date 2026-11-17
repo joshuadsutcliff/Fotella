@@ -495,7 +495,9 @@ fn apply_in_place(
 ) {
     for op in stack.ops() {
         match op {
-            Op::RedEye(r) => pixel::red_eye(buf, w, band, r.strength(), r.regions()),
+            Op::RedEye(r) => {
+                pixel::red_eye_with(buf, w, band, r.strength(), r.regions(), stack.parity())
+            }
             // A patch reads a source disc anywhere in the photo, so like the
             // blurs it must never see a band, and it needs the original frame.
             Op::Retouch(r) => {
@@ -1502,6 +1504,7 @@ fn apply_float_op(
             image = geometry::crop(&image, x as u32, y as u32, w as u32, h as u32)?;
         }
         Op::Straighten(deg) => image = geometry::straighten_with(&image, *deg, parity)?,
+        Op::RedEye(r) if parity => effects::red_eye_parity(&mut image, r.strength(), r.regions())?,
         Op::RedEye(r) => effects::red_eye(&mut image, r.strength(), r.regions())?,
         Op::Retouch(r) => {
             debug_assert_eq!(frame.current_size(), (image.width(), image.height()));
@@ -2410,6 +2413,14 @@ pub(crate) fn render_tiled_recorded(
             Op::Straighten(deg) => {
                 image =
                     fotella_image::tiled::straighten_tiled_with(&image, *deg, parity, governor)?;
+            }
+            Op::RedEye(r) if parity => {
+                fotella_image::tiled::red_eye_parity_tiled(
+                    &mut image,
+                    r.strength(),
+                    r.regions(),
+                    governor,
+                )?;
             }
             Op::RedEye(r) => {
                 fotella_image::tiled::red_eye_tiled(
