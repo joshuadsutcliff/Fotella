@@ -2032,7 +2032,7 @@ pub fn analysis_sample(w: u32, h: u32, rgba: &[u8]) -> (u32, u32, std::borrow::C
     use std::borrow::Cow;
     let (wl, hl) = (w as u64, h as u64);
     // Compared as a pixel count: `w * h * 4` overflows u64 at `u32::MAX` sides.
-    if rgba.len() % 4 != 0
+    if !rgba.len().is_multiple_of(4)
         || wl * hl != (rgba.len() / 4) as u64
         || wl * hl <= ANALYSIS_SAMPLE_PIXELS
     {
@@ -2068,7 +2068,10 @@ pub fn analysis_sample(w: u32, h: u32, rgba: &[u8]) -> (u32, u32, std::borrow::C
 /// [`analysis_sample`], so its scale is `1.0` too.
 pub fn analysis_scale(w: u32, h: u32, rgba_len: usize) -> f64 {
     let (wl, hl) = (u64::from(w), u64::from(h));
-    if rgba_len % 4 != 0 || wl * hl != (rgba_len / 4) as u64 || wl * hl <= ANALYSIS_SAMPLE_PIXELS {
+    if !rgba_len.is_multiple_of(4)
+        || wl * hl != (rgba_len / 4) as u64
+        || wl * hl <= ANALYSIS_SAMPLE_PIXELS
+    {
         return 1.0;
     }
     let k = ((wl * hl) as f64 / ANALYSIS_SAMPLE_PIXELS as f64)
