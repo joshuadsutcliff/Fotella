@@ -750,16 +750,17 @@ fn ramp_input(levels: &[u8]) -> Vec<u8> {
 /// (source: PicasaToolchain dossier-2026-11-11/editeval/retest-2026-11-15/
 /// closeout-refs-2026-11-16/, RESULTS.md and picasa/ramp__*.jpg). Bounds are the
 /// measured fit residual of the shipped kernel plus a margin, frozen. The
-/// cool end (t = -1) has cross-channel coupling a diagonal gain cannot fit, so
-/// its bounds are wide on purpose and say so.
+/// cool side (t <= -0.01) is an encoded affine map since round 2, which fits
+/// Picasa's cross-channel coupling; its rows were tightened from (6.0, 10.5,
+/// 50.0) at t = -1 to the measured residual plus a margin.
 ///
 /// Per row: condition, op, max |per-channel mean error| over the grey ramp, max
 /// |per-channel mean error| in each of 8 bands of 32 levels, max |error| of any
 /// patch channel.
 const RAMP_BOUNDS: [(&str, f32, f64, f64, f64); 10] = [
-    ("ct-1.00", -1.0, 6.0, 10.5, 50.0),
-    ("ct-0.50", -0.5, 3.5, 5.5, 9.5),
-    ("ct-0.25", -0.25, 2.5, 3.5, 7.5),
+    ("ct-1.00", -1.0, 1.0, 3.5, 6.5),
+    ("ct-0.50", -0.5, 1.0, 2.5, 4.5),
+    ("ct-0.25", -0.25, 1.0, 2.0, 2.5),
     ("ct+0.01", 0.01, 1.5, 2.5, 4.5),
     ("ct+0.25", 0.25, 1.5, 2.5, 4.5),
     ("ct+0.50", 0.5, 1.75, 2.5, 8.5),
@@ -798,6 +799,17 @@ fn parity_ramp_stays_within_the_picasa_measured_bounds() {
                     bands[band][c] += e[c];
                 }
             }
+            let worst_band = (0..8)
+                .flat_map(|b| (0..3).map(move |c| (b, c)))
+                .map(|(b, c)| (bands[b][c] / counts[b]).abs())
+                .fold(0.0, f64::max);
+            let worst_patch = (0..patches.len())
+                .flat_map(|i| err(grey.len() + i, patches[i]))
+                .map(f64::abs)
+                .fold(0.0, f64::max);
+            eprintln!(
+                "{version:?} {cond}: grey mean error {mean:?}, worst band {worst_band:.2}, worst patch {worst_patch:.2}"
+            );
             for c in 0..3 {
                 assert!(
                     mean[c].abs() <= grey_bound,
@@ -819,6 +831,35 @@ fn parity_ramp_stays_within_the_picasa_measured_bounds() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn color_temperature_cool_end_mixes_channels_like_picasa() {
+    // Picasa's t = -1 ramp export (fixtures/picasa_parity/ramp_picasa_levels.csv):
+    // pure green 128 gains blue (about 19), pure blue 128 gains green (about 11),
+    // and pure red keeps more red than grey does (red 255 -> about 205, grey
+    // 255 -> about 155). A diagonal gain gives 0 cross terms and the grey ratio.
+    let (grey, patches) = ramp_reference("ct-1.00");
+    let levels: Vec<u8> = grey.iter().map(|(l, _)| *l).collect();
+    let input = ramp_input(&levels);
+    let n = (levels.len() + patches.len()) as u32;
+    // Patch order: R, G, B, C, M, Y, each at 64, 128, 255.
+    let (red255, green128, blue128) = (2, 4, 7);
+    for version in [RenderVersion::V4, RenderVersion::V5] {
+        let (_, _, out) = render_at(version, &[Op::ColorTemperature(-1.0)], n, 1, &input);
+        let px = |i: usize| {
+            let o = (levels.len() + i) * 4;
+            [out[o] as f64, out[o + 1] as f64, out[o + 2] as f64]
+        };
+        for (i, c) in [(green128, 2), (blue128, 1), (red255, 0)] {
+            let (got, want) = (px(i)[c], patches[i][c]);
+            assert!(
+                (got - want).abs() <= 4.0,
+                "{version:?}: patch {i} channel {c}: {got} vs Picasa {want}"
+            );
+        }
+        assert!(px(green128)[2] >= 10.0 && px(blue128)[1] >= 5.0);
     }
 }
 

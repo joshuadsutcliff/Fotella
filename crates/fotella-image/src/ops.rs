@@ -303,7 +303,9 @@ fn color_temperature_kelvin(amount: f32) -> f64 {
 /// file. Evidence and residuals: PicasaToolchain dossier-2026-11-11/editeval/
 /// retest-2026-11-15/{shadows-colortemp,closeout-refs}-2026-11-16/RESULTS.md.
 /// The cool end (t <= -0.5) has cross-channel coupling a diagonal gain cannot
-/// fit: holdout per-channel mean error up to 4.9 and MAD 4.6 at t = -1.
+/// fit (holdout per-channel mean error up to 4.9 at t = -1), so beyond the step
+/// the cool side is the affine map [`CT_PARITY_COOL_AFFINE`]; [`CT_PARITY_COOL`]
+/// now only sets the shared step.
 const CT_PARITY_C0: [f32; 3] = [-0.017_415, 0.003_275, -0.015_688];
 const CT_PARITY_WARM: [[f32; 3]; 2] = [
     [0.109_974, -0.006_630, -0.215_123],
@@ -326,11 +328,13 @@ fn ct_parity_poly(t: f32, c: usize) -> f32 {
     }
 }
 
-/// Encoded per-channel gains for the Picasa-parity colour temperature: the one
-/// parity function, shared by the byte ([`color_temperature_with`]) and float
-/// (`float::tone::color_temperature_parity`) dispatches. Exactly 1 at zero;
-/// the same step for every `|amount|` below [`CT_PARITY_DEAD_ZONE`].
-/// [`color_temperature_gains`] stays the kernel for render versions 1 to 3.
+/// Encoded per-channel gains for the Picasa-parity colour temperature: the
+/// warm side and the step next to zero. The cool side beyond the step is the
+/// matrix of [`color_temperature_parity_kernel`]; this function's cool branch
+/// (the earlier diagonal fit, [`CT_PARITY_COOL`]) now only fixes the shared
+/// step. Exactly 1 at zero; the same step for every `|amount|` below
+/// [`CT_PARITY_DEAD_ZONE`]. [`color_temperature_gains`] stays the kernel for
+/// render versions 1 to 3.
 pub(crate) fn color_temperature_parity_gains(amount: f32) -> [f32; 3] {
     if amount == 0.0 {
         return [1.0; 3];
@@ -347,31 +351,130 @@ pub(crate) fn color_temperature_parity_gains(amount: f32) -> [f32; 3] {
     gains
 }
 
-/// Apply [`color_temperature_parity_gains`] to one linear-light pixel: encode,
-/// multiply, clamp at 1, decode.
-pub(crate) fn color_temperature_parity_rgb(rgb: [f32; 3], gains: [f32; 3]) -> [f32; 3] {
-    let mut out = rgb;
-    for c in 0..3 {
-        let v = rgb[c];
-        if v <= 0.0 {
-            continue;
-        }
-        let e = if v <= 0.003_130_8 {
-            12.92 * v
-        } else {
-            1.055 * v.powf(1.0 / 2.4) - 0.055
-        };
-        let e = (e * gains[c]).min(1.0);
-        out[c] = if e <= 0.040_45 {
-            e / 12.92
-        } else {
-            ((e + 0.055) / 1.055).powf(2.4)
-        };
-    }
-    out
+/// Cool-side colour temperature (`amount <= -CT_PARITY_DEAD_ZONE`): an affine
+/// map of the sRGB-encoded value, `e'_c = clamp(sum_j M[c][j] e_j + o_c, 0, 1)`,
+/// with `M = diag(step gains) + sum_k u^k A_k`, `o = sum_k u^k b_k` and
+/// `u = amount + CT_PARITY_DEAD_ZONE` (k = 1..3). Rows are output R, G, B; each
+/// row is `[from R, from G, from B, offset]`. At `u = 0` the map is the step
+/// exactly (diagonal, no offset), so -0.01 renders the same step as +-0.009.
+///
+/// Why a matrix: Picasa's cool end mixes channels. Its t = -1 ramp export maps
+/// pure red 255 to R 205 (grey 255 to R 155), pure green 128 to B 19, pure
+/// blue 128 to G 11, so a diagonal gain cannot fit both grey and colour.
+/// Fitted jointly over every cool export of test1 (t = -1 to -0.02), the
+/// synthetic ramp and the high-key photo, rendered from the source file, with
+/// clipped targets excluded; the neutral-cast photo held out. Holdout
+/// per-channel mean error is at most 0.68 at every measured t in [-1, -0.01]
+/// (was 4.86 at t = -1 with the diagonal gain). Evidence: Fotella round 2,
+/// logs-1p0-round2-2026-11-16/34-colour/FINDINGS.md and ct_fit_deg3.out.
+const CT_PARITY_COOL_AFFINE: [[[f32; 4]; 3]; 3] = [
+    [
+        [0.115_667, -0.040_522, 0.107_375, 0.015_363],
+        [-0.005_726, -0.019_335, -0.018_596, 0.005_522],
+        [0.070_233, -0.080_624, -0.320_789, -0.010_267],
+    ],
+    [
+        [0.000_331, -0.005_819, 0.117_354, 0.030_846],
+        [0.017_457, -0.081_386, 0.002_680, 0.003_745],
+        [0.256_187, -0.146_523, -0.321_500, -0.073_045],
+    ],
+    [
+        [0.061_569, 0.013_388, 0.229_434, 0.018_503],
+        [0.017_281, -0.095_053, -0.068_248, -0.000_070],
+        [0.212_635, -0.200_226, -0.823_517, -0.066_214],
+    ],
+];
+
+/// The Picasa-parity colour temperature for one slider value, computed once
+/// per call: per-channel encoded gains (warm side and the step), or the
+/// cool-side encoded affine map.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum CtParity {
+    /// `e'_c = min(1, g_c * e_c)`.
+    Gains([f32; 3]),
+    /// `e'_c = clamp(M[c][0] e_R + M[c][1] e_G + M[c][2] e_B + M[c][3], 0, 1)`.
+    Affine([[f32; 4]; 3]),
 }
 
-/// [`color_temperature`], or with `parity` the Picasa-parity kernel (render version 4).
+impl CtParity {
+    /// Every number of the kernel, for finiteness checks.
+    pub(crate) fn coefficients(&self) -> Vec<f32> {
+        match self {
+            Self::Gains(g) => g.to_vec(),
+            Self::Affine(m) => m.iter().flatten().copied().collect(),
+        }
+    }
+}
+
+/// The one parity function, shared by the byte ([`color_temperature_with`])
+/// and float (`float::tone::color_temperature_parity`) dispatches.
+pub(crate) fn color_temperature_parity_kernel(amount: f32) -> CtParity {
+    if amount > -CT_PARITY_DEAD_ZONE {
+        return CtParity::Gains(color_temperature_parity_gains(amount));
+    }
+    let step = color_temperature_parity_gains(-0.5 * CT_PARITY_DEAD_ZONE);
+    let u = amount + CT_PARITY_DEAD_ZONE;
+    let mut m = [[0.0f32; 4]; 3];
+    for (c, row) in m.iter_mut().enumerate() {
+        row[c] = step[c];
+        let mut uk = 1.0f32;
+        for a in CT_PARITY_COOL_AFFINE {
+            uk *= u;
+            for j in 0..4 {
+                row[j] += uk * a[c][j];
+            }
+        }
+    }
+    CtParity::Affine(m)
+}
+
+fn ct_encode(v: f32) -> f32 {
+    if v <= 0.003_130_8 {
+        12.92 * v
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn ct_decode(e: f32) -> f32 {
+    if e <= 0.040_45 {
+        e / 12.92
+    } else {
+        ((e + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Apply a [`CtParity`] kernel to one linear-light pixel: encode, map, clamp,
+/// decode. With gains, a channel at or below 0 is left as it is (the warm side
+/// and the step, unchanged from render version 4's first kernel). The affine
+/// map reads every channel (a negative one as 0), because cross terms reach
+/// channels that are 0 in the input.
+pub(crate) fn color_temperature_parity_rgb(rgb: [f32; 3], kernel: &CtParity) -> [f32; 3] {
+    match kernel {
+        CtParity::Gains(gains) => {
+            let mut out = rgb;
+            for c in 0..3 {
+                let v = rgb[c];
+                if v <= 0.0 {
+                    continue;
+                }
+                out[c] = ct_decode((ct_encode(v) * gains[c]).min(1.0));
+            }
+            out
+        }
+        CtParity::Affine(m) => {
+            let e = rgb.map(|v| if v <= 0.0 { 0.0 } else { ct_encode(v) });
+            let mut out = [0.0f32; 3];
+            for c in 0..3 {
+                let x = m[c][0] * e[0] + m[c][1] * e[1] + m[c][2] * e[2] + m[c][3];
+                out[c] = ct_decode(x.clamp(0.0, 1.0));
+            }
+            out
+        }
+    }
+}
+
+/// [`color_temperature`], or with `parity` the Picasa-parity kernel (render versions 4 and 5).
 pub fn color_temperature_with(buf: &mut [u8], amount: f32, parity: bool) {
     if !parity {
         return color_temperature(buf, amount);
@@ -379,8 +482,8 @@ pub fn color_temperature_with(buf: &mut [u8], amount: f32, parity: bool) {
     if amount == 0.0 {
         return;
     }
-    let gains = color_temperature_parity_gains(amount);
-    map_linear_rgb(buf, |rgb| color_temperature_parity_rgb(rgb, gains));
+    let kernel = color_temperature_parity_kernel(amount);
+    map_linear_rgb(buf, |rgb| color_temperature_parity_rgb(rgb, &kernel));
 }
 
 /// Compute Bradford LMS gains that make an sRGB sample neutral at the same
@@ -3407,6 +3510,39 @@ mod tests {
         // Equal channels everywhere: no balance, so an R=G=B photo is untouched.
         let grey = auto_color_image([90, 90, 90], [210, 210, 210]);
         assert_eq!(auto_color(&grey), None);
+    }
+
+    #[test]
+    fn color_temperature_parity_cool_side_is_affine_and_starts_at_the_step() {
+        let step = color_temperature_parity_gains(-1e-4);
+        // Inside the dead zone and on the warm side: the per-channel gains.
+        assert_eq!(
+            color_temperature_parity_kernel(-0.009),
+            CtParity::Gains(step)
+        );
+        assert_eq!(
+            color_temperature_parity_kernel(0.5),
+            CtParity::Gains(color_temperature_parity_gains(0.5))
+        );
+        // At -0.01 the affine map is exactly the step: diagonal, no offset.
+        let CtParity::Affine(m) = color_temperature_parity_kernel(-CT_PARITY_DEAD_ZONE) else {
+            panic!("cool side is affine");
+        };
+        for (c, row) in m.iter().enumerate() {
+            for (j, v) in row.iter().enumerate() {
+                let want = if j == c { step[c] } else { 0.0 };
+                assert!((v - want).abs() < 1e-6, "m[{c}][{j}] = {v}");
+            }
+        }
+        // At -1 blue feeds red negatively and green feeds blue (Picasa's ramp).
+        let CtParity::Affine(m) = color_temperature_parity_kernel(-1.0) else {
+            panic!("cool side is affine");
+        };
+        assert!(m[0][2] < -0.15 && m[2][1] > 0.05 && m[2][2] > 1.6, "{m:?}");
+        // Cross terms reach a channel that is 0 in the input.
+        let lin = |e: f32| ((e + 0.055) / 1.055).powf(2.4);
+        let out = color_temperature_parity_rgb([0.0, lin(0.5), 0.0], &CtParity::Affine(m));
+        assert!(out[2] > 0.0, "{out:?}");
     }
 
     #[test]
