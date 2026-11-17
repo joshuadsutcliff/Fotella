@@ -267,13 +267,14 @@ fn run_one(cmd: BatchCmd, edits: &dyn EditStore, loader: &dyn Loader, path: &Pat
             };
             let (_, _, px) = kept_frame(&base, &stack, source_id(), true);
             let parity = stack.parity();
+            let scale = fotella_edit::analysis_scale(base.width, base.height);
             drop(base);
             let levels = (cmd != BatchCmd::AutoColor)
                 .then(|| fotella_edit::auto_levels(&px))
                 .flatten()
                 .map(|l| Op::Levels(Levels::new(r4(l.black()), r4(l.white())).unwrap_or(l)));
             let balance = (cmd != BatchCmd::AutoContrast)
-                .then(|| fotella_edit::auto_color_with(&px, parity))
+                .then(|| fotella_edit::auto_color_sampled(&px, parity, scale))
                 .flatten()
                 .map(|b| {
                     Op::NeutralBalance(NeutralBalance {

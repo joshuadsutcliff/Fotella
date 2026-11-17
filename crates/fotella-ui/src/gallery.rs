@@ -8607,6 +8607,16 @@ impl Gallery {
     /// is skipped on purpose: it only rotates already-cropped pixels, so the
     /// histogram and mean match up to bilinear smoothing, and skipping it keeps
     /// the 0<alpha<255 edge pixels from being over-weighted in the sample.
+    /// Source pixels per pixel of [`Self::kept_pixels`], for Auto Color.
+    fn analysis_scale(&self) -> f64 {
+        self.lightbox
+            .as_ref()
+            .and_then(|lb| lb.base.as_ref())
+            .map_or(1.0, |base| {
+                fotella_edit::analysis_scale(base.width, base.height)
+            })
+    }
+
     fn kept_pixels(&self) -> Option<std::borrow::Cow<'_, [u8]>> {
         self.kept_frame(true).map(|(_, _, px)| px)
     }
@@ -8745,9 +8755,10 @@ impl Gallery {
             return Task::none();
         }
         let parity = self.lightbox.as_ref().is_some_and(|lb| lb.tile_parity());
+        let scale = self.analysis_scale();
         let balance = self
             .kept_pixels()
-            .map(|px| fotella_edit::auto_color_with(&px, parity));
+            .map(|px| fotella_edit::auto_color_sampled(&px, parity, scale));
         let Some(balance) = balance else {
             return Task::none();
         };

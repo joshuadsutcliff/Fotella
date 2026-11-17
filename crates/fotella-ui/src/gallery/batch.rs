@@ -173,7 +173,8 @@ impl Gallery {
             Op::Levels(tidy)
         });
         let parity = self.lightbox.as_ref().is_some_and(|lb| lb.tile_parity());
-        let balance = fotella_edit::auto_color_with(&px, parity).map(|b| {
+        let scale = self.analysis_scale();
+        let balance = fotella_edit::auto_color_sampled(&px, parity, scale).map(|b| {
             Op::NeutralBalance(NeutralBalance {
                 l: r(b.l),
                 m: r(b.m),

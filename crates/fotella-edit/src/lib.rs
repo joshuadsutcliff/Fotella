@@ -57,12 +57,12 @@ pub use legacy_filters::{
     read_filters, seed_edits_from_legacy, FiltersRead, ImportedFilter, SeedEdits,
 };
 pub use op::{
-    auto_color, auto_color_with, auto_levels, auto_redeye_for, neutral_balance_from_sample,
-    picasa_neutral_balance_from_sample, Band, Bounds, CropRect, FilmGrain, FilteredBw, Flip,
-    FocalBw, Frame, Glow, GraduatedTint, Levels, NeutralBalance, Op, OpKind, Patch, RedEye,
-    RetouchStack, Rotate, SoftFocus, TextAlign, TextBox, Tint, Vignette, FRAME_MAX_WIDTH,
-    MAX_FONT_FAMILY_BYTES, MAX_RED_EYE_REGIONS, MAX_RETOUCH_PATCHES, MAX_TEXT_BYTES,
-    MIN_LEVELS_SPAN, POSTERIZE_MAX, POSTERIZE_MIN, RETOUCH_MIN_RENDER_VERSION,
+    analysis_scale, auto_color, auto_color_sampled, auto_color_with, auto_levels, auto_redeye_for,
+    neutral_balance_from_sample, picasa_neutral_balance_from_sample, Band, Bounds, CropRect,
+    FilmGrain, FilteredBw, Flip, FocalBw, Frame, Glow, GraduatedTint, Levels, NeutralBalance, Op,
+    OpKind, Patch, RedEye, RetouchStack, Rotate, SoftFocus, TextAlign, TextBox, Tint, Vignette,
+    FRAME_MAX_WIDTH, MAX_FONT_FAMILY_BYTES, MAX_RED_EYE_REGIONS, MAX_RETOUCH_PATCHES,
+    MAX_TEXT_BYTES, MIN_LEVELS_SPAN, POSTERIZE_MAX, POSTERIZE_MIN, RETOUCH_MIN_RENDER_VERSION,
     RETOUCH_RENDER_VERSION,
 };
 pub use record::{Applied, EditStack, ExportMetadata, JournalEntry};

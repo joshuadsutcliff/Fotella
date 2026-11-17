@@ -53,6 +53,18 @@ pub fn auto_color_with(rgba: &[u8], parity: bool) -> Option<NeutralBalance> {
     fotella_image::auto_color_with(rgba, parity)
 }
 
+/// [`auto_color_with`] for an [`analysis_sample`](fotella_image::analysis_sample)
+/// of a larger photo; `scale` is [`analysis_scale`] of the photo's size. See
+/// [`fotella_image::auto_color_sampled`].
+pub fn auto_color_sampled(rgba: &[u8], parity: bool, scale: f64) -> Option<NeutralBalance> {
+    fotella_image::auto_color_sampled(rgba, parity, scale)
+}
+
+/// Source pixels per pixel of the analysis sample of a `w` by `h` photo.
+pub fn analysis_scale(w: u32, h: u32) -> f64 {
+    fotella_image::analysis_scale(w, h)
+}
+
 /// The balance Picasa's neutral colour picker stores for a picked sample on a
 /// parity (render version 4 or 5) stack; see
 /// [`fotella_image::picasa_neutral_balance_from_sample`].

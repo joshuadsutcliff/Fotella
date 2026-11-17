@@ -2055,6 +2055,23 @@ pub fn analysis_sample(w: u32, h: u32, rgba: &[u8]) -> (u32, u32, std::borrow::C
     (ow as u32, oh as u32, Cow::Owned(out))
 }
 
+/// How many source pixels each pixel of [`analysis_sample`] stands for:
+/// `w * h / (sample width * sample height)`, `1.0` for a photo that is not
+/// subsampled. [`auto_color_sampled`] multiplies its histogram counts by it so
+/// that Picasa's 32-bit overflow on very large cells happens where it does at
+/// full resolution.
+pub fn analysis_scale(w: u32, h: u32) -> f64 {
+    let (wl, hl) = (u64::from(w), u64::from(h));
+    if wl * hl <= ANALYSIS_SAMPLE_PIXELS {
+        return 1.0;
+    }
+    let k = ((wl * hl) as f64 / ANALYSIS_SAMPLE_PIXELS as f64)
+        .sqrt()
+        .ceil()
+        .max(1.0) as u64;
+    (wl * hl) as f64 / (wl.div_ceil(k) * hl.div_ceil(k)) as f64
+}
+
 /// Estimate linear-light `(black, white)` points for [`levels`] from RGBA8
 /// pixels, using Rec.709 luminance. Whole-buffer statistic. Pixels with alpha 0 (the transparent corners straighten exposes) are
 /// skipped. Each remaining pixel's linear luminance is encoded to a byte and
@@ -2208,7 +2225,13 @@ fn picasa_cone_gains(white: [u32; 3]) -> NeutralBalance {
 /// becomes a byte ratio: `(c + 32) * 4` for `c >= 0` and `4096 / (32 - c)` below,
 /// that is `128 * r / g`. Green is fixed at `0x80`. `None` when no pixel counts.
 /// Pixels with alpha 0 are skipped (Picasa has no alpha).
-fn picasa_white_estimate(rgba: &[u8]) -> Option<[u32; 3]> {
+///
+/// Picasa runs this over the full photo with 32-bit integers: `count * w` wraps
+/// for a cell holding more than `2^32 / w` pixels (over four million at the
+/// centre), which drops that cell from the centroid. `scale` multiplies the
+/// counts of an [`analysis_sample`] back to full-resolution size so the wrap
+/// falls where it does in Picasa (`1.0` for pixels that are not a sample).
+fn picasa_white_estimate(rgba: &[u8], scale: f64) -> Option<[u32; 3]> {
     let mut hist = [[0u64; 64]; 64];
     let mut n = 0u64;
     for px in rgba.as_chunks::<4>().0 {
@@ -2227,7 +2250,7 @@ fn picasa_white_estimate(rgba: &[u8]) -> Option<[u32; 3]> {
     if n == 0 {
         return None;
     }
-    let (mut total, mut sum_a, mut sum_b) = (0i64, 0i64, 0i64);
+    let (mut total, mut sum_a, mut sum_b) = (0i32, 0i32, 0i32);
     for (i, row) in hist.iter().enumerate() {
         for (j, &count) in row.iter().enumerate() {
             let d = (i as i32 - 32).abs().max((j as i32 - 32).abs());
@@ -2235,19 +2258,21 @@ fn picasa_white_estimate(rgba: &[u8]) -> Option<[u32; 3]> {
             if weight < 1 || count == 0 {
                 continue;
             }
-            // Picasa's unsigned 32-bit product, then a floor shift.
-            let cell = i64::from((count as u32).wrapping_mul(weight as u32) >> 8);
-            total += cell;
-            sum_a += (j as i64 - 32) * cell;
-            sum_b += (i as i64 - 32) * cell;
+            // Picasa's unsigned 32-bit product at full resolution (`scale` source
+            // pixels per counted pixel), then a floor shift; the sums are int32.
+            let full = (count as f64 * scale).round() as u64;
+            let cell = (((full * weight as u64) & 0xffff_ffff) >> 8) as i32;
+            total = total.wrapping_add(cell);
+            sum_a = sum_a.wrapping_add((j as i32 - 32).wrapping_mul(cell));
+            sum_b = sum_b.wrapping_add((i as i32 - 32).wrapping_mul(cell));
         }
     }
-    if total <= 0 {
+    if total == 0 {
         return None;
     }
-    let ratio = |sum: i64| -> u32 {
+    let ratio = |sum: i32| -> u32 {
         // Truncating division, as Picasa's `idiv`.
-        let c = (sum / total).clamp(-32, 32) as i32;
+        let c = sum.wrapping_div(total).clamp(-32, 32);
         let v = if c < 0 { 4096 / (32 - c) } else { (c + 32) * 4 };
         v.clamp(0, 255) as u32
     };
@@ -2281,7 +2306,16 @@ pub fn auto_color(rgba: &[u8]) -> Option<NeutralBalance> {
 /// truncation (its R and B diagonals are 65535/65536); `None` there is a
 /// deliberate deviation of at most one level.
 pub fn auto_color_with(rgba: &[u8], parity: bool) -> Option<NeutralBalance> {
-    let white = picasa_white_estimate(rgba)?;
+    auto_color_sampled(rgba, parity, 1.0)
+}
+
+/// [`auto_color_with`] for pixels that are an [`analysis_sample`] of a larger
+/// photo, with `scale` from [`analysis_scale`]. Picasa builds its histogram
+/// over the full photo and multiplies each count by a weight as a 32-bit
+/// unsigned integer, so a photo whose central cell holds over four million
+/// pixels overflows and loses that cell; the scaled counts reproduce that.
+pub fn auto_color_sampled(rgba: &[u8], parity: bool, scale: f64) -> Option<NeutralBalance> {
+    let white = picasa_white_estimate(rgba, scale.max(1.0))?;
     if white == [0x80; 3] {
         return None;
     }
@@ -4108,13 +4142,13 @@ mod tests {
         // (140, 128, 117): a = 12*32/128 + 32 = 35, b = trunc(-11*32/117) + 32 = 29,
         // so the centroid is (+3, -3) cells: red 35 * 4 = 140, blue 4096 / 35 = 117.
         let px = flat_rgba([140, 128, 117], 400);
-        assert_eq!(picasa_white_estimate(&px), Some([140, 128, 117]));
+        assert_eq!(picasa_white_estimate(&px, 1.0), Some([140, 128, 117]));
         // A mirrored cast: red (c = -3) 4096 / 35 = 117, blue (c = +3) 140.
         let px = flat_rgba([117, 128, 140], 400);
-        assert_eq!(picasa_white_estimate(&px), Some([117, 128, 140]));
+        assert_eq!(picasa_white_estimate(&px, 1.0), Some([117, 128, 140]));
         // Less than one cell off neutral truncates to neutral.
         let px = flat_rgba([129, 128, 128], 400);
-        assert_eq!(picasa_white_estimate(&px), Some([128, 128, 128]));
+        assert_eq!(picasa_white_estimate(&px, 1.0), Some([128, 128, 128]));
     }
 
     #[test]
@@ -4126,12 +4160,40 @@ mod tests {
         px.extend(flat_rgba([200, 100, 120], 50));
         px.extend(flat_rgba([120, 100, 200], 50));
         px.extend((0..50).flat_map(|_| [140u8, 128, 117, 0]));
-        assert_eq!(picasa_white_estimate(&px), None);
+        assert_eq!(picasa_white_estimate(&px, 1.0), None);
         // Counted pixels around them decide alone.
         px.extend(flat_rgba([140, 128, 117], 400));
-        assert_eq!(picasa_white_estimate(&px), Some([140, 128, 117]));
+        assert_eq!(picasa_white_estimate(&px, 1.0), Some([140, 128, 117]));
         // A cast beyond the weight window (ratio 1.95: cell 62, weight 0) is not seen.
-        assert_eq!(picasa_white_estimate(&flat_rgba([250, 128, 65], 400)), None);
+        assert_eq!(
+            picasa_white_estimate(&flat_rgba([250, 128, 65], 400), 1.0),
+            None
+        );
+    }
+
+    #[test]
+    fn picasa_white_estimate_reproduces_the_32_bit_overflow_of_a_huge_central_cell() {
+        // 300 neutral pixels and 100 at (140, 128, 128). At scale 1 the neutral
+        // cell dominates and the centroid truncates to neutral. Scaled to a
+        // 6 million pixel centre the product wraps past 2^32, the cell nearly
+        // vanishes, and the off-centre cell pulls the white to 132.
+        let mut px = flat_rgba([128, 128, 128], 300);
+        px.extend(flat_rgba([140, 128, 128], 100));
+        assert_eq!(picasa_white_estimate(&px, 1.0), Some([128, 128, 128]));
+        assert_eq!(picasa_white_estimate(&px, 20_000.0), Some([132, 128, 128]));
+        assert_eq!(auto_color_sampled(&px, true, 1.0), None);
+        assert!(auto_color_sampled(&px, true, 20_000.0).is_some());
+    }
+
+    #[test]
+    fn analysis_scale_is_the_source_pixels_per_sample_pixel() {
+        assert_eq!(analysis_scale(1000, 1000), 1.0);
+        assert_eq!(analysis_scale(640, 480), 1.0);
+        let (w, h) = (4032u32, 3024u32);
+        let (sw, sh, _) = analysis_sample(w, h, &vec![0u8; (w * h * 4) as usize]);
+        let want = f64::from(w) * f64::from(h) / (f64::from(sw) * f64::from(sh));
+        assert!((analysis_scale(w, h) - want).abs() < 1e-9);
+        assert!(want > 15.0 && want < 17.0, "k = 4: {want}");
     }
 
     #[test]
