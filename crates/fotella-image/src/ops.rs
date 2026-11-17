@@ -4207,7 +4207,8 @@ mod tests {
         assert!(analysis_scale(w, h, full) > 15.0);
         for len in [0, 4, full - 4, full + 4] {
             assert_eq!(analysis_scale(w, h, len), 1.0, "len {len}");
-            let (sw, sh, px) = analysis_sample(w, h, &vec![0u8; len]);
+            let buf = vec![0u8; len];
+            let (sw, sh, px) = analysis_sample(w, h, &buf);
             assert_eq!((sw, sh, px.len()), (w, h, len));
         }
     }
