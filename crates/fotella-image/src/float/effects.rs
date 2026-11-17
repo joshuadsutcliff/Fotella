@@ -507,7 +507,7 @@ pub fn tint_parity(
     if amount == 0.0 {
         return Ok(());
     }
-    let offsets = tint_parity_offsets(color);
+    let lut = tint_parity_offsets(color);
     for p in image.pixels_mut() {
         let rgb = [p[0], p[1], p[2]];
         let rgb = if rgb.iter().all(|v| v.is_finite()) {
@@ -515,7 +515,7 @@ pub fn tint_parity(
         } else {
             [0.0; 3]
         };
-        let out = tint_parity_rgb(rgb, offsets, amount);
+        let out = tint_parity_rgb(rgb, &lut, amount);
         for c in 0..3 {
             p[c] = finite_or_saturate(out[c], p[c]);
         }
