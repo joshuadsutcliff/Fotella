@@ -878,6 +878,10 @@ fn write_library(file: &Path, rows: &[LibraryRoot]) -> Result<(), LibraryError> 
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
     };
+    fs::create_dir_all(dir).map_err(|source| LibraryError::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
     let temp = dir.join(format!(
         ".{LIBRARY_FILE_NAME}.{}-{}.tmp",
         std::process::id(),

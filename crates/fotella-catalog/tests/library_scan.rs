@@ -1714,3 +1714,20 @@ fn a_marker_lost_before_the_relink_writes_nothing() {
         "the relink wrote its deferred path after the marker was lost"
     );
 }
+
+#[test]
+fn the_roots_file_is_written_when_its_folder_does_not_exist_yet() {
+    let t = tempdir();
+    let photos = t.0.join("photos");
+    std::fs::create_dir_all(&photos).unwrap();
+    let file = t.0.join("config").join("fotella").join(LIBRARY_FILE_NAME);
+    let mut index = CatalogIndex::open(t.0.join("index.db")).unwrap();
+    let mut library = Library::open(&file).unwrap();
+    assert!(matches!(
+        library.add_root(&photos, &mut index).unwrap(),
+        AddOutcome::Added(..)
+    ));
+    let again = Library::open(&file).unwrap();
+    assert_eq!(again.roots().len(), 1);
+    assert!(again.roots()[0].path.ends_with("photos"));
+}

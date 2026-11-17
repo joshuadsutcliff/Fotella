@@ -307,3 +307,16 @@ fn pmp_import_undo_removes_only_its_fields() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pmp_import_log_folder_is_created_when_missing() {
+    let (dir, store, _photos) = fixture("logdir");
+    let db3 = dir.join("db3");
+    let log = dir
+        .join("state")
+        .join("fotella")
+        .join(picasa::PICASA_IMPORT_LOG);
+    picasa::apply(&store, &db3, &log).unwrap();
+    assert!(picasa::has_import(&log));
+    let _ = std::fs::remove_dir_all(&dir);
+}

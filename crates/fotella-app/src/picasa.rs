@@ -246,6 +246,10 @@ pub fn apply(
     if !plan.report.albums.is_empty() && store.album_book().is_none() {
         return Err("albums are not stored in this session; nothing was imported".into());
     }
+    if let Some(dir) = log.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("Picasa-import log {}: {e}", log.display()))?;
+    }
     with_file_lock(log, |_guard| {
         let file = std::fs::OpenOptions::new()
             .create(true)
