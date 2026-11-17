@@ -2,6 +2,7 @@
 //! job guard.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -10,12 +11,19 @@ use fotella_core::{CancelToken, MemoryGovernor, MemoryKind};
 use fotella_image::source::{decode_source_file_admitted, decode_source_file_governed};
 use fotella_image::ImageError;
 
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
 struct Temp(PathBuf);
 
 impl Temp {
     fn png(name: &str) -> Temp {
-        let dir =
-            std::env::temp_dir().join(format!("fotella-admitted-decode-{}", std::process::id()));
+        // One directory per Temp: a shared directory is removed by whichever
+        // test drops first, while another is between create_dir_all and save.
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "fotella-admitted-decode-{}-{id}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(name);
         let mut img = image::RgbaImage::new(64, 48);
