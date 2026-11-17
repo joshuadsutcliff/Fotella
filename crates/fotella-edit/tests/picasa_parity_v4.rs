@@ -506,9 +506,10 @@ fn crop_and_straighten_compose_in_v4_and_after_promotion_to_v5() {
     assert_eq!(v3.render_version(), RenderVersion::V3);
 }
 
-/// Picasa `PicnikTint=1,0.000000,0080cfff` on test1.jpg: mean change per channel.
+/// Picasa `PicnikTint=1,0.000000,0080cfff` on test1.jpg: mean change per channel. The stored
+/// hex is AARRGGBB, so the colour is (0x80, 0xcf, 0xff).
 const PICASA_TINT: [f64; 3] = [-43.7, 11.5, 73.6];
-const TINT_COLOUR: [u8; 3] = [0x00, 0x80, 0xcf];
+const TINT_COLOUR: [u8; 3] = [0x80, 0xcf, 0xff];
 
 fn tint_op() -> Op {
     Op::Tint(Tint::new(TINT_COLOUR, 1.0).unwrap())
@@ -536,7 +537,7 @@ fn tint_v1_v2_v3_output_is_unchanged() {
     for version in [RenderVersion::V1, RenderVersion::V2, RenderVersion::V3] {
         let d = fixture_dmean(version, &[tint_op()]);
         assert!(
-            d[2] < PICASA_TINT[2] - 15.0,
+            d[2] < PICASA_TINT[2] - 10.0,
             "{version:?} keeps the old wash: {d:?}"
         );
     }

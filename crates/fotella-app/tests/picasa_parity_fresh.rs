@@ -75,7 +75,7 @@ const PICASA_TINT: [f64; 3] = [-43.7, 11.5, 73.6];
 
 #[test]
 fn a_fresh_tint_edit_is_a_strong_blue_like_picasa_after_a_sidecar_round_trip() {
-    let d = fresh_edit_dmean("tint", |h| h.set_tint([0x00, 0x80, 0xcf], 1.0));
+    let d = fresh_edit_dmean("tint", |h| h.set_tint([0x80, 0xcf, 0xff], 1.0));
     assert!(d[0] < -20.0, "red must fall: {d:?}");
     assert!(d[2] > 50.0, "blue must rise: {d:?}");
     picasa_parity::assert_dmean_within(d, PICASA_TINT, 5.0);
