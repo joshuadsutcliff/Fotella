@@ -86,7 +86,7 @@ const USAGE: &str = "usage: fotella [<folder>|<photo>] [--version|-V] [--print-c
      [--index <file.sqlite>] [--thumbs <dir>] [--workers <n>] [--smoke] \
      [--album-check] [--prefs <file>] [--settings <file.json>] [--window <W>x<H>] \
      [--edit-script open=<n>,show,exposure=<stops>,undo,redo,export,metadata=keep|strip,mark=<n>,unmark=<n>,album,\
-     folder=<n>|all,search=<text>,rotate=left|right,hold,clear,library,tab=basic|tuning|effects,edit,back,stay,\
+     folder=<n>|all,search=<text>,caption=<text>,keywords=<a>;<b>,album-title=<text>,album-description=<text>,text=<text>,rotate=left|right,hold,clear,library,tab=basic|tuning|effects,edit,back,stay,\
      labels=on|off,captions=on|off,prefs,window=<W>x<H>|full,screenshot=<file.png>,\
      perf,perf=backend:auto|cpu|gpu,perf=budget:<MiB>|default,perf=workers:<n>|default,panel=open|close,\
      menu,menu=file|edit|view|folder|picture|create|tools|help|settings|none,wait=<ms>,\

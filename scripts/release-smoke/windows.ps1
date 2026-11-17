@@ -707,6 +707,85 @@ function W-S06 {
 # ---------------------------------------------------------------------------
 # S07a utf8-persistence-script
 # ---------------------------------------------------------------------------
+# Parse a sidecar or album book (UTF-8) into @{ "section" = @{ key = value } }.
+function W-ParseIni([string]$Path) {
+    $secs = @{}
+    $cur = $null
+    foreach ($line in ((W-Read $Path) -split "\r?\n")) {
+        if ($line.StartsWith("[") -and $line.EndsWith("]")) {
+            $cur = @{}
+            $secs[$line.Substring(1, $line.Length - 2)] = $cur
+        } elseif ($null -ne $cur -and $line.Contains("=")) {
+            $i = $line.IndexOf("=")
+            $cur[$line.Substring(0, $i)] = $line.Substring($i + 1)
+        }
+    }
+    return $secs
+}
+
+# SHA-256 of the fields, each followed by a newline, as UTF-8 (the same digest as s07a-check.py).
+function W-FieldsDigest([string[]]$Fields) {
+    $ms = New-Object System.IO.MemoryStream
+    foreach ($f in $Fields) {
+        $b = $script:W_Utf8.GetBytes($f + "`n")
+        $ms.Write($b, 0, $b.Length)
+    }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $h = $sha.ComputeHash($ms.ToArray())
+    return (($h | ForEach-Object { $_.ToString("x2") }) -join "")
+}
+
+# S07a persistence assertion: read what caption=, keywords=, album-title=,
+# album-description= and text= stored, as UTF-8, and compare a digest of it with
+# a digest of what the script sent. Returns the list of failures (empty = pass).
+function W-S07aDisk([string]$S1, [string]$S2, [string]$S3) {
+    $fails = @()
+    $token = $null
+    $gotTitle = ""; $gotDesc = ""
+    $books = @(Get-ChildItem -LiteralPath $script:W_Home -Recurse -File -Force -Filter "fotella-albums.ini" -ErrorAction SilentlyContinue)
+    $sidecars = @(Get-ChildItem -LiteralPath $script:W_Home -Recurse -File -Force -Filter ".fotella.ini" -ErrorAction SilentlyContinue)
+    W-Ev S07a album_books_found $books.Count
+    W-Ev S07a sidecars_found $sidecars.Count
+    foreach ($b in $books) {
+        $secs = W-ParseIni $b.FullName
+        foreach ($k in @($secs.Keys)) {
+            if ($k.StartsWith("fotella.album:") -and $secs[$k]["title"] -ceq $S3) {
+                $token = $k.Substring("fotella.album:".Length)
+                $gotTitle = $secs[$k]["title"]; $gotDesc = [string]$secs[$k]["description"]
+            }
+        }
+    }
+    if ($null -eq $token) { $fails += "album-record-absent" }
+    $gotCaption = ""; $gotKeywords = ""; $gotText = ""; $gotMember = ""
+    foreach ($s in $sidecars) {
+        $secs = W-ParseIni $s.FullName
+        foreach ($k in @($secs.Keys)) {
+            if ($k.StartsWith("fotella.meta:") -and $secs[$k]["caption"] -ceq $S1) {
+                $gotCaption = $secs[$k]["caption"]
+                $gotKeywords = [string]$secs[$k]["keywords"]
+                $gotMember = $(if ($token -and (([string]$secs[$k]["albums"]) -split ",") -contains $token) { "yes" } else { "no" })
+                $photo = $k.Substring("fotella.meta:".Length)
+                $edit = $secs["fotella.edit:" + $photo]
+                if ($edit -and ([string]$edit["text"]).StartsWith("text(")) {
+                    $enc = ([string]$edit["text"]).Substring(5)
+                    $c = $enc.IndexOf(",")
+                    if ($c -ge 0) { $gotText = [System.Uri]::UnescapeDataString($enc.Substring(0, $c)) }
+                }
+            }
+        }
+    }
+    if (-not $gotCaption) { $fails += "caption-absent" }
+    if ($gotKeywords -cne ($S2 + "," + $S3)) { $fails += "keywords-mismatch" }
+    if ($gotMember -ne "yes") { $fails += "album-membership-absent" }
+    if ($gotText -cne $S1) { $fails += "text-op-absent-or-mismatch" }
+    $expected = W-FieldsDigest @($S1, ($S2 + "," + $S3), $S3, $S2, $S1, "yes")
+    $readback = W-FieldsDigest @($gotCaption, $gotKeywords, $gotTitle, $gotDesc, $gotText, $gotMember)
+    W-Ev S07a utf8_persistence_expected $expected
+    W-Ev S07a utf8_persistence_digest $readback
+    if ($expected -ne $readback -and $fails.Count -eq 0) { $fails += "digest-mismatch" }
+    return $fails
+}
+
 function W-S07a {
     $t0 = W-Now
     if (-not (Test-Path -LiteralPath $script:W_Bin)) { W-Rec FAIL S07a $t0 "precondition missing: installed app (S04)"; return }
@@ -720,25 +799,74 @@ function W-S07a {
     $usage = W-Read $ulog
     $missing = @()
     foreach ($v in @("caption=", "keywords=", "album-title=", "album-description=", "text=")) { if (-not $usage.Contains($v)) { $missing += $v.TrimEnd("=") } }
-    if (-not (W-NeedsDesktop S07a $t0 "the --edit-script search UTF-8 echo run")) {
-        $alog = Join-Path $script:W_Out "s07a.log.app"
-        $script1 = "search=$s1,search=$s2,search=$s3,search="
-        $picsDir = Join-Path $script:W_Home "Pictures"
-        $r = W-App $script:W_Gui $alog @($picsDir, "--edit-script", $script1)
-        $st = W-Read $alog
-        W-Log S07a ((($st -split "\r?\n") | Where-Object { $_ -like "EDIT *" }) -join "`r`n")
-        $bad = @()
-        foreach ($s in @($s1, $s2, $s3)) { if (-not $st.Contains('EDIT search query="' + $s + '"')) { $bad += "search-echo" } }
-        if ($st -notmatch "(?m)^EDIT done\s*$") { $bad += "no-EDIT-done(rc=$($r.Code))" }
-        W-Ev S07a search_utf8_echo $(if ($bad.Count -eq 0) { "exact" } else { "mismatch:" + ($bad -join ",") })
-        W-Ev S07a search_persisted "no (search is in-memory UI state at this head; nothing on disk to assert)"
+    if (W-NeedsDesktop S07a $t0 "the --edit-script search UTF-8 echo and persistence runs") { return }
+    $alog = Join-Path $script:W_Out "s07a.log.app"
+    $script1 = "search=$s1,search=$s2,search=$s3,search="
+    $picsDir = Join-Path $script:W_Home "Pictures"
+    $r = W-App $script:W_Gui $alog @($picsDir, "--edit-script", $script1)
+    $st = W-Read $alog
+    W-Log S07a ((($st -split "\r?\n") | Where-Object { $_ -like "EDIT *" }) -join "`r`n")
+    $bad = @()
+    foreach ($s in @($s1, $s2, $s3)) { if (-not $st.Contains('EDIT search query="' + $s + '"')) { $bad += "search-echo" } }
+    if ($st -notmatch "(?m)^EDIT done\s*$") { $bad += "no-EDIT-done(rc=$($r.Code))" }
+    W-Ev S07a search_utf8_echo $(if ($bad.Count -eq 0) { "exact" } else { "mismatch:" + ($bad -join ",") })
+    if ($missing.Count -gt 0) {
         W-Ev S07a utf8_persistence_digest "not computed"
         W-Ev S07a text_op_rendered false
-        if ($missing.Count -gt 0) {
-            W-Rec FAIL S07a $t0 ("precondition missing: edit-script verbs " + ($missing -join " ") + " (P7-I7b); search UTF-8 echo " + $(if ($bad.Count) { "NOT " } else { "" }) + "exact")
-        } else {
-            W-Rec FAIL S07a $t0 "verbs present in usage but the on-disk persistence assertion is not written yet (P7-I5 follow-up)"
-        }
+        W-Rec FAIL S07a $t0 ("precondition missing: edit-script verbs " + ($missing -join " ") + " (P7-I7b); search UTF-8 echo " + $(if ($bad.Count) { "NOT " } else { "" }) + "exact")
+        return
+    }
+    # Session 1: write caption, keywords, an album (title and description) and a
+    # text op through the real stores. Index 0 can be the RAW, which refuses a
+    # text op, so map the indices with a probe run and use the last PNG (S08
+    # edits the first one).
+    $probe = "library"
+    for ($i = 0; $i -lt 8; $i++) { $probe += ",open=$i,show,back" }
+    $plog = Join-Path $script:W_Out "s07a-0.log"
+    $null = W-App $script:W_Gui $plog @("--edit-script", $probe)
+    $photos = @()
+    foreach ($l in ((W-Read $plog) -split "\r?\n")) { if ($l -like "EDIT show *") { $m = [regex]::Match($l, ' photo=(\S+) '); if ($m.Success) { $photos += $m.Groups[1].Value } } }
+    W-Log S07a ("index map: " + ($photos -join " "))
+    $idx = -1
+    for ($i = 0; $i -lt $photos.Count; $i++) { if ($photos[$i] -match '\.png$') { $idx = $i } }
+    if ($idx -lt 0) { W-Ev S07a utf8_persistence_digest "not computed"; W-Rec FAIL S07a $t0 "no PNG found in the library index map (probe run)"; return }
+    W-Ev S07a edited_index $idx
+    $fails = @()
+    $script2 = "open=$idx,caption=$s1,keywords=$s2;$s3,album-title=$s3,album-description=$s2,text=$s1,show"
+    W-Ev S07a script_session1 $script2
+    $l1 = Join-Path $script:W_Out "s07a-1.log"
+    $r = W-App $script:W_Gui $l1 @($picsDir, "--edit-script", $script2)
+    $t1 = W-Read $l1
+    W-Log S07a "session1 rc=$($r.Code)"
+    W-Log S07a ((($t1 -split "\r?\n") | Where-Object { $_ -match '^EDIT (caption|keywords|album|text|show|error|done)' }) -join "`r`n")
+    if ($r.Code -ne 0 -or $t1 -notmatch "(?m)^EDIT done\s*$") { $fails += "session1(rc=$($r.Code))" }
+    if (-not $t1.Contains("EDIT caption saved=true photo=")) { $fails += "caption-not-saved" }
+    if (-not $t1.Contains("EDIT keywords saved=true photo=")) { $fails += "keywords-not-saved" }
+    if (-not $t1.Contains('EDIT album-title created=true title="' + $s3 + '"')) { $fails += "album-not-created" }
+    if (-not $t1.Contains("EDIT album-description saved=true")) { $fails += "album-description-not-saved" }
+    # The stored files, read back as UTF-8 and compared by digest.
+    $disk = @(W-S07aDisk $s1 $s2 $s3)
+    if ($disk.Count -gt 0) { $fails += ("on-disk(" + ($disk -join " ") + ")") }
+    # Relaunch: the index finds the photo by the stored caption and keyword, and
+    # the edit stack reloads the text op.
+    $l2 = Join-Path $script:W_Out "s07a-2.log"
+    $r = W-App $script:W_Gui $l2 @("--edit-script", "search=$s1,search=$s2,search=,open=$idx,show")
+    $t2 = W-Read $l2
+    W-Log S07a ((($t2 -split "\r?\n") | Where-Object { $_ -match '^EDIT (search|show|error|done)' }) -join "`r`n")
+    foreach ($s in @($s1, $s2)) {
+        $m = [regex]::Match($t2, '(?m)^EDIT search query="' + [regex]::Escape($s) + '" shown=(\d+)')
+        if (-not $m.Success -or [int]$m.Groups[1].Value -eq 0) { $fails += "relaunch-search-empty" }
+    }
+    $textBack = $false
+    foreach ($l in ($t2 -split "\r?\n")) { if ($l -like "EDIT show *" -and $l.Contains('text: "' + $s1 + '"')) { $textBack = $true } }
+    if (-not $textBack) { $fails += "relaunch-text-op-missing" }
+    if ($t2 -notmatch "(?m)^EDIT done\s*$") { $fails += "relaunch-no-EDIT-done(rc=$($r.Code))" }
+    W-Ev S07a text_op_rendered "$textBack (text op reloaded from the edit store after relaunch; pixels not compared)"
+    if ($bad.Count -gt 0) { $fails += "search-echo" }
+    if ($fails.Count -eq 0) {
+        W-Rec PASS S07a $t0 "caption, keywords, album title and description, text op stored as UTF-8 and read back (digest match); relaunch search and text op ok; search echo exact"
+    } else {
+        W-Rec FAIL S07a $t0 ($fails -join " ")
     }
 }
 

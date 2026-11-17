@@ -945,31 +945,82 @@ l_s06() {
 # S07a utf8-persistence-script
 # ---------------------------------------------------------------------------
 l_s07a() {
-    local t0 rc fails="" s missing="" usage
+    local t0 rc fails="" s missing="" usage probe i idx script chk crc shown
+    local s1='東京カメラ' s2='照片管理' s3='Café Münchën'
     t0=$(l_now)
     if [ ! -x "$l_bin" ]; then l_rec FAIL S07a "$t0" "precondition missing: installed app (S04)"; return; fi
     if [ -z "$l_display" ]; then l_rec FAIL S07a "$t0" "precondition missing: virtual display (Xvfb did not start)"; return; fi
     l_run "$l_gui_timeout" "$l_out/s07a.out" "$l_launch" "$l_home/Pictures" \
-        --edit-script 'search=東京カメラ,search=照片管理,search=Café Münchën,search=' --log-file "$l_out/s07a.log"
+        --edit-script "search=$s1,search=$s2,search=$s3,search=" --log-file "$l_out/s07a.log"
     rc=$?
     l_log S07a "$(/usr/bin/grep -E '^EDIT ' "$l_out/s07a.log" 2>/dev/null)"
-    for s in '東京カメラ' '照片管理' 'Café Münchën'; do
+    for s in "$s1" "$s2" "$s3"; do
         /usr/bin/grep -qF "EDIT search query=\"$s\"" "$l_out/s07a.log" 2>/dev/null || fails="$fails search-echo:$s"
     done
     /usr/bin/grep -q '^EDIT done$' "$l_out/s07a.log" 2>/dev/null || fails="$fails no-EDIT-done(rc=$rc)"
     l_ev S07a search_utf8_echo "$([ -z "$fails" ] && echo exact || echo "mismatch:$fails")"
-    l_ev S07a search_persisted "no (search is in-memory UI state at this head; nothing on disk to assert)"
+    # The verbs the persistence run needs, probed from the usage text.
     l_run 30 "$l_out/s07a-usage.out" "$l_launch" --help
     usage="$(/bin/cat "$l_out/s07a-usage.out")"
     for s in caption= keywords= album-title= album-description= text=; do
         case "$usage" in *"$s"*) ;; *) missing="$missing ${s%=}" ;; esac
     done
-    l_ev S07a utf8_persistence_digest "not computed"
-    l_ev S07a text_op_rendered false
     if [ -n "$missing" ]; then
+        l_ev S07a utf8_persistence_digest "not computed"
+        l_ev S07a text_op_rendered false
         l_rec FAIL S07a "$t0" "precondition missing: edit-script verbs${missing} (P7-I7b); search UTF-8 echo ${fails:+NOT }exact"
+        return
+    fi
+    # Session 1: write caption, keywords, an album (title and description) and a
+    # text op through the real stores. Index 0 can be the RAW, which refuses a
+    # text op, so map the indices with a probe run and use the last PNG (S08
+    # edits the first one).
+    probe="library"
+    i=0
+    while [ "$i" -lt 8 ]; do probe="$probe,open=$i,show,back"; i=$((i + 1)); done
+    l_run "$l_gui_timeout" "$l_out/s07a-0.out" "$l_launch" --edit-script "$probe" --log-file "$l_out/s07a-0.log"
+    idx="$(/usr/bin/grep '^EDIT show ' "$l_out/s07a-0.log" 2>/dev/null \
+        | /usr/bin/awk '{for(f=1;f<=NF;f++) if($f ~ /^photo=/) {n++; if($f ~ /\.png$/) last=n-1}} END{if(last!="") print last}')"
+    if [ -z "$idx" ]; then
+        l_ev S07a utf8_persistence_digest "not computed"
+        l_rec FAIL S07a "$t0" "no PNG found in the library index map (probe run)"; return
+    fi
+    l_ev S07a edited_index "$idx"
+    script="open=$idx,caption=$s1,keywords=$s2;$s3,album-title=$s3,album-description=$s2,text=$s1,show"
+    l_ev S07a script_session1 "$script"
+    l_run "$l_gui_timeout" "$l_out/s07a-1.out" "$l_launch" "$l_home/Pictures" --edit-script "$script" --log-file "$l_out/s07a-1.log"
+    rc=$?
+    l_log S07a "session1 rc=$rc"
+    l_log S07a "$(/usr/bin/grep -E '^EDIT (caption|keywords|album|text|show|error|done)' "$l_out/s07a-1.log" 2>/dev/null | /usr/bin/cut -c1-300)"
+    [ "$rc" -eq 0 ] && /usr/bin/grep -q '^EDIT done$' "$l_out/s07a-1.log" || fails="$fails session1(rc=$rc)"
+    /usr/bin/grep -qF "EDIT caption saved=true photo=" "$l_out/s07a-1.log" || fails="$fails caption-not-saved"
+    /usr/bin/grep -qF "EDIT keywords saved=true photo=" "$l_out/s07a-1.log" || fails="$fails keywords-not-saved"
+    /usr/bin/grep -qF "EDIT album-title created=true title=\"$s3\"" "$l_out/s07a-1.log" || fails="$fails album-not-created"
+    /usr/bin/grep -qF "EDIT album-description saved=true" "$l_out/s07a-1.log" || fails="$fails album-description-not-saved"
+    # The stored files, read back as UTF-8 and compared by digest.
+    chk="$(/usr/bin/python3 -I "$l_repo/scripts/release-smoke/s07a-check.py" "$l_home" 2>&1)"
+    crc=$?
+    l_log S07a "$chk"
+    l_ev S07a utf8_persistence_digest "$(printf '%s\n' "$chk" | /usr/bin/sed -n 's/^readback_digest=//p')"
+    l_ev S07a utf8_persistence_expected "$(printf '%s\n' "$chk" | /usr/bin/sed -n 's/^expected_digest=//p')"
+    [ "$crc" -eq 0 ] || fails="$fails on-disk($(printf '%s\n' "$chk" | /usr/bin/sed -n 's/^RESULT FAIL //p'))"
+    # Relaunch: the index finds the photo by the stored caption and keyword, and
+    # the edit stack reloads the text op.
+    l_run "$l_gui_timeout" "$l_out/s07a-2.out" "$l_launch" --edit-script "search=$s1,search=$s2,search=,open=$idx,show" --log-file "$l_out/s07a-2.log"
+    rc=$?
+    l_log S07a "$(/usr/bin/grep -E '^EDIT (search|show|error|done)' "$l_out/s07a-2.log" 2>/dev/null | /usr/bin/cut -c1-300)"
+    for s in "$s1" "$s2"; do
+        shown="$(/usr/bin/sed -n "s/^EDIT search query=\"$s\" shown=\([0-9]*\)\$/\1/p" "$l_out/s07a-2.log" | /usr/bin/head -1)"
+        case "${shown:-0}" in 0) fails="$fails relaunch-search-empty:$s" ;; esac
+    done
+    /usr/bin/grep '^EDIT show ' "$l_out/s07a-2.log" | /usr/bin/grep -qF "text: \"$s1\"" \
+        || fails="$fails relaunch-text-op-missing"
+    /usr/bin/grep -q '^EDIT done$' "$l_out/s07a-2.log" || fails="$fails relaunch-no-EDIT-done(rc=$rc)"
+    l_ev S07a text_op_rendered "$(/usr/bin/grep '^EDIT show ' "$l_out/s07a-2.log" | /usr/bin/grep -qF "text: \"$s1\"" && echo true || echo false) (text op reloaded from the edit store after relaunch; pixels not compared)"
+    if [ -z "$fails" ]; then
+        l_rec PASS S07a "$t0" "caption, keywords, album title and description, text op stored as UTF-8 and read back (digest match); relaunch search and text op ok; search echo exact"
     else
-        l_rec FAIL S07a "$t0" "verbs present in usage but the persistence assertion is not written yet (P7-I6 follow-up)"
+        l_rec FAIL S07a "$t0" "${fails# }"
     fi
 }
 

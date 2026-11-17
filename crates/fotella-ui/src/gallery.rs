@@ -3976,6 +3976,8 @@ struct Gallery {
     menu_cursor: Option<usize>,
     /// A scripted `wait=` is running: the script holds until it ends.
     script_wait: bool,
+    /// The token of the album a scripted `album-title` made last.
+    script_album: Option<String>,
     /// The print modal, while open.
     print: Option<PrintDialog>,
     /// The collage workspace, while open.
@@ -4298,6 +4300,7 @@ impl Gallery {
             menu: None,
             menu_cursor: None,
             script_wait: false,
+            script_album: None,
             print: None,
             collage: None,
             output_jobs: Vec::new(),
@@ -9694,6 +9697,9 @@ impl Gallery {
             | EditStep::Reset(_)
             | EditStep::Effect(_)
             | EditStep::Drag(..)
+            | EditStep::Caption(_)
+            | EditStep::Keywords(_)
+            | EditStep::Text(_)
                 if self.lightbox.is_none() =>
             {
                 println!("EDIT error=no-photo-open step={step:?}");
@@ -9900,6 +9906,15 @@ impl Gallery {
                     self.search,
                     self.shown.len()
                 );
+                Task::batch([t, self.script_idle()])
+            }
+            EditStep::Caption(c) => self.script_caption(c),
+            EditStep::Keywords(k) => self.script_keywords(k),
+            EditStep::AlbumTitle(t) => self.script_album_title(&t),
+            EditStep::AlbumDescription(d) => self.script_album_description(&d),
+            EditStep::Text(t) => {
+                let t = self.text_change(true, |b| b.with_text(&t));
+                self.print_status("text");
                 Task::batch([t, self.script_idle()])
             }
             EditStep::Rotate(dir) => {
@@ -21223,4 +21238,5 @@ mod tests {
     mod import;
     mod poster_dialog;
     mod screenshot_hotkey;
+    mod script_verbs;
 }

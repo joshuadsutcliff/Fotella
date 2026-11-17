@@ -448,6 +448,24 @@ pub enum EditStep {
     Folder(Option<usize>),
     /// Type this into the search field; `search=` clears it.
     Search(String),
+    /// Save this caption for the open photo through the metadata store
+    /// (`caption=<text>`); `caption=` clears it. The script splits on commas,
+    /// so a caption cannot hold one.
+    Caption(String),
+    /// Replace the open photo's keywords through the metadata store
+    /// (`keywords=<a>;<b>`, separated by semicolons because the script
+    /// splits on commas); `keywords=` clears them.
+    Keywords(Vec<String>),
+    /// Create an album with this title through the album book
+    /// (`album-title=<text>`) and add the open photo, if one is open, to it.
+    /// A later `album-description` and `album-title` apply to this album.
+    AlbumTitle(String),
+    /// Set the description of the album the script made last
+    /// (`album-description=<text>`).
+    AlbumDescription(String),
+    /// Set the open photo's text box to this string as one undoable edit,
+    /// stored in the photo's edit stack (`text=<text>`).
+    Text(String),
     /// Press Rotate Left (`rotate=left`) or Rotate Right (`rotate=right`) on
     /// the current photo.
     Rotate(RotateDir),
@@ -917,6 +935,20 @@ impl EditStep {
                     .map(|n| EditStep::Folder(Some(n)))
                     .map_err(|_| format!("bad folder {v}")),
                 Some(("search", v)) => Ok(EditStep::Search(v.to_owned())),
+                Some(("caption", v)) => Ok(EditStep::Caption(v.to_owned())),
+                Some(("keywords", v)) => Ok(EditStep::Keywords(
+                    v.split(';')
+                        .map(str::trim)
+                        .filter(|k| !k.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
+                )),
+                Some(("album-title", v)) if !v.trim().is_empty() => {
+                    Ok(EditStep::AlbumTitle(v.to_owned()))
+                }
+                Some(("album-title", _)) => Err("bad album-title; want a title".to_owned()),
+                Some(("album-description", v)) => Ok(EditStep::AlbumDescription(v.to_owned())),
+                Some(("text", v)) => Ok(EditStep::Text(v.to_owned())),
                 Some(("rotate", "left")) => Ok(EditStep::Rotate(RotateDir::Left)),
                 Some(("rotate", "right")) => Ok(EditStep::Rotate(RotateDir::Right)),
                 Some(("open", v)) => v
