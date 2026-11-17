@@ -1143,12 +1143,18 @@ function W-S09 {
     } else {
         W-Ev S09 major_upgrade_exercised "false (no higher-version MSI; set SMOKE_UPGRADE_ARTIFACT; same-version reinstall used)"
     }
-    # Failed replacement 1: a truncated copy of the MSI. Failed replacement 2: a transform that does not exist.
+    # Failed replacement 1: a truncated copy of the MSI. Failed replacement 2: a corrupt transform (not an OLE file). A missing .mst is ignored by Windows Installer (exit 0, "Transforms are not secure"), so the file must exist and be unreadable as a transform.
     $trunc = Join-Path $out "corrupt-fotella.msi"
     $bytes = [System.IO.File]::ReadAllBytes($script:W_Msi)
     [System.IO.File]::WriteAllBytes($trunc, [byte[]]($bytes[0..1023]))
     $f1 = W-Msi 300 "S09-fail-truncated.log" @("/i", (W-Q $trunc), "REINSTALL=ALL", "REINSTALLMODE=vomus")
-    $f2 = W-Msi 300 "S09-fail-transform.log" @("/i", (W-Q $script:W_Msi), "REINSTALL=ALL", "REINSTALLMODE=vomus", ("TRANSFORMS=" + (W-Q (Join-Path $out "no-such-transform.mst"))))
+    $badMst = Join-Path $out "corrupt-transform.mst"
+    $mstBytes = New-Object byte[] 4096
+    (New-Object System.Random 9).NextBytes($mstBytes)
+    $mstBytes[0] = 0x00  # never the OLE compound-file signature (D0 CF 11 E0)
+    [System.IO.File]::WriteAllBytes($badMst, $mstBytes)
+    $f2 = W-Msi 300 "S09-fail-transform.log" @("/i", (W-Q $script:W_Msi), "REINSTALL=ALL", "REINSTALLMODE=vomus", ("TRANSFORMS=" + (W-Q $badMst)))
+    Remove-Item -LiteralPath $badMst -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $trunc -Force -ErrorAction SilentlyContinue
     W-Ev S09 failed_replacement_truncated_exit $f1.Code
     W-Ev S09 failed_replacement_transform_exit $f2.Code
@@ -1167,7 +1173,7 @@ function W-S09 {
     if (W-SameFile (Join-Path $out "s09-user-pre.tsv") (Join-Path $out "s09-user-post.tsv")) { W-Ev S09 pre_post_user_data_sha256_match true }
     else { W-Ev S09 pre_post_user_data_sha256_match false; $ok = $false; $fails += " user-data-changed" }
     W-Ev S09 user_files_digested ((W-Read (Join-Path $out "s09-user-pre.tsv")) -split "\n" | Where-Object { $_ }).Count
-    if ($ok) { W-Rec PASS S09 $t0 "REINSTALL=ALL replacement ok (exit 0, same-version reinstall unless SMOKE_UPGRADE_ARTIFACT); truncated-msi exit $($f1.Code) and bad-transform exit $($f2.Code) rejected, prior app intact; user data identical" }
+    if ($ok) { W-Rec PASS S09 $t0 "REINSTALL=ALL replacement ok (exit 0, same-version reinstall unless SMOKE_UPGRADE_ARTIFACT); truncated-msi exit $($f1.Code) and corrupt-transform exit $($f2.Code) rejected, prior app intact; user data identical" }
     else { W-Rec FAIL S09 $t0 $fails.Trim() }
 }
 
