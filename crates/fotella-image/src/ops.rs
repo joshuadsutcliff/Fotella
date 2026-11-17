@@ -1245,6 +1245,13 @@ pub(crate) fn tint_rgb(rgb: [f32; 3], shadow: [f32; 3], amount: f32) -> [f32; 3]
 /// 0.3086 R + 0.6094 G + 0.082 B, applied to sRGB-encoded 0..255 values.
 const TINT_LUMA: [f64; 3] = [0.3086, 0.6094, 0.082];
 
+/// Bias added to the pixel luma before it is cut to a level. Measured on 3072
+/// flat saturated patches exported through Picasa: the level is `floor(y)` for
+/// a fraction below 0.5 and `floor(y) + 1` for one above about 0.9, with a
+/// smooth mix between (the stage that makes the level was not read from the
+/// binary); `floor(y + 0.3)` matches 82 percent of patches and the mean.
+const TINT_LEVEL_BIAS: f64 = 0.3;
+
 /// Picasa's tint table: one encoded colour (each channel `0..=1`, already a
 /// whole 8-bit level over 255) per grey level `0..=255`.
 pub(crate) type TintLut = Vec<[f32; 3]>;
@@ -1318,7 +1325,7 @@ pub(crate) fn tint_parity_offsets(color: [u8; 3]) -> TintLut {
 pub(crate) fn tint_parity_rgb(rgb: [f32; 3], lut: &TintLut, amount: f32) -> [f32; 3] {
     let enc = rgb.map(|c| f64::from(encode_unit(c.clamp(0.0, 1.0))) * 255.0);
     let y = TINT_LUMA[0] * enc[0] + TINT_LUMA[1] * enc[1] + TINT_LUMA[2] * enc[2];
-    let level = ((y + 0.002).floor().clamp(0.0, 255.0)) as usize;
+    let level = ((y + TINT_LEVEL_BIAS).floor().clamp(0.0, 255.0)) as usize;
     let out = lut[level].map(decode_unit);
     lerp3(rgb, out, amount)
 }
