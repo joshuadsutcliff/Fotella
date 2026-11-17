@@ -1240,66 +1240,86 @@ pub(crate) fn tint_rgb(rgb: [f32; 3], shadow: [f32; 3], amount: f32) -> [f32; 3]
     lerp3(rgb, duo, amount)
 }
 
-/// Luma weights of the Picasa-parity tint, applied to sRGB-encoded channels.
-/// Fitted on 27 Picasa grey-ramp exports (one per tint colour).
-const TINT_LUMA: [f32; 3] = [0.31, 0.609, 0.081];
+/// Luma weights of Picasa's `PicnikTint` (doubles at 0xcf4060, 0xcf4068 and
+/// 0xcf4058 of Picasa3.exe, read by the per-level table builder at 0xbce2f0):
+/// 0.3086 R + 0.6094 G + 0.082 B, applied to sRGB-encoded 0..255 values.
+const TINT_LUMA: [f64; 3] = [0.3086, 0.6094, 0.082];
 
-/// Per-channel encoded offset of [`tint_parity_rgb`] for a picked sRGB colour,
-/// computed once per call: the colour's chroma `C - min(C)` with its own luma
-/// removed, so the offset carries hue and chroma and no brightness.
-pub(crate) fn tint_parity_offsets(color: [u8; 3]) -> [f32; 3] {
-    let lo = color[0].min(color[1]).min(color[2]) as f32;
-    let chroma = color.map(|c| (c as f32 - lo) / 255.0);
-    let luma = TINT_LUMA[0] * chroma[0] + TINT_LUMA[1] * chroma[1] + TINT_LUMA[2] * chroma[2];
-    chroma.map(|c| c - luma)
+/// Picasa's tint table: one encoded colour (each channel `0..=1`, already a
+/// whole 8-bit level over 255) per grey level `0..=255`.
+pub(crate) type TintLut = Vec<[f32; 3]>;
+
+/// Builds the table of [`tint_parity_rgb`] for a picked sRGB colour, once per
+/// call. This is Picasa's table builder (0xbce2f0), level by level: the colour's
+/// luma `yc` is rounded to a whole level, level `i` gives `C + (i - yc)` on
+/// every channel, and a channel pushed outside `0..=255` is clamped with the
+/// luma it lost handed back to the channels still free (divided by their weight
+/// sum, so luma is kept). The result is cut to a whole level by the binary's
+/// truncating conversion: down, or up when the level overflowed 255 (the binary
+/// works on `255 - v` then, which is what the exports show).
+pub(crate) fn tint_parity_offsets(color: [u8; 3]) -> TintLut {
+    let c = color.map(f64::from);
+    let yc = (c[0] * TINT_LUMA[0] + c[1] * TINT_LUMA[1] + c[2] * TINT_LUMA[2] + 0.5)
+        .floor()
+        .clamp(0.0, 255.0);
+    (0..256)
+        .map(|i| {
+            let d = f64::from(i) - yc;
+            let mut v = [c[0] + d, c[1] + d, c[2] + d];
+            // Picasa works on 255 - v when a channel overflows, and truncates
+            // there, so an overflowing level rounds up and any other rounds down.
+            let overflow = v.iter().any(|&x| x > 255.0);
+            for _ in 0..8 {
+                let mut lost = 0.0;
+                for k in 0..3 {
+                    let clamped = v[k].clamp(0.0, 255.0);
+                    lost += (v[k] - clamped) * TINT_LUMA[k];
+                    v[k] = clamped;
+                }
+                if lost.abs() < 1.0e-9 {
+                    break;
+                }
+                let mut den = 0.0;
+                let mut free = [false; 3];
+                for k in 0..3 {
+                    free[k] = if lost > 0.0 { v[k] < 255.0 } else { v[k] > 0.0 };
+                    if free[k] {
+                        den += TINT_LUMA[k];
+                    }
+                }
+                if den <= 0.0 {
+                    break;
+                }
+                for k in 0..3 {
+                    if free[k] {
+                        v[k] += lost / den;
+                    }
+                }
+            }
+            v.map(|x| {
+                let x = x.clamp(0.0, 255.0);
+                let level = if overflow { x.ceil() } else { x.floor() };
+                (level / 255.0) as f32
+            })
+        })
+        .collect()
 }
 
 /// Tint with Picasa parity: the one parity function, shared by the byte
 /// ([`tint_with`]) and float (`float::effects::tint_parity`) dispatches.
 ///
-/// Derived from Picasa's `PicnikTint` on grey ramps: the stored colour is
-/// `AARRGGBB` (the alpha byte has no effect) and only its chroma `C - min(C)`
-/// matters, so a grey colour is the identity on a grey image. On sRGB-encoded
-/// values the pixel becomes its encoded luma `y` (weights [`TINT_LUMA`]) plus
-/// the zero-luma `offsets`. Where that leaves `[0, 1]`, the channels are clamped
-/// and the luma lost is handed back, equally, to the channels still free to
-/// move, so the luma of the result stays `y`. A chroma-1 colour therefore
-/// behaves as a black to colour to white gradient map. `amount` blends the
-/// result with the original in linear light. [`tint_rgb`] stays the kernel for
-/// render versions 1 to 3.
-pub(crate) fn tint_parity_rgb(rgb: [f32; 3], offsets: [f32; 3], amount: f32) -> [f32; 3] {
-    let enc = rgb.map(|c| encode_unit(c.clamp(0.0, 1.0)));
+/// `PicnikTint` is a table lookup on the pixel's encoded luma. The stored colour
+/// is `AARRGGBB` (the alpha byte has no effect). The level is the luma
+/// `0.3086 R + 0.6094 G + 0.082 B` of the sRGB-encoded pixel, cut to a whole
+/// level; the output is `lut[level]` ([`tint_parity_offsets`]), so the pixel's
+/// own chroma is discarded and a grey colour is the identity on grey. `amount`
+/// blends the result with the original in linear light. [`tint_rgb`] stays the
+/// kernel for render versions 1 to 3.
+pub(crate) fn tint_parity_rgb(rgb: [f32; 3], lut: &TintLut, amount: f32) -> [f32; 3] {
+    let enc = rgb.map(|c| f64::from(encode_unit(c.clamp(0.0, 1.0))) * 255.0);
     let y = TINT_LUMA[0] * enc[0] + TINT_LUMA[1] * enc[1] + TINT_LUMA[2] * enc[2];
-    let mut v = [y + offsets[0], y + offsets[1], y + offsets[2]];
-    for _ in 0..4 {
-        v = v.map(|c| c.clamp(0.0, 1.0));
-        let deficit = y - (TINT_LUMA[0] * v[0] + TINT_LUMA[1] * v[1] + TINT_LUMA[2] * v[2]);
-        if deficit.abs() < 1.0e-6 {
-            break;
-        }
-        let mut weight = 0.0;
-        let mut free = [false; 3];
-        for c in 0..3 {
-            free[c] = if deficit > 0.0 {
-                v[c] < 1.0
-            } else {
-                v[c] > 0.0
-            };
-            if free[c] {
-                weight += TINT_LUMA[c];
-            }
-        }
-        if weight <= 0.0 {
-            break;
-        }
-        let shift = deficit / weight;
-        for c in 0..3 {
-            if free[c] {
-                v[c] += shift;
-            }
-        }
-    }
-    let out = v.map(|c| decode_unit(c.clamp(0.0, 1.0)));
+    let level = ((y + 0.002).floor().clamp(0.0, 255.0)) as usize;
+    let out = lut[level].map(decode_unit);
     lerp3(rgb, out, amount)
 }
 
@@ -1327,8 +1347,8 @@ pub fn tint_with(buf: &mut [u8], color: [u8; 3], amount: f32, parity: bool) {
     if amount == 0.0 {
         return;
     }
-    let offsets = tint_parity_offsets(color);
-    map_linear_rgb(buf, |rgb| tint_parity_rgb(rgb, offsets, amount));
+    let lut = tint_parity_offsets(color);
+    map_linear_rgb(buf, |rgb| tint_parity_rgb(rgb, &lut, amount));
 }
 
 /// Black and white through a coloured optical filter, in linear-light Rec.709.
