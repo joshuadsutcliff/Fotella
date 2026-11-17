@@ -2031,7 +2031,11 @@ pub const ANALYSIS_SAMPLE_PIXELS: u64 = 1_000_000;
 pub fn analysis_sample(w: u32, h: u32, rgba: &[u8]) -> (u32, u32, std::borrow::Cow<'_, [u8]>) {
     use std::borrow::Cow;
     let (wl, hl) = (w as u64, h as u64);
-    if wl * hl * 4 != rgba.len() as u64 || wl * hl <= ANALYSIS_SAMPLE_PIXELS {
+    // Compared as a pixel count: `w * h * 4` overflows u64 at `u32::MAX` sides.
+    if rgba.len() % 4 != 0
+        || wl * hl != (rgba.len() / 4) as u64
+        || wl * hl <= ANALYSIS_SAMPLE_PIXELS
+    {
         return (w, h, Cow::Borrowed(rgba));
     }
     let k = ((wl * hl) as f64 / ANALYSIS_SAMPLE_PIXELS as f64)
@@ -2064,7 +2068,7 @@ pub fn analysis_sample(w: u32, h: u32, rgba: &[u8]) -> (u32, u32, std::borrow::C
 /// [`analysis_sample`], so its scale is `1.0` too.
 pub fn analysis_scale(w: u32, h: u32, rgba_len: usize) -> f64 {
     let (wl, hl) = (u64::from(w), u64::from(h));
-    if wl * hl * 4 != rgba_len as u64 || wl * hl <= ANALYSIS_SAMPLE_PIXELS {
+    if rgba_len % 4 != 0 || wl * hl != (rgba_len / 4) as u64 || wl * hl <= ANALYSIS_SAMPLE_PIXELS {
         return 1.0;
     }
     let k = ((wl * hl) as f64 / ANALYSIS_SAMPLE_PIXELS as f64)
@@ -4210,6 +4214,31 @@ mod tests {
             let buf = vec![0u8; len];
             let (sw, sh, px) = analysis_sample(w, h, &buf);
             assert_eq!((sw, sh, px.len()), (w, h, len));
+        }
+    }
+
+    #[test]
+    fn analysis_helpers_treat_every_malformed_buffer_as_unsampled_without_overflow() {
+        // Zero dimensions, lengths that are not a multiple of four, short and
+        // long buffers, and u32::MAX sides (w * h * 4 overflows u64) with a
+        // tiny buffer: borrowed data, scale 1.0, nothing sized by w * h.
+        let cases: [(u32, u32, usize); 9] = [
+            (0, 0, 0),
+            (0, 4032, 16),
+            (4032, 0, 16),
+            (4032, 3024, 4032 * 3024 * 4 - 1),
+            (4032, 3024, 4032 * 3024 * 4 + 3),
+            (4032, 3024, 4),
+            (u32::MAX, u32::MAX, 16),
+            (u32::MAX, 2, 8),
+            (65536, 65536, 7),
+        ];
+        for (w, h, len) in cases {
+            let buf = vec![0u8; len];
+            assert_eq!(analysis_scale(w, h, len), 1.0, "{w}x{h} len {len}");
+            let (sw, sh, px) = analysis_sample(w, h, &buf);
+            assert_eq!((sw, sh, px.len()), (w, h, len), "{w}x{h} len {len}");
+            assert!(matches!(px, std::borrow::Cow::Borrowed(_)), "{w}x{h}");
         }
     }
 
