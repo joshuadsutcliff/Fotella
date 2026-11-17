@@ -1240,34 +1240,66 @@ pub(crate) fn tint_rgb(rgb: [f32; 3], shadow: [f32; 3], amount: f32) -> [f32; 3]
     lerp3(rgb, duo, amount)
 }
 
-/// Gain on the encoded luma of the Picasa-parity tint.
-const TINT_PARITY_GAIN: f32 = 1.085;
-/// How far the picked colour pulls the encoded channels off the luma line.
-const TINT_PARITY_PULL: f32 = 0.608;
-/// Constant lift of the Picasa-parity tint, in encoded units.
-const TINT_PARITY_LIFT: f32 = 0.019;
+/// Luma weights of the Picasa-parity tint, applied to sRGB-encoded channels.
+/// Fitted on 27 Picasa grey-ramp exports (one per tint colour).
+const TINT_LUMA: [f32; 3] = [0.31, 0.609, 0.081];
 
 /// Per-channel encoded offset of [`tint_parity_rgb`] for a picked sRGB colour,
-/// computed once per call.
+/// computed once per call: the colour's chroma `C - min(C)` with its own luma
+/// removed, so the offset carries hue and chroma and no brightness.
 pub(crate) fn tint_parity_offsets(color: [u8; 3]) -> [f32; 3] {
-    color.map(|c| TINT_PARITY_PULL * (c as f32 / 255.0 - 0.5) + TINT_PARITY_LIFT)
+    let lo = color[0].min(color[1]).min(color[2]) as f32;
+    let chroma = color.map(|c| (c as f32 - lo) / 255.0);
+    let luma = TINT_LUMA[0] * chroma[0] + TINT_LUMA[1] * chroma[1] + TINT_LUMA[2] * chroma[2];
+    chroma.map(|c| c - luma)
 }
 
 /// Tint with Picasa parity: the one parity function, shared by the byte
 /// ([`tint_with`]) and float (`float::effects::tint_parity`) dispatches.
 ///
-/// Picasa's `PicnikTint` maps the picked colour across the whole tonal range
-/// instead of washing the photo toward white. Fitted on the 1024x768 test photo
-/// with colour `0080cf`: per channel the output is
-/// `clamp(1.085 * e_luma + 0.608 * (colour - 0.5) + 0.019)` on the sRGB-encoded
-/// values, where `e_luma` is the encoded Rec.709 luminance. Against Picasa's
-/// output the mean change per channel is within 2.3 levels and the pixel MAD is
-/// about 3.4. `offsets` come from [`tint_parity_offsets`]; `amount` blends the
+/// Derived from Picasa's `PicnikTint` on grey ramps: the stored colour is
+/// `AARRGGBB` (the alpha byte has no effect) and only its chroma `C - min(C)`
+/// matters, so a grey colour is the identity on a grey image. On sRGB-encoded
+/// values the pixel becomes its encoded luma `y` (weights [`TINT_LUMA`]) plus
+/// the zero-luma `offsets`. Where that leaves `[0, 1]`, the channels are clamped
+/// and the luma lost is handed back, equally, to the channels still free to
+/// move, so the luma of the result stays `y`. A chroma-1 colour therefore
+/// behaves as a black to colour to white gradient map. `amount` blends the
 /// result with the original in linear light. [`tint_rgb`] stays the kernel for
 /// render versions 1 to 3.
 pub(crate) fn tint_parity_rgb(rgb: [f32; 3], offsets: [f32; 3], amount: f32) -> [f32; 3] {
-    let y = encode_unit(luminance(rgb).clamp(0.0, 1.0));
-    let out = offsets.map(|o| decode_unit((TINT_PARITY_GAIN * y + o).clamp(0.0, 1.0)));
+    let enc = rgb.map(|c| encode_unit(c.clamp(0.0, 1.0)));
+    let y = TINT_LUMA[0] * enc[0] + TINT_LUMA[1] * enc[1] + TINT_LUMA[2] * enc[2];
+    let mut v = [y + offsets[0], y + offsets[1], y + offsets[2]];
+    for _ in 0..4 {
+        v = v.map(|c| c.clamp(0.0, 1.0));
+        let deficit = y - (TINT_LUMA[0] * v[0] + TINT_LUMA[1] * v[1] + TINT_LUMA[2] * v[2]);
+        if deficit.abs() < 1.0e-6 {
+            break;
+        }
+        let mut weight = 0.0;
+        let mut free = [false; 3];
+        for c in 0..3 {
+            free[c] = if deficit > 0.0 {
+                v[c] < 1.0
+            } else {
+                v[c] > 0.0
+            };
+            if free[c] {
+                weight += TINT_LUMA[c];
+            }
+        }
+        if weight <= 0.0 {
+            break;
+        }
+        let shift = deficit / weight;
+        for c in 0..3 {
+            if free[c] {
+                v[c] += shift;
+            }
+        }
+    }
+    let out = v.map(|c| decode_unit(c.clamp(0.0, 1.0)));
     lerp3(rgb, out, amount)
 }
 
