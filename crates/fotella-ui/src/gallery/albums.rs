@@ -152,6 +152,69 @@ impl Gallery {
         }
     }
 
+    /// The `album-title=` script step: create an album through the store (the
+    /// album book), add the open photo to it when one is open, and remember
+    /// it for `album-description=`. Prints what the store holds afterwards.
+    pub(super) fn script_album_title(&mut self, title: &str) -> Task<Message> {
+        match self.config.metadata.create_album(title, "") {
+            Ok(info) => {
+                let photo = self
+                    .lightbox
+                    .as_ref()
+                    .map(|lb| self.config.entries[lb.index].path.clone());
+                let added = photo
+                    .as_ref()
+                    .map(|p| self.config.metadata.add_to_album(p, &info.token));
+                self.script_album = Some(info.token.clone());
+                self.load_albums();
+                println!(
+                    "EDIT album-title created=true title={:?} members={} added={}",
+                    info.title,
+                    self.albums
+                        .iter()
+                        .find(|a| a.token == info.token)
+                        .map_or(0, |a| a.members),
+                    match added {
+                        None => "no-photo".to_owned(),
+                        Some(Ok(())) => "true".to_owned(),
+                        Some(Err(e)) => format!("false({e})"),
+                    }
+                );
+            }
+            Err(e) => println!("EDIT album-title created=false error={e:?}"),
+        }
+        self.script_idle()
+    }
+
+    /// The `album-description=` script step: set the description of the album
+    /// `album-title=` made last, keeping its title.
+    pub(super) fn script_album_description(&mut self, description: &str) -> Task<Message> {
+        let Some(token) = self.script_album.clone() else {
+            println!("EDIT error=no-script-album step=album-description");
+            return self.script_idle();
+        };
+        let title = self
+            .albums
+            .iter()
+            .find(|a| a.token == token)
+            .map_or_else(|| token.clone(), |a| a.title.clone());
+        match self
+            .config
+            .metadata
+            .describe_album(&token, &title, description)
+        {
+            Ok(info) => {
+                self.load_albums();
+                println!(
+                    "EDIT album-description saved=true title={:?} description={:?}",
+                    info.title, info.description
+                );
+            }
+            Err(e) => println!("EDIT album-description saved=false error={e:?}"),
+        }
+        self.script_idle()
+    }
+
     /// Add or remove the selected photos for the selected album, one store
     /// call per photo. The first refusal stops the run and goes on the
     /// status line.

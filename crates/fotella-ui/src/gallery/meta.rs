@@ -329,4 +329,45 @@ impl Gallery {
             .and_then(|i| self.meta_held(i))
             .map_or(&[], |m| m.keywords.as_slice())
     }
+
+    /// The `caption=` script step: save `caption` for the open photo through
+    /// the store, as the Edit screen's caption field does, and print what the
+    /// store holds afterwards.
+    pub(super) fn script_caption(&mut self, caption: String) -> Task<Message> {
+        let Some(i) = self.lightbox.as_ref().map(|lb| lb.index) else {
+            return self.script_idle();
+        };
+        let mut m = self.ensure_meta(i);
+        m.caption = caption;
+        let saved = self.save_meta(i, MetaField::Caption, m);
+        let held = self.meta_held(i).map(|m| m.caption.clone());
+        if saved {
+            self.caption_draft = held.clone().unwrap_or_default();
+        }
+        println!(
+            "EDIT caption saved={saved} photo={} caption={:?}",
+            self.config.entries[i].caption,
+            held.unwrap_or_default()
+        );
+        self.script_idle()
+    }
+
+    /// The `keywords=` script step: replace the open photo's keywords through
+    /// the store (one save), and print what the store holds afterwards.
+    pub(super) fn script_keywords(&mut self, keywords: Vec<String>) -> Task<Message> {
+        let Some(i) = self.lightbox.as_ref().map(|lb| lb.index) else {
+            return self.script_idle();
+        };
+        let mut m = self.ensure_meta(i);
+        m.keywords = keywords;
+        let saved = self.save_meta(i, MetaField::Keywords, m);
+        println!(
+            "EDIT keywords saved={saved} photo={} keywords={:?}",
+            self.config.entries[i].caption,
+            self.meta_held(i)
+                .map(|m| m.keywords.clone())
+                .unwrap_or_default()
+        );
+        self.script_idle()
+    }
 }
