@@ -950,6 +950,7 @@ function W-S07b {
     $sent = $true
     $focused = $false
     $hwnd = [IntPtr]::Zero
+    $winPid = 0
     try {
         $h = $script:W_Home
         $env:USERPROFILE = $h
@@ -965,10 +966,19 @@ function W-S07b {
         while ($i -lt 45 -and $hwnd -eq [IntPtr]::Zero) {
             if ($p.HasExited) { W-Ev S07b app_died_before_window $true; break }
             $p.Refresh()
-            if ($p.MainWindowHandle -ne [IntPtr]::Zero) { $hwnd = $p.MainWindowHandle; break }
+            # With --log-file the parent relaunches itself as a CREATE_NO_WINDOW child that owns the window,
+            # so look at the children first and fall back to the parent.
+            $owner = $null
+            foreach ($c in @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)" -ErrorAction SilentlyContinue)) {
+                $cp = Get-Process -Id $c.ProcessId -ErrorAction SilentlyContinue
+                if ($cp) { $cp.Refresh(); if ($cp.MainWindowHandle -ne [IntPtr]::Zero) { $owner = $cp; break } }
+            }
+            if (-not $owner -and $p.MainWindowHandle -ne [IntPtr]::Zero) { $owner = $p }
+            if ($owner) { $hwnd = $owner.MainWindowHandle; $winPid = $owner.Id; break }
             Start-Sleep -Seconds 1
             $i++
         }
+        W-Ev S07b window_owner_pid $winPid
         W-Ev S07b window_handle $(if ($hwnd -ne [IntPtr]::Zero) { "0x{0:X}" -f [int64]$hwnd } else { "none" })
         if ($hwnd -ne [IntPtr]::Zero) {
             Start-Sleep -Seconds 4
