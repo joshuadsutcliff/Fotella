@@ -222,7 +222,7 @@ fn admission_concurrent_shared_plans_with_a_retained_cache_both_finish() {
     let cache_bytes = plan.peak_bytes / 2;
     let budget = plan.peak_bytes + cache_bytes;
     let governor = MemoryGovernor::new(budget).unwrap();
-    let hook: Arc<dyn PressureRelief> = Arc::new(Cache(
+    let cache = Arc::new(Cache(
         Mutex::new(Some(
             governor
                 .try_acquire(MemoryKind::CpuPixels, cache_bytes)
@@ -230,6 +230,7 @@ fn admission_concurrent_shared_plans_with_a_retained_cache_both_finish() {
         )),
         AtomicUsize::new(0),
     ));
+    let hook: Arc<dyn PressureRelief> = cache.clone();
     governor.register_relief(&hook);
 
     let barrier = Arc::new(std::sync::Barrier::new(2));
@@ -275,9 +276,23 @@ fn admission_concurrent_shared_plans_with_a_retained_cache_both_finish() {
     }
     let snapshot = governor.snapshot();
     assert!(snapshot.peak_bytes <= budget);
-    assert_eq!(snapshot.active_bytes, 0);
-    assert!(snapshot.is_settled());
+    // Both jobs are finished, so the only bytes still active are the cache's
+    // own retained lease. Whether the cache was asked to relieve pressure
+    // depends on whether the second job arrived before the first finished
+    // (the budget fits one job beside the cache), so accept either outcome,
+    // but never bytes that belong to neither.
+    let retained = if cache.0.lock().unwrap().is_some() {
+        cache_bytes
+    } else {
+        0
+    };
+    assert_eq!(snapshot.active_bytes, retained, "{snapshot:?}");
+    // Dropping the cache returns its lease: nothing else was leaked.
     drop(hook);
+    drop(cache);
+    let snapshot = governor.snapshot();
+    assert_eq!(snapshot.active_bytes, 0);
+    assert!(snapshot.is_settled(), "{snapshot:?}");
 }
 
 #[test]
