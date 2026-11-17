@@ -778,6 +778,43 @@ pub fn red_eye(
     Ok(())
 }
 
+/// Render version 5 red-eye: [`red_eye`]'s regions and mask with the render
+/// version 4 kernel [`crate::ops::red_eye_parity_rgb`] (redness gate 2 to 2.5,
+/// all three channels to grey), so versions 4 and 5 fix the same pixels.
+pub fn red_eye_parity(
+    image: &mut LinearImage,
+    strength: f32,
+    regions: &[[f32; 4]],
+) -> Result<(), LinearImageError> {
+    check_finite("strength", strength)?;
+    for r in regions {
+        check_all(&[
+            ("regions", r[0]),
+            ("regions", r[1]),
+            ("regions", r[2]),
+            ("regions", r[3]),
+        ])?;
+    }
+    if strength == 0.0 || regions.is_empty() {
+        return Ok(());
+    }
+    let w = image.width() as usize;
+    let ellipses =
+        crate::ops::red_eye_ellipses(regions, image.width() as f32, image.height() as f32);
+    for (i, p) in image.pixels_mut().iter_mut().enumerate() {
+        let mask = crate::ops::red_eye_mask(&ellipses, (i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+        if mask == 0.0 {
+            continue;
+        }
+        let rgb = [p[0], p[1], p[2]];
+        let out = crate::ops::red_eye_parity_rgb(rgb, strength * mask);
+        for c in 0..3 {
+            p[c] = finite_or_saturate(out[c], rgb[c]);
+        }
+    }
+    Ok(())
+}
+
 /// Infrared Film on a linear image: [`crate::ops::infrared_rgb`] per pixel.
 pub fn infrared(image: &mut LinearImage, amount: f32) -> Result<(), LinearImageError> {
     check_finite("amount", amount)?;
@@ -1536,6 +1573,32 @@ mod tests {
             1,
             "red_eye",
         );
+    }
+
+    /// Version 5 (float) and version 4 (byte) parity red-eye write the same
+    /// bytes: one shared per-pixel kernel, alpha kept, zero strength identity.
+    #[test]
+    fn red_eye_parity_float_matches_the_byte_kernel() {
+        let (w, h) = (61u32, 37u32);
+        let mut src = Vec::with_capacity((w * h * 4) as usize);
+        for i in 0..w * h {
+            let (x, y) = (i % w, i / w);
+            // Red from pale (r/max(g,b) under 2) to strong, over varied g, b.
+            let r = 90 + (x * 165 / w) as u8;
+            let g = 40 + (y * 50 / h) as u8;
+            src.extend([r, g, g.wrapping_add((x % 7) as u8 * 5), (i % 251) as u8]);
+        }
+        let regions = [[0.05f32, 0.1, 0.6, 0.7], [0.5, 0.3, 0.45, 0.6]];
+        let mut bytes = src.clone();
+        ops::red_eye_with(&mut bytes, w, Band::whole(h), 1.0, &regions, true);
+        assert_ne!(bytes, src);
+        let mut im = LinearImage::from_srgb8(w, h, &src).unwrap();
+        red_eye_parity(&mut im, 1.0, &regions).unwrap();
+        assert_eq!(im.to_srgb8(), bytes, "v5 float writes the v4 bytes");
+        let mut im = LinearImage::from_srgb8(w, h, &src).unwrap();
+        red_eye_parity(&mut im, 0.0, &regions).unwrap();
+        assert_eq!(im.to_srgb8(), src);
+        assert!(red_eye_parity(&mut im, f32::NAN, &regions).is_err());
     }
 
     /// Version 5 (float) and version 4 (byte) parity soft focus write the same

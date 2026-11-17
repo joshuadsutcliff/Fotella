@@ -2107,6 +2107,115 @@ pub fn red_eye(buf: &mut [u8], width: u32, band: Band, strength: f32, regions: &
     }
 }
 
+/// Render versions 4 and 5 red-eye redness ramps from 0 at this linear `r /
+/// max(g, b)`...
+///
+/// Picasa 3.9 measured (auto red-eye on a flash portrait): inside its pupil
+/// footprint every channel goes to grey whatever the ratio, and warm skin
+/// outside it (1.6 to 2.0) is left alone. A per-pixel gate cannot see that
+/// footprint, so it opens between skin and the pupil's rim: under 2 nothing,
+/// from 2.5 the full fix (the palest pupil measured is 3.2 at its centre).
+pub const RED_EYE_PARITY_RATIO_LO: f32 = 2.0;
+/// ...to 1 at this one. See [`RED_EYE_PARITY_RATIO_LO`].
+pub const RED_EYE_PARITY_RATIO_HI: f32 = 2.5;
+
+/// One linear pixel of the render version 4 and 5 red-eye fix, shared by the
+/// byte, float and tiled paths. `weight` is `strength * mask`. Pixels under
+/// the luminance floor, or with zero redness, are returned unchanged.
+/// Otherwise all three channels move toward the grey `(g + b) / 2` by
+/// `weight` times `smoothstep(RED_EYE_PARITY_RATIO_LO,
+/// RED_EYE_PARITY_RATIO_HI, r / max(g, b))`: Picasa leaves a neutral pupil,
+/// not a cyan-tinted one.
+pub(crate) fn red_eye_parity_rgb(rgb: [f32; 3], weight: f32) -> [f32; 3] {
+    if luminance(rgb) < RED_EYE_MIN_LUMINANCE {
+        return rgb;
+    }
+    let ratio = rgb[0] / rgb[1].max(rgb[2]).max(1.0e-6);
+    let t = weight * smoothstep(RED_EYE_PARITY_RATIO_LO, RED_EYE_PARITY_RATIO_HI, ratio);
+    if t == 0.0 || t.is_nan() {
+        return rgb;
+    }
+    let grey = (rgb[1] + rgb[2]) * 0.5;
+    lerp3(rgb, [grey; 3], t)
+}
+
+/// [`red_eye`], or with `parity` the render version 4 kernel: the same
+/// regions and feathered mask, the redness gate of [`red_eye_parity_rgb`],
+/// and red, green and blue all moved to grey. Alpha is untouched. Position
+/// comes from `band` alone, as in [`red_eye`].
+pub fn red_eye_with(
+    buf: &mut [u8],
+    width: u32,
+    band: Band,
+    strength: f32,
+    regions: &[[f32; 4]],
+    parity: bool,
+) {
+    if !parity {
+        return red_eye(buf, width, band, strength, regions);
+    }
+    if strength == 0.0 || regions.is_empty() || width == 0 || band.full_height == 0 {
+        return;
+    }
+    let row_len = width as usize * 4;
+    if !buf.len().is_multiple_of(row_len) || buf.is_empty() {
+        return;
+    }
+    let rows = buf.len() / row_len;
+    if band.top as usize + rows > band.full_height as usize {
+        return;
+    }
+    let ellipses = red_eye_ellipses(regions, width as f32, band.full_height as f32);
+    for (r, row) in buf.chunks_exact_mut(row_len).enumerate() {
+        let py = (band.top as usize + r) as f32 + 0.5;
+        for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let mask = red_eye_mask(&ellipses, x as f32 + 0.5, py);
+            if mask == 0.0 {
+                continue;
+            }
+            let rgb = [
+                srgb_to_linear(px[0]),
+                srgb_to_linear(px[1]),
+                srgb_to_linear(px[2]),
+            ];
+            let out = red_eye_parity_rgb(rgb, strength * mask);
+            if out != rgb {
+                for c in 0..3 {
+                    px[c] = linear_to_srgb(out[c]);
+                }
+            }
+        }
+    }
+}
+
+/// Region rectangles `x, y, w, h` (normalised) as ellipses `cx, cy, rx, ry`
+/// in pixels of a `w` by `h` image, as every red-eye kernel reads them.
+pub(crate) fn red_eye_ellipses(regions: &[[f32; 4]], w: f32, h: f32) -> Vec<[f32; 4]> {
+    regions
+        .iter()
+        .map(|r| {
+            [
+                (r[0] + r[2] * 0.5) * w,
+                (r[1] + r[3] * 0.5) * h,
+                (r[2] * w * 0.5).max(1.0e-3),
+                (r[3] * h * 0.5).max(1.0e-3),
+            ]
+        })
+        .collect()
+}
+
+/// The red-eye region mask at pixel centre `(fx, fy)`: 1 inside
+/// [`RED_EYE_FEATHER_START`] of an ellipse's radius, feathering to 0 at its
+/// edge; overlapping ellipses take the maximum.
+pub(crate) fn red_eye_mask(ellipses: &[[f32; 4]], fx: f32, fy: f32) -> f32 {
+    let mut mask = 0.0f32;
+    for e in ellipses {
+        let d = ((fx - e[0]) / e[2]).hypot((fy - e[1]) / e[3]);
+        mask = mask.max(1.0 - smoothstep(RED_EYE_FEATHER_START, 1.0, d));
+    }
+    mask
+}
+
 /// Smallest blob diameter, in pixels, that [`detect_red_eyes`] accepts.
 pub const RED_EYE_DETECT_MIN_PX: u32 = 3;
 /// Blob diameter bounds as fractions of the image's short side.
@@ -2121,27 +2230,228 @@ pub const RED_EYE_DETECT_MAX_ASPECT: f32 = 1.6;
 /// Most red pixels, as a fraction of the area of a one-diameter ring around
 /// the blob's bounding box, that still counts as isolated.
 pub const RED_EYE_DETECT_MAX_RING_RED: f32 = 0.15;
+/// A pixel seeds a candidate blob at this linear `r / max(g, b)` or more.
+/// Flash pupils measured 3.2 to 7.7 at the centre (a pale one at 3.2); warm
+/// skin sits at 1.6 to 2.7, so 3 keeps a margin over skin and still catches
+/// the pale pupil. Lower than [`RED_EYE_RATIO_LO`] because a seed alone is
+/// never enough: every blob must also pass the context tests below.
+pub const RED_EYE_DETECT_SEED_RATIO: f32 = 3.0;
+/// Blobs are seeded at these ratios in turn, each 1.5 times the last, and a
+/// blob already found at a lower ratio is not found again. A strong pupil in
+/// red-flushed skin merges with its eyelids at 3 (too big, too ragged, not
+/// isolated) and stands alone at 4.5 or 6.75.
+pub const RED_EYE_DETECT_SEED_LADDER: [f32; 3] = [
+    RED_EYE_DETECT_SEED_RATIO,
+    RED_EYE_DETECT_SEED_RATIO * 1.5,
+    RED_EYE_DETECT_SEED_RATIO * 2.25,
+];
+/// A red eye is the retina's red seen through the pupil, with green and blue
+/// about equal (the flash pupils measured a median linear `g / b` of 0.47 to
+/// 1.16). Orange, gold, brown hair and skin have green well above blue
+/// (orange lights and brass measured 2 to 200). A blob whose median linear `g
+/// / b` is over this is not a red eye.
+pub const RED_EYE_DETECT_MAX_GREEN_BLUE: f32 = 1.25;
+/// A pixel is skin-like (lit and warm) when its linear luminance is at least
+/// this...
+pub const RED_EYE_DETECT_SKIN_MIN_LUMINANCE: f32 = 0.01;
+/// ...its linear `r / max(g, b)` is at least this and under
+/// [`RED_EYE_DETECT_SEED_RATIO`] (white, grey and blue are under it; skin of
+/// any tone under flash is over it)...
+pub const RED_EYE_DETECT_SKIN_MIN_RATIO: f32 = 1.15;
+/// ...and its linear `g / b` is at least this: skin is red over yellow
+/// (pale skin about 1.1, darker skin 1.5 to 1.8), where purple foliage, wine
+/// fabric and magenta have blue at or over green.
+pub const RED_EYE_DETECT_SKIN_MIN_GREEN_BLUE: f32 = 1.05;
+/// Surround: the median linear luminance of the annulus one to two blob
+/// diameters from the blob centre, over the blob's mean luminance. A red pupil
+/// is usually a hole in a lit face (surround about 1 to 3; a bright pupil in
+/// a shaded face measured 0.37); a lamp, fairy light or tail light lights a
+/// dark scene (surround about 0 to 0.1). A blob under this is a light and is
+/// never a red eye.
+pub const RED_EYE_DETECT_MIN_SURROUND: f32 = 0.25;
+/// A blob without a partner eye is kept only when its median ratio is at
+/// least [`RED_EYE_RATIO_LO`], its annulus is at least
+/// [`RED_EYE_DETECT_LONE_SKIN`] skin-like, and it either shows white (see
+/// [`RED_EYE_DETECT_MIN_SCLERA`]) or is clearly darker than its surround
+/// (surround at least this). Red specks on a hand or lips show no white and
+/// are about as bright as the skin round them (surround 1.0 to 1.2).
+pub const RED_EYE_DETECT_LONE_SURROUND: f32 = 1.5;
+/// See [`RED_EYE_DETECT_LONE_SURROUND`].
+pub const RED_EYE_DETECT_LONE_SKIN: f32 = 0.5;
+/// Two blobs are a pair of eyes when the larger diameter is at most this many
+/// times the smaller...
+pub const RED_EYE_DETECT_PAIR_SIZE: f32 = 2.0;
+/// ...the centres are this many to [`RED_EYE_DETECT_PAIR_MAX_SPAN`] mean
+/// diameters apart (pupils of 4 to 8 mm, 63 mm apart, are 8 to 16, and a
+/// blob's red rim widens it)...
+pub const RED_EYE_DETECT_PAIR_MIN_SPAN: f32 = 4.0;
+/// See [`RED_EYE_DETECT_PAIR_MIN_SPAN`].
+pub const RED_EYE_DETECT_PAIR_MAX_SPAN: f32 = 20.0;
+/// ...the line between them is no steeper than 45 degrees, and either both
+/// show white (see [`RED_EYE_DETECT_MIN_SCLERA`]) and the bridge (the middle
+/// 40 percent of that line, the bridge of the nose) is at least this fraction
+/// skin-like, or both are strongly red (see [`RED_EYE_DETECT_STRONG_RATIO`]).
+pub const RED_EYE_DETECT_BRIDGE_SKIN: f32 = 0.5;
+/// A pair of blobs whose median ratios are both at least this (the top rung
+/// of [`RED_EYE_DETECT_SEED_LADDER`]) needs neither white nor a skin bridge:
+/// flash pupils this red measured 7 to 18 and often show no white (squinting,
+/// a shaded face, an overexposed bridge), and the colour, light and shape
+/// tests have already removed lamps, orange and texture. It still needs this
+/// much skin round the two blobs together (annulus skin fractions summed).
+pub const RED_EYE_DETECT_STRONG_RATIO: f32 = RED_EYE_DETECT_SEED_RATIO * 2.25;
+/// See [`RED_EYE_DETECT_STRONG_RATIO`].
+pub const RED_EYE_DETECT_STRONG_PAIR_SKIN: f32 = 0.5;
 
-/// Heuristic automatic red-eye finder. There is no face or eye detector: it
-/// looks for compact, roughly circular blobs of strongly red pixels and
-/// nothing else, so a small round red object (a berry, a tail light) is a
-/// false positive and a pupil with a weak red cast is a miss.
+/// A blob shows white when at least this fraction of the pixels half a
+/// diameter to two diameters from its centre are sclera-like (or a
+/// catchlight): linear luminance at least
+/// [`RED_EYE_DETECT_SCLERA_MIN_LUMINANCE`] and `r / max(g, b)` under
+/// [`RED_EYE_DETECT_SCLERA_MAX_RATIO`]. Red specks in skin, hair and lips
+/// measured 0.000; the four flash pupils measured 0.03 to 0.30. This is the
+/// eye test that does not depend on skin tone.
+pub const RED_EYE_DETECT_MIN_SCLERA: f32 = 0.01;
+/// See [`RED_EYE_DETECT_MIN_SCLERA`].
+pub const RED_EYE_DETECT_SCLERA_MIN_LUMINANCE: f32 = 0.05;
+/// See [`RED_EYE_DETECT_MIN_SCLERA`].
+pub const RED_EYE_DETECT_SCLERA_MAX_RATIO: f32 = 1.4;
+
+/// A found pupil's region is sized from the pupil's red extent, grown from
+/// its seed blob through 4-connected pixels with linear `r / max(g, b)` at
+/// least this (where the render version 4 fix is fully on) and within 1.5
+/// seed diameters of the centre. A pale pupil seeds a small blob inside a
+/// wider red disc.
+pub const RED_EYE_DETECT_EXTENT_RATIO: f32 = RED_EYE_PARITY_RATIO_HI;
+
+/// One candidate blob of [`detect_red_eyes`].
+struct EyeBlob {
+    /// One seed pixel of the blob (row-major index).
+    start: usize,
+    /// Bounding-box centre in pixels.
+    cx: f32,
+    cy: f32,
+    /// Longer bounding-box side.
+    d: f32,
+    /// Median linear `r / max(g, b)` of the blob's pixels.
+    ratio: f32,
+    /// Annulus median luminance over `lum`.
+    surround: f32,
+    /// Skin-like fraction of the annulus.
+    skin: f32,
+    /// Sclera-like fraction from half a diameter to two diameters out.
+    sclera: f32,
+    /// Ranking score: fill times area.
+    score: f32,
+}
+
+/// Linear luminance, linear `r / max(g, b)` and linear `g / b` of one RGBA8
+/// pixel.
+fn red_eye_probe(lut: &[f32], px: &[u8; 4]) -> (f32, f32, f32) {
+    let rgb = [
+        lut[px[0] as usize],
+        lut[px[1] as usize],
+        lut[px[2] as usize],
+    ];
+    (
+        luminance(rgb),
+        rgb[0] / rgb[1].max(rgb[2]).max(1.0e-6),
+        rgb[1] / rgb[2].max(1.0e-6),
+    )
+}
+
+fn red_eye_skin_like((lum, ratio, green_blue): (f32, f32, f32)) -> bool {
+    lum >= RED_EYE_DETECT_SKIN_MIN_LUMINANCE
+        && green_blue >= RED_EYE_DETECT_SKIN_MIN_GREEN_BLUE
+        && (RED_EYE_DETECT_SKIN_MIN_RATIO..RED_EYE_DETECT_SEED_RATIO).contains(&ratio)
+}
+
+/// Pixel count of the pupil extent of `blob`; see
+/// [`RED_EYE_DETECT_EXTENT_RATIO`].
+fn red_eye_extent(
+    probe: &impl Fn(usize) -> (f32, f32, f32),
+    w: usize,
+    h: usize,
+    blob: &EyeBlob,
+) -> usize {
+    let reach = 1.5 * blob.d;
+    let bx0 = (blob.cx - reach).floor().max(0.0) as usize;
+    let bx1 = ((blob.cx + reach).ceil() as usize).min(w);
+    let by0 = (blob.cy - reach).floor().max(0.0) as usize;
+    let by1 = ((blob.cy + reach).ceil() as usize).min(h);
+    let bw = bx1 - bx0;
+    let mut seen = vec![false; bw * (by1 - by0)];
+    let inside = |x: usize, y: usize| {
+        (bx0..bx1).contains(&x)
+            && (by0..by1).contains(&y)
+            && (x as f32 + 0.5 - blob.cx).hypot(y as f32 + 0.5 - blob.cy) <= reach
+    };
+    let (sx, sy) = (blob.start % w, blob.start / w);
+    if !inside(sx, sy) {
+        return 0;
+    }
+    seen[(sy - by0) * bw + sx - bx0] = true;
+    let mut stack = vec![(sx, sy)];
+    let mut count = 0usize;
+    while let Some((x, y)) = stack.pop() {
+        count += 1;
+        let next = [
+            (x.wrapping_sub(1), y),
+            (x + 1, y),
+            (x, y.wrapping_sub(1)),
+            (x, y + 1),
+        ];
+        for (nx, ny) in next {
+            if !inside(nx, ny) || seen[(ny - by0) * bw + nx - bx0] {
+                continue;
+            }
+            let (lum, ratio, _) = probe(ny * w + nx);
+            if lum >= RED_EYE_MIN_LUMINANCE && ratio >= RED_EYE_DETECT_EXTENT_RATIO {
+                seen[(ny - by0) * bw + nx - bx0] = true;
+                stack.push((nx, ny));
+            }
+        }
+    }
+    count
+}
+
+fn median(v: &mut [f32]) -> f32 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_unstable_by(f32::total_cmp);
+    v[v.len() / 2]
+}
+
+/// Heuristic automatic red-eye finder. There is no face detector; it finds
+/// compact red blobs and keeps those whose surroundings read as an eye in a
+/// face.
 ///
-/// A pixel is red by the same test as the manual [`red_eye`]: linear `r /
-/// max(g, b)` at least [`RED_EYE_RATIO_LO`], above the luminance floor, and
-/// not transparent. 4-connected blobs must then pass: diameter (longer
-/// bounding-box side) between [`RED_EYE_DETECT_MIN_FRAC`] and
-/// [`RED_EYE_DETECT_MAX_FRAC`] of the short side (and at least
-/// [`RED_EYE_DETECT_MIN_PX`]); bounding-box aspect under
+/// Seeds: pixels with linear `r / max(g, b)` at least each ratio of
+/// [`RED_EYE_DETECT_SEED_LADDER`] in turn, above the luminance floor
+/// [`RED_EYE_MIN_LUMINANCE`], and not transparent. 4-connected blobs must
+/// pass shape tests: diameter (longer bounding-box side) between
+/// [`RED_EYE_DETECT_MIN_FRAC`] and [`RED_EYE_DETECT_MAX_FRAC`] of the short
+/// side (and at least [`RED_EYE_DETECT_MIN_PX`]); bounding-box aspect under
 /// [`RED_EYE_DETECT_MAX_ASPECT`]; fill of the bounding circle at least
-/// [`RED_EYE_DETECT_MIN_FILL`]; and isolation, meaning red pixels fill under
+/// [`RED_EYE_DETECT_MIN_FILL`]; isolation, meaning seed pixels fill under
 /// [`RED_EYE_DETECT_MAX_RING_RED`] of a one-diameter ring around the blob.
 ///
+/// Colour: a blob whose median linear `g / b` is over
+/// [`RED_EYE_DETECT_MAX_GREEN_BLUE`] is orange, gold or brown, not a red eye.
+///
+/// Context: a blob much brighter than its surround (under
+/// [`RED_EYE_DETECT_MIN_SURROUND`]) is a light and is dropped. The rest are
+/// kept as a pair of eyes (see [`RED_EYE_DETECT_PAIR_SIZE`]: similar size,
+/// eye spacing, near level, and both showing white with skin between them or
+/// both strongly red), or alone
+/// when strongly red, ringed by skin, and showing white or clearly darker
+/// than the surround (see [`RED_EYE_DETECT_LONE_SURROUND`]).
+///
 /// Returns at most [`RED_EYE_MAX_REGIONS`] normalised `x, y, w, h` rectangles
-/// (the manual tool's convention), best blobs first kept, then ordered top to
-/// bottom, left to right. Each rectangle is centred on the blob and sized so
-/// the blob sits inside the region's un-feathered core. Empty for a buffer
-/// whose length does not match the dimensions.
+/// (the manual tool's convention), paired eyes before lone ones and larger
+/// blobs first when there are too many, then ordered top to bottom, left to
+/// right. Each rectangle is centred on the blob and sized so the blob sits
+/// inside the region's un-feathered core. Empty for a buffer whose length
+/// does not match the dimensions.
 pub fn detect_red_eyes(rgba: &[u8], width: u32, height: u32) -> Vec<[f32; 4]> {
     let (w, h) = (width as usize, height as usize);
     if w == 0 || h == 0 || rgba.len() != w * h * 4 {
@@ -2154,106 +2464,225 @@ pub fn detect_red_eyes(rgba: &[u8], width: u32, height: u32) -> Vec<[f32; 4]> {
         return Vec::new();
     }
     let lut: Vec<f32> = (0..=255u8).map(srgb_to_linear).collect();
-    // 0 not red, 1 red, 2 red and already in a blob.
-    let mut mask = vec![0u8; w * h];
-    for (m, px) in mask.iter_mut().zip(rgba.as_chunks::<4>().0) {
-        if px[3] == 0 {
-            continue;
+    let pixels = rgba.as_chunks::<4>().0;
+    let probe = |i: usize| red_eye_probe(&lut, &pixels[i]);
+    let mut blobs: Vec<EyeBlob> = Vec::new();
+    for seed in RED_EYE_DETECT_SEED_LADDER {
+        // 0 not red, 1 red, 2 red and already in a blob.
+        let mut mask = vec![0u8; w * h];
+        for (i, (m, px)) in mask.iter_mut().zip(pixels).enumerate() {
+            if px[3] == 0 {
+                continue;
+            }
+            let (lum, ratio, _) = probe(i);
+            if lum >= RED_EYE_MIN_LUMINANCE && ratio >= seed {
+                *m = 1;
+            }
         }
-        let rgb = [
-            lut[px[0] as usize],
-            lut[px[1] as usize],
-            lut[px[2] as usize],
-        ];
-        if luminance(rgb) < RED_EYE_MIN_LUMINANCE {
-            continue;
-        }
-        if rgb[0] / rgb[1].max(rgb[2]).max(1.0e-6) >= RED_EYE_RATIO_LO {
-            *m = 1;
-        }
-    }
-    let mut found: Vec<(f32, [f32; 4])> = Vec::new();
-    let mut stack: Vec<usize> = Vec::new();
-    for start in 0..w * h {
-        if mask[start] != 1 {
-            continue;
-        }
-        mask[start] = 2;
-        stack.push(start);
-        let (mut x0, mut x1, mut y0, mut y1) = (w, 0usize, h, 0usize);
-        let mut area = 0usize;
-        while let Some(i) = stack.pop() {
-            let (x, y) = (i % w, i / w);
-            area += 1;
-            x0 = x0.min(x);
-            x1 = x1.max(x);
-            y0 = y0.min(y);
-            y1 = y1.max(y);
-            let mut visit = |j: usize| {
-                if mask[j] == 1 {
-                    mask[j] = 2;
-                    stack.push(j);
+        let mut stack: Vec<usize> = Vec::new();
+        let mut members: Vec<usize> = Vec::new();
+        for start in 0..w * h {
+            if mask[start] != 1 {
+                continue;
+            }
+            mask[start] = 2;
+            stack.push(start);
+            members.clear();
+            let (mut x0, mut x1, mut y0, mut y1) = (w, 0usize, h, 0usize);
+            while let Some(i) = stack.pop() {
+                let (x, y) = (i % w, i / w);
+                members.push(i);
+                x0 = x0.min(x);
+                x1 = x1.max(x);
+                y0 = y0.min(y);
+                y1 = y1.max(y);
+                let mut visit = |j: usize| {
+                    if mask[j] == 1 {
+                        mask[j] = 2;
+                        stack.push(j);
+                    }
+                };
+                if x > 0 {
+                    visit(i - 1);
                 }
+                if x + 1 < w {
+                    visit(i + 1);
+                }
+                if y > 0 {
+                    visit(i - w);
+                }
+                if y + 1 < h {
+                    visit(i + w);
+                }
+            }
+            let area = members.len();
+            let (bw, bh) = ((x1 - x0 + 1) as f32, (y1 - y0 + 1) as f32);
+            let d = bw.max(bh);
+            if d < min_d || d > max_d || d / bw.min(bh) > RED_EYE_DETECT_MAX_ASPECT {
+                continue;
+            }
+            let fill = area as f32 / (std::f32::consts::FRAC_PI_4 * d * d);
+            if fill < RED_EYE_DETECT_MIN_FILL {
+                continue;
+            }
+            // Isolation: red pixels in the one-diameter ring around the box.
+            let pad = d.ceil() as usize;
+            let (rx0, rx1) = (x0.saturating_sub(pad), (x1 + pad).min(w - 1));
+            let (ry0, ry1) = (y0.saturating_sub(pad), (y1 + pad).min(h - 1));
+            let (mut ring, mut ring_red) = (0usize, 0usize);
+            for y in ry0..=ry1 {
+                for x in rx0..=rx1 {
+                    if (x0..=x1).contains(&x) && (y0..=y1).contains(&y) {
+                        continue;
+                    }
+                    ring += 1;
+                    ring_red += usize::from(mask[y * w + x] != 0);
+                }
+            }
+            if ring > 0 && ring_red as f32 > RED_EYE_DETECT_MAX_RING_RED * ring as f32 {
+                continue;
+            }
+            let (cx, cy) = ((x0 + x1 + 1) as f32 * 0.5, (y0 + y1 + 1) as f32 * 0.5);
+            // Already found at a lower seed ratio.
+            if blobs
+                .iter()
+                .any(|o| (o.cx - cx).hypot(o.cy - cy) < 0.5 * o.d.max(d))
+            {
+                continue;
+            }
+            let mut lum_sum = 0.0f32;
+            let mut ratios: Vec<f32> = members
+                .iter()
+                .map(|&i| {
+                    let (lum, ratio, _) = probe(i);
+                    lum_sum += lum;
+                    ratio
+                })
+                .collect();
+            let lum = lum_sum / area as f32;
+            let mut green_blue: Vec<f32> = members.iter().map(|&i| probe(i).2).collect();
+            if median(&mut green_blue) > RED_EYE_DETECT_MAX_GREEN_BLUE {
+                continue;
+            }
+            // Annulus one to two diameters out: its luminance and skin share.
+            let reach = 2.0 * d;
+            let ax0 = (cx - reach).floor().max(0.0) as usize;
+            let ax1 = ((cx + reach).ceil() as usize).min(w);
+            let ay0 = (cy - reach).floor().max(0.0) as usize;
+            let ay1 = ((cy + reach).ceil() as usize).min(h);
+            let mut ann: Vec<f32> = Vec::new();
+            let (mut skin, mut sclera, mut near) = (0usize, 0usize, 0usize);
+            for y in ay0..ay1 {
+                for x in ax0..ax1 {
+                    let r = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
+                    if r < 0.5 * d || r >= reach {
+                        continue;
+                    }
+                    let px = probe(y * w + x);
+                    near += 1;
+                    sclera += usize::from(
+                        px.0 >= RED_EYE_DETECT_SCLERA_MIN_LUMINANCE
+                            && px.1 < RED_EYE_DETECT_SCLERA_MAX_RATIO,
+                    );
+                    if r >= d {
+                        ann.push(px.0);
+                        skin += usize::from(red_eye_skin_like(px));
+                    }
+                }
+            }
+            let sclera = sclera as f32 / near.max(1) as f32;
+            let skin = if ann.is_empty() {
+                0.0
+            } else {
+                skin as f32 / ann.len() as f32
             };
-            if x > 0 {
-                visit(i - 1);
+            let surround = median(&mut ann) / lum.max(1.0e-6);
+            if surround < RED_EYE_DETECT_MIN_SURROUND {
+                continue;
             }
-            if x + 1 < w {
-                visit(i + 1);
-            }
-            if y > 0 {
-                visit(i - w);
-            }
-            if y + 1 < h {
-                visit(i + w);
-            }
+            blobs.push(EyeBlob {
+                start,
+                cx,
+                cy,
+                d,
+                ratio: median(&mut ratios),
+                surround,
+                skin,
+                sclera,
+                score: fill * area as f32,
+            });
         }
-        let (bw, bh) = ((x1 - x0 + 1) as f32, (y1 - y0 + 1) as f32);
-        let d = bw.max(bh);
-        if d < min_d || d > max_d || d / bw.min(bh) > RED_EYE_DETECT_MAX_ASPECT {
-            continue;
-        }
-        let fill = area as f32 / (std::f32::consts::FRAC_PI_4 * d * d);
-        if fill < RED_EYE_DETECT_MIN_FILL {
-            continue;
-        }
-        // Isolation: red pixels in the one-diameter ring around the box.
-        let pad = d.ceil() as usize;
-        let (rx0, rx1) = (x0.saturating_sub(pad), (x1 + pad).min(w - 1));
-        let (ry0, ry1) = (y0.saturating_sub(pad), (y1 + pad).min(h - 1));
-        let (mut ring, mut ring_red) = (0usize, 0usize);
-        for y in ry0..=ry1 {
-            for x in rx0..=rx1 {
-                if (x0..=x1).contains(&x) && (y0..=y1).contains(&y) {
-                    continue;
-                }
-                ring += 1;
-                ring_red += usize::from(mask[y * w + x] != 0);
-            }
-        }
-        if ring > 0 && ring_red as f32 > RED_EYE_DETECT_MAX_RING_RED * ring as f32 {
-            continue;
-        }
-        // Region: centred on the box, 1.6 diameters wide so the blob stays
-        // inside the 0.75 un-feathered core; kept inside the image.
-        let (cx, cy) = ((x0 + x1 + 1) as f32 * 0.5, (y0 + y1 + 1) as f32 * 0.5);
-        let half = (d * 0.8)
-            .max(2.0)
-            .min(cx)
-            .min(cy)
-            .min(w as f32 - cx)
-            .min(h as f32 - cy);
-        let region = [
-            (cx - half) / w as f32,
-            (cy - half) / h as f32,
-            2.0 * half / w as f32,
-            2.0 * half / h as f32,
-        ];
-        found.push((fill * area as f32, region));
     }
-    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // Pairs of eyes.
+    let mut paired = vec![false; blobs.len()];
+    for i in 0..blobs.len() {
+        for j in i + 1..blobs.len() {
+            let (a, b) = (&blobs[i], &blobs[j]);
+            let (dx, dy) = (b.cx - a.cx, b.cy - a.cy);
+            let span = dx.hypot(dy) / ((a.d + b.d) * 0.5);
+            if a.d.max(b.d) > RED_EYE_DETECT_PAIR_SIZE * a.d.min(b.d)
+                || !(RED_EYE_DETECT_PAIR_MIN_SPAN..=RED_EYE_DETECT_PAIR_MAX_SPAN).contains(&span)
+                || dy.abs() > dx.abs()
+            {
+                continue;
+            }
+            // Two strongly red pupils need only some skin round them.
+            let strong = a.ratio.min(b.ratio) >= RED_EYE_DETECT_STRONG_RATIO
+                && a.skin + b.skin >= RED_EYE_DETECT_STRONG_PAIR_SKIN;
+            if !strong && a.sclera.min(b.sclera) < RED_EYE_DETECT_MIN_SCLERA {
+                continue;
+            }
+            // The bridge: the middle 40 percent of the line between them.
+            let steps = (dx.hypot(dy) * 0.4).ceil().max(3.0) as usize;
+            let skin = (0..=steps)
+                .filter(|&k| {
+                    let t = 0.3 + 0.4 * k as f32 / steps as f32;
+                    let x = ((a.cx + dx * t) as usize).min(w - 1);
+                    let y = ((a.cy + dy * t) as usize).min(h - 1);
+                    red_eye_skin_like(probe(y * w + x))
+                })
+                .count();
+            if !strong && (skin as f32) < RED_EYE_DETECT_BRIDGE_SKIN * (steps + 1) as f32 {
+                continue;
+            }
+            paired[i] = true;
+            paired[j] = true;
+        }
+    }
+    let mut found: Vec<(bool, f32, [f32; 4])> = blobs
+        .iter()
+        .zip(&paired)
+        .filter(|(b, &pair)| {
+            pair || (b.ratio >= RED_EYE_RATIO_LO
+                && b.skin >= RED_EYE_DETECT_LONE_SKIN
+                && (b.surround >= RED_EYE_DETECT_LONE_SURROUND
+                    || b.sclera >= RED_EYE_DETECT_MIN_SCLERA))
+        })
+        .map(|(b, &pair)| {
+            // Region: centred on the box, 1.6 diameters wide so the blob stays
+            // inside the 0.75 un-feathered core; kept inside the image. The
+            // diameter is the larger of the seed blob's and the pupil
+            // extent's (as a disc of the same area).
+            let extent = red_eye_extent(&probe, w, h, b);
+            let d = b.d.max(2.0 * (extent as f32 / std::f32::consts::PI).sqrt());
+            let half = (d * 0.8)
+                .max(2.0)
+                .min(b.cx)
+                .min(b.cy)
+                .min(w as f32 - b.cx)
+                .min(h as f32 - b.cy);
+            let region = [
+                (b.cx - half) / w as f32,
+                (b.cy - half) / h as f32,
+                2.0 * half / w as f32,
+                2.0 * half / h as f32,
+            ];
+            (pair, b.score, region)
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
     found.truncate(RED_EYE_MAX_REGIONS);
-    let mut out: Vec<[f32; 4]> = found.into_iter().map(|(_, r)| r).collect();
+    let mut out: Vec<[f32; 4]> = found.into_iter().map(|(_, _, r)| r).collect();
     out.sort_by(|a, b| (a[1], a[0]).partial_cmp(&(b[1], b[0])).unwrap());
     out
 }
@@ -4032,5 +4461,231 @@ mod tests {
         let mut near = img.clone();
         paint(&mut near, w, 50.0 + side as f32 + 10.0, 100.0, 5.0, PUPIL);
         assert!(detect_red_eyes(&near, w, h).is_empty());
+    }
+
+    #[test]
+    fn detect_red_eyes_uses_q6_shape_and_isolation_limits() {
+        assert_eq!(RED_EYE_DETECT_MIN_FRAC, 0.002);
+        assert_eq!(RED_EYE_DETECT_MAX_FRAC, 0.03);
+        assert_eq!(RED_EYE_DETECT_MAX_ASPECT, 1.6);
+        assert_eq!(RED_EYE_DETECT_MIN_FILL, 0.60);
+        assert_eq!(RED_EYE_DETECT_MAX_RING_RED, 0.15);
+    }
+
+    /// Paint the axis-aligned box `x0..x1` by `y0..y1` (pixel indices).
+    fn rect(buf: &mut [u8], w: u32, (x0, y0): (u32, u32), (x1, y1): (u32, u32), c: [u8; 4]) {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = ((y * w + x) * 4) as usize;
+                buf[i..i + 4].copy_from_slice(&c);
+            }
+        }
+    }
+
+    /// A flash eye at `(cx, cy)`: white sclera either side (when `sclera`), a
+    /// dark iris of radius 9 and a red pupil of radius 5.
+    fn eye(buf: &mut [u8], w: u32, (cx, cy): (u32, u32), pupil: [u8; 4], sclera: bool) {
+        if sclera {
+            rect(
+                buf,
+                w,
+                (cx - 18, cy - 5),
+                (cx + 18, cy + 5),
+                [225, 225, 220, 255],
+            );
+        }
+        paint(buf, w, cx as f32, cy as f32, 9.0, [70, 50, 45, 255]);
+        paint(buf, w, cx as f32, cy as f32, 5.0, pupil);
+    }
+
+    fn flat(w: u32, h: u32, c: [u8; 4]) -> Vec<u8> {
+        c.iter()
+            .copied()
+            .cycle()
+            .take((w * h * 4) as usize)
+            .collect()
+    }
+
+    fn centres(regions: &[[f32; 4]], w: u32, h: u32) -> Vec<(f32, f32)> {
+        regions
+            .iter()
+            .map(|r| {
+                (
+                    (r[0] + r[2] / 2.0) * w as f32,
+                    (r[1] + r[3] / 2.0) * h as f32,
+                )
+            })
+            .collect()
+    }
+
+    /// A pale pupil (linear r / max(g, b) about 3.4, under the lone-eye
+    /// RED_EYE_RATIO_LO) is found only as one of a pair of eyes with white
+    /// showing and skin between them.
+    #[test]
+    fn detect_red_eyes_finds_a_pale_pupil_pair_but_not_one_pale_pupil() {
+        const PALE: [u8; 4] = [125, 62, 70, 255];
+        let (w, h) = (640u32, 480u32);
+        let lin = |v: u8| srgb_to_linear(v);
+        let ratio = lin(PALE[0]) / lin(PALE[1]).max(lin(PALE[2]));
+        assert!(
+            ratio > RED_EYE_DETECT_SEED_RATIO && ratio < RED_EYE_RATIO_LO,
+            "{ratio}"
+        );
+        let eyes = [(260u32, 200u32), (380, 204)];
+        let mut img = skin(w, h);
+        for e in eyes {
+            eye(&mut img, w, e, PALE, true);
+        }
+        let found = centres(&detect_red_eyes(&img, w, h), w, h);
+        assert_eq!(found.len(), 2, "{found:?}");
+        for ((fx, fy), (ex, ey)) in found.iter().zip(eyes) {
+            assert!((fx - ex as f32).abs() <= 2.0 && (fy - ey as f32).abs() <= 2.0);
+        }
+        // One pale eye alone is not enough.
+        let mut one = skin(w, h);
+        eye(&mut one, w, eyes[0], PALE, true);
+        assert!(detect_red_eyes(&one, w, h).is_empty());
+        // Nor is a pale pair that shows no white (red specks in skin or hair).
+        let mut no_white = skin(w, h);
+        for e in eyes {
+            eye(&mut no_white, w, e, PALE, false);
+        }
+        assert!(detect_red_eyes(&no_white, w, h).is_empty());
+        // Nor a pair with no skin between them.
+        let mut gap = img.clone();
+        rect(&mut gap, w, (285, 150), (355, 260), [20, 20, 30, 255]);
+        assert!(detect_red_eyes(&gap, w, h).is_empty());
+    }
+
+    /// A strong red pupil is found on its own on pale and on dark skin. On
+    /// dark skin the pupil is brighter than the skin, so it needs the white
+    /// of the eye; on pale skin it is a dark hole and needs nothing more.
+    #[test]
+    fn detect_red_eyes_finds_one_red_eye_on_pale_and_dark_skin() {
+        let (w, h) = (640u32, 480u32);
+        for tone in [[235u8, 200, 190, 255], [120, 80, 60, 255]] {
+            let mut img = flat(w, h, tone);
+            eye(&mut img, w, (300, 220), PUPIL, true);
+            let found = centres(&detect_red_eyes(&img, w, h), w, h);
+            assert_eq!(found.len(), 1, "{tone:?}: {found:?}");
+            assert!((found[0].0 - 300.0).abs() <= 2.0 && (found[0].1 - 220.0).abs() <= 2.0);
+        }
+        let mut pale = flat(w, h, [235, 200, 190, 255]);
+        paint(&mut pale, w, 300.0, 220.0, 5.0, PUPIL);
+        assert_eq!(
+            detect_red_eyes(&pale, w, h).len(),
+            1,
+            "bare disc in pale skin"
+        );
+        let mut dark = flat(w, h, [120, 80, 60, 255]);
+        paint(&mut dark, w, 300.0, 220.0, 5.0, PUPIL);
+        assert!(
+            detect_red_eyes(&dark, w, h).is_empty(),
+            "a red speck as bright as dark skin, with no white, is not an eye"
+        );
+        // Two of them at eye spacing are a pair of strongly red pupils.
+        paint(&mut dark, w, 400.0, 224.0, 5.0, PUPIL);
+        let found = centres(&detect_red_eyes(&dark, w, h), w, h);
+        assert_eq!(found.len(), 2, "{found:?}");
+        // A pale pair needs the white of the eye, so it is not found the same way.
+        let mut pale_pair = flat(w, h, [120, 80, 60, 255]);
+        for x in [300.0, 400.0] {
+            paint(&mut pale_pair, w, x, 220.0, 5.0, [125, 62, 70, 255]);
+        }
+        assert!(detect_red_eyes(&pale_pair, w, h).is_empty());
+    }
+
+    /// Small bright red and orange lights on a dark background (fairy lights,
+    /// tail lights) are never red eyes, alone, in a level row at eye spacing,
+    /// or beside a lit white patch.
+    #[test]
+    fn detect_red_eyes_ignores_small_red_and_orange_lights_on_a_dark_background() {
+        let (w, h) = (640u32, 480u32);
+        let mut img = flat(w, h, [12, 10, 10, 255]);
+        for (k, c) in [
+            [255u8, 80, 30, 255],
+            [255, 140, 40, 255],
+            [230, 40, 40, 255],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = 120.0 + 120.0 * k as f32;
+            for x in [100.0f32, 220.0, 340.0, 460.0] {
+                // A dim glow round each light, then the light.
+                paint(&mut img, w, x, y, 9.0, [70, 25, 12, 255]);
+                paint(&mut img, w, x, y, 7.5, [140, 50, 20, 255]);
+                paint(&mut img, w, x, y, 6.0, c);
+            }
+        }
+        rect(&mut img, w, (560, 100), (600, 140), [230, 230, 225, 255]);
+        paint(&mut img, w, 540.0, 120.0, 6.0, [255, 60, 30, 255]);
+        assert!(
+            detect_red_eyes(&img, w, h).is_empty(),
+            "{:?}",
+            detect_red_eyes(&img, w, h)
+        );
+    }
+
+    #[test]
+    fn red_eye_parity_greys_the_pupil_and_its_rim_and_leaves_skin() {
+        let (w, h) = (64u32, 48u32);
+        let mut img = skin(w, h);
+        paint(&mut img, w, 32.0, 24.0, 8.0, [150, 95, 100, 255]); // rim, ratio about 2.4
+        paint(&mut img, w, 32.0, 24.0, 5.0, PUPIL);
+        let regions = [[0.2f32, 0.1, 0.6, 0.8]];
+        let lin = |v: u8| srgb_to_linear(v);
+        let ratio = |p: &[u8]| lin(p[0]) / lin(p[1]).max(lin(p[2]));
+        // Version 1 is untouched by the parity flag.
+        let mut v1 = img.clone();
+        red_eye(&mut v1, w, Band::whole(h), 1.0, &regions);
+        let mut v1_with = img.clone();
+        red_eye_with(&mut v1_with, w, Band::whole(h), 1.0, &regions, false);
+        assert_eq!(v1, v1_with);
+        let mut v4 = img.clone();
+        red_eye_with(&mut v4, w, Band::whole(h), 1.0, &regions, true);
+        let at = |b: &[u8], x: u32, y: u32| {
+            let i = ((y * w + x) * 4) as usize;
+            [b[i], b[i + 1], b[i + 2], b[i + 3]]
+        };
+        // The strong centre goes to grey and the pale rim nearly so; version 1
+        // leaves the rim as it was (its gate starts at 4).
+        let p = at(&v4, 32, 24);
+        assert!(
+            p[0].abs_diff(p[1]) <= 1 && p[1].abs_diff(p[2]) <= 1,
+            "{p:?}"
+        );
+        assert!(ratio(&at(&img, 32, 18)) > 2.3 && ratio(&at(&img, 32, 18)) < 2.5);
+        assert!(ratio(&at(&v4, 32, 18)) < 1.2, "{:?}", at(&v4, 32, 18));
+        assert_eq!(at(&v1, 32, 18), at(&img, 32, 18), "v1 rim");
+        // Skin inside the region (ratio under 2) and everything outside it is
+        // unchanged, and alpha is kept.
+        assert_eq!(at(&v4, 32, 6), at(&img, 32, 6));
+        assert_eq!(at(&v4, 2, 2), at(&img, 2, 2));
+        assert!(v4
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(img.as_chunks::<4>().0)
+            .all(|(a, b)| a[3] == b[3]));
+        // Banded runs give the same bytes.
+        let mut banded = img.clone();
+        for (k, band) in banded.chunks_mut((w * 4 * 10) as usize).enumerate() {
+            red_eye_with(
+                band,
+                w,
+                Band {
+                    top: 10 * k as u32,
+                    full_height: h,
+                },
+                1.0,
+                &regions,
+                true,
+            );
+        }
+        assert_eq!(banded, v4);
+        let mut zero = img.clone();
+        red_eye_with(&mut zero, w, Band::whole(h), 0.0, &regions, true);
+        assert_eq!(zero, img);
     }
 }

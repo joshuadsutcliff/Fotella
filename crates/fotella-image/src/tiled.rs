@@ -2920,6 +2920,50 @@ pub fn red_eye_tiled(
     })
 }
 
+/// Tiled [`crate::float::effects::red_eye_parity`] (render version 5):
+/// preserves full-image ellipse coordinates across tile boundaries.
+pub fn red_eye_parity_tiled(
+    frame: &mut TiledImage,
+    strength: f32,
+    regions: &[[f32; 4]],
+    governor: &MemoryGovernor,
+) -> Result<(), TiledImageError> {
+    let bad = std::iter::once(("strength", strength))
+        .chain(regions.iter().flatten().map(|v| ("regions", *v)))
+        .find(|(_, v)| !v.is_finite());
+    if let Some((name, value)) = bad {
+        return Err(TiledImageError::Linear(
+            LinearImageError::NonFiniteParameter { name, value },
+        ));
+    }
+    if strength == 0.0 || regions.is_empty() {
+        return Ok(());
+    }
+    let ellipses = crate::ops::red_eye_ellipses(regions, frame.width as f32, frame.height as f32);
+    let edge = frame.edge as usize;
+    frame.map_tiles_in_place(governor, |tx, ty, interior_w, interior_h, tile| {
+        let x0 = tx as usize * edge;
+        let y0 = ty as usize * edge;
+        for row in 0..interior_h {
+            let py = (y0 + row) as f32 + 0.5;
+            let row_base = row * edge;
+            for col in 0..interior_w {
+                let mask = crate::ops::red_eye_mask(&ellipses, (x0 + col) as f32 + 0.5, py);
+                if mask == 0.0 {
+                    continue;
+                }
+                let p = &mut tile[row_base + col];
+                let rgb = [p[0], p[1], p[2]];
+                let out = crate::ops::red_eye_parity_rgb(rgb, strength * mask);
+                for c in 0..3 {
+                    p[c] = crate::float::finite_or_saturate(out[c], rgb[c]);
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Tiled [`crate::float::composite::retouch_patch`]: freezes the source box by
 /// reading only the intersecting source tiles and updates only the intersecting
 /// target tiles.
@@ -3853,5 +3897,34 @@ mod tests {
             film_grain_parity_tiled(&mut tiled, 0.5, 11, 0xbeef, &gov).unwrap();
             assert_eq!(tiled.to_linear_diagnostic().unwrap(), want, "spill {spill}");
         }
+    }
+
+    #[test]
+    fn parity_red_eye_tiled_matches_contiguous_across_tile_seams() {
+        let gov = governor();
+        let mut src = synthetic_linear(70, 37);
+        // A red band across tile seams, pale (ratio about 2.2) to strong.
+        for (i, p) in src.pixels_mut().iter_mut().enumerate() {
+            if (10..30).contains(&(i / 70)) {
+                let k = (i % 70) as f32 / 70.0;
+                p[..3].copy_from_slice(&[0.2 + 0.4 * k, 0.09 - 0.06 * k, 0.05]);
+            }
+        }
+        let regions = [[0.1f32, 0.2, 0.5, 0.6], [0.55, 0.1, 0.4, 0.8]];
+        let mut want = src.clone();
+        crate::float::effects::red_eye_parity(&mut want, 0.9, &regions).unwrap();
+        assert_ne!(want, src);
+        for spill in [false, true] {
+            let mut tiled = if spill {
+                TiledImage::spill_from_linear(&src, 16, 2, &gov).unwrap()
+            } else {
+                TiledImage::from_linear(&src, 16, 2, &gov).unwrap()
+            };
+            red_eye_parity_tiled(&mut tiled, 0.9, &regions, &gov).unwrap();
+            assert_eq!(tiled.to_linear_diagnostic().unwrap(), want, "spill {spill}");
+        }
+        let mut tiled = TiledImage::from_linear(&src, 16, 2, &gov).unwrap();
+        assert!(red_eye_parity_tiled(&mut tiled, f32::NAN, &regions, &gov).is_err());
+        assert!(red_eye_parity_tiled(&mut tiled, 1.0, &[[0.0, f32::NAN, 1.0, 1.0]], &gov).is_err());
     }
 }

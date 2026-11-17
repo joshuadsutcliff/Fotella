@@ -1320,3 +1320,72 @@ fn soft_focus_v1_v2_v3_output_is_unchanged() {
     let (mean_out, _) = ring_stats(&v1, 400.0, 1.0e9);
     assert!(mean_out > 140.0, "v1 outside mean {mean_out:.3}");
 }
+
+// ---- Red-eye (render versions 4 and 5) ----
+
+/// Skin with a pale red pupil disc (linear r / max(g, b) about 3.4) inside a
+/// rim of about 2.4, and one red-eye region over it.
+fn red_eye_scene() -> (u32, u32, Vec<u8>, Op) {
+    let (w, h) = (96u32, 64u32);
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for i in 0..w * h {
+        let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+        let d = (x - 40.0).hypot(y - 30.0);
+        let c = if d <= 6.0 {
+            [125, 62, 70]
+        } else if d <= 9.0 {
+            [150, 95, 100]
+        } else {
+            [220, 170, 140]
+        };
+        px.extend(c);
+        px.push(255);
+    }
+    let op = Op::RedEye(fotella_edit::RedEye::new(1.0, &[[0.25, 0.2, 0.33, 0.5]]).unwrap());
+    (w, h, px, op)
+}
+
+#[test]
+fn red_eye_v4_and_v5_write_the_same_bytes_and_grey_the_pale_pupil() {
+    let (w, h, src, op) = red_eye_scene();
+    let v4 = render_at(RenderVersion::V4, std::slice::from_ref(&op), w, h, &src).2;
+    let v5 = render_at(RenderVersion::V5, std::slice::from_ref(&op), w, h, &src).2;
+    assert_eq!(v4, v5, "v4 and v5 write the same bytes");
+    let at = |b: &[u8], x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        [b[i], b[i + 1], b[i + 2]]
+    };
+    // Picasa leaves the pupil neutral grey near (G + B) / 2: [125, 62, 70] in.
+    let p = at(&v4, 40, 30);
+    assert!(p.iter().all(|c| (60..=72).contains(c)), "{p:?}");
+    assert!(p[0].abs_diff(p[2]) <= 1, "{p:?}");
+    // Skin is unchanged, inside and outside the region.
+    assert_eq!(at(&v4, 30, 30), at(&src, 30, 30));
+    assert_eq!(at(&v4, 2, 2), at(&src, 2, 2));
+}
+
+#[test]
+fn red_eye_v1_v2_v3_output_is_unchanged() {
+    let (w, h, src, op) = red_eye_scene();
+    let Op::RedEye(r) = &op else { unreachable!() };
+    let ops = std::slice::from_ref(&op);
+    let v1 = render_at(RenderVersion::V1, ops, w, h, &src).2;
+    let mut want = src.clone();
+    fotella_image::ops::red_eye(
+        &mut want,
+        w,
+        fotella_image::ops::Band::whole(h),
+        r.strength(),
+        r.regions(),
+    );
+    assert_eq!(v1, want, "v1 is the unchanged byte kernel");
+    // The v1 gate starts at ratio 4, so the pale pupil keeps its red.
+    assert_eq!(v1, src);
+    let v2 = render_at(RenderVersion::V2, ops, w, h, &src).2;
+    let v3 = render_at(RenderVersion::V3, ops, w, h, &src).2;
+    assert_eq!(v2, v3, "v2 and v3 share the red-eye kernel byte for byte");
+    let v4 = render_at(RenderVersion::V4, ops, w, h, &src).2;
+    let v5 = render_at(RenderVersion::V5, ops, w, h, &src).2;
+    assert_ne!(v1, v4);
+    assert_ne!(v3, v5);
+}
