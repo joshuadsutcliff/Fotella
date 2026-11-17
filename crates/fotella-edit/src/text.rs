@@ -516,9 +516,15 @@ fn prepare_text(
         return (resolution, None);
     }
 
-    // An em of `size / 360` of the longer side, the scale the decoded legacy app
-    // record uses, so a preview and a full-size export draw the same shape.
-    let px = (text.size() / 360.0 * width.max(height) as f32).max(1.0);
+    // An em of `size / 360` of an image side, the scale the decoded legacy app
+    // record uses, so a preview and a full-size export draw the same shape. The
+    // reference app sizes a left-aligned box from the image height (a 1024x768
+    // photo and its 768x1024 rotation draw widths in the ratio 88 : 118 px, the
+    // height ratio, not the shorter-side ratio). Centre and Right boxes are not
+    // measured and keep the longer side.
+    let left = text.align() == TextAlign::Left;
+    let basis = if left { height } else { width.max(height) };
+    let px = (text.size() / 360.0 * basis as f32).max(1.0);
     let mut layout = Buffer::new(system, Metrics::new(px, px * LINE_SPACING));
     layout.set_wrap(system, Wrap::None);
     layout.set_size(system, None, None);
@@ -541,7 +547,16 @@ fn prepare_text(
     let margin = (outline_px.ceil() + px * 0.25).ceil();
     let layer_w = block_w + 2.0 * margin;
     let layer_h = block_h + 2.0 * margin;
-    let origin = [layer_w / 2.0, layer_h / 2.0];
+    // A left-aligned box hangs from its anchor: the block starts at the anchor
+    // in x, and the first baseline sits one em below the anchor in y. That is
+    // the reference app's placement (baseline - anchor = 0.98 em on the
+    // landscape photo, 1.02 em on its rotation; Andale Mono's ascender is
+    // 0.907 em and does not fit). The other alignments pivot on the centre.
+    let origin = if left {
+        [margin, margin + runs.first().map_or(0.0, |r| r.1) - px]
+    } else {
+        [layer_w / 2.0, layer_h / 2.0]
+    };
     let anchor = [
         text.position()[0] * width as f32,
         text.position()[1] * height as f32,
@@ -737,6 +752,59 @@ mod tests {
             matches!(db.face(id).unwrap().source, fontdb::Source::Binary(_)),
             "{family} weight {weight} resolved outside the embedded bytes"
         );
+    }
+
+    /// Ink bounding box (any channel more than 30 levels from the background)
+    /// of a left-aligned "PICASA" record drawn on white, as `[x0, y0, x1, y1]`.
+    fn picasa_left_ink(width: u32, height: u32) -> [u32; 4] {
+        let text = TextBox::new("PICASA", "Andale Mono")
+            .and_then(|t| t.with_size(12.0))
+            .and_then(|t| t.with_position(0.500977, 0.501302))
+            .and_then(|t| t.with_fill(0xFF00_0000))
+            .and_then(|t| t.with_outline_width(0.0))
+            .and_then(|t| t.with_align(TextAlign::Left))
+            .unwrap();
+        let mut pixels = vec![255u8; (width * height * 4) as usize];
+        render_text(&mut pixels, width, height, &text);
+        let mut bbox = [u32::MAX, u32::MAX, 0, 0];
+        for (i, px) in pixels.as_chunks::<4>().0.iter().enumerate() {
+            if px[0] < 225 {
+                let (x, y) = (i as u32 % width, i as u32 / width);
+                bbox = [
+                    bbox[0].min(x),
+                    bbox[1].min(y),
+                    bbox[2].max(x),
+                    bbox[3].max(y),
+                ];
+            }
+        }
+        bbox
+    }
+
+    fn assert_within(got: [u32; 4], reference: [u32; 4], tolerance: u32) {
+        for (g, r) in got.iter().zip(&reference) {
+            assert!(
+                g.abs_diff(*r) <= tolerance,
+                "ink box {got:?} is more than {tolerance} px from the reference {reference:?}"
+            );
+        }
+    }
+
+    // The reference boxes are the ink of the same record exported by the
+    // reference app: a left-aligned box sized from the image height and hung
+    // from its anchor (x 513.0, y 385.0 on the landscape photo; x 384.75,
+    // y 513.33 on its 90 degree rotation).
+    #[test]
+    fn left_text_matches_the_reference_ink_box_on_a_landscape_photo() {
+        assert_within(picasa_left_ink(1024, 768), [516, 393, 603, 409], 2);
+    }
+
+    #[test]
+    fn left_text_sizes_from_the_height_not_the_shorter_side_on_a_portrait_photo() {
+        let ink = picasa_left_ink(768, 1024);
+        assert_within(ink, [389, 523, 506, 547], 2);
+        // The shorter-side rule would give the landscape width (88 px) here.
+        assert!(ink[2] - ink[0] >= 115, "ink width {}", ink[2] - ink[0]);
     }
 
     #[test]
