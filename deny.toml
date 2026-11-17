@@ -92,6 +92,7 @@ ignore = [
     { id = "RUSTSEC-2026-0371", reason = "zbus_names is transitive through the iced accessibility stack. RustSec reports no safe update. Retain the maintenance finding for dependency review." },
     { id = "RUSTSEC-2026-0370", reason = "zvariant is transitive through the iced accessibility stack. RustSec reports no safe update. Retain the maintenance finding for dependency review." },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is transitive through zvariant in the iced accessibility stack. RustSec reports no safe update. Retain the maintenance finding for dependency review." },
+    { id = "RUSTSEC-2026-0543", reason = "2026-11-17: chrono is unmaintained, not a vulnerability. RustSec reports no safe update (alternatives jiff and time). chrono is transitive through rawler, rmcp, and schemars (fotella-image and fotella-agent). Revisit after 1.0." },
 ]
 
 [bans]
