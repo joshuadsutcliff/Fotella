@@ -77,6 +77,32 @@ fn wave(dir: &Path) -> PathBuf {
     wave_named(dir, "gradient.png")
 }
 
+/// A mid-tone warm photo for Lucky: Picasa's Auto Color only sees pixels whose
+/// channels sit within a factor of two of green (the saturated [`wave_rgba`]
+/// fixture has none), and Auto Contrast needs a span short of full range.
+fn cast_wave(dir: &Path) -> PathBuf {
+    let tri = |at: u32, slope: u32| -> u32 {
+        let phase = (at * slope) % 400;
+        if phase < 200 {
+            phase
+        } else {
+            400 - phase
+        }
+    };
+    let path = dir.join("cast.png");
+    image::RgbaImage::from_fn(WAVE_W, WAVE_H, |x, y| {
+        image::Rgba([
+            (70 + tri(x, 9) / 2) as u8,
+            (60 + tri(y, 11) / 2) as u8,
+            (50 + tri(x + y, 5) / 2) as u8,
+            255,
+        ])
+    })
+    .save_with_format(&path, image::ImageFormat::Png)
+    .unwrap();
+    path
+}
+
 fn config(photos: &[&Path], edits: Arc<dyn EditStore>) -> gallery::Config {
     let g = governor();
     let work = tempdir("work");
@@ -343,7 +369,7 @@ impl EditStore for Failing {
 #[test]
 fn lucky_is_one_step_of_two_and_survives_a_restart() {
     let dir = tempdir("lucky");
-    let photo = wave(&dir);
+    let photo = cast_wave(&dir);
     let edits = save_v1(&photo, [Op::Exposure(0.25)]);
     one_step(
         &photo,
@@ -359,7 +385,7 @@ fn lucky_is_one_step_of_two_and_survives_a_restart() {
 #[test]
 fn lucky_stores_resolved_values_a_reload_does_not_rerun() {
     let dir = tempdir("lucky-stored");
-    let photo = wave(&dir);
+    let photo = cast_wave(&dir);
     let mut harness = opened(&photo, save_v1(&photo, [Op::Exposure(0.25)]));
     harness.lucky();
     let stored = ops_of(&harness);
