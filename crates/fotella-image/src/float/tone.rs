@@ -245,8 +245,9 @@ pub fn color_temperature(image: &mut LinearImage, amount: f32) -> Result<(), Lin
 }
 
 /// [`color_temperature`] with the Picasa-parity kernel (render versions 4 and 5):
-/// per-channel gains on the encoded value from [`ops::color_temperature_parity_gains`],
-/// the one parity function. `amount == 0` is an exact no-op.
+/// per-channel gains (warm side and the step) or the cool-side affine map on the
+/// encoded value from [`ops::color_temperature_parity_kernel`], the one parity
+/// function. `amount == 0` is an exact no-op.
 pub fn color_temperature_parity(
     image: &mut LinearImage,
     amount: f32,
@@ -255,11 +256,11 @@ pub fn color_temperature_parity(
     if amount == 0.0 {
         return Ok(());
     }
-    let gains = ops::color_temperature_parity_gains(amount);
-    for g in gains {
+    let kernel = ops::color_temperature_parity_kernel(amount);
+    for g in kernel.coefficients() {
         check_finite("gain", g)?;
     }
-    map_rgb(image, |rgb| ops::color_temperature_parity_rgb(rgb, gains));
+    map_rgb(image, |rgb| ops::color_temperature_parity_rgb(rgb, &kernel));
     Ok(())
 }
 
