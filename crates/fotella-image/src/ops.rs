@@ -4289,12 +4289,13 @@ mod tests {
     #[test]
     fn picasa_cone_matrix_inverse_matches_the_float_inverse() {
         let a = picasa_rgb_to_cone();
-        for i in 0..3 {
+        for (i, row) in PICASA_CONE_TO_RGB.iter().enumerate() {
             for j in 0..3 {
-                let mut acc = 0.0f64;
-                for k in 0..3 {
-                    acc += f64::from(PICASA_CONE_TO_RGB[i][k]) * f64::from(a[k][j]);
-                }
+                let acc: f64 = row
+                    .iter()
+                    .zip(&a)
+                    .map(|(m, a_row)| f64::from(*m) * f64::from(a_row[j]))
+                    .sum();
                 let want = if i == j { 1.0 } else { 0.0 };
                 assert!((acc - want).abs() < 1e-5, "M A [{i}][{j}] = {acc}");
             }

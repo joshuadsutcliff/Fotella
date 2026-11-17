@@ -561,7 +561,7 @@ fn neutral_balance_renders_picasa_cone_gains_in_v4_and_v5_only() {
         s: 0.8721,
     });
     let src = load_fixture();
-    let v1 = render_fixture(RenderVersion::V1, &[op.clone()]);
+    let v1 = render_fixture(RenderVersion::V1, std::slice::from_ref(&op));
     let mut want = src.clone();
     fotella_image::neutral_balance(
         &mut want,
@@ -572,8 +572,8 @@ fn neutral_balance_renders_picasa_cone_gains_in_v4_and_v5_only() {
         },
     );
     assert_eq!(v1, want, "v1 is the unchanged Bradford byte kernel");
-    let v4 = render_fixture(RenderVersion::V4, &[op.clone()]);
-    let v5 = render_fixture(RenderVersion::V5, &[op.clone()]);
+    let v4 = render_fixture(RenderVersion::V4, std::slice::from_ref(&op));
+    let v5 = render_fixture(RenderVersion::V5, std::slice::from_ref(&op));
     assert_ne!(v1, v4);
     let worst = v4
         .iter()
@@ -582,8 +582,8 @@ fn neutral_balance_renders_picasa_cone_gains_in_v4_and_v5_only() {
         .max()
         .unwrap();
     assert!(worst <= 1, "v4 and v5 agree within one code: {worst}");
-    let v2 = render_fixture(RenderVersion::V2, &[op.clone()]);
-    let v3 = render_fixture(RenderVersion::V3, &[op]);
+    let v2 = render_fixture(RenderVersion::V2, std::slice::from_ref(&op));
+    let v3 = render_fixture(RenderVersion::V3, std::slice::from_ref(&op));
     assert_eq!(v2, v3);
     assert_ne!(v3, v5);
 }
