@@ -8613,7 +8613,7 @@ impl Gallery {
             .as_ref()
             .and_then(|lb| lb.base.as_ref())
             .map_or(1.0, |base| {
-                fotella_edit::analysis_scale(base.width, base.height)
+                fotella_edit::analysis_scale(base.width, base.height, base.rgba.len())
             })
     }
 

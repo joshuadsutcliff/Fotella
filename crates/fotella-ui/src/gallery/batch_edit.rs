@@ -267,7 +267,7 @@ fn run_one(cmd: BatchCmd, edits: &dyn EditStore, loader: &dyn Loader, path: &Pat
             };
             let (_, _, px) = kept_frame(&base, &stack, source_id(), true);
             let parity = stack.parity();
-            let scale = fotella_edit::analysis_scale(base.width, base.height);
+            let scale = fotella_edit::analysis_scale(base.width, base.height, base.rgba.len());
             drop(base);
             let levels = (cmd != BatchCmd::AutoColor)
                 .then(|| fotella_edit::auto_levels(&px))

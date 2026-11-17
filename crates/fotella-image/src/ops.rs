@@ -2059,10 +2059,12 @@ pub fn analysis_sample(w: u32, h: u32, rgba: &[u8]) -> (u32, u32, std::borrow::C
 /// `w * h / (sample width * sample height)`, `1.0` for a photo that is not
 /// subsampled. [`auto_color_sampled`] multiplies its histogram counts by it so
 /// that Picasa's 32-bit overflow on very large cells happens where it does at
-/// full resolution.
-pub fn analysis_scale(w: u32, h: u32) -> f64 {
+/// full resolution. `rgba_len` is the byte length of the buffer that was
+/// sampled: a buffer that does not match the dimensions is not subsampled by
+/// [`analysis_sample`], so its scale is `1.0` too.
+pub fn analysis_scale(w: u32, h: u32, rgba_len: usize) -> f64 {
     let (wl, hl) = (u64::from(w), u64::from(h));
-    if wl * hl <= ANALYSIS_SAMPLE_PIXELS {
+    if wl * hl * 4 != rgba_len as u64 || wl * hl <= ANALYSIS_SAMPLE_PIXELS {
         return 1.0;
     }
     let k = ((wl * hl) as f64 / ANALYSIS_SAMPLE_PIXELS as f64)
@@ -4187,13 +4189,27 @@ mod tests {
 
     #[test]
     fn analysis_scale_is_the_source_pixels_per_sample_pixel() {
-        assert_eq!(analysis_scale(1000, 1000), 1.0);
-        assert_eq!(analysis_scale(640, 480), 1.0);
+        assert_eq!(analysis_scale(1000, 1000, 4_000_000), 1.0);
+        assert_eq!(analysis_scale(640, 480, 640 * 480 * 4), 1.0);
         let (w, h) = (4032u32, 3024u32);
         let (sw, sh, _) = analysis_sample(w, h, &vec![0u8; (w * h * 4) as usize]);
         let want = f64::from(w) * f64::from(h) / (f64::from(sw) * f64::from(sh));
-        assert!((analysis_scale(w, h) - want).abs() < 1e-9);
+        assert!((analysis_scale(w, h, (w * h * 4) as usize) - want).abs() < 1e-9);
         assert!(want > 15.0 && want < 17.0, "k = 4: {want}");
+    }
+
+    #[test]
+    fn analysis_scale_is_one_when_the_buffer_does_not_match_the_dimensions() {
+        // analysis_sample returns such a buffer unsampled, so the scale must
+        // not claim a subsample that did not happen.
+        let (w, h) = (4032u32, 3024u32);
+        let full = (w * h * 4) as usize;
+        assert!(analysis_scale(w, h, full) > 15.0);
+        for len in [0, 4, full - 4, full + 4] {
+            assert_eq!(analysis_scale(w, h, len), 1.0, "len {len}");
+            let (sw, sh, px) = analysis_sample(w, h, &vec![0u8; len]);
+            assert_eq!((sw, sh, px.len()), (w, h, len));
+        }
     }
 
     #[test]

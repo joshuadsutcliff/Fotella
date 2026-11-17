@@ -60,9 +60,10 @@ pub fn auto_color_sampled(rgba: &[u8], parity: bool, scale: f64) -> Option<Neutr
     fotella_image::auto_color_sampled(rgba, parity, scale)
 }
 
-/// Source pixels per pixel of the analysis sample of a `w` by `h` photo.
-pub fn analysis_scale(w: u32, h: u32) -> f64 {
-    fotella_image::analysis_scale(w, h)
+/// Source pixels per pixel of the analysis sample of a `w` by `h` photo whose
+/// RGBA buffer is `rgba_len` bytes (`1.0` when the length does not match).
+pub fn analysis_scale(w: u32, h: u32, rgba_len: usize) -> f64 {
+    fotella_image::analysis_scale(w, h, rgba_len)
 }
 
 /// The balance Picasa's neutral colour picker stores for a picked sample on a
