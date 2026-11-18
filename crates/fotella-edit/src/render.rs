@@ -1305,7 +1305,10 @@ pub fn render(
             height,
             rgba,
             source_id,
-            stack.render_version() == RenderVersion::V5,
+            matches!(
+                stack.render_version(),
+                RenderVersion::V5 | RenderVersion::V6
+            ),
         ),
     }
 }
@@ -1425,7 +1428,9 @@ pub fn op_capable(version: RenderVersion, kind: OpKind) -> bool {
     match version {
         RenderVersion::V1 | RenderVersion::V4 => true,
         RenderVersion::V2 => float_kernel_for(kind),
-        RenderVersion::V3 | RenderVersion::V5 => float_kernel_for(kind) && kind != OpKind::Retouch,
+        RenderVersion::V3 | RenderVersion::V5 | RenderVersion::V6 => {
+            float_kernel_for(kind) && kind != OpKind::Retouch
+        }
     }
 }
 
@@ -1465,7 +1470,10 @@ pub fn render_linear_diagnostic(
 /// Whether the float path renders `record` with the Picasa-parity kernels
 /// (render version 5). Version 4 is a byte record and never reaches it.
 fn uses_parity_kernels(record: &StackRecord) -> bool {
-    record.render_version() == RenderVersion::V5
+    matches!(
+        record.render_version(),
+        RenderVersion::V5 | RenderVersion::V6
+    )
 }
 
 fn render_float_ops(

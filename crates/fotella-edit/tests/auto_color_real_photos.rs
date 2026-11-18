@@ -32,7 +32,7 @@
 #![allow(clippy::chunks_exact_to_as_chunks, clippy::needless_range_loop)]
 
 use fotella_edit::{
-    analysis_sample, analysis_scale, auto_color_sampled, migrate_final_crop,
+    analysis_sample, analysis_scale, auto_color_sampled, auto_color_v6, migrate_final_crop,
     neutral_balance_from_sample, picasa_neutral_balance_from_sample, promote_v1_to_final_crop,
     render, EditStack, FloatStack, NeutralBalance, Op, RenderVersion, Rendered, StackRecord,
 };
@@ -834,6 +834,11 @@ fn render_balance(
             let stack = EditStack::from_ops(ops).map_err(err)?.with_parity(true);
             promote_v1_to_final_crop(&stack, w, h).map_err(err)?
         }
+        RenderVersion::V6 => {
+            let mut stack = fotella_edit::FinalCropStack::empty_v6();
+            stack.set_group(ops).map_err(err)?;
+            StackRecord::V3(stack)
+        }
         v => return Err(format!("unsupported render version {v:?}")),
     };
     if record.render_version() != version {
@@ -882,6 +887,7 @@ fn vtag(v: RenderVersion) -> u8 {
     match v {
         RenderVersion::V3 => 3,
         RenderVersion::V4 => 4,
+        RenderVersion::V6 => 6,
         _ => 5,
     }
 }
@@ -1202,9 +1208,20 @@ fn measure_one(root: &Path, fx: &Value, rev: &str) -> Res<(Value, Vec<String>)> 
     let mut measurements = Vec::new();
     let mut failures = Vec::new();
     let mut v4_out: Option<[Rc<Vec<u8>>; 2]> = None;
-    for version in [RenderVersion::V3, RenderVersion::V4, RenderVersion::V5] {
+    let mut v5_out: Option<[Rc<Vec<u8>>; 2]> = None;
+    for version in [
+        RenderVersion::V3,
+        RenderVersion::V4,
+        RenderVersion::V5,
+        RenderVersion::V6,
+    ] {
         let parity = version != RenderVersion::V3;
-        let tol = get(tols, &format!("v{}", vtag(version)))?;
+        // A manifest written before version 6 has no `v6` tolerances: the
+        // version 5 ones apply (same kernels, same checks).
+        let tol = match version {
+            RenderVersion::V6 => tols.get("v6").map_or_else(|| get(tols, "v5"), Ok)?,
+            _ => get(tols, &format!("v{}", vtag(version)))?,
+        };
         let cx = Ctx {
             kind,
             tol,
@@ -1214,8 +1231,17 @@ fn measure_one(root: &Path, fx: &Value, rev: &str) -> Res<(Value, Vec<String>)> 
             p: p_all.as_ref().map(|(i, r, w)| (i, r, w)),
             eligible: elig.eligible,
         };
-        let raw_s = auto_color_sampled(&sample, parity, scale);
-        let raw_f = auto_color_sampled(&canon.rgba, parity, 1.0);
+        let (raw_s, raw_f) = if version == RenderVersion::V6 {
+            (
+                auto_color_v6(&sample, scale),
+                auto_color_v6(&canon.rgba, 1.0),
+            )
+        } else {
+            (
+                auto_color_sampled(&sample, parity, scale),
+                auto_color_sampled(&canon.rgba, parity, 1.0),
+            )
+        };
         let (st_s, st_f) = (raw_s.map(stored), raw_f.map(stored));
         let out_s = Rc::new(render_balance(version, st_s, w, h, &canon.rgba)?);
         let out_f = if st_s == st_f {
@@ -1242,6 +1268,20 @@ fn measure_one(root: &Path, fx: &Value, rev: &str) -> Res<(Value, Vec<String>)> 
                     });
                 }
             }
+            if version == RenderVersion::V6 {
+                if let Some(v5) = &v5_out {
+                    let o5 = &v5[usize::from(mode == "full")];
+                    let (s5, s6) = (
+                        stats(o5, Some(&mask)).unwrap(),
+                        stats(out, Some(&mask)).unwrap(),
+                    );
+                    mv["v6_vs_v5"] = json!({
+                        "roi_mean_abs_diff": arr3(abs_diff3(s5.mean, s6.mean)),
+                        "max_pixel_channel_diff": max_pixel_err(o5, out, None),
+                        "identical": o5.as_slice() == out.as_slice(),
+                    });
+                }
+            }
             for c in &checks {
                 if c.hard && !c.pass {
                     failures.push(format!("{id} v{} {mode} {}", vtag(version), c.name));
@@ -1251,6 +1291,8 @@ fn measure_one(root: &Path, fx: &Value, rev: &str) -> Res<(Value, Vec<String>)> 
         }
         if version == RenderVersion::V4 {
             v4_out = Some([out_s, out_f]);
+        } else if version == RenderVersion::V5 {
+            v5_out = Some([out_s, out_f]);
         }
     }
     let pic = p_all.as_ref();

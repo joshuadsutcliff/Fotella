@@ -10,8 +10,8 @@
 #![allow(dead_code)]
 
 use fotella_edit::{
-    apply, migrate_final_crop, promote_v1_to_final_crop, render, EditStack, FloatStack, Op,
-    RenderVersion, Rendered, StackRecord,
+    apply, migrate_final_crop, promote_v1_to_final_crop, render, EditStack, FinalCropStack,
+    FloatStack, Op, RenderVersion, Rendered, StackRecord,
 };
 
 /// The fixture width and height.
@@ -62,6 +62,14 @@ pub fn render_at(
                 .expect("ops valid")
                 .with_parity(true);
             promote_v1_to_final_crop(&stack, width, height).expect("v5 can hold the ops")
+        }
+        // Version 6 is version 5's pipeline with a new Auto Color estimator.
+        RenderVersion::V6 => {
+            let mut stack = FinalCropStack::empty_v6();
+            stack
+                .set_group(ops.iter().cloned())
+                .expect("v6 can hold the ops");
+            StackRecord::V3(stack)
         }
     };
     assert_eq!(record.render_version(), version);
