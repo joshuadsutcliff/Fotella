@@ -904,12 +904,15 @@ public static class FotellaKb {
         a[0].u.ki.wVk = vk; a[0].u.ki.wScan = scan; a[0].u.ki.dwFlags = flags;
         return SendInput(1, a, Marshal.SizeOf(typeof(INPUT)));
     }
-    // One SendInput call carrying a down+up event pair for every UTF-16 unit given (keeps a surrogate pair atomic).
+    // One SendInput call: every unit's key-down first, then every key-up. A surrogate pair must reach the app as two
+    // back-to-back WM_CHAR messages with no key-up between them: winit ends a key event at the first WM_CHAR that is not
+    // followed by another WM_CHAR, so a key-up between the halves would deliver a lone high surrogate.
     public static uint SendUnits(ushort[] units) {
-        INPUT[] a = new INPUT[units.Length * 2];
-        for (int i = 0; i < units.Length; i++) {
-            a[2 * i].type = 1; a[2 * i].u.ki.wScan = units[i]; a[2 * i].u.ki.dwFlags = 4;
-            a[2 * i + 1].type = 1; a[2 * i + 1].u.ki.wScan = units[i]; a[2 * i + 1].u.ki.dwFlags = 6;
+        int n = units.Length;
+        INPUT[] a = new INPUT[n * 2];
+        for (int i = 0; i < n; i++) {
+            a[i].type = 1; a[i].u.ki.wScan = units[i]; a[i].u.ki.dwFlags = 4;
+            a[n + i].type = 1; a[n + i].u.ki.wScan = units[i]; a[n + i].u.ki.dwFlags = 6;
         }
         return SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT)));
     }
@@ -1001,7 +1004,7 @@ function W-S07b {
             $okc = ([FotellaKb]::Send(0x11, 0, 2) -eq 1) -and $okc
             Start-Sleep -Seconds 1
             $sent = $okc
-            # A surrogate pair goes out in ONE SendInput call (both halves back to back), so the receiver never sees a lone high surrogate.
+            # A surrogate pair goes out in ONE SendInput call: both key-downs, then both key-ups, so the two WM_CHAR messages are adjacent.
             $chars = $text.ToCharArray()
             $ci = 0
             while ($ci -lt $chars.Length) {
