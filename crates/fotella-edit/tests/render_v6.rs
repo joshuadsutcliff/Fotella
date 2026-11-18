@@ -159,21 +159,6 @@ fn v6_record_round_trips_through_the_sidecar() {
 }
 
 #[test]
-fn only_an_untouched_v5_record_starts_v6() {
-    let empty = FinalCropStack::empty_parity();
-    let v6 = empty.start_v6().expect("untouched v5 starts v6");
-    assert_eq!(v6.render_version(), RenderVersion::V6);
-    let mut touched = FinalCropStack::empty_parity();
-    touched.set(Op::Saturation(0.2)).ok();
-    assert!(touched.start_v6().is_none());
-    assert!(
-        FinalCropStack::default().start_v6().is_none(),
-        "v3 stays v3"
-    );
-    assert!(v6.start_v6().is_none(), "v6 is already v6");
-}
-
-#[test]
 fn v6_holds_every_op_v5_holds_and_no_retouch() {
     for kind in OpKind::ALL {
         assert_eq!(

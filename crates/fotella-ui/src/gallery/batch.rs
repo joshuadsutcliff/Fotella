@@ -9,7 +9,7 @@ use iced::{Element, Length, Padding, Task};
 use super::viewport::Layout;
 use super::{crop_rect, neutral_op, text_of, Gallery, Lightbox, Message, UNSAVED_REFUSES};
 use crate::theme;
-use fotella_edit::{CropRect, Levels, NeutralBalance, Op, OpKind, TextBox};
+use fotella_edit::{CropRect, Levels, Op, OpKind, TextBox};
 
 /// Copied edits, held by the gallery so they survive moving between photos.
 /// Not the photo clipboard and not the operating system's.
@@ -174,24 +174,7 @@ impl Gallery {
         });
         let parity = self.lightbox.as_ref().is_some_and(|lb| lb.tile_parity());
         let scale = self.analysis_scale();
-        // A version 6 record keeps the version 6 estimator.
-        let v6 = self.lightbox.as_ref().is_some_and(|lb| {
-            lb.live_candidate().is_some_and(|c| {
-                matches!(&c, super::Candidate::V3(f) if f.render_version() == fotella_edit::RenderVersion::V6)
-            })
-        });
-        let found = if v6 {
-            fotella_edit::auto_color_v6(&px, scale)
-        } else {
-            fotella_edit::auto_color_sampled(&px, parity, scale)
-        };
-        let balance = found.map(|b| {
-            Op::NeutralBalance(NeutralBalance {
-                l: r(b.l),
-                m: r(b.m),
-                s: r(b.s),
-            })
-        });
+        let balance = fotella_edit::auto_color_balance(&px, parity, scale).map(Op::NeutralBalance);
         drop(px);
         let ops: Vec<Op> = levels.into_iter().chain(balance).collect();
         const NOTHING: &str =

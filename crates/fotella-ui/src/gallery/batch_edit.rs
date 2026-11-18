@@ -28,7 +28,7 @@ use super::{
 use crate::edit::EditStore;
 use crate::loader::{Decoded, Loader};
 use crate::theme;
-use fotella_edit::{EditStack, FocalBw, GraduatedTint, Levels, NeutralBalance, Op, OpKind, RedEye};
+use fotella_edit::{EditStack, FocalBw, GraduatedTint, Levels, Op, OpKind, RedEye};
 
 /// Picasa's confirmation text for Undo All Edits.
 pub const UNDO_ALL_QUESTION: &str =
@@ -205,7 +205,12 @@ fn r4(v: f32) -> f32 {
 }
 
 /// Run `cmd` on one photo.
-fn run_one(cmd: BatchCmd, edits: &dyn EditStore, loader: &dyn Loader, path: &Path) -> Outcome {
+pub(super) fn run_one(
+    cmd: BatchCmd,
+    edits: &dyn EditStore,
+    loader: &dyn Loader,
+    path: &Path,
+) -> Outcome {
     let stack = match edits.load_record(path) {
         Ok(fotella_edit::StackRecord::V1(s)) => s,
         Ok(r) => {
@@ -274,15 +279,9 @@ fn run_one(cmd: BatchCmd, edits: &dyn EditStore, loader: &dyn Loader, path: &Pat
                 .flatten()
                 .map(|l| Op::Levels(Levels::new(r4(l.black()), r4(l.white())).unwrap_or(l)));
             let balance = (cmd != BatchCmd::AutoContrast)
-                .then(|| fotella_edit::auto_color_sampled(&px, parity, scale))
+                .then(|| fotella_edit::auto_color_balance(&px, parity, scale))
                 .flatten()
-                .map(|b| {
-                    Op::NeutralBalance(NeutralBalance {
-                        l: r4(b.l),
-                        m: r4(b.m),
-                        s: r4(b.s),
-                    })
-                });
+                .map(Op::NeutralBalance);
             let ops: Vec<Op> = levels.into_iter().chain(balance).collect();
             if ops.is_empty() {
                 return Outcome::Unchanged("nothing to correct".into());

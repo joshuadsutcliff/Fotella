@@ -2896,32 +2896,6 @@ enum Candidate {
 }
 
 impl Candidate {
-    /// This candidate as a render version 6 start, when it holds nothing: an
-    /// empty version 4 stack, or an untouched version 5 record. See
-    /// [`FinalCropStack::start_v6`].
-    fn start_v6(&self) -> Option<Candidate> {
-        match self {
-            Candidate::V1(s)
-                if s.parity()
-                    && s.is_empty()
-                    && s.journal_is_empty()
-                    && s.redo_is_empty()
-                    && s.history_refusal().is_none() =>
-            {
-                Some(Candidate::V3(FinalCropStack::empty_v6()))
-            }
-            Candidate::V3(f) => f.start_v6().map(Candidate::V3),
-            _ => None,
-        }
-    }
-
-    /// Whether a new Auto Color edit on this candidate uses the version 6
-    /// estimator: it is a version 6 record, or it can start one.
-    fn auto_color_v6(&self) -> bool {
-        matches!(self, Candidate::V3(f) if f.render_version() == fotella_edit::RenderVersion::V6)
-            || self.start_v6().is_some()
-    }
-
     fn get(&self, kind: OpKind) -> Option<Op> {
         match self {
             Candidate::V1(s) => s.get(kind),
@@ -3095,9 +3069,6 @@ struct Lightbox {
     /// The Retouch tool is open: the first click on the photo marks the
     /// blemish, the second the clean area to copy from.
     retouch_tool: bool,
-    /// Set for the one edit an Auto Color press makes on an untouched photo:
-    /// the record starts at render version 6 when that edit is saved.
-    start_v6: bool,
     /// The blemish already clicked, as fractions of the original frame.
     retouch_target: Option<[f32; 2]>,
     /// The heal the pointer would make, shown until the second click. Never
@@ -8383,11 +8354,6 @@ impl Gallery {
         // other ops keep their values. A record that is not edited this way
         // keeps rendering through the frozen version 1 kernels.
         let mut promoted = false;
-        if std::mem::take(&mut lb.start_v6) {
-            if let Some(v6) = candidate.start_v6() {
-                candidate = v6;
-            }
-        }
         if let (Candidate::V1(stack), Some(base)) = (&candidate, lb.base.as_ref()) {
             if fotella_edit::combines_straighten_and_crop(stack, &op) {
                 if let Ok(fotella_edit::StackRecord::V3(f)) =
@@ -8794,39 +8760,17 @@ impl Gallery {
             return Task::none();
         }
         let parity = self.lightbox.as_ref().is_some_and(|lb| lb.tile_parity());
-        // Render version 6 estimates the white at full precision. A new Auto
-        // Color edit on an untouched photo starts a version 6 record; a version
-        // 6 record keeps it; any other record keeps its own estimator.
-        let v6 = self.lightbox.as_ref().is_some_and(|lb| {
-            lb.unsaved.is_none() && lb.live_candidate().is_some_and(|c| c.auto_color_v6())
-        });
         let scale = self.analysis_scale();
-        let balance = self.kept_pixels().map(|px| {
-            if v6 {
-                fotella_edit::auto_color_v6(&px, scale)
-            } else {
-                fotella_edit::auto_color_sampled(&px, parity, scale)
-            }
-        });
+        // Every new Auto Color edit takes the version 6 white, whatever the record
+        // holds; the stored gains are all a render reads.
+        let balance = self
+            .kept_pixels()
+            .map(|px| fotella_edit::auto_color_balance(&px, parity, scale));
         let Some(balance) = balance else {
             return Task::none();
         };
         match balance {
-            Some(b) => {
-                let r = |g: f32| (g * 1e4).round() / 1e4;
-                if let Some(lb) = self.lightbox.as_mut() {
-                    lb.start_v6 = v6;
-                }
-                let task = self.edit_now(Op::NeutralBalance(NeutralBalance {
-                    l: r(b.l),
-                    m: r(b.m),
-                    s: r(b.s),
-                }));
-                if let Some(lb) = self.lightbox.as_mut() {
-                    lb.start_v6 = false;
-                }
-                task
-            }
+            Some(b) => self.edit_now(Op::NeutralBalance(b)),
             None => {
                 if let Some(lb) = self.lightbox.as_mut() {
                     lb.status = "This photo is already neutral; nothing changed".into();
@@ -10710,7 +10654,6 @@ impl Gallery {
             text_tool: false,
             text_grab: None,
             retouch_tool: false,
-            start_v6: false,
             retouch_target: None,
             retouch_preview: None,
             retouch_radius: Patch::RADIUS_BOUNDS.identity,
@@ -16700,6 +16643,141 @@ mod tests {
             "Lucky stored nothing: {}",
             g.lightbox.as_ref().unwrap().status
         );
+    }
+
+    /// A loader that decodes every path to the same warm 40 by 20 photo.
+    struct CastLoader;
+    impl Loader for CastLoader {
+        fn load(&self, _: &std::path::Path, _: u32) -> Result<Decoded, String> {
+            Ok(Decoded {
+                width: 40,
+                height: 20,
+                rgba: [150u8, 120, 100, 255].repeat(40 * 20),
+                source: None,
+            })
+        }
+    }
+
+    fn wide_cast_base() -> Option<Arc<Decoded>> {
+        CastLoader
+            .load(std::path::Path::new("a.png"), 0)
+            .ok()
+            .map(Arc::new)
+    }
+
+    /// A photo with no edits, as a fresh open starts it: a version 4 record.
+    fn fresh_v4(prior: &[Op]) -> Arc<HeldRecord> {
+        let stack = EditStack::from_ops(prior.iter().cloned())
+            .unwrap()
+            .with_parity(true);
+        HeldRecord::new(fotella_edit::StackRecord::V1(stack))
+    }
+
+    fn assert_still_v4(store: &HeldRecord) {
+        match store.held() {
+            fotella_edit::StackRecord::V1(s) => assert!(s.parity(), "a version 4 record"),
+            r => panic!(
+                "Auto Color promoted the record to version {}",
+                r.render_version().as_u32()
+            ),
+        }
+    }
+
+    /// The lightbox button, I'm Feeling Lucky and batch Auto Color store the
+    /// same gains for the same photo, on a fresh record and on one that already
+    /// holds a crop or an exposure.
+    #[test]
+    fn auto_color_stores_the_same_balance_on_every_path() {
+        let crop = Op::Crop(CropRect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.5,
+            h: 1.0,
+        });
+        let priors: [&[Op]; 3] = [&[], &[crop], &[Op::Exposure(0.25)]];
+        for prior in priors {
+            let button = fresh_v4(prior);
+            let mut g = one_photo(button.clone());
+            let _ = g.open(0);
+            g.lightbox.as_mut().unwrap().base = wide_cast_base();
+            let _ = g.update(Message::AutoColor);
+            let want = button.get(OpKind::NeutralBalance);
+            assert!(
+                want.is_some(),
+                "{prior:?}: {}",
+                g.lightbox.as_ref().unwrap().status
+            );
+            assert_still_v4(&button);
+
+            let lucky = fresh_v4(prior);
+            let mut g = one_photo(lucky.clone());
+            let _ = g.open(0);
+            g.lightbox.as_mut().unwrap().base = wide_cast_base();
+            let _ = g.update(Message::Lucky);
+            assert_eq!(lucky.get(OpKind::NeutralBalance), want, "Lucky {prior:?}");
+            assert_still_v4(&lucky);
+
+            for cmd in [batch_edit::BatchCmd::AutoColor, batch_edit::BatchCmd::Lucky] {
+                let batch = fresh_v4(prior);
+                let out = batch_edit::run_one(cmd, batch.as_ref(), &CastLoader, "a.png".as_ref());
+                assert!(
+                    matches!(out, batch_edit::Outcome::Changed),
+                    "{cmd:?} {prior:?}: {out:?}"
+                );
+                assert_eq!(batch.get(OpKind::NeutralBalance), want, "{cmd:?} {prior:?}");
+                assert_still_v4(&batch);
+            }
+        }
+    }
+
+    /// Auto Color as the first edit leaves a record that still holds Retouch,
+    /// in either order, and both survive closing and reopening the photo.
+    #[test]
+    fn auto_color_and_retouch_in_either_order_both_persist() {
+        for color_first in [true, false] {
+            let store = fresh_v4(&[]);
+            let mut g = one_photo(store.clone());
+            let _ = g.open(0);
+            g.lightbox.as_mut().unwrap().base = wide_cast_base();
+            let color = |g: &mut Gallery| {
+                let _ = g.update(Message::AutoColor);
+            };
+            let retouch = |g: &mut Gallery| {
+                let _ = g.update(Message::RetouchTool(true));
+                let _ = g.update(Message::Hover(0.25, 0.5));
+                let _ = g.update(Message::RetouchPlace);
+                let _ = g.update(Message::Hover(0.75, 0.5));
+                let _ = g.update(Message::RetouchPlace);
+                let _ = g.update(Message::RetouchTool(false));
+            };
+            if color_first {
+                color(&mut g);
+                assert!(
+                    g.lightbox.as_ref().unwrap().op_editable(OpKind::Retouch),
+                    "Auto Color left a record that cannot hold Retouch"
+                );
+                retouch(&mut g);
+            } else {
+                retouch(&mut g);
+                color(&mut g);
+            }
+            assert_still_v4(&store);
+            let has = |s: &HeldRecord| {
+                (
+                    s.get(OpKind::NeutralBalance).is_some(),
+                    matches!(s.get(OpKind::Retouch), Some(Op::Retouch(l)) if l.len() == 1),
+                )
+            };
+            assert_eq!(has(&store), (true, true), "color_first {color_first}");
+            let _ = g.update(Message::Close);
+            let _ = g.open(0);
+            let lb = g.lightbox.as_ref().unwrap();
+            assert!(lb.shown_get(OpKind::NeutralBalance).is_some());
+            assert!(matches!(
+                lb.shown_get(OpKind::Retouch),
+                Some(Op::Retouch(_))
+            ));
+        }
     }
 
     /// WI-14a: the version 3 point map runs crop, straighten and rotate back
