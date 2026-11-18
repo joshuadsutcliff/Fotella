@@ -1142,7 +1142,16 @@ fn load_reference(root: &Path, r: &Value, which: &str) -> Res<Img> {
 fn measure_one(root: &Path, fx: &Value, rev: &str) -> Res<(Value, Vec<String>)> {
     let id = get_str(fx, "id")?;
     let kind = get_str(fx, "kind")?;
-    if !["test1", "rgbgrey", "neutral_cast", "region", "q5", "negative"].contains(&kind) {
+    if ![
+        "test1",
+        "rgbgrey",
+        "neutral_cast",
+        "region",
+        "q5",
+        "negative",
+    ]
+    .contains(&kind)
+    {
         return Err(format!("unknown fixture kind `{kind}`"));
     }
     let side: Value = serde_json::from_str(
