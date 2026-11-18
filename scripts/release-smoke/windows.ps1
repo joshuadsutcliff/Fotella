@@ -1207,13 +1207,16 @@ function W-S09 {
     Remove-Item -LiteralPath $trunc -Force -ErrorAction SilentlyContinue
     W-Ev S09 failed_replacement_truncated_exit $f1.Code
     W-Ev S09 failed_replacement_corrupt_cab_exit $f2.Code
-    # The corrupt-cab run must have failed INSIDE the file-copy phase, then rolled back: the log must show InstallFiles started and
-    # returned failure (3), and the engine's rollback script running afterwards. Case-sensitive on purpose: "DisableRollback" policy
-    # lines appear in every verbose log and prove nothing.
+    # The corrupt-cab run must have failed INSIDE the deferred file-copy script and then rolled back. Windows Installer runs
+    # InstallFiles inside the deferred InstallFinalize script, so the evidence in the verbose log is: a cabinet error (1335
+    # "cabinet file ... is corrupt", or 2350 FDI server error) logged by that script, InstallFinalize returning 3, and the
+    # engine then executing a rollback script (its header says ScriptType=2). Case-sensitive on purpose: "DisableRollback" policy
+    # lines appear in every verbose log and prove nothing, and a run that dies at open or ProcessComponents shows none of this.
     $cabLog = Join-Path $out "S09-fail-corrupt-cab.log"
     $cabTxt = if (Test-Path -LiteralPath $cabLog) { W-Read $cabLog } else { "" }
-    $copyFailed = $cabTxt -cmatch "(?m)^Action ended \d+:\d+:\d+: InstallFiles\. Return value 3\."
-    $rolled = $copyFailed -and ($cabTxt -cmatch "(?m)^Action start \d+:\d+:\d+: Rollback\.")
+    $cabErr = $cabTxt -cmatch "(?m)Error (1335|2350)\."
+    $copyFailed = $cabErr -and ($cabTxt -cmatch "(?m)^Action ended \d+:\d+:\d+: InstallFinalize\. Return value 3\.")
+    $rolled = $copyFailed -and ($cabTxt -cmatch "(?m)Executing op: Header\(.*ScriptType=2")
     W-Ev S09 corrupt_cab_log_shows_rollback $rolled
     $arpPost = W-FindArp $script:W_ProductCode
     $arpOk = ($null -ne $arpPost) -and (Test-Path -LiteralPath $script:W_ArpKey)
