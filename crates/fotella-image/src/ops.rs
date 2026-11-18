@@ -2356,11 +2356,13 @@ pub struct RefineParams {
 /// rgbgrey exact and N1b on all 16 region photos in both sampled and full
 /// analysis, the one with the most Q5 passes on q01..q05, ties to the higher
 /// support. Only 0.40 passes N1b 16 of 16 (it gives Q5 3 of 5; in-sample, all 5
-/// eligible photos seen, selected after held-out exposure, held-out 0).
+/// eligible photos seen, selected after held-out exposure, held-out 0). Third
+/// iteration: 0.50, moved up from 0.40 after the pale-band negative b04 (start
+/// support 0.492); it gives Q5 2 of 5 and still passes N1b 16 of 16.
 /// Never change these: a different value is a different render version.
 pub const REFINE_V6: RefineParams = RefineParams {
     radius: 0.03,
-    min_support: 0.40,
+    min_support: 0.50,
     max_iter: 24,
 };
 

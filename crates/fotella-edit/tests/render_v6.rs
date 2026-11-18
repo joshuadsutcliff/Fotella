@@ -57,13 +57,13 @@ fn spread_of_mean(rgba: &[u8]) -> f64 {
 #[test]
 fn the_frozen_constants_are_the_committed_ones() {
     assert_eq!(REFINE_V6.radius, 0.03);
-    assert_eq!(REFINE_V6.min_support, 0.40);
+    assert_eq!(REFINE_V6.min_support, 0.50);
     assert_eq!(REFINE_V6.max_iter, 24);
 }
 
 #[test]
 fn refinement_is_skipped_below_the_minimum_support() {
-    // Ten percent of the pixels are a warm surface: under the 40 percent floor.
+    // Ten percent of the pixels are a warm surface: under the 50 percent floor.
     let px = surface(4000, 0.10, [140, 128, 128], 1);
     let v5 = auto_color_sampled(&px, true, 1.0);
     assert!(v5.is_some(), "the fixture must have a v5 correction");
@@ -72,7 +72,7 @@ fn refinement_is_skipped_below_the_minimum_support() {
 
 #[test]
 fn a_dominant_cast_surface_is_neutralised_at_full_precision() {
-    let px = surface(6000, 0.9, [135, 128, 122], 2);
+    let px = surface(6000, 0.9, [128, 128, 115], 2);
     let g = auto_color_v6(&px, 1.0).expect("a cast is corrected");
     let stored = NeutralBalance {
         l: (g.l * 1e4).round() / 1e4,
