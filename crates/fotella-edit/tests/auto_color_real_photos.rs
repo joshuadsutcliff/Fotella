@@ -1796,3 +1796,164 @@ fn manifest_rejects_duplicate_ids_and_wrong_schema() {
     assert_eq!(m.root, dir.join("testphotos"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------------
+// Step 0 oracle (measurement only, no product code): feed the v5 apply stage
+// the ROI's true white and record what the apply stage can reach.
+// ---------------------------------------------------------------------------
+
+/// Picasa's cone-to-RGB matrix and its inverse, in f64 (a local copy for the
+/// oracle; the kernel's own copy is private).
+const ORACLE_M: [[f64; 3]; 3] = [
+    [1.9044, 0.4508, -0.3826],
+    [-0.0532, 1.8018, 0.1995],
+    [0.0491, -0.3057, 1.8576],
+];
+
+fn inv3(m: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let d = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    let c =
+        |r1: usize, c1: usize, r2: usize, c2: usize| m[r1][c1] * m[r2][c2] - m[r1][c2] * m[r2][c1];
+    [
+        [c(1, 1, 2, 2) / d, -c(0, 1, 2, 2) / d, c(0, 1, 1, 2) / d],
+        [-c(1, 0, 2, 2) / d, c(0, 0, 2, 2) / d, -c(0, 0, 1, 2) / d],
+        [c(1, 0, 2, 1) / d, -c(0, 0, 2, 1) / d, c(0, 0, 1, 1) / d],
+    ]
+}
+
+/// Cone gains taking the float white `w` to the grey of equal luma.
+fn oracle_cone_gains(w: [f64; 3]) -> [f64; 3] {
+    let a = inv3(ORACLE_M);
+    let luma = (w[0] * 77.0 + w[1] * 151.0 + w[2] * 28.0) / 256.0;
+    let dot = |row: [f64; 3], c: [f64; 3]| row[0] * c[0] + row[1] * c[1] + row[2] * c[2];
+    [0, 1, 2].map(|i| dot(a[i], [luma; 3]) / dot(a[i], w))
+}
+
+fn roi_mean(img: &Img, mask: &[bool]) -> [f64; 3] {
+    let (mut s, mut n) = ([0f64; 3], 0f64);
+    for (i, px) in img.rgba.chunks_exact(4).enumerate() {
+        if mask[i] {
+            for c in 0..3 {
+                s[c] += f64::from(px[c]);
+            }
+            n += 1.0;
+        }
+    }
+    s.map(|v| v / n)
+}
+
+fn spread_line(tag: &str, s: &Stats) -> String {
+    let (m, a, b) = spreads(s);
+    format!(
+        "{tag}: spread mean {m:.2} p05 {a:.0} p95 {b:.0}  mean {:?}",
+        s.mean.map(|v| (v * 100.0).round() / 100.0)
+    )
+}
+
+#[test]
+#[ignore = "needs AUTOCOLOR_MANIFEST and prepared inputs (Step 0 oracle)"]
+fn step0_oracle() {
+    let m = manifest_from_env().expect("manifest");
+    for fx in &m.fixtures {
+        let id = get_str(fx, "id").unwrap();
+        if !["q01", "q02", "q03", "q04"].contains(&id) {
+            continue;
+        }
+        let canon =
+            read_img(&safe_join(&m.root, get_str(fx, "canonical").unwrap()).unwrap()).unwrap();
+        let class = fx["neutrality_label"]["class"].as_str().map(String::from);
+        let elig = eligibility(&canon, class.as_deref());
+        let (w, h) = (canon.w, canon.h);
+        let i_roi = stats(&canon.rgba, Some(&elig.mask)).unwrap();
+        let white = roi_mean(&canon, &elig.mask);
+        eprintln!(
+            "== {id} {w}x{h} roi_pixels {} eligible {}",
+            i_roi.n, elig.eligible
+        );
+        eprintln!("{}", spread_line("input ROI", &i_roi));
+        eprintln!("ROI true white {white:?}");
+        // A: the v5 apply stage fed the byte-rounded ROI mean through the public
+        // neutral-picker route (picasa_cone_gains on byte white).
+        let wb = white.map(|v| v.round() as u8);
+        let ga = stored(picasa_neutral_balance_from_sample(wb));
+        let out = render_balance(RenderVersion::V5, Some(ga), w, h, &canon.rgba).unwrap();
+        eprintln!(
+            "{}",
+            spread_line(
+                "A v5 apply, byte white",
+                &stats(&out, Some(&elig.mask)).unwrap()
+            )
+        );
+        // B: the same cone matrix with the float white.
+        let g = oracle_cone_gains(white);
+        let gb = stored(NeutralBalance {
+            l: g[0] as f32,
+            m: g[1] as f32,
+            s: g[2] as f32,
+        });
+        let out = render_balance(RenderVersion::V5, Some(gb), w, h, &canon.rgba).unwrap();
+        eprintln!(
+            "{}",
+            spread_line(
+                "B v5 apply, float white",
+                &stats(&out, Some(&elig.mask)).unwrap()
+            )
+        );
+        // C: per-channel encoded-domain diagonal to the ROI green mean (the
+        // feasibility rule's own transform; the best a diagonal apply can do).
+        let gain = white.map(|v| white[1] / v);
+        let mut out = canon.rgba.clone();
+        for px in out.chunks_exact_mut(4) {
+            for c in 0..3 {
+                px[c] = (f64::from(px[c]) * gain[c]).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        eprintln!(
+            "{}",
+            spread_line(
+                "C encoded diagonal",
+                &stats(&out, Some(&elig.mask)).unwrap()
+            )
+        );
+        // D: linear-light diagonal to the ROI mean in linear light.
+        let lin = |v: f64| {
+            let c = v / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let enc = |l: f64| {
+            let c = if l <= 0.0031308 {
+                l * 12.92
+            } else {
+                1.055 * l.powf(1.0 / 2.4) - 0.055
+            };
+            (c * 255.0).round().clamp(0.0, 255.0) as u8
+        };
+        let (mut ls, mut n) = ([0f64; 3], 0f64);
+        for (i, px) in canon.rgba.chunks_exact(4).enumerate() {
+            if elig.mask[i] {
+                for c in 0..3 {
+                    ls[c] += lin(f64::from(px[c]));
+                }
+                n += 1.0;
+            }
+        }
+        let lg = ls.map(|v| ls[1] / v);
+        let mut out = canon.rgba.clone();
+        for px in out.chunks_exact_mut(4) {
+            for c in 0..3 {
+                px[c] = enc(lin(f64::from(px[c])) * lg[c]);
+            }
+        }
+        let _ = n;
+        eprintln!(
+            "{}",
+            spread_line("D linear diagonal", &stats(&out, Some(&elig.mask)).unwrap())
+        );
+    }
+}
