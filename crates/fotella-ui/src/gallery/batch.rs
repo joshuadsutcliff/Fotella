@@ -174,7 +174,18 @@ impl Gallery {
         });
         let parity = self.lightbox.as_ref().is_some_and(|lb| lb.tile_parity());
         let scale = self.analysis_scale();
-        let balance = fotella_edit::auto_color_sampled(&px, parity, scale).map(|b| {
+        // A version 6 record keeps the version 6 estimator.
+        let v6 = self.lightbox.as_ref().is_some_and(|lb| {
+            lb.live_candidate().is_some_and(|c| {
+                matches!(&c, super::Candidate::V3(f) if f.render_version() == fotella_edit::RenderVersion::V6)
+            })
+        });
+        let found = if v6 {
+            fotella_edit::auto_color_v6(&px, scale)
+        } else {
+            fotella_edit::auto_color_sampled(&px, parity, scale)
+        };
+        let balance = found.map(|b| {
             Op::NeutralBalance(NeutralBalance {
                 l: r(b.l),
                 m: r(b.m),

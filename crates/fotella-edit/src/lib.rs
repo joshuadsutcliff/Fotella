@@ -53,6 +53,9 @@ pub use backend::{decode_node, record_v1, source_decode_node, Backends};
 pub use error::{EditError, Result};
 pub use execute::{execute_plan, execute_plan_with, last_run_id, Execution, ExportTarget, Output};
 pub use fotella_image::analysis_sample;
+pub use fotella_image::{
+    auto_color_refined, auto_color_v6, refine_trace, RefineParams, RefineTrace, REFINE_V6,
+};
 pub use legacy_filters::{
     read_filters, seed_edits_from_legacy, FiltersRead, ImportedFilter, SeedEdits,
 };

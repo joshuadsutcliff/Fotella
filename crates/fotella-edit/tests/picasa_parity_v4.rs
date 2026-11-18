@@ -195,9 +195,9 @@ fn promotion_keeps_the_kernel_family() {
 }
 
 #[test]
-fn unknown_version_6_is_still_refused() {
+fn unknown_version_7_is_still_refused() {
     let ini = LosslessIni::parse(
-        "[fotella.edit:a.jpg]\nschema_version=6\nrender_version=6\nexposure=0.5\n",
+        "[fotella.edit:a.jpg]\nschema_version=7\nrender_version=7\nexposure=0.5\n",
     );
     assert!(matches!(
         read_record(&ini, "a.jpg"),

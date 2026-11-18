@@ -2896,6 +2896,32 @@ enum Candidate {
 }
 
 impl Candidate {
+    /// This candidate as a render version 6 start, when it holds nothing: an
+    /// empty version 4 stack, or an untouched version 5 record. See
+    /// [`FinalCropStack::start_v6`].
+    fn start_v6(&self) -> Option<Candidate> {
+        match self {
+            Candidate::V1(s)
+                if s.parity()
+                    && s.is_empty()
+                    && s.journal_is_empty()
+                    && s.redo_is_empty()
+                    && s.history_refusal().is_none() =>
+            {
+                Some(Candidate::V3(FinalCropStack::empty_v6()))
+            }
+            Candidate::V3(f) => f.start_v6().map(Candidate::V3),
+            _ => None,
+        }
+    }
+
+    /// Whether a new Auto Color edit on this candidate uses the version 6
+    /// estimator: it is a version 6 record, or it can start one.
+    fn auto_color_v6(&self) -> bool {
+        matches!(self, Candidate::V3(f) if f.render_version() == fotella_edit::RenderVersion::V6)
+            || self.start_v6().is_some()
+    }
+
     fn get(&self, kind: OpKind) -> Option<Op> {
         match self {
             Candidate::V1(s) => s.get(kind),
@@ -3069,6 +3095,9 @@ struct Lightbox {
     /// The Retouch tool is open: the first click on the photo marks the
     /// blemish, the second the clean area to copy from.
     retouch_tool: bool,
+    /// Set for the one edit an Auto Color press makes on an untouched photo:
+    /// the record starts at render version 6 when that edit is saved.
+    start_v6: bool,
     /// The blemish already clicked, as fractions of the original frame.
     retouch_target: Option<[f32; 2]>,
     /// The heal the pointer would make, shown until the second click. Never
@@ -3168,7 +3197,9 @@ impl Lightbox {
     fn tile_parity(&self) -> bool {
         matches!(
             self.render_version(),
-            fotella_edit::RenderVersion::V4 | fotella_edit::RenderVersion::V5
+            fotella_edit::RenderVersion::V4
+                | fotella_edit::RenderVersion::V5
+                | fotella_edit::RenderVersion::V6
         )
     }
 
@@ -3207,7 +3238,10 @@ impl Lightbox {
             _ => self.v3()?,
         };
         // Version 5 keeps its parity flag: the geometry readers need it.
-        let parity = f.render_version() == fotella_edit::RenderVersion::V5;
+        let parity = matches!(
+            f.render_version(),
+            fotella_edit::RenderVersion::V5 | fotella_edit::RenderVersion::V6
+        );
         EditStack::from_ops(f.ops())
             .ok()
             .map(|s| s.with_parity(parity))
@@ -8349,6 +8383,11 @@ impl Gallery {
         // other ops keep their values. A record that is not edited this way
         // keeps rendering through the frozen version 1 kernels.
         let mut promoted = false;
+        if std::mem::take(&mut lb.start_v6) {
+            if let Some(v6) = candidate.start_v6() {
+                candidate = v6;
+            }
+        }
         if let (Candidate::V1(stack), Some(base)) = (&candidate, lb.base.as_ref()) {
             if fotella_edit::combines_straighten_and_crop(stack, &op) {
                 if let Ok(fotella_edit::StackRecord::V3(f)) =
@@ -8755,21 +8794,38 @@ impl Gallery {
             return Task::none();
         }
         let parity = self.lightbox.as_ref().is_some_and(|lb| lb.tile_parity());
+        // Render version 6 estimates the white at full precision. A new Auto
+        // Color edit on an untouched photo starts a version 6 record; a version
+        // 6 record keeps it; any other record keeps its own estimator.
+        let v6 = self.lightbox.as_ref().is_some_and(|lb| {
+            lb.unsaved.is_none() && lb.live_candidate().is_some_and(|c| c.auto_color_v6())
+        });
         let scale = self.analysis_scale();
-        let balance = self
-            .kept_pixels()
-            .map(|px| fotella_edit::auto_color_sampled(&px, parity, scale));
+        let balance = self.kept_pixels().map(|px| {
+            if v6 {
+                fotella_edit::auto_color_v6(&px, scale)
+            } else {
+                fotella_edit::auto_color_sampled(&px, parity, scale)
+            }
+        });
         let Some(balance) = balance else {
             return Task::none();
         };
         match balance {
             Some(b) => {
                 let r = |g: f32| (g * 1e4).round() / 1e4;
-                self.edit_now(Op::NeutralBalance(NeutralBalance {
+                if let Some(lb) = self.lightbox.as_mut() {
+                    lb.start_v6 = v6;
+                }
+                let task = self.edit_now(Op::NeutralBalance(NeutralBalance {
                     l: r(b.l),
                     m: r(b.m),
                     s: r(b.s),
-                }))
+                }));
+                if let Some(lb) = self.lightbox.as_mut() {
+                    lb.start_v6 = false;
+                }
+                task
             }
             None => {
                 if let Some(lb) = self.lightbox.as_mut() {
@@ -10654,6 +10710,7 @@ impl Gallery {
             text_tool: false,
             text_grab: None,
             retouch_tool: false,
+            start_v6: false,
             retouch_target: None,
             retouch_preview: None,
             retouch_radius: Patch::RADIUS_BOUNDS.identity,

@@ -312,20 +312,20 @@ fn unknown_future_render_version_is_refused() {
         value: value.to_string(),
     };
     let future = LosslessIni::parse(&sidecar(
-        "schema_version=6\nrender_version=6\nexposure=0.5\n",
+        "schema_version=7\nrender_version=7\nexposure=0.5\n",
     ));
     assert_eq!(
         read_stack(&future, FILE),
-        Err(unsupported("schema_version", "6"))
+        Err(unsupported("schema_version", "7"))
     );
     assert_eq!(
         read_record(&future, FILE),
-        Err(unsupported("schema_version", "6"))
+        Err(unsupported("schema_version", "7"))
     );
-    let render_only = LosslessIni::parse(&sidecar("schema_version=3\nrender_version=6\n"));
+    let render_only = LosslessIni::parse(&sidecar("schema_version=3\nrender_version=7\n"));
     assert_eq!(
         read_record(&render_only, FILE),
-        Err(unsupported("render_version", "6"))
+        Err(unsupported("render_version", "7"))
     );
     let junk = LosslessIni::parse(&sidecar("schema_version=1\nrender_version=two\n"));
     assert_eq!(

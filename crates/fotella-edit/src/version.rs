@@ -104,6 +104,12 @@ pub enum RenderVersion {
     /// with the Picasa-parity kernels: the final-crop parity twin. A version 4
     /// stack becomes version 5 when straighten and crop combine.
     V5 = 5,
+    /// Version 5's pipeline and kernels with the refined Auto Color white
+    /// ([`fotella_image::auto_color_v6`]). A new Auto Color edit on a photo with
+    /// no other edit starts here. It renders exactly as version 5 does; the
+    /// version says how its stored balance was estimated, and keeps a version
+    /// 3, 4 or 5 record from ever taking the new estimator by accident.
+    V6 = 6,
 }
 
 /// Refuse a non-identity Retouch for a v3 or v5 record, which cannot render one. An
@@ -147,12 +153,31 @@ impl Default for FinalCropStack {
 }
 
 impl FinalCropStack {
+    /// An empty version 6 record: version 5's geometry and kernels, where a
+    /// new Auto Color edit starts. See [`RenderVersion::V6`].
+    pub fn empty_v6() -> Self {
+        Self::default().with_version(RenderVersion::V6)
+    }
+
     /// An empty version 5 record: the final-crop geometry with the parity
     /// kernels. This is where a photo with no edits starts (a RAW photo, whose
     /// edits cannot run on the version 1 byte renderer), the way an empty
     /// version 1 stack starts at version 4.
     pub fn empty_parity() -> Self {
         Self::default().with_version(RenderVersion::V5)
+    }
+
+    /// This record as a version 6 start, when it is an untouched version 5
+    /// record (no op, no undo or redo history, a readable history; a RAW develop
+    /// recipe is kept). Nothing saved changes pixels, since nothing is saved.
+    /// `None` for any other record.
+    pub fn start_v6(&self) -> Option<Self> {
+        (self.version == RenderVersion::V5
+            && self.is_empty()
+            && self.journal_is_empty()
+            && self.redo_is_empty()
+            && self.history_refusal().is_none())
+        .then(|| self.clone().with_version(RenderVersion::V6))
     }
 
     /// Whether the record holds nothing: no op, no undo or redo history, no
@@ -239,7 +264,7 @@ impl FinalCropStack {
         self.inner.set_raw_develop(recipe);
     }
 
-    /// [`RenderVersion::V3`] or [`RenderVersion::V5`].
+    /// [`RenderVersion::V3`], [`RenderVersion::V5`] or [`RenderVersion::V6`].
     pub fn render_version(&self) -> RenderVersion {
         self.version
     }
@@ -247,7 +272,10 @@ impl FinalCropStack {
     /// The same stack under `version`, which must be v3 or v4. Pixels of a
     /// saved stack change with the version, so only a migration calls this.
     pub(crate) fn with_version(mut self, version: RenderVersion) -> Self {
-        debug_assert!(matches!(version, RenderVersion::V3 | RenderVersion::V5));
+        debug_assert!(matches!(
+            version,
+            RenderVersion::V3 | RenderVersion::V5 | RenderVersion::V6
+        ));
         self.version = version;
         self
     }
@@ -407,7 +435,7 @@ pub enum StackRecord {
     /// A v2 float record.
     V2(FloatStack),
     /// A float record with straighten-before-final-crop geometry: v3, or v5
-    /// with the Picasa-parity kernels. See [`FinalCropStack::render_version`].
+    /// and v6 with the Picasa-parity kernels. See [`FinalCropStack::render_version`].
     V3(FinalCropStack),
 }
 

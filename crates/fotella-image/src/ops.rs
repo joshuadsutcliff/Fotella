@@ -2031,7 +2031,11 @@ pub const ANALYSIS_SAMPLE_PIXELS: u64 = 1_000_000;
 pub fn analysis_sample(w: u32, h: u32, rgba: &[u8]) -> (u32, u32, std::borrow::Cow<'_, [u8]>) {
     use std::borrow::Cow;
     let (wl, hl) = (w as u64, h as u64);
-    if wl * hl * 4 != rgba.len() as u64 || wl * hl <= ANALYSIS_SAMPLE_PIXELS {
+    // Compared as a pixel count: `w * h * 4` overflows u64 at `u32::MAX` sides.
+    if !rgba.len().is_multiple_of(4)
+        || wl * hl != (rgba.len() / 4) as u64
+        || wl * hl <= ANALYSIS_SAMPLE_PIXELS
+    {
         return (w, h, Cow::Borrowed(rgba));
     }
     let k = ((wl * hl) as f64 / ANALYSIS_SAMPLE_PIXELS as f64)
@@ -2064,7 +2068,10 @@ pub fn analysis_sample(w: u32, h: u32, rgba: &[u8]) -> (u32, u32, std::borrow::C
 /// [`analysis_sample`], so its scale is `1.0` too.
 pub fn analysis_scale(w: u32, h: u32, rgba_len: usize) -> f64 {
     let (wl, hl) = (u64::from(w), u64::from(h));
-    if wl * hl * 4 != rgba_len as u64 || wl * hl <= ANALYSIS_SAMPLE_PIXELS {
+    if !rgba_len.is_multiple_of(4)
+        || wl * hl != (rgba_len / 4) as u64
+        || wl * hl <= ANALYSIS_SAMPLE_PIXELS
+    {
         return 1.0;
     }
     let k = ((wl * hl) as f64 / ANALYSIS_SAMPLE_PIXELS as f64)
@@ -2326,6 +2333,167 @@ pub fn auto_color_sampled(rgba: &[u8], parity: bool, scale: f64) -> Option<Neutr
     } else {
         neutral_balance_from_sample(white.map(|v| v as u8))
     })
+}
+
+/// The three constants of the render version 6 white refinement
+/// ([`auto_color_refined`]). Fixed for the product: [`REFINE_V6`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RefineParams {
+    /// Chroma radius: a pixel supports the white when its `(r/g, b/g)` lies
+    /// within this Euclidean distance of the white's `(r/g, b/g)`.
+    pub radius: f64,
+    /// Minimum support: the supporting pixels as a fraction of the opaque
+    /// pixels. Below it the refinement is skipped and the result is Picasa's.
+    pub min_support: f64,
+    /// Cap on the fixed-point iterations.
+    pub max_iter: u32,
+}
+
+/// The render version 6 refinement constants, frozen (constants v2). Radius
+/// 0.03, cap 24 and Picasa's quantised start white; the minimum support was
+/// chosen by docs/auto-color-gate-n/V6-CONSTANTS-v2-SELECTION.md over
+/// {0.40, 0.30, 0.20, 0.15, 0.10, 0.05}: among the cells that pass test1 blue,
+/// rgbgrey exact and N1b on all 16 region photos in both sampled and full
+/// analysis, the one with the most Q5 passes on q01..q05, ties to the higher
+/// support. Only 0.40 passes N1b 16 of 16 (it gives Q5 3 of 5; in-sample, all 5
+/// eligible photos seen, selected after held-out exposure, held-out 0). Third
+/// iteration: 0.50, moved up from 0.40 after the pale-band negative b04 (start
+/// support 0.492); it gives Q5 2 of 5 and still passes N1b 16 of 16.
+/// Never change these: a different value is a different render version.
+pub const REFINE_V6: RefineParams = RefineParams {
+    radius: 0.03,
+    min_support: 0.50,
+    max_iter: 24,
+};
+
+/// [`picasa_cone_gains`] for a white at full precision (`r, g, b` as floats,
+/// any positive scale): `grey = (r * 77 + g * 151 + b * 28) / 256` without the
+/// byte truncation.
+fn picasa_cone_gains_f(white: [f64; 3]) -> NeutralBalance {
+    let a = picasa_rgb_to_cone();
+    let luma = (white[0] * 77.0 + white[1] * 151.0 + white[2] * 28.0) / 256.0;
+    let dot = |row: [f32; 3], c: [f64; 3]| (0..3).map(|k| f64::from(row[k]) * c[k]).sum::<f64>();
+    let gain = |i: usize| (dot(a[i], [luma; 3]) / dot(a[i], white)) as f32;
+    NeutralBalance {
+        l: gain(0),
+        m: gain(1),
+        s: gain(2),
+    }
+}
+
+/// What [`refine_white`] did, for diagnostics and for the gains.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RefineTrace {
+    /// Picasa's white as `(r/g, b/g)`.
+    pub start: [f64; 2],
+    /// The refined white as `(r/g, b/g)`; equal to `start` when skipped.
+    pub white: [f64; 2],
+    /// Supporting pixels at `start`, as a fraction of the opaque pixels.
+    pub support_start: f64,
+    /// Supporting pixels at the last accepted white, as that fraction.
+    pub support_end: f64,
+    /// Iterations that moved the white.
+    pub iterations: u32,
+    /// Whether the refinement ran. When false the result is Picasa's.
+    pub refined: bool,
+}
+
+/// Refine Picasa's white at full precision, pixel by pixel. `start` is the
+/// white as `(r/g, b/g)`. Every opaque pixel that passes Picasa's neutral-ish
+/// gate (green 32 to 224, every channel within a factor of two of green)
+/// and lies within `radius` of the current white in `(r/g, b/g)` supports it;
+/// the next white is the mean `(r/g, b/g)` of the supporting pixels. This
+/// repeats to a fixed point (change under `1e-6`) or `max_iter` steps. It is
+/// skipped (`refined` false) when the support at `start` is under
+/// `min_support` of the opaque pixels. If the support falls under it on a
+/// later step, the last white that met it stands. It uses no tiles, no
+/// connectivity and no per-photo parameter.
+fn refine_white(rgba: &[u8], start: [f64; 2], p: &RefineParams) -> RefineTrace {
+    let mut chroma: Vec<[f32; 2]> = Vec::new();
+    let mut opaque = 0u64;
+    for px in rgba.as_chunks::<4>().0 {
+        if px[3] == 0 {
+            continue;
+        }
+        opaque += 1;
+        let (r, g, b) = (i32::from(px[0]), i32::from(px[1]), i32::from(px[2]));
+        if !(0x20..=0xe0).contains(&g) || g >= 2 * r || r >= 2 * g || g >= 2 * b || b >= 2 * g {
+            continue;
+        }
+        chroma.push([r as f32 / g as f32, b as f32 / g as f32]);
+    }
+    let need = (p.min_support * opaque as f64).ceil().max(1.0) as u64;
+    let frac = |n: u64| n as f64 / opaque.max(1) as f64;
+    let r2 = p.radius * p.radius;
+    let mut trace = RefineTrace {
+        start,
+        white: start,
+        support_start: 0.0,
+        support_end: 0.0,
+        iterations: 0,
+        refined: false,
+    };
+    let mut w = start;
+    for i in 0..p.max_iter {
+        let (mut n, mut sr, mut sb) = (0u64, 0f64, 0f64);
+        for c in &chroma {
+            let (dr, db) = (f64::from(c[0]) - w[0], f64::from(c[1]) - w[1]);
+            if dr * dr + db * db <= r2 {
+                n += 1;
+                sr += f64::from(c[0]);
+                sb += f64::from(c[1]);
+            }
+        }
+        if i == 0 {
+            trace.support_start = frac(n);
+        }
+        if n < need {
+            break;
+        }
+        trace.support_end = frac(n);
+        trace.refined = true;
+        trace.iterations = i + 1;
+        let next = [sr / n as f64, sb / n as f64];
+        trace.white = next;
+        let moved = (next[0] - w[0]).abs().max((next[1] - w[1]).abs());
+        w = next;
+        if moved < 1e-6 {
+            break;
+        }
+    }
+    trace
+}
+
+/// [`refine_white`] from Picasa's own white ([`picasa_white_estimate`],
+/// unchanged), for diagnostics. `None` when no pixel counts.
+pub fn refine_trace(rgba: &[u8], scale: f64, p: &RefineParams) -> Option<RefineTrace> {
+    let white = picasa_white_estimate(rgba, scale.max(1.0))?;
+    let start = [f64::from(white[0]) / 128.0, f64::from(white[2]) / 128.0];
+    Some(refine_white(rgba, start, p))
+}
+
+/// Auto Color with the white refined at full precision: Picasa's white
+/// ([`picasa_white_estimate`], unchanged) is the start, [`refine_white`] moves
+/// it to the mean chromaticity of the pixels around it, and the gains take that
+/// white to the grey of equal luma ([`picasa_cone_gains_f`]). Where the
+/// refinement is skipped the result is exactly [`auto_color_sampled`] with
+/// `parity`. `None` when no pixel counts or the gains are all 1.0 to four
+/// decimals (the value a stored balance keeps). Meant for pixels that are an
+/// [`analysis_sample`]: `scale` only places Picasa's 32-bit wrap.
+pub fn auto_color_refined(rgba: &[u8], scale: f64, p: &RefineParams) -> Option<NeutralBalance> {
+    let t = refine_trace(rgba, scale, p)?;
+    if !t.refined {
+        return auto_color_sampled(rgba, true, scale);
+    }
+    let g = picasa_cone_gains_f([t.white[0] * 128.0, 128.0, t.white[1] * 128.0]);
+    let tidy = |v: f32| (v * 1e4).round() / 1e4;
+    (tidy(g.l) != 1.0 || tidy(g.m) != 1.0 || tidy(g.s) != 1.0).then_some(g)
+}
+
+/// Render version 6 Auto Color: [`auto_color_refined`] with [`REFINE_V6`]. It
+/// renders with the version 5 parity kernels; only the white differs.
+pub fn auto_color_v6(rgba: &[u8], scale: f64) -> Option<NeutralBalance> {
+    auto_color_refined(rgba, scale, &REFINE_V6)
 }
 
 /// The balance Picasa's neutral colour picker stores for a picked sRGB
@@ -4210,6 +4378,31 @@ mod tests {
             let buf = vec![0u8; len];
             let (sw, sh, px) = analysis_sample(w, h, &buf);
             assert_eq!((sw, sh, px.len()), (w, h, len));
+        }
+    }
+
+    #[test]
+    fn analysis_helpers_treat_every_malformed_buffer_as_unsampled_without_overflow() {
+        // Zero dimensions, lengths that are not a multiple of four, short and
+        // long buffers, and u32::MAX sides (w * h * 4 overflows u64) with a
+        // tiny buffer: borrowed data, scale 1.0, nothing sized by w * h.
+        let cases: [(u32, u32, usize); 9] = [
+            (0, 0, 0),
+            (0, 4032, 16),
+            (4032, 0, 16),
+            (4032, 3024, 4032 * 3024 * 4 - 1),
+            (4032, 3024, 4032 * 3024 * 4 + 3),
+            (4032, 3024, 4),
+            (u32::MAX, u32::MAX, 16),
+            (u32::MAX, 2, 8),
+            (65536, 65536, 7),
+        ];
+        for (w, h, len) in cases {
+            let buf = vec![0u8; len];
+            assert_eq!(analysis_scale(w, h, len), 1.0, "{w}x{h} len {len}");
+            let (sw, sh, px) = analysis_sample(w, h, &buf);
+            assert_eq!((sw, sh, px.len()), (w, h, len), "{w}x{h} len {len}");
+            assert!(matches!(px, std::borrow::Cow::Borrowed(_)), "{w}x{h}");
         }
     }
 
