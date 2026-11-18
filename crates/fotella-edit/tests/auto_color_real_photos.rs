@@ -15,11 +15,11 @@
 //! Manifest (`testphotos/autocolor/manifest.json`, schema_version 1; paths are
 //! relative to `testphotos/`, which is the manifest directory's parent):
 //! `fixtures` and `q5` are two lists of the same entry shape. Entry keys: `id`
-//! (unique), `kind` (`test1`, `rgbgrey`, `neutral_cast`, `region`, `q5`),
+//! (unique), `kind` (`test1`, `rgbgrey`, `neutral_cast`, `region`, `q5`, `negative`),
 //! `source`, `source_sha256`, `provenance`, `canonical` (PNG path),
 //! `oriented_dims` `[w, h]`, `exif_orientation`, `roi` `[x, y, w, h]` in
 //! oriented full-resolution pixels (may be null for `q5`), `roi_mask`
-//! (`none`, `clip_dark_v1`, `tiles_v1`), `neutrality_label` (a string, or for
+//! (`none`, `clip_dark_v1`, `tiles_v1`, `tiles_neg_v1`, `tiles_neg_v2`), `neutrality_label` (a string, or for
 //! `q5` an object `{"class": ..., "reviewer": ...}` with class one of `paper`,
 //! `snow`, `white_or_grey_paint`, `grey_concrete_or_stone`), `reference`
 //! (`{"autocolor": {path, sha256}, "noedit": {path, sha256}}` or null, only
@@ -587,6 +587,12 @@ fn median(mut v: Vec<f64>) -> f64 {
 /// set (first in row-major order on a tie); feasibility scales R and B to the
 /// green mean, rounds to a byte and clamps.
 fn eligibility(img: &Img, class: Option<&str>) -> Elig {
+    eligibility_tol(img, class, 0.01)
+}
+
+/// `eligibility` with the tile tolerance as a parameter (the negative-control
+/// rules use +/-3% (v1) and +/-8% (v2) for the dominant region).
+fn eligibility_tol(img: &Img, class: Option<&str>, tol: f64) -> Elig {
     let (w, h) = (img.w as usize, img.h as usize);
     let bound = |i: usize, size: usize| i * size / TILE_GRID;
     let mut sum = vec![[0u64; 3]; TILE_GRID * TILE_GRID];
@@ -616,7 +622,7 @@ fn eligibility(img: &Img, class: Option<&str>) -> Elig {
     };
     let (mrg, mbg) = (med(&rg), med(&bg));
     let within = |v: Option<f64>, m: Option<f64>| match (v, m) {
-        (Some(v), Some(m)) => (v - m).abs() <= 0.01 * m,
+        (Some(v), Some(m)) => (v - m).abs() <= tol * m,
         _ => false,
     };
     let ok: Vec<bool> = (0..sum.len())
@@ -753,6 +759,9 @@ fn roi_mask(fx: &Value, img: &Img, tile: &Elig) -> Res<Vec<bool>> {
     let (w, h) = (img.w as usize, img.h as usize);
     match get_str(fx, "roi_mask")? {
         "tiles_v1" => Ok(tile.mask.clone()),
+        // Negative-control dominant region (NEGATIVE-CONTROLS-v1 +/-3%, v2 +/-8%).
+        "tiles_neg_v1" => Ok(eligibility_tol(img, None, 0.03).mask),
+        "tiles_neg_v2" => Ok(eligibility_tol(img, None, 0.08).mask),
         kind @ ("none" | "clip_dark_v1") => {
             let r = get(fx, "roi")?
                 .as_array()
@@ -997,6 +1006,17 @@ fn measure_output(
             hard: v45 && cx.kind == "neutral_cast",
             detail: json!({"limit": range_tol, "roi_max": num(range_err_roi), "whole_max": num(range_err_whole)}),
         });
+        if cx.kind == "negative" {
+            // Amendment 1 item 5: region and whole-image means within 5.0 per
+            // channel of Picasa's Auto Color export. Hard on version 6 only.
+            let lim = t("neg_mean_err").unwrap_or(5.0);
+            checks.push(Check {
+                name: "neg_parity",
+                pass: max3(e_roi) <= lim && max3(e_whole) <= lim,
+                hard: version == RenderVersion::V6,
+                detail: json!({"limit": lim, "roi": arr3(e_roi), "whole": arr3(e_whole)}),
+            });
+        }
         if cx.kind == "test1" {
             let lim = t("blue_mean_err")?;
             checks.push(Check {
@@ -1122,7 +1142,7 @@ fn load_reference(root: &Path, r: &Value, which: &str) -> Res<Img> {
 fn measure_one(root: &Path, fx: &Value, rev: &str) -> Res<(Value, Vec<String>)> {
     let id = get_str(fx, "id")?;
     let kind = get_str(fx, "kind")?;
-    if !["test1", "rgbgrey", "neutral_cast", "region", "q5"].contains(&kind) {
+    if !["test1", "rgbgrey", "neutral_cast", "region", "q5", "negative"].contains(&kind) {
         return Err(format!("unknown fixture kind `{kind}`"));
     }
     let side: Value = serde_json::from_str(
