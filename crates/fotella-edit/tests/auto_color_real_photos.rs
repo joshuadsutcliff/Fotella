@@ -19,7 +19,7 @@
 //! `source`, `source_sha256`, `provenance`, `canonical` (PNG path),
 //! `oriented_dims` `[w, h]`, `exif_orientation`, `roi` `[x, y, w, h]` in
 //! oriented full-resolution pixels (may be null for `q5`), `roi_mask`
-//! (`none`, `clip_dark_v1`, `tiles_v1`, `tiles_neg_v1`, `tiles_neg_v2`), `neutrality_label` (a string, or for
+//! (`none`, `clip_dark_v1`, `tiles_v1`, `tiles_neg_v1`, `tiles_neg_v2`, `tiles_band_v1`), `neutrality_label` (a string, or for
 //! `q5` an object `{"class": ..., "reviewer": ...}` with class one of `paper`,
 //! `snow`, `white_or_grey_paint`, `grey_concrete_or_stone`), `reference`
 //! (`{"autocolor": {path, sha256}, "noedit": {path, sha256}}` or null, only
@@ -762,6 +762,8 @@ fn roi_mask(fx: &Value, img: &Img, tile: &Elig) -> Res<Vec<bool>> {
         // Negative-control dominant region (NEGATIVE-CONTROLS-v1 +/-3%, v2 +/-8%).
         "tiles_neg_v1" => Ok(eligibility_tol(img, None, 0.03).mask),
         "tiles_neg_v2" => Ok(eligibility_tol(img, None, 0.08).mask),
+        // Pale-band negatives (NEGATIVE-CONTROLS-BAND-v1, +/-4%).
+        "tiles_band_v1" => Ok(eligibility_tol(img, None, 0.04).mask),
         kind @ ("none" | "clip_dark_v1") => {
             let r = get(fx, "roi")?
                 .as_array()
@@ -1017,6 +1019,21 @@ fn measure_output(
                 hard: version == RenderVersion::V6,
                 detail: json!({"limit": lim, "roi": arr3(e_roi), "whole": arr3(e_whole)}),
             });
+        }
+        // Pale-band negatives: the colour stays. v6 region chroma
+        // max(|R/G - 1|, |B/G - 1|) of the channel means must be at least
+        // `band_chroma_min` (0.5) of the input region chroma. Hard on version 6.
+        if cx.kind == "negative" {
+            if let Ok(min) = t("band_chroma_min") {
+                let chroma = |m: [f64; 3]| (m[0] / m[1] - 1.0).abs().max((m[2] / m[1] - 1.0).abs());
+                let (cf, ci) = (chroma(f_roi.mean), chroma(cx.i_roi.mean));
+                checks.push(Check {
+                    name: "band_chroma",
+                    pass: cf >= min * ci,
+                    hard: version == RenderVersion::V6,
+                    detail: json!({"min_ratio": min, "chroma_F": num(cf), "chroma_I": num(ci), "ratio": num(if ci > 0.0 { cf / ci } else { f64::NAN })}),
+                });
+            }
         }
         if cx.kind == "test1" {
             let lim = t("blue_mean_err")?;
