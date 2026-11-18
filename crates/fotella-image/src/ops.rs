@@ -2349,12 +2349,14 @@ pub struct RefineParams {
     pub max_iter: u32,
 }
 
-/// The render version 6 refinement constants, frozen. Chosen on development
-/// data only (q01..q04, the 16 region photos, test1, rgbgrey): among the
-/// (radius, min support) cells that pass test1 blue, rgbgrey exact and N1 on all
-/// 16 region photos in both sampled and full analysis, the one with the most
-/// Q5 passes on q01..q04 (3 of 4), and of those the smallest worst N1 (2.0).
-/// No cell passes N1 on all 16 and Q5 on all 4 (see the commit that froze it).
+/// The render version 6 refinement constants, frozen (constants v2). Radius
+/// 0.03, cap 24 and Picasa's quantised start white; the minimum support was
+/// chosen by docs/auto-color-gate-n/V6-CONSTANTS-v2-SELECTION.md over
+/// {0.40, 0.30, 0.20, 0.15, 0.10, 0.05}: among the cells that pass test1 blue,
+/// rgbgrey exact and N1b on all 16 region photos in both sampled and full
+/// analysis, the one with the most Q5 passes on q01..q05, ties to the higher
+/// support. Only 0.40 passes N1b 16 of 16 (it gives Q5 3 of 5; in-sample, all 5
+/// eligible photos seen, selected after held-out exposure, held-out 0).
 /// Never change these: a different value is a different render version.
 pub const REFINE_V6: RefineParams = RefineParams {
     radius: 0.03,
