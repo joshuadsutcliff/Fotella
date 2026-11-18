@@ -104,11 +104,13 @@ pub enum RenderVersion {
     /// with the Picasa-parity kernels: the final-crop parity twin. A version 4
     /// stack becomes version 5 when straighten and crop combine.
     V5 = 5,
-    /// Version 5's pipeline and kernels with the refined Auto Color white
-    /// ([`fotella_image::auto_color_v6`]). A new Auto Color edit on a photo with
-    /// no other edit starts here. It renders exactly as version 5 does; the
-    /// version says how its stored balance was estimated, and keeps a version
-    /// 3, 4 or 5 record from ever taking the new estimator by accident.
+    /// Legacy. Version 5's pipeline and kernels, exactly. Fotella no longer
+    /// creates it: the refined Auto Color white (see
+    /// [`crate::op::auto_color_balance`]) applies to every new Auto Color op on
+    /// any record, and a stored balance is just gains, so no version is needed to
+    /// say how it was estimated. The version stays so that a sidecar written
+    /// with 6/6 still reads and renders as version 5 does, and for the
+    /// measurement harness.
     V6 = 6,
 }
 
@@ -153,8 +155,8 @@ impl Default for FinalCropStack {
 }
 
 impl FinalCropStack {
-    /// An empty version 6 record: version 5's geometry and kernels, where a
-    /// new Auto Color edit starts. See [`RenderVersion::V6`].
+    /// An empty version 6 record: version 5's geometry and kernels. Nothing in
+    /// the app creates one; see [`RenderVersion::V6`].
     pub fn empty_v6() -> Self {
         Self::default().with_version(RenderVersion::V6)
     }
@@ -165,19 +167,6 @@ impl FinalCropStack {
     /// version 1 stack starts at version 4.
     pub fn empty_parity() -> Self {
         Self::default().with_version(RenderVersion::V5)
-    }
-
-    /// This record as a version 6 start, when it is an untouched version 5
-    /// record (no op, no undo or redo history, a readable history; a RAW develop
-    /// recipe is kept). Nothing saved changes pixels, since nothing is saved.
-    /// `None` for any other record.
-    pub fn start_v6(&self) -> Option<Self> {
-        (self.version == RenderVersion::V5
-            && self.is_empty()
-            && self.journal_is_empty()
-            && self.redo_is_empty()
-            && self.history_refusal().is_none())
-        .then(|| self.clone().with_version(RenderVersion::V6))
     }
 
     /// Whether the record holds nothing: no op, no undo or redo history, no

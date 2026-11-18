@@ -60,6 +60,41 @@ pub fn auto_color_sampled(rgba: &[u8], parity: bool, scale: f64) -> Option<Neutr
     fotella_image::auto_color_sampled(rgba, parity, scale)
 }
 
+/// The one constructor of a stored Auto Color balance, used by the lightbox
+/// button, I'm Feeling Lucky and batch Auto Color. Every new Auto Color edit
+/// estimates the white with the render version 6 refinement
+/// ([`fotella_image::auto_color_v6`]), whatever else the record holds; `parity`
+/// only picks the kernel the gains are expressed for (the cone gains of
+/// versions 4 and 5, or the Bradford gains of versions 1 to 3, which refine
+/// the same white). The result is rounded to four decimals, the precision a
+/// stored balance keeps, and is `None` when the photo needs no correction.
+/// Nothing is stored about the estimator: the op carries the gains, and a saved
+/// op renders from them alone, so a stored balance never re-estimates.
+pub fn auto_color_balance(rgba: &[u8], parity: bool, scale: f64) -> Option<NeutralBalance> {
+    let tidy = |v: f32| (v * 1e4).round() / 1e4;
+    let found = if parity {
+        fotella_image::auto_color_v6(rgba, scale)
+    } else {
+        let t = fotella_image::refine_trace(rgba, scale, &fotella_image::REFINE_V6)?;
+        if t.refined {
+            let level = |ratio: f64| (ratio * 128.0).round().clamp(0.0, 255.0) as u8;
+            let b = fotella_image::neutral_balance_from_sample([
+                level(t.white[0]),
+                128,
+                level(t.white[1]),
+            ]);
+            (tidy(b.l) != 1.0 || tidy(b.m) != 1.0 || tidy(b.s) != 1.0).then_some(b)
+        } else {
+            fotella_image::auto_color_sampled(rgba, false, scale)
+        }
+    }?;
+    Some(NeutralBalance {
+        l: tidy(found.l),
+        m: tidy(found.m),
+        s: tidy(found.s),
+    })
+}
+
 /// Source pixels per pixel of the analysis sample of a `w` by `h` photo whose
 /// RGBA buffer is `rgba_len` bytes (`1.0` when the length does not match).
 pub fn analysis_scale(w: u32, h: u32, rgba_len: usize) -> f64 {
