@@ -904,6 +904,18 @@ public static class FotellaKb {
         a[0].u.ki.wVk = vk; a[0].u.ki.wScan = scan; a[0].u.ki.dwFlags = flags;
         return SendInput(1, a, Marshal.SizeOf(typeof(INPUT)));
     }
+    // One SendInput call: every unit's key-down first, then every key-up. Note: this does NOT make winit see a surrogate pair
+    // (each unit is still its own VK_PACKET key event with its own WM_CHAR, so winit 0.30 gets two lone halves); the app pairs
+    // them itself (crates/fotella-ui/src/surrogate_input.rs). Sending the pair in one call just keeps the halves adjacent.
+    public static uint SendUnits(ushort[] units) {
+        int n = units.Length;
+        INPUT[] a = new INPUT[n * 2];
+        for (int i = 0; i < n; i++) {
+            a[i].type = 1; a[i].u.ki.wScan = units[i]; a[i].u.ki.dwFlags = 4;
+            a[n + i].type = 1; a[n + i].u.ki.wScan = units[i]; a[n + i].u.ki.dwFlags = 6;
+        }
+        return SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT)));
+    }
     public static bool Focus(IntPtr h) {
         ShowWindow(h, 9);
         keybd_event(0x12, 0, 0, UIntPtr.Zero);
@@ -992,11 +1004,15 @@ function W-S07b {
             $okc = ([FotellaKb]::Send(0x11, 0, 2) -eq 1) -and $okc
             Start-Sleep -Seconds 1
             $sent = $okc
-            foreach ($c in $text.ToCharArray()) {
-                $u = [uint16][int]$c
-                $d1 = [FotellaKb]::Send(0, $u, 4)
-                $d2 = [FotellaKb]::Send(0, $u, 6)
-                if ($d1 -ne 1 -or $d2 -ne 1) { $sent = $false }
+            # A surrogate pair goes out in ONE SendInput call (both key-downs, then both key-ups) so the two halves stay adjacent.
+            $chars = $text.ToCharArray()
+            $ci = 0
+            while ($ci -lt $chars.Length) {
+                $n = if ([char]::IsHighSurrogate($chars[$ci]) -and ($ci + 1) -lt $chars.Length -and [char]::IsLowSurrogate($chars[$ci + 1])) { 2 } else { 1 }
+                $units = New-Object 'uint16[]' $n
+                for ($k = 0; $k -lt $n; $k++) { $units[$k] = [uint16][int]$chars[$ci + $k] }
+                if ([FotellaKb]::SendUnits($units) -ne (2 * $n)) { $sent = $false }
+                $ci += $n
                 Start-Sleep -Milliseconds 150
             }
         } else { $sent = $false }
@@ -1153,37 +1169,74 @@ function W-S09 {
     } else {
         W-Ev S09 major_upgrade_exercised "false (no higher-version MSI; set SMOKE_UPGRADE_ARTIFACT; same-version reinstall used)"
     }
-    # Failed replacement 1: a truncated copy of the MSI. Failed replacement 2: a corrupt transform (not an OLE file). A missing .mst is ignored by Windows Installer (exit 0, "Transforms are not secure"), so the file must exist and be unreadable as a transform.
+    # Failed replacement 1: a truncated copy of the MSI (rejected before the install starts, exit 1620).
+    # Failed replacement 2: a REAL mid-install failure. A copy of the MSI with bytes flipped in the middle of the embedded cab
+    # (the OLE/MSI database stays valid, so the package opens and the install starts) is run with REINSTALLMODE=amus, where "a"
+    # forces every file to be re-laid from the cab. The corrupt cab data fails the file copy (cab CRC/decompression error,
+    # e.g. 2350), so Windows Installer must roll the replacement back. A corrupt .mst is NOT used: Windows Installer ignores
+    # an insecure or invalid transform (error 2205, exit 0) and carries on.
     $trunc = Join-Path $out "corrupt-fotella.msi"
     $bytes = [System.IO.File]::ReadAllBytes($script:W_Msi)
     [System.IO.File]::WriteAllBytes($trunc, [byte[]]($bytes[0..1023]))
     $f1 = W-Msi 300 "S09-fail-truncated.log" @("/i", (W-Q $trunc), "REINSTALL=ALL", "REINSTALLMODE=vomus")
-    $badMst = Join-Path $out "corrupt-transform.mst"
-    $mstBytes = New-Object byte[] 4096
-    (New-Object System.Random 9).NextBytes($mstBytes)
-    $mstBytes[0] = 0x00  # never the OLE compound-file signature (D0 CF 11 E0)
-    [System.IO.File]::WriteAllBytes($badMst, $mstBytes)
-    $f2 = W-Msi 300 "S09-fail-transform.log" @("/i", (W-Q $script:W_Msi), "REINSTALL=ALL", "REINSTALLMODE=vomus", ("TRANSFORMS=" + (W-Q $badMst)))
-    Remove-Item -LiteralPath $badMst -Force -ErrorAction SilentlyContinue
+    # The corrupt copy keeps the original file name in its own directory: Windows Installer resolves the package source by the
+    # registered package name, and a differently named copy fails at ProcessComponents (source-type error 2203) before any file is copied.
+    $badDir = Join-Path $out "corrupt-cab"
+    $badCab = Join-Path $badDir (Split-Path -Leaf $script:W_Msi)
+    New-Item -ItemType Directory -Path $badDir -Force | Out-Null
+    # Locate the embedded cabinet (MSCF) and flip a 4 KiB run in the middle of what follows it.
+    $cabAt = -1
+    $i = [Array]::IndexOf($bytes, [byte]0x4D, 0)
+    while ($i -ge 0 -and $i -le $bytes.Length - 8) {
+        if ($bytes[$i + 1] -eq 0x53 -and $bytes[$i + 2] -eq 0x43 -and $bytes[$i + 3] -eq 0x46 -and $bytes[$i + 4] -eq 0 -and $bytes[$i + 5] -eq 0 -and $bytes[$i + 6] -eq 0 -and $bytes[$i + 7] -eq 0) { $cabAt = $i; break }
+        $i = [Array]::IndexOf($bytes, [byte]0x4D, $i + 1)
+    }
+    W-Ev S09 embedded_cab_offset $cabAt
+    if ($cabAt -ge 0) {
+        $mid = [int](($cabAt + $bytes.Length) / 2)
+        $cb = [byte[]]$bytes.Clone()
+        for ($i = $mid; $i -lt $mid + 4096; $i++) { $cb[$i] = $cb[$i] -bxor 0xFF }
+        [System.IO.File]::WriteAllBytes($badCab, $cb)
+        W-Ev S09 corrupted_cab_range ("{0}-{1}" -f $mid, ($mid + 4095))
+        $f2 = W-Msi 600 "S09-fail-corrupt-cab.log" @("/i", (W-Q $badCab), "REINSTALL=ALL", "REINSTALLMODE=amus")
+    } else {
+        $f2 = [pscustomobject]@{ Code = 0 }
+        $ok = $false; $fails += " no-embedded-cab-found"
+    }
+    Remove-Item -LiteralPath $badDir -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $trunc -Force -ErrorAction SilentlyContinue
     W-Ev S09 failed_replacement_truncated_exit $f1.Code
-    W-Ev S09 failed_replacement_transform_exit $f2.Code
+    W-Ev S09 failed_replacement_corrupt_cab_exit $f2.Code
+    # The corrupt-cab run must have failed INSIDE the deferred file-copy script and then rolled back. Windows Installer runs
+    # InstallFiles inside the deferred InstallFinalize script, so the evidence in the verbose log is: a cabinet error (1335
+    # "cabinet file ... is corrupt", or 2350 FDI server error) logged by that script, InstallFinalize returning 3, and the
+    # engine then executing a rollback script (its header says ScriptType=2). Case-sensitive on purpose: "DisableRollback" policy
+    # lines appear in every verbose log and prove nothing, and a run that dies at open or ProcessComponents shows none of this.
+    $cabLog = Join-Path $out "S09-fail-corrupt-cab.log"
+    $cabTxt = if (Test-Path -LiteralPath $cabLog) { W-Read $cabLog } else { "" }
+    $cabErr = $cabTxt -cmatch "(?m)Error (1335|2350)\."
+    $copyFailed = $cabErr -and ($cabTxt -cmatch "(?m)^Action ended \d+:\d+:\d+: InstallFinalize\. Return value 3\.")
+    $rolled = $copyFailed -and ($cabTxt -cmatch "(?m)Executing op: Header\(.*ScriptType=2")
+    W-Ev S09 corrupt_cab_log_shows_rollback $rolled
+    $arpPost = W-FindArp $script:W_ProductCode
+    $arpOk = ($null -ne $arpPost) -and (Test-Path -LiteralPath $script:W_ArpKey)
+    W-Ev S09 arp_entry_intact_after_failure $arpOk
     $exePost = if (Test-Path -LiteralPath $script:W_Bin) { W-Sha $script:W_Bin } else { "absent" }
     $wrkPost = if (Test-Path -LiteralPath $script:W_Worker) { W-Sha $script:W_Worker } else { "absent" }
     $v2 = Join-Path $out "s09-version2.log"
     $null = W-App 60 $v2 @("--version")
     $ver2 = (W-Read $v2).Trim()
     $null = W-Digest $script:W_Home (Join-Path $out "s09-user-post.tsv")
-    if ($f1.Code -ne 0 -and $f2.Code -ne 0 -and $exePost -eq $exePre -and $wrkPost -eq $wrkPre -and $ver2 -ne "" -and $ver2 -like "fotella *") {
+    if ($f1.Code -ne 0 -and $f2.Code -ne 0 -and $rolled -and $arpOk -and $exePost -eq $exePre -and $wrkPost -eq $wrkPre -and $ver2 -ne "" -and $ver2 -like "fotella *") {
         W-Ev S09 failed_replacement_rollback_ok true
     } else {
         W-Ev S09 failed_replacement_rollback_ok false
-        $ok = $false; $fails += " rollback(trunc=$($f1.Code),transform=$($f2.Code),exe-same=$($exePost -eq $exePre),'$ver2')"
+        $ok = $false; $fails += " rollback(trunc=$($f1.Code),corrupt-cab=$($f2.Code),rolled-back-in-log=$rolled,arp=$arpOk,exe-same=$($exePost -eq $exePre),'$ver2')"
     }
     if (W-SameFile (Join-Path $out "s09-user-pre.tsv") (Join-Path $out "s09-user-post.tsv")) { W-Ev S09 pre_post_user_data_sha256_match true }
     else { W-Ev S09 pre_post_user_data_sha256_match false; $ok = $false; $fails += " user-data-changed" }
     W-Ev S09 user_files_digested ((W-Read (Join-Path $out "s09-user-pre.tsv")) -split "\n" | Where-Object { $_ }).Count
-    if ($ok) { W-Rec PASS S09 $t0 "REINSTALL=ALL replacement ok (exit 0, same-version reinstall unless SMOKE_UPGRADE_ARTIFACT); truncated-msi exit $($f1.Code) and corrupt-transform exit $($f2.Code) rejected, prior app intact; user data identical" }
+    if ($ok) { W-Rec PASS S09 $t0 "REINSTALL=ALL replacement ok (exit 0, same-version reinstall unless SMOKE_UPGRADE_ARTIFACT); truncated-msi exit $($f1.Code) and corrupt-cab replacement exit $($f2.Code) (mid-install failure, rolled back) rejected, prior app, version and ARP entry intact; user data identical" }
     else { W-Rec FAIL S09 $t0 $fails.Trim() }
 }
 

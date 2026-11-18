@@ -4457,11 +4457,16 @@ impl Gallery {
         // Read what the live surface declares before deciding the display
         // path is managed; until then the display is an sRGB fallback.
         let surface = g.probe_surface();
+        // Pair the UTF-16 halves of a non-BMP character typed through VK_PACKET
+        // (remote desktop, emoji picker): winit alone drops it.
+        let pairing = window::latest()
+            .and_then(|id| window::run(id, |w| crate::surrogate_input::install(w)))
+            .discard();
         let os_theme = iced::system::theme().map(Message::OsTheme);
         (
             g,
             Task::batch([
-                turns, scale, surface, task, restored, initial, library, output, os_theme,
+                turns, scale, surface, pairing, task, restored, initial, library, output, os_theme,
             ]),
         )
     }

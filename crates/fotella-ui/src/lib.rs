@@ -39,4 +39,5 @@ pub mod prefs;
 pub mod print_view;
 pub mod screenshot;
 pub mod surface;
+pub mod surrogate_input;
 pub mod theme;
