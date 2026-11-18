@@ -909,6 +909,7 @@ fn measure_output(
     raw: Option<NeutralBalance>,
     st: Option<NeutralBalance>,
     out: &[u8],
+    v5_roi: Option<&Stats>,
 ) -> Res<(Value, Vec<Check>)> {
     let f_roi = stats(out, Some(cx.mask)).ok_or("empty ROI")?;
     let f_whole = stats(out, None).ok_or("empty image")?;
@@ -1046,12 +1047,49 @@ fn measure_output(
         let cast_p = ptp(p_roi.mean);
         let slack = t("n3p_slack").unwrap_or(1.0);
         let region = cx.kind == "region";
+        // Render version 6 replaces N1 with N1b on the region photos
+        // (docs/auto-color-gate-n/V6-CONSTANTS-v2-SELECTION.md): on the ROI,
+        // (1) spread(mean) of F <= max(spread(mean) of P + 0.5, that of v5);
+        // (2) no channel-order flip versus the input unless Picasa has the same
+        // flip; (3) max per-channel |F - P| over mean, p05, p95 <= the Picasa ROI
+        // cast + 2.0. Versions 3 to 5 keep N1.
+        let v6 = version == RenderVersion::V6;
         checks.push(Check {
             name: "n1",
             pass: n1_max <= n1_lim,
-            hard: v45 && region,
+            hard: v45 && region && !v6,
             detail: json!({"limit": n1_lim, "max": num(n1_max)}),
         });
+        if v6 {
+            let cast_pm = ptp(p_roi.mean);
+            let c1_lim = v5_roi.map_or(cast_pm + 0.5, |v| (cast_pm + 0.5).max(ptp(v.mean)));
+            let c1 = ptp(f_roi.mean) <= c1_lim + 1e-9;
+            let flips = |o: [f64; 3]| -> Vec<(usize, usize)> {
+                let i = cx.i_roi.mean;
+                [(0, 1), (0, 2), (1, 2)]
+                    .into_iter()
+                    .filter(|&(a, b)| {
+                        (i[a] - i[b]).abs() > 1e-9
+                            && (o[a] - o[b]).abs() > 1e-9
+                            && (i[a] - i[b]).signum() != (o[a] - o[b]).signum()
+                    })
+                    .collect()
+            };
+            let (fl_f, fl_p) = (flips(f_roi.mean), flips(p_roi.mean));
+            let c2 = fl_f.iter().all(|x| fl_p.contains(x));
+            let dep_lim = cast_pm + t("n1b_dep_margin").unwrap_or(2.0);
+            let c3 = n1_max <= dep_lim + 1e-9;
+            checks.push(Check {
+                name: "n1b",
+                pass: c1 && c2 && c3,
+                hard: region,
+                detail: json!({
+                    "c1_spread_mean": {"pass": c1, "F": num(ptp(f_roi.mean)), "limit": num(c1_lim)},
+                    "c2_no_new_flip": {"pass": c2, "flips_F": fl_f.len(), "flips_P": fl_p.len()},
+                    "c3_departure": {"pass": c3, "max": num(n1_max), "limit": num(dep_lim)},
+                }),
+            });
+        }
         checks.push(Check {
             name: "n2",
             pass: n2,
@@ -1142,7 +1180,16 @@ fn load_reference(root: &Path, r: &Value, which: &str) -> Res<Img> {
 fn measure_one(root: &Path, fx: &Value, rev: &str) -> Res<(Value, Vec<String>)> {
     let id = get_str(fx, "id")?;
     let kind = get_str(fx, "kind")?;
-    if !["test1", "rgbgrey", "neutral_cast", "region", "q5", "negative"].contains(&kind) {
+    if ![
+        "test1",
+        "rgbgrey",
+        "neutral_cast",
+        "region",
+        "q5",
+        "negative",
+    ]
+    .contains(&kind)
+    {
         return Err(format!("unknown fixture kind `{kind}`"));
     }
     let side: Value = serde_json::from_str(
@@ -1273,7 +1320,11 @@ fn measure_one(root: &Path, fx: &Value, rev: &str) -> Res<(Value, Vec<String>)> 
             ("sampled", raw_s, st_s, &out_s),
             ("full", raw_f, st_f, &out_f),
         ] {
-            let (mut mv, checks) = measure_output(&cx, version, mode, raw, st, out)?;
+            let v5_roi = v5_out
+                .as_ref()
+                .and_then(|v5| stats(&v5[usize::from(mode == "full")], Some(&mask)));
+            let (mut mv, checks) =
+                measure_output(&cx, version, mode, raw, st, out, v5_roi.as_ref())?;
             if version == RenderVersion::V5 {
                 if let Some(v4) = &v4_out {
                     let o4 = &v4[usize::from(mode == "full")];
