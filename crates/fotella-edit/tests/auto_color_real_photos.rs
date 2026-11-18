@@ -1957,3 +1957,194 @@ fn step0_oracle() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Constant selection for render version 6 (development data only: q01..q04,
+// the region photos, test1, rgbgrey). Prints one table; changes nothing.
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "needs AUTOCOLOR_MANIFEST and prepared inputs (v6 constant selection)"]
+fn tune_v6_constants() {
+    use fotella_edit::{auto_color_refined, RefineParams};
+    struct Dev {
+        id: String,
+        kind: String,
+        canon: Img,
+        mask: Vec<bool>,
+        sample: Vec<u8>,
+        scale: f64,
+        p_roi: Option<Stats>,
+        p_whole: Option<Stats>,
+    }
+    let m = manifest_from_env().expect("manifest");
+    let mut dev: Vec<Dev> = Vec::new();
+    for fx in &m.fixtures {
+        let id = get_str(fx, "id").unwrap().to_string();
+        let kind = get_str(fx, "kind").unwrap().to_string();
+        let keep = matches!(kind.as_str(), "test1" | "rgbgrey" | "region")
+            || ["q01", "q02", "q03", "q04"].contains(&id.as_str());
+        if !keep {
+            continue;
+        }
+        let canon =
+            read_img(&safe_join(&m.root, get_str(fx, "canonical").unwrap()).unwrap()).unwrap();
+        let class = fx["neutrality_label"]["class"].as_str().map(String::from);
+        let elig = eligibility(&canon, class.as_deref());
+        let mask = roi_mask(fx, &canon, &elig).unwrap();
+        let sample = analysis_sample(canon.w, canon.h, &canon.rgba)
+            .2
+            .into_owned();
+        let scale = analysis_scale(canon.w, canon.h, canon.rgba.len());
+        let (mut p_roi, mut p_whole) = (None, None);
+        if let Some(r) = fx.get("reference").filter(|r| !r.is_null()) {
+            let ne = load_reference(&m.root, r, "noedit").unwrap();
+            let ac = load_reference(&m.root, r, "autocolor").unwrap();
+            let (code, _) = best_orientation(&canon, &ne).unwrap();
+            let ac = orient(&ac, code);
+            p_roi = stats(&ac.rgba, Some(&mask));
+            p_whole = stats(&ac.rgba, None);
+        }
+        dev.push(Dev {
+            id,
+            kind,
+            canon,
+            mask,
+            sample,
+            scale,
+            p_roi,
+            p_whole,
+        });
+    }
+    eprintln!("dev photos: {}", dev.len());
+    if let Ok(v) = std::env::var("TUNE_SUPPORT") {
+        // No renders: support at the start white and at the fixed point, the
+        // chroma drift and the iteration count, per photo and radius.
+        for r in v.split(',').map(|x| x.parse::<f64>().unwrap()) {
+            let p = RefineParams {
+                radius: r,
+                min_support: 0.0,
+                max_iter: 24,
+            };
+            for d in &dev {
+                if let Some(t) = fotella_edit::refine_trace(&d.sample, d.scale, &p) {
+                    let drift = ((t.white[0] - t.start[0]).powi(2)
+                        + (t.white[1] - t.start[1]).powi(2))
+                    .sqrt();
+                    eprintln!("r={r:.2} {:8} {:7} support_start {:.3} support_end {:.3} drift {:.4} iters {} start {:.3?} white {:.3?}", d.id, d.kind, t.support_start, t.support_end, drift, t.iterations, t.start, t.white);
+                }
+            }
+        }
+        return;
+    }
+    if let Ok(v) = std::env::var("TUNE_ONE") {
+        let f: Vec<f64> = v.split(',').map(|x| x.parse().unwrap()).collect();
+        let p = RefineParams {
+            radius: f[0],
+            min_support: f[1],
+            max_iter: 24,
+        };
+        for d in &dev {
+            let g5 = auto_color_sampled(&d.sample, true, d.scale).map(stored);
+            let g6 = auto_color_refined(&d.sample, d.scale, &p).map(stored);
+            let o = NeutralBalance::IDENTITY;
+            let (a, b) = (g5.unwrap_or(o), g6.unwrap_or(o));
+            let shift = [(a.l - b.l).abs(), (a.m - b.m).abs(), (a.s - b.s).abs()]
+                .into_iter()
+                .fold(0f32, f32::max);
+            let out =
+                render_balance(RenderVersion::V5, g6, d.canon.w, d.canon.h, &d.canon.rgba).unwrap();
+            let f = stats(&out, Some(&d.mask)).unwrap();
+            let n1 = d.p_roi.as_ref().map(|pr| {
+                max3([
+                    max3(abs_diff3(f.mean, pr.mean)),
+                    max3(abs_diff3(f.p05, pr.p05)),
+                    max3(abs_diff3(f.p95, pr.p95)),
+                ])
+            });
+            eprintln!(
+                "{:8} {:8} gains_shift {shift:.4} v5 {:?} v6 {:?} N1 {:?} spread {:?}",
+                d.id,
+                d.kind,
+                g5.map(|g| [g.l, g.m, g.s]),
+                g6.map(|g| [g.l, g.m, g.s]),
+                n1,
+                spreads(&f)
+            );
+        }
+        return;
+    }
+    let env_list = |k: &str, d: &[f64]| -> Vec<f64> {
+        std::env::var(k).map_or_else(
+            |_| d.to_vec(),
+            |v| v.split(',').map(|x| x.parse().unwrap()).collect(),
+        )
+    };
+    let radii = env_list("TUNE_RADII", &[0.03, 0.04, 0.05, 0.06, 0.08, 0.10, 0.14]);
+    let supports = env_list("TUNE_SUPPORTS", &[0.05, 0.10, 0.20, 0.30, 0.40]);
+    let cap = env_list("TUNE_CAP", &[24.0])[0] as u32;
+    for &radius in &radii {
+        for &min_support in &supports {
+            let (radius, min_support) = (radius, min_support);
+            let p = RefineParams {
+                radius,
+                min_support,
+                max_iter: cap,
+            };
+            let mut line = format!("r={radius:.2} s={min_support:.2} |");
+            let (mut q_ok, mut n1_ok, mut n1_worst) = (0, 0, 0f64);
+            let (mut blue, mut grey) = (f64::NAN, 255u8);
+            let mut detail = String::new();
+            for d in &dev {
+                let full = std::env::var("TUNE_FULL").is_ok();
+                let (px, sc) = if full {
+                    (&d.canon.rgba, 1.0)
+                } else {
+                    (&d.sample, d.scale)
+                };
+                let g = auto_color_refined(px, sc, &p).map(stored);
+                let out = render_balance(RenderVersion::V5, g, d.canon.w, d.canon.h, &d.canon.rgba)
+                    .unwrap();
+                match d.kind.as_str() {
+                    "q5" => {
+                        let f = stats(&out, Some(&d.mask)).unwrap();
+                        let (a, b, c) = spreads(&f);
+                        if a <= 2.0 && b <= 2.0 && c <= 2.0 {
+                            q_ok += 1;
+                        }
+                        detail += &format!(" {}:{a:.1}/{b:.0}/{c:.0}", d.id);
+                    }
+                    "region" => {
+                        let f = stats(&out, Some(&d.mask)).unwrap();
+                        let pr = d.p_roi.as_ref().unwrap();
+                        let n1 = max3([
+                            max3(abs_diff3(f.mean, pr.mean)),
+                            max3(abs_diff3(f.p05, pr.p05)),
+                            max3(abs_diff3(f.p95, pr.p95)),
+                        ]);
+                        n1_worst = n1_worst.max(n1);
+                        if n1 <= 5.0 {
+                            n1_ok += 1;
+                        }
+                        if n1 > 5.0 {
+                            detail += &format!(" {}:N1={n1:.1}", d.id);
+                        }
+                    }
+                    "test1" => {
+                        let f = stats(&out, None).unwrap();
+                        blue = abs_diff3(f.mean, d.p_whole.as_ref().unwrap().mean)[2];
+                    }
+                    "rgbgrey" => {
+                        let exact = out
+                            .chunks_exact(4)
+                            .all(|px| px[0] == px[1] && px[1] == px[2]);
+                        grey = if exact { 0 } else { 255 };
+                    }
+                    _ => {}
+                }
+            }
+            line += &format!(" Q5 {q_ok}/4 | N1 {n1_ok}/16 worst {n1_worst:.1} | test1 blue {blue:.2} | rgbgrey {} |{detail}", if grey == 0 { "exact" } else { "NOT exact" });
+            eprintln!("{line}");
+        }
+    }
+}

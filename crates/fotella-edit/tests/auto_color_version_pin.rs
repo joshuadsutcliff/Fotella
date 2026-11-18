@@ -9,6 +9,9 @@
 //!
 //! No `/Users` path, no environment variable.
 
+// Per-channel indexing and 4-byte pixel chunking are the clearest form here.
+#![allow(clippy::chunks_exact_to_as_chunks, clippy::needless_range_loop)]
+
 #[path = "support/picasa_parity.rs"]
 mod picasa_parity;
 
