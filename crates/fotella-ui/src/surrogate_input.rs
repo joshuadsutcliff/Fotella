@@ -92,7 +92,7 @@ pub fn install(window: &dyn iced::window::Window) {
 #[cfg(windows)]
 mod win {
     use super::{Input, SurrogatePairer};
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use raw_window_handle::RawWindowHandle;
     use std::cell::RefCell;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
