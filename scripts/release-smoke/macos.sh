@@ -527,13 +527,104 @@ m_s07a() {
 # ---------------------------------------------------------------------------
 # S07b live-ime-and-keyboard-attestation
 # ---------------------------------------------------------------------------
+# With no operator attestation file, the automated input-method check runs
+# (owner ruling D24, Josh 2026-11-08: "Accept automated for now."). The
+# edit-script verbs write accented Latin, CJK and a surrogate-pair emoji through
+# caption, keywords and album title; the app is relaunched; the stored files are
+# read back as UTF-8 and compared byte for byte. No live IME is involved.
+m_s07b_auto() {
+    local t0="$1" rc fails="" text probe i idx script chk crc shown
+    text='Café Münchën 東京カメラ 😀'
+    m_ev S07b method "automated; edit-script verbs caption=, keywords=, album-title=; relaunch and compare; no live IME attestation"
+    m_ev S07b typed_text "$text"
+    if [ ! -x "$m_bin" ]; then m_rec FAIL S07b "$t0" "precondition missing: installed app (S04)"; return; fi
+    # Map the library indices with a probe run and use the last PNG, as S07a does.
+    probe="library"
+    i=0
+    while [ "$i" -lt 8 ]; do probe="$probe,open=$i,show,back"; i=$((i + 1)); done
+    m_run "$m_gui_timeout" "$m_out/s07b-0.out" "$m_bin" --edit-script "$probe" --log-file "$m_out/s07b-0.log"
+    idx="$(/usr/bin/grep '^EDIT show ' "$m_out/s07b-0.log" 2>/dev/null \
+        | /usr/bin/awk '{for(f=1;f<=NF;f++) if($f ~ /^photo=/) {n++; if($f ~ /\.png$/) last=n-1}} END{if(last!="") print last}')"
+    if [ -z "$idx" ]; then
+        m_rec FAIL S07b "$t0" "automated check (no live IME attestation): no PNG found in the library index map (probe run)"; return
+    fi
+    m_ev S07b edited_index "$idx"
+    # Session 1: write the text through the real stores.
+    script="open=$idx,caption=$text,keywords=$text,album-title=$text,show"
+    m_ev S07b script_session1 "$script"
+    m_run "$m_gui_timeout" "$m_out/s07b-1.out" "$m_bin" "$m_home/Pictures" --edit-script "$script" --log-file "$m_out/s07b-1.log"
+    rc=$?
+    m_log S07b "session1 rc=$rc"
+    m_log S07b "$(/usr/bin/grep -E '^EDIT (caption|keywords|album|show|error|done)' "$m_out/s07b-1.log" 2>/dev/null | /usr/bin/cut -c1-300)"
+    [ "$rc" -eq 0 ] && /usr/bin/grep -q '^EDIT done$' "$m_out/s07b-1.log" || fails="$fails session1(rc=$rc)"
+    /usr/bin/grep -qF "EDIT caption saved=true photo=" "$m_out/s07b-1.log" || fails="$fails caption-not-saved"
+    /usr/bin/grep -qF "EDIT keywords saved=true photo=" "$m_out/s07b-1.log" || fails="$fails keywords-not-saved"
+    /usr/bin/grep -qF "EDIT album-title created=true title=\"$text\"" "$m_out/s07b-1.log" || fails="$fails album-not-created"
+    # Relaunch: the index finds the photo by the stored caption.
+    m_run "$m_gui_timeout" "$m_out/s07b-2.out" "$m_bin" --edit-script "search=$text,search=,open=$idx,show" --log-file "$m_out/s07b-2.log"
+    rc=$?
+    m_log S07b "$(/usr/bin/grep -E '^EDIT (search|show|error|done)' "$m_out/s07b-2.log" 2>/dev/null | /usr/bin/cut -c1-300)"
+    shown="$(/usr/bin/sed -n "s/^EDIT search query=\"$text\" shown=\([0-9]*\)\$/\1/p" "$m_out/s07b-2.log" | /usr/bin/head -1)"
+    case "${shown:-0}" in 0) fails="$fails relaunch-search-empty" ;; esac
+    /usr/bin/grep -q '^EDIT done$' "$m_out/s07b-2.log" || fails="$fails relaunch-no-EDIT-done(rc=$rc)"
+    # The stored files after the relaunch, read back as UTF-8 and compared by bytes.
+    chk="$(/usr/bin/python3 -I -c '
+import os, sys
+EXPECT = "Café Münchën 東京カメラ \U0001F600"
+def parse_ini(path):
+    out, cur = {}, None
+    for line in open(path, "rb").read().decode("utf-8").splitlines():
+        line = line.rstrip("\r")
+        if line.startswith("[") and line.endswith("]"):
+            cur = out.setdefault(line[1:-1], {})
+        elif "=" in line and cur is not None:
+            k, v = line.split("=", 1)
+            cur[k] = v
+    return out
+home, arg = sys.argv[1], os.fsencode(sys.argv[2])
+fails = []
+if arg != EXPECT.encode("utf-8"): fails.append("shell-text-not-expected-utf8")
+title = caption = keywords = ""
+token = None
+for root, _d, files in os.walk(home):
+    for n in files:
+        if n == "fotella-albums.ini":
+            for sec, kv in parse_ini(os.path.join(root, n)).items():
+                if sec.startswith("fotella.album:") and kv.get("title") == EXPECT:
+                    token, title = sec.split(":", 1)[1], kv["title"]
+for root, _d, files in os.walk(home):
+    for n in files:
+        if n == ".fotella.ini":
+            for sec, kv in parse_ini(os.path.join(root, n)).items():
+                if sec.startswith("fotella.meta:") and kv.get("caption") == EXPECT:
+                    caption, keywords = kv["caption"], kv.get("keywords", "")
+                    if not (token and token in kv.get("albums", "").split(",")): fails.append("album-membership-absent")
+want = EXPECT.encode("utf-8")
+for name, got in (("caption", caption), ("keywords", keywords), ("album-title", title)):
+    print("%s_observed=%s bytes=%s" % (name, got, got.encode("utf-8").hex()))
+    if got.encode("utf-8") != want: fails.append(name + "-mismatch")
+print("expected=%s bytes=%s" % (EXPECT, want.hex()))
+print("RESULT " + ("FAIL " + " ".join(fails) if fails else "PASS"))
+sys.exit(1 if fails else 0)
+' "$m_home" "$text" 2>&1)"
+    crc=$?
+    m_log S07b "$chk"
+    m_ev S07b utf8_readback "$(printf '%s\n' "$chk" | /usr/bin/grep -E '_observed=|^expected=' | /usr/bin/tr '\n' ' ')"
+    [ "$crc" -eq 0 ] || fails="$fails on-disk($(printf '%s\n' "$chk" | /usr/bin/sed -n 's/^RESULT FAIL //p')) $(printf '%s' "$chk" | /usr/bin/grep -E '_observed=|^expected=' | /usr/bin/tr '\n' ' ')"
+    if [ -z "$fails" ]; then
+        m_rec PASS S07b "$t0" "automated; no live IME attestation: edit-script wrote '$text' into caption, keywords and album title, relaunched, read back exact (UTF-8 bytes)"
+    else
+        m_rec FAIL S07b "$t0" "automated check (no live IME attestation): ${fails# }"
+    fi
+}
+
 m_s07b() {
     local t0 f res
     t0=$(m_now)
     f="${SMOKE_IME_ATTESTATION:-$m_out/ime-attestation.json}"
     m_ev S07b attestation_path "$f"
     if [ ! -f "$f" ]; then
-        m_rec FAIL S07b "$t0" "operator attestation absent (P7-I7a/I7b): $f"; return
+        m_s07b_auto "$t0"; return
     fi
     res="$(/usr/bin/python3 -I -c '
 import json, sys
