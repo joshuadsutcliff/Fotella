@@ -287,6 +287,7 @@ const EFFECTS: [(&str, Effect); 36] = [
     ("Orton-ish", Effect::Apply(Op::Orton(1.0))),
     ("1960's", Effect::Apply(Op::Sixties(1.0))),
     ("Cross Process", Effect::Apply(Op::CrossProcess(1.0))),
+    ("Cinemascope", Effect::Apply(Op::Cinemascope(1.0))),
     // Picasa's tab 5: `Vignette=1,35,1.4,0,00000000;` and
     // `Pixelate=1,20,9,0;`.
     ("Vignette", Effect::Apply(Op::Vignette(Vignette::DEFAULT))),
@@ -306,7 +307,6 @@ const EFFECTS: [(&str, Effect); 36] = [
         "Museum Matte",
         Effect::Apply(Op::MuseumMatte(Frame::MUSEUM_MATTE)),
     ),
-    ("Cinemascope", Effect::Apply(Op::Cinemascope(1.0))),
     // Tab 5 stylise effects: `PencilSketch=1,2.000000,100.000000,0.000000;`,
     // `Neon=1,0.000000,00ff0000;` and `Comicize=1,20.000000,50.000000,50.000000;`.
     ("Pencil Sketch", Effect::Apply(Op::PencilSketch(1.0))),
@@ -331,7 +331,7 @@ const PIXELATE_TILE_FRACTION: f32 = 0.02;
 /// `edit::EFFECT_KEYS`) and widen the range of the tab it belongs to; the
 /// ranges must tile `0..EFFECTS.len()` in order, which a test holds.
 const EFFECT_TABS: [(&str, std::ops::Range<usize>); 3] =
-    [("Tabs 1-3", 0..12), ("Tab 4", 12..23), ("Tab 5", 23..36)];
+    [("Tabs 1-3", 0..12), ("Tab 4", 12..24), ("Tab 5", 24..36)];
 
 /// The tab of [`EFFECT_TABS`] that shows tile `e`.
 fn effect_tab_of(e: usize) -> usize {
@@ -13518,7 +13518,8 @@ mod tests {
                 "HDR-ish",
                 "Orton-ish",
                 "1960's",
-                "Cross Process"
+                "Cross Process",
+                "Cinemascope"
             ],
             "Picasa tab 4"
         );
@@ -13531,7 +13532,6 @@ mod tests {
                 "Polaroid",
                 "Drop Shadow",
                 "Museum Matte",
-                "Cinemascope",
                 "Pencil Sketch",
                 "Neon",
                 "Comic Book",
@@ -17729,6 +17729,24 @@ mod tests {
         let (_, on, why) = g.command(commands::Cmd::InvertSelection);
         assert!(on.is_none() && commands::command_row(commands::Cmd::InvertSelection).bound);
         assert_eq!(why, "Go back to the library first");
+        assert!(commands::command_row(commands::Cmd::AddFile).bound);
+        assert!(commands::command_row(commands::Cmd::Print).bound);
+        let listed: Vec<&str> = commands::listed().into_iter().map(|(_, l, _)| l).collect();
+        assert!(listed.contains(&"Add File to Library..."));
+        assert!(listed.contains(&"Print..."));
+        let unbound: Vec<commands::Cmd> = commands::COMMANDS
+            .iter()
+            .filter(|c| !c.bound)
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(
+            unbound,
+            vec![
+                commands::Cmd::Save,
+                commands::Cmd::Tags,
+                commands::Cmd::HelpContents,
+            ]
+        );
         // Every unbound row is disabled whatever the state.
         for c in commands::COMMANDS.iter().filter(|c| !c.bound) {
             assert!(

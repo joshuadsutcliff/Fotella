@@ -123,6 +123,7 @@ fn legacy_reader_decodes_the_captured_legacy_record() {
     assert_eq!(b.fill(), 0xFF63_001E);
     assert_eq!(b.outline(), 0xFF00_0000);
     assert_eq!(b.weight(), 700);
+    assert_eq!(b.align(), TextAlign::Left);
 
     let wide = TextBox::from_legacy_record(CASE_6).unwrap();
     assert_eq!(

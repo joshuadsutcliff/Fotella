@@ -755,17 +755,10 @@ mod tests {
     }
 
     /// Ink bounding box (any channel more than 30 levels from the background)
-    /// of a left-aligned "PICASA" record drawn on white, as `[x0, y0, x1, y1]`.
-    fn picasa_left_ink(width: u32, height: u32) -> [u32; 4] {
-        let text = TextBox::new("PICASA", "Andale Mono")
-            .and_then(|t| t.with_size(12.0))
-            .and_then(|t| t.with_position(0.500977, 0.501302))
-            .and_then(|t| t.with_fill(0xFF00_0000))
-            .and_then(|t| t.with_outline_width(0.0))
-            .and_then(|t| t.with_align(TextAlign::Left))
-            .unwrap();
+    /// of `text` drawn on white, as `[x0, y0, x1, y1]`.
+    fn ink_bbox(width: u32, height: u32, text: &TextBox) -> [u32; 4] {
         let mut pixels = vec![255u8; (width * height * 4) as usize];
-        render_text(&mut pixels, width, height, &text);
+        render_text(&mut pixels, width, height, text);
         let mut bbox = [u32::MAX, u32::MAX, 0, 0];
         for (i, px) in pixels.as_chunks::<4>().0.iter().enumerate() {
             if px[0] < 225 {
@@ -779,6 +772,18 @@ mod tests {
             }
         }
         bbox
+    }
+
+    /// Ink bounding box of a left-aligned "PICASA" record drawn on white.
+    fn picasa_left_ink(width: u32, height: u32) -> [u32; 4] {
+        let text = TextBox::new("PICASA", "Andale Mono")
+            .and_then(|t| t.with_size(12.0))
+            .and_then(|t| t.with_position(0.500977, 0.501302))
+            .and_then(|t| t.with_fill(0xFF00_0000))
+            .and_then(|t| t.with_outline_width(0.0))
+            .and_then(|t| t.with_align(TextAlign::Left))
+            .unwrap();
+        ink_bbox(width, height, &text)
     }
 
     fn assert_within(got: [u32; 4], reference: [u32; 4], tolerance: u32) {
@@ -805,6 +810,23 @@ mod tests {
         assert_within(ink, [389, 523, 506, 547], 2);
         // The shorter-side rule would give the landscape width (88 px) here.
         assert!(ink[2] - ink[0] >= 115, "ink width {}", ink[2] - ink[0]);
+    }
+
+    #[test]
+    fn legacy_record_decodes_as_left_aligned_and_renders_height_scaled() {
+        let record = "1;120;6;PICASA;Andale Mono;0.500977,0.501302,0.03333333,0.0;v1,4278190080,4278190080,128.0,1.0,0.0,0.0,400,0,49152;;";
+        let decoded = TextBox::from_legacy_record(record).unwrap();
+        assert_eq!(decoded.align(), TextAlign::Left);
+        // Clear the default outline width so the ink box matches the unoutlined reference.
+        let text = decoded.with_outline_width(0.0).unwrap();
+        assert_within(ink_bbox(1024, 768, &text), [516, 393, 603, 409], 2);
+        let portrait = ink_bbox(768, 1024, &text);
+        assert_within(portrait, [389, 523, 506, 547], 2);
+        assert!(
+            portrait[2] - portrait[0] >= 115,
+            "ink width {}",
+            portrait[2] - portrait[0]
+        );
     }
 
     #[test]

@@ -986,7 +986,7 @@ impl Gallery {
                 cmd(Cmd::TreeView),
                 cmd(Cmd::FlatList),
                 sep(),
-                item("Search Options", None, "Search matches file names and captions only"),
+                item("Search Options", None, "Search matches file names, captions, keywords, and album titles"),
                 item(
                     &format!("{}Small Pictures", check(self.show_small)),
                     Some(Message::SmallPictures(!self.show_small)),
@@ -1964,7 +1964,10 @@ impl Gallery {
             .spacing(m.hairline),
             row![
                 share,
-                self.icon_button(Glyph::Email, None, NO_WEB),
+                {
+                    let (_, on, why) = self.command(Cmd::Email);
+                    self.icon_button(Glyph::Email, on, why)
+                },
                 {
                     let (_, on, why) = self.command(Cmd::Print);
                     self.icon_button(Glyph::Print, on, why)

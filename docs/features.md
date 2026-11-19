@@ -27,8 +27,8 @@ Verification note, 2026-11-07: the entries added or corrected on this date (mark
   Support: `crates/fotella-ui/src/theme.rs:48-97`, `crates/fotella-ui/src/gallery/settings_panel.rs:120-143`, `docs/theme-customisation.md`. No named test checked.
 - **Reduce motion.** A Settings choice. Support: `crates/fotella-ui/src/gallery/settings_panel.rs:150-168`.
 - **Search scope.** The toolbar search matches caption, keywords, file name and album title.
-  Support: `crates/fotella-ui/src/metadata.rs:112` (`SearchQuery`). The View > Search Options tooltip still says "file names and captions only" (`crates/fotella-ui/src/gallery/shell.rs:767`) and is stale.
-- **Keyboard shortcuts.** Only rows with `bound: true` in `crates/fotella-ui/src/gallery/commands.rs` run a key. Cmd+O (Add File), Cmd+M (Import From), Cmd+P (Print), Cmd+T (Tags) and the E-Mail key are unbound: they print beside the menu item and do nothing.
+  Support: `crates/fotella-ui/src/metadata.rs:112` (`SearchQuery`), `crates/fotella-ui/src/gallery/shell.rs:989`.
+- **Keyboard shortcuts.** Only rows with `bound: true` in `crates/fotella-ui/src/gallery/commands.rs` appear in `Help > Keyboard Shortcuts`. Only Cmd+S (Save), Cmd+T (Tags), and F1 (Help Contents) are unbound and disabled.
 
 ### Library additions since 2026-11-04 [verified 149c946]
 
