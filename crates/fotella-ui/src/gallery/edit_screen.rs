@@ -372,14 +372,13 @@ impl Gallery {
         .into()
     }
 
-    /// the legacy app's five tabs: three with content, two drawn disabled. Per
-    /// `edit-basic-fixes.png` they are icons alone (a wrench, a half-lit sun,
-    /// a brush, and the brush over a green and a blue picture), named on
-    /// hover. With button labels on, each also carries its name beneath,
-    /// cut with an ellipsis if it does not fit.
+    /// The Edit sidebar's three tabs (`EditTab::ALL`: Basic Fixes, Tuning,
+    /// Effects). They are icons alone, named on hover; with button labels on,
+    /// each also carries its name beneath, cut with an ellipsis if it does
+    /// not fit.
     fn tab_row(&self, lb: &Lightbox) -> Element<'_, Message> {
         let m = self.m();
-        let room = (m.side_w - m.pad * 2.0) / 5.0 - m.hairline * 4.0 - 2.0;
+        let room = (m.side_w - m.pad * 2.0) / (EditTab::ALL.len() as f32) - m.hairline * 4.0 - 2.0;
         let tab = |g: Glyph, on: Option<Message>, selected: bool| {
             let mut face = column![icon(g, m.icon, on.is_none())]
                 .align_x(Alignment::Center)

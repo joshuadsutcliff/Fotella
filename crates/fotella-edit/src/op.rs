@@ -1315,6 +1315,7 @@ impl TextBox {
             .and_then(|b| b.with_fill(fill))
             .and_then(|b| b.with_outline(outline))
             .and_then(|b| b.with_weight(weight.clamp(100, 900)))
+            .and_then(|b| b.with_align(TextAlign::Left))
             .ok()
     }
 

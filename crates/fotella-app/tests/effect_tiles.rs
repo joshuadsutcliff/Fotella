@@ -40,6 +40,7 @@ const TILES: [(&str, OpKind); 36] = [
     ("orton", OpKind::Orton),
     ("sixties", OpKind::Sixties),
     ("crossprocess", OpKind::CrossProcess),
+    ("cinemascope", OpKind::Cinemascope),
     ("vignette", OpKind::Vignette),
     ("pixelate", OpKind::Pixelate),
     // The tab 5 frames, which keep the photo's size.
@@ -47,7 +48,6 @@ const TILES: [(&str, OpKind); 36] = [
     ("polaroid", OpKind::Polaroid),
     ("dropshadow", OpKind::DropShadow),
     ("museummatte", OpKind::MuseumMatte),
-    ("cinemascope", OpKind::Cinemascope),
     // The tab 5 stylise effects.
     ("pencilsketch", OpKind::PencilSketch),
     ("neon", OpKind::Neon),
