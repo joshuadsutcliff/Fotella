@@ -5,7 +5,7 @@ and the repository stays private.
 
 ## Proposed GitHub description
 
-Offline-first desktop photo manager and non-destructive editor in Rust. Pre-1.0 and unreleased; developed on macOS.
+Native, offline-first desktop photo manager and non-destructive editor in Rust for macOS, Windows, and Linux.
 
 ## Homepage
 
@@ -40,7 +40,7 @@ None prepared. `assets/icon/fotella-master-1254.png` exists but is not a
 None of these have been run.
 
 ```
-gh repo edit joshuadsutcliff/fotella --description "Offline-first desktop photo manager and non-destructive editor in Rust. Pre-1.0 and unreleased; developed on macOS." --add-topic rust --add-topic photo-manager --add-topic photo-editor --add-topic iced --add-topic non-destructive-editing --add-topic raw-photo --add-topic color-management --add-topic sqlite --add-topic desktop-app --add-topic offline-first
+gh repo edit joshuadsutcliff/fotella --description "Native, offline-first desktop photo manager and non-destructive editor in Rust for macOS, Windows, and Linux." --add-topic rust --add-topic photo-manager --add-topic photo-editor --add-topic iced --add-topic non-destructive-editing --add-topic raw-photo --add-topic color-management --add-topic sqlite --add-topic desktop-app --add-topic offline-first
 ```
 
 ```
@@ -54,12 +54,13 @@ gh api -X PUT repos/joshuadsutcliff/fotella/private-vulnerability-reporting
 ## Pre-launch checklist
 
 - [x] Licence texts present: `LICENSE-MIT` and `LICENSE-APACHE`.
+- [x] Windows clippy fixed and passing (`ACCEPTANCE: PASS` on `sigmagamehostvm` at Round 5 `ad8216e`).
+- [x] Round 5 (`ad8216e` / `87a74d7`) release artifacts built and smoke-tested across macOS (`.dmg`), Windows (`.msi`), and Linux (`.deb`, `.AppImage`) with `ACCEPTANCE: PASS` and `RELEASE-SMOKE: PASS` S01-S12 on all three platforms.
 - [ ] Screenshot provenance recorded: see `assets/screenshots/README.md`; confirm it is complete.
 - [ ] Git history has not been audited for personal data (unproven). Audit it before going public.
-- [ ] No green hosted CI run yet.
-- [ ] Windows clippy is still failing.
-- [ ] No release has been created, and none should be implied.
-- [ ] Decide the visibility of the `raw-corpus-2026-10-31` and `raw-corpus-2026-11-03`
+- [ ] Hosted CI on push not yet green (LAN verification of record is in place; hosted CI on push is scoped for 1.0.1).
+- [ ] Complete post-freeze P7-I8 ledger run, tag `v1.0.0`, and publish GitHub Release assets (including `RAWLER-SOURCE-OFFER.txt` and AppImage `type2-runtime` source assets).
+- [ ] **DECISION REQUIRED BEFORE LAUNCH:** Decide the visibility of the `raw-corpus-2026-10-31` and `raw-corpus-2026-11-03`
       test-data tags. They hold the RAW test corpus, which contains Josh's own RAW
       files licensed "for test use" per `ci/raw-corpus/PROVENANCE.md`. They are test
       data, not product releases. GitHub lists every tag on the repository's Releases
@@ -69,7 +70,7 @@ gh api -X PUT repos/joshuadsutcliff/fotella/private-vulnerability-reporting
 
 ## Advice considered and not applied
 
-- Adding a `macos` topic: not applied, because topics should describe the project rather than the only verified platform.
-- Dropping `color-management`: not applied; ICC handling and the managed display are traced in docs/features.md (code and build report).
+- Adding a `macos` topic: not applied, because topics should describe the project rather than a single platform.
+- Dropping `color-management`: not applied; ICC handling and display profile scaffolding are traced in `docs/features.md` (code and build report).
 
-[claude-code 2026-11-02]
+[claude-code 2026-11-02; updated agy 2026-11-20]

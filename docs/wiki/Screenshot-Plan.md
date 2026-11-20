@@ -88,7 +88,7 @@ Host: `sigmamini` (Apple silicon, live WindowServer).
 | `timeline.png` | macOS | `sigmamini` | Capture-month timeline | `/tmp/fotella-samples` | Manual recipe (Manual images) | Captured 2026-11-07 on sigmamini. The script waited; `cliclick` sent Cmd+5; the app's `screenshot=` step saved the frame. One bucket (2026-11, 17 photos), no undated bucket |
 | `collage.png` | macOS | `sigmamini` | Collage workspace | `/tmp/fotella-samples` | Manual recipe (Manual images) | Captured 2026-11-07 on sigmamini. Four photos held with `hold`; `cliclick` clicked Create > Picture Collage...; shows the settings panel, Export not pressed, no PDF written |
 | `file-menu.png` | macOS | `sigmamini` | File menu open | `/tmp/fotella-samples` | `FOTELLA_SKIP_BUILD=1 bash scripts/capture-screenshots.sh` | Captured 2026-11-07 on sigmamini (script, `menu=file`) |
-| `macos-trash-undo.png` | macOS | `sigmamini` | Delete moves a sample photo to the system Trash and Edit > Undo is offered (Trash with Undo exists only on macOS, `crates/fotella-ui/src/gallery/desk.rs:94-103`) | `/tmp/fotella-samples` | Manual recipe (Manual images), then Delete and open the Edit menu | Captured 2026-11-07 on sigmamini. `cliclick` pressed forward-delete and clicked Move to Trash on `Patterns/05-squares.jpg`; the Edit menu was then opened by script |
+| `macos-trash-undo.png` | macOS | `sigmamini` | Delete moves a sample photo to the system Trash and Edit > Undo is offered (Trash with Undo works on macOS and Linux in v1.0.0) | `/tmp/fotella-samples` | Manual recipe (Manual images), then Delete and open the Edit menu | Captured 2026-11-07 on sigmamini. `cliclick` pressed forward-delete and clicked Move to Trash on `Patterns/05-squares.jpg`; the Edit menu was then opened by script |
 
 ### Windows
 
@@ -118,30 +118,16 @@ is PNG on Linux, for the same reason as on Windows.
 
 ### Linux on plex
 
-A credible Linux capture is not possible on `plex` today. It is blocked, not failed: `DISPLAY` is unset, `xvfb-run` is
-absent, there is no Vulkan loader and no software Vulkan driver, and non-interactive sudo is refused, so nothing can be
-installed (`ci/lan-logs/2026-11-06/host-probes.txt:33-40`). The grant is open as J4 in
-`docs/releases/1.0-release-ledger.md`.
+At Round 5 (`ad8216e`), J4 host provisioning was resolved (granted 2026-11-08, replaced 2026-11-11) and `plex`
+(Ubuntu 24.04) passed `ACCEPTANCE: PASS` and `RELEASE-SMOKE: PASS` S01-S12 for both `.deb` (`host2-deb.txt` and
+`container2-run.txt`) and `.AppImage` (`withlibs-appimage.txt` with private `LD_LIBRARY_PATH`). At startup,
+`crates/fotella-app/src/renderer_probe.rs` detects a software Vulkan adapter (`llvmpipe`) and automatically switches
+to the `tiny-skia` CPU renderer.
 
-If J4 is granted, Xvfb plus a software Vulkan driver (lavapipe) would let the app's own `screenshot=` step write the
-frame it rendered, because that step uses the renderer, not the OS. That would prove the interface draws and lays out
-on Linux under software Vulkan. It would not prove a real compositor or desktop, Wayland or X11 integration, HiDPI
-scaling, a hardware GPU, window decorations, or anything about keyboard, pointer or input method. Under ruling 24 a
-virtual display is allowed for automated window checks and never for input-method evidence.
-
-Any image made that way is labelled "virtual display, software Vulkan, plex" in its caption and in
-`assets/screenshots/README.md`, and is not used as the front-page Linux image while the `sigmaGAMING` capture is
-possible. Whether `screenshot=` works under Xvfb at all is unverified.
-
-Update (2026-11-08, earlier finding, superseded later the same day): lavapipe was not a usable route, because on `plex`
-the app exited with code 101 on a wgpu shader validation error under `llvmpipe`, so a Linux capture seemed to need a
-hardware Vulkan GPU driver.
-
-Superseded 2026-11-08: the app now detects a software adapter at startup, switches to its tiny-skia CPU renderer, launches
-and runs the smoke checks on `plex` (see "Linux runtime libraries" in `docs/wiki/Status-and-Platforms.md`). So a
-virtual-display capture is possible again. The Linux gate is still FAIL (S04 needs host libraries, S07a is a product gap),
-the passes used a private `LD_LIBRARY_PATH` prefix, and the tiny-skia frames were not pixel-checked, so such an image
-still needs the "virtual display, software renderer, plex" caption and is not proof of a real desktop.
+Because `plex` renders under Xvfb and `tiny-skia` rather than a real physical display compositor, any Linux screenshot
+captured on `plex` must be labelled `"virtual display, software renderer, plex"` in its caption and in
+`assets/screenshots/README.md`, and `sigmaGAMING` (real monitor and GPU) remains the preferred host for front-page
+Linux captures.
 
 ## Scripted images
 
@@ -238,8 +224,7 @@ plan.
 ## After capture
 
 1. Check each PNG's size: `sips -g pixelWidth -g pixelHeight assets/screenshots/<name>.png`.
-2. In `README.md`, replace the "These two images are out of date" note, the two existing images and the "Still to be
-   captured" line with:
+2. In `README.md`, keep the macOS screenshot grid updated with any retaken images:
 
 ```markdown
 ![The library: folder rail and folder-grouped thumbnail grid](assets/screenshots/library.png)

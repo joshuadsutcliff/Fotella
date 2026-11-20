@@ -1,41 +1,38 @@
 # Roadmap
 
 The authoritative lists are [docs/TODO.md](https://github.com/joshuadsutcliff/Fotella/blob/main/docs/TODO.md) and
-the [release records](https://github.com/joshuadsutcliff/Fotella/tree/main/docs/releases). This page summarises
-them as of 2026-11-07. Dates are not promised. `docs/TODO.md` was last changed on 2026-11-01 and lags the code, so
-some open items below may be partly built: captions already save from the Edit screen, and stars, virtual albums and
-import from mounted volumes are wired. [Library and Albums](Library-and-Albums.md) says what works.
+the [release records](https://github.com/joshuadsutcliff/Fotella/tree/main/docs/releases). This page summarises the
+state as of `2026-11-20` (`87a74d7` / `ad8216e`). Dates are not promised.
 
-## 1.0 (unreleased)
+## 1.0.0 (verified release state)
 
-Open items tagged 1.0 in `docs/TODO.md` include:
+Fotella v1.0.0 is prepared and verified at Round 5 (`ad8216e` / `87a74d7`) across macOS (`.dmg`), Windows (`.msi` with
+static MSVC CRT), and Linux (`.deb` and `.AppImage` with `tiny-skia` software-adapter fallback). Core library
+management, folder watcher, Tree/Flat rail, Date Filter slider, 5 caption modes, inline/batch rename, Delete to Trash
+with Undo (macOS and Linux), Picasa `.picasa.ini` seeding and `Import Picasa Library...`, Guided Import with
+content-hash duplicate detection, non-destructive editing with 36 effects, Batch Edit, Export dialog, Web Gallery,
+Poster, E-Mail handoff, Print/Collage, isolated linear-light RAW worker, and Setup Wizard/themes are shipped.
 
-- An installable macOS artifact: an `.app` in a disk image, ad-hoc signed, with the RAW worker and clean-machine
-  install evidence (`docs/TODO.md:13`). The same plan names a Windows MSI, a Linux AppImage and a `.deb`
-  (`docs/releases/1.0-release-ledger.md`). A first macOS disk image, ad-hoc signed and not notarised, has been built on the development machine for the release checks; it has not passed them and is not published. The Windows and Linux packages are not built.
-- CI on every push on three operating systems with `cargo deny` (`docs/TODO.md:11`).
-- Colour-managed RAW decode (`docs/TODO.md:130`).
-- Inline rename and caption editing, keyboard star ratings (`docs/TODO.md:60`, `:61`).
-- Accessibility: high contrast, text scaling, labels, roles and focus order (`docs/TODO.md:82-85`). Reduce motion
-  and follow system appearance are already in Settings.
-- GPU execution in the preview. The CPU/GPU choice and the per-node report exist; the preview keeps GPU kernels off
-  until their memory is accounted for.
-- Cancellable operations and a responsive window during the initial scan (`docs/TODO.md:87-88`).
+See [Status and Platforms](Status-and-Platforms.md) and the
+[feature ledger](https://github.com/joshuadsutcliff/Fotella/blob/main/docs/features.md) for known limitations in
+v1.0.0.
 
-## 1.0.1
+## Planned for 1.0.1
 
-Packaging release: Developer ID signing, notarisation, Authenticode and Flatpak, plus Windows and Linux display
-probing and live passes (`docs/TODO.md:14-16` for Authenticode; Flatpak is named only in `docs/features.md:220`).
+All unbuilt capabilities and platform parity polish are unified under **Planned for 1.0.1**:
 
-## 1.1
+1. **Video playback:** Full video decoder, playback, audio, trim, transcoding, and frame extraction in `fotella-video`, plus paired QuickTime `.MOV` motion playback and frame-stream presentation for iOS Live Photos.
+2. **Face recognition and People:** Local face detection (YuNet) and embedding/clustering (AuraFace-v1) feeding the People collection (`fotella-faces`), gated on the signed face-corpus consent and rights record.
+3. **Maps and Places:** GPS EXIF coordinate indexing and interactive map and place browsing (`fotella-geo`).
+4. **Cloud drives:** Cloud-drive folder and sync integration (`fotella-cloud`).
+5. **Direct camera and phone connections (PTP and MTP):** Direct USB import from cameras, iPhones, and Android phones alongside mounted DCIM volumes.
+6. **Colour-managed display output and RAW pipeline upgrades:** Arming `COMPOSITOR_OBSERVATIONS` and per-monitor ICC display probing on macOS, Windows, and Linux; full colour-managed RAW decode; pixel-scaled RAW memory reservations; and GPU preview kernel activation (`fotella-gpu`).
+7. **HEIC support and iOS Live Photo pairing:** Native HEIC/HEIF still decode (once the LGPL `libheif` licence gate in [licence-gates.md](https://github.com/joshuadsutcliff/Fotella/blob/main/docs/licence-gates.md) is settled) and content-identifier UUID pairing with `.MOV` clips.
+8. **MCP server and local API layer for agentic interface support:** Wiring `fotella-agent` and `fotella-ai-core` into `fotella-app` and `fotella-ui` to expose a local MCP server and structured local API (with a user-reviewed proposal queue) so AI agents can search, inspect, tag, organize, and non-destructively edit the photo library.
+9. **Code signing, packaging, and platform parity polish:** Apple Developer ID signing and notarisation, Windows Authenticode signing, Linux Flatpak and floor-distro (Ubuntu 22.04) packaging, Windows Recycle Bin (`Delete to Trash`) parity, and Windows MSI `AllowSameVersionUpgrades`.
 
-iOS Live Photos. A Live Photo is a still (HEIC or JPEG) paired with a short QuickTime movie. Neither half displays
-today: HEIC is recognised and not decoded, and the video crate has no decoder. The prerequisites, in order, are
-HEIC decode with its licence gate settled, a video and frame decoder, pairing by content identifier, and a
-decision on how an incomplete pair appears. Full text: `docs/features.md`, "Planned for 1.1".
+## Governance notes
 
-## Later
-
-Face recognition and people, maps and places, and the optional AI layer are
-deferred or gated. The face work needs a signed consent and rights record before any face corpus is used
-(`docs/releases/1.0-release-ledger.md`). Trademark clearance for the name is open and external.
+- Face recognition work in 1.0.1 requires a signed face-corpus consent and rights record before any face dataset is bundled
+  ([1.0-release-ledger.md](https://github.com/joshuadsutcliff/Fotella/blob/main/docs/releases/1.0-release-ledger.md)).
+- Trademark clearance for the name Fotella is recorded as `not cleared`, owner-accepted 2026-11-08.

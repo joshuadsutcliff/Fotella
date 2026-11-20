@@ -8,3 +8,4 @@
 /target-195/
 **/target-test-temp/
 scripts/__pycache__/
+.deja/

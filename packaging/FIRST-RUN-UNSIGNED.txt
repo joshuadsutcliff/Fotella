@@ -50,7 +50,8 @@ Linux
 AppImage:  chmod +x Fotella-1.0.0-linux-x86_64.AppImage
            then run it. If your system lacks FUSE 2, run it with:
            ./Fotella-1.0.0-linux-x86_64.AppImage --appimage-extract-and-run
-.deb:      sudo dpkg -i fotella_1.0.0_amd64.deb
+.deb:      sudo apt install ./fotella_1.0.0_amd64.deb
+           (apt resolves runtime X11/EGL dependencies automatically)
 
 Licences
 --------

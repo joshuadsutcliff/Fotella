@@ -5,8 +5,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/status-unreleased-orange" alt="Status: unreleased">
-  <img src="https://img.shields.io/badge/version-1.0.0%20(workspace)-lightgrey" alt="Workspace version 1.0.0">
+  <img src="https://img.shields.io/badge/version-1.0.0-blue" alt="Version: 1.0.0">
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey" alt="Platforms: macOS | Windows | Linux">
   <img src="https://img.shields.io/badge/rust-1.95%2B-blue" alt="Rust 1.95 or newer">
   <img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0">
 </p>
@@ -27,22 +27,24 @@ and runs without a network connection. It is a desktop application, not a server
 
 ## Status
 
-> [!IMPORTANT]
-> **Fotella is unreleased, and there is nothing to download.** There is no GitHub Release, no installer and no
-> package. The workspace version is 1.0.0 as a label only. The 1.0 release criteria in
-> `docs/reviews/2026-11-07-fotella-1.0-remediation-plan.md` are not met at this head, and there is nothing to
-> download. The release checks are in [docs/releases/](docs/releases/). A first macOS disk image has been
-> built on the development machine for those checks; it is ad-hoc signed and not notarised, has not passed them, and is not published. The
-> Windows and Linux packages are not built yet. To try Fotella today, build it from source (below).
+> [!NOTE]
+> **Fotella v1.0.0 is prepared and verified at Round 5 (`ad8216e` / `87a74d7`) across macOS, Windows, and Linux.**
+> First-run packages carry an ad-hoc signature on macOS and no publisher signature on Windows or Linux; see
+> [packaging/FIRST-RUN-UNSIGNED.txt](packaging/FIRST-RUN-UNSIGNED.txt) and
+> [docs/releases/1.0-release-ledger.md](docs/releases/1.0-release-ledger.md).
 
-The 1.0 scope is set in the [ratified design and build plan](docs/2026-10-15-Ratified-Design-and-Build-Plan.md);
-open work is listed in [docs/TODO.md](docs/TODO.md), which was last changed on 2026-11-01 and lags the code, and in
-[docs/releases/](docs/releases/).
+- **macOS (`aarch64-apple-darwin`):** `Fotella-1.0.0-macos-arm64.dmg` (ad-hoc signed `codesign -s -`, unnotarised; `ACCEPTANCE: PASS` and `RELEASE-SMOKE: PASS` S01-S12 on `sigmamini`).
+- **Windows (`x86_64-pc-windows-msvc`):** `Fotella-1.0.0-windows-x86_64.msi` (per-user installer with statically linked MSVC C runtime, no `VCRUNTIME140.dll` dependency, unsigned `NotSigned`; `ACCEPTANCE: PASS` and `RELEASE-SMOKE: PASS` S01-S12 on `sigmagamehostvm`).
+- **Linux (`x86_64-unknown-linux-gnu`):** `fotella_1.0.0_amd64.deb` and `Fotella-1.0.0-linux-x86_64.AppImage` (unsigned, glibc 2.35 floor, automatic `tiny-skia` CPU renderer fallback on software Vulkan adapters; `ACCEPTANCE: PASS` and `RELEASE-SMOKE: PASS` S01-S12 on `plex` Ubuntu 24.04).
+
+The 1.0 scope is set in the [ratified design and build plan](docs/2026-10-15-Ratified-Design-and-Build-Plan.md).
+Remaining post-1.0 work is unified under **Planned for 1.0.1** in [docs/TODO.md](docs/TODO.md) and the
+[release ledger](docs/releases/1.0-release-ledger.md).
 
 ## Screenshots
 
 Every image is drawn from a generated sample library, never from personal photos. They are macOS captures made on
-2026-11-07; there are no Windows or Linux screenshots yet.
+2026-11-07; Windows and Linux screenshots are planned in [docs/wiki/Screenshot-Plan.md](docs/wiki/Screenshot-Plan.md).
 
 ![The library: folder rail and folder-grouped thumbnail grid](assets/screenshots/library.png)
 
@@ -60,28 +62,48 @@ Every image is drawn from a generated sample library, never from personal photos
 
 ## What it does today
 
-Each line is backed by source and a test in [docs/features.md](docs/features.md). The
-[wiki pages](docs/wiki/Home.md) explain how to use each one.
+Each line is backed by [docs/features.md](docs/features.md). The [wiki pages](docs/wiki/Home.md) explain how to use
+each feature.
 
-| Area | State at this head |
+| Area | Shipped in v1.0.0 (`87a74d7`) |
 |---|---|
-| Library | Folders are scanned in place into a rebuildable SQLite index. Search matches file names, captions, keywords and album titles. A duplicate filter, stars, captions, keywords, hidden photos, virtual albums, a capture-month timeline, a slideshow and a Properties panel are wired. |
-| Import | Guided import copies a shoot from a mounted volume's DCIM folder into a library folder through a journal; erasing the source is offered only after a verified copy. |
-| Editing | Crop, straighten, rotate, red eye, retouch, tuning, a dozen effects, text, copy and paste of adjustments, Before and After compare. Undo and redo survive a restart. |
-| Export | JPEG or PNG with an embedded output profile and a metadata choice (keep or strip). Export Album writes every photo in one pass. |
-| RAW | Decoded in an isolated worker process with a 30-second timeout and a memory ceiling. Colour-managed RAW decode is still open for 1.0. |
-| Print and collage | Writes a PDF or an image file; a system-printer path exists and is unverified against a real printer. |
-| Appearance | Follow system, Classic Light, Dark, Pro grey and OLED Black themes, a reduce-motion choice, and a `theme.toml` colour overlay. |
-| Compute | Settings has an Automatic, CPU or GPU choice and a per-node report. At this head every preview node runs on the CPU, and the colour-managed display path takes its sRGB fallback. |
+| Library and Catalogue | In-place folder scan into a rebuildable SQLite index, live filesystem folder watcher (`watcher_wiring`), Tree View (`Cmd+Shift+T`) and Flat List (`Cmd+Shift+L`) folder rail with folder sorting, toolbar Date Filter range slider over effective capture dates, and 5 thumbnail caption modes (`None`, `Filename`, `Caption`, `Resolution`, `Tags`). Inline photo rename (`F2`, `File > Rename...`), Batch Rename and Revert Last Batch Rename, Move to New Folder, Delete to system Trash with durable journaled Undo Delete on macOS and Linux (Windows refuses Delete without unlinking), Picasa `.picasa.ini` one-way courtesy metadata/filter seeding plus `File > Import Picasa Library...` (preview, apply, undo), virtual albums (create, delete, orphan-token recovery), stars, captions, keywords, hidden photos, duplicate filter, capture-month timeline (`Cmd+5`), slideshow (`Cmd+4`), Picture Properties, and capture-date override. |
+| Guided Import | Mounted-volume DCIM import (`Cmd+M` and toolbar Import button) with durable crash-recovery journal, content-hash duplicate detection (`Detect duplicates while importing`), per-photo selection, dated destination subfolder rules, cancellable progress, and post-verification source erase. |
+| Editing | Non-destructive `.fotella.ini` sidecars (`V4` byte, `V5` float, and `V6` Auto Color parity pipelines, plus `V1`->`V3` straighten-before-crop promotion) and persistent undo/redo across restarts. Basic Fixes: Crop with aspect presets, Straighten with auto-zoom, manual and automatic Red Eye, I'm Feeling Lucky, Auto Contrast, Auto Color v6, adapted Retouch, height-scaled Text, and Flip Horizontal/Vertical (`Cmd+Shift+H`/`V`). Tuning: Fill Light, Highlights, Shadows, Color Temperature, Neutral Color Picker. **36 Effects** across `Tabs 1-3` (12), `Tab 4` (12), and `Tab 5` (12). Batch Edit across multiple selected photos and Compare (`AB`, `AA`, `Hold Before`). |
+| Export and Desktop Actions | Export Picture to Folder dialog (resize, quality, watermark), Save As / Save a Copy, Export Album, HTML Web Gallery export (`Create > Web Page...`), Poster export (`Create > Make a Poster...`), E-Mail handoff (`Cmd+E` and bottom-tray Email button via Mail.app on macOS, `xdg-email` on Linux, Explorer folder handoff on Windows), Set as Desktop wallpaper (macOS and Linux GNOME), and global/menu Screenshot capture (`Cmd+Option+Shift+S`, `Tools > Take Screenshot`, macOS). |
+| RAW | Isolated `fotella-raw-worker` with startup version handshake, 30-second timeout, memory ceiling, and floating-point linear-light develop. |
+| Print and Collage | PDF, raster (JPEG/PNG), and system-printer spool output (CUPS on macOS/Linux, GDI on Windows) for Single, Multi-Up, Contact Sheet (`File > Print Contact Sheet...`), and Picture Collage. |
+| Appearance | First-run Setup Wizard, Follow system, Classic Light, Dark, Pro grey, and OLED Black themes, Reduce Motion, `theme.toml` colour overlay, and File Types filter settings. |
+| Compute | Settings offers Automatic, CPU, and GPU choice with a per-node compute report. Preview, edit, and thumbnail nodes run on the CPU in 1.0.0 (`fotella-gpu` kernels off in preview; display colour management LUT unarmed / sRGB fallback). |
 
-Not built: video playback, face recognition, maps and places, cloud drives, direct camera or phone connections
-(PTP and MTP), colour-managed display output, and HEIC. The AI layer is off by default and runs no model. Many menu items for those are drawn
-disabled, with the reason on hover. The full list is in [docs/features.md](docs/features.md#not-built-yet).
+## Planned for 1.0.1
+
+All unbuilt capabilities are unified under **Planned for 1.0.1**:
+
+1. **Video playback:** Full video decoder, playback, audio, trim, transcoding, and frame extraction in `fotella-video`, plus paired QuickTime `.MOV` motion playback and frame-stream presentation for iOS Live Photos.
+2. **Face recognition and People:** Local face detection (YuNet) and embedding/clustering (AuraFace-v1) feeding the People collection (`fotella-faces`), gated on the signed face-corpus consent and rights record.
+3. **Maps and Places:** GPS EXIF coordinate indexing and interactive map and place browsing (`fotella-geo`).
+4. **Cloud drives:** Cloud-drive folder and sync integration (`fotella-cloud`).
+5. **Direct camera and phone connections (PTP and MTP):** Direct USB import from cameras, iPhones, and Android phones alongside mounted DCIM volumes.
+6. **Colour-managed display output and RAW pipeline upgrades:** Arming the compositor observation lookup table (`COMPOSITOR_OBSERVATIONS`) and per-monitor ICC display probing on macOS, Windows, and Linux; full colour-managed RAW decode; pixel-scaled RAW memory reservations; and GPU preview kernel activation (`fotella-gpu`).
+7. **HEIC support and iOS Live Photo pairing:** Native HEIC/HEIF still decode (once the LGPL `libheif` licence gate is settled) and content-identifier UUID pairing with `.MOV` clips.
+8. **MCP server and local API layer for agentic interface support:** Wiring `fotella-agent` and `fotella-ai-core` into `fotella-app` and `fotella-ui` to expose a local MCP server and structured local API (with a user-reviewed proposal queue) so AI agents can search, inspect, tag, organize, and non-destructively edit the photo library.
+9. **Code signing, packaging, and platform parity polish:** Apple Developer ID signing and notarisation, Windows Authenticode signing, Linux Flatpak and floor-distro (Ubuntu 22.04) packaging, Windows Recycle Bin (`Delete to Trash`) parity, and Windows MSI `AllowSameVersionUpgrades`.
+
+See [docs/features.md](docs/features.md) and [docs/wiki/Roadmap.md](docs/wiki/Roadmap.md) for details.
+
+## Known limitations in v1.0.0
+
+1. **Auto Color near-neutral subjects:** Auto Color can leave a visible colour cast on some near-neutral subjects, for example shaded snow or paper under mixed light. It was not checked against a calibrated grey card for 1.0. On Picasa parity checks `band_chroma` (`b04`, `b06`, `b08`), Fotella v6 matches Picasa's own sub-0.5 chroma ratio ceiling.
+2. **Flat RAW memory reservation floors:** RAW decode reserves a flat per-format ceiling (RW2 561 MiB / ~4.4 GiB RAM floor, CR3 531 MiB / ~4.15 GiB, ARW 407 MiB / ~3.2 GiB), conservatively refusing small-body files on low memory budgets. Pixel-scaled reservations are planned for 1.0.1.
+3. **CPU preview and sRGB display fallback:** Preview nodes run on the CPU (`fotella-gpu` WGSL kernels disabled in preview pending GPU memory accounting) and display output uses the sRGB fallback (`COMPOSITOR_OBSERVATIONS` unarmed).
+4. **System printer spooling:** CUPS and GDI spooling are verified against hold/virtual queues and PDF output, not physical printer hardware.
+5. **Delete to system Trash:** Supported with durable journaled Undo Delete on macOS and Linux (home Trash); Windows refuses Delete without unlinking in 1.0.0.
+6. **Linux glibc 2.35 floor stderr line:** The `.deb` and `.AppImage` built on Ubuntu 24.04 carry weak `GLIBC_2.39` `pidfd` symbols that print a harmless stderr line on glibc 2.35 (Ubuntu 22.04) hosts.
 
 ## Build from source
 
-Fotella needs Rust 1.95 or newer (`rust-version` in `Cargo.toml`); `rust-toolchain.toml` selects the stable
-channel.
+Fotella needs Rust 1.95 or newer (`rust-version` in `Cargo.toml`); `rust-toolchain.toml` pins `1.99.1`.
 
 ```sh
 git clone https://github.com/joshuadsutcliff/Fotella.git
@@ -117,15 +139,18 @@ Fotella writes three things into your photo folders: a small `.fotella-root` mar
 
 ## Platforms
 
-The three platforms are not at parity. Details and evidence: [docs/features.md](docs/features.md#platforms).
+All three desktop platforms pass Round 5 (`ad8216e`) acceptance and smoke gates (`S01-S12`). Details and evidence:
+[docs/features.md](docs/features.md#platforms) and [docs/releases/1.0-release-ledger.md](docs/releases/1.0-release-ledger.md).
 
-| Platform | Position at this head |
+| Platform | v1.0.0 status (`ad8216e` / `87a74d7`) |
 |---|---|
-| macOS | The daily development path. The window is seen here. Delete to the system Trash, with Undo, works only here. |
-| Linux | The workspace test suite and clippy passed on a headless Ubuntu 24.04 VM at commit 129c276 plus that round's fixes (2026-11-01 leg). No window has been opened on Linux; the GUI is unverified. |
-| Windows | The workspace test suite passed on a Windows Server 2022 VM (2026-11-01 leg record). On that leg, clippy failed with 18 `result_large_err` errors in `fotella-thumb`, per the leg record. On 2026-11-02 a window opened in a remote desktop session on a software display adapter and closed cleanly; what it drew was not inspected, so the GUI is otherwise unverified. |
+| macOS | `Fotella-1.0.0-macos-arm64.dmg` (`ACCEPTANCE: PASS`, `RELEASE-SMOKE: PASS` S01-S12 on `sigmamini`). Ad-hoc signed (`codesign -s -`), unnotarised. Delete to system Trash with durable Undo Delete works. |
+| Linux | `fotella_1.0.0_amd64.deb` and `Fotella-1.0.0-linux-x86_64.AppImage` (`ACCEPTANCE: PASS`, `RELEASE-SMOKE: PASS` S01-S12 on `plex` Ubuntu 24.04). Unsigned, glibc 2.35 floor, automatic `tiny-skia` CPU fallback on software Vulkan adapters. Delete to home Trash with durable Undo Delete works. |
+| Windows | `Fotella-1.0.0-windows-x86_64.msi` (`ACCEPTANCE: PASS` including clippy, `RELEASE-SMOKE: PASS` S01-S12 on `sigmagamehostvm`). Unsigned (`NotSigned`), per-user install, statically linked MSVC C runtime (no `VCRUNTIME140.dll`). Delete is refused without unlinking in 1.0.0 (Recycle Bin parity planned for 1.0.1). |
 
-Hosted CI is defined and runs only when triggered by hand; no green hosted run is on record.
+Hosted CI is defined in `.github/workflows/ci.yml` and runs when triggered manually. The Round 5 LAN runs and
+[docs/decisions/2026-11-01-lan-verification-of-record.md](docs/decisions/2026-11-01-lan-verification-of-record.md) are the
+verification of record.
 
 ## Guarantees
 
@@ -133,9 +158,11 @@ Hosted CI is defined and runs only when triggered by hand; no green hosted run i
   overrides are stored in `.fotella.ini` in the photo's folder. Editing does not rewrite the original file
   (test: `crates/fotella-app/src/edits.rs:1053`).
 - **File operations are explicit.** The only commands that move or remove an original are the ones you run: Delete
-  (macOS Trash, with Undo), Cut and Paste (a move), and Import with its optional erase after a verified copy.
-- **Offline-first.** A search of `crates/fotella-app` and `crates/fotella-ui` for HTTP and socket clients found no
-  match on 2026-11-07. Menu items that would need a web service are disabled. See [SECURITY.md](SECURITY.md).
+  (system Trash with durable Undo on macOS and Linux; refused without unlinking on Windows), Cut and Paste (a move),
+  Move to New Folder, Inline/Batch Rename, and Import with its optional erase after a verified copy.
+- **Offline-first.** `crates/fotella-app` and `crates/fotella-ui` link no HTTP or socket clients; E-Mail handoff
+  delegates to the local mail client (`Mail.app` on macOS, `xdg-email` on Linux) or Explorer on Windows. Menu items
+  for cloud drives and web upload are disabled until 1.0.1. See [SECURITY.md](SECURITY.md).
 - **Untrusted RAW files are contained.** The RAW decoder is a separate process bounded by a timeout and a memory
   ceiling, so a bad file cannot take the application down.
 

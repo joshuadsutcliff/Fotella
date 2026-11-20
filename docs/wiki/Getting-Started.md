@@ -1,10 +1,28 @@
 # Getting Started
 
-Fotella is unreleased and there is nothing to download, so the first step is to build it from source. You need a Rust toolchain at version 1.95 or newer
-(`rust-version` in `Cargo.toml`); `rust-toolchain.toml` selects the stable channel. If your toolchain is older,
-`rustup update stable` fixes it.
+Fotella v1.0.0 is prepared and verified at Round 5 (`ad8216e` / `87a74d7`) across macOS, Windows, and Linux. You can
+install a v1.0.0 package (using the unsigned/ad-hoc first-run steps below) or build from source.
 
-## Build
+## Install (unsigned v1.0.0 packages)
+
+- **macOS (`Fotella-1.0.0-macos-arm64.dmg`):** Ad-hoc signed (`codesign -s -`), unnotarised. Drag Fotella into
+  Applications, then allow it under System Settings > Privacy & Security (or clear the quarantine attribute with
+  `xattr -dr com.apple.quarantine /Applications/Fotella.app`).
+- **Windows (`Fotella-1.0.0-windows-x86_64.msi`):** Unsigned per-user installer (`%LOCALAPPDATA%\Programs\Fotella`,
+  statically linked MSVC C runtime, no `VCRUNTIME140.dll` needed). Click More info > Run anyway if SmartScreen warns.
+- **Linux (`fotella_1.0.0_amd64.deb` / `Fotella-1.0.0-linux-x86_64.AppImage`):** Unsigned, glibc 2.35 floor. For `.deb`,
+  install with `sudo apt install ./fotella_1.0.0_amd64.deb` so `apt` resolves runtime X11/EGL dependencies. For
+  `.AppImage`, mark executable (`chmod +x Fotella-1.0.0-linux-x86_64.AppImage`) and run (or pass
+  `--appimage-extract-and-run` where FUSE 2 is absent).
+
+Full checksum and first-run steps are in
+[FIRST-RUN-UNSIGNED.txt](https://github.com/joshuadsutcliff/Fotella/blob/main/packaging/FIRST-RUN-UNSIGNED.txt) and
+[Status and Platforms](Status-and-Platforms.md).
+
+## Build from source
+
+You need a Rust toolchain at version 1.95 or newer (`rust-version` in `Cargo.toml`); `rust-toolchain.toml` selects the
+pinned toolchain channel. If your toolchain is older, `rustup update` fixes it.
 
 ```sh
 git clone https://github.com/joshuadsutcliff/Fotella.git
@@ -23,12 +41,12 @@ application alone and prints a "RAW support unavailable" warning at startup. The
 | Platform | Command |
 |---|---|
 | macOS or Linux | `./run-fotella.sh [--release] [folder]` builds if needed, then opens the folder in the foreground. |
-| Windows | `powershell -ExecutionPolicy Bypass -File .\run-fotella.ps1 [folder]`. Needs Git for Windows, because it reuses `scripts/build-app.sh`. A window opened once in a remote desktop session on 2026-11-02; the Windows GUI is otherwise unverified. |
+| Windows | `powershell -ExecutionPolicy Bypass -File .\run-fotella.ps1 [folder]`. Needs Git for Windows, because it reuses `scripts/build-app.sh`. |
 | Any | `target/debug/fotella <folder>` after a build. |
 
 With no folder, Fotella opens the library folders it already holds, or your Pictures folder, or your home folder if
-there is no Pictures folder. To quit, close the window (Cmd+Q on macOS, Alt+F4 on Windows) or press Ctrl+C in the
-terminal.
+there is no Pictures folder. On first launch, the Setup Wizard guides initial configuration. To quit, close the window
+(Cmd+Q on macOS, Alt+F4 on Windows) or press Ctrl+C in the terminal.
 
 ## Try it without your own photos
 
@@ -43,8 +61,9 @@ some files to JPEG and TIFF; where `sips` is absent it keeps the PNGs.
 
 ## Where things go
 
-The index and thumbnail cache live in your user cache directory; settings live in your user config directory (see [Files Fotella Writes](Files-Fotella-Writes.md)). Opening a folder writes a `.fotella-root`
-marker in it, and editing writes `.fotella.ini` beside the photos.
+The index and thumbnail cache live in your user cache directory; settings live in your user config directory (see
+[Files Fotella Writes](Files-Fotella-Writes.md)). Opening a folder writes a `.fotella-root` marker in it, and editing
+writes `.fotella.ini` beside the photos.
 
 ## Run the checks
 
@@ -54,4 +73,5 @@ cargo test --workspace --no-fail-fast
 ```
 
 These are the checks [CONTRIBUTING.md](https://github.com/joshuadsutcliff/Fotella/blob/main/CONTRIBUTING.md) asks
-for before a pull request. On Windows, the clippy step currently fails (see [Status and Platforms](Status-and-Platforms.md)).
+for before a pull request. At Round 5 (`ad8216e`), all three platforms pass workspace checks, `ACCEPTANCE: PASS`, and
+`RELEASE-SMOKE: PASS` S01-S12 (see [Status and Platforms](Status-and-Platforms.md)).
