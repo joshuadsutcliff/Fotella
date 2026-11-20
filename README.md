@@ -46,13 +46,17 @@ Every image is drawn from a generated sample library, never from personal photos
 
 ![The library: folder rail and folder-grouped thumbnail grid](assets/screenshots/library.png)
 
-| Edit | Compare | Dark theme |
+| Edit | Edit (Sepia) | Compare |
 |---|---|---|
-| ![B&W applied on the Edit screen](assets/screenshots/edit.png) | ![Before and After](assets/screenshots/compare.png) | ![The library in the Dark theme](assets/screenshots/theme-dark.png) |
+| ![B&W applied on the Edit screen](assets/screenshots/edit.png) | ![Sepia effect and RGB histogram on the Edit screen](assets/screenshots/edit-sepia.png) | ![Before and After](assets/screenshots/compare.png) |
 
-| Timeline | Collage | File menu |
+| Dark theme | Timeline | Collage |
 |---|---|---|
-| ![Capture-month timeline](assets/screenshots/timeline.png) | ![The collage settings panel](assets/screenshots/collage.png) | ![The File menu](assets/screenshots/file-menu.png) |
+| ![The library in the Dark theme](assets/screenshots/theme-dark.png) | ![Capture-month timeline](assets/screenshots/timeline.png) | ![The collage settings panel](assets/screenshots/collage.png) |
+
+| File menu | Undo delete |
+|---|---|
+| ![The File menu](assets/screenshots/file-menu.png) | ![Edit menu showing Undo Delete after moving a photo to Trash](assets/screenshots/macos-trash-undo.png) |
 
 ## What it does today
 
