@@ -28,7 +28,7 @@ use fotella_catalog::authority::meta_section;
 use fotella_catalog::LosslessIni;
 
 use crate::error::Result;
-use crate::op::{Frame, Op, Vignette};
+use crate::op::{Frame, Op, TextBox, Vignette};
 use crate::record::EditStack;
 use crate::sidecar::edit_section;
 use crate::version::StackRecord;
@@ -42,6 +42,10 @@ pub const PIXELATE_DEFAULT_FRACTION: f32 = 0.02;
 /// The key under `[fotella.meta:<file>]` that records the raw legacy `filters`
 /// value an import read. Present means "imported once, never again".
 pub const FILTERS_SEED_KEY: &str = "filters.seed";
+
+/// The key under `[fotella.meta:<file>]` that records the raw legacy `text`
+/// value an import read. Present means "imported once, never again".
+pub const TEXT_SEED_KEY: &str = "text.seed";
 
 /// One argument of a legacy filter line.
 #[derive(Debug, Clone, Copy)]
@@ -293,12 +297,14 @@ pub struct SeedEdits {
     pub imported: Vec<ImportedFilter>,
     /// Ids left alone (see [`FiltersRead::skipped`]).
     pub skipped: Vec<String>,
+    /// Whether the legacy `text=` record was written as a text op.
+    pub text: bool,
 }
 
 impl SeedEdits {
     /// Whether the sidecar was changed.
     pub fn seeded(&self) -> bool {
-        !self.imported.is_empty()
+        !self.imported.is_empty() || self.text
     }
 }
 
@@ -315,33 +321,52 @@ pub fn seed_edits_from_legacy(
     legacy: &LosslessIni,
     filename: &str,
 ) -> Result<SeedEdits> {
-    let Some(raw) = legacy
-        .section(filename)
-        .and_then(|s| s.get("filters").map(str::to_string))
-    else {
+    let Some(section) = legacy.section(filename) else {
         return Ok(SeedEdits::default());
     };
+    let raw = section.get("filters").map(str::to_string);
+    // The Text tool's record, unless Picasa had the text switched off.
+    let text = (section.get("textactive").map(str::trim) != Some("0"))
+        .then(|| section.get("text"))
+        .flatten()
+        .and_then(|record| TextBox::from_legacy_record(record).map(|b| (record.to_string(), b)))
+        .filter(|(_, b)| !b.is_identity());
+    if raw.is_none() && text.is_none() {
+        return Ok(SeedEdits::default());
+    }
     let meta = meta_section(filename);
     let seed_key = FILTERS_SEED_KEY;
     if ini.section(&edit_section(filename)).is_some()
         || ini
             .section(&meta)
-            .is_some_and(|s| s.get(seed_key).is_some())
+            .is_some_and(|s| s.get(seed_key).is_some() || s.get(TEXT_SEED_KEY).is_some())
     {
         return Ok(SeedEdits::default());
     }
-    let read = read_filters(&raw);
-    if read.imported.is_empty() {
+    let read = raw.as_deref().map(read_filters).unwrap_or_default();
+    if read.imported.is_empty() && text.is_none() {
         return Ok(SeedEdits {
             imported: Vec::new(),
             skipped: read.skipped,
+            text: false,
         });
     }
-    let stack = EditStack::from_ops(read.imported.iter().map(|f| f.op.clone()))?;
+    let ops = read
+        .imported
+        .iter()
+        .map(|f| f.op.clone())
+        .chain(text.iter().map(|(_, b)| Op::Text(b.clone())));
+    let stack = EditStack::from_ops(ops)?;
     crate::sidecar::write_record(ini, filename, &StackRecord::V1(stack.with_parity(true)));
-    ini.set(&meta, seed_key, &raw);
+    if let Some(raw) = &raw {
+        ini.set(&meta, seed_key, raw);
+    }
+    if let Some((record, _)) = &text {
+        ini.set(&meta, TEXT_SEED_KEY, record);
+    }
     Ok(SeedEdits {
         imported: read.imported,
         skipped: read.skipped,
+        text: text.is_some(),
     })
 }

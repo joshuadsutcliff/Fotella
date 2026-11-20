@@ -375,7 +375,7 @@ pub fn parse_entries(entries: &[(&str, &str)]) -> Result<Vec<JournalEntry>> {
 /// and reads exactly as it always has. Use [`read_record`] to load either.
 pub fn read_stack(ini: &LosslessIni, filename: &str) -> Result<EditStack> {
     match read_version(ini, filename)? {
-        RenderVersion::V1 => read_edit_stack(ini, filename, true),
+        RenderVersion::V1 => read_edit_stack(ini, filename, LegacyText::Native),
         RenderVersion::V2 => Err(EditError::WrongRenderVersion {
             expected: RenderVersion::V1.as_u32(),
             found: RenderVersion::V2.as_u32(),
@@ -384,7 +384,9 @@ pub fn read_stack(ini: &LosslessIni, filename: &str) -> Result<EditStack> {
             expected: RenderVersion::V1.as_u32(),
             found: RenderVersion::V3.as_u32(),
         }),
-        RenderVersion::V4 => Ok(read_edit_stack(ini, filename, true)?.with_parity(true)),
+        RenderVersion::V4 => {
+            Ok(read_edit_stack(ini, filename, LegacyText::Picasa)?.with_parity(true))
+        }
         RenderVersion::V5 => Err(EditError::WrongRenderVersion {
             expected: RenderVersion::V1.as_u32(),
             found: RenderVersion::V5.as_u32(),
@@ -405,17 +407,22 @@ pub fn read_stack(ini: &LosslessIni, filename: &str) -> Result<EditStack> {
 /// [`read_stack`].
 pub fn read_record(ini: &LosslessIni, filename: &str) -> Result<StackRecord> {
     match read_version(ini, filename)? {
-        RenderVersion::V1 => Ok(StackRecord::V1(read_edit_stack(ini, filename, true)?)),
+        RenderVersion::V1 => Ok(StackRecord::V1(read_edit_stack(
+            ini,
+            filename,
+            LegacyText::Native,
+        )?)),
         RenderVersion::V2 => {
-            let mut stack = FloatStack::from_inner(read_edit_stack(ini, filename, false)?);
+            let mut stack =
+                FloatStack::from_inner(read_edit_stack(ini, filename, LegacyText::None)?);
             stack.set_raw_develop(read_raw_recipe(ini, filename)?);
             Ok(StackRecord::V2(stack))
         }
         RenderVersion::V4 => Ok(StackRecord::V1(
-            read_edit_stack(ini, filename, true)?.with_parity(true),
+            read_edit_stack(ini, filename, LegacyText::Picasa)?.with_parity(true),
         )),
         version @ (RenderVersion::V3 | RenderVersion::V5) => {
-            let mut edits = read_edit_stack(ini, filename, false)?;
+            let mut edits = read_edit_stack(ini, filename, LegacyText::None)?;
             edits.ops().iter().try_for_each(refuse_retouch_in_v3)?;
             refuse_retouch_in_v3_history(ini, filename, &mut edits);
             let mut stack = FloatStack::from_inner(edits);
@@ -548,9 +555,23 @@ fn read_version(ini: &LosslessIni, filename: &str) -> Result<RenderVersion> {
     }
 }
 
+/// Whether and how the one-way legacy `text=` courtesy read runs. `Native` is
+/// the v1 reading (Fotella's own geometry, as it always was); `Picasa` is the
+/// v4 reading, which keeps Picasa's geometry (see [`TextBox::is_picasa_basis`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LegacyText {
+    None,
+    Native,
+    Picasa,
+}
+
 /// The shared body of [`read_stack`] and [`read_record`]. `seed_legacy_text`
 /// allows the one-way the legacy app text courtesy read.
-fn read_edit_stack(ini: &LosslessIni, filename: &str, seed_legacy_text: bool) -> Result<EditStack> {
+fn read_edit_stack(
+    ini: &LosslessIni,
+    filename: &str,
+    seed_legacy_text: LegacyText,
+) -> Result<EditStack> {
     let section_name = edit_section(filename);
     let mut ops: Vec<Op> = Vec::new();
     let mut export_metadata = ExportMetadata::Carry;
@@ -574,8 +595,8 @@ fn read_edit_stack(ini: &LosslessIni, filename: &str, seed_legacy_text: bool) ->
             // preserves it.
         }
     }
-    if seed_legacy_text {
-        if let Some(text) = legacy_text(ini, filename) {
+    if seed_legacy_text != LegacyText::None {
+        if let Some(text) = legacy_text(ini, filename, seed_legacy_text) {
             ops.push(Op::Text(text));
         }
     }
@@ -613,7 +634,7 @@ fn read_edit_stack(ini: &LosslessIni, filename: &str, seed_legacy_text: bool) ->
 /// so deleting the box in Fotella cannot bring it back, and Fotella never
 /// writes, updates or removes the legacy app key. `textactive=0` means the legacy app had
 /// the text switched off, so nothing is seeded.
-fn legacy_text(ini: &LosslessIni, filename: &str) -> Option<TextBox> {
+fn legacy_text(ini: &LosslessIni, filename: &str, mode: LegacyText) -> Option<TextBox> {
     let ours = [
         edit_section(filename),
         undo_section(filename),
@@ -629,7 +650,12 @@ fn legacy_text(ini: &LosslessIni, filename: &str) -> Option<TextBox> {
     if legacy_section.get("textactive").map(str::trim) == Some("0") {
         return None;
     }
-    TextBox::from_legacy_record(legacy_section.get("text")?)
+    let record = legacy_section.get("text")?;
+    if mode == LegacyText::Picasa {
+        TextBox::from_legacy_record(record)
+    } else {
+        TextBox::from_legacy_record_native(record)
+    }
 }
 
 /// Move a pre-rename section out of the sidecar once its contents have been

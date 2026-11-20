@@ -518,7 +518,14 @@ fn prepare_text(
 
     // An em of `size / 360` of the longer side, the scale the decoded legacy app
     // record uses, so a preview and a full-size export draw the same shape.
-    let px = (text.size() / 360.0 * width.max(height) as f32).max(1.0);
+    // A box decoded from a Picasa record measures against the image height
+    // instead (a portrait export is a third wider than a landscape one).
+    let basis = if text.is_picasa_basis() {
+        height
+    } else {
+        width.max(height)
+    };
+    let px = (text.size() / 360.0 * basis as f32).max(1.0);
     let mut layout = Buffer::new(system, Metrics::new(px, px * LINE_SPACING));
     layout.set_wrap(system, Wrap::None);
     layout.set_size(system, None, None);
@@ -541,7 +548,13 @@ fn prepare_text(
     let margin = (outline_px.ceil() + px * 0.25).ceil();
     let layer_w = block_w + 2.0 * margin;
     let layer_h = block_h + 2.0 * margin;
-    let origin = [layer_w / 2.0, layer_h / 2.0];
+    // Native boxes are centred on their position. A Picasa-basis box starts at
+    // its position: the block's top-left lands on the point.
+    let origin = if text.is_picasa_basis() {
+        [margin, margin]
+    } else {
+        [layer_w / 2.0, layer_h / 2.0]
+    };
     let anchor = [
         text.position()[0] * width as f32,
         text.position()[1] * height as f32,

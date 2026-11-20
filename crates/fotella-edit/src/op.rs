@@ -1010,6 +1010,11 @@ pub struct TextBox {
     outline_width: f32,
     weight: u16,
     align: TextAlign,
+    /// Set on a box decoded from a Picasa `text=` record. Such a box keeps
+    /// Picasa's geometry: `size` is a fraction of the image height (stored as
+    /// that fraction times 360) and `(x, y)` is the top-left of the block, not
+    /// its centre. Native boxes are never flagged and render as before.
+    picasa: bool,
 }
 
 impl TextBox {
@@ -1061,6 +1066,7 @@ impl TextBox {
             outline_width: 0.06,
             weight: 400,
             align: TextAlign::Center,
+            picasa: false,
         };
         out.check()?;
         Ok(out)
@@ -1209,6 +1215,13 @@ impl TextBox {
         self.align
     }
 
+    /// Whether the box carries Picasa's geometry (see the `picasa` field): its
+    /// size is a fraction of the image height and its position is the
+    /// top-left of the block.
+    pub fn is_picasa_basis(&self) -> bool {
+        self.picasa
+    }
+
     /// Whether the box draws nothing because its string is empty.
     pub fn is_identity(&self) -> bool {
         self.text.is_empty()
@@ -1222,7 +1235,23 @@ impl TextBox {
     /// length, so a `;` inside it does not split it. `size` is points over 360
     /// and the colours are ARGB in decimal. Fields Fotella cannot interpret are
     /// skipped. Returns `None` for anything that does not have this shape.
+    ///
+    /// The box is flagged as Picasa-basis ([`TextBox::is_picasa_basis`]): the
+    /// size is measured against the image height and the position is the
+    /// block's top-left corner (measured on Picasa renders of a landscape and
+    /// a portrait image, round 2 item 8b).
     pub fn from_legacy_record(value: &str) -> Option<TextBox> {
+        Self::decode_legacy(value).map(|b| TextBox { picasa: true, ..b })
+    }
+
+    /// The same decode with Fotella's native geometry (size over the longer
+    /// side, position at the centre). Only the v1 sidecar courtesy read uses it,
+    /// so a v1 record renders as it always did.
+    pub(crate) fn from_legacy_record_native(value: &str) -> Option<TextBox> {
+        Self::decode_legacy(value)
+    }
+
+    fn decode_legacy(value: &str) -> Option<TextBox> {
         let rest = value.trim().strip_prefix("1;")?;
         let (_, rest) = rest.split_once(';')?;
         let (strlen, rest) = rest.split_once(';')?;
@@ -1258,7 +1287,7 @@ impl TextBox {
 
     fn serialize(&self) -> String {
         format!(
-            "text({},{},{},{},{},{},{:08x},{:08x},{},{},{})",
+            "text({},{},{},{},{},{},{:08x},{:08x},{},{},{}{})",
             escape(&self.text),
             escape(&self.family),
             fmt(self.x),
@@ -1269,7 +1298,8 @@ impl TextBox {
             self.outline,
             fmt(self.outline_width),
             self.weight,
-            self.align.key()
+            self.align.key(),
+            if self.picasa { ",picasa" } else { "" }
         )
     }
 
@@ -1277,9 +1307,11 @@ impl TextBox {
         let bad = || EditError::Parse(value.to_string());
         let inner = parse_wrapped(value, "text").ok_or_else(bad)?;
         let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
-        if parts.len() != 11 {
-            return Err(bad());
-        }
+        let picasa = match parts.len() {
+            11 => false,
+            12 if parts[11] == "picasa" => true,
+            _ => return Err(bad()),
+        };
         let float = |p: &str| p.parse::<f32>().map_err(|_| bad());
         let argb = |p: &str| {
             if p.len() == 8 && p.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -1300,6 +1332,7 @@ impl TextBox {
             outline_width: float(parts[8])?,
             weight: parts[9].parse::<u16>().map_err(|_| bad())?,
             align: TextAlign::from_key(parts[10]).ok_or_else(bad)?,
+            picasa,
         })
     }
 }

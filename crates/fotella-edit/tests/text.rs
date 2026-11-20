@@ -335,3 +335,110 @@ fn whole_sidecar_write_is_lossless_with_a_text_op() {
     stack.undo().unwrap();
     assert_eq!(stack.get(OpKind::Text), None);
 }
+
+/// Picasa's own record of 2026-11-16 (test1.jpg, 1024x768): 0.033333 of the image
+/// height, anchored at its top-left.
+const PICASA_8B: &str = "1;132;6;PICASA;Andale Mono;0.500977,0.501302,0.033333,0.000000;v1,4284678174,4278190080,128.000000,1.000000,0.000000,1.000000,400,0,49152;;";
+
+/// The bounding box `[x0, x1, y0, y1]` of the pixels that differ from the grey
+/// background.
+fn ink_box(px: &[u8], w: u32, v: u8) -> [u32; 4] {
+    let mut b = [u32::MAX, 0, u32::MAX, 0];
+    for (i, p) in px.chunks(4).enumerate() {
+        if p[0] != v || p[1] != v || p[2] != v {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            b = [b[0].min(x), b[1].max(x), b[2].min(y), b[3].max(y)];
+        }
+    }
+    b
+}
+
+fn picasa_ink(w: u32, h: u32) -> [u32; 4] {
+    let b = TextBox::from_legacy_record(PICASA_8B).unwrap();
+    assert!(b.is_picasa_basis());
+    let mut px = grey(w, h, 128);
+    fotella_edit::text::render_text(&mut px, w, h, &b);
+    ink_box(&px, w, 128)
+}
+
+#[test]
+fn imported_picasa_box_sizes_against_the_height_and_anchors_top_left() {
+    let land = picasa_ink(1024, 768);
+    let port = picasa_ink(768, 1024);
+    // Top-left anchor: the ink starts at the point (0.500977 * 1024 = 513,
+    // 0.501302 * 768 = 385), a few pixels in, never centred on it.
+    assert!(land[0] >= 505 && land[0] <= 525, "{land:?}");
+    assert!(land[2] >= 380 && land[2] <= 400, "{land:?}");
+    assert!(land[1] > 540, "the block runs right of the point: {land:?}");
+    // Height basis: the em is 0.033333 * 768 = 25.6 px on the landscape, so the
+    // block is about 19 px tall (Picasa: 19) and 5 to 6 chars wide.
+    let (lw, lh) = (land[1] - land[0] + 1, land[3] - land[2] + 1);
+    assert!((15..=24).contains(&lh), "landscape ink height {lh}");
+    assert!((80..=100).contains(&lw), "landscape ink width {lw}");
+    // The portrait is 1024 high, so the same record draws 1024/768 larger
+    // (Picasa: width 118 against 88, height 25 against 19).
+    let (pw, ph) = (port[1] - port[0] + 1, port[3] - port[2] + 1);
+    let ratio = pw as f32 / lw as f32;
+    assert!((1.25..=1.42).contains(&ratio), "width ratio {ratio}");
+    assert!((20..=32).contains(&ph), "portrait ink height {ph}");
+    assert!(
+        port[0] >= 380 && port[0] <= 395 && port[2] >= 512 && port[2] <= 535,
+        "{port:?}"
+    );
+}
+
+#[test]
+fn native_box_still_centres_and_uses_the_longer_side() {
+    let b = TextBox::new("PICASA", "Andale Mono")
+        .and_then(|b| b.with_size(12.0))
+        .unwrap();
+    assert!(!b.is_picasa_basis());
+    let mut px = grey(1024, 768, 128);
+    fotella_edit::text::render_text(&mut px, 1024, 768, &b);
+    let ink = ink_box(&px, 1024, 128);
+    let cx = (ink[0] + ink[1]) as f32 / 2.0 / 1024.0;
+    assert!((cx - 0.5).abs() < 0.02, "centred: {ink:?}");
+    assert!(ink[3] - ink[2] >= 23, "em is 12/360 of 1024: {ink:?}");
+}
+
+#[test]
+fn picasa_flag_round_trips_and_native_record_stays_eleven_fields() {
+    let imported = Op::Text(TextBox::from_legacy_record(PICASA_8B).unwrap());
+    let value = imported.serialize_value();
+    assert!(value.ends_with(",center,picasa)"), "{value}");
+    let back = Op::parse(OpKind::Text, &value).unwrap();
+    assert_eq!(back, imported);
+    assert_eq!(back.serialize_value(), value);
+    assert_eq!(fields(&Op::Text(sample_box()).serialize_value()).len(), 11);
+}
+
+#[test]
+fn legacy_picasa_ini_text_seeds_a_picasa_basis_box_once() {
+    let legacy = LosslessIni::parse_bytes(Some(
+        format!(
+            "[a.jpg]\ntext={PICASA_8B}\ntextactive=1\n[b.jpg]\ntext={PICASA_8B}\ntextactive=0\n"
+        )
+        .as_bytes(),
+    ))
+    .unwrap();
+    let mut ini = LosslessIni::parse_bytes(Some(b"")).unwrap();
+    let seeded = fotella_edit::seed_edits_from_legacy(&mut ini, &legacy, "a.jpg").unwrap();
+    assert!(seeded.seeded() && seeded.text);
+    let stack = read_stack(&ini, "a.jpg").unwrap();
+    let ops = stack.ops();
+    let Some(Op::Text(t)) = ops.iter().find(|o| o.kind() == OpKind::Text) else {
+        panic!("no text op");
+    };
+    assert!(t.is_picasa_basis());
+    assert_eq!(t.text(), "PICASA");
+    assert!(
+        !fotella_edit::seed_edits_from_legacy(&mut ini, &legacy, "a.jpg")
+            .unwrap()
+            .seeded()
+    );
+    assert!(
+        !fotella_edit::seed_edits_from_legacy(&mut ini, &legacy, "b.jpg")
+            .unwrap()
+            .seeded()
+    );
+}
