@@ -20,20 +20,20 @@ ACCEPTANCE RULE: v3 (ordered full-text fingerprint, bound overrides). A text cou
 of a declared licence (SPDX license-list-data, packaging/licenses/spdx-canonical/).
 A text that names a licence or links to it does not count. Round 1 used a
 licence-name pattern (rule v1) and counted pointer documents as licence text.
-Rule v1 would pass 488 of 493 packages; rule v2 (unordered paragraphs) passes 460; rule v3 (ordered) passes 460.
+Rule v1 would pass 490 of 495 packages; rule v2 (unordered paragraphs) passes 460; rule v3 (ordered) passes 460.
 
-Packages: 495.
-Rule v3 on the text found in the package or upstream: 460 pass, 33 fail, 2 have no text (35 unresolved before review).
-Resolved by reviewed override (canonical text of the declared licence): 18.
+Packages: 497.
+Rule v3 on the text found in the package or upstream: 460 pass, 35 fail, 2 have no text (37 unresolved before review).
+Resolved by reviewed override (canonical text of the declared licence): 20.
 Kept as the crate's own text after review (wording variant of BSD, holder in the text; each bound to a SHA-256): 17.
 Unresolved after review: 0.
-Packages whose attributed text holds the canonical body of the declared licence: 478 of 495.
-Of 495 packages, 478 attributed texts hold the canonical body of a declared licence under rule v3.
+Packages whose attributed text holds the canonical body of the declared licence: 480 of 497.
+Of 497 packages, 480 attributed texts hold the canonical body of a declared licence under rule v3.
 The remaining 17 carry their own reviewed full BSD-2-Clause or BSD-3-Clause text. Unresolved after review: 0.
 The run stops before writing this file when any row is refused, unresolved or fails the self-check.
 Rule version: v3 (ordered full-text fingerprint, bound overrides). Counts from any other rule version are not comparable.
 
-RESOLVED BY REVIEWED OVERRIDE (18)
+RESOLVED BY REVIEWED OVERRIDE (20)
 ------------------------------------------------------------------------
 Reasons per crate are in packaging/licenses/notice-overrides.json, each bound to the crate name, version, declared expression and a SHA-256 of the reviewed text. Each takes the
 unedited SPDX text of the elected or declared licence. The holder line comes from
@@ -47,11 +47,13 @@ dispatch2 0.3.1 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (
 hexf-parse 0.2.1 | declared CC0-1.0 | SPDX CC0-1.0 canonical text (reviewed override, elected from 'CC0-1.0'); label: Declared licensor from package metadata: Kang Seonghoon
 objc2 0.6.5 | declared MIT | SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Mads Marquart
 objc2-app-kit 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-av-foundation 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
 objc2-cloud-kit 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
 objc2-core-data 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
 objc2-core-foundation 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
 objc2-core-graphics 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
 objc2-core-image 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-core-media 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
 objc2-core-services 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
 objc2-core-text 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
 objc2-core-video 0.3.2 | declared Zlib OR Apache-2.0 OR MIT | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
@@ -125,16 +127,16 @@ avif-serialize 0.8.9 | BSD-3-Clause | https://github.com/kornelski/avif-serializ
 backtrace 0.3.76 | MIT OR Apache-2.0 | https://github.com/rust-lang/backtrace-rs | packaged in the crate
 bit-set 0.8.0 | Apache-2.0 OR MIT | https://github.com/contain-rs/bit-set | packaged in the crate
 bit-vec 0.8.0 | Apache-2.0 OR MIT | https://github.com/contain-rs/bit-vec | packaged in the crate
-bit_field 0.10.3 | Apache-2.0/MIT | https://github.com/phil-opp/rust-bit-field | packaged in the crate
-bitflags 1.3.2 | MIT/Apache-2.0 | https://github.com/bitflags/bitflags | packaged in the crate
+bit_field 0.10.3 | Apache-2.0 OR MIT | https://github.com/phil-opp/rust-bit-field | packaged in the crate
+bitflags 1.3.2 | MIT OR Apache-2.0 | https://github.com/bitflags/bitflags | packaged in the crate
 bitflags 2.13.2 | MIT OR Apache-2.0 | https://github.com/bitflags/bitflags | packaged in the crate
-bitstream-io 4.10.0 | MIT/Apache-2.0 | https://github.com/tuffy/bitstream-io | packaged in the crate
+bitstream-io 4.10.0 | MIT OR Apache-2.0 | https://github.com/tuffy/bitstream-io | packaged in the crate
 blake3 1.8.7 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | https://github.com/BLAKE3-team/BLAKE3 | packaged in the crate
 block 0.1.6 | MIT | http://github.com/SSheldon/rust-block | SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Steven Sheldon
 block2 0.5.1 | MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit 4fc083f1c6d6
 block2 0.6.2 | MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Mads Marquart
 blocking 1.7.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/blocking | packaged in the crate
-brotli-decompressor 5.0.3 | BSD-3-Clause/MIT | https://github.com/dropbox/rust-brotli-decompressor | packaged in the crate
+brotli-decompressor 5.0.3 | BSD-3-Clause OR MIT | https://github.com/dropbox/rust-brotli-decompressor | packaged in the crate
 built 0.8.1 | MIT | https://github.com/lukaslueg/built | packaged in the crate
 bytemuck 1.25.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/Lokathor/bytemuck | packaged in the crate
 bytemuck_derive 1.12.1 | Zlib OR Apache-2.0 OR MIT | https://github.com/Lokathor/bytemuck | packaged in the crate
@@ -163,7 +165,7 @@ core-foundation-sys 0.8.7 | MIT OR Apache-2.0 | https://github.com/servo/core-fo
 core-graphics 0.23.2 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs | packaged in the crate
 core-graphics-types 0.1.3 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs | packaged in the crate
 core-graphics-types 0.2.0 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs | packaged in the crate
-core_detect 1.0.0 | MIT/Apache-2.0 | https://github.com/thomcc/core_detect | packaged in the crate
+core_detect 1.0.0 | MIT OR Apache-2.0 | https://github.com/thomcc/core_detect | packaged in the crate
 core_maths 0.1.1 | MIT | https://github.com/robertbastian/core_maths | packaged in the crate
 cosmic-text 0.15.0 | MIT OR Apache-2.0 | https://github.com/pop-os/cosmic-text | packaged in the crate
 cpufeatures 0.3.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils | packaged in the crate
@@ -183,7 +185,7 @@ dispatch 0.2.0 | MIT | http://github.com/SSheldon/rust-dispatch | SPDX MIT canon
 dispatch2 0.3.1 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
 dlib 0.5.3 | MIT | https://github.com/elinorbgr/dlib | packaged in the crate
 document-features 0.2.12 | MIT OR Apache-2.0 | https://github.com/slint-ui/document-features | packaged in the crate
-downcast-rs 1.2.1 | MIT/Apache-2.0 | https://github.com/marcianx/downcast-rs | packaged in the crate
+downcast-rs 1.2.1 | MIT OR Apache-2.0 | https://github.com/marcianx/downcast-rs | packaged in the crate
 dpi 0.1.2 | Apache-2.0 AND MIT | https://github.com/rust-windowing/winit | packaged in the crate
 dyn-clone 1.0.20 | MIT OR Apache-2.0 | https://github.com/dtolnay/dyn-clone | packaged in the crate
 either 1.19.0 | MIT OR Apache-2.0 | https://github.com/rayon-rs/either | packaged in the crate
@@ -197,14 +199,14 @@ equator-macro 0.4.2 | MIT | https://github.com/sarah-ek/equator/ | packaged in t
 equivalent 1.0.3 | Apache-2.0 OR MIT | https://github.com/indexmap-rs/equivalent | packaged in the crate
 errno 0.3.14 | MIT OR Apache-2.0 | https://github.com/lambda-fairy/rust-errno | packaged in the crate
 error-code 3.4.0 | BSL-1.0 | https://github.com/DoumanAsh/error-code | packaged in the crate
-etagere 0.2.15 | MIT/Apache-2.0 | https://github.com/nical/etagere | packaged in the crate
+etagere 0.2.15 | MIT OR Apache-2.0 | https://github.com/nical/etagere | packaged in the crate
 euclid 0.22.14 | MIT OR Apache-2.0 | https://github.com/servo/euclid | packaged in the crate
 event-listener 5.4.2 | Apache-2.0 OR MIT | https://github.com/smol-rs/event-listener | packaged in the crate
 event-listener-strategy 0.5.4 | Apache-2.0 OR MIT | https://github.com/smol-rs/event-listener-strategy | packaged in the crate
 exr 1.74.2 | BSD-3-Clause | https://github.com/johannesvollmer/exrs | packaged in the crate
 extended 0.1.0 | MIT | https://github.com/depp/extended-rs | packaged in the crate
-fallible-iterator 0.3.0 | MIT/Apache-2.0 | https://github.com/sfackler/rust-fallible-iterator | packaged in the crate
-fallible-streaming-iterator 0.1.9 | MIT/Apache-2.0 | https://github.com/sfackler/fallible-streaming-iterator | packaged in the crate
+fallible-iterator 0.3.0 | MIT OR Apache-2.0 | https://github.com/sfackler/rust-fallible-iterator | packaged in the crate
+fallible-streaming-iterator 0.1.9 | MIT OR Apache-2.0 | https://github.com/sfackler/fallible-streaming-iterator | packaged in the crate
 fastrand 2.5.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/fastrand | packaged in the crate
 fax 0.2.7 | MIT | https://github.com/pdf-rs/fax | packaged in the crate
 fdeflate 0.3.7 | MIT OR Apache-2.0 | https://github.com/image-rs/fdeflate | packaged in the crate
@@ -216,9 +218,9 @@ font-types 0.10.1 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontation
 font-types 0.12.7 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations | packaged in the crate
 fontconfig-parser 0.5.8 | MIT | https://github.com/Riey/fontconfig-parser | packaged in the crate
 fontdb 0.23.0 | MIT | https://github.com/RazrFalcon/fontdb | packaged in the crate
-foreign-types 0.5.0 | MIT/Apache-2.0 | https://github.com/sfackler/foreign-types | packaged in the crate
-foreign-types-macros 0.2.4 | MIT/Apache-2.0 | https://github.com/sfackler/foreign-types | packaged in the crate
-foreign-types-shared 0.3.1 | MIT/Apache-2.0 | https://github.com/sfackler/foreign-types | packaged in the crate
+foreign-types 0.5.0 | MIT OR Apache-2.0 | https://github.com/sfackler/foreign-types | packaged in the crate
+foreign-types-macros 0.2.4 | MIT OR Apache-2.0 | https://github.com/sfackler/foreign-types | packaged in the crate
+foreign-types-shared 0.3.1 | MIT OR Apache-2.0 | https://github.com/sfackler/foreign-types | packaged in the crate
 futures 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs | packaged in the crate
 futures-channel 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs | packaged in the crate
 futures-core 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs | packaged in the crate
@@ -245,7 +247,7 @@ gpu-alloc-types 0.3.1 | MIT OR Apache-2.0 | https://github.com/zakarumych/gpu-al
 gpu-allocator 0.27.0 | MIT OR Apache-2.0 | https://github.com/Traverse-Research/gpu-allocator | packaged in the crate
 gpu-descriptor 0.3.2 | MIT OR Apache-2.0 | https://github.com/zakarumych/gpu-descriptor | upstream zakarumych/gpu-descriptor at published commit bb28b4e55b74
 gpu-descriptor-types 0.2.0 | MIT OR Apache-2.0 | https://github.com/zakarumych/gpu-descriptor | upstream zakarumych/gpu-descriptor at published commit 9f2fb9546591
-guillotiere 0.6.2 | MIT/Apache-2.0 | https://github.com/nical/guillotiere | packaged in the crate
+guillotiere 0.6.2 | MIT OR Apache-2.0 | https://github.com/nical/guillotiere | packaged in the crate
 half 2.7.1 | MIT OR Apache-2.0 | https://github.com/VoidStarKat/half-rs | packaged in the crate
 harfrust 0.3.2 | MIT | https://github.com/harfbuzz/harfrust | packaged in the crate
 hashbrown 0.15.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown | packaged in the crate
@@ -267,7 +269,7 @@ iced_tiny_skia 0.14.1 | MIT | https://github.com/iced-rs/iced | upstream iced-rs
 iced_wgpu 0.14.0 | MIT | https://github.com/iced-rs/iced | upstream iced-rs/iced at published commit 3997291f318a
 iced_widget 0.14.2 | MIT | https://github.com/iced-rs/iced | upstream iced-rs/iced at published commit 54abf81d13fe
 iced_winit 0.14.1 | MIT | https://github.com/iced-rs/iced | upstream iced-rs/iced at published commit 38237dd294da
-ident_case 1.0.1 | MIT/Apache-2.0 | https://github.com/TedDriggs/ident_case | packaged in the crate
+ident_case 1.0.1 | MIT OR Apache-2.0 | https://github.com/TedDriggs/ident_case | packaged in the crate
 image 0.25.10 | MIT OR Apache-2.0 | https://github.com/image-rs/image | packaged in the crate
 image-webp 0.2.4 | MIT OR Apache-2.0 | https://github.com/image-rs/image-webp | packaged in the crate
 imgref 1.12.3 | CC0-1.0 OR Apache-2.0 | https://github.com/kornelski/imgref | packaged in the crate
@@ -291,7 +293,7 @@ jxl-threadpool 1.0.0 | MIT OR Apache-2.0 | https://github.com/tirr-c/jxl-oxide.g
 jxl-vardct 0.11.1 | MIT OR Apache-2.0 | https://github.com/tirr-c/jxl-oxide.git | packaged in the crate
 kamadak-exif 0.6.1 | BSD-2-Clause | https://github.com/kamadak/exif-rs | packaged in the crate; reviewed, kept as the crate's own text
 keyboard-types 0.8.3 | MIT OR Apache-2.0 | https://github.com/rust-windowing/keyboard-types | packaged in the crate
-khronos-egl 6.0.0 | MIT/Apache-2.0 | https://github.com/timothee-haudebourg/khronos-egl | packaged in the crate
+khronos-egl 6.0.0 | MIT OR Apache-2.0 | https://github.com/timothee-haudebourg/khronos-egl | packaged in the crate
 khronos_api 3.1.0 | Apache-2.0 | https://github.com/brendanzab/gl-rs/ | upstream brendanzab/gl-rs at published commit f150967b1c44
 kurbo 0.10.4 | MIT OR Apache-2.0 | https://github.com/linebender/kurbo | packaged in the crate
 lazy_static 1.5.1 | MIT OR Apache-2.0 | https://github.com/rust-lang-nursery/lazy-static.rs | packaged in the crate
@@ -351,11 +353,13 @@ objc2 0.5.3 | MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at
 objc2 0.6.5 | MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Mads Marquart
 objc2-app-kit 0.2.2 | MIT | https://github.com/madsmtm/objc2 | upstream madsmtm/objc2 at published commit e282618be4c3
 objc2-app-kit 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-av-foundation 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
 objc2-cloud-kit 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
 objc2-core-data 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
 objc2-core-foundation 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
 objc2-core-graphics 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
 objc2-core-image 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
+objc2-core-media 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
 objc2-core-services 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
 objc2-core-text 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
 objc2-core-video 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 | SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart
@@ -380,8 +384,8 @@ piper 0.2.5 | MIT OR Apache-2.0 | https://github.com/smol-rs/piper | packaged in
 pkg-config 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/pkg-config-rs | packaged in the crate
 png 0.18.1 | MIT OR Apache-2.0 | https://github.com/image-rs/image-png | packaged in the crate
 polling 3.11.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/polling | packaged in the crate
-pollster 0.4.0 | Apache-2.0/MIT | https://github.com/zesterer/pollster | packaged in the crate
-pollster 1.0.1 | Apache-2.0/MIT | https://github.com/zesterer/pollster | packaged in the crate
+pollster 0.4.0 | Apache-2.0 OR MIT | https://github.com/zesterer/pollster | packaged in the crate
+pollster 1.0.1 | Apache-2.0 OR MIT | https://github.com/zesterer/pollster | packaged in the crate
 presser 0.3.1 | MIT OR Apache-2.0 | https://github.com/EmbarkStudios/presser | packaged in the crate
 proc-macro-crate 3.5.0 | MIT OR Apache-2.0 | https://github.com/bkchr/proc-macro-crate | packaged in the crate
 proc-macro2 1.0.107 | MIT OR Apache-2.0 | https://github.com/dtolnay/proc-macro2 | packaged in the crate
@@ -390,12 +394,12 @@ profiling-procmacros 1.0.18 | MIT OR Apache-2.0 | https://github.com/aclysma/pro
 pulp 0.22.3 | MIT | https://github.com/sarah-quinones/pulp/ | packaged in the crate
 pulp-wasm-simd-flag 0.1.1 | MIT | https://github.com/sarah-quinones/pulp/ | upstream sarah-quinones/pulp at published commit 5eb07fd7b68e
 pxfm 0.1.30 | BSD-3-Clause OR Apache-2.0 | https://github.com/awxkee/pxfm | packaged in the crate
-qoi 0.4.1 | MIT/Apache-2.0 | https://github.com/aldanor/qoi-rust | packaged in the crate
-quick-error 2.0.1 | MIT/Apache-2.0 | http://github.com/tailhook/quick-error | packaged in the crate
+qoi 0.4.1 | MIT OR Apache-2.0 | https://github.com/aldanor/qoi-rust | packaged in the crate
+quick-error 2.0.1 | MIT OR Apache-2.0 | http://github.com/tailhook/quick-error | packaged in the crate
 quick-xml 0.41.0 | MIT | https://github.com/tafia/quick-xml | packaged in the crate
 quote 1.0.47 | MIT OR Apache-2.0 | https://github.com/dtolnay/quote | packaged in the crate
 range-alloc 0.1.5 | MIT OR Apache-2.0 | https://github.com/gfx-rs/range-alloc | packaged in the crate
-rangemap 1.8.0 | MIT/Apache-2.0 | https://github.com/jeffparsons/rangemap | packaged in the crate
+rangemap 1.8.0 | MIT OR Apache-2.0 | https://github.com/jeffparsons/rangemap | packaged in the crate
 rav1e 0.8.1 | BSD-2-Clause | https://github.com/xiph/rav1e/ | packaged in the crate
 ravif 0.13.0 | BSD-3-Clause | https://github.com/kornelski/cavif-rs | packaged in the crate
 raw-cpuid 11.6.0 | MIT | https://github.com/gz/rust-cpuid | packaged in the crate
@@ -416,17 +420,17 @@ rmcp 3.5.1 | Apache-2.0 | https://github.com/modelcontextprotocol/rust-sdk/ | up
 rmcp-macros 3.5.1 | Apache-2.0 | https://github.com/modelcontextprotocol/rust-sdk/ | upstream modelcontextprotocol/rust-sdk at published commit 79437f291b2c; reviewed, kept as the crate's own text
 roxmltree 0.20.0 | MIT OR Apache-2.0 | https://github.com/RazrFalcon/roxmltree | packaged in the crate
 rusqlite 0.41.0 | MIT | https://github.com/rusqlite/rusqlite | packaged in the crate
-rustc-demangle 0.1.28 | MIT/Apache-2.0 | https://github.com/rust-lang/rustc-demangle | packaged in the crate
-rustc-hash 1.1.0 | Apache-2.0/MIT | https://github.com/rust-lang-nursery/rustc-hash | packaged in the crate
+rustc-demangle 0.1.28 | MIT OR Apache-2.0 | https://github.com/rust-lang/rustc-demangle | packaged in the crate
+rustc-hash 1.1.0 | Apache-2.0 OR MIT | https://github.com/rust-lang-nursery/rustc-hash | packaged in the crate
 rustc-hash 2.1.3 | Apache-2.0 OR MIT | https://github.com/rust-lang/rustc-hash | packaged in the crate
 rustc_version 0.4.1 | MIT OR Apache-2.0 | https://github.com/djc/rustc-version-rs | packaged in the crate
 rustix 0.38.44 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/rustix | packaged in the crate
 rustix 1.1.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/rustix | packaged in the crate
 rustversion 1.0.23 | MIT OR Apache-2.0 | https://github.com/dtolnay/rustversion | packaged in the crate
-same-file 1.0.6 | Unlicense/MIT | https://github.com/BurntSushi/same-file | packaged in the crate
+same-file 1.0.6 | Unlicense OR MIT | https://github.com/BurntSushi/same-file | packaged in the crate
 schemars 1.2.3 | MIT | https://github.com/GREsau/schemars | packaged in the crate
 schemars_derive 1.2.3 | MIT | https://github.com/GREsau/schemars | packaged in the crate
-scoped-tls 1.0.1 | MIT/Apache-2.0 | https://github.com/alexcrichton/scoped-tls | packaged in the crate
+scoped-tls 1.0.1 | MIT OR Apache-2.0 | https://github.com/alexcrichton/scoped-tls | packaged in the crate
 scopeguard 1.2.0 | MIT OR Apache-2.0 | https://github.com/bluss/scopeguard | packaged in the crate
 sctk-adwaita 0.10.1 | MIT | https://github.com/PolyMeilex/sctk-adwaita | packaged in the crate
 self_cell 1.3.0 | Apache-2.0 OR GPL-2.0-only | https://github.com/Voultapher/self_cell | packaged in the crate
@@ -458,7 +462,7 @@ stable_deref_trait 1.2.1 | MIT OR Apache-2.0 | https://github.com/storyyeller/st
 static_assertions 1.1.0 | MIT OR Apache-2.0 | https://github.com/nvzqz/static-assertions-rs | packaged in the crate
 strict-num 0.1.1 | MIT | https://github.com/RazrFalcon/strict-num | packaged in the crate
 strsim 0.11.1 | MIT | https://github.com/rapidfuzz/strsim-rs | packaged in the crate
-svg_fmt 0.4.5 | MIT/Apache-2.0 | https://github.com/nical/rust_debug | upstream nical/rust_debug at published commit 93f414cd572b
+svg_fmt 0.4.5 | MIT OR Apache-2.0 | https://github.com/nical/rust_debug | upstream nical/rust_debug at published commit 93f414cd572b
 swash 0.2.10 | Apache-2.0 OR MIT | https://github.com/dfrg/swash | packaged in the crate
 symphonia 0.5.5 | MPL-2.0 | https://github.com/pdeljanov/Symphonia | upstream pdeljanov/Symphonia at published commit 6d533f261509; reviewed, kept as the crate's own text
 symphonia-bundle-flac 0.5.5 | MPL-2.0 | https://github.com/pdeljanov/Symphonia | upstream pdeljanov/Symphonia at published commit 6d533f261509; reviewed, kept as the crate's own text
@@ -509,9 +513,9 @@ unicode-segmentation 1.13.3 | MIT OR Apache-2.0 | https://github.com/unicode-rs/
 unicode-width 0.2.2 | MIT OR Apache-2.0 | https://github.com/unicode-rs/unicode-width | packaged in the crate
 uuid 1.28.0 | Apache-2.0 OR MIT | https://github.com/uuid-rs/uuid | packaged in the crate
 v_frame 0.3.9 | BSD-2-Clause | https://github.com/rust-av/v_frame | packaged in the crate
-vcpkg 0.2.15 | MIT/Apache-2.0 | https://github.com/mcgoo/vcpkg-rs | packaged in the crate
-version_check 0.9.5 | MIT/Apache-2.0 | https://github.com/SergioBenitez/version_check | packaged in the crate
-walkdir 2.5.0 | Unlicense/MIT | https://github.com/BurntSushi/walkdir | packaged in the crate
+vcpkg 0.2.15 | MIT OR Apache-2.0 | https://github.com/mcgoo/vcpkg-rs | packaged in the crate
+version_check 0.9.5 | MIT OR Apache-2.0 | https://github.com/SergioBenitez/version_check | packaged in the crate
+walkdir 2.5.0 | Unlicense OR MIT | https://github.com/BurntSushi/walkdir | packaged in the crate
 wayland-backend 0.3.17 | MIT | https://github.com/smithay/wayland-rs | packaged in the crate
 wayland-client 0.31.15 | MIT | https://github.com/smithay/wayland-rs | packaged in the crate
 wayland-csd-frame 0.3.0 | MIT | https://github.com/rust-windowing/wayland-csd-frame | packaged in the crate
@@ -4424,11 +4428,13 @@ Used by:
   dispatch2 0.3.1 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
   objc2 0.6.5 (canonical; SPDX MIT canonical text (reviewed override, elected from 'MIT'); label: Copyright (c) Mads Marquart)
   objc2-app-kit 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
+  objc2-av-foundation 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
   objc2-cloud-kit 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
   objc2-core-data 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
   objc2-core-foundation 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
   objc2-core-graphics 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
   objc2-core-image 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
+  objc2-core-media 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
   objc2-core-services 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
   objc2-core-text 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)
   objc2-core-video 0.3.2 (canonical; SPDX MIT canonical text (reviewed override, elected from 'Zlib OR Apache-2.0 OR MIT'); label: Copyright (c) Mads Marquart)

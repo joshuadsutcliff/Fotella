@@ -55,6 +55,20 @@
   },
   "text_sha256": "340585b843bc251b8559e08ef87ba844c144f77bcf58ff796f7bc78e11d0008f"
  },
+ "objc2-av-foundation 0.3.2": {
+  "crate": "objc2-av-foundation",
+  "version": "0.3.2",
+  "declared_expression": "Zlib OR Apache-2.0 OR MIT",
+  "elect": "MIT",
+  "holder_line": "Copyright (c) Mads Marquart",
+  "reason": "the upstream LICENSE.md is a pointer document that names MIT, Zlib and Apache-2.0 and links elsewhere without carrying any licence text; holder from the pinned workspace metadata authors of madsmtm/objc2 at the crate's published commit (Cargo.toml [workspace.package] authors = Mads Marquart); package metadata states no year",
+  "text_source": {
+   "kind": "spdx-canonical",
+   "file": "MIT.txt",
+   "spdx_commit": "31846481de7ea17d92f2f46fad76abe58b2e9bb0"
+  },
+  "text_sha256": "340585b843bc251b8559e08ef87ba844c144f77bcf58ff796f7bc78e11d0008f"
+ },
  "objc2-cloud-kit 0.3.2": {
   "crate": "objc2-cloud-kit",
   "version": "0.3.2",
@@ -113,6 +127,20 @@
  },
  "objc2-core-image 0.3.2": {
   "crate": "objc2-core-image",
+  "version": "0.3.2",
+  "declared_expression": "Zlib OR Apache-2.0 OR MIT",
+  "elect": "MIT",
+  "holder_line": "Copyright (c) Mads Marquart",
+  "reason": "the upstream LICENSE.md is a pointer document that names MIT, Zlib and Apache-2.0 and links elsewhere without carrying any licence text; holder from the pinned workspace metadata authors of madsmtm/objc2 at the crate's published commit (Cargo.toml [workspace.package] authors = Mads Marquart); package metadata states no year",
+  "text_source": {
+   "kind": "spdx-canonical",
+   "file": "MIT.txt",
+   "spdx_commit": "31846481de7ea17d92f2f46fad76abe58b2e9bb0"
+  },
+  "text_sha256": "340585b843bc251b8559e08ef87ba844c144f77bcf58ff796f7bc78e11d0008f"
+ },
+ "objc2-core-media 0.3.2": {
+  "crate": "objc2-core-media",
   "version": "0.3.2",
   "declared_expression": "Zlib OR Apache-2.0 OR MIT",
   "elect": "MIT",
