@@ -38,7 +38,7 @@ and runs without a network connection. It is a desktop application, not a server
 - **Linux (`x86_64-unknown-linux-gnu`):** `fotella_1.0.1_amd64.deb` and `Fotella-1.0.1-linux-x86_64.AppImage` (unsigned, glibc 2.35 floor, automatic `tiny-skia` CPU renderer fallback on software Vulkan adapters; `ACCEPTANCE: PASS` and `RELEASE-SMOKE: PASS` S01-S12 on `plex` Ubuntu 24.04).
 
 The 1.0 scope is set in the [ratified design and build plan](docs/2026-10-15-Ratified-Design-and-Build-Plan.md).
-Remaining post-1.0 work is unified under **Planned for 1.0.1** in [docs/TODO.md](docs/TODO.md) and the
+Remaining work is listed under **Still planned** below and in [docs/TODO.md](docs/TODO.md) and the
 [release ledger](docs/releases/1.0-release-ledger.md).
 
 ## Screenshots
@@ -76,29 +76,43 @@ each feature.
 | Appearance | First-run Setup Wizard, Follow system, Classic Light, Dark, Pro grey, and OLED Black themes, Reduce Motion, `theme.toml` colour overlay, and File Types filter settings. |
 | Compute | Settings offers Automatic, CPU, and GPU choice with a per-node compute report. Preview, edit, and thumbnail nodes run on the CPU in 1.0.0 (`fotella-gpu` kernels off in preview; display colour management LUT unarmed / sRGB fallback). |
 
-## Planned for 1.0.1
+## What shipped in 1.0.1
 
-All unbuilt capabilities are unified under **Planned for 1.0.1**:
+Verified against the build tree `35142ac`. "Library" means the code exists and is tested; "in the app" means a user can reach it in the installers.
 
-1. **Video playback:** Full video decoder, playback, audio, trim, transcoding, and frame extraction in `fotella-video`, plus paired QuickTime `.MOV` motion playback and frame-stream presentation for iOS Live Photos.
-2. **Face recognition and People:** Local face detection (YuNet) and embedding/clustering (AuraFace-v1) feeding the People collection (`fotella-faces`), gated on the signed face-corpus consent and rights record.
-3. **Maps and Places:** GPS EXIF coordinate indexing and interactive map and place browsing (`fotella-geo`).
-4. **Cloud drives:** Cloud-drive folder and sync integration (`fotella-cloud`).
-5. **Direct camera and phone connections (PTP and MTP):** Direct USB import from cameras, iPhones, and Android phones alongside mounted DCIM volumes.
-6. **Colour-managed display output and RAW pipeline upgrades:** Arming the compositor observation lookup table (`COMPOSITOR_OBSERVATIONS`) and per-monitor ICC display probing on macOS, Windows, and Linux; full colour-managed RAW decode; pixel-scaled RAW memory reservations; and GPU preview kernel activation (`fotella-gpu`).
-7. **HEIC support and iOS Live Photo pairing:** Native HEIC/HEIF still decode (once the LGPL `libheif` licence gate is settled) and content-identifier UUID pairing with `.MOV` clips.
-8. **MCP server and local API layer for agentic interface support:** Wiring `fotella-agent` and `fotella-ai-core` into `fotella-app` and `fotella-ui` to expose a local MCP server and structured local API (with a user-reviewed proposal queue) so AI agents can search, inspect, tag, organize, and non-destructively edit the photo library.
-9. **Code signing, packaging, and platform parity polish:** Apple Developer ID signing and notarisation, Windows Authenticode signing, Linux Flatpak and floor-distro (Ubuntu 22.04) packaging, Windows Recycle Bin (`Delete to Trash`) parity, and Windows MSI `AllowSameVersionUpgrades`.
+**Windows freeze, CPU and RAM fixes (in the app):** folder-cached sidecar conflict checking in the gallery filter, an instant cached startup projection before the window opens, single-instance `FOCUS` handoff with stuck-owner recovery, persistent decode worker reuse with 100 ms idle polling, batched post-scan SQLite transactions, and asynchronous folder pickers.
+
+**Features:**
+
+1. **Video and Live Photo motion:** `fotella-video` (audio through `symphonia`, transport, trim, Live Photo motion) is library code with tests. The People, Places and video controls in the app stay disabled.
+2. **HEIC/HEIF:** native container parsing and still decode are wired into the image decoder (`crates/fotella-image/src/heif.rs`).
+3. **Faces:** `fotella-faces` (YuNet and AuraFace-v1, SHA-256-pinned, opt-in model download) is library code. The People view is not wired; the app shows "No face recognition yet".
+4. **Places:** `fotella-geo` (clustering, bounding-box filter, gazetteer) is library code. The Places view is not wired; the app shows "No places yet".
+5. **Cloud drives:** `fotella-cloud` discovers drive roots and classifies placeholder files. Thumbnail generation refuses cloud placeholders instead of forcing a download. There is no cloud sync UI.
+6. **Direct PTP and MTP:** devices that the OS exposes as mounted PTP/MTP directories (for example GVFS) are discovered and imported through the DCIM path. Fotella has no native USB protocol stack.
+7. **Per-monitor ICC:** real on Windows (`GetICMProfileW`) and macOS (ColorSync). On Linux, Fotella reads ICC profile directories (`~/.local/share/icc`, `~/.color/icc`, `/var/lib/colord/icc`, `/usr/share/color/icc`) or the file named by `FOTELLA_LINUX_ICC_PROFILE`. It does not read X11 `_ICC_PROFILE` and does not talk to the colord service. `COMPOSITOR_OBSERVATIONS` stays unarmed, so display output still uses the sRGB fallback.
+8. **MCP agent (preview, not in the installers):** `fotella-agent` is a standalone stdio MCP server binary in the source tree. The installers do not include it. The in-app proposal review queue exists as library and UI-state code but no screen reaches it. `fotella --mcp-tools` prints the tool list.
+9. **Windows Recycle Bin and upgrades:** on Windows, Delete stages a durable Undo Delete copy and also sends a copy to the Recycle Bin (`SHFileOperationW`); the release smoke does not exercise this path. The MSI sets `AllowSameVersionUpgrades="yes"`.
+
+Also in 1.0.1: pixel-scaled RAW reservation (`decode_reservation_pixel_scaled`) exists but no caller uses it, so RAW admission still uses the flat per-format floors. GPU preview kernels stay off.
+
+## Still planned
+
+- Wire the People, Places, Cloud drives and video playback views into the app.
+- Ship `fotella-agent` in the installers and reach the proposal review queue from the UI.
+- Linux ICC through the colord service or X11 `_ICC_PROFILE`; arm `COMPOSITOR_OBSERVATIONS`.
+- Use pixel-scaled RAW reservations; activate GPU preview kernels.
+- Apple Developer ID signing and notarisation, Windows Authenticode signing, Linux Flatpak and Ubuntu 22.04 packaging.
 
 See [docs/features.md](docs/features.md) and [docs/wiki/Roadmap.md](docs/wiki/Roadmap.md) for details.
 
-## Known limitations in v1.0.0
+## Known limitations in v1.0.1
 
 1. **Auto Color near-neutral subjects:** Auto Color can leave a visible colour cast on some near-neutral subjects, for example shaded snow or paper under mixed light. It was not checked against a calibrated grey card for 1.0. On Picasa parity checks `band_chroma` (`b04`, `b06`, `b08`), Fotella v6 matches Picasa's own sub-0.5 chroma ratio ceiling.
-2. **Flat RAW memory reservation floors:** RAW decode reserves a flat per-format ceiling (RW2 561 MiB / ~4.4 GiB RAM floor, CR3 531 MiB / ~4.15 GiB, ARW 407 MiB / ~3.2 GiB), conservatively refusing small-body files on low memory budgets. Pixel-scaled reservations are planned for 1.0.1.
+2. **Flat RAW memory reservation floors:** RAW decode reserves a flat per-format ceiling (RW2 561 MiB / ~4.4 GiB RAM floor, CR3 531 MiB / ~4.15 GiB, ARW 407 MiB / ~3.2 GiB), conservatively refusing small-body files on low memory budgets. A pixel-scaled reservation function exists in the source but is not used yet.
 3. **CPU preview and sRGB display fallback:** Preview nodes run on the CPU (`fotella-gpu` WGSL kernels disabled in preview pending GPU memory accounting) and display output uses the sRGB fallback (`COMPOSITOR_OBSERVATIONS` unarmed).
 4. **System printer spooling:** CUPS and GDI spooling are verified against hold/virtual queues and PDF output, not physical printer hardware.
-5. **Delete to system Trash:** Supported with durable journaled Undo Delete on macOS and Linux (home Trash); Windows refuses Delete without unlinking in 1.0.0.
+5. **Delete to system Trash:** Supported with durable journaled Undo Delete on macOS and Linux (home Trash). On Windows, Delete stages the Undo Delete copy and sends a copy to the Recycle Bin; the release smoke does not exercise that path.
 6. **Linux glibc 2.35 floor stderr line:** The `.deb` and `.AppImage` built on Ubuntu 24.04 carry weak `GLIBC_2.39` `pidfd` symbols that print a harmless stderr line on glibc 2.35 (Ubuntu 22.04) hosts.
 
 ## Build from source
@@ -146,7 +160,7 @@ All three desktop platforms pass Round 5 (`ad8216e`) acceptance and smoke gates 
 |---|---|
 | macOS | `Fotella-1.0.1-macos-arm64.dmg` (`ACCEPTANCE: PASS`, `RELEASE-SMOKE: PASS` S01-S12 on `sigmamini`). Ad-hoc signed (`codesign -s -`), unnotarised. Delete to system Trash with durable Undo Delete works. |
 | Linux | `fotella_1.0.1_amd64.deb` and `Fotella-1.0.1-linux-x86_64.AppImage` (`ACCEPTANCE: PASS`, `RELEASE-SMOKE: PASS` S01-S12 on `plex` Ubuntu 24.04). Unsigned, glibc 2.35 floor, automatic `tiny-skia` CPU fallback on software Vulkan adapters. Delete to home Trash with durable Undo Delete works. |
-| Windows | `Fotella-1.0.1-windows-x86_64.msi` (`ACCEPTANCE: PASS` including clippy, `RELEASE-SMOKE: PASS` S01-S12 on `sigmagamehostvm`). Unsigned (`NotSigned`), per-user install, `AllowSameVersionUpgrades="yes"`, statically linked MSVC C runtime (no `VCRUNTIME140.dll`). Delete to Recycle Bin with durable Undo Delete staging works. |
+| Windows | `Fotella-1.0.1-windows-x86_64.msi` (`ACCEPTANCE: PASS` including clippy, `RELEASE-SMOKE: PASS` S01-S12 on `sigmagamehostvm`). Unsigned (`NotSigned`), per-user install, `AllowSameVersionUpgrades="yes"`, statically linked MSVC C runtime (no `VCRUNTIME140.dll`). Delete stages a durable Undo Delete copy and sends a copy to the Recycle Bin (implemented; not exercised by the release smoke). |
 
 Hosted CI is defined in `.github/workflows/ci.yml` and runs when triggered manually. The Round 5 LAN runs and
 [docs/decisions/2026-11-01-lan-verification-of-record.md](docs/decisions/2026-11-01-lan-verification-of-record.md) are the
@@ -158,11 +172,11 @@ verification of record.
   overrides are stored in `.fotella.ini` in the photo's folder. Editing does not rewrite the original file
   (test: `crates/fotella-app/src/edits.rs:1053`).
 - **File operations are explicit.** The only commands that move or remove an original are the ones you run: Delete
-  (system Trash with durable Undo on macOS and Linux; refused without unlinking on Windows), Cut and Paste (a move),
+  (system Trash with durable Undo on macOS and Linux; Recycle Bin copy plus Undo staging on Windows), Cut and Paste (a move),
   Move to New Folder, Inline/Batch Rename, and Import with its optional erase after a verified copy.
 - **Offline-first.** `crates/fotella-app` and `crates/fotella-ui` link no HTTP or socket clients; E-Mail handoff
   delegates to the local mail client (`Mail.app` on macOS, `xdg-email` on Linux) or Explorer on Windows. Menu items
-  for cloud drives and web upload are disabled until 1.0.1. See [SECURITY.md](SECURITY.md).
+  for cloud drives and web upload are still disabled in 1.0.1. See [SECURITY.md](SECURITY.md).
 - **Untrusted RAW files are contained.** The RAW decoder is a separate process bounded by a timeout and a memory
   ceiling, so a bad file cannot take the application down.
 
