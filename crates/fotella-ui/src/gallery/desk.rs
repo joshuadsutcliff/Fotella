@@ -779,6 +779,26 @@ pub(super) mod freedesktop {
     }
 }
 
+/// `path` as the shell expects it: backslashes and no verbatim prefix,
+/// which Explorer and `ILCreateFromPathW` reject.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn shell_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let text = match text.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned(),
+    };
+    text.replace('/', "\\")
+}
+
+/// The `explorer.exe` argument that selects `path`: `/select,"<path>"`,
+/// with backslashes and no verbatim prefix, which Explorer rejects.
+/// Pass it with `raw_arg`, never `arg`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn explorer_select_arg(path: &Path) -> String {
+    format!("/select,\"{}\"", shell_path(path))
+}
+
 /// Reveal, Open, and Recycle Bin Trash staging through the Windows shell.
 /// Never `cmd.exe /c start`, which reads shell metacharacters in file names.
 #[cfg(windows)]
@@ -835,13 +855,66 @@ mod windows {
         super::freedesktop::trash(path, state_home, now)
     }
 
-    /// Explorer with the file selected. Explorer's exit code is not a
-    /// result (it exits 1 on success), so only a failure to start counts.
+    /// Explorer with the file selected, through the shell API
+    /// `SHOpenFolderAndSelectItems`. `explorer /select,` opened the right
+    /// folder on Windows Server 2022 but did not select the file, so it is
+    /// only the fallback when the shell call fails.
     pub fn reveal(path: &Path) -> Result<(), String> {
-        let mut arg = std::ffi::OsString::from("/select,");
-        arg.push(path.as_os_str());
+        match shell_select(path) {
+            Ok(()) => Ok(()),
+            Err(why) => {
+                eprintln!("SHOpenFolderAndSelectItems failed for {}: {why}", path.display());
+                explorer_select(path)
+            }
+        }
+    }
+
+    fn shell_select(path: &Path) -> Result<(), String> {
+        use windows_sys::Win32::Foundation::RPC_E_CHANGED_MODE;
+        use windows_sys::Win32::System::Com::{
+            CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+        };
+        use windows_sys::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
+
+        let file = wide(super::shell_path(path).as_ref());
+        // SAFETY: `file` is a NUL-terminated UTF-16 buffer that outlives the
+        // calls; the PIDL is freed once with ILFree; CoUninitialize runs only
+        // after a successful CoInitializeEx (S_OK or S_FALSE).
+        unsafe {
+            let hr = CoInitializeEx(
+                std::ptr::null(),
+                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+            );
+            if hr < 0 && hr != RPC_E_CHANGED_MODE {
+                return Err(format!("CoInitializeEx HRESULT 0x{:08X}", hr as u32));
+            }
+            let pidl = ILCreateFromPathW(file.as_ptr());
+            let result = if pidl.is_null() {
+                Err("ILCreateFromPathW returned null".to_owned())
+            } else {
+                let hr = SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0);
+                ILFree(pidl);
+                if hr < 0 {
+                    Err(format!("HRESULT 0x{:08X}", hr as u32))
+                } else {
+                    Ok(())
+                }
+            };
+            if hr >= 0 {
+                CoUninitialize();
+            }
+            result
+        }
+    }
+
+    /// `explorer.exe /select,`. Explorer's exit code is not a result (it
+    /// exits 1 on success), so only a failure to start counts.
+    fn explorer_select(path: &Path) -> Result<(), String> {
+        use std::os::windows::process::CommandExt;
+        // raw_arg: Rust's own quoting would wrap the whole `/select,...`
+        // argument in quotes, and Explorer then opens Documents instead.
         std::process::Command::new("explorer.exe")
-            .arg(arg)
+            .raw_arg(super::explorer_select_arg(path))
             .spawn()
             .map(|_| ())
             .map_err(|e| format!("explorer.exe did not start: {e}"))
@@ -1390,5 +1463,17 @@ pub(super) mod tests {
         assert_eq!(std::fs::read(&from).unwrap(), b"trashed photo bytes");
         assert_eq!(std::fs::read(&to).unwrap(), b"new destination bytes");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn explorer_select_arg_quotes_spaces_and_strips_the_verbatim_prefix() {
+        let plain = explorer_select_arg(Path::new(r"C:\Users\Jo Bloggs\Pictures\a b.jpg"));
+        assert_eq!(plain, r#"/select,"C:\Users\Jo Bloggs\Pictures\a b.jpg""#);
+        let verbatim = explorer_select_arg(Path::new(r"\\?\C:\My Photos\x.jpg"));
+        assert_eq!(verbatim, r#"/select,"C:\My Photos\x.jpg""#);
+        let unc = explorer_select_arg(Path::new(r"\\?\UNC\nas\share\x y.jpg"));
+        assert_eq!(unc, r#"/select,"\\nas\share\x y.jpg""#);
+        let fwd = explorer_select_arg(Path::new("C:/My Photos/x.jpg"));
+        assert_eq!(fwd, r#"/select,"C:\My Photos\x.jpg""#);
     }
 }

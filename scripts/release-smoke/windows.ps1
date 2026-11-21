@@ -27,6 +27,7 @@ $script:W_Implemented = @{
     "S04" = "IMPLEMENTED"; "S05" = "IMPLEMENTED (smoke needs desktop)"; "S06" = "IMPLEMENTED (smoke needs desktop)"
     "S07a" = "IMPLEMENTED (needs desktop)"; "S07b" = "IMPLEMENTED (automated SendInput; needs desktop)"; "S08" = "IMPLEMENTED (needs desktop)"
     "S09" = "IMPLEMENTED"; "S10" = "IMPLEMENTED"; "S11" = "IMPLEMENTED"; "S12" = "IMPLEMENTED"
+    "S13" = "IMPLEMENTED"; "S14" = "IMPLEMENTED"; "S15" = "IMPLEMENTED"; "S16" = "IMPLEMENTED (optional -PreviousMsi)"
 }
 
 $script:W_Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -51,8 +52,23 @@ $script:W_Names = @{}
 $script:W_Results = New-Object System.Collections.ArrayList
 $script:W_Evidence = @{}
 $script:W_Recorded = @{}
-$script:W_Version = "fotella 1.0.1"
+# The expected `fotella --version` line: SMOKE_EXPECTED_VERSION when set, else
+# [workspace.package] version from the repo's Cargo.toml (never hardcoded).
+function W-WorkspaceVersion {
+    $toml = Join-Path $script:W_Repo "Cargo.toml"
+    if (-not (Test-Path -LiteralPath $toml)) { return "" }
+    $inPkg = $false
+    foreach ($line in [System.IO.File]::ReadAllLines($toml)) {
+        $t = $line.Trim()
+        if ($t.StartsWith("[")) { $inPkg = ($t -eq "[workspace.package]"); continue }
+        if ($inPkg -and $t -match '^version\s*=\s*"([^"]+)"') { return $Matches[1] }
+    }
+    return ""
+}
+$script:W_Version = if ($env:SMOKE_EXPECTED_VERSION) { "fotella $env:SMOKE_EXPECTED_VERSION" } else { "fotella $(W-WorkspaceVersion)" }
 $script:W_RunsLog = ""
+$script:W_PanicPath = ""
+$script:W_PanicStart = -1
 
 function W-Now { return [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
 
@@ -1376,6 +1392,132 @@ function W-S12 {
     }
 }
 
+# ---------------------------------------------------------------------------
+# S13 to S16: post-S12 additions (desktop shortcut release). They run after S10 has
+# uninstalled, so S14 and S16 install and uninstall on their own and leave the host clean.
+# ---------------------------------------------------------------------------
+function W-MsiProp([string]$MsiPath, [string]$Name) {
+    try {
+        $i = New-Object -ComObject WindowsInstaller.Installer
+        $db = $i.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $i, @($MsiPath, 0))
+        $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @("SELECT ``Value`` FROM ``Property`` WHERE ``Property``='" + $Name + "'"))
+        $null = $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null)
+        $rec = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
+        if ($null -eq $rec) { return "" }
+        return [string]$rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, @(1))
+    } catch { return "" }
+}
+
+function W-ShortcutTarget([string]$Lnk) {
+    if (-not (Test-Path -LiteralPath $Lnk)) { return "" }
+    $sh = New-Object -ComObject WScript.Shell
+    return [string]$sh.CreateShortcut($Lnk).TargetPath
+}
+
+# S13 msi-table-guard: the MSI has no Binary and no CustomAction table.
+function W-S13 {
+    $t0 = W-Now
+    if (-not $script:W_Msi -or -not (Test-Path -LiteralPath $script:W_Msi)) { W-Rec FAIL S13 $t0 "precondition missing: MSI artifact"; return }
+    $tables = @()
+    $i = New-Object -ComObject WindowsInstaller.Installer
+    $db = $i.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $i, @($script:W_Msi, 0))
+    $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @('SELECT `Name` FROM `_Tables`'))
+    $null = $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null)
+    while ($true) {
+        $rec = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
+        if ($null -eq $rec) { break }
+        $tables += [string]$rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, @(1))
+    }
+    W-Ev S13 table_count $tables.Count
+    W-Ev S13 tables ($tables -join ",")
+    $bad = @($tables | Where-Object { $_ -eq "Binary" -or $_ -eq "CustomAction" })
+    if ($tables.Count -lt 1) { W-Rec FAIL S13 $t0 "no tables read from the MSI"; return }
+    if ($bad.Count -eq 0) { W-Rec PASS S13 $t0 ("no Binary or CustomAction table among " + $tables.Count + " tables") }
+    else { W-Rec FAIL S13 $t0 ("forbidden table present: " + ($bad -join ",")) }
+}
+
+# S14 shortcuts: install, check Start Menu and Desktop .lnk targets, uninstall.
+function W-S14 {
+    $t0 = W-Now
+    $bin = Join-Path $env:LOCALAPPDATA "Programs\Fotella\fotella.exe"
+    $sm = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Fotella\Fotella.lnk"
+    $dk = Join-Path ([Environment]::GetFolderPath("Desktop")) "Fotella.lnk"
+    if (Test-Path -LiteralPath $bin) { W-Rec FAIL S14 $t0 "host is not clean: fotella.exe present before the S14 install"; return }
+    $r = W-Msi 900 "S14-install.log" @("/i", (W-Q $script:W_Msi))
+    W-Ev S14 install_exit_code $r.Code
+    $smT = W-ShortcutTarget $sm
+    $dkT = W-ShortcutTarget $dk
+    W-Ev S14 start_menu_lnk $sm
+    W-Ev S14 start_menu_target $smT
+    W-Ev S14 desktop_lnk $dk
+    W-Ev S14 desktop_target $dkT
+    $smOk = ($smT -ne "") -and ($smT -ieq $bin)
+    $dkOk = ($dkT -ne "") -and ($dkT -ieq $bin)
+    $u = W-Msi 600 "S14-uninstall.log" @("/x", (W-Q $script:W_Msi))
+    W-Ev S14 uninstall_exit_code $u.Code
+    $gone = -not (Test-Path -LiteralPath $dk) -and -not (Test-Path -LiteralPath $sm)
+    W-Ev S14 shortcuts_removed_on_uninstall $gone
+    if ($r.Code -eq 0 -and $smOk -and $dkOk -and $u.Code -eq 0 -and $gone) { W-Rec PASS S14 $t0 "Start Menu and Desktop .lnk target $bin, removed on uninstall" }
+    else { W-Rec FAIL S14 $t0 ("install=" + $r.Code + " startmenu=" + $smOk + " desktop=" + $dkOk + " uninstall=" + $u.Code + " removed=" + $gone) }
+}
+
+# S15 panic-guard: the real-profile fotella-panic.log is absent or did not grow during the run.
+function W-S15 {
+    $t0 = W-Now
+    $now = -1
+    if (Test-Path -LiteralPath $script:W_PanicPath) { $now = (Get-Item -LiteralPath $script:W_PanicPath).Length }
+    W-Ev S15 panic_log $script:W_PanicPath
+    W-Ev S15 bytes_at_start $script:W_PanicStart
+    W-Ev S15 bytes_now $now
+    if ($now -eq -1) { W-Rec PASS S15 $t0 "fotella-panic.log does not exist"; return }
+    if ($script:W_PanicStart -ge 0 -and $now -le $script:W_PanicStart) { W-Rec PASS S15 $t0 ("fotella-panic.log did not grow (" + $now + "B)"); return }
+    W-Rec FAIL S15 $t0 ("fotella-panic.log grew or appeared: start=" + $script:W_PanicStart + "B now=" + $now + "B")
+}
+
+# S16 upgrade-path: optional SMOKE_PREVIOUS_MSI. Previous MSI first, then the new MSI.
+function W-S16 {
+    $t0 = W-Now
+    $prev = $env:SMOKE_PREVIOUS_MSI
+    if (-not $prev) { W-Rec PASS S16 $t0 "not requested: -PreviousMsi not given"; return }
+    if (-not (Test-Path -LiteralPath $prev)) { W-Rec FAIL S16 $t0 ("previous MSI not found: " + $prev); return }
+    $bin = Join-Path $env:LOCALAPPDATA "Programs\Fotella\fotella.exe"
+    if (Test-Path -LiteralPath $bin) { W-Rec FAIL S16 $t0 "host is not clean: fotella.exe present before the S16 install"; return }
+    $newVer = W-MsiProp $script:W_Msi "ProductVersion"
+    $newPc = W-MsiProp $script:W_Msi "ProductCode"
+    $prevVer = W-MsiProp $prev "ProductVersion"
+    W-Ev S16 previous_version $prevVer
+    W-Ev S16 new_version $newVer
+    $r1 = W-Msi 900 "S16-install-previous.log" @("/i", (W-Q $prev))
+    W-Ev S16 previous_install_exit $r1.Code
+    $r2 = W-Msi 900 "S16-install-new.log" @("/i", (W-Q $script:W_Msi))
+    W-Ev S16 new_install_exit $r2.Code
+    $count = 0
+    $roots = @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall")
+    foreach ($rt in $roots) {
+        if (-not (Test-Path -LiteralPath $rt)) { continue }
+        foreach ($k in (Get-ChildItem -LiteralPath $rt -ErrorAction SilentlyContinue)) {
+            $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
+            if ($p -and ([string]$p.DisplayName) -eq "Fotella") { $count++ }
+        }
+    }
+    W-Ev S16 fotella_arp_entries $count
+    $arp = W-FindArp $newPc
+    $arpVer = if ($arp) { $arp.DisplayVersion } else { "" }
+    W-Ev S16 arp_display_version $arpVer
+    $vl = Join-Path $script:W_Out "s16-version.log"
+    $exeVer = ""
+    if (Test-Path -LiteralPath $script:W_Bin) {
+        $null = W-App 60 $vl @("--version")
+        $exeVer = (W-Read ($vl + ".stdout")).Trim()
+    }
+    W-Ev S16 exe_version_output $exeVer
+    $u = W-Msi 600 "S16-uninstall.log" @("/x", (W-Q $script:W_Msi))
+    W-Ev S16 uninstall_exit_code $u.Code
+    $ok = ($r1.Code -eq 0) -and ($r2.Code -eq 0) -and ($count -eq 1) -and ($newVer -ne "") -and ($arpVer -eq $newVer) -and ($exeVer -match [regex]::Escape($newVer)) -and ($u.Code -eq 0)
+    if ($ok) { W-Rec PASS S16 $t0 ("upgrade " + $prevVer + " to " + $newVer + ", one ARP entry, exe reports " + $exeVer) }
+    else { W-Rec FAIL S16 $t0 ("prev=" + $r1.Code + " new=" + $r2.Code + " arp-entries=" + $count + " arp-ver=" + $arpVer + " want=" + $newVer + " exe=" + $exeVer + " uninstall=" + $u.Code) }
+}
+
 # Get-ReleaseSmokeLegImplemented: the check IDs this leg implements. Pure: no side
 # effects, so the wrapper may call it for -List. Keep in step with W_Implemented.
 function Get-ReleaseSmokeLegImplemented {
@@ -1402,6 +1544,9 @@ function Invoke-ReleaseSmokeLeg {
     New-Item -ItemType Directory -Force -Path (Join-Path $script:W_Home "Pictures") | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $script:W_Home "AppData\Local") | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $script:W_Home "AppData\Roaming") | Out-Null
+    $script:W_PanicPath = Join-Path $env:LOCALAPPDATA "Fotella\Logs\fotella-panic.log"
+    $script:W_PanicStart = -1
+    if (Test-Path -LiteralPath $script:W_PanicPath) { $script:W_PanicStart = (Get-Item -LiteralPath $script:W_PanicPath).Length }
     W-Append $script:W_RunsLog "app runs (utc, rc, exe, args):"
     W-MakePngs (Join-Path $script:W_Home "Pictures")
     foreach ($c in $Checks) {

@@ -119,7 +119,7 @@ pub fn decode_file_governed(
     let file_bytes = std::fs::metadata(path)
         .map_err(|e| ImageError::io(path, e))?
         .len();
-    let (width, height, native) = if matches!(ext.as_str(), "heic" | "heif") {
+    let (width, height, native) = if matches!(ext.as_str(), "heic" | "heif" | "hif") {
         let bytes = std::fs::read(path).map_err(|e| ImageError::io(path, e))?;
         let header = crate::heif::parse_heif_header(&bytes, path)?;
         (header.width, header.height, 4u64)

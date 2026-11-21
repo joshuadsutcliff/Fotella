@@ -67,6 +67,17 @@ pub enum ImageError {
         reason: String,
     },
 
+    /// The file is HEIC / HEIF but no real decoder is available on this
+    /// platform or the platform decoder lacks the codec. Carries a hint the UI
+    /// can show the user. No pixels are invented.
+    #[error("{path}: HEIC/HEIF cannot be decoded here: {hint}")]
+    HeifDecoderUnavailable {
+        /// Path of the file.
+        path: PathBuf,
+        /// What the user can do about it.
+        hint: String,
+    },
+
     /// The shared memory governor refused the decode before it allocated.
     #[error("decoding {path}: {source}")]
     Memory {

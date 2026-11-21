@@ -18,7 +18,9 @@ param(
     [string]$Artifact = "",
     [string]$ExpectedSha256 = "",
     [string]$RawCorpus = "",
-    [string]$OutDir = ""
+    [string]$OutDir = "",
+    [string]$PreviousMsi = "",
+    [string]$HeicSample = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -37,7 +39,11 @@ $Checks = @(
     @{ Id = "S09";  Name = "upgrade-and-failed-replacement" },
     @{ Id = "S10";  Name = "uninstall-data-retention" },
     @{ Id = "S11";  Name = "panic-log-clean" },
-    @{ Id = "S12";  Name = "attestation-bundle" }
+    @{ Id = "S12";  Name = "attestation-bundle" },
+    @{ Id = "S13";  Name = "msi-table-guard" },
+    @{ Id = "S14";  Name = "shortcuts" },
+    @{ Id = "S15";  Name = "panic-guard" },
+    @{ Id = "S16";  Name = "upgrade-path" }
 )
 
 $script:RequiredFail = $false
@@ -89,6 +95,8 @@ $env:SMOKE_OS = "windows"
 $env:SMOKE_ARTIFACT = $Artifact
 $env:SMOKE_EXPECTED_SHA256 = $ExpectedSha256
 $env:SMOKE_RAW_CORPUS = $RawCorpus
+$env:SMOKE_PREVIOUS_MSI = $PreviousMsi
+$env:SMOKE_HEIC_SAMPLE = $HeicSample
 if ([string]::IsNullOrEmpty($OutDir)) { $OutDir = Join-Path $root "target\release-smoke\windows" }
 $env:SMOKE_OUT_DIR = $OutDir
 

@@ -283,7 +283,7 @@ l_s02() {
     # control fields.
     l_log S02 "DEBIAN/control:"
     /bin/cat "$l_tree/DEBIAN/control" >> "$l_out/S02.log" 2>&1
-    for kv in "Package: fotella" "Version: 1.0.1" "Architecture: amd64"; do
+    for kv in "Package: fotella" "Version: 1.0.2" "Architecture: amd64"; do
         /usr/bin/grep -qx "$kv" "$l_tree/DEBIAN/control" || { ok=0; fails="$fails control:'$kv'"; }
     done
     maint="$(/usr/bin/sed -n 's/^Maintainer: //p' "$l_tree/DEBIAN/control")"
@@ -588,7 +588,7 @@ EOF_DEPS
     l_ev S04 host_depends_checked "count=$ndep: ${checked:-none}"
     l_ev S04 host_depends "$dep"
     l_ev S04 host_depends_missing "${missing:-none}"
-    if [ "$rc" -eq 0 ] && [ "$st" = "install ok installed 1.0.1" ] && [ -x "$l_bin" ] && [ -x "$l_worker" ] \
+    if [ "$rc" -eq 0 ] && [ "$st" = "install ok installed 1.0.2" ] && [ -x "$l_bin" ] && [ -x "$l_worker" ] \
             && [ -L "$l_root/usr/bin/fotella" ] && [ "$ndep" -gt 0 ] && [ -z "$missing" ]; then
         l_rec PASS S04 "$t0" "dpkg install into user-owned root ($l_root), no non-interactive sudo on plex, system install owed; dpkg exit 0, status '$st', host satisfies Depends"
     else
@@ -677,7 +677,7 @@ l_s04_appimage() {
         rc=$?
         ver="$(/bin/cat "$l_out/s04-fuse-probe.out")"
         l_ev S04 fuse_probe "rc=$rc out='$ver'"
-        [ "$rc" -eq 0 ] && [ "$ver" = "fotella 1.0.1" ] || l_aimode="extract-and-run"
+        [ "$rc" -eq 0 ] && [ "$ver" = "fotella 1.0.2" ] || l_aimode="extract-and-run"
     fi
     l_ev S04 run_mode "$l_aimode"
     if [ "$ok" -eq 1 ]; then
@@ -840,7 +840,7 @@ l_s05() {
     rc=$?
     ver="$(/bin/cat "$l_out/s05-version.out")"
     l_ev S05 version_stdout "$ver"
-    { [ "$rc" -eq 0 ] && [ "$ver" = "fotella 1.0.1" ]; } || { ok=0; fails="$fails version(rc=$rc,'$ver')"; }
+    { [ "$rc" -eq 0 ] && [ "$ver" = "fotella 1.0.2" ]; } || { ok=0; fails="$fails version(rc=$rc,'$ver')"; }
     l_run 120 "$l_out/s05-caps.out" "$l_launch" --print-capabilities --log-file "$l_out/caps.log"
     rc=$?
     line="$(/usr/bin/grep '^RAW worker: ' "$l_out/caps.log" 2>/dev/null | /usr/bin/head -1)"
@@ -1217,7 +1217,7 @@ l_s09() {
     l_digest "$l_home" "$l_out/s09-user-mid.tsv"
     st="$(l_status)"
     l_ev S09 status_after_reinstall "$st"
-    { [ "$rc" -eq 0 ] && [ "$ver" = "fotella 1.0.1" ] && [ "$st" = "install ok installed 1.0.1" ] \
+    { [ "$rc" -eq 0 ] && [ "$ver" = "fotella 1.0.2" ] && [ "$st" = "install ok installed 1.0.2" ] \
         && [ "$(l_sha "$l_bin")" = "$binpre" ]; } || { ok=0; fails="$fails in-place(rc=$rc,'$ver','$st')"; }
     /usr/bin/cmp -s "$l_out/s09-user-pre.tsv" "$l_out/s09-user-mid.tsv" || { ok=0; fails="$fails user-data-changed-in-place"; }
     l_ev S09 major_upgrade_exercised "${SMOKE_UPGRADE_ARTIFACT:+set but not used: }false (no higher-version deb; same-version reinstall used)"
@@ -1237,7 +1237,7 @@ l_s09() {
     ver="$(/bin/cat "$l_out/s09-version2.out")"
     l_digest "$l_home" "$l_out/s09-user-post.tsv"
     if [ "$f1" -ne 0 ] && [ "$binpost" = "$binpre" ] && [ "$wrkpost" = "$wrkpre" ] \
-            && [ "$st" = "install ok installed 1.0.1" ] && [ "$ver" = "fotella 1.0.1" ]; then
+            && [ "$st" = "install ok installed 1.0.2" ] && [ "$ver" = "fotella 1.0.2" ]; then
         l_ev S09 failed_replacement_rollback_ok true
     else
         l_ev S09 failed_replacement_rollback_ok false
@@ -1411,7 +1411,7 @@ run_leg() {
     if [ "$SMOKE_OS" = "linux-appimage" ]; then
         # The app runs through the AppImage; the worker for direct S06 runs is
         # the one in the S02 extracted AppDir.
-        l_appimage="$l_root/opt/fotella/Fotella-1.0.1-linux-x86_64.AppImage"
+        l_appimage="$l_root/opt/fotella/Fotella-1.0.2-linux-x86_64.AppImage"
         l_bin="$l_appimage"
         l_launch="$l_appimage"
         l_worker="$l_out/s02-scratch/squashfs-root/usr/bin/fotella-raw-worker"

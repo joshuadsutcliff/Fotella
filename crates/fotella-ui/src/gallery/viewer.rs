@@ -106,7 +106,7 @@ impl Viewer {
                 self.image = Some(
                     result
                         .map(to_thumb)
-                        .map_err(|e| format!("Cannot show {name}: {e}")),
+                        .map_err(|e| super::decoder_notice::shown_error(&format!("Cannot show {name}: {e}"))),
                 );
             }
         }

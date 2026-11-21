@@ -267,6 +267,9 @@ fn run_watch_worker(
         }
     };
     let mut watched: BTreeSet<RootId> = BTreeSet::new();
+    // Roots already announced as offline: a re-armed watch reports a missing
+    // root again, and that must not repeat the banner.
+    let mut offline: BTreeSet<RootId> = BTreeSet::new();
     loop {
         let mut batch = Vec::new();
         loop {
@@ -285,6 +288,12 @@ fn run_watch_worker(
                     }
                     match app.start_watch(&id) {
                         Ok(()) => {
+                            let present = app
+                                .roots()
+                                .iter()
+                                .find(|root| root.id == id)
+                                .is_some_and(|root| root.path.exists());
+                            rearmed(&mut offline, &id, present);
                             watched.insert(id);
                         }
                         Err(reason) => {
@@ -299,6 +308,7 @@ fn run_watch_worker(
                 Ok(WatchCommand::Unwatch(id)) => {
                     app.stop_watch(&id);
                     watched.remove(&id);
+                    offline.remove(&id);
                     let _ = app.reload_roots();
                 }
                 Ok(WatchCommand::Inject(event)) => batch.push(event),
@@ -320,7 +330,7 @@ fn run_watch_worker(
         let mut delta = WatchDelta::default();
         let mut stats = WatchStats::default();
         for event in &batch {
-            apply_watch(&mut app, event, &mut delta, &mut stats);
+            apply_watch(&mut app, event, &mut delta, &mut stats, &mut offline);
         }
         let mut out = lock_shared(shared);
         out.delta.changed |= delta.changed;
@@ -334,6 +344,20 @@ fn run_watch_worker(
     }
 }
 
+/// The banner for a `RootLost`: only the first loss since the root was last
+/// present or re-armed says anything.
+fn root_lost_banner(offline: &mut BTreeSet<RootId>, id: &RootId, name: &str) -> Option<String> {
+    offline.insert(id.clone()).then(|| offline_banner(name))
+}
+
+/// A re-armed watch has a fresh translator that emits no `RootFound` for a
+/// root present at start, so a present root leaves the offline set here.
+fn rearmed(offline: &mut BTreeSet<RootId>, id: &RootId, root_present: bool) {
+    if root_present {
+        offline.remove(id);
+    }
+}
+
 /// Apply one event on the worker's library (WI-11 changes 2 to 5). An echo of
 /// Fotella's own write is dropped. Sidecars, temporaries and staging files
 /// never arrive here: the catalog's `watch_admits` and
@@ -343,6 +367,7 @@ fn apply_watch(
     event: &WatchEvent,
     delta: &mut WatchDelta,
     stats: &mut WatchStats,
+    offline: &mut BTreeSet<RootId>,
 ) {
     if is_own_echo(event) {
         stats.echoes += 1;
@@ -370,12 +395,12 @@ fn apply_watch(
                 WatchKind::Overflow => delta.banners.push(format!("Folder {name} was rescanned")),
                 WatchKind::RootLost => {
                     delta.roots_changed = true;
-                    delta.banners.push(format!(
-                        "Folder {name} is offline. Its photos are kept in the library as \
-                         unavailable."
-                    ));
+                    delta
+                        .banners
+                        .extend(root_lost_banner(offline, &event.root, &name));
                 }
                 WatchKind::RootFound { .. } => {
+                    offline.remove(&event.root);
                     delta.roots_changed = true;
                     delta
                         .banners
@@ -391,6 +416,11 @@ fn apply_watch(
             ));
         }
     }
+}
+
+/// The banner for a root that went offline.
+fn offline_banner(name: &str) -> String {
+    format!("Folder {name} is offline. Its photos are kept in the library as unavailable.")
 }
 
 impl State {
@@ -458,9 +488,7 @@ impl State {
             }
         }
         if !delta.banners.is_empty() {
-            self.startup_notices.extend(delta.banners);
-            let over = self.startup_notices.len().saturating_sub(MAX_NOTICES);
-            self.startup_notices.drain(..over);
+            push_banners(&mut self.startup_notices, delta.banners);
         }
         if delta.changed || delta.roots_changed {
             self.stale = true;
@@ -1217,6 +1245,34 @@ pub fn launch_folder(
     Ok((dir, pictures && !setup_pending))
 }
 
+const SYNC_PICK_REFUSED: &str = "The folder dialog runs through the async path";
+
+/// The native dialog for `kind`, awaited. rfd drives it on its own platform
+/// path (the main thread on macOS), so this future is safe on any executor.
+/// Never `block_on` here: a Task runs on an executor thread and that panics.
+async fn pick_path(kind: fotella_ui::gallery::PickKind) -> Option<PathBuf> {
+    use fotella_ui::gallery::PickKind;
+    let dialog = rfd::AsyncFileDialog::new();
+    let handle = match kind {
+        PickKind::AddFolder => dialog.set_title("Add Folder to Library").pick_folder().await,
+        PickKind::AddFile => dialog.set_title("Add Photo").pick_file().await,
+        PickKind::RootFolder => {
+            dialog
+                .set_title("Choose the Surviving Library Folder")
+                .pick_folder()
+                .await
+        }
+        PickKind::PicasaDb3 => {
+            let mut dialog = dialog.set_title("Import Picasa Library: choose the db3 folder");
+            if let Some(start) = crate::picasa::suggested_db3_folders().into_iter().next() {
+                dialog = dialog.set_directory(start);
+            }
+            dialog.pick_folder().await
+        }
+    };
+    handle.map(|h| h.path().to_path_buf())
+}
+
 impl LibrarySurface for LibraryController {
     fn snapshot(&self) -> LibrarySnapshot {
         self.serve_open_requests();
@@ -1256,17 +1312,27 @@ impl LibrarySurface for LibraryController {
         state.bump();
     }
 
-    fn pick_add_folder(&self) -> Result<(), String> {
-        let picked = futures_executor::block_on(
-            rfd::AsyncFileDialog::new()
-                .set_title("Add Folder to Library")
-                .pick_folder(),
-        )
-        .map(|h| h.path().to_path_buf());
-        match picked {
-            Some(path) => self.add_root_path(path).map(|_| ()),
-            None => Ok(()),
+    fn pick_dialog(
+        &self,
+        kind: fotella_ui::gallery::PickKind,
+    ) -> Option<fotella_ui::gallery::PickFuture> {
+        use fotella_ui::gallery::PickKind;
+        if kind == PickKind::PicasaDb3 && self.picasa_store().is_err() {
+            return None;
         }
+        Some(Box::pin(pick_path(kind)))
+    }
+
+    fn add_picked_file(&self, file: &Path) -> Result<(), String> {
+        self.add_file_path(file)
+    }
+
+    fn pick_root_at(&self, id: &str, folder: &Path) -> Result<(), String> {
+        self.pick_root_path(id, folder)
+    }
+
+    fn pick_add_folder(&self) -> Result<(), String> {
+        Err(SYNC_PICK_REFUSED.into())
     }
 
     fn add_watched_folder(&self, folder: &Path) -> Result<(), String> {
@@ -1277,12 +1343,7 @@ impl LibrarySurface for LibraryController {
 
     fn pick_picasa_db3(&self) -> Result<Option<PathBuf>, String> {
         self.picasa_store()?;
-        let mut dialog =
-            rfd::AsyncFileDialog::new().set_title("Import Picasa Library: choose the db3 folder");
-        if let Some(start) = crate::picasa::suggested_db3_folders().into_iter().next() {
-            dialog = dialog.set_directory(start);
-        }
-        Ok(futures_executor::block_on(dialog.pick_folder()).map(|h| h.path().to_path_buf()))
+        Err(SYNC_PICK_REFUSED.into())
     }
 
     fn picasa_preview(
@@ -1324,33 +1385,15 @@ impl LibrarySurface for LibraryController {
     }
 
     fn pick_add_file(&self) -> Result<(), String> {
-        let picked = futures_executor::block_on(
-            rfd::AsyncFileDialog::new()
-                .set_title("Add Photo")
-                .pick_file(),
-        )
-        .map(|h| h.path().to_path_buf());
-        match picked {
-            Some(path) => self.add_file_path(path),
-            None => Ok(()),
-        }
+        Err(SYNC_PICK_REFUSED.into())
     }
 
     fn remove_root(&self, id: &str) -> Result<(), String> {
         self.remove_root_id(id).map(|_| ())
     }
 
-    fn pick_root(&self, id: &str) -> Result<(), String> {
-        let picked = futures_executor::block_on(
-            rfd::AsyncFileDialog::new()
-                .set_title("Choose the Surviving Library Folder")
-                .pick_folder(),
-        )
-        .map(|h| h.path().to_path_buf());
-        match picked {
-            Some(path) => self.pick_root_path(id, path),
-            None => Ok(()),
-        }
+    fn pick_root(&self, _id: &str) -> Result<(), String> {
+        Err(SYNC_PICK_REFUSED.into())
     }
 
     fn refresh_sources(&self) -> Result<(), String> {
@@ -1622,6 +1665,18 @@ fn run_recovery(db_path: &Path, journal_dir: &Path) -> JobOutcome {
 }
 
 /// Every reason a source stayed on the card, the whole-shoot refusal included.
+/// Add `banners` to `notices`, skipping a line already shown, and keep the
+/// newest `MAX_NOTICES`. One offline root then shows one banner.
+fn push_banners(notices: &mut Vec<String>, banners: Vec<String>) {
+    for banner in banners {
+        if !notices.contains(&banner) {
+            notices.push(banner);
+        }
+    }
+    let over = notices.len().saturating_sub(MAX_NOTICES);
+    notices.drain(..over);
+}
+
 fn erase_notices(report: &EraseReport) -> Vec<String> {
     report
         .blocked
@@ -1937,4 +1992,47 @@ fn journal_progress(
         })
         .collect();
     (imports, None)
+}
+
+#[cfg(test)]
+mod banner_tests {
+    use super::{push_banners, rearmed, root_lost_banner, BTreeSet, RootId};
+
+    fn lost(offline: &mut BTreeSet<RootId>, id: &RootId, out: &mut Vec<String>) {
+        out.extend(root_lost_banner(offline, id, "A"));
+    }
+
+    #[test]
+    fn repeated_root_lost_gives_one_banner_until_restored() {
+        let id = RootId::parse("fr-0123456789abcdef").unwrap();
+        let (mut offline, mut out) = (BTreeSet::new(), Vec::new());
+        lost(&mut offline, &id, &mut out);
+        lost(&mut offline, &id, &mut out);
+        assert_eq!(out.len(), 1);
+        offline.remove(&id); // RootFound
+        lost(&mut offline, &id, &mut out);
+        assert_eq!(out.len(), 2);
+    }
+
+    #[test]
+    fn rearm_with_root_present_allows_the_next_banner() {
+        let id = RootId::parse("fr-0123456789abcdef").unwrap();
+        let (mut offline, mut out) = (BTreeSet::new(), Vec::new());
+        lost(&mut offline, &id, &mut out);
+        rearmed(&mut offline, &id, false);
+        lost(&mut offline, &id, &mut out);
+        assert_eq!(out.len(), 1);
+        rearmed(&mut offline, &id, true);
+        lost(&mut offline, &id, &mut out);
+        assert_eq!(out.len(), 2);
+    }
+
+    #[test]
+    fn offline_banner_is_not_repeated() {
+        let line = "Folder A is offline. Its photos are kept in the library as unavailable.";
+        let mut notices = Vec::new();
+        push_banners(&mut notices, vec![line.to_string(), line.to_string()]);
+        push_banners(&mut notices, vec![line.to_string()]);
+        assert_eq!(notices, vec![line.to_string()]);
+    }
 }

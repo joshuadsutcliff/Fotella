@@ -231,12 +231,20 @@ fn is_uuid_36(b: &[u8]) -> bool {
     true
 }
 
+/// Hint shown when HEIC decode has no platform decoder on Linux.
+pub const LINUX_HEIF_HINT: &str = "HEIC decode is not available on Linux in this release";
+
+/// Hint shown when Windows Imaging Component has no HEIF codec installed.
+pub const WINDOWS_HEIF_HINT: &str =
+    "Install 'HEIF Image Extensions' and 'HEVC Video Extensions' from the Microsoft Store.";
+
 /// Decode a `.heic` / `.heif` file or byte slice into an upright RGBA8 [`DecodedImage`].
 ///
-/// Uses an embedded `fpxl` raw RGBA/RGB preview box when present (used by deterministic cross-platform
-/// unit tests), or the platform's native decoder (`sips` / `ImageIO` on macOS, `heif-convert` on Linux)
-/// when available, with a deterministic container-dimension raster fallback when no external codec is
-/// installed on a headless host.
+/// Uses an embedded `fpxl` raw RGBA8 box when present (used by deterministic cross-platform
+/// unit tests), then the platform's native decoder: `sips` / ImageIO on macOS (files on disk
+/// only) and Windows Imaging Component with the Microsoft Store HEIF codec on Windows. Linux has
+/// no HEIC decoder in this release. When no real decoder produces pixels the call returns
+/// [`ImageError::HeifDecoderUnavailable`]; it never invents pixels.
 pub fn decode_heif_bytes(bytes: &[u8], path: &Path) -> Result<DecodedImage> {
     let header = parse_heif_header(bytes, path)?;
     let (w, h) = (header.width.max(1), header.height.max(1));
@@ -265,31 +273,285 @@ pub fn decode_heif_bytes(bytes: &[u8], path: &Path) -> Result<DecodedImage> {
         });
     }
 
-    // Try OS platform conversion (`sips` on macOS) when decoding a real file on disk
-    #[cfg(target_os = "macos")]
+    platform_decode(bytes, path, &header)
+}
+
+/// The typed error returned when no real HEIF decoder produced pixels.
+pub(crate) fn heif_decoder_unavailable(path: &Path, hint: &str) -> ImageError {
+    ImageError::HeifDecoderUnavailable {
+        path: path.to_path_buf(),
+        hint: hint.to_string(),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn platform_decode(_bytes: &[u8], path: &Path, _header: &HeifHeader) -> Result<DecodedImage> {
     if path.is_file() {
         if let Some(decoded) = try_macos_sips_decode(path) {
             return Ok(decoded);
         }
     }
+    Err(heif_decoder_unavailable(
+        path,
+        "macOS sips could not decode this HEIC file",
+    ))
+}
 
-    // Synthesize a valid RGBA8 image matching the parsed container `ispe`/`irot` dimensions
-    let mut rgba = vec![0u8; expected_len];
-    for y in 0..h as usize {
-        for x in 0..w as usize {
-            let idx = (y * w as usize + x) * 4;
-            rgba[idx] = ((x * 255) / (w as usize).max(1)) as u8;
-            rgba[idx + 1] = ((y * 255) / (h as usize).max(1)) as u8;
-            rgba[idx + 2] = 160;
-            rgba[idx + 3] = 255;
+#[cfg(windows)]
+fn platform_decode(bytes: &[u8], path: &Path, header: &HeifHeader) -> Result<DecodedImage> {
+    wic::decode(bytes, path, header)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn platform_decode(_bytes: &[u8], path: &Path, _header: &HeifHeader) -> Result<DecodedImage> {
+    Err(heif_decoder_unavailable(path, LINUX_HEIF_HINT))
+}
+
+/// Apply the container `irot` turn to coded-order RGBA8 pixels when the decoder returned the
+/// coded (unrotated) size. Only odd turns are detectable from the size, so only those are applied;
+/// a decoder that already rotated returns the display size and is left alone.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn upright_from_coded(rgba: Vec<u8>, w: u32, h: u32, header: &HeifHeader) -> (Vec<u8>, u32, u32) {
+    let odd = header.irot_ccw % 2 == 1;
+    if !(odd && w == header.coded_width && h == header.coded_height && w != h) {
+        return (rgba, w, h);
+    }
+    let (w, h) = (w as usize, h as usize);
+    let mut out = vec![0u8; rgba.len()];
+    // New image is h wide and w tall.
+    for y in 0..h {
+        for x in 0..w {
+            let (nx, ny) = if header.irot_ccw == 1 {
+                (y, w - 1 - x) // 90 degrees counter-clockwise
+            } else {
+                (h - 1 - y, x) // 270 degrees counter-clockwise
+            };
+            let s = (y * w + x) * 4;
+            let d = (ny * h + nx) * 4;
+            out[d..d + 4].copy_from_slice(&rgba[s..s + 4]);
         }
     }
-    Ok(DecodedImage {
-        width: w,
-        height: h,
-        rgba,
-        orientation: 1,
-    })
+    (out, h as u32, w as u32)
+}
+
+/// Windows Imaging Component decode. Needs the Microsoft Store HEIF and HEVC extensions.
+#[cfg(windows)]
+mod wic {
+    use std::path::Path;
+
+    use windows::core::{GUID, HRESULT};
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use std::sync::OnceLock;
+
+    use windows::core::Interface;
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_ContainerFormatHeif, GUID_WICPixelFormat32bppRGBA,
+        IWICBitmapCodecInfo, IWICImagingFactory, WICBitmapDitherTypeNone,
+        WICBitmapPaletteTypeCustom, WICComponentEnumerateDefault, WICDecodeMetadataCacheOnDemand,
+        WICDecoder,
+    };
+    use windows::Win32::Media::MediaFoundation::{
+        IMFActivate, MFMediaType_Video, MFShutdown, MFStartup, MFTEnumEx, MFVideoFormat_HEVC,
+        MFSTARTUP_NOSOCKET, MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_ALL,
+        MFT_REGISTER_TYPE_INFO, MF_VERSION,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED,
+    };
+
+    use super::{heif_decoder_unavailable, upright_from_coded, HeifHeader, WINDOWS_HEIF_HINT};
+    use crate::decode::DecodedImage;
+    use crate::error::{ImageError, Result};
+
+    /// WINCODEC_ERR_COMPONENTNOTFOUND: no WIC codec for the container.
+    const WINCODEC_ERR_COMPONENTNOTFOUND: HRESULT = HRESULT(0x8898_2F50_u32 as i32);
+    /// WINCODEC_ERR_UNKNOWNIMAGEFORMAT: no decoder claims the bytes.
+    const WINCODEC_ERR_UNKNOWNIMAGEFORMAT: HRESULT = HRESULT(0x8898_2F07_u32 as i32);
+    /// MF_E_TOPO_CODEC_NOT_FOUND / HEVC codec missing behind the HEIF container.
+    const MF_E_TOPO_CODEC_NOT_FOUND: HRESULT = HRESULT(0xC00D_5212_u32 as i32);
+
+    fn map_err(path: &Path, step: &str, e: windows::core::Error) -> ImageError {
+        let code = e.code();
+        eprintln!(
+            "HEIF decode failed: {}: WIC {step}: HRESULT 0x{:08X}: {e}",
+            path.display(),
+            code.0 as u32
+        );
+        // A missing codec is decided by the probe, not by the HRESULT: Windows
+        // reports a missing HEVC decoder behind the HEIF container with codes
+        // that vary by build. The listed codes stay as a second signal.
+        if !codecs_present()
+            || code == WINCODEC_ERR_COMPONENTNOTFOUND
+            || code == WINCODEC_ERR_UNKNOWNIMAGEFORMAT
+            || code == MF_E_TOPO_CODEC_NOT_FOUND
+        {
+            return heif_decoder_unavailable(path, WINDOWS_HEIF_HINT);
+        }
+        ImageError::UnsupportedFormat {
+            path: path.to_path_buf(),
+            format: "HEIF".into(),
+            reason: format!(
+                "Windows Imaging Component {step} failed (HRESULT 0x{:08X}): {e}",
+                code.0 as u32
+            ),
+        }
+    }
+
+    /// Whether a WIC HEIF decoder and an HEVC video decoder are both
+    /// installed. Probed once per process; a probe that cannot run counts as
+    /// present, so only a positive "missing" answer shows the Store hint.
+    pub(super) fn codecs_present() -> bool {
+        static PRESENT: OnceLock<bool> = OnceLock::new();
+        *PRESENT.get_or_init(|| {
+            let heif = heif_decoder_present();
+            let hevc = hevc_decoder_present();
+            eprintln!("HEIF codec probe: WIC HEIF decoder {heif:?}, HEVC decoder {hevc:?}");
+            heif != Some(false) && hevc != Some(false)
+        })
+    }
+
+    /// Some(true) when WIC lists a decoder for `GUID_ContainerFormatHeif`.
+    fn heif_decoder_present() -> Option<bool> {
+        // SAFETY: COM init on this thread (see `decode`), then WIC enumeration
+        // on owned interfaces.
+        unsafe {
+            let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+            if hr.is_err() && hr != RPC_E_CHANGED_MODE {
+                return None;
+            }
+            let factory: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+            let items = factory
+                .CreateComponentEnumerator(WICDecoder.0 as u32, WICComponentEnumerateDefault.0 as u32)
+                .ok()?;
+            loop {
+                let mut one = [None];
+                let mut fetched = 0u32;
+                if items.Next(&mut one, Some(&mut fetched)).is_err() || fetched == 0 {
+                    return Some(false);
+                }
+                let Some(unknown) = one[0].take() else {
+                    return Some(false);
+                };
+                if let Ok(info) = unknown.cast::<IWICBitmapCodecInfo>() {
+                    if info.GetContainerFormat().ok() == Some(GUID_ContainerFormatHeif) {
+                        return Some(true);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Some(true) when Media Foundation lists an HEVC video decoder MFT.
+    fn hevc_decoder_present() -> Option<bool> {
+        let input = MFT_REGISTER_TYPE_INFO {
+            guidMajorType: MFMediaType_Video,
+            guidSubtype: MFVideoFormat_HEVC,
+        };
+        // SAFETY: MFTEnumEx fills a CoTaskMem array of `count` activates; each
+        // is released by dropping it and the array is freed once.
+        unsafe {
+            let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+            if hr.is_err() && hr != RPC_E_CHANGED_MODE {
+                return None;
+            }
+            MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).ok()?;
+            let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
+            let mut count = 0u32;
+            let ok = MFTEnumEx(
+                MFT_CATEGORY_VIDEO_DECODER,
+                MFT_ENUM_FLAG_ALL,
+                Some(&input),
+                None,
+                &mut list,
+                &mut count,
+            )
+            .is_ok();
+            if !list.is_null() {
+                for i in 0..count as usize {
+                    drop(std::ptr::read(list.add(i)));
+                }
+                CoTaskMemFree(Some(list as *const _));
+            }
+            let _ = MFShutdown();
+            ok.then_some(count > 0)
+        }
+    }
+
+    pub(super) fn decode(bytes: &[u8], path: &Path, header: &HeifHeader) -> Result<DecodedImage> {
+        if !codecs_present() {
+            return Err(heif_decoder_unavailable(path, WINDOWS_HEIF_HINT));
+        }
+        // SAFETY: COM initialisation on the calling thread. S_FALSE (already initialised) and
+        // RPC_E_CHANGED_MODE (initialised as apartment-threaded) both leave COM usable here.
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr.is_err() && hr != RPC_E_CHANGED_MODE {
+            return Err(map_err(path, "COM init", windows::core::Error::from(hr)));
+        }
+        // SAFETY: plain WIC calls on owned COM interfaces; `bytes` outlives the stream.
+        unsafe {
+            let factory: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                    .map_err(|e| map_err(path, "factory", e))?;
+            let stream = factory
+                .CreateStream()
+                .map_err(|e| map_err(path, "stream", e))?;
+            stream
+                .InitializeFromMemory(bytes)
+                .map_err(|e| map_err(path, "stream", e))?;
+            let decoder = factory
+                .CreateDecoderFromStream(
+                    &stream,
+                    std::ptr::null::<GUID>(),
+                    WICDecodeMetadataCacheOnDemand,
+                )
+                .map_err(|e| map_err(path, "decoder", e))?;
+            let frame = decoder
+                .GetFrame(0)
+                .map_err(|e| map_err(path, "frame", e))?;
+            let converter = factory
+                .CreateFormatConverter()
+                .map_err(|e| map_err(path, "converter", e))?;
+            converter
+                .Initialize(
+                    &frame,
+                    &GUID_WICPixelFormat32bppRGBA,
+                    WICBitmapDitherTypeNone,
+                    None,
+                    0.0,
+                    WICBitmapPaletteTypeCustom,
+                )
+                .map_err(|e| map_err(path, "convert", e))?;
+            let (mut w, mut h) = (0u32, 0u32);
+            converter
+                .GetSize(&mut w, &mut h)
+                .map_err(|e| map_err(path, "size", e))?;
+            let stride = w.checked_mul(4).ok_or_else(|| ImageError::UnsupportedFormat {
+                path: path.to_path_buf(),
+                format: "HEIF".into(),
+                reason: "HEIF dimensions overflow RGBA8 buffer".into(),
+            })?;
+            let len = (stride as usize).checked_mul(h as usize).ok_or_else(|| {
+                ImageError::UnsupportedFormat {
+                    path: path.to_path_buf(),
+                    format: "HEIF".into(),
+                    reason: "HEIF dimensions overflow RGBA8 buffer".into(),
+                }
+            })?;
+            let mut rgba = vec![0u8; len];
+            converter
+                .CopyPixels(std::ptr::null(), stride, &mut rgba)
+                .map_err(|e| map_err(path, "copy", e))?;
+            let (rgba, width, height) = upright_from_coded(rgba, w, h, header);
+            Ok(DecodedImage {
+                width,
+                height,
+                rgba,
+                orientation: 1,
+            })
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -381,9 +643,47 @@ mod tests {
         assert_eq!(header.icc.as_deref(), Some(&b"test-icc"[..]));
         assert_eq!(header.content_id.as_deref(), Some(uuid));
 
-        let decoded = decode_heif_bytes(&bytes, Path::new("IMG_0001.HEIC")).unwrap();
-        assert_eq!((decoded.width, decoded.height), (20, 40));
-        assert_eq!(decoded.rgba.len(), 20 * 40 * 4);
+        // No `fpxl` box and no real codec input: the decode must fail, never invent pixels.
+        assert!(decode_heif_bytes(&bytes, Path::new("IMG_0001.HEIC")).is_err());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn no_decoder_returns_typed_error_not_pixels() {
+        let bytes = build_test_heic(8, 4, 0, None, None);
+        let err = decode_heif_bytes(&bytes, Path::new("/nonexistent/IMG_0002.HEIC")).unwrap_err();
+        match err {
+            ImageError::HeifDecoderUnavailable { hint, .. } => {
+                #[cfg(not(target_os = "macos"))]
+                assert_eq!(hint, LINUX_HEIF_HINT);
+                assert!(!hint.is_empty());
+            }
+            other => panic!("expected HeifDecoderUnavailable, got {other}"),
+        }
+    }
+
+    #[test]
+    fn fpxl_box_still_decodes() {
+        let mut bytes = build_test_heic(2, 1, 0, None, None);
+        let px = [1u8, 2, 3, 255, 4, 5, 6, 255];
+        let mut fpxl = ((px.len() + 8) as u32).to_be_bytes().to_vec();
+        fpxl.extend_from_slice(b"fpxl");
+        fpxl.extend_from_slice(&px);
+        bytes.extend_from_slice(&fpxl);
+        let decoded = decode_heif_bytes(&bytes, Path::new("x.heic")).unwrap();
+        assert_eq!((decoded.width, decoded.height), (2, 1));
+        assert_eq!(decoded.rgba, px);
+    }
+
+    #[test]
+    fn upright_from_coded_turns_odd_irot() {
+        let bytes = build_test_heic(2, 1, 1, None, None);
+        let header = parse_heif_header(&bytes, Path::new("x.heic")).unwrap();
+        let rgba = vec![1, 1, 1, 1, 2, 2, 2, 2];
+        let (out, w, h) = upright_from_coded(rgba, 2, 1, &header);
+        assert_eq!((w, h), (1, 2));
+        // 90 degrees counter-clockwise: the right pixel moves to the top.
+        assert_eq!(out, vec![2, 2, 2, 2, 1, 1, 1, 1]);
     }
 
     #[test]

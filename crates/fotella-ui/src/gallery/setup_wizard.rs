@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 use fotella_core::{recommended_setup_answers, Settings, SetupAnswers, ThemeChoice};
 use iced::widget::{
-    button, checkbox, column, container, mouse_area, opaque, row, space, text, text_input,
+    button, checkbox, column, container, mouse_area, opaque, row, scrollable, space, text,
+    text_input,
 };
 use iced::{Alignment, Element, Length, Task};
 
@@ -571,7 +572,7 @@ impl Gallery {
                 .padding([m.pad * 0.5, m.pad * 2.0])
                 .on_press(Message::Setup(msg))
         };
-        let (title, body): (&str, Element<'_, Message>) = match w.page {
+        let (title, desc, body): (&str, &str, Element<'_, Message>) = match w.page {
             SetupPage::Theme => {
                 let sel = w.selected_theme();
                 let mut c = column![row![
@@ -596,7 +597,7 @@ impl Gallery {
                 if sel.is_none() {
                     c = c.push(small(&format!("Current: {}", theme_name(w.theme))));
                 }
-                ("Choose a look", c.into())
+                ("Choose a look", "Pick how Fotella looks. You can change it later in Preferences.", c.into())
             }
             SetupPage::Screenshot => {
                 let (line, bad) = w.hotkey_line();
@@ -655,7 +656,7 @@ impl Gallery {
                 c = c
                     .push(status)
                     .push(small("The hotkey works while Fotella is running."));
-                ("Screenshots", c.into())
+                ("Screenshots", "Choose where screenshots are saved and the hotkey that takes them.", c.into())
             }
             SetupPage::Folders => {
                 let mut c = column![small(
@@ -676,7 +677,7 @@ impl Gallery {
                     .push(small(
                         "Fotella puts a hidden .fotella-root file in each folder.",
                     ));
-                ("Folders to scan", c.into())
+                ("Folders to scan", "Choose the folders Fotella keeps in your library.", c.into())
             }
             SetupPage::Done => {
                 let watched = w.watched();
@@ -697,32 +698,66 @@ impl Gallery {
                     text(format!("Folders: {folders}")).size(m.text.body),
                 ]
                 .spacing(m.pad);
-                ("All set", c.into())
+                ("All set", "Check your choices, then press Done to start using Fotella.", c.into())
             }
         };
         let last = w.page == SetupPage::Done;
+        let step = match w.page {
+            SetupPage::Theme => 1,
+            SetupPage::Screenshot => 2,
+            SetupPage::Folders => 3,
+            SetupPage::Done => 4,
+        };
+        let primary = |label: &str, msg: SetupMsg| {
+            button(text(label.to_owned()).size(m.text.body))
+                .style(theme::share)
+                .padding([m.pad * 0.5, m.pad * 3.0])
+                .on_press(Message::Setup(msg))
+        };
         let nav = row![
             btn("Back", SetupMsg::Back),
-            if last {
-                btn("Done", SetupMsg::Done)
-            } else {
-                btn("Next", SetupMsg::Next)
-            },
             space().width(Length::Fill),
-            btn("Use Recommended Settings", SetupMsg::UseRecommended),
             btn("Close", SetupMsg::Close),
+            btn("Use Recommended Settings", SetupMsg::UseRecommended),
+            if last {
+                primary("Done", SetupMsg::Done)
+            } else {
+                primary("Next", SetupMsg::Next)
+            },
         ]
         .spacing(m.pad)
         .align_y(Alignment::Center);
-        let mut card = column![text(title).size(m.text.title + 2.0), body].spacing(m.pad * 2.0);
+        let group = container(body)
+            .padding(m.pad * 1.5)
+            .width(Length::Fill)
+            .style(theme::popup);
+        let mut top = column![
+            small(&format!("Step {step} of 4")),
+            text(title).size(m.text.title + 8.0),
+            text(desc).size(m.text.body).color(t.hist_text),
+            group,
+        ]
+        .spacing(m.pad);
         if let Some(e) = &w.error {
-            card = card.push(text(e.clone()).size(m.text.small).color(t.warn));
+            top = top.push(text(e.clone()).size(m.text.small).color(t.warn));
         }
-        card = card.push(nav).max_width(m.side_w * 3.0);
+        // The card fills the width up to a cap, so the centred outer
+        // container places it; the top part scrolls when the window is short.
+        let card = column![scrollable(top.width(Length::Fill)).width(Length::Fill), nav]
+            .spacing(m.pad * 2.0)
+            .width(Length::Fill);
+        let card_w = (m.side_w * 2.0).clamp(520.0, 640.0);
         Some(opaque(mouse_area(
-            container(container(card).padding(m.gutter * 2.0).style(theme::popup))
-                .center(Length::Fill)
-                .style(|_| container::Style::default().background(theme::tokens().scrim)),
+            container(
+                container(card)
+                    .padding(m.gutter * 2.0)
+                    .width(Length::Fill)
+                    .max_width(card_w)
+                    .style(theme::popup),
+            )
+            .padding(m.gutter)
+            .center(Length::Fill)
+            .style(|_| container::Style::default().background(theme::tokens().canvas)),
         )))
     }
 }

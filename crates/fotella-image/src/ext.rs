@@ -30,7 +30,7 @@
 /// byte renderer; the float path reads it at native depth through
 /// [`crate::source`].
 pub const DECODABLE_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "jpe", "jfif", "png", "tif", "tiff", "webp", "heic", "heif",
+    "jpg", "jpeg", "jpe", "jfif", "png", "tif", "tiff", "webp", "heic", "heif", "hif",
 ];
 
 /// Recognised non-RAW still formats. Some are recognition-only until a decoder
@@ -38,8 +38,8 @@ pub const DECODABLE_EXTENSIONS: &[&str] = &[
 /// admitted as photographs.
 pub const RASTER_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "jpe", "jfif", "bmp", "gif", "png", "tga", "tif", "tiff", "webp", "psd", "psb",
-    "heic", "heif", "avif", "jxl", "exr", "hdr", "pfm", "pnm", "pbm", "pgm", "ppm", "pam", "qoi",
-    "pcx", "ico",
+    "heic", "heif", "hif", "avif", "jxl", "exr", "hdr", "pfm", "pnm", "pbm", "pgm", "ppm", "pam",
+    "qoi", "pcx", "ico",
 ];
 
 /// Camera RAW containers admitted as photos. `crw` joins the RAW worker decode
@@ -166,7 +166,7 @@ pub const PHOTO_EXTENSIONS: &[&str] = &[
     // raster
     "jpg", "jpeg", "jpe", "bmp", "gif", "png", "tga", "tif", "tiff", "webp", "psd",
     // modern and lightweight stills
-    "jfif", "psb", "heic", "heif", "avif", "jxl", "exr", "hdr", "pfm", "pnm", "pbm", "pgm", "ppm",
+    "jfif", "psb", "heic", "heif", "hif", "avif", "jxl", "exr", "hdr", "pfm", "pnm", "pbm", "pgm", "ppm",
     "pam", "qoi", "pcx", "ico", // raw
     "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "rw2", "orf", "pef", "srw", "dng",
     "raw", "rwl", "dcr", "kdc", "mrw", "x3f", "3fr", "fff", "iiq", "mef", "erf", "crw", "mos",
@@ -315,6 +315,14 @@ mod tests {
         };
         for always in ["jpg", "jpeg", "jfif", "heic", "avif"] {
             assert!(extension_allowed(&none, always), "{always} has no checkbox");
+        }
+    }
+
+    #[test]
+    fn hif_is_recognised_and_decodable() {
+        for ext in ["hif", "HIF", "Hif"] {
+            assert!(is_photo_extension(ext), "{ext}");
+            assert!(is_decodable_extension(ext), "{ext}");
         }
     }
 

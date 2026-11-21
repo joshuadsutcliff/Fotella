@@ -131,6 +131,7 @@ pub use import_plan::{
     import_destination, is_import_candidate, list_import_candidates, resolve_import_pattern,
     ImportCandidate, DEFAULT_IMPORT_PATTERN,
 };
+mod decoder_notice;
 mod index_notice;
 pub use index_notice::IndexNotice;
 mod meta;
@@ -623,7 +624,34 @@ pub struct QuarantinedIndexFile {
 /// Operations owned by the application. The UI names user intent and renders
 /// the resulting snapshot; catalog and native-dialog types stay out of this
 /// crate.
+/// Which native dialog a library action needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickKind {
+    AddFolder,
+    AddFile,
+    RootFolder,
+    PicasaDb3,
+}
+
+/// A native dialog in flight: the chosen path, or `None` when cancelled.
+/// It owns everything it needs, so a task can await it on any executor.
+pub type PickFuture = iced::futures::future::BoxFuture<'static, Option<PathBuf>>;
+
 pub trait LibrarySurface: Send + Sync {
+    /// The awaited native dialog for `kind`. Never block on it: a Task runs
+    /// on an executor thread, and `block_on` there panics. `None` means this
+    /// surface has no async dialog, and the sync `pick_*` method runs.
+    fn pick_dialog(&self, _kind: PickKind) -> Option<PickFuture> {
+        None
+    }
+    /// Add the file the dialog picked.
+    fn add_picked_file(&self, _file: &std::path::Path) -> Result<(), String> {
+        Err("This library cannot add a file".into())
+    }
+    /// Point root `id` at the folder the dialog picked.
+    fn pick_root_at(&self, _id: &str, _folder: &std::path::Path) -> Result<(), String> {
+        Err("This library cannot choose a root folder".into())
+    }
     fn snapshot(&self) -> LibrarySnapshot;
     fn start_scan(&self) -> Result<(), String>;
     /// Walk every root again now, whatever is owed. A File Types change asks
@@ -3477,6 +3505,8 @@ enum Message {
     LibraryErase(String),
     /// File > Import Picasa Library...: pick a `db3` folder, then preview.
     PicasaImportPick,
+    /// The Picasa db3 dialog and preview finished.
+    PicasaImportPicked(Result<Option<crate::metadata::PicasaImportReport>, String>),
     /// Apply the previewed Picasa import.
     PicasaImportApply,
     /// Close the Picasa import panel.
@@ -3848,6 +3878,8 @@ enum Message {
 
 struct Gallery {
     config: Config,
+    /// Missing-decoder kinds seen this session; each shows one banner.
+    decoder_notices: Vec<decoder_notice::DecoderKind>,
     library_snapshot: Option<LibrarySnapshot>,
     library_revision: u64,
     library_poll_at: Instant,
@@ -4227,6 +4259,7 @@ impl Gallery {
         });
         config.edits.set_backend(perf.backend);
         let mut g = Gallery {
+            decoder_notices: Vec::new(),
             library_snapshot: config.library.as_ref().map(|library| library.snapshot()),
             library_revision: 0,
             library_poll_at: Instant::now(),
@@ -4772,15 +4805,31 @@ impl Gallery {
         self.library_tick()
     }
 
-    fn library_op_async(
+    /// Await the surface's native dialog, then apply the pick. A cancel is
+    /// `Ok(())`; every error reaches `LibraryOpDone`. A surface with no async
+    /// dialog runs `fallback` (its sync `pick_*` method).
+    fn library_pick_async(
         &mut self,
-        op: impl FnOnce(&dyn LibrarySurface) -> Result<(), String> + Send + 'static,
+        kind: PickKind,
+        apply: impl FnOnce(&dyn LibrarySurface, PathBuf) -> Result<(), String> + Send + 'static,
+        fallback: impl FnOnce(&dyn LibrarySurface) -> Result<(), String> + Send + 'static,
     ) -> Task<Message> {
         let Some(surface) = self.config.library.clone() else {
             self.status = "No library is open".into();
             return Task::none();
         };
-        Task::perform(async move { op(surface.as_ref()) }, Message::LibraryOpDone)
+        Task::perform(
+            async move {
+                match surface.pick_dialog(kind) {
+                    Some(dialog) => match dialog.await {
+                        Some(path) => apply(surface.as_ref(), path),
+                        None => Ok(()),
+                    },
+                    None => fallback(surface.as_ref()),
+                }
+            },
+            Message::LibraryOpDone,
+        )
     }
 
     /// Whether the window asks for a library tick on a timer (WI-11): a
@@ -5684,10 +5733,19 @@ impl Gallery {
                     self.say(PICASA_IMPORT_OFF.into());
                     return Task::none();
                 };
-                match surface
-                    .pick_picasa_db3()
-                    .and_then(|db3| db3.map(|d| surface.picasa_preview(&d)).transpose())
-                {
+                Task::perform(
+                    async move {
+                        let db3 = match surface.pick_dialog(PickKind::PicasaDb3) {
+                            Some(dialog) => Ok(dialog.await),
+                            None => surface.pick_picasa_db3(),
+                        };
+                        db3.and_then(|db3| db3.map(|d| surface.picasa_preview(&d)).transpose())
+                    },
+                    Message::PicasaImportPicked,
+                )
+            }
+            Message::PicasaImportPicked(res) => {
+                match res {
                     Ok(Some(report)) => self.picasa_import = Some((report, false)),
                     Ok(None) => {}
                     Err(error) => self.say(error),
@@ -5726,11 +5784,24 @@ impl Gallery {
                 }
                 self.library_tick()
             }
-            Message::LibraryAddFolder => self.library_op_async(|surface| surface.pick_add_folder()),
-            Message::LibraryAddFile => self.library_op_async(|surface| surface.pick_add_file()),
+            Message::LibraryAddFolder => self.library_pick_async(
+                PickKind::AddFolder,
+                |surface, path| surface.add_watched_folder(&path),
+                |surface| surface.pick_add_folder(),
+            ),
+            Message::LibraryAddFile => self.library_pick_async(
+                PickKind::AddFile,
+                |surface, path| surface.add_picked_file(&path),
+                |surface| surface.pick_add_file(),
+            ),
             Message::LibraryRemoveRoot(id) => self.library_op(|surface| surface.remove_root(&id)),
             Message::LibraryPickRoot(id) => {
-                self.library_op_async(move |surface| surface.pick_root(&id))
+                let (apply_id, fallback_id) = (id.clone(), id);
+                self.library_pick_async(
+                    PickKind::RootFolder,
+                    move |surface, path| surface.pick_root_at(&apply_id, &path),
+                    move |surface| surface.pick_root(&fallback_id),
+                )
             }
             Message::LibraryOpDone(res) => {
                 if let Err(error) = res {
@@ -5891,7 +5962,8 @@ impl Gallery {
                         true
                     }
                     Err(e) => {
-                        lb.image = Some(Err(e));
+                        decoder_notice::note(&mut self.decoder_notices, &e);
+                        lb.image = Some(Err(decoder_notice::shown_error(&e)));
                         false
                     }
                 };
@@ -10911,6 +10983,7 @@ impl Gallery {
                         "thumbnail failed: {}: {e}",
                         self.config.entries[i].path.display()
                     );
+                    decoder_notice::note(&mut self.decoder_notices, &e);
                     self.slots[i] = Slot::Failed;
                     self.failed += 1;
                 }

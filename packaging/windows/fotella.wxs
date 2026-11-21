@@ -23,6 +23,9 @@
   installs without elevation under %LOCALAPPDATA%\Programs\Fotella. No user-data
   removal: there is NO RemoveFolder/RemoveFile pointing at %LOCALAPPDATA%\fotella,
   %APPDATA%\Fotella or %USERPROFILE%\Pictures, so uninstall keeps all user data.
+  Desktop shortcut: a per-user Desktop .lnk in its own component, keyed on an HKCU
+  marker value (ICE38), no RemoveFolder (DesktopFolder is a standard folder). It adds
+  no Binary or CustomAction table.
   The only HKCU writes are the installer marker values under
   Software\Fotella\Installer; uninstall removes them and that key.
 
@@ -64,6 +67,9 @@
       <Directory Id="AppShortcutFolder" Name="Fotella" />
     </StandardDirectory>
 
+    <!-- Desktop shortcut folder (standard folder, never removed). -->
+    <StandardDirectory Id="DesktopFolder" />
+
     <ComponentGroup Id="FotellaFiles" Directory="INSTALLFOLDER">
       <Component Id="MainExe" Guid="{22800E83-91CD-48A3-955F-A119FB048295}">
         <RegistryValue Root="HKCU" Key="Software\Fotella\Installer" Name="MainExe" Type="integer" Value="1" KeyPath="yes" />
@@ -79,6 +85,15 @@
                     Icon="FotellaIcon.ico"
                     Advertise="no" />
         </File>
+      </Component>
+      <Component Id="DesktopShortcutComp" Guid="{385BC17F-26AB-4412-B240-5C95DC5F6B73}">
+        <RegistryValue Root="HKCU" Key="Software\Fotella\Installer" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+        <Shortcut Id="DesktopShortcut"
+                  Directory="DesktopFolder"
+                  Name="Fotella"
+                  Target="[INSTALLFOLDER]fotella.exe"
+                  WorkingDirectory="PersonalFolder"
+                  Icon="FotellaIcon.ico" />
       </Component>
       <Component Id="WorkerExe" Guid="{D86FF080-2242-4147-A0DD-9F84F33E959D}">
         <RegistryValue Root="HKCU" Key="Software\Fotella\Installer" Name="WorkerExe" Type="integer" Value="1" KeyPath="yes" />

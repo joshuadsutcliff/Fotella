@@ -4,7 +4,8 @@
 //!
 //! * [`gen`]: generate a thumbnail by decoding (via `fotella-image`), scaling
 //!   to fit a square box with Lanczos3, and encoding to PNG. Also defines the
-//!   [`ThumbKey`], hashed over path, modification time and box edge.
+//!   [`ThumbKey`], hashed over path, modification time, box edge and
+//!   [`THUMB_CACHE_VERSION`].
 //! * [`cache`]: a packed on-disk cache. One pack file holds every thumbnail's
 //!   bytes; one index file maps a [`ThumbKey`] to its byte range. Because the
 //!   key folds in mtime, a rescan of unchanged files hits every time and
@@ -53,5 +54,5 @@ pub mod pool;
 
 pub use cache::{CacheUsage, ThumbCache};
 pub use error::{Result, ThumbError};
-pub use gen::{generate, thumbnail_from_rgba, ThumbKey, Thumbnail};
+pub use gen::{generate, generate_for_cache, thumbnail_from_rgba, Generated, ThumbKey, Thumbnail, THUMB_CACHE_VERSION};
 pub use pool::{key_for, ThumbJob, ThumbPool, ThumbResult};

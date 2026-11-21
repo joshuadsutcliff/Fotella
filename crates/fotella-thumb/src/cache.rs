@@ -412,6 +412,24 @@ impl ThumbCache {
         Ok(thumb)
     }
 
+    /// [`Self::get_or_insert_with`] for a [`crate::gen::Generated`] result:
+    /// a result with `persist == false` (a decoder-missing stand-in) is
+    /// returned but not stored, so it is made again on the next request.
+    /// An `Err` (for example a HEIC whose codec is missing) is never stored.
+    pub fn get_or_generate<F>(&mut self, key: ThumbKey, make: F) -> Result<Thumbnail>
+    where
+        F: FnOnce() -> Result<crate::gen::Generated>,
+    {
+        if let Some(thumb) = self.get(&key)? {
+            return Ok(thumb);
+        }
+        let made = make()?;
+        if made.persist {
+            self.insert(key, &made.thumb)?;
+        }
+        Ok(made.thumb)
+    }
+
     fn allocate_range(&mut self, len: u64) -> Result<u64> {
         if let Some((index, &(offset, available))) = self
             .free_ranges
@@ -781,6 +799,54 @@ mod tests {
         assert_eq!(cache.get(&key1).unwrap().unwrap().png, vec![1u8; 10]);
         assert_eq!(cache.get(&key2).unwrap().unwrap().png, vec![2u8; 20]);
         assert_eq!(cache.stats(), (2, 0));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn get_or_generate_skips_storing_decoder_missing_results() {
+        let dir = tmp_cache_dir();
+        let key = ThumbKey { hi: 11, lo: 11 };
+        {
+            let mut cache = ThumbCache::open_unbounded_diagnostic(&dir).unwrap();
+            let shown = cache
+                .get_or_generate(key, || {
+                    Ok(crate::gen::Generated {
+                        thumb: fake_thumb(3, 16),
+                        persist: false,
+                    })
+                })
+                .unwrap();
+            assert_eq!(shown, fake_thumb(3, 16));
+            assert!(!cache.contains(&key));
+            // A HEIC whose codec is missing fails; nothing is stored.
+            let heic = cache.get_or_generate(key, || {
+                Err(ThumbError::Decode {
+                    path: PathBuf::from("/p/a.heic"),
+                    source: Box::new(fotella_image::ImageError::HeifDecoderUnavailable {
+                        path: PathBuf::from("/p/a.heic"),
+                        hint: "install".into(),
+                    }),
+                })
+            });
+            assert!(heic.is_err());
+            assert!(!cache.contains(&key));
+            cache.flush().unwrap();
+        }
+        // The next launch makes it again, and a real result is stored.
+        let mut cache = ThumbCache::open_unbounded_diagnostic(&dir).unwrap();
+        assert!(cache.is_empty());
+        let mut calls = 0;
+        cache
+            .get_or_generate(key, || {
+                calls += 1;
+                Ok(crate::gen::Generated {
+                    thumb: fake_thumb(4, 16),
+                    persist: true,
+                })
+            })
+            .unwrap();
+        assert_eq!(calls, 1);
+        assert!(cache.contains(&key));
         std::fs::remove_dir_all(&dir).ok();
     }
 

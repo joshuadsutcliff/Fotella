@@ -12,9 +12,11 @@ const MAX_DEPTH: usize = 8;
 
 /// File extensions the import offers, lower case.
 const IMPORT_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "png", "tif", "tiff", "heic", "heif", "webp", "gif", "bmp", "dng", "cr2", "cr3",
+    "jpg", "jpeg", "png", "tif", "tiff", "heic", "heif", "hif", "webp", "gif", "bmp", "dng", "cr2", "cr3",
     "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "rw2", "raf", "pef", "srw", "x3f", "3fr",
     "erf", "kdc", "mrw", "mos", "iiq", "rwl",
+    // Video (v1.0.2): imported with an OS poster-frame thumbnail; no playback.
+    "mov", "mp4", "m4v",
 ];
 
 /// Resolve the pattern for one day into a relative path.
@@ -280,6 +282,15 @@ mod tests {
             date,
             duplicate,
         }
+    }
+
+    #[test]
+    fn import_offers_iphone_video() {
+        let all_on = fotella_core::FileTypes::default();
+        for name in ["IMG_0001.MOV", "clip.mp4", "clip.m4v"] {
+            assert!(is_import_candidate_with(Path::new(name), &all_on), "{name}");
+        }
+        assert!(!is_import_candidate_with(Path::new("clip.mkv"), &all_on));
     }
 
     #[test]

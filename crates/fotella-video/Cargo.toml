@@ -16,6 +16,20 @@ fotella-image = { path = "../fotella-image" }
 symphonia = { version = "=0.5.5", default-features = false, features = ["pcm", "wav", "aiff", "flac", "alac", "ogg", "vorbis", "isomp4"] }
 thiserror.workspace = true
 
+# Poster frames for the grid use operating-system decoders only (no new codec
+# licence): AVFoundation on macOS. Exact pins match the objc2 0.3.2 family
+# already in Cargo.lock.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-av-foundation = { version = "=0.3.2", default-features = false, features = ["std", "AVAsset", "AVAssetImageGenerator", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media"] }
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["std", "CGImage", "CGContext", "CGBitmapContext", "CGColorSpace"] }
+objc2-core-media = { version = "=0.3.2", default-features = false, features = ["std", "CMTime"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSURL", "NSString", "NSError", "NSDictionary"] }
+
+# Media Foundation on Windows. Same exact pin as fotella-image's windows dep.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com"] }
+
 [dev-dependencies]
 # The capture seam is tested by rendering a captured still through the
 # version 2 executor, as any decoded photo is.

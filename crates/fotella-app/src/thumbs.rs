@@ -53,6 +53,10 @@ pub struct ThumbLoader {
     /// The RAW route, which thumbnails and lightbox images of RAW files come
     /// from. Without it a RAW is refused with that reason.
     raw: Option<Arc<RawSources>>,
+    /// The banner line for a video whose OS decoder is missing (HEVC), set by
+    /// the first such poster request. The play-triangle tile is a normal
+    /// result, so the grid never sees an error; this is how the hint shows.
+    video_notice: Mutex<Option<String>>,
 }
 
 struct State {
@@ -140,6 +144,7 @@ impl ThumbLoader {
                 carried: Carried::default(),
             }),
             raw: None,
+            video_notice: Mutex::new(None),
         })
     }
 
@@ -152,6 +157,9 @@ impl ThumbLoader {
     /// Pixels for `path` at most `max_edge` on a side: a RAW through the
     /// shared worker decode, anything else through the governed decode.
     fn decode(&self, path: &Path, max_edge: u32) -> Result<Decoded, String> {
+        if is_video(path) {
+            return self.video(path, max_edge).map(|(d, _)| d);
+        }
         if !is_raw(path) {
             return decode_governed(path, max_edge, &self.governor);
         }
@@ -162,6 +170,50 @@ impl ThumbLoader {
                 path.display()
             )),
         }
+    }
+
+    /// A video's poster frame, or the play-triangle tile when the OS has no
+    /// decoder. The flag says whether the cache may keep the result: false
+    /// for a missing or absent decoder, so installing the codec takes effect
+    /// on the next request. A missing decoder also sets the banner notice.
+    fn video(&self, path: &Path, max_edge: u32) -> Result<(Decoded, bool), String> {
+        match fotella_video::poster_frame(path, max_edge) {
+            Ok(f) => {
+                let d = if f.width <= max_edge && f.height <= max_edge {
+                    Decoded {
+                        width: f.width,
+                        height: f.height,
+                        rgba: f.rgba,
+                        source: None,
+                    }
+                } else {
+                    downscale(f.width, f.height, f.rgba, max_edge)?
+                };
+                Ok((d, true))
+            }
+            Err(e) => {
+                let persist = !matches!(
+                    e,
+                    fotella_video::PosterError::DecoderMissing { .. }
+                        | fotella_video::PosterError::Unavailable
+                );
+                if let fotella_video::PosterError::DecoderMissing { hint, .. } = &e {
+                    let mut n = self.video_notice.lock().unwrap_or_else(|e| e.into_inner());
+                    n.get_or_insert_with(|| format!("Some videos cannot show a preview. {hint}"));
+                }
+                let t = fotella_thumb::gen::video_placeholder(max_edge, path)
+                    .map_err(|e| e.to_string())?;
+                Ok((from_png(&t.png, path)?, persist))
+            }
+        }
+    }
+
+    /// [`decode`](Self::decode), and whether the result may be cached.
+    fn decode_persist(&self, path: &Path, max_edge: u32) -> Result<(Decoded, bool), String> {
+        if is_video(path) {
+            return self.video(path, max_edge);
+        }
+        self.decode(path, max_edge).map(|d| (d, true))
     }
 
     /// Flush the cache index and report what happened.
@@ -203,7 +255,7 @@ impl ThumbLoader {
             }
         }
 
-        let made = self.decode(path, max_edge).and_then(|d| {
+        let made = self.decode_persist(path, max_edge).and_then(|(d, persist)| {
             let png = to_png(&d)?;
             Ok((
                 Thumbnail {
@@ -212,9 +264,10 @@ impl ThumbLoader {
                     png,
                 },
                 d,
+                persist,
             ))
         });
-        let (thumb, out) = match made {
+        let (thumb, out, persist) = match made {
             Ok(t) => t,
             Err(e) => {
                 self.lock().failed += 1;
@@ -224,6 +277,9 @@ impl ThumbLoader {
 
         let mut s = self.lock();
         s.generated += 1;
+        if !persist {
+            return Ok(out);
+        }
         match s.cache.insert(key, &thumb) {
             Ok(()) => s.unflushed += 1,
             Err(e) => eprintln!("thumbnail cache insert failed for {}: {e}", path.display()),
@@ -266,10 +322,16 @@ impl Loader for ThumbLoader {
 
     /// WI-34: the persistent `RAW support unavailable: <reason>` notice.
     fn notices(&self) -> Vec<String> {
+        let video = self
+            .video_notice
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         self.raw
             .as_ref()
             .and_then(|raw| raw.unavailable())
             .into_iter()
+            .chain(video)
             .collect()
     }
 
@@ -451,6 +513,14 @@ fn downscale(width: u32, height: u32, rgba: Vec<u8>, max_edge: u32) -> Result<De
         rgba: small.into_raw(),
         source: None,
     })
+}
+
+/// Whether `path` is a video by the shared media classifier.
+fn is_video(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .and_then(fotella_image::media_kind_for_extension)
+        == Some(fotella_image::MediaKind::Video)
 }
 
 fn to_png(d: &Decoded) -> Result<Vec<u8>, String> {
@@ -796,6 +866,57 @@ mod tests {
             "{shrunk:?}"
         );
         assert!(shrunk.evictions > roomy.evictions);
+        drop(l);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn video_paths_take_the_poster_route() {
+        assert!(is_video(Path::new("/p/a.MOV")));
+        assert!(is_video(Path::new("/p/a.mp4")));
+        assert!(!is_video(Path::new("/p/a.heic")));
+        // A file that is not there is a failed poster: the placeholder tile
+        // comes back as a normal result, not an error. (Off the cache edge,
+        // because the cache edge reads the file's mtime first.)
+        let dir = tempdir("video-missing");
+        let l = ThumbLoader::open(&dir.join("cache"), 256, &settings()).unwrap();
+        let d = l.load(&dir.join("gone.mov"), 128).expect("placeholder tile");
+        assert_eq!((d.width, d.height), (128, 128));
+        drop(l);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Real HEVC .mov through the app path. Needs `FOTELLA_TEST_MOV`.
+    #[test]
+    #[ignore = "needs FOTELLA_TEST_MOV (an HEVC .mov) and an OS video decoder"]
+    fn real_hevc_mov_poster_through_the_app_path() {
+        let mov = PathBuf::from(std::env::var("FOTELLA_TEST_MOV").expect("FOTELLA_TEST_MOV"));
+        let dir = tempdir("real-mov");
+        let l = ThumbLoader::open(&dir.join("cache"), 256, &settings()).unwrap();
+        let d = l.load(&mov, 256).expect("poster or placeholder");
+        println!("mov thumb {}x{} notices={:?}", d.width, d.height, l.notices());
+        assert!(l.notices().is_empty(), "decoder present, no notice");
+        assert_eq!((d.width, d.height), (256, 192), "320x240 fitted to 256");
+        // A real poster is persisted: the second load is a pack hit.
+        let _ = l.load(&mov, 256).unwrap();
+        assert!(l.cache_status().unwrap().hits >= 1);
+        drop(l);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Real HEIC through `decode_file` and the app path. Needs `FOTELLA_TEST_HEIC`.
+    #[test]
+    #[ignore = "needs FOTELLA_TEST_HEIC (a .heic) and an OS HEIF decoder"]
+    fn real_heic_through_decode_file_and_the_app_path() {
+        let heic = PathBuf::from(std::env::var("FOTELLA_TEST_HEIC").expect("FOTELLA_TEST_HEIC"));
+        let full = fotella_image::decode_file(&heic).expect("decode_file");
+        println!("heic full {}x{}", full.width, full.height);
+        assert!(full.width > 0 && full.rgba.len() == (full.width * full.height * 4) as usize);
+        let dir = tempdir("real-heic");
+        let l = ThumbLoader::open(&dir.join("cache"), 256, &settings()).unwrap();
+        let d = l.load(&heic, 256).expect("app thumbs path");
+        println!("heic thumb {}x{}", d.width, d.height);
+        assert!(d.width.max(d.height) <= 256 && d.width > 0);
         drop(l);
         std::fs::remove_dir_all(&dir).unwrap();
     }

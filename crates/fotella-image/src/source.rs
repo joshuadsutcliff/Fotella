@@ -1184,7 +1184,7 @@ impl DecodeCapability {
 
 /// Extensions the still decoder contract decodes.
 pub const CONTRACT_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "jpe", "jfif", "png", "tif", "tiff", "webp", "heic", "heif",
+    "jpg", "jpeg", "jpe", "jfif", "png", "tif", "tiff", "webp", "heic", "heif", "hif",
 ];
 
 /// Video containers recognised for the catalog's media kind. `fotella-video`

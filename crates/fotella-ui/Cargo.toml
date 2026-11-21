@@ -63,7 +63,7 @@ objc2 = "0.6"
 [target.'cfg(windows)'.dependencies]
 # Open through ShellExecuteW with the "open" verb (src/gallery/desk.rs,
 # WI-18), never cmd.exe. Same exact pin as fotella-core, already in the lock.
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 # The recorded fallback, used only by examples/egui_grid.rs so it never

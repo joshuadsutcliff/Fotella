@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.0.1-blue" alt="Version: 1.0.1">
+  <img src="https://img.shields.io/badge/version-1.0.2-blue" alt="Version: 1.0.2">
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey" alt="Platforms: macOS | Windows | Linux">
   <img src="https://img.shields.io/badge/rust-1.95%2B-blue" alt="Rust 1.95 or newer">
   <img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0">
@@ -28,14 +28,14 @@ and runs without a network connection. It is a desktop application, not a server
 ## Status
 
 > [!NOTE]
-> **Fotella v1.0.1 is shipped and verified across macOS, Windows, and Linux.**
+> **Fotella v1.0.2 is shipped and verified across macOS, Windows, and Linux.**
 > First-run packages carry an ad-hoc signature on macOS and no publisher signature on Windows or Linux; see
 > [packaging/FIRST-RUN-UNSIGNED.txt](packaging/FIRST-RUN-UNSIGNED.txt) and
 > [docs/releases/1.0-release-ledger.md](docs/releases/1.0-release-ledger.md).
 
-- **macOS (`aarch64-apple-darwin`):** `Fotella-1.0.1-macos-arm64.dmg` (ad-hoc signed `codesign -s -`, unnotarised; `ACCEPTANCE: PASS` and `RELEASE-SMOKE: PASS` S01-S12 on `sigmamini`).
-- **Windows (`x86_64-pc-windows-msvc`):** `Fotella-1.0.1-windows-x86_64.msi` (per-user installer with statically linked MSVC C runtime, `AllowSameVersionUpgrades="yes"`, no `VCRUNTIME140.dll` dependency, unsigned `NotSigned`; `ACCEPTANCE: PASS` and `RELEASE-SMOKE: PASS` S01-S12 on `sigmagamehostvm`).
-- **Linux (`x86_64-unknown-linux-gnu`):** `fotella_1.0.1_amd64.deb` and `Fotella-1.0.1-linux-x86_64.AppImage` (unsigned, glibc 2.35 floor, automatic `tiny-skia` CPU renderer fallback on software Vulkan adapters; `ACCEPTANCE: PASS` and `RELEASE-SMOKE: PASS` S01-S12 on `plex` Ubuntu 24.04).
+- **macOS (`aarch64-apple-darwin`):** `Fotella-1.0.2-macos-arm64.dmg` (ad-hoc signed `codesign -s -`, unnotarised; `ACCEPTANCE: PASS` and `RELEASE-SMOKE: PASS` S01-S12 on `sigmamini`).
+- **Windows (`x86_64-pc-windows-msvc`):** `Fotella-1.0.2-windows-x86_64.msi` (per-user installer with statically linked MSVC C runtime, `AllowSameVersionUpgrades="yes"`, no `VCRUNTIME140.dll` dependency, unsigned `NotSigned`; `ACCEPTANCE: PASS` and `RELEASE-SMOKE: PASS` S01-S12 on `sigmagamehostvm`).
+- **Linux (`x86_64-unknown-linux-gnu`):** `fotella_1.0.2_amd64.deb` and `Fotella-1.0.2-linux-x86_64.AppImage` (unsigned, glibc 2.35 floor, automatic `tiny-skia` CPU renderer fallback on software Vulkan adapters; `ACCEPTANCE: PASS` and `RELEASE-SMOKE: PASS` S01-S12 on `plex` Ubuntu 24.04).
 
 The 1.0 scope is set in the [ratified design and build plan](docs/2026-10-15-Ratified-Design-and-Build-Plan.md).
 Remaining work is listed under **Still planned** below and in [docs/TODO.md](docs/TODO.md) and the
@@ -106,7 +106,7 @@ Also in 1.0.1: pixel-scaled RAW reservation (`decode_reservation_pixel_scaled`) 
 
 See [docs/features.md](docs/features.md) and [docs/wiki/Roadmap.md](docs/wiki/Roadmap.md) for details.
 
-## Known limitations in v1.0.1
+## Known limitations in v1.0.2
 
 1. **Auto Color near-neutral subjects:** Auto Color can leave a visible colour cast on some near-neutral subjects, for example shaded snow or paper under mixed light. It was not checked against a calibrated grey card for 1.0. On Picasa parity checks `band_chroma` (`b04`, `b06`, `b08`), Fotella v6 matches Picasa's own sub-0.5 chroma ratio ceiling.
 2. **Flat RAW memory reservation floors:** RAW decode reserves a flat per-format ceiling (RW2 561 MiB / ~4.4 GiB RAM floor, CR3 531 MiB / ~4.15 GiB, ARW 407 MiB / ~3.2 GiB), conservatively refusing small-body files on low memory budgets. A pixel-scaled reservation function exists in the source but is not used yet.
@@ -156,11 +156,11 @@ Fotella writes three things into your photo folders: a small `.fotella-root` mar
 All three desktop platforms pass Round 5 (`ad8216e`) acceptance and smoke gates (`S01-S12`). Details and evidence:
 [docs/features.md](docs/features.md#platforms) and [docs/releases/1.0-release-ledger.md](docs/releases/1.0-release-ledger.md).
 
-| Platform | v1.0.1 status |
+| Platform | v1.0.2 status |
 |---|---|
-| macOS | `Fotella-1.0.1-macos-arm64.dmg` (`ACCEPTANCE: PASS`, `RELEASE-SMOKE: PASS` S01-S12 on `sigmamini`). Ad-hoc signed (`codesign -s -`), unnotarised. Delete to system Trash with durable Undo Delete works. |
-| Linux | `fotella_1.0.1_amd64.deb` and `Fotella-1.0.1-linux-x86_64.AppImage` (`ACCEPTANCE: PASS`, `RELEASE-SMOKE: PASS` S01-S12 on `plex` Ubuntu 24.04). Unsigned, glibc 2.35 floor, automatic `tiny-skia` CPU fallback on software Vulkan adapters. Delete to home Trash with durable Undo Delete works. |
-| Windows | `Fotella-1.0.1-windows-x86_64.msi` (`ACCEPTANCE: PASS` including clippy, `RELEASE-SMOKE: PASS` S01-S12 on `sigmagamehostvm`). Unsigned (`NotSigned`), per-user install, `AllowSameVersionUpgrades="yes"`, statically linked MSVC C runtime (no `VCRUNTIME140.dll`). Delete stages a durable Undo Delete copy and sends a copy to the Recycle Bin (implemented; not exercised by the release smoke). |
+| macOS | `Fotella-1.0.2-macos-arm64.dmg` (`ACCEPTANCE: PASS`, `RELEASE-SMOKE: PASS` S01-S12 on `sigmamini`). Ad-hoc signed (`codesign -s -`), unnotarised. Delete to system Trash with durable Undo Delete works. |
+| Linux | `fotella_1.0.2_amd64.deb` and `Fotella-1.0.2-linux-x86_64.AppImage` (`ACCEPTANCE: PASS`, `RELEASE-SMOKE: PASS` S01-S12 on `plex` Ubuntu 24.04). Unsigned, glibc 2.35 floor, automatic `tiny-skia` CPU fallback on software Vulkan adapters. Delete to home Trash with durable Undo Delete works. |
+| Windows | `Fotella-1.0.2-windows-x86_64.msi` (`ACCEPTANCE: PASS` including clippy, `RELEASE-SMOKE: PASS` S01-S12 on `sigmagamehostvm`). Unsigned (`NotSigned`), per-user install, `AllowSameVersionUpgrades="yes"`, statically linked MSVC C runtime (no `VCRUNTIME140.dll`). Delete stages a durable Undo Delete copy and sends a copy to the Recycle Bin (implemented; not exercised by the release smoke). |
 
 Hosted CI is defined in `.github/workflows/ci.yml` and runs when triggered manually. The Round 5 LAN runs and
 [docs/decisions/2026-11-01-lan-verification-of-record.md](docs/decisions/2026-11-01-lan-verification-of-record.md) are the

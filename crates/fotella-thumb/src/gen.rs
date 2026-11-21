@@ -41,6 +41,12 @@ impl std::fmt::Debug for Thumbnail {
     }
 }
 
+/// Version of the decode output behind cached thumbnails, folded into every
+/// [`ThumbKey`]. Bump it when decoding changes what a file looks like, so stale
+/// cached thumbnails are regenerated once. Version 2: HEIC/HEIF no longer
+/// decodes to a synthetic gradient on Windows and Linux.
+pub const THUMB_CACHE_VERSION: u32 = 2;
+
 /// A 128-bit cache key derived from path, mtime and requested size.
 ///
 /// 128 bits because at a few hundred thousand photos a 64-bit space starts to
@@ -59,6 +65,17 @@ impl ThumbKey {
     /// edge. The path is used as given; callers that want cross-run stability
     /// across relative-vs-absolute forms should canonicalise before calling.
     pub fn new(path: &Path, modified: Option<SystemTime>, box_edge: u32) -> Self {
+        Self::with_version(path, modified, box_edge, THUMB_CACHE_VERSION)
+    }
+
+    /// [`ThumbKey::new`] with an explicit cache version, so tests can show a
+    /// version bump changes every key.
+    fn with_version(
+        path: &Path,
+        modified: Option<SystemTime>,
+        box_edge: u32,
+        version: u32,
+    ) -> Self {
         // Two independent FNV-1a streams seeded differently give a 128-bit key
         // without a crypto dependency. FNV is adequate here: the key guards a
         // rebuildable cache, not anything security-sensitive.
@@ -75,6 +92,9 @@ impl ThumbKey {
         let mut lo = fnv1a(0x8403_7fa5_1e2b_9d17, &box_edge.to_le_bytes());
         lo = fnv1a(lo, &mtime_nanos.to_le_bytes());
         lo = fnv1a(lo, path_bytes.as_bytes());
+        // Folded in last so version 1 keys (no version bytes) can never match.
+        hi = fnv1a(hi, &version.to_le_bytes());
+        lo = fnv1a(lo, &version.to_le_bytes());
 
         ThumbKey { hi, lo }
     }
@@ -150,6 +170,23 @@ pub fn thumbnail_from_rgba(
 /// This is the function a worker thread runs. It never panics on a bad image:
 /// a decode failure becomes a [`ThumbError::Decode`] the pool reports per item.
 pub fn generate(path: &Path, box_edge: u32) -> Result<Thumbnail> {
+    generate_for_cache(path, box_edge).map(|g| g.thumb)
+}
+
+/// A generated thumbnail and whether the persistent cache may keep it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Generated {
+    /// The thumbnail to show.
+    pub thumb: Thumbnail,
+    /// `false` for a stand-in shown because the operating system lacks a
+    /// decoder (for example a missing HEVC extension). Such a tile is shown
+    /// but not stored, so it is retried after the user installs the codec.
+    pub persist: bool,
+}
+
+/// [`generate`], and also whether the result may be stored in the cache.
+/// [`crate::ThumbCache::get_or_generate`] uses this.
+pub fn generate_for_cache(path: &Path, box_edge: u32) -> Result<Generated> {
     if let fotella_cloud::HydrationStatus::Placeholder(provider) =
         fotella_cloud::classify_path_hydration(path, &[])
     {
@@ -162,11 +199,75 @@ pub fn generate(path: &Path, box_edge: u32) -> Result<Thumbnail> {
             }),
         });
     }
+    if is_video_path(path) {
+        return video_thumbnail(path, box_edge);
+    }
     let decoded = fotella_image::decode_file(path).map_err(|e| ThumbError::Decode {
         path: path.to_path_buf(),
         source: Box::new(e),
     })?;
-    thumbnail_from_rgba(&decoded.rgba, decoded.width, decoded.height, box_edge, path)
+    let thumb = thumbnail_from_rgba(&decoded.rgba, decoded.width, decoded.height, box_edge, path)?;
+    Ok(Generated {
+        thumb,
+        persist: true,
+    })
+}
+
+/// Whether `path` is a video by the shared media classifier.
+fn is_video_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .and_then(fotella_image::media_kind_for_extension)
+        == Some(fotella_image::MediaKind::Video)
+}
+
+/// A video thumbnail: the operating-system poster frame, or the placeholder
+/// tile when there is none (Linux, a missing HEVC decoder, a broken file).
+/// The placeholder is returned as `Ok`. A placeholder for a broken file is
+/// cacheable; one for a missing or absent OS decoder is not (`persist` is
+/// false), so installing the codec later takes effect on the next request.
+fn video_thumbnail(path: &Path, box_edge: u32) -> Result<Generated> {
+    match fotella_video::poster_frame(path, box_edge) {
+        Ok(f) => Ok(Generated {
+            thumb: thumbnail_from_rgba(&f.rgba, f.width, f.height, box_edge, path)?,
+            persist: true,
+        }),
+        Err(e) => Ok(Generated {
+            thumb: video_placeholder(box_edge, path)?,
+            persist: placeholder_is_cacheable(&e),
+        }),
+    }
+}
+
+/// Whether a placeholder made after `e` may be stored in the cache.
+fn placeholder_is_cacheable(e: &fotella_video::PosterError) -> bool {
+    !matches!(
+        e,
+        fotella_video::PosterError::DecoderMissing { .. } | fotella_video::PosterError::Unavailable
+    )
+}
+
+/// A dark tile with a light play triangle, `box_edge` square.
+pub fn video_placeholder(box_edge: u32, src_path: &Path) -> Result<Thumbnail> {
+    let edge = box_edge.clamp(16, 1024);
+    let mut img = RgbaImage::from_pixel(edge, edge, image::Rgba([38, 38, 42, 255]));
+    let e = edge as f32;
+    let (x0, x1) = (e * 0.38, e * 0.66);
+    let (cy, half) = (e * 0.5, e * 0.16);
+    for y in 0..edge {
+        for x in 0..edge {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            if fx < x0 || fx > x1 {
+                continue;
+            }
+            // The half-height shrinks linearly from x0 to the tip at x1.
+            let h = half * (x1 - fx) / (x1 - x0);
+            if (fy - cy).abs() <= h {
+                img.put_pixel(x, y, image::Rgba([220, 220, 225, 255]));
+            }
+        }
+    }
+    thumbnail_from_rgba(img.as_raw(), edge, edge, box_edge, src_path)
 }
 
 /// Compute the fitted dimensions for an image of `w`x`h` inside a square box of
@@ -188,6 +289,50 @@ fn fit_box(w: u32, h: u32, box_edge: u32) -> (u32, u32) {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn video_paths_are_classified() {
+        assert!(is_video_path(Path::new("/p/IMG_0001.MOV")));
+        assert!(is_video_path(Path::new("/p/a.mp4")));
+        assert!(is_video_path(Path::new("/p/a.m4v")));
+        assert!(!is_video_path(Path::new("/p/a.heic")));
+    }
+
+    #[test]
+    fn unreadable_video_gets_the_placeholder() {
+        let p = Path::new("/nonexistent/fotella/clip.mov");
+        let t = generate(p, 128).expect("placeholder, not an error");
+        assert_eq!((t.width, t.height), (128, 128));
+        assert_eq!(t, video_placeholder(128, p).unwrap());
+        let img = image::load_from_memory(&t.png).unwrap().to_rgba8();
+        assert_eq!(img.get_pixel(2, 2).0, [38, 38, 42, 255]);
+        assert_eq!(img.get_pixel(64, 64).0, [220, 220, 225, 255]);
+    }
+
+    #[test]
+    fn decoder_missing_placeholders_are_not_cacheable() {
+        use fotella_video::PosterError;
+        assert!(!placeholder_is_cacheable(&PosterError::Unavailable));
+        assert!(!placeholder_is_cacheable(&PosterError::DecoderMissing {
+            detail: "0xC00D5212".into(),
+            hint: "x",
+        }));
+        assert!(placeholder_is_cacheable(&PosterError::Failed("bad".into())));
+    }
+
+    #[test]
+    fn key_changes_with_cache_version() {
+        let p = Path::new("/photos/a.heic");
+        let t = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1000));
+        assert_eq!(
+            ThumbKey::new(p, t, 256),
+            ThumbKey::with_version(p, t, 256, THUMB_CACHE_VERSION)
+        );
+        assert_ne!(
+            ThumbKey::with_version(p, t, 256, THUMB_CACHE_VERSION),
+            ThumbKey::with_version(p, t, 256, THUMB_CACHE_VERSION - 1)
+        );
+    }
 
     #[test]
     fn key_changes_with_mtime() {

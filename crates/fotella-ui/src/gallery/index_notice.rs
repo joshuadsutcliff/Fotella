@@ -51,6 +51,11 @@ impl Gallery {
         // come first, then the library's own startup lines.
         let mut startup: Vec<String> = self.config.loader.notices();
         startup.extend(
+            self.decoder_notices
+                .iter()
+                .map(|&k| super::decoder_notice::message(k).to_owned()),
+        );
+        startup.extend(
             snapshot
                 .map(|s| s.startup_notices.clone())
                 .unwrap_or_default(),

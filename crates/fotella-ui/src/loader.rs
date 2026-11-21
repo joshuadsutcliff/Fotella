@@ -147,6 +147,10 @@ pub enum Loaded {
 struct Queue {
     stack: Vec<usize>,
     window: Range<usize>,
+    /// Bumped by `replace_paths`. An answer for a request made under an older
+    /// epoch names an index of the replaced path table, so it is dropped: it
+    /// would otherwise land on whatever photo now holds that index.
+    epoch: u64,
     shutdown: bool,
     /// Threads wanted, and threads running. A thread above the target exits
     /// the next time it looks for work, so a shrink never drops a request.
@@ -344,6 +348,7 @@ impl Pipeline {
             queue: Mutex::new(Queue {
                 stack: Vec::new(),
                 window: 0..0,
+                epoch: 0,
                 shutdown: false,
                 target: 0,
                 alive: 0,
@@ -437,6 +442,7 @@ impl Pipeline {
         let mut q = self.shared.queue.lock().unwrap();
         q.stack.clear();
         q.window = 0..0;
+        q.epoch += 1;
         drop(q);
         *self.paths.write().unwrap() = new_paths;
     }
@@ -539,7 +545,7 @@ fn work(
     tx: &UnboundedSender<Loaded>,
 ) {
     loop {
-        let (index, relevant) = {
+        let (index, relevant, epoch) = {
             let mut q = shared.queue.lock().unwrap();
             loop {
                 if q.shutdown {
@@ -551,7 +557,7 @@ fn work(
                     return;
                 }
                 if let Some(i) = q.stack.pop() {
-                    break (i, q.window.contains(&i));
+                    break (i, q.window.contains(&i), q.epoch);
                 }
                 q = shared.wake.wait(q).unwrap();
             }
@@ -574,8 +580,14 @@ fn work(
         } else {
             Loaded::Skipped(index)
         };
+        // Checked and sent under the queue lock, so a `replace_paths` either
+        // sees this answer before it drains the channel or makes it stale.
+        let mut q = shared.queue.lock().unwrap();
+        if q.epoch != epoch {
+            continue;
+        }
         if tx.unbounded_send(msg).is_err() {
-            shared.queue.lock().unwrap().alive -= 1;
+            q.alive -= 1;
             return;
         }
     }
@@ -1022,5 +1034,30 @@ mod tests {
         p.shared.queue.lock().unwrap().window = 5..6;
         gtx.send(()).unwrap();
         assert!(matches!(collect(&mut rx, 1).remove(0), Loaded::Skipped(0)));
+    }
+
+    #[test]
+    fn an_answer_from_before_replace_paths_is_dropped_not_applied_to_the_new_index() {
+        let (dtx, drx) = std::sync::mpsc::channel();
+        let (gtx, grx) = std::sync::mpsc::channel();
+        let gated = Gated {
+            decoded: Mutex::new(dtx),
+            go: Mutex::new(grx),
+        };
+        let (tx, mut rx) = mpsc::unbounded();
+        let p = Pipeline::new(paths(10), Arc::new(gated), None, 8, 1, None, tx);
+        p.request(&[0], 0..1);
+        drx.recv().unwrap();
+        // A new projection lands while index 0 decodes and reuses index 0 for
+        // another photo, which is requested at once.
+        p.replace_paths(vec![PathBuf::from("other")]);
+        p.request(&[0], 0..1);
+        gtx.send(()).unwrap();
+        gtx.send(()).unwrap();
+        drx.recv().unwrap();
+        // One answer arrives: the new request's. The stale decode is gone.
+        let got = collect(&mut rx, 1);
+        assert!(matches!(got[0], Loaded::Done(0, Ok(_))));
+        assert!(rx.try_recv().is_err(), "no second answer for index 0");
     }
 }

@@ -20,6 +20,7 @@
 mod capture;
 mod frame;
 pub mod playback;
+mod poster;
 mod queue;
 
 pub use capture::{capture_still, CapturedStill};
@@ -31,5 +32,9 @@ pub use frame::{
 pub use playback::{
     decode_audio_bytes, synthesize_preview_frame, DecodedAudio, LivePhotoMotion, TransportState,
     TrimRange, VideoPlayer,
+};
+pub use poster::{
+    is_poster_extension, poster_frame, rotate_rgba, PosterError, PosterFrame, HEVC_HINT,
+    POSTER_EXTENSIONS,
 };
 pub use queue::FrameQueue;
