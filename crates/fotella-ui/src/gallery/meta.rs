@@ -54,6 +54,7 @@ impl Gallery {
                 if matches!(field, MetaField::Caption | MetaField::Keywords) {
                     self.requery();
                 }
+                self.refresh_conflicts();
                 true
             }
             Err(e) => {
@@ -195,20 +196,50 @@ impl Gallery {
         self.filter_changed()
     }
 
-    /// Ask the store which shown photos are in conflict and hold the count
-    /// as the status bar's conflict line. Called when the shown set changes,
-    /// never per frame. The Fotella values stay authoritative; nothing is
-    /// resolved and nothing blocks.
+    /// Recompute the cached conflict set for all library entries once per
+    /// library adoption or metadata change, without running disk I/O inside
+    /// `refilter()`.
+    pub(super) fn refresh_conflicts(&mut self) {
+        let all: Vec<std::path::PathBuf> = self
+            .config
+            .entries
+            .iter()
+            .map(|e| e.path.clone())
+            .collect();
+        match self.config.metadata.conflicts(&all) {
+            Ok(c) => {
+                self.conflict_paths = c.into_iter().collect();
+                self.conflict_error = None;
+            }
+            Err(e) => {
+                self.conflict_paths.clear();
+                self.conflict_error = Some(e);
+            }
+        }
+        self.check_conflicts();
+    }
+
+    /// Update the status bar's conflict line from the cached conflict set for
+    /// the currently shown photos. Pure in-memory lookup; never touches disk.
     pub(super) fn check_conflicts(&mut self) {
-        let shown: Vec<std::path::PathBuf> = self
+        if let Some(e) = &self.conflict_error {
+            self.conflict_status = format!("Could not check for conflicts: {e}");
+            return;
+        }
+        let count = self
             .shown
             .iter()
-            .map(|&i| self.config.entries[i].path.clone())
-            .collect();
-        self.conflict_status = match self.config.metadata.conflicts(&shown) {
-            Ok(c) if c.is_empty() => String::new(),
-            Ok(c) => format!("{} in conflict, Fotella values kept", c.len()),
-            Err(e) => format!("Could not check for conflicts: {e}"),
+            .filter(|&&i| {
+                self.config
+                    .entries
+                    .get(i)
+                    .is_some_and(|e| self.conflict_paths.contains(&e.path))
+            })
+            .count();
+        self.conflict_status = if count == 0 {
+            String::new()
+        } else {
+            format!("{count} in conflict, Fotella values kept")
         };
     }
 

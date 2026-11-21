@@ -42,6 +42,7 @@
 
     <MajorUpgrade
         AllowDowngrades="no"
+        AllowSameVersionUpgrades="yes"
         DowngradeErrorMessage="A newer version of Fotella is already installed." />
 
     <MediaTemplate EmbedCab="yes" />

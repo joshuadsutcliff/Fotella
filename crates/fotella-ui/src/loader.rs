@@ -430,6 +430,17 @@ impl Pipeline {
         }
     }
 
+    /// Replace the entry path table for a newly adopted library projection and
+    /// clear pending requests from the previous projection, reusing the
+    /// existing decode worker pool and rendered cache.
+    pub fn replace_paths(&self, new_paths: Vec<PathBuf>) {
+        let mut q = self.shared.queue.lock().unwrap();
+        q.stack.clear();
+        q.window = 0..0;
+        drop(q);
+        *self.paths.write().unwrap() = new_paths;
+    }
+
     /// The path entry `index` decodes from, if it has one.
     pub fn path(&self, index: usize) -> Option<PathBuf> {
         self.paths.read().unwrap().get(index).cloned()

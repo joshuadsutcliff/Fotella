@@ -1,10 +1,11 @@
 [package]
 name = "fotella-cloud"
-# Reserved. Not part of Fotella 1.0 (plan WI-21, docs/crate-status.toml).
-version = "0.0.0"
-publish = false
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

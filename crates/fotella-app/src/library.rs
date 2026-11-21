@@ -99,12 +99,10 @@ impl AppScanHandle {
         self.handle.cancel();
     }
 
-    /// Stop the catalog pass and wait for its thread, without the projection a
-    /// complete pass earns. A mutation needs this first: a running scan makes
-    /// the library answer `ScanActive` (contract section 17.7).
+    /// Stop the catalog pass and release its active-root reservation without
+    /// blocking the UI thread on `handle.join()`.
     pub fn abandon(self) {
-        self.handle.cancel();
-        let _ = self.handle.join();
+        self.handle.abandon();
     }
 
     /// Wait for the catalog scan, then rebuild metadata through the app store.

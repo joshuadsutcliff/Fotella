@@ -85,6 +85,8 @@ struct State {
     startup_notices: Vec<String>,
     /// Where second launches leave their file or folder (WI-40), if wired.
     open_requests: Option<OpenRequestSource>,
+    /// Set when a second launch handed over a `"FOCUS"` activation request.
+    focus_requested: bool,
     /// When the request source was last read.
     last_request_poll: Option<std::time::Instant>,
     /// The folder watcher's worker thread (WI-11), while a library is open.
@@ -421,6 +423,7 @@ impl State {
             index_notice: None,
             startup_notices: Vec::new(),
             open_requests: None,
+            focus_requested: false,
             last_request_poll: None,
             watch: None,
         }
@@ -543,18 +546,20 @@ impl LibraryController {
             state: Mutex::new(state),
             state_dir: std::sync::OnceLock::new(),
         };
-        // The index only, read once before the window: this is what the first
-        // frame shows while the spawned scan catches up.
+        // The index only, read once before the window without statting every
+        // photo on disk: this is what the first frame shows while the spawned
+        // background projection and scan catch up.
         {
             let mut state = controller.lock();
             state.start_watching(&controller.db_path, &controller.source);
             let roots = state.root_paths();
-            state.projection = read_projection(
+            state.projection = read_projection_cached(
                 &controller.db_path,
                 &controller.journal_dir,
                 &roots,
                 &state.notices,
             );
+            state.stale = true;
         }
         Ok(controller)
     }
@@ -680,7 +685,12 @@ impl LibraryController {
             state.open_requests.clone()
         };
         let Some(source) = source else { return };
+        let mut focus = false;
         for path in source() {
+            focus = true;
+            if path == Path::new("FOCUS") {
+                continue;
+            }
             let outcome = if path.is_dir() {
                 self.add_root_path(&path).map(|_| ())
             } else {
@@ -689,6 +699,11 @@ impl LibraryController {
             if let Err(reason) = outcome {
                 eprintln!("open request {}: {reason}", path.display());
             }
+        }
+        if focus {
+            let mut state = self.lock();
+            state.focus_requested = true;
+            state.bump();
         }
     }
 
@@ -1242,10 +1257,13 @@ impl LibrarySurface for LibraryController {
     }
 
     fn pick_add_folder(&self) -> Result<(), String> {
-        match rfd::FileDialog::new()
-            .set_title("Add Folder to Library")
-            .pick_folder()
-        {
+        let picked = futures_executor::block_on(
+            rfd::AsyncFileDialog::new()
+                .set_title("Add Folder to Library")
+                .pick_folder(),
+        )
+        .map(|h| h.path().to_path_buf());
+        match picked {
             Some(path) => self.add_root_path(path).map(|_| ()),
             None => Ok(()),
         }
@@ -1260,11 +1278,11 @@ impl LibrarySurface for LibraryController {
     fn pick_picasa_db3(&self) -> Result<Option<PathBuf>, String> {
         self.picasa_store()?;
         let mut dialog =
-            rfd::FileDialog::new().set_title("Import Picasa Library: choose the db3 folder");
+            rfd::AsyncFileDialog::new().set_title("Import Picasa Library: choose the db3 folder");
         if let Some(start) = crate::picasa::suggested_db3_folders().into_iter().next() {
             dialog = dialog.set_directory(start);
         }
-        Ok(dialog.pick_folder())
+        Ok(futures_executor::block_on(dialog.pick_folder()).map(|h| h.path().to_path_buf()))
     }
 
     fn picasa_preview(
@@ -1296,12 +1314,23 @@ impl LibrarySurface for LibraryController {
         )
     }
 
+    fn take_focus_request(&self) -> bool {
+        let mut state = self.lock();
+        std::mem::replace(&mut state.focus_requested, false)
+    }
+
     fn picasa_undo_available(&self) -> bool {
         crate::picasa::has_import(&self.picasa_log())
     }
 
     fn pick_add_file(&self) -> Result<(), String> {
-        match rfd::FileDialog::new().set_title("Add Photo").pick_file() {
+        let picked = futures_executor::block_on(
+            rfd::AsyncFileDialog::new()
+                .set_title("Add Photo")
+                .pick_file(),
+        )
+        .map(|h| h.path().to_path_buf());
+        match picked {
             Some(path) => self.add_file_path(path),
             None => Ok(()),
         }
@@ -1312,10 +1341,13 @@ impl LibrarySurface for LibraryController {
     }
 
     fn pick_root(&self, id: &str) -> Result<(), String> {
-        match rfd::FileDialog::new()
-            .set_title("Choose the Surviving Library Folder")
-            .pick_folder()
-        {
+        let picked = futures_executor::block_on(
+            rfd::AsyncFileDialog::new()
+                .set_title("Choose the Surviving Library Folder")
+                .pick_folder(),
+        )
+        .map(|h| h.path().to_path_buf());
+        match picked {
             Some(path) => self.pick_root_path(id, path),
             None => Ok(()),
         }
@@ -1331,12 +1363,27 @@ impl LibrarySurface for LibraryController {
                 match app.discover(&device).map_err(|error| error.to_string())? {
                     Discovery::Dcim {
                         volume, folders, ..
-                    } => ImportSourceView {
-                        label: volume.display().to_string(),
-                        folders,
-                        capability: "mounted-volume DCIM import supported".into(),
-                        supported: true,
-                    },
+                    } => {
+                        let (label, capability) = match &device {
+                            fotella_catalog::Device::Direct(d) => (
+                                format!("{} ({})", d.name, volume.display()),
+                                match d.protocol {
+                                    DirectProtocol::Ptp => "direct USB PTP import supported".into(),
+                                    DirectProtocol::Mtp => "direct USB MTP import supported".into(),
+                                },
+                            ),
+                            fotella_catalog::Device::MountedVolume { .. } => (
+                                volume.display().to_string(),
+                                "mounted-volume DCIM import supported".into(),
+                            ),
+                        };
+                        ImportSourceView {
+                            label,
+                            folders,
+                            capability,
+                            supported: true,
+                        }
+                    }
                     Discovery::NoDcim { volume } => ImportSourceView {
                         label: volume.display().to_string(),
                         folders: Vec::new(),
@@ -1651,6 +1698,93 @@ fn read_projection(
         imports,
         journal_error,
     }
+}
+
+/// Fast startup projection from cached SQLite columns (`path`, `mtime_unix`)
+/// with zero per-photo filesystem `stat`/`is_file` calls on the main thread.
+fn read_projection_cached(
+    db_path: &Path,
+    journal_dir: &Path,
+    roots: &[PathBuf],
+    notices: &HashMap<String, Vec<String>>,
+) -> Projection {
+    let (entries, folders) = project_index_cached(db_path, roots);
+    let (imports, journal_error) = journal_progress(journal_dir, notices);
+    Projection {
+        entries: Arc::new(entries),
+        folders: Arc::new(folders),
+        imports,
+        journal_error,
+    }
+}
+
+fn project_index_cached(db_path: &Path, roots: &[PathBuf]) -> (Vec<Entry>, Vec<Folder>) {
+    let Some(root) = roots.first() else {
+        return (Vec::new(), Vec::new());
+    };
+    let store = match CatalogIndex::open(db_path) {
+        Ok(index) => SidecarMetadata::production(index),
+        Err(error) => {
+            eprintln!("cannot open index {}: {error}", db_path.display());
+            return (Vec::new(), Vec::new());
+        }
+    };
+    let rows = store
+        .with_index(|index| index.all_paths_with_mtime())
+        .unwrap_or_else(|error| {
+            eprintln!("cannot read index {}: {error}", db_path.display());
+            Vec::new()
+        });
+    let order = store.capture_order().unwrap_or_else(|reason| {
+        eprintln!("capture date order unavailable ({reason}); using file name order");
+        Vec::new()
+    });
+    let rank: HashMap<&Path, usize> = order
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.as_path(), i))
+        .collect();
+    let mut dirs: BTreeMap<PathBuf, (Option<SystemTime>, Vec<Entry>)> = BTreeMap::new();
+    for (path_str, mtime_unix) in rows {
+        let path = PathBuf::from(path_str);
+        if !roots.iter().any(|r| path.starts_with(r)) {
+            continue;
+        }
+        let caption = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let dir = path.parent().unwrap_or(root).to_path_buf();
+        let modified = mtime_unix.and_then(|secs| {
+            if secs >= 0 {
+                SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs as u64))
+            } else {
+                SystemTime::UNIX_EPOCH.checked_sub(Duration::from_secs(secs.unsigned_abs()))
+            }
+        });
+        let slot = dirs.entry(dir).or_default();
+        slot.0 = slot.0.max(modified);
+        slot.1.push(Entry { path, caption });
+    }
+    let mut dirs: Vec<_> = dirs.into_iter().collect();
+    dirs.sort_by(|(a, (da, _)), (b, (db, _))| db.cmp(da).then_with(|| a.cmp(b)));
+    let (mut entries, mut folders) = (Vec::new(), Vec::new());
+    for (path, (date, mut photos)) in dirs {
+        photos.sort_by_key(|e| rank.get(e.path.as_path()).copied().unwrap_or(usize::MAX));
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let start = entries.len();
+        entries.extend(photos);
+        folders.push(Folder {
+            name,
+            path,
+            date,
+            range: start..entries.len(),
+        });
+    }
+    (entries, folders)
 }
 
 fn project_index(db_path: &Path, roots: &[PathBuf]) -> (Vec<Entry>, Vec<Folder>) {

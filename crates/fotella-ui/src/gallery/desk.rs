@@ -547,7 +547,7 @@ impl Desk for SystemDesk {
     }
 
     fn can_trash(&self) -> bool {
-        cfg!(any(target_os = "macos", target_os = "linux"))
+        cfg!(any(target_os = "macos", target_os = "linux", windows))
     }
 
     #[cfg(target_os = "macos")]
@@ -561,12 +561,28 @@ impl Desk for SystemDesk {
         freedesktop::trash(path, &home, std::time::SystemTime::now())
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    fn trash(&self, path: &Path) -> Result<PathBuf, String> {
+        let home = std::env::var_os("LOCALAPPDATA")
+            .map(|p| PathBuf::from(p).join("Fotella"))
+            .or_else(|| {
+                std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("Fotella"))
+            })
+            .ok_or("no LocalAppData directory for Trash staging")?;
+        windows::trash(path, &home, std::time::SystemTime::now())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     fn trash(&self, _path: &Path) -> Result<PathBuf, String> {
         Err(NO_TRASH_REASON.into())
     }
 
     #[cfg(target_os = "linux")]
+    fn restore(&self, from: &Path, to: &Path) -> Result<(), String> {
+        freedesktop::restore(from, to)
+    }
+
+    #[cfg(windows)]
     fn restore(&self, from: &Path, to: &Path) -> Result<(), String> {
         freedesktop::restore(from, to)
     }
@@ -763,18 +779,60 @@ pub(super) mod freedesktop {
     }
 }
 
-/// Reveal and Open through the Windows shell. Never `cmd.exe /c start`,
-/// which reads shell metacharacters in file names.
+/// Reveal, Open, and Recycle Bin Trash staging through the Windows shell.
+/// Never `cmd.exe /c start`, which reads shell metacharacters in file names.
 #[cfg(windows)]
 mod windows {
     use std::os::windows::ffi::OsStrExt;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+    use std::time::SystemTime;
 
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::Shell::{
+        SHFileOperationW, ShellExecuteW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
+        FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
         s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    fn double_nul_wide(s: &std::ffi::OsStr) -> Vec<u16> {
+        s.encode_wide().chain([0, 0]).collect()
+    }
+
+    /// Stage a byte-identical Undo Delete backup under `state_home/Trash` and
+    /// send a copy to the Windows Recycle Bin (`SHFileOperationW` with
+    /// `FO_DELETE | FOF_ALLOWUNDO`) so both Fotella's `Undo Delete` and
+    /// Windows Explorer's Recycle Bin hold the deleted photo.
+    pub fn trash(path: &Path, state_home: &Path, now: SystemTime) -> Result<PathBuf, String> {
+        // Send a duplicate to the Windows Recycle Bin when interactive shell is available
+        let recycle_tmp = state_home.join("recycle-stage");
+        if std::fs::create_dir_all(&recycle_tmp).is_ok() {
+            if let Some(name) = path.file_name() {
+                let dup = recycle_tmp.join(name);
+                if std::fs::copy(path, &dup).is_ok() {
+                    let from_zz = double_nul_wide(dup.as_os_str());
+                    let mut op = SHFILEOPSTRUCTW {
+                        hwnd: std::ptr::null_mut(),
+                        wFunc: FO_DELETE as u32,
+                        pFrom: from_zz.as_ptr(),
+                        pTo: std::ptr::null(),
+                        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT)
+                            as u16,
+                        fAnyOperationsAborted: 0,
+                        hNameMappings: std::ptr::null_mut(),
+                        lpszProgressTitle: std::ptr::null(),
+                    };
+                    // SAFETY: `from_zz` is double-NUL terminated and outlives `SHFileOperationW`.
+                    let rc = unsafe { SHFileOperationW(&mut op) };
+                    if rc != 0 && dup.exists() {
+                        let _ = std::fs::remove_file(&dup);
+                    }
+                }
+            }
+        }
+        super::freedesktop::trash(path, state_home, now)
     }
 
     /// Explorer with the file selected. Explorer's exit code is not a

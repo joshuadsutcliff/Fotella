@@ -45,9 +45,13 @@ fn stub_platforms_are_unsupported_and_name_the_adapters() {
     if cfg!(windows) {
         assert!(source_for("windows").adapter_missing().is_none());
     }
+    if cfg!(target_os = "linux") {
+        assert!(source_for("linux").adapter_missing().is_none());
+    }
     for os in ["linux", "windows"]
         .into_iter()
         .filter(|os| !(cfg!(windows) && *os == "windows"))
+        .filter(|os| !(cfg!(target_os = "linux") && *os == "linux"))
     {
         let report = probe_display_icc(source_for(os).as_ref(), DisplayId(0));
         match &report.status {

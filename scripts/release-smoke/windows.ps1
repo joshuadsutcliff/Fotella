@@ -51,7 +51,7 @@ $script:W_Names = @{}
 $script:W_Results = New-Object System.Collections.ArrayList
 $script:W_Evidence = @{}
 $script:W_Recorded = @{}
-$script:W_Version = "fotella 1.0.0"
+$script:W_Version = "fotella 1.0.1"
 $script:W_RunsLog = ""
 
 function W-Now { return [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }

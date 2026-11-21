@@ -461,12 +461,16 @@ fn an_unsupported_platform_reports_the_srgb_fallback_and_why() {
     if cfg!(windows) {
         assert!(source_for("windows").adapter_missing().is_none());
     }
+    if cfg!(target_os = "linux") {
+        assert!(source_for("linux").adapter_missing().is_none());
+    }
     for (os, platform, api) in [
         ("windows", "Windows", "Windows Color System"),
         ("linux", "Linux", "colord"),
     ]
     .into_iter()
     .filter(|(os, ..)| !(cfg!(windows) && *os == "windows"))
+    .filter(|(os, ..)| !(cfg!(target_os = "linux") && *os == "linux"))
     {
         let source = source_for(os);
         assert!(source.adapter_missing().is_some(), "{os} is a stub");

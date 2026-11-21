@@ -12,6 +12,7 @@ fotella-core = { path = "../fotella-core" }
 # fotella-image decodes JPEG/PNG to RGBA8; the thumbnail pipeline scales that
 # down. Reusing it keeps one decode path across the workspace.
 fotella-image = { path = "../fotella-image" }
+fotella-cloud = { path = "../fotella-cloud" }
 # image: used for high-quality downscaling (Lanczos3) and for encoding the
 # thumbnail to PNG for the packed store. Same pin and codec set as
 # fotella-image so the dependency graph resolves one version.

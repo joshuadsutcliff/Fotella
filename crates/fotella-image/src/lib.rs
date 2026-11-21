@@ -51,6 +51,7 @@ pub mod display;
 pub mod error;
 pub mod ext;
 pub mod float;
+pub mod heif;
 pub mod linear;
 pub mod looks;
 pub mod ops;

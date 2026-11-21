@@ -722,6 +722,11 @@ pub trait LibrarySurface: Send + Sync {
     fn trash_journal_path(&self) -> Option<PathBuf> {
         None
     }
+    /// Take and clear any pending `"FOCUS"` activation request written by a
+    /// second instance launch.
+    fn take_focus_request(&self) -> bool {
+        false
+    }
 }
 
 /// Why the Picasa import is off in a library that does not offer it.
@@ -3446,6 +3451,7 @@ enum Message {
     LibraryAddFile,
     LibraryRemoveRoot(String),
     LibraryPickRoot(String),
+    LibraryOpDone(Result<(), String>),
     LibraryRefreshSources,
     LibraryImport(PathBuf, bool),
     /// The Guided Import panel's Cancel, while an import runs (WI-16).
@@ -4044,6 +4050,11 @@ struct Gallery {
     dupes: Option<std::collections::HashSet<PathBuf>>,
     /// The Filters column's duplicate chip: show only `dupes`.
     dupes_only: bool,
+    /// Cached set of conflicted photo paths across the library, refreshed once
+    /// per scan completion or metadata change so `refilter` never touches disk.
+    conflict_paths: std::collections::HashSet<PathBuf>,
+    /// Error from the last conflict refresh, if any.
+    conflict_error: Option<String>,
     /// The persistent conflict line beside the album status, empty when no
     /// shown photo is in conflict.
     conflict_status: String,
@@ -4343,6 +4354,8 @@ impl Gallery {
             held_edits: batch::HeldEdits::default(),
             dupes: None,
             dupes_only: false,
+            conflict_paths: std::collections::HashSet::new(),
+            conflict_error: None,
             conflict_status: String::new(),
             turns: vec![0; n],
             turns_known: vec![false; n],
@@ -4425,8 +4438,9 @@ impl Gallery {
         }
         g.load_duplicates();
         g.load_folder_flags();
-        g.refilter();
+        g.refresh_conflicts();
         let _ = g.apply_meta_filter();
+        g.refilter();
         g.load_albums();
         let restored = match session {
             Some(s) => g.restore(&s),
@@ -4560,18 +4574,9 @@ impl Gallery {
         entries: Vec<Entry>,
         supplied_folders: Vec<Folder>,
     ) -> Task<Message> {
-        let (tx, rx) = mpsc::unbounded();
-        let paths: Arc<[PathBuf]> = entries.iter().map(|entry| entry.path.clone()).collect();
-        self.pipeline = Pipeline::new(
-            paths,
-            self.config.loader.clone(),
-            Some(self.config.edits.clone()),
-            THUMB_EDGE,
-            self.config.workers,
-            self.config.display.as_ref().map(|d| d.governor.clone()),
-            tx,
-        );
-        self.results = rx;
+        let paths: Vec<PathBuf> = entries.iter().map(|entry| entry.path.clone()).collect();
+        self.pipeline.replace_paths(paths);
+        while self.results.try_recv().is_ok() {}
         let at: std::collections::HashMap<&std::path::Path, usize> = entries
             .iter()
             .enumerate()
@@ -4651,9 +4656,12 @@ impl Gallery {
         self.mark_pending_trashed();
         self.load_duplicates();
         self.load_folder_flags();
+        if !self.library_snapshot.as_ref().is_some_and(|s| s.busy) {
+            self.refresh_conflicts();
+        }
         self.tree_reconcile();
-        self.refilter();
         let _ = self.apply_meta_filter();
+        self.refilter();
         self.request_visible();
         // WI-24: while a scan runs, the dates are read once it ends.
         let dates = if self.library_snapshot.as_ref().is_some_and(|s| s.busy) {
@@ -4692,6 +4700,9 @@ impl Gallery {
             self.mirror_watched_folders();
         }
         let mut tasks = Vec::new();
+        if surface.take_focus_request() {
+            tasks.push(self.drain_activation_requests());
+        }
         // Rebuilding the grid costs a pipeline, so a running scan is adopted
         // about once a second and the last of it at once.
         let due = !snapshot.busy || self.library_adopted_at.elapsed() >= LIBRARY_ADOPT_EVERY;
@@ -4705,6 +4716,7 @@ impl Gallery {
         }
         if !snapshot.busy && self.date.needs_read && !self.library_stale {
             self.date.needs_read = false;
+            self.refresh_conflicts();
             tasks.push(self.read_dates());
         }
         // Before a held script starts, so it opens the named photo.
@@ -4718,6 +4730,19 @@ impl Gallery {
             }
         }
         Task::batch(tasks)
+    }
+
+    /// Bring the primary window to the foreground when a second instance
+    /// hands off a `"FOCUS"` or path activation request.
+    fn drain_activation_requests(&mut self) -> Task<Message> {
+        let mode = if self.fullscreen {
+            window::Mode::Fullscreen
+        } else {
+            window::Mode::Windowed
+        };
+        window::latest().and_then(move |id| {
+            Task::batch([window::set_mode(id, mode), window::gain_focus(id)])
+        })
     }
 
     /// Run one library operation. A refusal goes to the status line; on success
@@ -4745,6 +4770,17 @@ impl Gallery {
             self.say(error);
         }
         self.library_tick()
+    }
+
+    fn library_op_async(
+        &mut self,
+        op: impl FnOnce(&dyn LibrarySurface) -> Result<(), String> + Send + 'static,
+    ) -> Task<Message> {
+        let Some(surface) = self.config.library.clone() else {
+            self.status = "No library is open".into();
+            return Task::none();
+        };
+        Task::perform(async move { op(surface.as_ref()) }, Message::LibraryOpDone)
     }
 
     /// Whether the window asks for a library tick on a timer (WI-11): a
@@ -5690,10 +5726,18 @@ impl Gallery {
                 }
                 self.library_tick()
             }
-            Message::LibraryAddFolder => self.library_op(|surface| surface.pick_add_folder()),
-            Message::LibraryAddFile => self.library_op(|surface| surface.pick_add_file()),
+            Message::LibraryAddFolder => self.library_op_async(|surface| surface.pick_add_folder()),
+            Message::LibraryAddFile => self.library_op_async(|surface| surface.pick_add_file()),
             Message::LibraryRemoveRoot(id) => self.library_op(|surface| surface.remove_root(&id)),
-            Message::LibraryPickRoot(id) => self.library_op(|surface| surface.pick_root(&id)),
+            Message::LibraryPickRoot(id) => {
+                self.library_op_async(move |surface| surface.pick_root(&id))
+            }
+            Message::LibraryOpDone(res) => {
+                if let Err(error) = res {
+                    self.say(error);
+                }
+                self.library_tick()
+            }
             Message::LibraryRefreshSources => self.library_op(|surface| surface.refresh_sources()),
             Message::LibraryImport(folder, erase) => {
                 self.library_op(|surface| surface.import_folder(&folder, erase))
@@ -8144,14 +8188,19 @@ impl Gallery {
         // consulted for the reason only: GPU preview kernels stay off until
         // their GPU memory is accounted for, so every node runs on the CPU.
         let governor = self.display.as_ref().map(|d| d.governor().clone());
-        let no_gpu = match self.display.as_ref().map(|d| d.gpu()) {
-            Some(Ok(g)) => format!(
-                "the application's GPU device ({}) is open, but the version 2 preview runs no GPU kernels \
-                 until their GPU memory is accounted for",
-                g.adapter()
-            ),
-            Some(Err(e)) => format!("the application opened no GPU device: {e}"),
-            None => "no display path is configured, so no GPU device".to_string(),
+        let gpu_ctx: Result<Arc<fotella_gpu::GpuContext>, String> = match self
+            .display
+            .as_ref()
+            .map(|d| d.gpu())
+        {
+            Some(Ok(g)) => Ok(g.clone()),
+            Some(Err(e)) => Err(format!("the application opened no GPU device: {e}")),
+            None => Err("no display path is configured, so no GPU device".to_string()),
+        };
+        let cost_model = if gpu_ctx.is_ok() {
+            fotella_gpu::MEASURED_COST_MODEL
+        } else {
+            fotella_edit::backend::NO_COST_MODEL
         };
         Some((
             serial,
@@ -8174,10 +8223,15 @@ impl Gallery {
                         // executor; its record, run identifier and all, is the one
                         // the report shows. The decode the loader ran leads it.
                         Some(record) => {
+                            let gpu_ref: Result<&dyn fotella_image::accel::PixelAccelerator, &str> =
+                                match &gpu_ctx {
+                                    Ok(g) => Ok(g.as_ref()),
+                                    Err(e) => Err(e.as_str()),
+                                };
                             let backends = fotella_edit::Backends {
                                 request,
-                                gpu: Err(&no_gpu),
-                                cost: fotella_edit::backend::NO_COST_MODEL,
+                                gpu: gpu_ref,
+                                cost: cost_model,
                             };
                             let done = governor
                                 .as_ref()
@@ -8278,10 +8332,15 @@ impl Gallery {
                                 None => Arc::new(downscale(src, settled)),
                             }
                         };
+                        let gpu_ref: Result<&dyn fotella_image::accel::PixelAccelerator, &str> =
+                            match &gpu_ctx {
+                                Ok(g) => Ok(g.as_ref()),
+                                Err(e) => Err(e.as_str()),
+                            };
                         let backends = fotella_edit::Backends {
                             request,
-                            gpu: Err(&no_gpu),
-                            cost: fotella_edit::backend::NO_COST_MODEL,
+                            gpu: gpu_ref,
+                            cost: cost_model,
                         };
                         job.run(
                             &settled_proxy,
@@ -10939,15 +10998,16 @@ impl Gallery {
         if self.pending > 0
             || self.settle > 0
             || self.shot.is_some()
-            || self.library_polling()
-            || self.output_polling()
             || self.slideshow_wants_frames()
             || self.measuring.is_some()
             || self.viewer.as_ref().is_some_and(|v| v.loading())
         {
             subs.push(window::frames().map(|_| Message::Frame));
         }
-        // WI-11: the frame tick runs only while the library is busy, so an
+        if self.library_polling() || self.output_polling() {
+            subs.push(Subscription::run(poll_ticks).map(|()| Message::Frame));
+        }
+        // WI-11: the poll tick runs only while the library is busy, so an
         // idle library would never see the watcher's changes. A timer asks
         // for a library tick while any folder is watched.
         if self.library_watch_ticking() {
@@ -10966,6 +11026,25 @@ impl Gallery {
         }
         Subscription::batch(subs)
     }
+}
+
+/// Low-frequency 100 ms polling stream for `library_polling()` and
+/// `output_polling()`, keeping `window::frames()` strictly for active smooth
+/// animations and pending thumbnail drains.
+fn poll_ticks() -> impl iced::futures::Stream<Item = ()> {
+    let (tx, rx) = mpsc::unbounded();
+    let spawned = std::thread::Builder::new()
+        .name("fotella-poll-tick".into())
+        .spawn(move || loop {
+            std::thread::sleep(OUTPUT_POLL_EVERY);
+            if tx.unbounded_send(()).is_err() {
+                break;
+            }
+        });
+    if let Err(error) = spawned {
+        eprintln!("library: the poll timer did not start: {error}");
+    }
+    rx
 }
 
 /// One unit every [`LIBRARY_WATCH_EVERY`], from a plain thread: the default
@@ -18200,7 +18279,7 @@ mod tests {
         );
         check(&g, commands::PHOTO_CONTEXT, false);
         let delete = g.command(commands::Cmd::DeleteFromDisk);
-        if cfg!(any(target_os = "macos", target_os = "linux")) {
+        if cfg!(any(target_os = "macos", target_os = "linux", windows)) {
             assert!(
                 matches!(delete.1, Some(Message::TrashAsk(ref t)) if *t == vec![2]),
                 "{delete:?}"

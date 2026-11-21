@@ -12,6 +12,8 @@ fotella-core = { path = "../fotella-core" }
 # The still working format: frame capture converts one frame into a
 # LinearImage, the seam into still editing.
 fotella-image = { path = "../fotella-image" }
+# Unmodified MPL-2.0 audio demuxing and decoding (Licence Gate 2).
+symphonia = { version = "=0.5.5", default-features = false, features = ["pcm", "wav", "aiff", "flac", "alac", "ogg", "vorbis", "isomp4"] }
 thiserror.workspace = true
 
 [dev-dependencies]

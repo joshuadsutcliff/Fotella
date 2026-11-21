@@ -29,6 +29,10 @@ pub const LOCK_FILE: &str = "instance.lock";
 pub const REQUEST_DIR: &str = "open-requests";
 /// The extension of a finished request file.
 const REQUEST_EXT: &str = "req";
+/// Sentinel payload written when a second instance launches with no file or
+/// folder argument (`argument: None`), requesting that the primary instance
+/// restore and focus its window.
+pub const FOCUS_REQUEST: &str = "FOCUS";
 /// A request not taken in this time marks a first process that is not
 /// serving its tick.
 pub const REQUEST_TTL: Duration = Duration::from_secs(5);
@@ -190,7 +194,9 @@ pub fn stuck_message(owner_pid: Option<u32>) -> String {
 pub enum HandOff {
     /// The request file now waiting for the first process.
     Written(PathBuf),
-    /// The launch named nothing to open.
+    /// The launch named nothing to open (legacy variant; no-arg launches now
+    /// write a `"FOCUS"` activation request).
+    #[allow(dead_code)]
     NothingToSend,
     /// An earlier request has waited past [`REQUEST_TTL`]. Nothing was written.
     Stuck,
@@ -215,8 +221,9 @@ pub fn hand_off(state_dir: &Path, argument: Option<&Path>, now: SystemTime) -> i
             return Ok(HandOff::Stuck);
         }
     }
-    let Some(argument) = argument else {
-        return Ok(HandOff::NothingToSend);
+    let payload = match argument {
+        Some(argument) => path_bytes(argument),
+        None => FOCUS_REQUEST.as_bytes().to_vec(),
     };
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let stamp = SystemTime::now()
@@ -236,7 +243,7 @@ pub fn hand_off(state_dir: &Path, argument: Option<&Path>, now: SystemTime) -> i
             .write(true)
             .create_new(true)
             .open(&temp)?;
-        file.write_all(&path_bytes(argument))?;
+        file.write_all(&payload)?;
         file.sync_all()?;
     }
     if let Err(e) = fotella_core::rename_no_replace(&temp, &done) {
@@ -244,6 +251,77 @@ pub fn hand_off(state_dir: &Path, argument: Option<&Path>, now: SystemTime) -> i
         return Err(e);
     }
     Ok(HandOff::Written(done))
+}
+
+/// Remove all `.req` files in `<state_dir>/open-requests/`, used during
+/// stale background instance recovery.
+pub fn clear_requests(state_dir: &Path) {
+    let dir = state_dir.join(REQUEST_DIR);
+    let Ok(read) = fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in read.filter_map(Result::ok) {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some(REQUEST_EXT) {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+/// Terminate a hung or windowless primary instance holding `instance.lock`
+/// when its `.req` files have expired past `REQUEST_TTL`, then clear the
+/// stale request files so the new instance can acquire `instance.lock`.
+/// Returns `true` if a recovery attempt was performed.
+pub fn recover_stuck_owner(state_dir: &Path, owner_pid: Option<u32>) -> bool {
+    if std::env::var_os(TRACE_ENV).is_some() {
+        return false;
+    }
+    let my_pid = std::process::id();
+    let killed = match owner_pid {
+        Some(pid) if pid > 0 && pid != my_pid => terminate_pid(pid),
+        None => terminate_other_fotella_processes(my_pid),
+        _ => false,
+    };
+    if killed {
+        std::thread::sleep(Duration::from_millis(200));
+        clear_requests(state_dir);
+    }
+    killed
+}
+
+#[cfg(unix)]
+fn terminate_pid(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[cfg(windows)]
+fn terminate_pid(pid: u32) -> bool {
+    std::process::Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn terminate_pid(_pid: u32) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn terminate_other_fotella_processes(my_pid: u32) -> bool {
+    let filter = format!("PID ne {my_pid}");
+    std::process::Command::new("taskkill")
+        .args(["/F", "/IM", "fotella.exe", "/FI", &filter])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[cfg(not(windows))]
+fn terminate_other_fotella_processes(_my_pid: u32) -> bool {
+    false
 }
 
 /// Read and remove every finished request, oldest first. A request that

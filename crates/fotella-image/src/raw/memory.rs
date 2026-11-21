@@ -487,6 +487,43 @@ pub fn decode_reservation(record: RawProbeRecord) -> Result<DecodeReservation, R
     })
 }
 
+/// Minimum pixel-scaled reservation floor (48 MiB) so small-sensor RAW bodies
+/// still reserve enough working headroom for container headers and demosaic scratch.
+pub const PIXEL_SCALED_RESERVATION_FLOOR_BYTES: u64 = 48 * 1024 * 1024;
+
+/// Compute a pixel-scaled RAW decode reservation: for formats in [`MEASURED_KEYS`],
+/// scales the flagship reservation proportionally by `pixels / limit_pixels` (with a
+/// 25% fixed base plus 75% pixel-proportional component, bounded below by
+/// [`PIXEL_SCALED_RESERVATION_FLOOR_BYTES`] and above by the flagship `bytes` cap)
+/// so lower-megapixel bodies reserve proportionally less RAM than 45-96 MP flagships.
+pub fn decode_reservation_pixel_scaled(
+    record: RawProbeRecord,
+) -> Result<DecodeReservation, ReservationError> {
+    let base = decode_reservation(record)?;
+    let pixels = u64::from(record.width)
+        .checked_mul(u64::from(record.height))
+        .ok_or(ReservationError::ArithmeticOverflow)?;
+    if let Some(&(_decoder, flagship_bytes, limit_pixels, _limit_source)) = MEASURED_KEYS
+        .iter()
+        .find(|key| key.0 == record.decoder_identity)
+    {
+        if pixels < limit_pixels && limit_pixels > 0 && base.bytes == flagship_bytes {
+            let fixed_quarter = flagship_bytes / 4;
+            let variable_three_quarters = flagship_bytes.saturating_sub(fixed_quarter);
+            let scaled_var = ((u128::from(variable_three_quarters) * u128::from(pixels))
+                .div_ceil(u128::from(limit_pixels))) as u64;
+            let scaled = fixed_quarter
+                .saturating_add(scaled_var)
+                .clamp(PIXEL_SCALED_RESERVATION_FLOOR_BYTES.min(flagship_bytes), flagship_bytes);
+            return Ok(DecodeReservation {
+                bytes: scaled,
+                evidence: base.evidence,
+            });
+        }
+    }
+    Ok(base)
+}
+
 fn guarded_line(fixed: u64, per_million: u64, value: u64) -> Result<u64, ReservationError> {
     let variable = per_million
         .checked_mul(value)
@@ -962,6 +999,27 @@ mod tests {
                 assert_eq!(admitted.evidence, ReservationEvidence::Provisional);
             }
         };
+    }
+
+    #[test]
+    fn pixel_scaled_reservation_reduces_lower_megapixel_bodies_and_preserves_flagship() {
+        // 24 MP APS-C / full-frame CR3 (6000x4000 = 24,000,000 pixels vs 47,912,000 flagship)
+        let small_cr3 = cr3_probe(6000, 4000, 25_000_000);
+        let unscaled = decode_reservation(small_cr3).unwrap();
+        let scaled = decode_reservation_pixel_scaled(small_cr3).unwrap();
+        assert!(
+            scaled.bytes < unscaled.bytes,
+            "expected pixel-scaled {} < flagship {}",
+            scaled.bytes,
+            unscaled.bytes
+        );
+        assert!(scaled.bytes >= PIXEL_SCALED_RESERVATION_FLOOR_BYTES);
+        // Flagship 47.9 MP CR3 (8480x5650) gets the full flagship reservation
+        let flagship_cr3 = cr3_probe(8480, 5650, 54_439_072);
+        assert_eq!(
+            decode_reservation_pixel_scaled(flagship_cr3).unwrap().bytes,
+            decode_reservation(flagship_cr3).unwrap().bytes
+        );
     }
 
     // Full-resolution worker probe facts from the new committed rows. These

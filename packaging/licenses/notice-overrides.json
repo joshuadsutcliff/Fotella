@@ -302,5 +302,174 @@
    "file": "LICENSE"
   },
   "text_sha256": "6d41e05f1d54fe726997cb0334ec539f1dff50600b1d5d90462ec2b392770ced"
+ },
+ "symphonia 0.5.5": {
+  "crate": "symphonia",
+  "version": "0.5.5",
+  "declared_expression": "MPL-2.0",
+  "mode": "accept",
+  "variant_of": "MPL-2.0",
+  "reason": "MPL-2.0: upstream pdeljanov/Symphonia LICENSE at published commit 6d533f261509 carries the full MPL-2.0 text with http://mozilla.org/MPL/2.0/ in Exhibit A rather than https://mozilla.org/MPL/2.0/",
+  "text_source": {
+   "kind": "upstream",
+   "file": "LICENSE"
+  },
+  "text_sha256": "c76f740d1521b9bed9ca7a04ad526c310493c62621b1341d623b431736533b30"
+ },
+ "symphonia-bundle-flac 0.5.5": {
+  "crate": "symphonia-bundle-flac",
+  "version": "0.5.5",
+  "declared_expression": "MPL-2.0",
+  "mode": "accept",
+  "variant_of": "MPL-2.0",
+  "reason": "MPL-2.0: upstream pdeljanov/Symphonia LICENSE at published commit 6d533f261509 carries the full MPL-2.0 text with http://mozilla.org/MPL/2.0/ in Exhibit A rather than https://mozilla.org/MPL/2.0/",
+  "text_source": {
+   "kind": "upstream",
+   "file": "LICENSE"
+  },
+  "text_sha256": "c76f740d1521b9bed9ca7a04ad526c310493c62621b1341d623b431736533b30"
+ },
+ "symphonia-codec-alac 0.5.5": {
+  "crate": "symphonia-codec-alac",
+  "version": "0.5.5",
+  "declared_expression": "MPL-2.0",
+  "mode": "accept",
+  "variant_of": "MPL-2.0",
+  "reason": "MPL-2.0: upstream pdeljanov/Symphonia LICENSE at published commit 6d533f261509 carries the full MPL-2.0 text with http://mozilla.org/MPL/2.0/ in Exhibit A rather than https://mozilla.org/MPL/2.0/",
+  "text_source": {
+   "kind": "upstream",
+   "file": "LICENSE"
+  },
+  "text_sha256": "c76f740d1521b9bed9ca7a04ad526c310493c62621b1341d623b431736533b30"
+ },
+ "symphonia-codec-pcm 0.5.5": {
+  "crate": "symphonia-codec-pcm",
+  "version": "0.5.5",
+  "declared_expression": "MPL-2.0",
+  "mode": "accept",
+  "variant_of": "MPL-2.0",
+  "reason": "MPL-2.0: upstream pdeljanov/Symphonia LICENSE at published commit 6d533f261509 carries the full MPL-2.0 text with http://mozilla.org/MPL/2.0/ in Exhibit A rather than https://mozilla.org/MPL/2.0/",
+  "text_source": {
+   "kind": "upstream",
+   "file": "LICENSE"
+  },
+  "text_sha256": "c76f740d1521b9bed9ca7a04ad526c310493c62621b1341d623b431736533b30"
+ },
+ "symphonia-codec-vorbis 0.5.5": {
+  "crate": "symphonia-codec-vorbis",
+  "version": "0.5.5",
+  "declared_expression": "MPL-2.0",
+  "mode": "accept",
+  "variant_of": "MPL-2.0",
+  "reason": "MPL-2.0: upstream pdeljanov/Symphonia LICENSE at published commit 6d533f261509 carries the full MPL-2.0 text with http://mozilla.org/MPL/2.0/ in Exhibit A rather than https://mozilla.org/MPL/2.0/",
+  "text_source": {
+   "kind": "upstream",
+   "file": "LICENSE"
+  },
+  "text_sha256": "c76f740d1521b9bed9ca7a04ad526c310493c62621b1341d623b431736533b30"
+ },
+ "symphonia-core 0.5.5": {
+  "crate": "symphonia-core",
+  "version": "0.5.5",
+  "declared_expression": "MPL-2.0",
+  "mode": "accept",
+  "variant_of": "MPL-2.0",
+  "reason": "MPL-2.0: upstream pdeljanov/Symphonia LICENSE at published commit 6d533f261509 carries the full MPL-2.0 text with http://mozilla.org/MPL/2.0/ in Exhibit A rather than https://mozilla.org/MPL/2.0/",
+  "text_source": {
+   "kind": "upstream",
+   "file": "LICENSE"
+  },
+  "text_sha256": "c76f740d1521b9bed9ca7a04ad526c310493c62621b1341d623b431736533b30"
+ },
+ "symphonia-format-isomp4 0.5.5": {
+  "crate": "symphonia-format-isomp4",
+  "version": "0.5.5",
+  "declared_expression": "MPL-2.0",
+  "mode": "accept",
+  "variant_of": "MPL-2.0",
+  "reason": "MPL-2.0: upstream pdeljanov/Symphonia LICENSE at published commit 6d533f261509 carries the full MPL-2.0 text with http://mozilla.org/MPL/2.0/ in Exhibit A rather than https://mozilla.org/MPL/2.0/",
+  "text_source": {
+   "kind": "upstream",
+   "file": "LICENSE"
+  },
+  "text_sha256": "c76f740d1521b9bed9ca7a04ad526c310493c62621b1341d623b431736533b30"
+ },
+ "symphonia-format-ogg 0.5.5": {
+  "crate": "symphonia-format-ogg",
+  "version": "0.5.5",
+  "declared_expression": "MPL-2.0",
+  "mode": "accept",
+  "variant_of": "MPL-2.0",
+  "reason": "MPL-2.0: upstream pdeljanov/Symphonia LICENSE at published commit 6d533f261509 carries the full MPL-2.0 text with http://mozilla.org/MPL/2.0/ in Exhibit A rather than https://mozilla.org/MPL/2.0/",
+  "text_source": {
+   "kind": "upstream",
+   "file": "LICENSE"
+  },
+  "text_sha256": "c76f740d1521b9bed9ca7a04ad526c310493c62621b1341d623b431736533b30"
+ },
+ "symphonia-format-riff 0.5.5": {
+  "crate": "symphonia-format-riff",
+  "version": "0.5.5",
+  "declared_expression": "MPL-2.0",
+  "mode": "accept",
+  "variant_of": "MPL-2.0",
+  "reason": "MPL-2.0: upstream pdeljanov/Symphonia LICENSE at published commit 6d533f261509 carries the full MPL-2.0 text with http://mozilla.org/MPL/2.0/ in Exhibit A rather than https://mozilla.org/MPL/2.0/",
+  "text_source": {
+   "kind": "upstream",
+   "file": "LICENSE"
+  },
+  "text_sha256": "c76f740d1521b9bed9ca7a04ad526c310493c62621b1341d623b431736533b30"
+ },
+ "symphonia-metadata 0.5.5": {
+  "crate": "symphonia-metadata",
+  "version": "0.5.5",
+  "declared_expression": "MPL-2.0",
+  "mode": "accept",
+  "variant_of": "MPL-2.0",
+  "reason": "MPL-2.0: upstream pdeljanov/Symphonia LICENSE at published commit 6d533f261509 carries the full MPL-2.0 text with http://mozilla.org/MPL/2.0/ in Exhibit A rather than https://mozilla.org/MPL/2.0/",
+  "text_source": {
+   "kind": "upstream",
+   "file": "LICENSE"
+  },
+  "text_sha256": "c76f740d1521b9bed9ca7a04ad526c310493c62621b1341d623b431736533b30"
+ },
+ "symphonia-utils-xiph 0.5.5": {
+  "crate": "symphonia-utils-xiph",
+  "version": "0.5.5",
+  "declared_expression": "MPL-2.0",
+  "mode": "accept",
+  "variant_of": "MPL-2.0",
+  "reason": "MPL-2.0: upstream pdeljanov/Symphonia LICENSE at published commit 6d533f261509 carries the full MPL-2.0 text with http://mozilla.org/MPL/2.0/ in Exhibit A rather than https://mozilla.org/MPL/2.0/",
+  "text_source": {
+   "kind": "upstream",
+   "file": "LICENSE"
+  },
+  "text_sha256": "c76f740d1521b9bed9ca7a04ad526c310493c62621b1341d623b431736533b30"
+ },
+ "rmcp 3.5.1": {
+  "crate": "rmcp",
+  "version": "3.5.1",
+  "declared_expression": "Apache-2.0",
+  "mode": "accept",
+  "variant_of": "Apache-2.0",
+  "reason": "Apache-2.0: upstream modelcontextprotocol/rust-sdk LICENSE at published commit 79437f291b2c carries the full Apache-2.0 and MIT licence texts plus the MCP project transition preamble",
+  "text_source": {
+   "kind": "upstream",
+   "file": "LICENSE"
+  },
+  "text_sha256": "0382b0057770ca05e9c350a50aa3b1c1fea84da0bc81d723bf00b9aa841be58a"
+ },
+ "rmcp-macros 3.5.1": {
+  "crate": "rmcp-macros",
+  "version": "3.5.1",
+  "declared_expression": "Apache-2.0",
+  "mode": "accept",
+  "variant_of": "Apache-2.0",
+  "reason": "Apache-2.0: upstream modelcontextprotocol/rust-sdk LICENSE at published commit 79437f291b2c carries the full Apache-2.0 and MIT licence texts plus the MCP project transition preamble",
+  "text_source": {
+   "kind": "upstream",
+   "file": "LICENSE"
+  },
+  "text_sha256": "0382b0057770ca05e9c350a50aa3b1c1fea84da0bc81d723bf00b9aa841be58a"
  }
 }

@@ -64,6 +64,8 @@ pub enum SourceFamily {
     Tiff,
     /// WebP through `image`'s `webp` feature.
     WebP,
+    /// HEIC / HEIF ISO-BMFF still images.
+    Heif,
     /// Camera RAW through the isolated `fotella-raw-worker`.
     Raw,
 }
@@ -76,6 +78,7 @@ impl SourceFamily {
             Self::Png => "PNG decode",
             Self::Tiff => "TIFF decode",
             Self::WebP => "WebP decode",
+            Self::Heif => "HEIF decode",
             Self::Raw => "RAW decode",
         }
     }
@@ -818,23 +821,30 @@ fn decode_source_file_leased(
     if file.bytes_at(0, 4).is_some_and(|h| is_psd(&h)) {
         return Err(psd_refusal(path));
     }
-    let (family, width, height, native) = {
-        let reader = ImageReader::open(path)
-            .map_err(|e| ImageError::io(path, e))?
-            .with_guessed_format()
-            .map_err(|e| ImageError::io(path, e))?;
-        let family = family_of(reader.format(), path)?;
-        let decoder = reader
-            .into_decoder()
-            .map_err(|e| ImageError::decode(path, e))?;
-        let (w, h) = decoder.dimensions();
-        (
-            family,
-            w,
-            h,
-            u64::from(decoder.color_type().bytes_per_pixel()),
-        )
-    };
+    let (family, width, height, native) =
+        if file.bytes_at(0, 64).is_some_and(|h| {
+            crate::ext::detect_kind(&h) == Some(crate::ext::DetectedKind::Heif)
+        }) {
+            let bytes = std::fs::read(path).map_err(|e| ImageError::io(path, e))?;
+            let header = crate::heif::parse_heif_header(&bytes, path)?;
+            (SourceFamily::Heif, header.width, header.height, 4u64)
+        } else {
+            let reader = ImageReader::open(path)
+                .map_err(|e| ImageError::io(path, e))?
+                .with_guessed_format()
+                .map_err(|e| ImageError::io(path, e))?;
+            let family = family_of(reader.format(), path)?;
+            let decoder = reader
+                .into_decoder()
+                .map_err(|e| ImageError::decode(path, e))?;
+            let (w, h) = decoder.dimensions();
+            (
+                family,
+                w,
+                h,
+                u64::from(decoder.color_type().bytes_per_pixel()),
+            )
+        };
     let refuse = |source| ImageError::Memory {
         path: path.to_path_buf(),
         source,
@@ -890,6 +900,46 @@ fn source_decode_memory_bound(
 fn decode_inner(bytes: &[u8], path: PathBuf, lease: Option<MemoryLease>) -> Result<DecodedSource> {
     if is_psd(bytes) {
         return Err(psd_refusal(&path));
+    }
+    if crate::ext::detect_kind(bytes) == Some(crate::ext::DetectedKind::Heif) {
+        let header = crate::heif::parse_heif_header(bytes, &path)?;
+        let decoded = crate::heif::decode_heif_bytes(bytes, &path)?;
+        let profile = profile_of(header.icc, &path)?;
+        let mut diagnostics = Vec::new();
+        let colour = match &profile {
+            Some(p) => SourceColour::Embedded(p.info().clone()),
+            None => {
+                diagnostics.push(Diagnostic::assumption(
+                    "no embedded ICC profile; the samples are taken as sRGB",
+                ));
+                SourceColour::AssumedSrgb
+            }
+        };
+        let metadata = SourceMetadata {
+            family: SourceFamily::Heif,
+            width: decoded.width,
+            height: decoded.height,
+            orientation: 1,
+            orientation_applied: true,
+            bits_per_sample: 8,
+            channels: 4,
+            alpha: true,
+            colour: InputColour::Raster(colour),
+        };
+        return Ok(DecodedSource {
+            metadata,
+            pixels: SourcePixels::EncodedRaster(EncodedRaster {
+                path,
+                width: decoded.width,
+                height: decoded.height,
+                channels: 4,
+                samples: NativeSamples::U8(decoded.rgba),
+                profile: profile.map(Box::new),
+                lease,
+            }),
+            preview: None,
+            diagnostics,
+        });
     }
     let reader = ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -1029,6 +1079,28 @@ pub fn probe_source_file(path: impl AsRef<Path>) -> Result<SourceFacts> {
     if file.bytes_at(0, 4).is_some_and(|h| is_psd(&h)) {
         return Err(psd_refusal(path));
     }
+    if file
+        .bytes_at(0, 64)
+        .is_some_and(|h| crate::ext::detect_kind(&h) == Some(crate::ext::DetectedKind::Heif))
+    {
+        let bytes = std::fs::read(path).map_err(|e| ImageError::io(path, e))?;
+        let header = crate::heif::parse_heif_header(&bytes, path)?;
+        let colour = match header.icc {
+            None => DeclaredColour::None,
+            Some(icc_bytes) => match Profile::parse(&icc_bytes) {
+                Ok(p) => DeclaredColour::Embedded(p.info().clone()),
+                Err(e) => DeclaredColour::Refused(e.to_string()),
+            },
+        };
+        return Ok(SourceFacts {
+            family: SourceFamily::Heif,
+            width: header.width,
+            height: header.height,
+            bits_per_sample: header.bits_per_sample,
+            channels: 4,
+            colour,
+        });
+    }
     let reader = ImageReader::open(path)
         .map_err(|e| ImageError::io(path, e))?
         .with_guessed_format()
@@ -1111,8 +1183,9 @@ impl DecodeCapability {
 }
 
 /// Extensions the still decoder contract decodes.
-pub const CONTRACT_EXTENSIONS: &[&str] =
-    &["jpg", "jpeg", "jpe", "jfif", "png", "tif", "tiff", "webp"];
+pub const CONTRACT_EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "jpe", "jfif", "png", "tif", "tiff", "webp", "heic", "heif",
+];
 
 /// Video containers recognised for the catalog's media kind. `fotella-video`
 /// has no decoder in this build.
@@ -1305,16 +1378,8 @@ mod tests {
                 DecodeCapability::RecognisedUnsupported,
             ),
             ("webp", MediaKind::Still, DecodeCapability::Contract),
-            (
-                "heic",
-                MediaKind::Still,
-                DecodeCapability::RecognisedUnsupported,
-            ),
-            (
-                "heif",
-                MediaKind::Still,
-                DecodeCapability::RecognisedUnsupported,
-            ),
+            ("heic", MediaKind::Still, DecodeCapability::Contract),
+            ("heif", MediaKind::Still, DecodeCapability::Contract),
             (
                 "avif",
                 MediaKind::Still,

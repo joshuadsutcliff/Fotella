@@ -150,6 +150,18 @@ pub fn thumbnail_from_rgba(
 /// This is the function a worker thread runs. It never panics on a bad image:
 /// a decode failure becomes a [`ThumbError::Decode`] the pool reports per item.
 pub fn generate(path: &Path, box_edge: u32) -> Result<Thumbnail> {
+    if let fotella_cloud::HydrationStatus::Placeholder(provider) =
+        fotella_cloud::classify_path_hydration(path, &[])
+    {
+        return Err(ThumbError::Decode {
+            path: path.to_path_buf(),
+            source: Box::new(fotella_image::ImageError::UnsupportedFormat {
+                path: path.to_path_buf(),
+                format: format!("{} placeholder", provider.label()),
+                reason: "cloud placeholder is unhydrated; open or export to download".into(),
+            }),
+        });
+    }
     let decoded = fotella_image::decode_file(path).map_err(|e| ThumbError::Decode {
         path: path.to_path_buf(),
         source: Box::new(e),

@@ -29,6 +29,7 @@ blake3 = { version = "=1.8.7", default-features = false, features = ["pure"] }
 # Phase 3 import publish step uses; it is already in the graph, so this adds an
 # edge, not a crate.
 fotella-core = { path = "../fotella-core" }
+fotella-cloud = { path = "../fotella-cloud" }
 # notify: the filesystem watcher behind the engine in watch.rs (contract sections
 # 9 and 16: CC0-1.0, approved for P3-I4 at 8.2.x). Pinned.
 notify = "=8.2.1"

@@ -29,8 +29,9 @@
 /// RGBA8 like JPEG and PNG, which is right for thumbnails and the version 1
 /// byte renderer; the float path reads it at native depth through
 /// [`crate::source`].
-pub const DECODABLE_EXTENSIONS: &[&str] =
-    &["jpg", "jpeg", "jpe", "jfif", "png", "tif", "tiff", "webp"];
+pub const DECODABLE_EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "jpe", "jfif", "png", "tif", "tiff", "webp", "heic", "heif",
+];
 
 /// Recognised non-RAW still formats. Some are recognition-only until a decoder
 /// is enabled; excluded editor, cinema, medical and texture formats are not

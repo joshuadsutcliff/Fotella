@@ -19,6 +19,7 @@
 
 mod capture;
 mod frame;
+pub mod playback;
 mod queue;
 
 pub use capture::{capture_still, CapturedStill};
@@ -26,5 +27,9 @@ pub use frame::{
     ChromaSubsampling, ColourPrimaries, ColourRange, ExternalTexture, FramePayload,
     MatrixCoefficients, MediaTime, PlaneData, TransferCharacteristic, VideoColour, VideoError,
     VideoFrame, YuvFormat, YuvPlanes,
+};
+pub use playback::{
+    decode_audio_bytes, synthesize_preview_frame, DecodedAudio, LivePhotoMotion, TransportState,
+    TrimRange, VideoPlayer,
 };
 pub use queue::FrameQueue;

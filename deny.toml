@@ -73,6 +73,8 @@ allow = [
     "NCSA",
     # rawler 0.8.0, linked only by fotella-raw-worker; see the scope gap above.
     "LGPL-2.1",
+    # symphonia 0.5.5, unmodified MPL-2.0 crate source (Licence Gate 2).
+    "MPL-2.0",
 ]
 
 [licenses.private]

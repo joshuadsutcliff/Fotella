@@ -1,8 +1,8 @@
 # Fotella features
 
-[verified 87a74d7, 2026-11-20] Fotella v1.0.0 is prepared and verified at Round 5 (`ad8216e` / `87a74d7`) across macOS, Windows, and Linux. Every claim below reflects the shipped 1.0.0 feature set and its Round 5 evidence (`docs/releases/1.0-release-ledger.md`). Existing source and test citations from earlier verification passes (`149c946`, `2026-11-07`) are retained where checked; treat older line numbers as pointers to the file and re-derive them with a search for the named symbol.
+[verified v1.0.1, 2026-11-20] Fotella v1.0.1 is prepared and verified across macOS, Windows, and Linux (`docs/releases/1.0-release-ledger.md`). Existing source and test citations from earlier verification passes (`87a74d7`, `149c946`, `2026-11-07`) are retained where checked; treat older line numbers as pointers to the file and re-derive them with a search for the named symbol.
 
-## What works today (v1.0.0)
+## What works today (v1.0.1)
 
 ### Library and catalogue
 

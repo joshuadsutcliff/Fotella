@@ -322,10 +322,19 @@ pub fn admit(path: &Path) -> Option<Admission> {
     {
         return None;
     }
-    let ext = disk_extension(path);
+    let unwrapped = fotella_cloud::unwrap_icloud_placeholder_name(path);
+    let ext = match unwrapped.as_deref() {
+        Some(inner) => disk_extension(inner),
+        None => disk_extension(path),
+    };
     if ext == CANON_THUMBNAIL_EXTENSION {
         return None;
     }
+    let is_cloud_placeholder = unwrapped.is_some()
+        || matches!(
+            fotella_cloud::classify_path_hydration(path, &[]),
+            fotella_cloud::HydrationStatus::Placeholder(_)
+        );
     if let Ok(meta) = std::fs::metadata(path) {
         if !meta.is_file() {
             return None;
@@ -333,6 +342,9 @@ pub fn admit(path: &Path) -> Option<Admission> {
     }
     let proved = if fotella_image::VIDEO_EXTENSIONS.contains(&ext.as_str()) {
         ext.clone()
+    } else if is_cloud_placeholder {
+        // Never open an unhydrated cloud placeholder during scan (would trigger OS hydration).
+        decide_extension(&ext, None)?
     } else {
         // Any open or read error counts as no sniff. Deliberate: an
         // unreadable notes.txt must not abort a whole scan, and an unreadable

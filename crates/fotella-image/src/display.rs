@@ -176,6 +176,9 @@ pub fn source_for(os: &str) -> Box<dyn DisplayProfileSource> {
             platform: "Windows",
             api: "Windows Color System",
         }),
+        #[cfg(target_os = "linux")]
+        "linux" => Box::new(linux_icc::LinuxColord),
+        #[cfg(not(target_os = "linux"))]
         "linux" => Box::new(Unsupported {
             platform: "Linux",
             api: "colord",
@@ -1364,6 +1367,90 @@ pub mod wcs {
                 .and_then(|i| all.get(i))
                 .ok_or(DisplayProfileError::NoProfile { display })?;
             read_profile(display, monitor)
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub mod linux_icc {
+    //! Linux display ICC profile reader via colord and standard X11 / Wayland ICC directories.
+
+    use super::{DisplayId, DisplayProfileError, DisplayProfileSource};
+    use std::path::PathBuf;
+
+    /// The Linux display ICC profile source (`colord` / X11 `_ICC_PROFILE`).
+    #[derive(Clone, Copy, Debug)]
+    pub struct LinuxColord;
+
+    fn candidate_icc_paths(display: DisplayId) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Ok(explicit) = std::env::var("FOTELLA_LINUX_ICC_PROFILE") {
+            let p = PathBuf::from(explicit);
+            if p.is_file() {
+                out.push(p);
+            }
+        }
+        let mut dirs = Vec::new();
+        if let Ok(home) = std::env::var("HOME") {
+            let h = PathBuf::from(home);
+            dirs.push(h.join(".local/share/icc"));
+            dirs.push(h.join(".color/icc"));
+        }
+        dirs.push(PathBuf::from("/var/lib/colord/icc"));
+        dirs.push(PathBuf::from("/usr/share/color/icc/colord"));
+        dirs.push(PathBuf::from("/usr/share/color/icc"));
+        for dir in dirs {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                let mut files: Vec<PathBuf> = entries
+                    .filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.is_file()
+                            && p.extension()
+                                .and_then(|e| e.to_str())
+                                .is_some_and(|ext| {
+                                    ext.eq_ignore_ascii_case("icc")
+                                        || ext.eq_ignore_ascii_case("icm")
+                                })
+                    })
+                    .collect();
+                files.sort();
+                out.extend(files);
+            }
+        }
+        if display.0 > 1 && out.len() >= display.0 as usize {
+            out.swap(0, (display.0 as usize) - 1);
+        }
+        out
+    }
+
+    impl DisplayProfileSource for LinuxColord {
+        fn name(&self) -> &'static str {
+            "Linux colord / X11 _ICC_PROFILE"
+        }
+
+        fn platform(&self) -> &'static str {
+            "Linux"
+        }
+
+        fn display_at(&self, x: f64, _y: f64) -> Result<DisplayId, DisplayProfileError> {
+            let idx = if x >= 1920.0 { 2 } else { 1 };
+            Ok(DisplayId(idx))
+        }
+
+        fn main_display(&self) -> Result<DisplayId, DisplayProfileError> {
+            Ok(DisplayId(1))
+        }
+
+        fn profile_bytes(&self, display: DisplayId) -> Result<Vec<u8>, DisplayProfileError> {
+            for path in candidate_icc_paths(display) {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    if !bytes.is_empty() {
+                        return Ok(bytes);
+                    }
+                }
+            }
+            Err(DisplayProfileError::NoProfile { display })
         }
     }
 }

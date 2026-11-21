@@ -82,7 +82,7 @@ use fotella_ui::gallery::{self, Entry, LibrarySurface};
 use crate::edits::SidecarEdits;
 use crate::thumbs::ThumbLoader;
 
-const USAGE: &str = "usage: fotella [<folder>|<photo>] [--version|-V] [--print-capabilities] [--log-file <file>] \
+const USAGE: &str = "usage: fotella [<folder>|<photo>] [--version|-V] [--print-capabilities] [--mcp-tools] [--log-file <file>] \
      [--index <file.sqlite>] [--thumbs <dir>] [--workers <n>] [--smoke] \
      [--album-check] [--prefs <file>] [--settings <file.json>] [--window <W>x<H>] \
      [--edit-script open=<n>,show,exposure=<stops>,undo,redo,export,metadata=keep|strip,mark=<n>,unmark=<n>,album,\
@@ -105,6 +105,7 @@ struct Args {
     /// `None` for a launch that names no folder or photo.
     folder: Option<PathBuf>,
     print_capabilities: bool,
+    mcp_tools: bool,
     index: Option<PathBuf>,
     thumbs: Option<PathBuf>,
     workers: Option<usize>,
@@ -132,6 +133,7 @@ fn parse_size(s: &str) -> Result<(f32, f32)> {
 fn parse_args() -> Result<Args> {
     let mut folder = None;
     let mut print_capabilities = false;
+    let mut mcp_tools = false;
     let mut index = None;
     let mut thumbs = None;
     let mut workers = None;
@@ -157,6 +159,7 @@ fn parse_args() -> Result<Args> {
                     .map_err(anyhow::Error::msg)?
             }
             "--print-capabilities" => print_capabilities = true,
+            "--mcp-tools" => mcp_tools = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -175,6 +178,7 @@ fn parse_args() -> Result<Args> {
     Ok(Args {
         folder,
         print_capabilities,
+        mcp_tools,
         index,
         thumbs,
         workers,
@@ -223,6 +227,14 @@ fn take_instance_lock(index: Option<&Path>, opened: Option<&Path>) -> instance::
                     std::process::exit(0)
                 }
                 Ok(instance::HandOff::Stuck) => {
+                    if instance::recover_stuck_owner(&dir, owner_pid) {
+                        if let Ok(instance::Acquire::Held(guard)) =
+                            instance::acquire(&dir, instance::LockProbe::from_env())
+                        {
+                            instance::checkpoint("lock-held");
+                            return guard;
+                        }
+                    }
                     instance::refuse(&instance::stuck_message(owner_pid));
                     std::process::exit(1);
                 }
@@ -260,6 +272,14 @@ fn main() -> Result<()> {
     // Ahead of the panic log, so `--version` and `--help` print only
     // themselves and exit.
     let args = parse_args()?;
+    if args.mcp_tools {
+        let idx = CatalogIndex::open_in_memory()?;
+        let server = fotella_agent::AgentServer::new(idx);
+        for tool in server.mcp_tools() {
+            println!("{}: {}", tool.name, tool.description.unwrap_or_default());
+        }
+        return Ok(());
+    }
     // First after that, so a panic anywhere after this, including one on the
     // event path that aborts instead of unwinding, leaves its message on disk.
     match fotella_core::panic_log::install(fotella_core::panic_log::APP) {
@@ -602,19 +622,21 @@ fn main() -> Result<()> {
     );
     // The capability report, aggregated in src/capabilities.rs from the open
     // cache, the RAW supervisor and the same profile source handed to the
-    // UI; core alone cannot reach those lanes. [claude-code 2026-10-31]
+    // UI; core alone cannot reach those lanes. Only run probe_all when
+    // --print-capabilities is requested so normal launch never creates an extra
+    // wgpu::Instance or calls Win32 OpenPrinterW on the pre-window path.
     let display_source: Arc<dyn fotella_image::display::DisplayProfileSource> =
         Arc::from(fotella_image::display::platform_source());
-    let capabilities = capabilities::probe_all(
-        &loader,
-        &raw_sources,
-        display_source.as_ref(),
-        &std::env::temp_dir(),
-    );
-    for line in capabilities.ci_lines() {
-        println!("{line}");
-    }
     if args.print_capabilities {
+        let capabilities = capabilities::probe_all(
+            &loader,
+            &raw_sources,
+            display_source.as_ref(),
+            &std::env::temp_dir(),
+        );
+        for line in capabilities.ci_lines() {
+            println!("{line}");
+        }
         return Ok(());
     }
     // Under pressure a plan's first step evicts the resident thumbnails and

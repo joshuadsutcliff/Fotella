@@ -233,6 +233,20 @@ impl CatalogIndex {
         Ok(out)
     }
 
+    /// All indexed `(path, mtime_unix)` pairs, sorted by path, for startup
+    /// projection without per-file filesystem stat calls.
+    pub fn all_paths_with_mtime(&self) -> Result<Vec<(String, Option<i64>)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, mtime_unix FROM photos ORDER BY path")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
     /// Delete the row for exactly one path. Returns the number of rows removed,
     /// which is `0` if the path was not indexed and `1` if it was.
     ///
@@ -459,6 +473,84 @@ impl CatalogIndex {
         }
         tx.commit()?;
         Ok(true)
+    }
+
+    /// Project a batch of photos' sidecar values in a single transaction,
+    /// returning the count of rows that were updated.
+    #[allow(clippy::type_complexity)]
+    pub fn project_metadata_batch(
+        &mut self,
+        items: &[(
+            &Path,
+            DurableMetadata,
+            Option<(String, &'static str)>,
+            Option<(f64, f64)>,
+            bool,
+        )],
+    ) -> Result<usize> {
+        if items.is_empty() {
+            return Ok(0);
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut projected = 0usize;
+        {
+            let mut find_id = tx.prepare("SELECT id FROM photos WHERE path = ?1")?;
+            let mut update_photo = tx.prepare(
+                "UPDATE photos SET star = ?1, caption = ?2, hidden = ?3, capture_date = ?4,
+                     capture_date_source = ?5, gps_lat = ?6, gps_lon = ?7, has_edits = ?8
+                 WHERE id = ?9",
+            )?;
+            let mut del_kw = tx.prepare("DELETE FROM photo_keywords WHERE photo_id = ?1")?;
+            let mut del_al = tx.prepare("DELETE FROM album_members WHERE photo_id = ?1")?;
+            let mut ins_kw = tx.prepare(
+                "INSERT OR IGNORE INTO photo_keywords (photo_id, keyword) VALUES (?1, ?2)",
+            )?;
+            let mut ins_al = tx.prepare(
+                "INSERT OR IGNORE INTO album_members (photo_id, album) VALUES (?1, ?2)",
+            )?;
+            for (path, meta, derived_capture, derived_gps, has_edits) in items {
+                let id: Option<i64> = find_id
+                    .query_row([path.to_string_lossy().as_ref()], |r| r.get(0))
+                    .optional()?;
+                let Some(id) = id else {
+                    continue;
+                };
+                let (capture, capture_source) = match (&meta.capture_date, derived_capture.as_ref())
+                {
+                    (Some(d), _) => (
+                        Some(d.as_str()),
+                        Some(crate::timestamp::CAPTURE_SOURCE_FOTELLA),
+                    ),
+                    (None, Some((v, s))) => (Some(v.as_str()), Some(*s)),
+                    (None, None) => (None, None),
+                };
+                let gps = meta.gps.or(*derived_gps);
+                update_photo.execute(rusqlite::params![
+                    meta.star,
+                    meta.caption,
+                    meta.hidden,
+                    capture,
+                    capture_source,
+                    gps.map(|g| g.0),
+                    gps.map(|g| g.1),
+                    *has_edits,
+                    id
+                ])?;
+                del_kw.execute([id])?;
+                del_al.execute([id])?;
+                for k in meta.keywords.iter().flatten() {
+                    ins_kw.execute((id, k))?;
+                }
+                for a in meta.albums.iter().flatten() {
+                    ins_al.execute((id, a))?;
+                }
+                projected += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(projected)
     }
 
     /// Rows matching `q`. Text matches the file name, caption or any keyword

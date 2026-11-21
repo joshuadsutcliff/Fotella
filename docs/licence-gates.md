@@ -49,11 +49,11 @@ version numbers for them are not confirmed against the lockfile.
 - Bites today: no. hypher is absent from `Cargo.lock` (table above). Other enabled languages ship their pattern notices (inventory line 237).
 
 ### Gate 2. MPL-2.0 audio library (Symphonia)
-- What it is: `symphonia` 0.5.5 and 13 sub-crates are MPL-2.0, via FilmCraft codecs. Per inventory line 238, not re-read.
-- What settles it: unmodified crate use is generally compatible; modified Symphonia files stay MPL with source offered; record on the 6B licence record before any adoption.
-- Owner: Phase 6B.
-- Status: open, no adoption.
-- Bites today: no. `symphonia` is absent from `Cargo.lock`.
+- What it is: `symphonia` 0.5.5 and its sub-crates (`symphonia-core`, `symphonia-metadata`, `symphonia-bundle-flac`, `symphonia-codec-alac`, `symphonia-codec-pcm`, `symphonia-codec-vorbis`, `symphonia-format-isomp4`, `symphonia-format-ogg`, `symphonia-format-riff`, `symphonia-utils-xiph`) plus `option-ext` 0.2.0 are MPL-2.0, linked as unmodified crates from crates.io in `fotella-video`.
+- What settles it: unmodified crate use is compatible with MPL-2.0 section 3.3; recorded in `THIRD-PARTY-NOTICES.md` and `packaging/licenses/THIRD-PARTY-CRATE-NOTICES.txt`.
+- Owner: Phase 6B / v1.0.1.
+- Status: settled in v1.0.1 (unmodified crates.io dependencies only; no modified MPL-2.0 files).
+- Bites today: yes, covered by unmodified MPL-2.0 notice in `THIRD-PARTY-NOTICES.md`.
 
 ### Gate 3. Adobe CMap data against LightCraft's own policy
 - What it is: Hayro `embed-cmaps` carries Adobe predefined CMaps under BSD-3-Clause; LightCraft bans any Adobe asset. Per inventory line 239, not re-read.

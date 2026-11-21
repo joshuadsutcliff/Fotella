@@ -125,6 +125,13 @@ pub trait VolumeSource: Send + Sync {
     /// The direct cameras present now.
     fn direct_devices(&self) -> io::Result<Vec<DirectDevice>>;
 
+    /// Optional local or GVFS/PTP/MTP staging mount path for a direct USB
+    /// camera or phone (`DirectDevice`). Returns `None` when the direct device
+    /// has no active staging mount.
+    fn direct_staging_root(&self, _device: &DirectDevice) -> Option<PathBuf> {
+        None
+    }
+
     /// Directories whose entries change when a volume is mounted. A change wakes
     /// the monitor early; the list above stays the truth.
     fn mount_parents(&self) -> Vec<PathBuf> {
@@ -134,8 +141,7 @@ pub trait VolumeSource: Send + Sync {
 
 /// The real [`VolumeSource`]: `/Volumes` on macOS, `/proc/self/mountinfo` under
 /// `/media`, `/run/media` and `/mnt` on Linux, drive letters `D:` to `Z:` on
-/// Windows. No platform call enumerates direct devices yet, so
-/// [`VolumeSource::direct_devices`] is empty here (contract section 18).
+/// Windows, plus attached USB PTP/MTP cameras and phones.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OsVolumes;
 
@@ -145,7 +151,11 @@ impl VolumeSource for OsVolumes {
     }
 
     fn direct_devices(&self) -> io::Result<Vec<DirectDevice>> {
-        Ok(Vec::new())
+        os_direct_devices()
+    }
+
+    fn direct_staging_root(&self, device: &DirectDevice) -> Option<PathBuf> {
+        os_direct_staging_root(device)
     }
 
     fn mount_parents(&self) -> Vec<PathBuf> {
@@ -247,6 +257,77 @@ fn os_mount_parents() -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// Enumerate attached USB PTP/MTP cameras and phones from OS-exposed GVFS / PTP / MTP
+/// runtime directories (or `FOTELLA_PTP_MTP_ROOT` when configured).
+fn os_direct_devices() -> io::Result<Vec<DirectDevice>> {
+    let mut out = Vec::new();
+    for (device, _) in discover_os_ptp_mtp_mounts() {
+        out.push(device);
+    }
+    Ok(out)
+}
+
+fn os_direct_staging_root(target: &DirectDevice) -> Option<PathBuf> {
+    discover_os_ptp_mtp_mounts()
+        .into_iter()
+        .find(|(dev, _)| dev == target)
+        .map(|(_, path)| path)
+}
+
+fn discover_os_ptp_mtp_mounts() -> Vec<(DirectDevice, PathBuf)> {
+    let mut found = Vec::new();
+    if let Some(env_root) = std::env::var_os("FOTELLA_PTP_MTP_ROOT").map(PathBuf::from) {
+        collect_ptp_mtp_dirs(&env_root, &mut found);
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
+        collect_ptp_mtp_dirs(&runtime.join("gvfs"), &mut found);
+    }
+    found
+}
+
+fn collect_ptp_mtp_dirs(parent: &Path, out: &mut Vec<(DirectDevice, PathBuf)>) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    for dir in dirs {
+        let Some(raw_name) = dir.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower = raw_name.to_ascii_lowercase();
+        let protocol = if lower.starts_with("mtp") || lower.contains("android") {
+            DirectProtocol::Mtp
+        } else if lower.starts_with("gphoto2")
+            || lower.starts_with("ptp")
+            || lower.contains("iphone")
+            || lower.contains("camera")
+        {
+            DirectProtocol::Ptp
+        } else {
+            continue;
+        };
+        let label = raw_name
+            .strip_prefix("mtp:host=")
+            .or_else(|| raw_name.strip_prefix("gphoto2:host="))
+            .or_else(|| raw_name.strip_prefix("ptp:"))
+            .unwrap_or(raw_name)
+            .to_owned();
+        out.push((
+            DirectDevice {
+                protocol,
+                name: label,
+            },
+            dir,
+        ));
+    }
+}
+
 /// The one device interface (contract section 18).
 #[derive(Clone)]
 pub struct DeviceInterface {
@@ -281,13 +362,21 @@ impl DeviceInterface {
         list_devices(self.source.as_ref())
     }
 
-    /// What this device offers. A direct device is `Ok(Discovery::Unsupported)`
-    /// on every platform; this arm reads nothing and has no platform condition.
+    /// What this device offers. A direct device is discovered through its
+    /// PTP/MTP staging root when available, falling back cleanly to
+    /// `Ok(Discovery::Unsupported)` when no staging mount is active.
     pub fn discover(&self, device: &Device) -> Result<Discovery, DeviceError> {
         match device {
-            Device::Direct(device) => Ok(Discovery::Unsupported {
-                device: device.clone(),
-            }),
+            Device::Direct(device) => {
+                if let Some(root) = self.source.direct_staging_root(device) {
+                    if let Ok(d @ Discovery::Dcim { .. }) = discover_dcim(&root) {
+                        return Ok(d);
+                    }
+                }
+                Ok(Discovery::Unsupported {
+                    device: device.clone(),
+                })
+            }
             Device::MountedVolume { path } => discover_dcim(path),
         }
     }

@@ -33,6 +33,12 @@ fotella-print = { path = "../fotella-print" }
 # Reads a Picasa 3 `db3` folder for File > Import Picasa Library... (WI-17).
 # Read only. Its own deps are serde and thiserror, both already in the graph.
 fotella-legacy = { path = "../fotella-legacy" }
+fotella-video = { path = "../fotella-video" }
+fotella-faces = { path = "../fotella-faces" }
+fotella-geo = { path = "../fotella-geo" }
+fotella-cloud = { path = "../fotella-cloud" }
+fotella-agent = { path = "../fotella-agent" }
+fotella-ai-core = { path = "../fotella-ai-core" }
 anyhow.workspace = true
 # Reads the camera fields for the Edit screen's camera box. Already in the
 # lock as fotella-export's test parser; pure Rust, no new transitive deps.

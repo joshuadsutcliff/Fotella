@@ -35,6 +35,12 @@ fotella-image = { path = "../fotella-image" }
 # The display transform's GPU lookup table, armed only from a managed target
 # (src/display.rs). wgpu is already in the graph through iced.
 fotella-gpu = { path = "../fotella-gpu" }
+fotella-video = { path = "../fotella-video" }
+fotella-faces = { path = "../fotella-faces" }
+fotella-geo = { path = "../fotella-geo" }
+fotella-cloud = { path = "../fotella-cloud" }
+fotella-agent = { path = "../fotella-agent" }
+fotella-ai-core = { path = "../fotella-ai-core" }
 # The live window's AppKit handle for the surface declaration probe
 # (src/surface.rs). Already in Cargo.lock at 0.6.2 through winit and wgpu.
 raw-window-handle = "0.6"

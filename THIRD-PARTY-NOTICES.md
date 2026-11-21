@@ -104,6 +104,14 @@ the generated all-crates notice bundle:
 | `self_cell` | per `Cargo.lock:5041` | `Apache-2.0 OR GPL-2.0-only` | `Apache-2.0` | permissive election; avoids GPL |
 | `r-efi` | per `Cargo.lock:4543,4549` | `MIT OR Apache-2.0 OR LGPL-2.1-or-later` | `MIT` | permissive, shortest notice |
 | `bytemuck` | per `Cargo.lock:702` | `MIT OR Apache-2.0 OR Zlib` | `MIT` | permissive, shortest notice |
+| `encoding_rs` | `0.8.44` | `(Apache-2.0 OR MIT) AND BSD-3-Clause` | `MIT AND BSD-3-Clause` | both sides met in generated crate notices |
+
+### Unmodified MPL-2.0 crate dependencies (licence-gates gate 2, v1.0.1)
+
+| Crate family | Version | Licence | Use | Obligation shipped |
+|---|---|---|---|---|
+| `symphonia` (`symphonia`, `symphonia-core`, `symphonia-metadata`, `symphonia-bundle-flac`, `symphonia-codec-alac`, `symphonia-codec-pcm`, `symphonia-codec-vorbis`, `symphonia-format-isomp4`, `symphonia-format-ogg`, `symphonia-format-riff`, `symphonia-utils-xiph`) | `=0.5.5` | `MPL-2.0` | Unmodified audio container and codec decoding in `crates/fotella-video` | Linked unmodified from crates.io (`https://github.com/pdeljanov/Symphonia` tag `v0.5.5`); full MPL-2.0 text and per-crate notice rows ship in `THIRD-PARTY-CRATE-NOTICES.txt` |
+| `option-ext` | `0.2.0` | `MPL-2.0` | Unmodified transitive helper crate via `dirs-sys` | Linked unmodified from crates.io (`https://github.com/soc/option-ext`); full MPL-2.0 text and notice row ship in `THIRD-PARTY-CRATE-NOTICES.txt` |
 
 ### `rawler` (LGPL-2.1), isolated to `fotella-raw-worker`
 

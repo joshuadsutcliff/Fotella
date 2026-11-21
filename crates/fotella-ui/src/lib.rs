@@ -26,6 +26,7 @@
 pub mod bench;
 pub mod caption;
 pub mod collage_view;
+pub mod collections;
 pub mod display;
 pub mod edit;
 pub mod gallery;

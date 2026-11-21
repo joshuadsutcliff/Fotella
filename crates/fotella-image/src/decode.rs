@@ -119,7 +119,11 @@ pub fn decode_file_governed(
     let file_bytes = std::fs::metadata(path)
         .map_err(|e| ImageError::io(path, e))?
         .len();
-    let (width, height, native) = {
+    let (width, height, native) = if matches!(ext.as_str(), "heic" | "heif") {
+        let bytes = std::fs::read(path).map_err(|e| ImageError::io(path, e))?;
+        let header = crate::heif::parse_heif_header(&bytes, path)?;
+        (header.width, header.height, 4u64)
+    } else {
         let decoder = ImageReader::open(path)
             .map_err(|e| ImageError::io(path, e))?
             .with_guessed_format()
@@ -160,6 +164,9 @@ pub fn decode_file_governed(
 /// orientation is reported in [`DecodedImage::orientation`].
 pub fn decode_bytes(bytes: &[u8], path: impl Into<PathBuf>) -> Result<DecodedImage> {
     let path = path.into();
+    if crate::ext::detect_kind(bytes) == Some(crate::ext::DetectedKind::Heif) {
+        return crate::heif::decode_heif_bytes(bytes, &path);
+    }
     let cursor = std::io::Cursor::new(bytes);
     let reader = ImageReader::new(cursor)
         .with_guessed_format()

@@ -101,12 +101,7 @@ pub fn probe() -> Decision {
 /// only on multi-adapter hosts.
 #[cfg(not(target_os = "macos"))]
 fn request_adapter_info() -> Option<wgpu::AdapterInfo> {
-    let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::all());
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-        backends,
-        flags: wgpu::InstanceFlags::empty(),
-        ..Default::default()
-    });
+    let instance = fotella_gpu::shared_instance();
     let options = wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::from_env()
             .unwrap_or(wgpu::PowerPreference::HighPerformance),

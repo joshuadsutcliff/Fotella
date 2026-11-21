@@ -316,28 +316,39 @@ type ActiveSet = Arc<Mutex<HashSet<RootId>>>;
 struct ActiveGuard {
     set: ActiveSet,
     ids: Vec<RootId>,
+    released: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ActiveGuard {
-    fn acquire(set: &ActiveSet, rows: &[LibraryRoot]) -> Result<ActiveGuard, LibraryError> {
+    fn acquire(
+        set: &ActiveSet,
+        rows: &[LibraryRoot],
+    ) -> Result<(ActiveGuard, Arc<std::sync::atomic::AtomicBool>), LibraryError> {
         let mut held = set.lock().unwrap_or_else(|e| e.into_inner());
         if rows.iter().any(|r| held.contains(&r.id)) {
             return Err(LibraryError::ScanActive);
         }
         let ids: Vec<RootId> = rows.iter().map(|r| r.id.clone()).collect();
         held.extend(ids.iter().cloned());
-        Ok(ActiveGuard {
-            set: Arc::clone(set),
-            ids,
-        })
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        Ok((
+            ActiveGuard {
+                set: Arc::clone(set),
+                ids,
+                released: Arc::clone(&released),
+            },
+            released,
+        ))
     }
 }
 
 impl Drop for ActiveGuard {
     fn drop(&mut self) {
-        let mut held = self.set.lock().unwrap_or_else(|e| e.into_inner());
-        for id in &self.ids {
-            held.remove(id);
+        if !self.released.swap(true, Ordering::SeqCst) {
+            let mut held = self.set.lock().unwrap_or_else(|e| e.into_inner());
+            for id in &self.ids {
+                held.remove(id);
+            }
         }
     }
 }
@@ -543,7 +554,7 @@ impl Library {
     where
         F: FnMut(ScanProgress),
     {
-        let _guard = ActiveGuard::acquire(&self.active, &self.rows)?;
+        let (_guard, _) = ActiveGuard::acquire(&self.active, &self.rows)?;
         run_pass(&self.rows, index, &options, &mut progress)
     }
 
@@ -562,7 +573,7 @@ impl Library {
         F: FnMut(ScanProgress),
     {
         let rows = self.rows_of(id)?;
-        let _guard = ActiveGuard::acquire(&self.active, &rows)?;
+        let (_guard, _) = ActiveGuard::acquire(&self.active, &rows)?;
         run_pass(&rows, index, &options, &mut progress)
     }
 
@@ -620,10 +631,13 @@ impl Library {
         let panic_path = db_path.clone();
         // Taken here, not on the thread, so a remove straight after the spawn is
         // refused rather than racing the thread's start.
-        let guard = ActiveGuard::acquire(&self.active, &rows);
+        let active_set = Arc::clone(&self.active);
+        let active_ids: Vec<RootId> = rows.iter().map(|r| r.id.clone()).collect();
+        let acquired = ActiveGuard::acquire(&self.active, &rows);
+        let released = acquired.as_ref().ok().map(|(_, r)| Arc::clone(r));
         let (tx, rx) = mpsc::channel();
         let thread = std::thread::spawn(move || {
-            let _guard = guard?;
+            let (_guard, _) = acquired?;
             let mut index = CatalogIndex::open(&db_path)?;
             run_pass(&rows, &mut index, &options, &mut |report: ScanProgress| {
                 let _ = tx.send(report.clone());
@@ -635,6 +649,9 @@ impl Library {
             cancel,
             thread,
             db_path: panic_path,
+            active_set,
+            active_ids,
+            released,
         }
     }
 
@@ -662,6 +679,9 @@ pub struct ScanHandle {
     cancel: CancelToken,
     thread: JoinHandle<Result<LibraryScanReport, LibraryError>>,
     db_path: PathBuf,
+    active_set: ActiveSet,
+    active_ids: Vec<RootId>,
+    released: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl ScanHandle {
@@ -673,6 +693,21 @@ impl ScanHandle {
     /// Set the token and return at once.
     pub fn cancel(&self) {
         self.cancel.cancel();
+    }
+
+    /// Signal cancellation and release the active-scan guard immediately so the
+    /// UI thread never blocks on `thread.join()` when quiescing or shutting
+    /// down a running scan.
+    pub fn abandon(self) {
+        self.cancel.cancel();
+        if let Some(released) = &self.released {
+            if !released.swap(true, Ordering::SeqCst) {
+                let mut held = self.active_set.lock().unwrap_or_else(|e| e.into_inner());
+                for id in &self.active_ids {
+                    held.remove(id);
+                }
+            }
+        }
     }
 
     /// Whether the thread has ended. Never blocks.

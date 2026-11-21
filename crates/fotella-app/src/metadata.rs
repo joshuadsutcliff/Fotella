@@ -289,14 +289,26 @@ impl SidecarMetadata {
                         report.seeded_folders += 1;
                     }
                 }
+                let mut batch = Vec::with_capacity(members.len());
                 for photo in &members {
-                    let outcome = folder_and_name(photo)
-                        .and_then(|(_, name)| self.project_one(photo, &ini, legacy.as_ref(), name));
+                    let outcome = folder_and_name(photo).and_then(|(_, name)| {
+                        let read = read_metadata(&ini, legacy.as_ref(), name)
+                            .map_err(|e| format!("{}: {e}", photo.display()))?;
+                        let has_edits = ini.section(&edit_section(name)).is_some();
+                        let derived = crate::capture::derive(photo);
+                        Ok((photo.as_path(), read.metadata, derived, None, has_edits))
+                    });
                     match outcome {
-                        Ok(true) => report.projected += 1,
-                        Ok(false) => {}
+                        Ok(item) => batch.push(item),
                         Err(reason) => report.refused.push((photo.to_path_buf(), reason)),
                     }
+                }
+                for chunk in batch.chunks(100) {
+                    let count = self
+                        .lock()
+                        .project_metadata_batch(chunk)
+                        .map_err(|e| format!("{}: {e}", folder.display()))?;
+                    report.projected += count;
                 }
                 Ok(())
             });
@@ -1451,13 +1463,28 @@ impl MetadataStore for SidecarMetadata {
     /// The photos among `photos` with any key classified as a two-writer
     /// conflict. Read-only. A photo whose sidecar cannot be read fails the call
     /// with its path, as `load` would.
+    ///
+    /// Groups photos by parent folder so `.fotella.ini`, `.picasa.ini` and any
+    /// directory listing for case-insensitive legacy matching are read at most
+    /// once per folder rather than once per photo.
     fn conflicts(&self, photos: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+        let mut by_folder: BTreeMap<&Path, Vec<&PathBuf>> = BTreeMap::new();
+        for photo in photos {
+            let (folder, _) = folder_and_name(photo)?;
+            by_folder.entry(folder).or_default().push(photo);
+        }
+        let mut folder_cache: BTreeMap<&Path, (LosslessIni, Option<LosslessIni>)> =
+            BTreeMap::new();
+        for folder in by_folder.keys() {
+            let ini = load_sidecar(folder)?;
+            let legacy = self.load_legacy(folder);
+            folder_cache.insert(folder, (ini, legacy));
+        }
         let mut out = Vec::new();
         for photo in photos {
             let (folder, name) = folder_and_name(photo)?;
-            let ini = load_sidecar(folder)?;
-            let legacy = self.load_legacy(folder);
-            let read = read_metadata(&ini, legacy.as_ref(), name)
+            let (ini, legacy) = &folder_cache[folder];
+            let read = read_metadata(ini, legacy.as_ref(), name)
                 .map_err(|e| format!("{}: {e}", photo.display()))?;
             if read
                 .provenance

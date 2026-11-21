@@ -334,10 +334,25 @@ pub(crate) const fn staged(bytes: u64) -> GpuBuffer {
     }
 }
 
+/// A process-wide cached default `wgpu::Instance`, so startup probes and
+/// `GpuContext::new` reuse one backend instance rather than constructing
+/// redundant `wgpu::Instance::new(Backends::all())` contexts.
+pub fn shared_instance() -> &'static wgpu::Instance {
+    static INSTANCE: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
+    INSTANCE.get_or_init(|| {
+        let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::all());
+        wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends,
+            flags: wgpu::InstanceFlags::empty(),
+            ..Default::default()
+        })
+    })
+}
+
 impl GpuContext {
     /// Open the default adapter, or say why there is none.
     pub fn new() -> Result<Self, String> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let instance = shared_instance();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,

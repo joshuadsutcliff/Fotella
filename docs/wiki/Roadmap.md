@@ -4,6 +4,10 @@ The authoritative lists are [docs/TODO.md](https://github.com/joshuadsutcliff/Fo
 the [release records](https://github.com/joshuadsutcliff/Fotella/tree/main/docs/releases). This page summarises the
 state as of `2026-11-20` (`87a74d7` / `ad8216e`). Dates are not promised.
 
+## 1.0.1 (verified release state)
+
+Fotella v1.0.1 ships the 6 Windows freeze/CPU/RAM fixes (`Gallery::refilter` folder-cached sidecar conflict checking, instant pre-window cached startup projection, single-instance `"FOCUS"` handoff and stuck-owner recovery, persistent decode worker pool reuse and 100 ms idle polling, batched post-scan SQLite transactions and async folder pickers) plus the 9 safe v1.0.1 features (`fotella-video` with `symphonia` audio and iOS Live Photo motion, native HEIC/HEIF container parsing and still decode, `fotella-faces` YuNet/AuraFace-v1 with SHA-256-pinned opt-in model cache, `fotella-geo` Places clustering and gazetteer, `fotella-cloud` drive discovery and placeholder hydration protection, direct USB PTP/MTP camera and phone discovery, Linux `colord` per-monitor ICC + pixel-scaled RAW reservations + `fotella-gpu` preview kernels, `fotella-agent` + `fotella-ai-core` local MCP server and proposal review queue, and Windows Recycle Bin Undo Delete + WiX `AllowSameVersionUpgrades="yes"`). Keep `fotella-fen`, `fotella-ai-cloud`, and `fotella-ai-local` reserved for a future release.
+
 ## 1.0.0 (verified release state)
 
 Fotella v1.0.0 is prepared and verified at Round 5 (`ad8216e` / `87a74d7`) across macOS (`.dmg`), Windows (`.msi` with
