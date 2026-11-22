@@ -73,3 +73,10 @@ echo "dmg: $dmg_path"
 echo "sha256: $(shasum -a 256 "$dmg_path" | awk '{print $1}')"
 echo "bytes: $(wc -c < "$dmg_path" | tr -d ' ')"
 echo "==> built $dmg_path"
+
+# --- In-app update payload: tar.gz holding the top-level Fotella.app. ---------
+tgz_path="$out_dir/${FOTELLA_ARTIFACT_BASE}-macos-arm64.app.tar.gz"
+echo "==> building $tgz_path"
+rm -f "$tgz_path"
+COPYFILE_DISABLE=1 tar -czf "$tgz_path" -C "$dmg_root" Fotella.app
+echo "app.tar.gz: $tgz_path"

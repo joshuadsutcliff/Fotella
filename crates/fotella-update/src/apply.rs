@@ -313,6 +313,7 @@ mod windows_impl {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn plan(kind: InstallKind, target: &str) -> HandOffPlan {
         HandOffPlan {
             wait_pid: 4242,
@@ -324,6 +325,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn mac_script_has_wait_and_quotes() {
         let p = plan(
@@ -354,6 +356,7 @@ mod tests {
         assert!(!msi_exit_ok(1603) && !msi_exit_ok(-1));
     }
 
+    #[cfg(unix)]
     #[test]
     fn appimage_script() {
         let s = unix_handoff_script(&plan(
@@ -369,6 +372,7 @@ mod tests {
         assert!(unix_handoff_script(&plan(InstallKind::LinuxManaged, "/usr/bin/x")).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn script_parses_with_sh() {
         let s = unix_handoff_script(&plan(
