@@ -90,7 +90,8 @@ pub fn unix_handoff_script(plan: &HandOffPlan) -> Result<String, UpdateError> {
          \x20 sleep 0.5\n\
          done\n\
          w=0\n\
-         while pgrep -x fotella-raw-worker >/dev/null 2>&1; do\n\
+         # comm is cut to 15 chars on Linux\n\
+         while pgrep -x fotella-raw-wor >/dev/null 2>&1 || pgrep -x fotella-raw-worker >/dev/null 2>&1; do\n\
          \x20 w=$((w+1))\n\
          \x20 if [ \"$w\" -ge 60 ]; then break; fi\n\
          \x20 sleep 0.5\n\
@@ -368,7 +369,8 @@ mod tests {
         assert!(s.contains("tar -xzf \"$PAYLOAD\""));
         assert!(s.contains("open \"$TARGET\""));
         assert!(s.contains("restore"));
-        assert!(s.contains("pgrep -x fotella-raw-worker"));
+        assert!(s.contains("# comm is cut to 15 chars on Linux\n"));
+        assert!(s.contains("while pgrep -x fotella-raw-wor >/dev/null 2>&1 || pgrep -x fotella-raw-worker >/dev/null 2>&1; do\n"));
         // Not an app-made download dir: only the script dir is removed.
         assert!(!s.contains("DLDIR="));
         assert!(s.contains("rm -rf -- \"$(dirname \"$0\")\"\nexit 0\n"));
