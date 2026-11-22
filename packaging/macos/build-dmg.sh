@@ -12,6 +12,7 @@
 # Usage:
 #   bash packaging/macos/build-dmg.sh [--root <repo-root>] [--out <dir>] [--app-dir <Fotella.app>] [--skip-build] [--signed]
 #   --signed omits FIRST-RUN-UNSIGNED.txt (Developer ID signed and notarized app).
+# --signed is unused until expected-contents.toml and the notice wording are updated for signed builds.
 
 set -euo pipefail
 
