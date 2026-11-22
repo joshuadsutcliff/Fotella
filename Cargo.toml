@@ -21,6 +21,7 @@ members = [
   "crates/fotella-agent",
   "crates/fotella-ui",
   "crates/fotella-app",
+  "crates/fotella-update",
 ]
 
 [workspace.package]

@@ -75,6 +75,8 @@ allow = [
     "LGPL-2.1",
     # symphonia 0.5.5, unmodified MPL-2.0 crate source (Licence Gate 2).
     "MPL-2.0",
+    # webpki-roots (via ureq), approved 2026-11-22
+    "CDLA-Permissive-2.0",
 ]
 
 [licenses.private]
