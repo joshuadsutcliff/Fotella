@@ -5,32 +5,111 @@ require "psych"
 class ContractError < StandardError
 end
 
-EXPECTED_MACOS_DMG = {
-  "runs-on" => "macos-latest",
-  "timeout-minutes" => 120,
-  "steps" => [
-    { "name" => "Checkout", "uses" => "actions/checkout@v4" },
-    {
-      "name" => "Install the Rust toolchain from rust-toolchain.toml",
-      "shell" => "bash",
-      "run" => "rustup toolchain install\nrustc --version\ncargo --version\n"
-    },
-    {
-      "name" => "Build the DMG",
-      "shell" => "bash",
-      "run" => 'bash packaging/macos/build-dmg.sh --root "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP"'
-    },
-    {
-      "name" => "Upload the DMG",
-      "uses" => "actions/upload-artifact@v4",
-      "with" => {
-        "name" => "fotella-macos-dmg",
-        "path" => '${{ runner.temp }}/*.dmg',
-        "if-no-files-found" => "error"
-      }
-    }
-  ]
-}.freeze
+# The approved macos-dmg job, compared exactly against the workflow.
+EXPECTED_MACOS_DMG = Psych.safe_load(<<~'YAML', aliases: false).freeze
+  # Josh-approved 2026-11-11: build the macOS DMG on a GitHub-hosted runner.
+  # With MACOS_CERT_P12_BASE64 empty the job builds the ad-hoc, unsigned DMG.
+  # With it set the job signs with Developer ID, notarizes and staples the app
+  # and the DMG, and uploads the DMG and the updater .app.tar.gz.
+  runs-on: macos-latest
+  timeout-minutes: 120
+  env:
+    MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+    MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+    APPLE_ID: ${{ secrets.APPLE_ID }}
+    APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+    APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+  steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+    - name: Install the Rust toolchain from rust-toolchain.toml
+      shell: bash
+      run: |
+        rustup toolchain install
+        rustc --version
+        cargo --version
+    - name: Build the DMG
+      if: env.MACOS_CERT_P12_BASE64 == ''
+      shell: bash
+      run: bash packaging/macos/build-dmg.sh --root "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP"
+    - name: Upload the DMG
+      if: env.MACOS_CERT_P12_BASE64 == ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: fotella-macos-dmg
+        path: ${{ runner.temp }}/*.dmg
+        if-no-files-found: error
+    - name: Import the Developer ID certificate
+      if: env.MACOS_CERT_P12_BASE64 != ''
+      shell: bash
+      run: |
+        set -euo pipefail
+        KEYCHAIN_PATH="$RUNNER_TEMP/signing.keychain-db"
+        KEYCHAIN_PASSWORD="$(openssl rand -base64 24)"
+        echo "SIGNING_KEYCHAIN=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+        echo "$MACOS_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+        security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+        security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+        security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+        security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN_PATH" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+        rm -f "$RUNNER_TEMP/cert.p12"
+        security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+        curl -fsSLo "$RUNNER_TEMP/DeveloperIDG2CA.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+        security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$KEYCHAIN_PATH" || true
+        rm -f "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+        security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | sed 's/"//g')
+        IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | grep -o '"Developer ID Application:[^"]*"' | head -1 | tr -d '"' || true)"
+        if [[ -z "$IDENTITY" ]]; then
+          echo "::error::MACOS_CERT_P12_BASE64 is set but no valid Developer ID Application identity was found"
+          exit 1
+        fi
+        echo "CODESIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+    - name: Build, sign, notarize and staple the app and the DMG
+      if: env.MACOS_CERT_P12_BASE64 != ''
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [[ -z "$APPLE_ID" || -z "$APPLE_APP_PASSWORD" || -z "$APPLE_TEAM_ID" ]]; then
+          echo "::error::APPLE_ID, APPLE_APP_PASSWORD and APPLE_TEAM_ID are required for notarization"
+          exit 1
+        fi
+        OUT="$RUNNER_TEMP/app"
+        OUT2="$RUNNER_TEMP/signed"
+        A="$OUT/Fotella.app"
+        bash packaging/macos/build-app.sh --root "$GITHUB_WORKSPACE" --out "$OUT"
+        codesign --force --sign "$CODESIGN_IDENTITY" --timestamp --options runtime "$A/Contents/MacOS/fotella-raw-worker"
+        codesign --force --sign "$CODESIGN_IDENTITY" --timestamp --options runtime "$A/Contents/MacOS/fotella"
+        codesign --force --sign "$CODESIGN_IDENTITY" --timestamp --options runtime "$A"
+        codesign --verify --strict --verbose=2 "$A"
+        ditto -c -k --keepParent "$A" "$RUNNER_TEMP/Fotella.zip"
+        xcrun notarytool submit "$RUNNER_TEMP/Fotella.zip" --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+        rm -f "$RUNNER_TEMP/Fotella.zip"
+        xcrun stapler staple "$A"
+        xcrun stapler validate "$A"
+        bash packaging/macos/build-dmg.sh --root "$GITHUB_WORKSPACE" --out "$OUT2" --app-dir "$A" --signed
+        DMG="$(ls "$OUT2"/*.dmg)"
+        codesign --sign "$CODESIGN_IDENTITY" --timestamp "$DMG"
+        xcrun notarytool submit "$DMG" --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+        xcrun stapler staple "$DMG"
+        xcrun stapler validate "$DMG"
+        spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
+    - name: Upload the signed DMG and updater archive
+      if: env.MACOS_CERT_P12_BASE64 != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: fotella-macos-dmg
+        path: |
+          ${{ runner.temp }}/signed/*.dmg
+          ${{ runner.temp }}/signed/*.app.tar.gz
+        if-no-files-found: error
+    - name: Clean up the signing keychain
+      if: always() && env.MACOS_CERT_P12_BASE64 != ''
+      shell: bash
+      run: |
+        if [[ -n "${SIGNING_KEYCHAIN:-}" && -f "${SIGNING_KEYCHAIN}" ]]; then
+          security delete-keychain "${SIGNING_KEYCHAIN}" || true
+        fi
+YAML
 
 def fail_contract(message)
   warn "release-workflow-guard: FAIL: #{message}"
