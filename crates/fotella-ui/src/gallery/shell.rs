@@ -169,6 +169,9 @@ impl Gallery {
                 .on_press(Message::About(false)),
             ));
         }
+        if let Some(dialog) = self.update_dialog_layer() {
+            layers = layers.push(dialog);
+        }
         if let Some(setup) = self.setup_wizard_layer() {
             layers = layers.push(setup);
         }
@@ -1298,7 +1301,11 @@ impl Gallery {
                 item("Privacy Policy", None, NO_WEB),
                 item("Terms", None, NO_WEB),
                 sep(),
-                item("Check for Updates", None, NO_WEB),
+                item(
+                    "Check for Updates...",
+                    Some(Message::Update(crate::update::UpdateMsg::Check { manual: true })),
+                    "",
+                ),
                 sep(),
                 item("About fotella", Some(Message::About(true)), ""),
             ],

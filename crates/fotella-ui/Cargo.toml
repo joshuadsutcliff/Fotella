@@ -41,6 +41,9 @@ fotella-geo = { path = "../fotella-geo" }
 fotella-cloud = { path = "../fotella-cloud" }
 fotella-agent = { path = "../fotella-agent" }
 fotella-ai-core = { path = "../fotella-ai-core" }
+# Signed update checks, verified downloads and the install hand-off behind
+# Help > Check for Updates... (src/update.rs).
+fotella-update = { path = "../fotella-update" }
 # The live window's AppKit handle for the surface declaration probe
 # (src/surface.rs). Already in Cargo.lock at 0.6.2 through winit and wgpu.
 raw-window-handle = "0.6"

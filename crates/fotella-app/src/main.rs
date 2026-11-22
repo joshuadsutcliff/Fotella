@@ -83,6 +83,7 @@ use crate::edits::SidecarEdits;
 use crate::thumbs::ThumbLoader;
 
 const USAGE: &str = "usage: fotella [<folder>|<photo>] [--version|-V] [--print-capabilities] [--mcp-tools] [--log-file <file>] \
+     [--update-helper --wait-pid <pid> --installer <file.msi> --minisig <file> --relaunch <exe>] \
      [--index <file.sqlite>] [--thumbs <dir>] [--workers <n>] [--smoke] \
      [--album-check] [--prefs <file>] [--settings <file.json>] [--window <W>x<H>] \
      [--edit-script open=<n>,show,exposure=<stops>,undo,redo,export,metadata=keep|strip,mark=<n>,unmark=<n>,album,\
@@ -259,7 +260,63 @@ fn take_instance_lock(index: Option<&Path>, opened: Option<&Path>) -> instance::
     }
 }
 
+/// What the Windows `--update-helper` mode asks for, decided before the
+/// instance lock, the log relay or any window.
+#[derive(Debug, PartialEq, Eq)]
+enum HelperDispatch {
+    NotHelper,
+    /// `--update-helper` without its four values.
+    Malformed,
+    Run(fotella_update::apply::HelperArgs),
+}
+
+fn helper_dispatch(args: &[String]) -> HelperDispatch {
+    if !args.iter().any(|a| a == "--update-helper") {
+        return HelperDispatch::NotHelper;
+    }
+    match fotella_update::apply::parse_helper_args(args) {
+        Some(helper) => HelperDispatch::Run(helper),
+        None => HelperDispatch::Malformed,
+    }
+}
+
+/// Run the helper: 0 on success, 1 on failure, 2 off Windows.
+fn run_update_helper(helper: &fotella_update::apply::HelperArgs) -> i32 {
+    #[cfg(windows)]
+    {
+        match fotella_update::apply::run_helper(helper) {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("fotella: update helper: {error}");
+                1
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = helper;
+        eprintln!("fotella: --update-helper runs on Windows only");
+        2
+    }
+}
+
 fn main() -> Result<()> {
+    // The update helper first, ahead of the log relay, the instance lock and
+    // any window: it only waits for the old app, installs and relaunches.
+    let raw: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    match helper_dispatch(&raw) {
+        HelperDispatch::NotHelper => {}
+        HelperDispatch::Malformed => {
+            eprintln!(
+                "fotella: --update-helper needs --wait-pid, --installer, --minisig and --relaunch"
+            );
+            std::process::exit(1);
+        }
+        HelperDispatch::Run(helper) => std::process::exit(run_update_helper(&helper)),
+    }
     // Before anything prints: with `--log-file` this process only relays a
     // second run of itself, so that run's every line reaches the file.
     let mut argv: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -1496,6 +1553,43 @@ mod tests {
             "and kept beside it as migrated"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn update_helper_is_dispatched_before_anything_else() {
+        let args = |s: &[&str]| s.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            helper_dispatch(&args(&["--version"])),
+            HelperDispatch::NotHelper
+        );
+        assert_eq!(helper_dispatch(&args(&[])), HelperDispatch::NotHelper);
+        assert_eq!(
+            helper_dispatch(&args(&["--update-helper", "--wait-pid", "7"])),
+            HelperDispatch::Malformed
+        );
+        let full = args(&[
+            "--update-helper",
+            "--wait-pid",
+            "7",
+            "--installer",
+            "a.msi",
+            "--minisig",
+            "a.msi.minisig",
+            "--relaunch",
+            "fotella.exe",
+        ]);
+        match helper_dispatch(&full) {
+            HelperDispatch::Run(h) => {
+                assert_eq!(h.wait_pid, 7);
+                assert_eq!(h.installer, PathBuf::from("a.msi"));
+                assert_eq!(h.relaunch, PathBuf::from("fotella.exe"));
+            }
+            other => panic!("expected Run, got {other:?}"),
+        }
+        #[cfg(not(windows))]
+        if let HelperDispatch::Run(h) = helper_dispatch(&full) {
+            assert_eq!(run_update_helper(&h), 2, "off Windows the helper refuses");
+        }
     }
 
     #[test]

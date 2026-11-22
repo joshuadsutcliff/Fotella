@@ -39,6 +39,8 @@ fotella-geo = { path = "../fotella-geo" }
 fotella-cloud = { path = "../fotella-cloud" }
 fotella-agent = { path = "../fotella-agent" }
 fotella-ai-core = { path = "../fotella-ai-core" }
+# The Windows `--update-helper` mode, dispatched before anything else starts.
+fotella-update = { path = "../fotella-update" }
 anyhow.workspace = true
 # Reads the camera fields for the Edit screen's camera box. Already in the
 # lock as fotella-export's test parser; pure Rust, no new transitive deps.

@@ -42,3 +42,4 @@ pub mod screenshot;
 pub mod surface;
 pub mod surrogate_input;
 pub mod theme;
+pub mod update;
