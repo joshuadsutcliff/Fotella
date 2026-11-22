@@ -284,10 +284,23 @@ mod windows_impl {
             Duration::from_secs(120),
         );
         poll_until_gone(&format!("IMAGENAME eq {WORKER}"), Duration::from_secs(30));
-        let bytes = std::fs::read(&args.installer)?;
+        // Hold the installer open with read-only sharing from verify until the
+        // installer exits: other processes cannot write, delete or rename it, so
+        // the verified bytes are the bytes that run. The handle must stay alive.
+        const FILE_SHARE_READ: u32 = 0x1;
+        let installer_handle = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(&args.installer)?
+        };
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut &installer_handle, &mut bytes)?;
         let sig = std::fs::read_to_string(&args.minisig)?;
         crate::feed::verify_bytes(&bytes, &sig, crate::PUBLIC_KEY)?;
         drop(bytes);
+        let _keep_open = &installer_handle;
         let status = Command::new("msiexec")
             .args(msiexec_args(&args.installer))
             .stdin(Stdio::null())
