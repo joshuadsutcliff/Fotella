@@ -130,6 +130,16 @@ pub fn unix_handoff_script(plan: &HandOffPlan) -> Result<String, UpdateError> {
             )));
         }
     }
+    // Success path only: remove the download dir (when this app made it)
+    // and the directory holding this script.
+    if let Some(dl) = plan.payload.parent().filter(|d| {
+        d.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("fotella-update-dl-"))
+    }) {
+        s.push_str(&format!("DLDIR={}\n", q(dl)));
+        s.push_str("rm -rf -- \"$DLDIR\"\n");
+    }
+    s.push_str("rm -rf -- \"$(dirname \"$0\")\"\n");
     s.push_str("exit 0\n");
     Ok(s)
 }
@@ -359,6 +369,27 @@ mod tests {
         assert!(s.contains("open \"$TARGET\""));
         assert!(s.contains("restore"));
         assert!(s.contains("pgrep -x fotella-raw-worker"));
+        // Not an app-made download dir: only the script dir is removed.
+        assert!(!s.contains("DLDIR="));
+        assert!(s.contains("rm -rf -- \"$(dirname \"$0\")\"\nexit 0\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn script_cleans_temp_dirs_last() {
+        let mut p = plan(
+            InstallKind::LinuxAppImage {
+                path: "/home/u/Fotella.AppImage".into(),
+            },
+            "/home/u/Fotella.AppImage",
+        );
+        p.payload = "/tmp/fotella-update-dl-1-7/f.tar.gz".into();
+        let s = unix_handoff_script(&p).unwrap();
+        let tail = s.split("nohup \"$RELAUNCH\"").nth(1).unwrap();
+        assert!(tail.contains("DLDIR='/tmp/fotella-update-dl-1-7'\nrm -rf -- \"$DLDIR\"\n"));
+        assert!(tail.ends_with("rm -rf -- \"$(dirname \"$0\")\"\nexit 0\n"));
+        let head = s.split("nohup \"$RELAUNCH\"").next().unwrap();
+        assert!(!head.contains("rm -rf -- \"$DLDIR\""));
     }
 
     #[test]
