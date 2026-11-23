@@ -284,10 +284,25 @@ fn helper_dispatch(args: &[String]) -> HelperDispatch {
 fn run_update_helper(helper: &fotella_update::apply::HelperArgs) -> i32 {
     #[cfg(windows)]
     {
-        match fotella_update::apply::run_helper(helper) {
-            Ok(()) => 0,
+        use fotella_update::apply::{helper_failure_message, helper_log, helper_log_path};
+        // The helper has no console and no stderr: the log file and the
+        // error dialog are the only ways a failure reaches anyone.
+        let log = helper_log_path();
+        helper_log(&log, &format!("update helper started: {helper:?}"));
+        match fotella_update::apply::run_helper(helper, &log) {
+            Ok(()) => {
+                helper_log(&log, "update helper finished");
+                0
+            }
             Err(error) => {
+                helper_log(&log, &format!("update helper failed: {error}"));
                 eprintln!("fotella: update helper: {error}");
+                rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_title("Fotella update failed")
+                    .set_description(helper_failure_message(&error, &log))
+                    .set_buttons(rfd::MessageButtons::Ok)
+                    .show();
                 1
             }
         }

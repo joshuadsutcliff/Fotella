@@ -223,6 +223,41 @@ pub fn parse_helper_args(args: &[String]) -> Option<HelperArgs> {
 #[cfg(windows)]
 pub use windows_impl::{run_helper, spawn_windows_helper};
 
+/// Log file of the Windows update helper: `%TEMP%\fotella-update-helper.log`
+/// (`std::env::temp_dir()`). The helper is a windowless process with no
+/// stderr, so this file is the only record of what it did.
+pub const HELPER_LOG_NAME: &str = "fotella-update-helper.log";
+
+/// Full path of the helper log.
+pub fn helper_log_path() -> PathBuf {
+    std::env::temp_dir().join(HELPER_LOG_NAME)
+}
+
+/// Append one line, prefixed with Unix seconds, to the helper log. A write
+/// error is ignored: the log must never stop an install.
+pub fn helper_log(path: &Path, line: &str) {
+    use std::io::Write;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(f, "{secs} {line}");
+    }
+}
+
+/// Text of the error dialog the helper shows when the update fails (pure).
+pub fn helper_failure_message(error: &UpdateError, log: &Path) -> String {
+    format!(
+        "Fotella could not install the update.\n\n{error}\n\nDetails are in the log file:\n{}",
+        log.display()
+    )
+}
+
 /// MSI exit codes treated as success: 0 and 3010 (reboot required, not wanted).
 pub fn msi_exit_ok(code: i32) -> bool {
     matches!(code, 0 | 3010)
@@ -240,7 +275,7 @@ pub fn msiexec_args(msi: &Path) -> Vec<String> {
 
 #[cfg(windows)]
 mod windows_impl {
-    use super::{msi_exit_ok, msiexec_args, HelperArgs};
+    use super::{helper_log, msi_exit_ok, msiexec_args, HelperArgs};
     use crate::install::InstallKind;
     use crate::UpdateError;
     use std::os::windows::process::CommandExt;
@@ -309,12 +344,15 @@ mod windows_impl {
     }
 
     /// Helper-mode entry point (binary calls this on `--update-helper`).
-    pub fn run_helper(args: &HelperArgs) -> Result<(), UpdateError> {
+    /// Each step is appended to `log`.
+    pub fn run_helper(args: &HelperArgs, log: &Path) -> Result<(), UpdateError> {
+        helper_log(log, &format!("waiting for process {} to exit", args.wait_pid));
         poll_until_gone(
             &format!("PID eq {}", args.wait_pid),
             Duration::from_secs(120),
         );
         poll_until_gone(&format!("IMAGENAME eq {WORKER}"), Duration::from_secs(30));
+        helper_log(log, &format!("verifying {}", args.installer.display()));
         // Hold the installer open with read-only sharing from verify until the
         // installer exits: other processes cannot write, delete or rename it, so
         // the verified bytes are the bytes that run. The handle must stay alive.
@@ -331,6 +369,7 @@ mod windows_impl {
         let sig = std::fs::read_to_string(&args.minisig)?;
         crate::feed::verify_bytes(&bytes, &sig, crate::PUBLIC_KEY)?;
         drop(bytes);
+        helper_log(log, "signature ok, starting msiexec");
         let _keep_open = &installer_handle;
         let status = Command::new("msiexec")
             .args(msiexec_args(&args.installer))
@@ -340,11 +379,13 @@ mod windows_impl {
             .status()
             .map_err(|e| UpdateError::Install(format!("the installer did not start: {e}")))?;
         let code = status.code().unwrap_or(-1);
+        helper_log(log, &format!("msiexec exit code {code}"));
         if !msi_exit_ok(code) {
             return Err(UpdateError::Install(format!(
                 "the installer failed (code {code})"
             )));
         }
+        helper_log(log, &format!("relaunching {}", args.relaunch.display()));
         Command::new(&args.relaunch)
             .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
             .spawn()
@@ -501,6 +542,34 @@ mod tests {
         assert!(cleanup_keeps("fotella-update-dl-1-7"));
         assert!(cleanup_keeps("fotella-update-"));
         assert!(cleanup_keeps("my-fotella-update-1-2"));
+    }
+
+    #[test]
+    fn helper_log_appends_lines() {
+        let path = std::env::temp_dir().join(format!(
+            "fotella-helper-log-test-{}.log",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        helper_log(&path, "first");
+        helper_log(&path, "second");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].ends_with(" first") && lines[1].ends_with(" second"));
+        let _ = std::fs::remove_file(&path);
+        // A log in a folder that does not exist is ignored, not a panic.
+        helper_log(Path::new("/no/such/dir/fotella.log"), "x");
+        assert_eq!(helper_log_path().file_name().unwrap(), HELPER_LOG_NAME);
+    }
+
+    #[test]
+    fn helper_failure_message_names_error_and_log() {
+        let log = Path::new("C:\\Temp\\fotella-update-helper.log");
+        let m = helper_failure_message(&UpdateError::Install("the installer failed (code 1603)".into()), log);
+        assert!(m.starts_with("Fotella could not install the update."));
+        assert!(m.contains("code 1603"));
+        assert!(m.ends_with("C:\\Temp\\fotella-update-helper.log"));
     }
 
     #[test]
