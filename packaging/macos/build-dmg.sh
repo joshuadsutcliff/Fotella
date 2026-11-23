@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build Fotella-1.0.0-macos-arm64.dmg from the staged Fotella.app.
 #
-# Stages the dmg root (Fotella.app, the Applications symlink, FIRST-RUN-UNSIGNED.txt)
+# Stages the dmg root (Fotella.app, the Applications symlink, FIRST-RUN-UNSIGNED.txt or, with --signed, FIRST-RUN.txt)
 # and builds a UDZO compressed disk image with hdiutil (layout note section 3.1),
 # then runs hdiutil verify and prints sha256 and byte size.
 #
@@ -11,8 +11,7 @@
 #
 # Usage:
 #   bash packaging/macos/build-dmg.sh [--root <repo-root>] [--out <dir>] [--app-dir <Fotella.app>] [--skip-build] [--signed]
-#   --signed omits FIRST-RUN-UNSIGNED.txt (Developer ID signed and notarized app).
-# --signed is unused until expected-contents.toml and the notice wording are updated for signed builds.
+#   --signed ships FIRST-RUN.txt instead of FIRST-RUN-UNSIGNED.txt (Developer ID signed and notarized app).
 
 set -euo pipefail
 
@@ -57,7 +56,9 @@ rm -rf "$dmg_root"
 mkdir -p "$dmg_root"
 ditto "$app_dir" "$dmg_root/Fotella.app"
 ln -s /Applications "$dmg_root/Applications"
-if [ "$signed" -eq 0 ]; then
+if [ "$signed" -eq 1 ]; then
+    cp "$repo_root/packaging/FIRST-RUN.txt" "$dmg_root/FIRST-RUN.txt"
+else
     cp "$repo_root/packaging/FIRST-RUN-UNSIGNED.txt" "$dmg_root/FIRST-RUN-UNSIGNED.txt"
 fi
 codesign --verify --strict --verbose=2 "$dmg_root/Fotella.app"

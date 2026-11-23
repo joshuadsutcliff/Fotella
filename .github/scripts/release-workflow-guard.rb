@@ -86,7 +86,7 @@ EXPECTED_MACOS_DMG = Psych.safe_load(<<~'YAML', aliases: false).freeze
         rm -f "$RUNNER_TEMP/Fotella.zip"
         xcrun stapler staple "$A"
         xcrun stapler validate "$A"
-        bash packaging/macos/build-dmg.sh --root "$GITHUB_WORKSPACE" --out "$OUT2" --app-dir "$A"
+        bash packaging/macos/build-dmg.sh --root "$GITHUB_WORKSPACE" --out "$OUT2" --app-dir "$A" --signed
         DMG="$(ls "$OUT2"/*.dmg)"
         codesign --sign "$CODESIGN_IDENTITY" --timestamp "$DMG"
         xcrun notarytool submit "$DMG" --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait

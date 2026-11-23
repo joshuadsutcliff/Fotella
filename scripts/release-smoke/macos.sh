@@ -214,10 +214,10 @@ m_s02() {
     if [ -z "$expected" ] || [ "$vol" != "$expected" ]; then ok=0; fails="$fails volume=$vol(expected='$expected')"; fi
     # Each [[macos.entries]] row: path<TAB>kind<TAB>target.
     /usr/bin/awk -F'"' '
-        /^\[\[macos\.entries\]\]/ {if (p!="") print p "\t" k "\t" t; p=""; k=""; t=""; s=1; next}
-        /^\[/ {if (s && p!="") print p "\t" k "\t" t; p=""; s=0; next}
-        s && /^path/ {p=$2} s && /^kind/ {k=$2} s && /^target/ {t=$2}
-        END {if (s && p!="") print p "\t" k "\t" t}
+        /^\[\[macos\.entries\]\]/ {if (p!="" && v!="signed") print p "\t" k "\t" t; p=""; k=""; t=""; v=""; s=1; next}
+        /^\[/ {if (s && p!="" && v!="signed") print p "\t" k "\t" t; p=""; v=""; s=0; next}
+        s && /^path/ {p=$2} s && /^kind/ {k=$2} s && /^target/ {t=$2} s && /^variant/ {v=$2}
+        END {if (s && p!="" && v!="signed") print p "\t" k "\t" t}
     ' "$m_repo/packaging/expected-contents.toml" > "$m_out/S02-expected.tsv"
     : > "$m_out/S02-manifest.txt"
     while IFS="$(printf '\t')" read -r path kind target; do

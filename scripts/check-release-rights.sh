@@ -17,14 +17,22 @@
 # It never edits deny.toml. The licence-policy owner holds deny.toml; I1 proposes.
 #
 # Usage:
-#   bash scripts/check-release-rights.sh <artifact-listing-file>
+#   bash scripts/check-release-rights.sh <artifact-listing-file> [--signed]
+#   --signed: the listing is a Developer ID signed and notarized artifact. It must
+#   carry FIRST-RUN.txt and must not carry FIRST-RUN-UNSIGNED.txt at the root.
+#   Without --signed the listing must carry FIRST-RUN-UNSIGNED.txt and no FIRST-RUN.txt.
 #
 # Exit 0 if every assertion holds, non-zero otherwise.
 
 set -u
 
+signed=0
+if [ "$#" -eq 2 ] && [ "$2" = "--signed" ]; then
+    signed=1
+    set -- "$1"
+fi
 if [ "$#" -ne 1 ]; then
-    echo "usage: bash scripts/check-release-rights.sh <artifact-listing-file>" >&2
+    echo "usage: bash scripts/check-release-rights.sh <artifact-listing-file> [--signed]" >&2
     echo "  <artifact-listing-file>: one shipped path per line (from hdiutil / dpkg-deb -c / --appimage-extract / msiexec /a)" >&2
     exit 2
 fi
@@ -48,7 +56,6 @@ REQUIRED_NOTICES=(
     "LICENSE-LGPL-2.1.txt"
     "RAWLER-SOURCE-OFFER.txt"
     "LICENSE-Liberation-OFL-1.1.txt"
-    "FIRST-RUN-UNSIGNED.txt"
 )
 
 echo "==> required notice files present"
@@ -60,6 +67,34 @@ for n in "${REQUIRED_NOTICES[@]}"; do
         fail=1
     fi
 done
+
+echo "==> first-run notice matches the build variant"
+# A path ends in the notice name, either bare or after a slash. Fixed-string match
+# on the line tail so FIRST-RUN.txt never matches FIRST-RUN-UNSIGNED.txt.
+has_notice() { grep -Fxq "$1" "$listing" || grep -Eq "/$(printf '%s' "$1" | sed 's/[.]/[.]/g')\$" "$listing"; }
+if [ "$signed" -eq 1 ]; then
+    if has_notice "FIRST-RUN.txt"; then
+        echo "  PASS notice: FIRST-RUN.txt (signed)"
+    else
+        echo "  FAIL notice: FIRST-RUN.txt missing from the signed listing"
+        fail=1
+    fi
+    if grep -Eq '^(\./)?FIRST-RUN-UNSIGNED\.txt$' "$listing"; then
+        echo "  FAIL notice: FIRST-RUN-UNSIGNED.txt at the root of a signed listing"
+        fail=1
+    fi
+else
+    if has_notice "FIRST-RUN-UNSIGNED.txt"; then
+        echo "  PASS notice: FIRST-RUN-UNSIGNED.txt (unsigned)"
+    else
+        echo "  FAIL notice: FIRST-RUN-UNSIGNED.txt missing from the unsigned listing"
+        fail=1
+    fi
+    if has_notice "FIRST-RUN.txt"; then
+        echo "  FAIL notice: FIRST-RUN.txt in an unsigned listing"
+        fail=1
+    fi
+fi
 
 echo "==> the four Liberation 2.1.5 faces are attributed (OFL-1.1 condition 2)"
 # The faces are embedded in the binary, not shipped as separate files, so the gate is
