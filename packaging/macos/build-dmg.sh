@@ -78,11 +78,11 @@ if [ "$signed" -eq 1 ]; then
     dev_id_req='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate 1[field.1.2.840.113635.100.6.2.6] exists'
     codesign --verify --strict --deep -R="$dev_id_req" "$app_dir" \
         || { echo "error: --signed needs a certificate chained to Apple's Developer ID CA on $app_dir" >&2; exit 2; }
-    if [ -n "${APPLE_TEAM_ID:-}" ]; then
-        team="$(printf '%s\n' "$dv" | sed -n 's/^TeamIdentifier=//p' | head -1)"
-        [ "$team" = "$APPLE_TEAM_ID" ] \
-            || { echo "error: --signed needs Team ID $APPLE_TEAM_ID on $app_dir (found ${team:-none})" >&2; exit 2; }
-    fi
+    [ -n "${APPLE_TEAM_ID:-}" ] \
+        || { echo "error: --signed needs APPLE_TEAM_ID set to the expected Developer ID Team ID (it is unset or empty)" >&2; exit 2; }
+    team="$(printf '%s\n' "$dv" | sed -n 's/^TeamIdentifier=//p' | head -1)"
+    [ "$team" = "$APPLE_TEAM_ID" ] \
+        || { echo "error: --signed needs Team ID $APPLE_TEAM_ID on $app_dir (found ${team:-none})" >&2; exit 2; }
 fi
 
 # --- Stage the dmg root. ------------------------------------------------------

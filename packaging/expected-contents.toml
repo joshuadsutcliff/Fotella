@@ -35,10 +35,10 @@ canonical_notices = [
 
 forbidden_extensions = [".onnx", ".pt", ".safetensors", ".bin"]
 
-# --- macOS: Fotella-1.0.2-macos-arm64.dmg ------------------------------------
+# --- macOS: Fotella-1.1.0-macos-arm64.dmg ------------------------------------
 [macos]
-artifact = "Fotella-1.0.2-macos-arm64.dmg"
-volume_name = "Fotella 1.0.2"
+artifact = "Fotella-1.1.0-macos-arm64.dmg"
+volume_name = "Fotella 1.1.0"
 
 # The dmg root notice depends on the build. An ad-hoc (unsigned) dmg carries
 # FIRST-RUN-UNSIGNED.txt. A Developer ID signed and notarized dmg carries FIRST-RUN.txt.
@@ -112,10 +112,10 @@ path = "Fotella.app/Contents/Resources/Licenses/FIRST-RUN.txt"
 kind = "notice"
 variant = "signed"
 
-# --- Windows: Fotella-1.0.2-windows-x86_64.msi -------------------------------
+# --- Windows: Fotella-1.1.0-windows-x86_64.msi -------------------------------
 # Paths relative to <InstallRoot>\Fotella\ (perUser default under %LOCALAPPDATA%\Programs).
 [windows]
-artifact = "Fotella-1.0.2-windows-x86_64.msi"
+artifact = "Fotella-1.1.0-windows-x86_64.msi"
 
 [[windows.entries]]
 path = "fotella.exe"
@@ -165,10 +165,10 @@ kind = "notice"
 path = "Licenses/FIRST-RUN-UNSIGNED.txt"
 kind = "notice"
 
-# --- Linux AppImage: Fotella-1.0.2-linux-x86_64.AppImage ---------------------
+# --- Linux AppImage: Fotella-1.1.0-linux-x86_64.AppImage ---------------------
 # Paths relative to the extracted AppDir root.
 [linux-appimage]
-artifact = "Fotella-1.0.2-linux-x86_64.AppImage"
+artifact = "Fotella-1.1.0-linux-x86_64.AppImage"
 icon_sizes = ["16x16", "22x22", "24x24", "32x32", "48x48", "64x64", "128x128", "256x256", "512x512"]
 
 [[linux-appimage.entries]]
@@ -213,10 +213,10 @@ kind = "notice"
 # Icons: usr/share/icons/hicolor/<size>/apps/fotella.png for every size in icon_sizes.
 # Notices: usr/share/doc/fotella/<each canonical_notices entry>.
 
-# --- Linux deb: fotella_1.0.2_amd64.deb --------------------------------------
+# --- Linux deb: fotella_1.1.0_amd64.deb --------------------------------------
 # Paths relative to the package filesystem root.
 [linux-deb]
-artifact = "fotella_1.0.2_amd64.deb"
+artifact = "fotella_1.1.0_amd64.deb"
 icon_sizes = ["16x16", "22x22", "24x24", "32x32", "48x48", "64x64", "128x128", "256x256", "512x512"]
 
 [[linux-deb.entries]]

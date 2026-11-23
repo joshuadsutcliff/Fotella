@@ -403,7 +403,7 @@ m_s05() {
     rc=$?
     ver="$(/bin/cat "$m_out/s05-version.out")"
     m_ev S05 version_stdout "$ver"
-    [ "$rc" -eq 0 ] && [ "$ver" = "fotella 1.0.2" ] || { ok=0; fails="$fails version(rc=$rc,'$ver')"; }
+    [ "$rc" -eq 0 ] && [ "$ver" = "fotella 1.1.0" ] || { ok=0; fails="$fails version(rc=$rc,'$ver')"; }
     m_run 120 "$m_out/s05-caps.out" "$m_bin" --print-capabilities --log-file "$m_out/caps.log"
     rc=$?
     line="$(/usr/bin/grep '^RAW worker: ' "$m_out/caps.log" 2>/dev/null | /usr/bin/head -1)"
@@ -808,7 +808,7 @@ m_s09() {
     m_run 30 "$m_out/s09-version1.out" "$m_bin" --version
     ver="$(/bin/cat "$m_out/s09-version1.out")"
     m_digest "$m_home" "$m_out/s09-user-mid.tsv"
-    [ "$rc" -eq 0 ] && [ "$ver" = "fotella 1.0.2" ] || { ok=0; fails="$fails in-place(rc=$rc,'$ver')"; }
+    [ "$rc" -eq 0 ] && [ "$ver" = "fotella 1.1.0" ] || { ok=0; fails="$fails in-place(rc=$rc,'$ver')"; }
     /usr/bin/cmp -s "$m_out/s09-user-pre.tsv" "$m_out/s09-user-mid.tsv" || { ok=0; fails="$fails user-data-changed-in-place"; }
     # Failed replacement: a staged copy with one tampered signed resource.
     m_digest "$m_app" "$m_out/s09-app-pre.tsv"
@@ -831,7 +831,7 @@ m_s09() {
     m_run 30 "$m_out/s09-version2.out" "$m_bin" --version
     ver="$(/bin/cat "$m_out/s09-version2.out")"
     m_digest "$m_home" "$m_out/s09-user-post.tsv"
-    if [ "$vrc" -ne 0 ] && [ "$ver" = "fotella 1.0.2" ] \
+    if [ "$vrc" -ne 0 ] && [ "$ver" = "fotella 1.1.0" ] \
             && /usr/bin/cmp -s "$m_out/s09-app-pre.tsv" "$m_out/s09-app-post.tsv"; then
         m_ev S09 failed_replacement_rollback_ok true
     else

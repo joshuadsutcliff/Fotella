@@ -26,7 +26,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.2"
+version = "1.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 # egui 0.37 sets the workspace's current compiler floor.

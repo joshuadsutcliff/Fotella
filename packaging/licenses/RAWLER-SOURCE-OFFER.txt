@@ -1,4 +1,4 @@
-FOTELLA 1.0.2: SOURCE OFFER FOR THE RAW DECODER LIBRARY (rawler)
+FOTELLA 1.1.0: SOURCE OFFER FOR THE RAW DECODER LIBRARY (rawler)
 
 Fotella decodes camera RAW files in a separate program, fotella-raw-worker.
 That program links the Rust library "rawler", version 0.8.0 (upstream
@@ -18,12 +18,12 @@ What you can obtain
 Where the source is
 -------------------
 Repository: https://github.com/joshuadsutcliff/fotella
-Source tag: v1.0.2 (the commit the release artifact was built from)
-Release page: https://github.com/joshuadsutcliff/fotella/releases/tag/v1.0.2
+Source tag: v1.1.0 (the commit the release artifact was built from)
+Release page: https://github.com/joshuadsutcliff/fotella/releases/tag/v1.1.0
 
 The Release page carries the source beside the binaries, as assets:
 
-    fotella-1.0.2-source.tar.gz   the Fotella source at tag v1.0.2, with Cargo.lock
+    fotella-1.1.0-source.tar.gz   the Fotella source at tag v1.1.0, with Cargo.lock
     rawler-0.8.0.crate            rawler 0.8.0 exactly as published on crates.io
 
 The Release also lists a SHA-256 manifest covering every asset.

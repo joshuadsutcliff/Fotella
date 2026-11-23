@@ -1,4 +1,4 @@
-FOTELLA 1.0.2: FIRST RUN OF AN UNSIGNED BUILD
+FOTELLA 1.1.0: FIRST RUN OF AN UNSIGNED BUILD
 
 This build is not signed by a publisher and is not notarised. Your computer will
 warn you the first time you open it. The steps below get past the warning. Do them
@@ -16,9 +16,9 @@ Linux:    No signature is embedded in the AppImage or the .deb. The system shows
 
 Check your copy (optional, if you were given a checksum)
 --------------------------------------------------------
-macOS:    shasum -a 256 Fotella-1.0.2-macos-arm64.dmg
-Windows:  Get-FileHash -Algorithm SHA256 Fotella-1.0.2-windows-x86_64.msi
-Linux:    sha256sum Fotella-1.0.2-linux-x86_64.AppImage
+macOS:    shasum -a 256 Fotella-1.1.0-macos-arm64.dmg
+Windows:  Get-FileHash -Algorithm SHA256 Fotella-1.1.0-windows-x86_64.msi
+Linux:    sha256sum Fotella-1.1.0-linux-x86_64.AppImage
 Compare the result with the value you were given. If they differ, do not run it.
 
 macOS (Apple silicon, Mac with an M-series chip)
@@ -47,10 +47,10 @@ Windows
 
 Linux
 -----
-AppImage:  chmod +x Fotella-1.0.2-linux-x86_64.AppImage
+AppImage:  chmod +x Fotella-1.1.0-linux-x86_64.AppImage
            then run it. If your system lacks FUSE 2, run it with:
-           ./Fotella-1.0.2-linux-x86_64.AppImage --appimage-extract-and-run
-.deb:      sudo apt install ./fotella_1.0.2_amd64.deb
+           ./Fotella-1.1.0-linux-x86_64.AppImage --appimage-extract-and-run
+.deb:      sudo apt install ./fotella_1.1.0_amd64.deb
            (apt resolves runtime X11/EGL dependencies automatically)
 
 Licences

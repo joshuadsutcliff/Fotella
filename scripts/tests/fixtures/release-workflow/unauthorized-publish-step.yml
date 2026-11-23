@@ -145,6 +145,10 @@ jobs:
           if [[ -n "${SIGNING_KEYCHAIN:-}" && -f "${SIGNING_KEYCHAIN}" ]]; then
             security delete-keychain "${SIGNING_KEYCHAIN}" || true
           fi
+          if [[ -n "${SIGNING_KEYCHAIN:-}" ]] && security list-keychains -d user | grep -qF "${SIGNING_KEYCHAIN}"; then
+            echo "error: signing keychain still present after cleanup" >&2
+            exit 1
+          fi
 
   windows-msi:
     # Josh-approved 2026-11-22: build the per-user MSI on a GitHub-hosted runner.
