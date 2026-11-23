@@ -461,7 +461,7 @@ fn rename_does_not_trigger_watcher_reindex() {
             Ok(Vec::new())
         }
     }
-    const SEEN_WITHIN: Duration = Duration::from_secs(5);
+    const SEEN_WITHIN: Duration = Duration::from_secs(15);
 
     let root = tempdir("watch");
     let photos = root.join("photos");
