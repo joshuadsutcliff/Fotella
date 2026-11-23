@@ -199,6 +199,7 @@ fn cancellation_during_a_running_job_ends_within_the_stated_bound() {
     // The token is set at several moments, so it lands in a decode, a render,
     // a resample and a band copy in turn.
     let mut worst = Duration::ZERO;
+    let mut measured = 0;
     for delay_ms in [120u64, 330, 700, 1100, 1700, 2600] {
         let governor = MemoryGovernor::new(64 * MIB).unwrap();
         let cancel = CancelToken::new();
@@ -220,7 +221,19 @@ fn cancellation_during_a_running_job_ends_within_the_stated_bound() {
             };
             (Instant::now(), outcome)
         });
-        let err = outcome.expect("the job was still running when the token was set");
+        let set = *set_at.lock().unwrap();
+        // A fast host can finish the whole job before a late token is set. That
+        // run measures nothing; it is not a failure. A job that finished while
+        // the token was already set is still a failure.
+        let Some(err) = outcome else {
+            assert!(
+                set.is_none_or(|t| t >= ended_at),
+                "the job ran to the end after the token was set at {delay_ms} ms"
+            );
+            eprintln!("token set at {delay_ms} ms; the job had already finished");
+            continue;
+        };
+        measured += 1;
         assert_eq!(err.token(), "cancelled");
         let latency = ended_at.duration_since(set_at.lock().unwrap().unwrap());
         eprintln!(
@@ -235,7 +248,11 @@ fn cancellation_during_a_running_job_ends_within_the_stated_bound() {
             "no lease outlives the cancelled job"
         );
     }
-    eprintln!("worst cancellation latency {worst:?}");
+    assert!(
+        measured >= 3,
+        "only {measured} of 6 tokens landed while the job ran"
+    );
+    eprintln!("worst cancellation latency {worst:?} over {measured} runs");
 }
 
 #[test]
