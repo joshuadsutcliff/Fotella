@@ -60,6 +60,18 @@ fi
 [ -f "$lic/$want" ] || { echo "error: $lic/$want missing; stage the app with the matching build-app.sh variant" >&2; exit 2; }
 [ ! -e "$lic/$other" ] || { echo "error: $lic/$other must not ship in this variant" >&2; exit 2; }
 
+# The signed variant ships only a Developer ID signed bundle with the hardened runtime.
+# build-app.sh signs ad-hoc; the release job re-signs before it calls this script.
+if [ "$signed" -eq 1 ]; then
+    dv="$(codesign -dv --verbose=4 "$app_dir" 2>&1)" || { echo "error: codesign -dv failed on $app_dir" >&2; exit 2; }
+    printf '%s\n' "$dv" | grep -q '^Authority=Developer ID Application:' \
+        || { echo "error: --signed needs a Developer ID Application signature on $app_dir (found ad-hoc or none)" >&2; exit 2; }
+    printf '%s\n' "$dv" | grep -q '^Signature=adhoc$' \
+        && { echo "error: --signed refuses an ad-hoc signature on $app_dir" >&2; exit 2; }
+    dv_flags="$(printf '%s\n' "$dv" | awk '/^CodeDirectory/{for(i=1;i<=NF;i++) if($i ~ /^flags=/) print $i}')"
+    case "$dv_flags" in *runtime*) ;; *) echo "error: --signed needs the hardened runtime flag on $app_dir (flags: ${dv_flags:-none})" >&2; exit 2 ;; esac
+fi
+
 # --- Stage the dmg root. ------------------------------------------------------
 dmg_root="$out_dir/dmg-root"
 echo "==> staging dmg root at $dmg_root"

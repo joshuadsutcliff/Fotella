@@ -16,7 +16,8 @@
 # --signed stages the bundle for a Developer ID signed and notarized release:
 # Contents/Resources/Licenses carries FIRST-RUN.txt in place of
 # FIRST-RUN-UNSIGNED.txt. The script still signs ad-hoc; the release job
-# re-signs with the Developer ID identity afterwards.
+# re-signs with the Developer ID identity afterwards, and build-dmg.sh --signed
+# refuses a bundle without a Developer ID Application authority and the runtime flag.
 #
 # The hardened-runtime probe is a separate script: probe-hardened-runtime.sh.
 # Binaries come from ${CARGO_TARGET_DIR:-<repo>/target}/release. Default output

@@ -42,6 +42,11 @@ expect_fail unauthorized-publish-step.yml
 expect_fail unauthorized-cargo-job.yml
 expect_fail unauthorized-build-script-job.yml
 expect_fail malformed.yml
+# Partial job sets and missing needs are tampering (contract-guard must gate every build job).
+expect_fail partial-guard-only.yml
+expect_fail tamper-removed-job.yml
+expect_fail tamper-missing-needs.yml
+expect_fail tamper-feed-ungated.yml
 
 if [[ $failures -ne 0 ]]
 then

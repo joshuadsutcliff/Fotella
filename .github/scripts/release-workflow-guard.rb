@@ -11,14 +11,11 @@ EXPECTED_MACOS_DMG = Psych.safe_load(<<~'YAML', aliases: false).freeze
   # With MACOS_CERT_P12_BASE64 empty the job builds the ad-hoc, unsigned DMG.
   # With it set the job signs with Developer ID, notarizes and staples the app
   # and the DMG, and uploads the DMG and the updater .app.tar.gz.
+  # Each secret is set only on the step that needs it. The Detect step turns
+  # the certificate secret into a plain true or false output for the later steps.
+  needs: contract-guard
   runs-on: macos-latest
   timeout-minutes: 120
-  env:
-    MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
-    MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
-    APPLE_ID: ${{ secrets.APPLE_ID }}
-    APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-    APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
   steps:
     - name: Checkout
       uses: actions/checkout@v4
@@ -28,20 +25,46 @@ EXPECTED_MACOS_DMG = Psych.safe_load(<<~'YAML', aliases: false).freeze
         rustup toolchain install
         rustc --version
         cargo --version
+    - name: Detect the signing mode
+      id: mode
+      shell: bash
+      env:
+        MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+      run: |
+        if [[ -n "$MACOS_CERT_P12_BASE64" ]]; then
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "signed=false" >> "$GITHUB_OUTPUT"
+        fi
     - name: Build the DMG
-      if: env.MACOS_CERT_P12_BASE64 == ''
+      if: steps.mode.outputs.signed != 'true'
       shell: bash
       run: bash packaging/macos/build-dmg.sh --root "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP"
     - name: Upload the DMG
-      if: env.MACOS_CERT_P12_BASE64 == ''
+      if: steps.mode.outputs.signed != 'true'
       uses: actions/upload-artifact@v4
       with:
         name: fotella-macos-dmg
         path: ${{ runner.temp }}/*.dmg
         if-no-files-found: error
-    - name: Import the Developer ID certificate
-      if: env.MACOS_CERT_P12_BASE64 != ''
+    - name: Check the notarization secrets
+      if: steps.mode.outputs.signed == 'true'
       shell: bash
+      env:
+        APPLE_ID: ${{ secrets.APPLE_ID }}
+        APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      run: |
+        if [[ -z "$APPLE_ID" || -z "$APPLE_APP_PASSWORD" || -z "$APPLE_TEAM_ID" ]]; then
+          echo "::error::APPLE_ID, APPLE_APP_PASSWORD and APPLE_TEAM_ID are required for notarization"
+          exit 1
+        fi
+    - name: Import the Developer ID certificate
+      if: steps.mode.outputs.signed == 'true'
+      shell: bash
+      env:
+        MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+        MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
       run: |
         set -euo pipefail
         KEYCHAIN_PATH="$RUNNER_TEMP/signing.keychain-db"
@@ -64,37 +87,56 @@ EXPECTED_MACOS_DMG = Psych.safe_load(<<~'YAML', aliases: false).freeze
           exit 1
         fi
         echo "CODESIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
-    - name: Build, sign, notarize and staple the app and the DMG
-      if: env.MACOS_CERT_P12_BASE64 != ''
+    - name: Build the app
+      if: steps.mode.outputs.signed == 'true'
+      shell: bash
+      run: bash packaging/macos/build-app.sh --root "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/app" --signed
+    - name: Sign the app with Developer ID
+      if: steps.mode.outputs.signed == 'true'
       shell: bash
       run: |
         set -euo pipefail
-        if [[ -z "$APPLE_ID" || -z "$APPLE_APP_PASSWORD" || -z "$APPLE_TEAM_ID" ]]; then
-          echo "::error::APPLE_ID, APPLE_APP_PASSWORD and APPLE_TEAM_ID are required for notarization"
-          exit 1
-        fi
-        OUT="$RUNNER_TEMP/app"
-        OUT2="$RUNNER_TEMP/signed"
-        A="$OUT/Fotella.app"
-        bash packaging/macos/build-app.sh --root "$GITHUB_WORKSPACE" --out "$OUT" --signed
+        A="$RUNNER_TEMP/app/Fotella.app"
         codesign --force --sign "$CODESIGN_IDENTITY" --timestamp --options runtime "$A/Contents/MacOS/fotella-raw-worker"
         codesign --force --sign "$CODESIGN_IDENTITY" --timestamp --options runtime "$A/Contents/MacOS/fotella"
         codesign --force --sign "$CODESIGN_IDENTITY" --timestamp --options runtime "$A"
         codesign --verify --strict --verbose=2 "$A"
+    - name: Notarize and staple the app
+      if: steps.mode.outputs.signed == 'true'
+      shell: bash
+      env:
+        APPLE_ID: ${{ secrets.APPLE_ID }}
+        APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      run: |
+        set -euo pipefail
+        A="$RUNNER_TEMP/app/Fotella.app"
         ditto -c -k --keepParent "$A" "$RUNNER_TEMP/Fotella.zip"
         xcrun notarytool submit "$RUNNER_TEMP/Fotella.zip" --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
         rm -f "$RUNNER_TEMP/Fotella.zip"
         xcrun stapler staple "$A"
         xcrun stapler validate "$A"
-        bash packaging/macos/build-dmg.sh --root "$GITHUB_WORKSPACE" --out "$OUT2" --app-dir "$A" --signed
-        DMG="$(ls "$OUT2"/*.dmg)"
+    - name: Build the signed DMG
+      if: steps.mode.outputs.signed == 'true'
+      shell: bash
+      run: bash packaging/macos/build-dmg.sh --root "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/signed" --app-dir "$RUNNER_TEMP/app/Fotella.app" --signed
+    - name: Sign, notarize and staple the DMG
+      if: steps.mode.outputs.signed == 'true'
+      shell: bash
+      env:
+        APPLE_ID: ${{ secrets.APPLE_ID }}
+        APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      run: |
+        set -euo pipefail
+        DMG="$(ls "$RUNNER_TEMP"/signed/*.dmg)"
         codesign --sign "$CODESIGN_IDENTITY" --timestamp "$DMG"
         xcrun notarytool submit "$DMG" --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
         xcrun stapler staple "$DMG"
         xcrun stapler validate "$DMG"
         spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
     - name: Upload the signed DMG and updater archive
-      if: env.MACOS_CERT_P12_BASE64 != ''
+      if: steps.mode.outputs.signed == 'true'
       uses: actions/upload-artifact@v4
       with:
         name: fotella-macos-dmg
@@ -103,7 +145,7 @@ EXPECTED_MACOS_DMG = Psych.safe_load(<<~'YAML', aliases: false).freeze
           ${{ runner.temp }}/signed/*.app.tar.gz
         if-no-files-found: error
     - name: Clean up the signing keychain
-      if: always() && env.MACOS_CERT_P12_BASE64 != ''
+      if: always() && steps.mode.outputs.signed == 'true'
       shell: bash
       run: |
         if [[ -n "${SIGNING_KEYCHAIN:-}" && -f "${SIGNING_KEYCHAIN}" ]]; then
@@ -116,6 +158,7 @@ EXPECTED_WINDOWS_MSI = Psych.safe_load(<<~'YAML', aliases: false).freeze
   # Added 2026-11-22 under the in-app updater brief (relayed Josh pre-approval, to confirm in PR review): build the per-user MSI on a GitHub-hosted runner.
   # scripts/build-app.sh refuses RUSTFLAGS on Windows, so the toolchain comes from
   # rust-toolchain.toml through rustup, not from a setup action that sets RUSTFLAGS.
+  needs: contract-guard
   runs-on: windows-latest
   timeout-minutes: 120
   steps:
@@ -151,6 +194,7 @@ EXPECTED_LINUX_APPIMAGE = Psych.safe_load(<<~'YAML', aliases: false).freeze
   # Added 2026-11-22 under the in-app updater brief (relayed Josh pre-approval, to confirm in PR review): build the AppImage on a GitHub-hosted runner.
   # Ubuntu 22.04 ships glibc 2.35, the floor build-appimage.sh enforces.
   # appimagetool is the continuous build the rights record pins by SHA-256.
+  needs: contract-guard
   runs-on: ubuntu-22.04
   timeout-minutes: 120
   steps:
@@ -187,11 +231,11 @@ YAML
 # The approved update-feed job, compared exactly against the workflow.
 EXPECTED_UPDATE_FEED = Psych.safe_load(<<~'YAML', aliases: false).freeze
   # Added 2026-11-22 under the in-app updater brief (relayed Josh pre-approval, to confirm in PR review): sign the update feed in CI. UPDATE_SIGNING_KEY holds a
-  # whole unencrypted minisign .key file. Only the signing step sees it; it is written
+  # whole unencrypted minisign .key file. Only the signing step sees it, and that step runs a prebuilt binary and no cargo; it is written
   # with umask 077 and deleted even when the step fails. The job uploads every asset,
   # the .minisig files, latest.json and latest.json.minisig as one workflow artifact.
   # It publishes nothing.
-  needs: [macos-dmg, windows-msi, linux-appimage]
+  needs: [contract-guard, macos-dmg, windows-msi, linux-appimage]
   runs-on: ubuntu-latest
   timeout-minutes: 60
   steps:
@@ -220,10 +264,20 @@ EXPECTED_UPDATE_FEED = Psych.safe_load(<<~'YAML', aliases: false).freeze
             exit 1
           fi
         done
+    - name: Build the update-feed tool (no secrets)
+      shell: bash
+      run: cargo build --release -p update-feed
+    - name: Install minisign
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y minisign
+        minisign -v
     - name: Sign the update feed
       shell: bash
       env:
         UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        FOTELLA_FEED_SKIP_BUILD: "1"
       run: |
         set -euo pipefail
         if [[ -z "$UPDATE_SIGNING_KEY" ]]; then
@@ -250,6 +304,26 @@ EXPECTED_UPDATE_FEED = Psych.safe_load(<<~'YAML', aliases: false).freeze
       if: always()
       shell: bash
       run: rm -f "$RUNNER_TEMP/update-signing.key"
+    - name: Verify the feed against the public key in the client
+      shell: bash
+      run: |
+        set -euo pipefail
+        PUB="$(grep -m1 'pub const PUBLIC_KEY: &str = "' crates/fotella-update/src/lib.rs | cut -d'"' -f2)"
+        if [[ -z "$PUB" ]]; then
+          echo "::error::cannot read PUBLIC_KEY from crates/fotella-update/src/lib.rs"
+          exit 1
+        fi
+        cd "$RUNNER_TEMP/feed"
+        n=0
+        for f in latest.json *.msi *.app.tar.gz *.AppImage; do
+          if ! minisign -V -m "$f" -x "$f.minisig" -P "$PUB"; then
+            echo "::error::signature check failed for $f against the client public key"
+            exit 1
+          fi
+          n=$((n + 1))
+        done
+        test "$n" -eq 4
+        echo "verified $n signatures against the client public key"
     - name: Upload the release assets and the signed feed
       uses: actions/upload-artifact@v4
       with:
@@ -306,13 +380,12 @@ end
 def validate_jobs(value)
   jobs = require_hash(value, "jobs")
   job_keys = jobs.keys.map(&:to_s).sort
-  allowed = [
-    ["contract-guard"],
-    ["contract-guard", "macos-dmg"],
-    APPROVED_JOBS.keys.unshift("contract-guard").sort
-  ]
-  unless allowed.include?(job_keys)
-    raise ContractError, "jobs keys must be one of #{allowed.map { |k| k.join(', ') }.join(' | ')} and were #{job_keys.join(', ')}"
+  # The release workflow is the full set and nothing less. A partial set could
+  # drop a build job, or the contract-guard job that gates them.
+  allowed = ["contract-guard"] + APPROVED_JOBS.keys.sort
+  allowed = allowed.sort
+  unless job_keys == allowed
+    raise ContractError, "jobs keys must be exactly #{allowed.join(', ')} and were #{job_keys.join(', ')}"
   end
   job = require_hash(jobs["contract-guard"], "jobs.contract-guard")
   require_exact_keys(job, ["runs-on", "steps", "timeout-minutes"], "jobs.contract-guard")
@@ -340,9 +413,25 @@ def validate_jobs(value)
   raise ContractError, "the second step must run the release workflow guard" unless guard == expected_guard
 
   APPROVED_JOBS.each do |name, expected|
-    next unless jobs.key?(name)
-
     raise ContractError, "#{name} must match the approved definition" unless jobs[name] == expected
+  end
+
+  # Every build job and update-feed must wait for contract-guard, directly or
+  # through another job. The needs lists are inside the approved definitions, so
+  # this check also stops a definition from being edited to drop the gate.
+  needs_of = lambda do |name|
+    needs = jobs[name]["needs"]
+    needs = [needs] if needs.is_a?(String)
+    needs.is_a?(Array) ? needs : []
+  end
+  gated = lambda do |name, seen = []|
+    next false if seen.include?(name) || !jobs.key?(name)
+
+    direct = needs_of.call(name)
+    direct.include?("contract-guard") || direct.any? { |dep| gated.call(dep, seen + [name]) }
+  end
+  APPROVED_JOBS.each_key do |name|
+    raise ContractError, "#{name} must need contract-guard, directly or through another job" unless gated.call(name)
   end
 end
 

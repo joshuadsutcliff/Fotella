@@ -346,7 +346,9 @@ m_s03() {
     fi
     m_log S03 "spctl --assess --type execute -vv:"
     /usr/sbin/spctl --assess --type execute -vv "$m_src_app" >> "$m_out/S03.log" 2>&1
-    m_ev S03 spctl_exit "$?"
+    rc=$?
+    m_ev S03 spctl_exit "$rc"
+    if [ "$SMOKE_VARIANT" = signed ] && [ "$rc" -ne 0 ]; then ok=0; fails="$fails spctl-rejected"; fi
     m_log S03 "codesign --verify --strict --verbose=2 (dmg copy):"
     /usr/bin/codesign --verify --strict --verbose=2 "$m_src_app" >> "$m_out/S03.log" 2>&1
     rc=$?
@@ -356,7 +358,7 @@ m_s03() {
     m_ev S03 signing_posture "$([ "$ok" -eq 1 ] && echo "$posture" || echo unexpected)"
     if [ "$ok" -eq 1 ]; then
         if [ "$SMOKE_VARIANT" = signed ]; then
-            m_rec PASS S03 "$t0" "Authority=Developer ID Application, TeamIdentifier set, $flags, stapled ticket valid, verify ok, spctl recorded"
+            m_rec PASS S03 "$t0" "Authority=Developer ID Application, TeamIdentifier set, $flags, stapled ticket valid, verify ok, spctl accepted"
         else
             m_rec PASS S03 "$t0" "Signature=adhoc, TeamIdentifier=not set, $flags, verify ok, spctl recorded"
         fi
