@@ -307,22 +307,43 @@ m_s02() {
 }
 
 # ---------------------------------------------------------------------------
-# S03 unsigned-posture-record
+# S03 unsigned-posture-record (variant-aware: adhoc for unsigned, Developer ID + runtime + stapled for signed)
 # ---------------------------------------------------------------------------
 m_s03() {
-    local t0 ok=1 fails="" dv flags rc
+    local t0 ok=1 fails="" dv flags rc sv posture
     t0=$(m_now)
     if [ -z "$m_src_app" ] || [ ! -d "$m_src_app" ]; then
         m_rec FAIL S03 "$t0" "precondition missing: mounted Fotella.app (S02)"; return
     fi
+    case "$SMOKE_VARIANT" in
+        unsigned|signed) ;;
+        *) m_rec FAIL S03 "$t0" "unknown variant '$SMOKE_VARIANT' (expected unsigned or signed)"; return ;;
+    esac
+    m_ev S03 variant "$SMOKE_VARIANT"
     dv="$(/usr/bin/codesign -dv --verbose=4 "$m_src_app" 2>&1)"
     m_log S03 "signature_probe_output (codesign -dv --verbose=4):"
     m_log S03 "$dv"
-    printf '%s\n' "$dv" | /usr/bin/grep -q '^Signature=adhoc$' || { ok=0; fails="$fails signature-not-adhoc"; }
-    printf '%s\n' "$dv" | /usr/bin/grep -q '^TeamIdentifier=not set$' || { ok=0; fails="$fails team-identifier-set"; }
     flags="$(printf '%s\n' "$dv" | /usr/bin/awk '/^CodeDirectory/{for(i=1;i<=NF;i++) if($i ~ /^flags=/) print $i}')"
     m_ev S03 codedirectory_flags "$flags"
-    case "$flags" in *runtime*) ok=0; fails="$fails runtime-flag-set" ;; esac
+    if [ "$SMOKE_VARIANT" = signed ]; then
+        # Signed: Developer ID Application authority, a team identifier, the
+        # hardened runtime flag, and a valid stapled notarization ticket.
+        printf '%s\n' "$dv" | /usr/bin/grep -q '^Authority=Developer ID Application:' || { ok=0; fails="$fails no-developer-id-authority"; }
+        printf '%s\n' "$dv" | /usr/bin/grep -q '^Signature=adhoc$' && { ok=0; fails="$fails signature-adhoc"; }
+        printf '%s\n' "$dv" | /usr/bin/grep -q '^TeamIdentifier=.\{1,\}$' || { ok=0; fails="$fails no-team-identifier"; }
+        printf '%s\n' "$dv" | /usr/bin/grep -q '^TeamIdentifier=not set$' && { ok=0; fails="$fails team-identifier-not-set"; }
+        case "$flags" in *runtime*) ;; *) ok=0; fails="$fails runtime-flag-missing" ;; esac
+        m_log S03 "xcrun stapler validate:"
+        /usr/bin/xcrun stapler validate "$m_src_app" >> "$m_out/S03.log" 2>&1
+        rc=$?
+        m_ev S03 stapler_validate_exit "$rc"
+        [ "$rc" -eq 0 ] || { ok=0; fails="$fails stapled-ticket-invalid"; }
+    else
+        printf '%s\n' "$dv" | /usr/bin/grep -q '^Signature=adhoc$' || { ok=0; fails="$fails signature-not-adhoc"; }
+        printf '%s\n' "$dv" | /usr/bin/grep -q '^TeamIdentifier=not set$' || { ok=0; fails="$fails team-identifier-set"; }
+        printf '%s\n' "$dv" | /usr/bin/grep -q '^Authority=Developer ID Application:' && { ok=0; fails="$fails developer-id-authority"; }
+        case "$flags" in *runtime*) ok=0; fails="$fails runtime-flag-set" ;; esac
+    fi
     m_log S03 "spctl --assess --type execute -vv:"
     /usr/sbin/spctl --assess --type execute -vv "$m_src_app" >> "$m_out/S03.log" 2>&1
     m_ev S03 spctl_exit "$?"
@@ -331,11 +352,16 @@ m_s03() {
     rc=$?
     m_ev S03 codesign_verify_dmg_exit "$rc"
     [ "$rc" -eq 0 ] || { ok=0; fails="$fails verify-failed"; }
-    m_ev S03 signing_posture "$([ "$ok" -eq 1 ] && echo adhoc-unnotarised || echo unexpected)"
+    if [ "$SMOKE_VARIANT" = signed ]; then posture=developer-id-notarised; else posture=adhoc-unnotarised; fi
+    m_ev S03 signing_posture "$([ "$ok" -eq 1 ] && echo "$posture" || echo unexpected)"
     if [ "$ok" -eq 1 ]; then
-        m_rec PASS S03 "$t0" "Signature=adhoc, TeamIdentifier=not set, $flags, verify ok, spctl recorded"
+        if [ "$SMOKE_VARIANT" = signed ]; then
+            m_rec PASS S03 "$t0" "Authority=Developer ID Application, TeamIdentifier set, $flags, stapled ticket valid, verify ok, spctl recorded"
+        else
+            m_rec PASS S03 "$t0" "Signature=adhoc, TeamIdentifier=not set, $flags, verify ok, spctl recorded"
+        fi
     else
-        m_rec FAIL S03 "$t0" "posture:${fails}"
+        m_rec FAIL S03 "$t0" "posture($SMOKE_VARIANT):${fails}"
     fi
 }
 
@@ -965,7 +991,7 @@ leg_implemented() {
 
 run_leg() {
     # macOS covers the full S01-S12 checklist against the .dmg artifact.
-    # S03 records signing_posture=adhoc-unnotarised (no --options runtime in 1.0;
+    # S03 is variant-aware: unsigned records signing_posture=adhoc-unnotarised (no --options runtime;
     # the hardened-runtime run is the R4 probe inside S06, not a ship gate:
     # AL-2, Fable 22).
     /bin/mkdir -p "$SMOKE_OUT_DIR"
