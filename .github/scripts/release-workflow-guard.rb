@@ -13,6 +13,9 @@ EXPECTED_MACOS_DMG = Psych.safe_load(<<~'YAML', aliases: false).freeze
   # and the DMG, and uploads the DMG and the updater .app.tar.gz.
   # Each secret is set only on the step that needs it. The Detect step turns
   # the certificate secret into a plain true or false output for the later steps.
+  # Cargo builds the unsigned app first. The signing keychain is created only after that
+  # build, and it is deleted right after the DMG is signed, so no cargo run or build
+  # script ever sees an unlocked keychain.
   needs: contract-guard
   runs-on: macos-latest
   timeout-minutes: 120
@@ -59,6 +62,10 @@ EXPECTED_MACOS_DMG = Psych.safe_load(<<~'YAML', aliases: false).freeze
           echo "::error::APPLE_ID, APPLE_APP_PASSWORD and APPLE_TEAM_ID are required for notarization"
           exit 1
         fi
+    - name: Build the app
+      if: steps.mode.outputs.signed == 'true'
+      shell: bash
+      run: bash packaging/macos/build-app.sh --root "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/app" --signed
     - name: Import the Developer ID certificate
       if: steps.mode.outputs.signed == 'true'
       shell: bash
@@ -87,10 +94,6 @@ EXPECTED_MACOS_DMG = Psych.safe_load(<<~'YAML', aliases: false).freeze
           exit 1
         fi
         echo "CODESIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
-    - name: Build the app
-      if: steps.mode.outputs.signed == 'true'
-      shell: bash
-      run: bash packaging/macos/build-app.sh --root "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/app" --signed
     - name: Sign the app with Developer ID
       if: steps.mode.outputs.signed == 'true'
       shell: bash
@@ -119,6 +122,8 @@ EXPECTED_MACOS_DMG = Psych.safe_load(<<~'YAML', aliases: false).freeze
     - name: Build the signed DMG
       if: steps.mode.outputs.signed == 'true'
       shell: bash
+      env:
+        APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       run: bash packaging/macos/build-dmg.sh --root "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/signed" --app-dir "$RUNNER_TEMP/app/Fotella.app" --signed
     - name: Sign, notarize and staple the DMG
       if: steps.mode.outputs.signed == 'true'
@@ -135,6 +140,13 @@ EXPECTED_MACOS_DMG = Psych.safe_load(<<~'YAML', aliases: false).freeze
         xcrun stapler staple "$DMG"
         xcrun stapler validate "$DMG"
         spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
+    - name: Clean up the signing keychain
+      if: always() && steps.mode.outputs.signed == 'true'
+      shell: bash
+      run: |
+        if [[ -n "${SIGNING_KEYCHAIN:-}" && -f "${SIGNING_KEYCHAIN}" ]]; then
+          security delete-keychain "${SIGNING_KEYCHAIN}" || true
+        fi
     - name: Upload the signed DMG and updater archive
       if: steps.mode.outputs.signed == 'true'
       uses: actions/upload-artifact@v4
@@ -144,13 +156,6 @@ EXPECTED_MACOS_DMG = Psych.safe_load(<<~'YAML', aliases: false).freeze
           ${{ runner.temp }}/signed/*.dmg
           ${{ runner.temp }}/signed/*.app.tar.gz
         if-no-files-found: error
-    - name: Clean up the signing keychain
-      if: always() && steps.mode.outputs.signed == 'true'
-      shell: bash
-      run: |
-        if [[ -n "${SIGNING_KEYCHAIN:-}" && -f "${SIGNING_KEYCHAIN}" ]]; then
-          security delete-keychain "${SIGNING_KEYCHAIN}" || true
-        fi
 YAML
 
 # The approved windows-msi job, compared exactly against the workflow.
@@ -267,6 +272,9 @@ EXPECTED_UPDATE_FEED = Psych.safe_load(<<~'YAML', aliases: false).freeze
     - name: Build the update-feed tool (no secrets)
       shell: bash
       run: cargo build --release -p update-feed
+    - name: Build the compiled public-key printer (no secrets)
+      shell: bash
+      run: cargo build --release -p fotella-update --example print-public-key
     - name: Install minisign
       shell: bash
       run: |
@@ -308,9 +316,9 @@ EXPECTED_UPDATE_FEED = Psych.safe_load(<<~'YAML', aliases: false).freeze
       shell: bash
       run: |
         set -euo pipefail
-        PUB="$(grep -m1 'pub const PUBLIC_KEY: &str = "' crates/fotella-update/src/lib.rs | cut -d'"' -f2)"
-        if [[ -z "$PUB" ]]; then
-          echo "::error::cannot read PUBLIC_KEY from crates/fotella-update/src/lib.rs"
+        PUB="$(target/release/examples/print-public-key)"
+        if [[ -z "$PUB" || ! "$PUB" =~ ^RW[A-Za-z0-9+/=]+$ ]]; then
+          echo "::error::the compiled client PUBLIC_KEY is empty or malformed"
           exit 1
         fi
         cd "$RUNNER_TEMP/feed"

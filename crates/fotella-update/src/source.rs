@@ -137,6 +137,9 @@ fn write_new(dest: &Path, bytes: &[u8]) -> Result<(), UpdateError> {
     Ok(())
 }
 
+/// Initial Vec reserve cap (64 MiB). The Vec grows past it; the `asset.size` cap still holds.
+const MAX_INITIAL_RESERVE: usize = 64 * 1024 * 1024;
+
 /// Read the asset body into memory, at most `asset.size` bytes.
 fn fetch_asset(asset: &Asset) -> Result<Vec<u8>, UpdateError> {
     validate_url(&asset.url)?;
@@ -150,7 +153,10 @@ fn fetch_asset(asset: &Asset) -> Result<Vec<u8>, UpdateError> {
         .with_config()
         .limit(asset.size.saturating_add(1))
         .reader();
-    let mut out = Vec::with_capacity(usize::try_from(asset.size).unwrap_or(0).min(1 << 30));
+    let reserve = usize::try_from(asset.size)
+        .unwrap_or(0)
+        .min(MAX_INITIAL_RESERVE);
+    let mut out = Vec::with_capacity(reserve);
     let mut buf = vec![0u8; 64 * 1024];
     let mut total: u64 = 0;
     loop {

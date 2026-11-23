@@ -70,6 +70,19 @@ if [ "$signed" -eq 1 ]; then
         && { echo "error: --signed refuses an ad-hoc signature on $app_dir" >&2; exit 2; }
     dv_flags="$(printf '%s\n' "$dv" | awk '/^CodeDirectory/{for(i=1;i<=NF;i++) if($i ~ /^flags=/) print $i}')"
     case "$dv_flags" in *runtime*) ;; *) echo "error: --signed needs the hardened runtime flag on $app_dir (flags: ${dv_flags:-none})" >&2; exit 2 ;; esac
+    # A self-signed cert can carry the Developer ID name. Require Apple's Developer ID chain:
+    # leaf has the Developer ID Application OID (1.2.840.113635.100.6.1.13), the issuer is the
+    # Developer ID CA (1.2.840.113635.100.6.2.6), and the chain anchors in Apple's root.
+    # Requirement text: Apple's Code Signing Requirement Language (Code Signing Guide) with the
+    # Developer ID OIDs Apple documents in "Technical Note TN2206: macOS Code Signing In Depth".
+    dev_id_req='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate 1[field.1.2.840.113635.100.6.2.6] exists'
+    codesign --verify --strict --deep -R="$dev_id_req" "$app_dir" \
+        || { echo "error: --signed needs a certificate chained to Apple's Developer ID CA on $app_dir" >&2; exit 2; }
+    if [ -n "${APPLE_TEAM_ID:-}" ]; then
+        team="$(printf '%s\n' "$dv" | sed -n 's/^TeamIdentifier=//p' | head -1)"
+        [ "$team" = "$APPLE_TEAM_ID" ] \
+            || { echo "error: --signed needs Team ID $APPLE_TEAM_ID on $app_dir (found ${team:-none})" >&2; exit 2; }
+    fi
 fi
 
 # --- Stage the dmg root. ------------------------------------------------------

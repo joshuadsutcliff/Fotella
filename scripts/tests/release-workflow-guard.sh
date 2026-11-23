@@ -47,6 +47,8 @@ expect_fail partial-guard-only.yml
 expect_fail tamper-removed-job.yml
 expect_fail tamper-missing-needs.yml
 expect_fail tamper-feed-ungated.yml
+# The signing keychain must not be unlocked before cargo builds the app.
+expect_fail tamper-cert-before-build.yml
 
 if [[ $failures -ne 0 ]]
 then
