@@ -76,7 +76,7 @@ EXPECTED_MACOS_DMG = Psych.safe_load(<<~'YAML', aliases: false).freeze
         OUT="$RUNNER_TEMP/app"
         OUT2="$RUNNER_TEMP/signed"
         A="$OUT/Fotella.app"
-        bash packaging/macos/build-app.sh --root "$GITHUB_WORKSPACE" --out "$OUT"
+        bash packaging/macos/build-app.sh --root "$GITHUB_WORKSPACE" --out "$OUT" --signed
         codesign --force --sign "$CODESIGN_IDENTITY" --timestamp --options runtime "$A/Contents/MacOS/fotella-raw-worker"
         codesign --force --sign "$CODESIGN_IDENTITY" --timestamp --options runtime "$A/Contents/MacOS/fotella"
         codesign --force --sign "$CODESIGN_IDENTITY" --timestamp --options runtime "$A"

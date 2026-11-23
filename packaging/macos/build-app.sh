@@ -13,24 +13,31 @@
 #   5. Verify the signature in the ship-gate form (--strict) and the layout form
 #      (--deep --strict); both must pass.
 #
+# --signed stages the bundle for a Developer ID signed and notarized release:
+# Contents/Resources/Licenses carries FIRST-RUN.txt in place of
+# FIRST-RUN-UNSIGNED.txt. The script still signs ad-hoc; the release job
+# re-signs with the Developer ID identity afterwards.
+#
 # The hardened-runtime probe is a separate script: probe-hardened-runtime.sh.
 # Binaries come from ${CARGO_TARGET_DIR:-<repo>/target}/release. Default output
 # is <that target dir>/release-artifacts/macos. Runs no git, no direct cargo.
 #
 # Usage:
-#   bash packaging/macos/build-app.sh [--root <repo-root>] [--out <dir>] [--skip-build]
+#   bash packaging/macos/build-app.sh [--root <repo-root>] [--out <dir>] [--skip-build] [--signed]
 
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
 out_dir=""
 skip_build=0
+signed=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --root) repo_root="${2:?}"; shift 2 ;;
         --out)  out_dir="${2:?}"; shift 2 ;;
         --skip-build) skip_build=1; shift ;;
-        -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+        --signed) signed=1; shift ;;
+        -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
         *) echo "error: unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -95,7 +102,14 @@ cp "$worker_src" "$macos_dir/fotella-raw-worker"
 cp "$repo_root/assets/icon/fotella.icns" "$res_dir/fotella.icns"
 
 # The eight canonical notices (layout note section 3, KL-7): "<source>|<name>".
+# The first-run notice follows the build variant: the unsigned text for an
+# ad-hoc build, FIRST-RUN.txt for a Developer ID signed build (--signed).
 notice_src="$repo_root/packaging/licenses"
+if [ "$signed" -eq 1 ]; then
+    first_run="FIRST-RUN.txt"
+else
+    first_run="FIRST-RUN-UNSIGNED.txt"
+fi
 notices=(
     "$repo_root/LICENSE-MIT|LICENSE-MIT"
     "$repo_root/LICENSE-APACHE|LICENSE-APACHE"
@@ -104,7 +118,7 @@ notices=(
     "$notice_src/LICENSE-LGPL-2.1.txt|LICENSE-LGPL-2.1.txt"
     "$notice_src/RAWLER-SOURCE-OFFER.txt|RAWLER-SOURCE-OFFER.txt"
     "$notice_src/LICENSE-Liberation-OFL-1.1.txt|LICENSE-Liberation-OFL-1.1.txt"
-    "$repo_root/packaging/FIRST-RUN-UNSIGNED.txt|FIRST-RUN-UNSIGNED.txt"
+    "$repo_root/packaging/$first_run|$first_run"
 )
 for entry in "${notices[@]}"; do
     src="${entry%%|*}"; name="${entry##*|}"
@@ -114,7 +128,7 @@ for entry in "${notices[@]}"; do
 done
 count="$(find "$lic_dir" -type f | wc -l | tr -d ' ')"
 [ "$count" = "8" ] || { echo "error: expected exactly 8 notices in $lic_dir, found $count" >&2; exit 2; }
-echo "==> 8/8 notices copied and byte-identical"
+echo "==> 8/8 notices copied and byte-identical (first-run notice: $first_run)"
 
 # --- 3. Render Info.plist. ----------------------------------------------------
 sed -e "s|@APP_ID@|$FOTELLA_APP_ID|g" \

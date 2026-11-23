@@ -44,10 +44,21 @@ target_dir="${CARGO_TARGET_DIR:-$repo_root/target}"
 if [ -z "$app_dir" ]; then
     args=(--root "$repo_root" --out "$out_dir")
     [ "$skip_build" -eq 1 ] && args+=(--skip-build)
+    [ "$signed" -eq 1 ] && args+=(--signed)
     bash "$repo_root/packaging/macos/build-app.sh" "${args[@]}"
     app_dir="$out_dir/Fotella.app"
 fi
 [ -d "$app_dir" ] || { echo "error: $app_dir not found" >&2; exit 2; }
+
+# The bundle's first-run notice must match the dmg variant (build-app.sh --signed).
+lic="$app_dir/Contents/Resources/Licenses"
+if [ "$signed" -eq 1 ]; then
+    want="FIRST-RUN.txt"; other="FIRST-RUN-UNSIGNED.txt"
+else
+    want="FIRST-RUN-UNSIGNED.txt"; other="FIRST-RUN.txt"
+fi
+[ -f "$lic/$want" ] || { echo "error: $lic/$want missing; stage the app with the matching build-app.sh variant" >&2; exit 2; }
+[ ! -e "$lic/$other" ] || { echo "error: $lic/$other must not ship in this variant" >&2; exit 2; }
 
 # --- Stage the dmg root. ------------------------------------------------------
 dmg_root="$out_dir/dmg-root"

@@ -19,7 +19,7 @@
 # Usage:
 #   bash scripts/check-release-rights.sh <artifact-listing-file> [--signed]
 #   --signed: the listing is a Developer ID signed and notarized artifact. It must
-#   carry FIRST-RUN.txt and must not carry FIRST-RUN-UNSIGNED.txt at the root.
+#   carry FIRST-RUN.txt and must not carry FIRST-RUN-UNSIGNED.txt anywhere.
 #   Without --signed the listing must carry FIRST-RUN-UNSIGNED.txt and no FIRST-RUN.txt.
 #
 # Exit 0 if every assertion holds, non-zero otherwise.
@@ -79,8 +79,8 @@ if [ "$signed" -eq 1 ]; then
         echo "  FAIL notice: FIRST-RUN.txt missing from the signed listing"
         fail=1
     fi
-    if grep -Eq '^(\./)?FIRST-RUN-UNSIGNED\.txt$' "$listing"; then
-        echo "  FAIL notice: FIRST-RUN-UNSIGNED.txt at the root of a signed listing"
+    if has_notice "FIRST-RUN-UNSIGNED.txt"; then
+        echo "  FAIL notice: FIRST-RUN-UNSIGNED.txt in a signed listing"
         fail=1
     fi
 else

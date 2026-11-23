@@ -14,8 +14,9 @@
 # The eight canonical notice files ship in every artifact's licence directory:
 #   LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-NOTICES.md, THIRD-PARTY-CRATE-NOTICES.txt,
 #   LICENSE-LGPL-2.1.txt, RAWLER-SOURCE-OFFER.txt, LICENSE-Liberation-OFL-1.1.txt,
-#   FIRST-RUN-UNSIGNED.txt. The signed macOS dmg additionally ships FIRST-RUN.txt at
-#   its root (see [macos] variant rows). The .deb additionally ships Debian's mandatory copyright.
+#   FIRST-RUN-UNSIGNED.txt. The signed macOS dmg ships FIRST-RUN.txt in place of
+#   FIRST-RUN-UNSIGNED.txt, at its root and in the app's licence directory (see the
+#   [macos] variant rows). The .deb additionally ships Debian's mandatory copyright.
 #
 # "kind" values: executable, helper, icon, manifest, desktop, appstream, notice,
 # symlink, debian-meta. The smoke script asserts presence of every entry and
@@ -104,6 +105,12 @@ kind = "notice"
 [[macos.entries]]
 path = "Fotella.app/Contents/Resources/Licenses/FIRST-RUN-UNSIGNED.txt"
 kind = "notice"
+variant = "unsigned"
+
+[[macos.entries]]
+path = "Fotella.app/Contents/Resources/Licenses/FIRST-RUN.txt"
+kind = "notice"
+variant = "signed"
 
 # --- Windows: Fotella-1.0.2-windows-x86_64.msi -------------------------------
 # Paths relative to <InstallRoot>\Fotella\ (perUser default under %LOCALAPPDATA%\Programs).
