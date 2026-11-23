@@ -1,0 +1,22 @@
+[package]
+name = "fotella-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Signed in-app update checks, downloads and install hand-off for Fotella"
+
+[features]
+# Swap the compiled production key for a TEST key read at build time from
+# env FOTELLA_UPDATE_TEST_PUBKEY. Never enable in release builds.
+test-feed-key = []
+
+[dependencies]
+ureq = "3"
+minisign-verify = "0.3"
+semver = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+minisign = "=0.10.0"

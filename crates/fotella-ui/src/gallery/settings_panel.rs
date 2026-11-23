@@ -14,7 +14,7 @@
 //! and the surface the window declares.
 
 use iced::widget::{
-    button, column, container, mouse_area, opaque, row, scrollable, space, text, text_input,
+    button, checkbox, column, container, mouse_area, opaque, row, scrollable, space, text, text_input,
 };
 use iced::{Alignment, Color, Element, Length};
 
@@ -26,6 +26,7 @@ use super::{budget_step, Gallery, Message, PanelRow, BUDGET_MAX, BUDGET_MIN, WOR
 use crate::edit::PerfSet;
 use crate::screenshot::{ScreenshotMsg, MAC_ONLY};
 use crate::theme;
+use crate::update::UpdateMsg;
 
 impl Gallery {
     pub(super) fn settings_panel(&self, focus: PanelRow) -> Element<'_, Message> {
@@ -652,6 +653,21 @@ impl Gallery {
                     .padding([m.pad * 0.25, m.pad])
                     .style(theme::raised)
                     .on_press(Message::OpenSetupWizard),
+            ]
+            .spacing(m.pad * 0.5)
+            .align_y(Alignment::Center),
+            heading("Updates"),
+            row![
+                checkbox(self.updates.state.auto_check)
+                    .label("Check for updates on launch")
+                    .on_toggle(|on| Message::Update(UpdateMsg::AutoCheck(on)))
+                    .size(m.text.body)
+                    .text_size(m.text.body)
+                    .width(Length::Fill),
+                button(text("Check for Updates...").size(m.text.body))
+                    .padding([m.pad * 0.25, m.pad])
+                    .style(theme::raised)
+                    .on_press(Message::Update(UpdateMsg::Check { manual: true })),
             ]
             .spacing(m.pad * 0.5)
             .align_y(Alignment::Center),

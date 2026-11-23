@@ -146,6 +146,7 @@ mod screenshot_ui;
 mod settings_panel;
 mod setup_wizard;
 mod shell;
+mod update_ui;
 mod slideshow;
 mod timeline;
 mod tree_view;
@@ -1014,7 +1015,13 @@ pub fn run(config: Config) -> iced::Result {
             // Only the real app turns the screenshot service on; a gallery a
             // test builds with `Gallery::new` registers and captures nothing.
             let shots = g.enable_screenshots();
-            (g, Task::batch([boot, shots]))
+            // The launch update check, for the real app only.
+            let updates = if scripted {
+                Task::none()
+            } else {
+                g.launch_update_check()
+            };
+            (g, Task::batch([boot, shots, updates]))
         },
         Gallery::update,
         Gallery::view_with_index_notice,
@@ -3447,6 +3454,8 @@ pub(super) enum GradField {
 enum Message {
     /// The screenshot hotkey, capture and settings (`screenshot_ui.rs`).
     Screenshot(crate::screenshot::ScreenshotMsg),
+    /// Help > Check for Updates..., the update dialog and the launch check.
+    Update(crate::update::UpdateMsg),
     /// The first-run setup window (`setup_wizard.rs`).
     Setup(setup_wizard::SetupMsg),
     /// Open the setup window (startup while setup is not done; Preferences).
@@ -4169,6 +4178,9 @@ struct Gallery {
     shots: crate::screenshot::ScreenshotState,
     /// The first-run setup window while it is open.
     setup: Option<setup_wizard::SetupWizard>,
+    /// The in-app update check and its dialog; its state file sits beside
+    /// the settings file.
+    updates: crate::update::UpdateController,
 }
 
 /// The session a launch restores: none for a scripted or smoke run, which
@@ -4425,7 +4437,15 @@ impl Gallery {
             initial_photo: None,
             shots: Default::default(),
             setup: None,
+            updates: crate::update::UpdateController::new(None),
         };
+        g.updates = crate::update::UpdateController::new(
+            g.config
+                .performance
+                .path
+                .as_deref()
+                .map(crate::update::UpdateController::state_path_beside),
+        );
         // Read once, as the app starts: the overlay must be in before the
         // first preset is applied.
         g.refresh_folder_meta();
@@ -6937,6 +6957,7 @@ impl Gallery {
                 window::latest().and_then(move |id| window::set_mode(id, mode))
             }
             Message::Screenshot(msg) => self.screenshot_update(msg),
+            Message::Update(msg) => self.update_msg(msg),
             Message::Setup(msg) => self.setup_update(msg),
             Message::OpenSetupWizard => {
                 self.open_setup_wizard();

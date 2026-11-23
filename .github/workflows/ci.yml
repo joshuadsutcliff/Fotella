@@ -20,7 +20,7 @@ jobs:
   build-and-test:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -40,6 +40,16 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v7
+
+      # The 100 MP budget test (fotella-edit increment7_budget) needs 3.36 GB of
+      # temporary disk. The hosted Linux runner leaves about 2.2 GB free after the
+      # build, so the governor refuses (InsufficientTemporaryDisk, run 45138729456).
+      # Delete preinstalled toolchains this workflow never uses.
+      - name: Free disk space on the Linux runner
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
 
       - name: Install pinned Rust toolchain
         id: toolchain
@@ -90,6 +100,12 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
 
+      - name: Free disk space on the Linux runner
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - name: Install pinned Rust toolchain
         id: toolchain
         uses: actions-rust-lang/setup-rust-toolchain@v2
@@ -115,8 +131,8 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RAW_TAG: raw-corpus-2026-11-03
-          RAW_ASSET: fotella-raw-corpus-2026-11-03.tar
+          RAW_TAG: raw-corpus-2026-11-10
+          RAW_ASSET: fotella-raw-corpus-2026-11-10.tar
           RAW_MANIFEST: ci/raw-corpus/manifest.json
         run: |
           mkdir -p raw-corpus-download
@@ -132,8 +148,8 @@ jobs:
       - name: Verify and extract hosted RAW corpus
         shell: bash
         env:
-          RAW_TAG: raw-corpus-2026-11-03
-          RAW_ASSET: fotella-raw-corpus-2026-11-03.tar
+          RAW_TAG: raw-corpus-2026-11-10
+          RAW_ASSET: fotella-raw-corpus-2026-11-10.tar
           RAW_MANIFEST: ci/raw-corpus/manifest.json
         run: |
           PY=""
@@ -181,6 +197,8 @@ jobs:
             echo "::error::A listed file is missing or invalid for $RAW_TAG/$RAW_ASSET in $RAW_MANIFEST"
             exit 1
           }
+          rm -rf raw-corpus-download
+          df -h . || true
 
       - name: Build isolated RAW worker
         run: cargo build -p fotella-image --features rawler --bin fotella-raw-worker

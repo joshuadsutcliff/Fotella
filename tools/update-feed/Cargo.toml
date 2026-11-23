@@ -1,0 +1,16 @@
+[package]
+name = "update-feed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Builds and signs the Fotella in-app update feed (latest.json) for a release"
+
+[dependencies]
+minisign = "=0.10.0"
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+fotella-update = { path = "../../crates/fotella-update" }
+minisign-verify = "0.3"

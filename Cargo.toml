@@ -21,10 +21,12 @@ members = [
   "crates/fotella-agent",
   "crates/fotella-ui",
   "crates/fotella-app",
+  "crates/fotella-update",
+  "tools/update-feed",
 ]
 
 [workspace.package]
-version = "1.0.2"
+version = "1.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 # egui 0.37 sets the workspace's current compiler floor.

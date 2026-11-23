@@ -1126,7 +1126,7 @@ fn deliver(out: &SyncSender<WatchEvent>, event: WatchEvent, stop: &AtomicBool) -
 /// How long an own write stays registered at most (WI-11 change 4). The match
 /// is by path and identity, and this bound is only a backstop, so a busy
 /// machine that delivers an event late still matches it within the bound.
-pub const OWN_WRITE_WINDOW: Duration = Duration::from_secs(2);
+pub const OWN_WRITE_WINDOW: Duration = Duration::from_secs(10);
 
 /// Entries the own-write registry keeps before the oldest go.
 const OWN_WRITE_MAX: usize = 4_096;

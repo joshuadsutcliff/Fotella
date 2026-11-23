@@ -499,5 +499,33 @@
    "file": "LICENSE"
   },
   "text_sha256": "0382b0057770ca05e9c350a50aa3b1c1fea84da0bc81d723bf00b9aa841be58a"
+ },
+ "rustls-webpki 0.103.17": {
+  "crate": "rustls-webpki",
+  "version": "0.103.17",
+  "declared_expression": "ISC",
+  "elect": "ISC",
+  "holder_line": "Copyright 2015 Brian Smith.",
+  "reason": "the packaged LICENSE is an ISC-style text that words the disclaimer differently from SPDX ISC (AUTHORS, no 'and/or sell'); holder from the packaged LICENSE line 'Copyright 2015 Brian Smith.'; approved by Josh 2026-11-22 (in-app updates, decision 10)",
+  "text_source": {
+   "kind": "spdx-canonical",
+   "file": "ISC.txt",
+   "spdx_commit": "31846481de7ea17d92f2f46fad76abe58b2e9bb0"
+  },
+  "text_sha256": "c2f1040634e393098a341618b76e7613746950f1038122e8f66ca21013f2e2a9"
+ },
+ "untrusted 0.9.0": {
+  "crate": "untrusted",
+  "version": "0.9.0",
+  "declared_expression": "ISC",
+  "elect": "ISC",
+  "holder_line": "Copyright 2015-2016 Brian Smith.",
+  "reason": "the packaged LICENSE.txt is an ISC-style text in // comment form that words the disclaimer differently from SPDX ISC; holder from its line 'Copyright 2015-2016 Brian Smith.'; approved by Josh 2026-11-22 (in-app updates, decision 10)",
+  "text_source": {
+   "kind": "spdx-canonical",
+   "file": "ISC.txt",
+   "spdx_commit": "31846481de7ea17d92f2f46fad76abe58b2e9bb0"
+  },
+  "text_sha256": "5d4bfb027e4021da7a3c12e5bf7666d47a16d09ffc29de316d5f3263e0a07de6"
  }
 }

@@ -1,0 +1,5 @@
+Fotella is signed with an Apple Developer ID and notarized by Apple.
+
+To install, drag Fotella to the Applications folder, then open it.
+
+macOS opens it with no extra steps. If macOS blocks it, open System Settings > Privacy & Security and click Open Anyway.

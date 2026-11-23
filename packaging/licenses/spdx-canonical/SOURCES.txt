@@ -19,3 +19,4 @@ MPL-2.0.txt  https://raw.githubusercontent.com/spdx/license-list-data/main/json/
 Unicode-3.0.txt  https://raw.githubusercontent.com/spdx/license-list-data/main/json/details/Unicode-3.0.json  field licenseText
 Unlicense.txt  https://raw.githubusercontent.com/spdx/license-list-data/main/json/details/Unlicense.json  field licenseText
 Zlib.txt  https://raw.githubusercontent.com/spdx/license-list-data/main/json/details/Zlib.json  field licenseText
+CDLA-Permissive-2.0.txt  https://raw.githubusercontent.com/spdx/license-list-data/main/json/details/CDLA-Permissive-2.0.json  field licenseText (added 2026-11-22, in-app updates, decision 10; fetched at the same pinned commit)

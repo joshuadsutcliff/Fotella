@@ -1564,6 +1564,11 @@ fn import_plan(
     if sources.is_empty() {
         return Err(format!("{} contains no supported photos", folder.display()));
     }
+    // The walk yields directory order, which differs by filesystem (APFS sorts,
+    // ext4 and btrfs do not). A shoot's entry numbers are positions in this
+    // list, and they reach the journal and the erase report, so fix the order
+    // by path.
+    sources.sort();
     let dest_dir = root_dir.join(IMPORT_FOLDER);
     std::fs::create_dir_all(&dest_dir)
         .map_err(|error| format!("cannot create {}: {error}", dest_dir.display()))?;
