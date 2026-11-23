@@ -140,9 +140,26 @@ pub fn unix_handoff_script(plan: &HandOffPlan) -> Result<String, UpdateError> {
         s.push_str(&format!("DLDIR={}\n", q(dl)));
         s.push_str("rm -rf -- \"$DLDIR\"\n");
     }
-    s.push_str("rm -rf -- \"$(dirname \"$0\")\"\n");
+    s.push_str(&script_dir_cleanup());
     s.push_str("exit 0\n");
     Ok(s)
+}
+
+/// Name prefix of the temp folder that holds the hand-off script. It must
+/// match [`write_unix_handoff_script`].
+pub const HANDOFF_DIR_PREFIX: &str = "fotella-update-";
+
+/// The script's last delete (pure): remove the folder that holds the script,
+/// but only when that folder is the app's own hand-off temp folder
+/// (`fotella-update-<pid>-<stamp>`). A script started from any other folder,
+/// for example a shared one, deletes nothing.
+pub fn script_dir_cleanup() -> String {
+    format!(
+        "SCRIPT_DIR=\"$(dirname \"$0\")\"\n\
+         case \"$(basename \"$SCRIPT_DIR\")\" in\n\
+         \x20 {HANDOFF_DIR_PREFIX}[0-9]*-[0-9]*) rm -rf -- \"$SCRIPT_DIR\" ;;\n\
+         esac\n"
+    )
 }
 
 /// Write the hand-off script into a fresh temp dir and return its path.
@@ -150,7 +167,10 @@ pub fn unix_handoff_script(plan: &HandOffPlan) -> Result<String, UpdateError> {
 pub fn write_unix_handoff_script(plan: &HandOffPlan) -> Result<PathBuf, UpdateError> {
     use std::os::unix::fs::PermissionsExt;
     let text = unix_handoff_script(plan)?;
-    let dir = std::env::temp_dir().join(format!("fotella-update-{}-{}", plan.wait_pid, plan.stamp));
+    let dir = std::env::temp_dir().join(format!(
+        "{HANDOFF_DIR_PREFIX}{}-{}",
+        plan.wait_pid, plan.stamp
+    ));
     std::fs::create_dir_all(&dir)?;
     let path = dir.join("handoff.sh");
     std::fs::write(&path, text)?;
@@ -373,7 +393,7 @@ mod tests {
         assert!(s.contains("while pgrep -x fotella-raw-wor >/dev/null 2>&1 || pgrep -x fotella-raw-worker >/dev/null 2>&1; do\n"));
         // Not an app-made download dir: only the script dir is removed.
         assert!(!s.contains("DLDIR="));
-        assert!(s.contains("rm -rf -- \"$(dirname \"$0\")\"\nexit 0\n"));
+        assert!(s.ends_with(&format!("{}exit 0\n", script_dir_cleanup())));
     }
 
     #[cfg(unix)]
@@ -389,7 +409,7 @@ mod tests {
         let s = unix_handoff_script(&p).unwrap();
         let tail = s.split("nohup \"$RELAUNCH\"").nth(1).unwrap();
         assert!(tail.contains("DLDIR='/tmp/fotella-update-dl-1-7'\nrm -rf -- \"$DLDIR\"\n"));
-        assert!(tail.ends_with("rm -rf -- \"$(dirname \"$0\")\"\nexit 0\n"));
+        assert!(tail.ends_with(&format!("{}exit 0\n", script_dir_cleanup())));
         let head = s.split("nohup \"$RELAUNCH\"").next().unwrap();
         assert!(!head.contains("rm -rf -- \"$DLDIR\""));
     }
@@ -442,6 +462,45 @@ mod tests {
             );
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Runs the cleanup tail with `sh` from a folder named `name` under a
+    /// fresh parent and reports whether that folder still exists.
+    #[cfg(unix)]
+    fn cleanup_keeps(name: &str) -> bool {
+        let parent = std::env::temp_dir().join(format!(
+            "fotella-cleanup-test-{}-{}",
+            std::process::id(),
+            name.len()
+        ));
+        let _ = std::fs::remove_dir_all(&parent);
+        let dir = parent.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("keep.txt"), "x").unwrap();
+        let script = dir.join("handoff.sh");
+        std::fs::write(&script, format!("#!/bin/sh\n{}exit 0\n", script_dir_cleanup())).unwrap();
+        let out = std::process::Command::new("/bin/sh")
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let kept = dir.exists();
+        std::fs::remove_dir_all(&parent).unwrap();
+        kept
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn script_dir_delete_has_a_name_guard() {
+        // The app's own hand-off folder is removed.
+        assert!(!cleanup_keeps("fotella-update-4242-7"));
+        // Any other folder survives, including the download folder and
+        // names that only start like the prefix.
+        assert!(cleanup_keeps("shared"));
+        assert!(cleanup_keeps("Downloads"));
+        assert!(cleanup_keeps("fotella-update-dl-1-7"));
+        assert!(cleanup_keeps("fotella-update-"));
+        assert!(cleanup_keeps("my-fotella-update-1-2"));
     }
 
     #[test]
