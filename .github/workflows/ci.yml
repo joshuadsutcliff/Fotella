@@ -100,6 +100,12 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
 
+      - name: Free disk space on the Linux runner
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - name: Install pinned Rust toolchain
         id: toolchain
         uses: actions-rust-lang/setup-rust-toolchain@v2
@@ -191,6 +197,8 @@ jobs:
             echo "::error::A listed file is missing or invalid for $RAW_TAG/$RAW_ASSET in $RAW_MANIFEST"
             exit 1
           }
+          rm -rf raw-corpus-download
+          df -h . || true
 
       - name: Build isolated RAW worker
         run: cargo build -p fotella-image --features rawler --bin fotella-raw-worker
