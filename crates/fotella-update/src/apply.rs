@@ -18,8 +18,9 @@ pub struct HandOffPlan {
     pub target: PathBuf,
     /// What to start after the swap.
     pub relaunch: PathBuf,
-    /// Unique suffix for backup / staging names.
-    pub stamp: u64,
+    /// Where the script appends its log. `None`: `handoff.log` next to the
+    /// script (kept on failure, removed with the script folder on success).
+    pub log: Option<PathBuf>,
 }
 
 impl HandOffPlan {
@@ -43,17 +44,13 @@ impl HandOffPlan {
             InstallKind::LinuxAppImage { path } => path.clone(),
             _ => exe,
         };
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
         Ok(Self {
             wait_pid: std::process::id(),
             kind,
             payload,
             target,
             relaunch,
-            stamp,
+            log: None,
         })
     }
 }
@@ -63,86 +60,169 @@ pub fn sh_quote(p: &Path) -> String {
     format!("'{}'", p.to_string_lossy().replace('\'', r"'\''"))
 }
 
-/// Render the POSIX sh hand-off script (pure).
-pub fn unix_handoff_script(plan: &HandOffPlan) -> Result<String, UpdateError> {
+/// File name of the hand-off log in the app's log folder.
+pub const HANDOFF_LOG_NAME: &str = "update-handoff.log";
+
+/// Name prefix of the private download folder (`<prefix><pid>-<random>`).
+pub const DOWNLOAD_DIR_PREFIX: &str = "fotella-update-dl-";
+
+/// Variables, logging and `restore` (pure). Everything the swap needs, with
+/// no wait and no relaunch, so tests can run it with `sh`.
+pub fn script_prelude(plan: &HandOffPlan) -> Result<String, UpdateError> {
     let q = sh_quote;
-    let ts = plan.stamp;
-    let target = &plan.target;
-    let parent = target
+    let parent = plan
+        .target
         .parent()
+        .filter(|p| !p.as_os_str().is_empty())
         .ok_or_else(|| UpdateError::Install("install path has no parent".into()))?;
     let mut s = String::new();
     s.push_str("#!/bin/sh\n# Fotella update hand-off (generated)\nset -u\n");
     s.push_str(&format!("PID={}\n", plan.wait_pid));
-    s.push_str(&format!("TARGET={}\n", q(target)));
+    s.push_str(&format!("TARGET={}\n", q(&plan.target)));
+    s.push_str(&format!("PARENT={}\n", q(parent)));
     s.push_str(&format!("PAYLOAD={}\n", q(&plan.payload)));
     s.push_str(&format!("RELAUNCH={}\n", q(&plan.relaunch)));
-    s.push_str(&format!("BACKUP=\"$TARGET.bak-{ts}\"\n"));
-    s.push_str(&format!(
-        "STAGE={}\n",
-        q(&parent.join(format!(".fotella-update-{ts}")))
-    ));
+    s.push_str("SCRIPT_DIR=\"$(dirname \"$0\")\"\n");
+    match &plan.log {
+        Some(l) => s.push_str(&format!("LOG={}\n", q(l))),
+        None => s.push_str("LOG=\"$SCRIPT_DIR/handoff.log\"\n"),
+    }
     s.push_str(
-        "i=0\n\
-         while kill -0 \"$PID\" 2>/dev/null; do\n\
-         \x20 i=$((i+1))\n\
-         \x20 if [ \"$i\" -ge 120 ]; then echo 'fotella-update: app did not exit' >&2; exit 1; fi\n\
-         \x20 sleep 0.5\n\
-         done\n\
-         w=0\n\
-         # comm is cut to 15 chars on Linux\n\
-         while pgrep -x fotella-raw-wor >/dev/null 2>&1 || pgrep -x fotella-raw-worker >/dev/null 2>&1; do\n\
-         \x20 w=$((w+1))\n\
-         \x20 if [ \"$w\" -ge 60 ]; then break; fi\n\
-         \x20 sleep 0.5\n\
-         done\n\
-         restore() {\n\
-         \x20 if [ -e \"$BACKUP\" ]; then rm -rf \"$TARGET\"; mv \"$BACKUP\" \"$TARGET\"; fi\n\
-         \x20 rm -rf \"$STAGE\"\n\
-         \x20 echo 'fotella-update: swap failed, restored previous version' >&2\n\
-         \x20 exit 1\n\
-         }\n",
+        r#"mkdir -p "$(dirname "$LOG")" 2>/dev/null
+# A failed exec redirect would end the script, so probe first.
+if ( : >>"$LOG" ) 2>/dev/null; then exec >>"$LOG" 2>&1; fi
+log() { echo "$(date '+%Y-%m-%dT%H:%M:%S') fotella-update: $*"; }
+fail() { log "failed: $*"; exit 1; }
+# Only paths this script made are ever deleted; each is set on creation.
+STAGE=
+BACKUP_DIR=
+BACKUP_ITEM=
+BACKED_UP=0
+drop_stage() { if [ -n "$STAGE" ]; then rm -rf -- "$STAGE"; STAGE=; fi; }
+restore() {
+  log "swap failed: $1"
+  if [ "$BACKED_UP" = 1 ] && [ -n "$BACKUP_ITEM" ] && { [ -e "$BACKUP_ITEM" ] || [ -L "$BACKUP_ITEM" ]; }; then
+    if [ -e "$TARGET" ] || [ -L "$TARGET" ]; then
+      # Never delete TARGET: move the half-installed copy into our stage.
+      if [ -z "$STAGE" ] || ! mv "$TARGET" "$STAGE/failed-new"; then
+        log "could not move the new copy aside; previous version kept at $BACKUP_ITEM"
+        exit 1
+      fi
+    fi
+    if mv "$BACKUP_ITEM" "$TARGET"; then
+      rmdir "$BACKUP_DIR" 2>/dev/null
+      log "restored previous version"
+    else
+      log "restore failed; previous version is at $BACKUP_ITEM"
+      exit 1
+    fi
+  else
+    log "no complete backup; the install was not touched"
+  fi
+  drop_stage
+  exit 1
+}
+"#,
     );
-    match &plan.kind {
-        InstallKind::MacApp { .. } => {
-            s.push_str(
-                "mkdir -p \"$STAGE\" || exit 1\n\
-                 tar -xzf \"$PAYLOAD\" -C \"$STAGE\" || { rm -rf \"$STAGE\"; exit 1; }\n\
-                 set -- \"$STAGE\"/*\n\
-                 if [ \"$#\" -eq 1 ] && [ -d \"$1\" ]; then NEW=\"$1\"; else NEW=\"$STAGE\"; fi\n\
-                 mv \"$TARGET\" \"$BACKUP\" || { rm -rf \"$STAGE\"; exit 1; }\n\
-                 mv \"$NEW\" \"$TARGET\" || restore\n\
-                 rm -rf \"$BACKUP\" \"$STAGE\"\n",
-            );
-            s.push_str("open \"$TARGET\"\n");
-        }
-        InstallKind::LinuxAppImage { .. } => {
-            s.push_str(
-                "chmod +x \"$PAYLOAD\" || exit 1\n\
-                 mv -f \"$TARGET\" \"$BACKUP\" || exit 1\n\
-                 mv -f \"$PAYLOAD\" \"$TARGET\" || restore\n\
-                 rm -f \"$BACKUP\"\n\
-                 nohup \"$RELAUNCH\" >/dev/null 2>&1 &\n",
-            );
-        }
+    Ok(s)
+}
+
+/// Wait for the app (and its raw workers) to exit.
+const WAIT_SECTION: &str = r#"log "waiting for process $PID to exit"
+i=0
+while kill -0 "$PID" 2>/dev/null; do
+  i=$((i+1))
+  if [ "$i" -ge 120 ]; then fail 'app did not exit'; fi
+  sleep 0.5
+done
+w=0
+# comm is cut to 15 chars on Linux
+while pgrep -x fotella-raw-wor >/dev/null 2>&1 || pgrep -x fotella-raw-worker >/dev/null 2>&1; do
+  w=$((w+1))
+  if [ "$w" -ge 60 ]; then break; fi
+  sleep 0.5
+done
+"#;
+
+/// Stage the new copy and swap it in (pure). No wait, no relaunch.
+pub fn swap_section(kind: &InstallKind) -> Result<String, UpdateError> {
+    let mut s = String::from(
+        r#"STAGE="$(mktemp -d "$PARENT/.fotella-stage-XXXXXXXX")" || { STAGE=; fail "could not make a staging folder in $PARENT"; }
+mkdir "$STAGE/new" || { drop_stage; fail "could not prepare the staging folder"; }
+"#,
+    );
+    match kind {
+        InstallKind::MacApp { .. } => s.push_str(
+            r#"log "unpacking $PAYLOAD"
+tar -xzf "$PAYLOAD" -C "$STAGE/new" || { drop_stage; fail "could not unpack the update"; }
+set -- "$STAGE/new"/*
+if [ "$#" -eq 1 ] && [ -d "$1" ]; then NEW="$1"; else NEW="$STAGE/new"; fi
+"#,
+        ),
+        InstallKind::LinuxAppImage { .. } => s.push_str(
+            r#"mv -f "$PAYLOAD" "$STAGE/new/app" || { drop_stage; fail "could not stage the update"; }
+chmod +x "$STAGE/new/app" || { drop_stage; fail "could not mark the update executable"; }
+NEW="$STAGE/new/app"
+"#,
+        ),
         other => {
             return Err(UpdateError::Unsupported(format!(
                 "no unix hand-off for {other:?}"
             )));
         }
     }
+    s.push_str(
+        r#"BACKUP_DIR="$(mktemp -d "$PARENT/.fotella-backup-XXXXXXXX")" || { BACKUP_DIR=; drop_stage; fail "could not make a backup folder in $PARENT"; }
+BACKUP_ITEM="$BACKUP_DIR/$(basename "$TARGET")"
+log "moving the current version aside"
+mv "$TARGET" "$BACKUP_ITEM" || { rmdir "$BACKUP_DIR" 2>/dev/null; BACKUP_DIR=; drop_stage; fail "could not move the current version aside"; }
+BACKED_UP=1
+if [ -e "$TARGET" ] || [ -L "$TARGET" ]; then restore "the install path reappeared"; fi
+mv "$NEW" "$TARGET" || restore "could not move the new version in"
+rm -rf -- "$BACKUP_DIR"
+drop_stage
+log "installed the update"
+"#,
+    );
+    Ok(s)
+}
+
+/// Render the POSIX sh hand-off script (pure).
+pub fn unix_handoff_script(plan: &HandOffPlan) -> Result<String, UpdateError> {
+    let mut s = script_prelude(plan)?;
+    let swap = swap_section(&plan.kind)?;
+    s.push_str(WAIT_SECTION);
+    s.push_str(&swap);
+    match &plan.kind {
+        InstallKind::MacApp { .. } => {
+            s.push_str("open \"$TARGET\" || fail \"updated, but could not relaunch\"\n");
+        }
+        _ => s.push_str("nohup \"$RELAUNCH\" >/dev/null 2>&1 &\n"),
+    }
     // Success path only: remove the download dir (when this app made it)
     // and the directory holding this script.
     if let Some(dl) = plan.payload.parent().filter(|d| {
         d.file_name()
-            .is_some_and(|n| n.to_string_lossy().starts_with("fotella-update-dl-"))
+            .is_some_and(|n| is_app_temp_name(&n.to_string_lossy(), DOWNLOAD_DIR_PREFIX))
     }) {
-        s.push_str(&format!("DLDIR={}\n", q(dl)));
+        s.push_str(&format!("DLDIR={}\n", sh_quote(dl)));
         s.push_str("rm -rf -- \"$DLDIR\"\n");
     }
     s.push_str(&script_dir_cleanup());
     s.push_str("exit 0\n");
     Ok(s)
+}
+
+/// True when `name` is `<prefix><digits>-<digits>` and nothing else.
+pub fn is_app_temp_name(name: &str, prefix: &str) -> bool {
+    let Some(rest) = name.strip_prefix(prefix) else {
+        return false;
+    };
+    let Some((a, b)) = rest.split_once('-') else {
+        return false;
+    };
+    let digits = |x: &str| !x.is_empty() && x.bytes().all(|c| c.is_ascii_digit());
+    digits(a) && digits(b)
 }
 
 /// Name prefix of the temp folder that holds the hand-off script. It must
@@ -151,34 +231,40 @@ pub const HANDOFF_DIR_PREFIX: &str = "fotella-update-";
 
 /// The script's last delete (pure): remove the folder that holds the script,
 /// but only when that folder is the app's own hand-off temp folder
-/// (`fotella-update-<pid>-<stamp>`). A script started from any other folder,
-/// for example a shared one, deletes nothing.
+/// (`fotella-update-<digits>-<digits>`, nothing else after the prefix). A
+/// script started from any other folder, for example a shared one, deletes
+/// nothing.
 pub fn script_dir_cleanup() -> String {
     format!(
         "SCRIPT_DIR=\"$(dirname \"$0\")\"\n\
          case \"$(basename \"$SCRIPT_DIR\")\" in\n\
+         \x20 {HANDOFF_DIR_PREFIX}*[!0-9-]* | {HANDOFF_DIR_PREFIX}*-*-*) ;;\n\
          \x20 {HANDOFF_DIR_PREFIX}[0-9]*-[0-9]*) rm -rf -- \"$SCRIPT_DIR\" ;;\n\
          esac\n"
     )
 }
 
-/// Write the hand-off script into a fresh temp dir and return its path.
+/// Write the hand-off script into a fresh private temp dir (random name,
+/// made exclusively, mode 0700) and return its path.
 #[cfg(unix)]
 pub fn write_unix_handoff_script(plan: &HandOffPlan) -> Result<PathBuf, UpdateError> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     let text = unix_handoff_script(plan)?;
-    let dir = std::env::temp_dir().join(format!(
-        "{HANDOFF_DIR_PREFIX}{}-{}",
-        plan.wait_pid, plan.stamp
-    ));
-    std::fs::create_dir_all(&dir)?;
+    let dir = crate::private_dir::create(&std::env::temp_dir(), HANDOFF_DIR_PREFIX)?;
     let path = dir.join("handoff.sh");
-    std::fs::write(&path, text)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(&path)?;
+    f.write_all(text.as_bytes())?;
+    f.sync_all()?;
     Ok(path)
 }
 
-/// Start the hand-off script detached. The caller then exits the app.
+/// Start the hand-off script detached. The caller then exits the app. The
+/// script writes its own log (see [`HandOffPlan::log`]).
 #[cfg(unix)]
 pub fn spawn_unix_handoff(script: &Path) -> Result<(), UpdateError> {
     use std::process::{Command, Stdio};
@@ -409,7 +495,7 @@ mod tests {
             payload: "/tmp/dl dir/it's.tar.gz".into(),
             target: target.into(),
             relaunch: target.into(),
-            stamp: 7,
+            log: None,
         }
     }
 
@@ -429,7 +515,12 @@ mod tests {
         assert!(s.contains("sleep 0.5"));
         assert!(s.contains("TARGET='/Applications/Fotella.app'"));
         assert!(s.contains(r"PAYLOAD='/tmp/dl dir/it'\''s.tar.gz'"));
-        assert!(s.contains("STAGE='/Applications/.fotella-update-7'"));
+        assert!(s.contains("PARENT='/Applications'"));
+        assert!(s.contains("mktemp -d \"$PARENT/.fotella-stage-XXXXXXXX\""));
+        assert!(s.contains("mktemp -d \"$PARENT/.fotella-backup-XXXXXXXX\""));
+        assert!(!s.contains("mkdir -p \"$STAGE\""));
+        assert!(!s.contains("rm -rf \"$TARGET\""));
+        assert!(s.contains("LOG=\"$SCRIPT_DIR/handoff.log\""));
         assert!(s.contains("tar -xzf \"$PAYLOAD\""));
         assert!(s.contains("open \"$TARGET\""));
         assert!(s.contains("restore"));
@@ -476,8 +567,9 @@ mod tests {
             "/home/u/Fotella.AppImage",
         ))
         .unwrap();
-        assert!(s.contains("chmod +x \"$PAYLOAD\""));
-        assert!(s.contains("mv -f \"$PAYLOAD\" \"$TARGET\""));
+        assert!(s.contains("chmod +x \"$STAGE/new/app\""));
+        assert!(s.contains("mv -f \"$PAYLOAD\" \"$STAGE/new/app\""));
+        assert!(s.contains("mv \"$NEW\" \"$TARGET\" || restore"));
         assert!(s.contains("nohup \"$RELAUNCH\""));
         assert!(unix_handoff_script(&plan(InstallKind::LinuxManaged, "/usr/bin/x")).is_err());
     }
@@ -553,6 +645,244 @@ mod tests {
         assert!(cleanup_keeps("fotella-update-dl-1-7"));
         assert!(cleanup_keeps("fotella-update-"));
         assert!(cleanup_keeps("my-fotella-update-1-2"));
+        // Near misses: only <digits>-<digits> after the prefix.
+        for name in [
+            "fotella-update-1-shared-2",
+            "fotella-update-1-2-3",
+            "fotella-update-1--2",
+            "fotella-update-1-",
+            "fotella-update--1",
+            "fotella-update-1-2x",
+            "fotella-update-x1-2",
+            "fotella-update-12",
+        ] {
+            assert!(cleanup_keeps(name), "{name} must survive");
+            assert!(!is_app_temp_name(name, HANDOFF_DIR_PREFIX), "{name}");
+        }
+        assert!(!cleanup_keeps("fotella-update-123-9876543210"));
+        assert!(is_app_temp_name(
+            "fotella-update-123-98",
+            HANDOFF_DIR_PREFIX
+        ));
+    }
+
+    /// A fresh private sandbox folder for one sh test.
+    #[cfg(unix)]
+    fn sandbox(tag: &str) -> PathBuf {
+        crate::private_dir::create(&std::env::temp_dir(), &format!("fotella-sh-{tag}-")).unwrap()
+    }
+
+    /// Run `body` (prelude + extra lines) with `sh` from `dir`; returns
+    /// (exit ok, log text).
+    #[cfg(unix)]
+    fn run_sh(dir: &Path, plan: &HandOffPlan, extra: &str) -> (bool, String) {
+        let mut text = script_prelude(plan).unwrap();
+        text.push_str(extra);
+        let script = dir.join("t.sh");
+        std::fs::write(&script, text).unwrap();
+        let out = std::process::Command::new("/bin/sh")
+            .arg(&script)
+            .output()
+            .unwrap();
+        let log = std::fs::read_to_string(dir.join("handoff.log")).unwrap_or_default();
+        (out.status.success(), log)
+    }
+
+    /// Hidden entries in `dir`, sorted.
+    #[cfg(unix)]
+    fn dot_entries(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with('.'))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// A Mac-style install in `root/apps` with planted folders at the old,
+    /// guessable stage and backup names.
+    #[cfg(unix)]
+    fn mac_setup(root: &Path, archive_ok: bool) -> HandOffPlan {
+        let apps = root.join("apps");
+        let app = apps.join("Fotella.app");
+        std::fs::create_dir_all(app.join("Contents")).unwrap();
+        std::fs::write(app.join("Contents/old"), "old").unwrap();
+        for planted in [".fotella-update-7", "Fotella.app.bak-7"] {
+            std::fs::create_dir(apps.join(planted)).unwrap();
+            std::fs::write(apps.join(planted).join("sentinel"), "keep").unwrap();
+        }
+        let payload = root.join("update.tar.gz");
+        if archive_ok {
+            let src = root.join("src");
+            std::fs::create_dir_all(src.join("Fotella.app/Contents")).unwrap();
+            std::fs::write(src.join("Fotella.app/Contents/new"), "new").unwrap();
+            let st = std::process::Command::new("tar")
+                .arg("-czf")
+                .arg(&payload)
+                .arg("-C")
+                .arg(&src)
+                .arg("Fotella.app")
+                .status()
+                .unwrap();
+            assert!(st.success());
+        } else {
+            std::fs::write(&payload, "not a tarball").unwrap();
+        }
+        HandOffPlan {
+            wait_pid: 1,
+            kind: InstallKind::MacApp {
+                bundle: app.clone(),
+            },
+            payload,
+            target: app.clone(),
+            relaunch: app,
+            log: None,
+        }
+    }
+
+    #[cfg(unix)]
+    fn swap_of(plan: &HandOffPlan) -> String {
+        format!("{}exit 0\n", swap_section(&plan.kind).unwrap())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sh_mac_swap_ignores_planted_names() {
+        let root = sandbox("mac-ok");
+        let plan = mac_setup(&root, true);
+        let (ok, log) = run_sh(&root, &plan, &swap_of(&plan));
+        assert!(ok, "{log}");
+        assert!(plan.target.join("Contents/new").exists(), "{log}");
+        assert!(!plan.target.join("Contents/old").exists());
+        let apps = plan.target.parent().unwrap();
+        // The planted folders are untouched and the script left nothing.
+        assert_eq!(
+            dot_entries(apps),
+            [".fotella-update-7"],
+            "stage and backup must be gone"
+        );
+        for planted in [".fotella-update-7", "Fotella.app.bak-7"] {
+            assert_eq!(
+                std::fs::read_to_string(apps.join(planted).join("sentinel")).unwrap(),
+                "keep"
+            );
+        }
+        assert!(log.contains("installed the update"), "{log}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sh_mac_bad_archive_fails_and_keeps_install() {
+        let root = sandbox("mac-bad");
+        let plan = mac_setup(&root, false);
+        let (ok, log) = run_sh(&root, &plan, &swap_of(&plan));
+        assert!(!ok, "a bad archive must exit non-zero");
+        assert!(plan.target.join("Contents/old").exists());
+        assert!(log.contains("failed: could not unpack"), "{log}");
+        let apps = plan.target.parent().unwrap();
+        assert_eq!(dot_entries(apps), [".fotella-update-7"]);
+        assert!(apps.join("Fotella.app.bak-7/sentinel").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sh_restore_without_backup_never_deletes_target() {
+        let root = sandbox("restore-none");
+        let plan = mac_setup(&root, true);
+        let (ok, log) = run_sh(&root, &plan, "restore 'test'\nexit 0\n");
+        assert!(!ok);
+        assert!(plan.target.join("Contents/old").exists());
+        assert!(log.contains("no complete backup"), "{log}");
+        // BACKED_UP set but the backup item missing: still untouched.
+        let (ok, _) = run_sh(
+            &root,
+            &plan,
+            "BACKED_UP=1\nBACKUP_ITEM=\"$PARENT/missing\"\nrestore 'test'\n",
+        );
+        assert!(!ok);
+        assert!(plan.target.join("Contents/old").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sh_restore_with_backup_puts_old_version_back() {
+        let root = sandbox("restore-ok");
+        let plan = mac_setup(&root, true);
+        let extra = "STAGE=\"$(mktemp -d \"$PARENT/.fotella-stage-XXXXXXXX\")\"\n\
+                     BACKUP_DIR=\"$(mktemp -d \"$PARENT/.fotella-backup-XXXXXXXX\")\"\n\
+                     BACKUP_ITEM=\"$BACKUP_DIR/$(basename \"$TARGET\")\"\n\
+                     mv \"$TARGET\" \"$BACKUP_ITEM\"\nBACKED_UP=1\n\
+                     mkdir \"$TARGET\"\ntouch \"$TARGET/half\"\n\
+                     restore 'test'\n";
+        let (ok, log) = run_sh(&root, &plan, extra);
+        assert!(!ok);
+        assert!(plan.target.join("Contents/old").exists(), "{log}");
+        assert!(!plan.target.join("half").exists());
+        assert!(log.contains("restored previous version"), "{log}");
+        let apps = plan.target.parent().unwrap();
+        assert_eq!(dot_entries(apps), [".fotella-update-7"]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sh_appimage_swap() {
+        let root = sandbox("appimage");
+        let target = root.join("Fotella.AppImage");
+        std::fs::write(&target, "old").unwrap();
+        let dl = crate::private_dir::create(&root, DOWNLOAD_DIR_PREFIX).unwrap();
+        let payload = dl.join("Fotella-1.1.AppImage");
+        std::fs::write(&payload, "new").unwrap();
+        std::fs::write(root.join("Fotella.AppImage.bak-7"), "planted").unwrap();
+        let plan = HandOffPlan {
+            wait_pid: 1,
+            kind: InstallKind::LinuxAppImage {
+                path: target.clone(),
+            },
+            payload,
+            target: target.clone(),
+            relaunch: target.clone(),
+            log: Some(root.join("logs/update-handoff.log")),
+        };
+        let (ok, _) = run_sh(&root, &plan, &swap_of(&plan));
+        let log = std::fs::read_to_string(root.join("logs/update-handoff.log")).unwrap();
+        assert!(ok, "{log}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        assert_eq!(
+            std::fs::read_to_string(root.join("Fotella.AppImage.bak-7")).unwrap(),
+            "planted"
+        );
+        assert!(dot_entries(&root).is_empty(), "{:?}", dot_entries(&root));
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert!(mode & 0o100 != 0);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn handoff_script_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = plan(
+            InstallKind::LinuxAppImage {
+                path: "/opt/f.AppImage".into(),
+            },
+            "/opt/f.AppImage",
+        );
+        let script = write_unix_handoff_script(&p).unwrap();
+        let dir = script.parent().unwrap();
+        assert!(is_app_temp_name(
+            &dir.file_name().unwrap().to_string_lossy(),
+            HANDOFF_DIR_PREFIX
+        ));
+        assert!(crate::private_dir::is_private(dir));
+        let mode = std::fs::metadata(&script).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

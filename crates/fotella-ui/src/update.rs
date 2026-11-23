@@ -279,15 +279,18 @@ pub fn download_job(feed: &Feed, kind: &InstallKind) -> Result<PathBuf, String> 
         .assets
         .get(key)
         .ok_or_else(|| UpdateError::NoAsset.to_string())?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let dir =
-        std::env::temp_dir().join(format!("fotella-update-dl-{}-{stamp}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| UpdateError::from(e).to_string())?;
+    // A fresh folder with a random name, made exclusively, mode 0700 on Unix:
+    // no other user can plant or swap the payload between verify and install.
+    let dir = fotella_update::private_dir::create(
+        &std::env::temp_dir(),
+        fotella_update::apply::DOWNLOAD_DIR_PREFIX,
+    )
+    .map_err(|e| UpdateError::from(e).to_string())?;
     let dest = dir.join(payload_name(&asset.url));
-    fotella_update::source::download_asset(asset, &dest).map_err(|e| e.to_string())?;
+    if let Err(e) = fotella_update::source::download_asset(asset, &dest) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e.to_string());
+    }
     // The Windows helper re-verifies the installer against this file.
     let sig = minisig_path(&dest);
     std::fs::write(&sig, &asset.minisig).map_err(|e| UpdateError::from(e).to_string())?;
@@ -311,8 +314,10 @@ pub fn hand_off(kind: &InstallKind, payload: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use fotella_update::apply;
-        let plan = apply::HandOffPlan::for_current(kind.clone(), payload.to_path_buf())
+        let mut plan = apply::HandOffPlan::for_current(kind.clone(), payload.to_path_buf())
             .map_err(|e| e.to_string())?;
+        // The script logs next to the app's other logs.
+        plan.log = fotella_core::panic_log::default_dir().map(|d| d.join(apply::HANDOFF_LOG_NAME));
         let script = apply::write_unix_handoff_script(&plan).map_err(|e| e.to_string())?;
         apply::spawn_unix_handoff(&script).map_err(|e| e.to_string())
     }

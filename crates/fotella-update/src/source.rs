@@ -1,5 +1,5 @@
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use crate::feed::{parse_and_verify, verify_bytes};
@@ -86,8 +86,14 @@ pub(crate) fn fetch_feed_with_key(url: &str, pubkey: &str) -> Result<Feed, Updat
     parse_and_verify(&body, &sig, pubkey)
 }
 
-/// Download `asset` to `dest`: stream to a temp file, check size, verify the
-/// minisig with the compiled key, then rename. Never leaves a partial `dest`.
+/// Download `asset` to `dest`: read the body into memory, check its size,
+/// verify the minisig with the compiled key on that buffer, then write the
+/// same bytes to `dest`. Never leaves a partial `dest`.
+///
+/// `dest` must sit in a private folder (see [`crate::private_dir`]): owned by
+/// this user, mode 0700 on Unix, and `dest` must not exist yet. So the bytes
+/// that were verified are the bytes the hand-off installs; no other user can
+/// add, swap or rename a file in that folder.
 pub fn download_asset(asset: &Asset, dest: &Path) -> Result<(), UpdateError> {
     download_asset_with_key(asset, dest, crate::PUBLIC_KEY)
 }
@@ -97,21 +103,42 @@ pub(crate) fn download_asset_with_key(
     dest: &Path,
     pubkey: &str,
 ) -> Result<(), UpdateError> {
-    let tmp = temp_sibling(dest);
-    let r = download_inner(asset, &tmp, dest, pubkey);
-    if r.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    let dir = dest
+        .parent()
+        .ok_or_else(|| UpdateError::Install("download path has no folder".into()))?;
+    if !crate::private_dir::is_private(dir) {
+        return Err(UpdateError::Install(
+            "the download folder is not private to this user".into(),
+        ));
     }
-    r
+    let bytes = fetch_asset(asset)?;
+    verify_bytes(&bytes, &asset.minisig, pubkey)?;
+    write_new(dest, &bytes)
 }
 
-fn temp_sibling(dest: &Path) -> PathBuf {
-    let mut s = dest.as_os_str().to_owned();
-    s.push(format!(".part-{}", std::process::id()));
-    PathBuf::from(s)
+/// Create `dest` (fails if it exists, never follows a link there) with mode
+/// 0600 on Unix and write `bytes`. A failed write removes the file it made;
+/// a file that was already there is never touched.
+fn write_new(dest: &Path, bytes: &[u8]) -> Result<(), UpdateError> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(dest)?;
+    let r = file.write_all(bytes).and_then(|()| file.sync_all());
+    if let Err(e) = r {
+        drop(file);
+        let _ = std::fs::remove_file(dest);
+        return Err(e.into());
+    }
+    Ok(())
 }
 
-fn download_inner(asset: &Asset, tmp: &Path, dest: &Path, pubkey: &str) -> Result<(), UpdateError> {
+/// Read the asset body into memory, at most `asset.size` bytes.
+fn fetch_asset(asset: &Asset) -> Result<Vec<u8>, UpdateError> {
     validate_url(&asset.url)?;
     let a = agent();
     let mut resp = a
@@ -123,7 +150,7 @@ fn download_inner(asset: &Asset, tmp: &Path, dest: &Path, pubkey: &str) -> Resul
         .with_config()
         .limit(asset.size.saturating_add(1))
         .reader();
-    let mut file = std::fs::File::create(tmp)?;
+    let mut out = Vec::with_capacity(usize::try_from(asset.size).unwrap_or(0).min(1 << 30));
     let mut buf = vec![0u8; 64 * 1024];
     let mut total: u64 = 0;
     loop {
@@ -146,20 +173,15 @@ fn download_inner(asset: &Asset, tmp: &Path, dest: &Path, pubkey: &str) -> Resul
                 actual: total,
             });
         }
-        file.write_all(&buf[..n])?;
+        out.extend_from_slice(&buf[..n]);
     }
-    file.sync_all()?;
-    drop(file);
     if total != asset.size {
         return Err(UpdateError::SizeMismatch {
             expected: asset.size,
             actual: total,
         });
     }
-    let bytes = std::fs::read(tmp)?;
-    verify_bytes(&bytes, &asset.minisig, pubkey)?;
-    std::fs::rename(tmp, dest)?;
-    Ok(())
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -192,10 +214,8 @@ mod tests {
         serve_seq(vec![body])
     }
 
-    fn tmp_dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("fotella-update-{tag}-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    fn tmp_dir(tag: &str) -> std::path::PathBuf {
+        crate::private_dir::create(&std::env::temp_dir(), &format!("fotella-src-{tag}-")).unwrap()
     }
 
     #[test]
@@ -240,8 +260,17 @@ mod tests {
             let r = download_asset_with_key(&bad, &dest, &kp.pk.to_base64());
             assert!(matches!(r, Err(UpdateError::SizeMismatch { .. })), "{r:?}");
             assert!(!dest.exists());
-            assert!(!temp_sibling(&dest).exists());
         }
+        // An existing dest is never overwritten or followed.
+        let taken = dir.join("taken.bin");
+        std::fs::write(&taken, b"other").unwrap();
+        let again = Asset {
+            url: serve(data.clone(), 1),
+            size: data.len() as u64,
+            minisig: sig.clone(),
+        };
+        assert!(download_asset_with_key(&again, &taken, &kp.pk.to_base64()).is_err());
+        assert_eq!(std::fs::read(&taken).unwrap(), b"other");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -260,6 +289,43 @@ mod tests {
         let r = download_asset_with_key(&a, &dest, &kp.pk.to_base64());
         assert!(matches!(r, Err(UpdateError::BadSignature)));
         assert!(!dest.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn download_refuses_a_shared_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let kp = keypair();
+        let data = b"payload".to_vec();
+        let dir = tmp_dir("shared");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let a = Asset {
+            url: "http://127.0.0.1:9/never-fetched".into(),
+            size: data.len() as u64,
+            minisig: sign(&kp, &data),
+        };
+        let r = download_asset_with_key(&a, &dir.join("x.bin"), &kp.pk.to_base64());
+        assert!(matches!(r, Err(UpdateError::Install(_))), "{r:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn downloaded_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let kp = keypair();
+        let data = b"bytes".to_vec();
+        let dir = tmp_dir("mode");
+        let a = Asset {
+            url: serve(data.clone(), 1),
+            size: data.len() as u64,
+            minisig: sign(&kp, &data),
+        };
+        let dest = dir.join("f.bin");
+        download_asset_with_key(&a, &dest, &kp.pk.to_base64()).unwrap();
+        let mode = std::fs::metadata(&dest).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

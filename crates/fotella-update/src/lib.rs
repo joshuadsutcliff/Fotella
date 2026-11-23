@@ -5,6 +5,7 @@ pub mod apply;
 pub mod error;
 pub mod feed;
 pub mod install;
+pub mod private_dir;
 pub mod source;
 pub mod state;
 pub mod version;
