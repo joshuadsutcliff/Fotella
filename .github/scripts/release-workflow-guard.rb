@@ -113,7 +113,7 @@ YAML
 
 # The approved windows-msi job, compared exactly against the workflow.
 EXPECTED_WINDOWS_MSI = Psych.safe_load(<<~'YAML', aliases: false).freeze
-  # Josh-approved 2026-11-22: build the per-user MSI on a GitHub-hosted runner.
+  # Added 2026-11-22 under the in-app updater brief (relayed Josh pre-approval, to confirm in PR review): build the per-user MSI on a GitHub-hosted runner.
   # scripts/build-app.sh refuses RUSTFLAGS on Windows, so the toolchain comes from
   # rust-toolchain.toml through rustup, not from a setup action that sets RUSTFLAGS.
   runs-on: windows-latest
@@ -148,7 +148,7 @@ YAML
 
 # The approved linux-appimage job, compared exactly against the workflow.
 EXPECTED_LINUX_APPIMAGE = Psych.safe_load(<<~'YAML', aliases: false).freeze
-  # Josh-approved 2026-11-22: build the AppImage on a GitHub-hosted runner.
+  # Added 2026-11-22 under the in-app updater brief (relayed Josh pre-approval, to confirm in PR review): build the AppImage on a GitHub-hosted runner.
   # Ubuntu 22.04 ships glibc 2.35, the floor build-appimage.sh enforces.
   # appimagetool is the continuous build the rights record pins by SHA-256.
   runs-on: ubuntu-22.04
@@ -186,7 +186,7 @@ YAML
 
 # The approved update-feed job, compared exactly against the workflow.
 EXPECTED_UPDATE_FEED = Psych.safe_load(<<~'YAML', aliases: false).freeze
-  # Josh-approved 2026-11-22: sign the update feed in CI. UPDATE_SIGNING_KEY holds a
+  # Added 2026-11-22 under the in-app updater brief (relayed Josh pre-approval, to confirm in PR review): sign the update feed in CI. UPDATE_SIGNING_KEY holds a
   # whole unencrypted minisign .key file. Only the signing step sees it; it is written
   # with umask 077 and deleted even when the step fails. The job uploads every asset,
   # the .minisig files, latest.json and latest.json.minisig as one workflow artifact.
