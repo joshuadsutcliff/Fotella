@@ -115,8 +115,8 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RAW_TAG: raw-corpus-2026-11-03
-          RAW_ASSET: fotella-raw-corpus-2026-11-03.tar
+          RAW_TAG: raw-corpus-2026-11-10
+          RAW_ASSET: fotella-raw-corpus-2026-11-10.tar
           RAW_MANIFEST: ci/raw-corpus/manifest.json
         run: |
           mkdir -p raw-corpus-download
@@ -132,8 +132,8 @@ jobs:
       - name: Verify and extract hosted RAW corpus
         shell: bash
         env:
-          RAW_TAG: raw-corpus-2026-11-03
-          RAW_ASSET: fotella-raw-corpus-2026-11-03.tar
+          RAW_TAG: raw-corpus-2026-11-10
+          RAW_ASSET: fotella-raw-corpus-2026-11-10.tar
           RAW_MANIFEST: ci/raw-corpus/manifest.json
         run: |
           PY=""
