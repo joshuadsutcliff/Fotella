@@ -258,12 +258,19 @@ m_s02() {
     done < "$m_out/S02-expected.tsv"
     m_ev S02 expected_entries "$(/usr/bin/wc -l < "$m_out/S02-expected.tsv" | /usr/bin/tr -d ' ')"
     # Diff the tree: anything not in the manifest, apart from the signature seal
-    # and the bundle's PkgInfo, is an unexpected file.
+    # and the bundle's PkgInfo, is an unexpected file. A signed build also carries
+    # Contents/CodeResources: `xcrun stapler staple` writes the notarization ticket
+    # there (file magic "s8ch"). It appears only after stapling and cannot be
+    # removed without unstapling the app, so it is allowed for the signed variant only.
     ( cd "$m_mnt" && /usr/bin/find . \( -type f -o -type l \) | /usr/bin/sed 's|^\./||' | LC_ALL=C /usr/bin/sort ) \
         > "$m_out/S02-tree.txt"
+    allowed='^Fotella\.app/Contents/(_CodeSignature/CodeResources|PkgInfo)$|^\.(fseventsd|Trashes|DS_Store)'
+    if [ "$SMOKE_VARIANT" = signed ]; then
+        allowed="$allowed|^Fotella\\.app/Contents/CodeResources\$"
+    fi
     extras="$( /usr/bin/cut -f1 "$m_out/S02-expected.tsv" | LC_ALL=C /usr/bin/sort \
         | LC_ALL=C /usr/bin/comm -13 - "$m_out/S02-tree.txt" \
-        | /usr/bin/grep -v -E '^Fotella\.app/Contents/(_CodeSignature/CodeResources|PkgInfo)$|^\.(fseventsd|Trashes|DS_Store)' )"
+        | /usr/bin/grep -v -E "$allowed" )"
     m_log S02 "bundled_files_manifest:"
     /bin/cat "$m_out/S02-tree.txt" >> "$m_out/S02.log"
     if [ -n "$extras" ]; then
