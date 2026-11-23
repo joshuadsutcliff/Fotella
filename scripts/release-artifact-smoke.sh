@@ -18,7 +18,10 @@
 #     --artifact <path-to-artifact> \
 #     --expected-sha256 <64-hex-from-ledger-table-1> \
 #     --raw-corpus <path-to-verified-raw-corpus> \
-#     --out-dir target/release-smoke/<os>-<hostname>
+#     --out-dir target/release-smoke/<os>-<hostname> \
+#     [--variant unsigned|signed]
+#   --variant (macOS only, default unsigned): which [[macos.entries]] rows S02
+#   expects. Pass "signed" for a Developer ID signed and notarized dmg.
 #
 # Windows runs scripts/release-smoke/windows.ps1 through the PowerShell wrapper
 # scripts/release-artifact-smoke.ps1; this bash dispatcher resolves the leg for
@@ -141,6 +144,7 @@ expected_sha256=""
 raw_corpus=""
 out_dir=""
 list_only=0
+variant="unsigned"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -150,7 +154,8 @@ while [ "$#" -gt 0 ]; do
         --expected-sha256) expected_sha256="${2:-}"; shift 2 ;;
         --raw-corpus) raw_corpus="${2:-}"; shift 2 ;;
         --out-dir) out_dir="${2:-}"; shift 2 ;;
-        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+        --variant) variant="${2:-}"; shift 2 ;;
+        -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -198,6 +203,7 @@ export SMOKE_ARTIFACT="$artifact"
 export SMOKE_EXPECTED_SHA256="$expected_sha256"
 export SMOKE_RAW_CORPUS="$raw_corpus"
 export SMOKE_OUT_DIR="${out_dir:-$root/target/release-smoke/$os}"
+export SMOKE_VARIANT="$variant"
 
 if [ -f "$leg" ]; then
     # shellcheck source=/dev/null

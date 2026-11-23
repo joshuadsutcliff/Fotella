@@ -212,12 +212,33 @@ m_s02() {
     expected="$(/usr/bin/awk -F'"' '/^\[macos\]/{s=1;next} /^\[[a-z]/&&!/^\[\[macos/{s=0} s&&/^volume_name/{print $2}' \
         "$m_repo/packaging/expected-contents.toml")"
     if [ -z "$expected" ] || [ "$vol" != "$expected" ]; then ok=0; fails="$fails volume=$vol(expected='$expected')"; fi
-    # Each [[macos.entries]] row: path<TAB>kind<TAB>target.
-    /usr/bin/awk -F'"' '
-        /^\[\[macos\.entries\]\]/ {if (p!="" && v!="signed") print p "\t" k "\t" t; p=""; k=""; t=""; v=""; s=1; next}
-        /^\[/ {if (s && p!="" && v!="signed") print p "\t" k "\t" t; p=""; v=""; s=0; next}
+    # The build variant comes from the caller (--variant, SMOKE_VARIANT), never
+    # from the artifact under test. Rows with no variant apply to both builds.
+    case "$SMOKE_VARIANT" in
+        unsigned|signed) ;;
+        *) m_rec FAIL S02 "$t0" "unknown variant '$SMOKE_VARIANT' (expected unsigned or signed)"; return ;;
+    esac
+    m_ev S02 variant "$SMOKE_VARIANT"
+    # Cross-check the stated variant against the app's signature: a signed run
+    # needs a Developer ID authority, an unsigned run an ad-hoc signature.
+    f="$(/usr/bin/codesign -dv --verbose=4 "$m_src_app" 2>&1)"
+    if printf '%s\n' "$f" | /usr/bin/grep -q '^Authority=Developer ID Application:'; then
+        m_ev S02 signature "developer-id"
+        [ "$SMOKE_VARIANT" = signed ] || { ok=0; fails="$fails variant-mismatch:developer-id-signed"; }
+    elif printf '%s\n' "$f" | /usr/bin/grep -q '^Signature=adhoc$'; then
+        m_ev S02 signature "adhoc"
+        [ "$SMOKE_VARIANT" = unsigned ] || { ok=0; fails="$fails variant-mismatch:adhoc-signed"; }
+    else
+        m_ev S02 signature "unknown"
+        ok=0; fails="$fails signature-unreadable"
+    fi
+    # Each [[macos.entries]] row for this variant: path<TAB>kind<TAB>target.
+    /usr/bin/awk -F'"' -v want="$SMOKE_VARIANT" '
+        function emit() {if (p!="" && (v=="" || v==want)) print p "\t" k "\t" t}
+        /^\[\[macos\.entries\]\]/ {if (s) emit(); p=""; k=""; t=""; v=""; s=1; next}
+        /^\[/ {if (s) emit(); p=""; v=""; s=0; next}
         s && /^path/ {p=$2} s && /^kind/ {k=$2} s && /^target/ {t=$2} s && /^variant/ {v=$2}
-        END {if (s && p!="" && v!="signed") print p "\t" k "\t" t}
+        END {if (s) emit()}
     ' "$m_repo/packaging/expected-contents.toml" > "$m_out/S02-expected.tsv"
     : > "$m_out/S02-manifest.txt"
     while IFS="$(printf '\t')" read -r path kind target; do
