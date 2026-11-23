@@ -1305,7 +1305,8 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// Every file under `dir`, at any depth.
+    /// Every file under `dir`, at any depth, sorted by path. `read_dir` order
+    /// differs between file systems, so callers get a stable order.
     fn files(dir: &Path) -> Vec<PathBuf> {
         let mut out = Vec::new();
         for e in std::fs::read_dir(dir).unwrap() {
@@ -1316,6 +1317,7 @@ mod tests {
                 out.push(p)
             }
         }
+        out.sort();
         out
     }
 
