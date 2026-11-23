@@ -30,6 +30,15 @@ expect_fail() {
 }
 
 expect_pass permitted.yml
+# The real workflow must pass, and a copy with one added publish step must fail.
+if ruby "$guard" "$root/.github/workflows/release.yml"
+then
+    echo "PASS release.yml"
+else
+    echo "FAIL release.yml"
+    failures=$((failures + 1))
+fi
+expect_fail unauthorized-publish-step.yml
 expect_fail unauthorized-cargo-job.yml
 expect_fail unauthorized-build-script-job.yml
 expect_fail malformed.yml

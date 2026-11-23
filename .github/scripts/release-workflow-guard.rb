@@ -111,6 +111,161 @@ EXPECTED_MACOS_DMG = Psych.safe_load(<<~'YAML', aliases: false).freeze
         fi
 YAML
 
+# The approved windows-msi job, compared exactly against the workflow.
+EXPECTED_WINDOWS_MSI = Psych.safe_load(<<~'YAML', aliases: false).freeze
+  # Josh-approved 2026-11-22: build the per-user MSI on a GitHub-hosted runner.
+  # scripts/build-app.sh refuses RUSTFLAGS on Windows, so the toolchain comes from
+  # rust-toolchain.toml through rustup, not from a setup action that sets RUSTFLAGS.
+  runs-on: windows-latest
+  timeout-minutes: 120
+  steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+    - name: Install the Rust toolchain from rust-toolchain.toml
+      shell: bash
+      run: |
+        rustup toolchain install
+        rustc --version
+        cargo --version
+    - name: Install WiX 5.0.2
+      shell: pwsh
+      run: |
+        dotnet tool install --global wix --version 5.0.2
+        wix --version
+    - name: Build the release binaries
+      shell: bash
+      run: bash scripts/build-app.sh --release
+    - name: Build the MSI
+      shell: pwsh
+      run: powershell -ExecutionPolicy Bypass -File packaging\windows\build-msi.ps1 -RepoRoot "$env:GITHUB_WORKSPACE" -OutDir "$env:RUNNER_TEMP\msi" -SkipBuild
+    - name: Upload the MSI
+      uses: actions/upload-artifact@v4
+      with:
+        name: fotella-windows-msi
+        path: ${{ runner.temp }}/msi/*.msi
+        if-no-files-found: error
+YAML
+
+# The approved linux-appimage job, compared exactly against the workflow.
+EXPECTED_LINUX_APPIMAGE = Psych.safe_load(<<~'YAML', aliases: false).freeze
+  # Josh-approved 2026-11-22: build the AppImage on a GitHub-hosted runner.
+  # Ubuntu 22.04 ships glibc 2.35, the floor build-appimage.sh enforces.
+  # appimagetool is the continuous build the rights record pins by SHA-256.
+  runs-on: ubuntu-22.04
+  timeout-minutes: 120
+  steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+    - name: Install the Rust toolchain from rust-toolchain.toml
+      shell: bash
+      run: |
+        rustup toolchain install
+        rustc --version
+        cargo --version
+    - name: Install the pinned appimagetool
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/bin"
+        curl -fsSLo "$RUNNER_TEMP/bin/appimagetool.AppImage" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+        echo "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03  $RUNNER_TEMP/bin/appimagetool.AppImage" | sha256sum -c -
+        chmod +x "$RUNNER_TEMP/bin/appimagetool.AppImage"
+        printf '#!/bin/sh\nAPPIMAGE_EXTRACT_AND_RUN=1 exec "%s" "$@"\n' "$RUNNER_TEMP/bin/appimagetool.AppImage" > "$RUNNER_TEMP/bin/appimagetool"
+        chmod +x "$RUNNER_TEMP/bin/appimagetool"
+        echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+    - name: Build the AppImage
+      shell: bash
+      run: bash packaging/linux/build-appimage.sh --root "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/appimage"
+    - name: Upload the AppImage
+      uses: actions/upload-artifact@v4
+      with:
+        name: fotella-linux-appimage
+        path: ${{ runner.temp }}/appimage/*.AppImage
+        if-no-files-found: error
+YAML
+
+# The approved update-feed job, compared exactly against the workflow.
+EXPECTED_UPDATE_FEED = Psych.safe_load(<<~'YAML', aliases: false).freeze
+  # Josh-approved 2026-11-22: sign the update feed in CI. UPDATE_SIGNING_KEY holds a
+  # whole unencrypted minisign .key file. Only the signing step sees it; it is written
+  # with umask 077 and deleted even when the step fails. The job uploads every asset,
+  # the .minisig files, latest.json and latest.json.minisig as one workflow artifact.
+  # It publishes nothing.
+  needs: [macos-dmg, windows-msi, linux-appimage]
+  runs-on: ubuntu-latest
+  timeout-minutes: 60
+  steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+    - name: Install the Rust toolchain from rust-toolchain.toml
+      shell: bash
+      run: |
+        rustup toolchain install
+        rustc --version
+        cargo --version
+    - name: Download the built assets
+      uses: actions/download-artifact@v4
+      with:
+        path: ${{ runner.temp }}/assets
+        merge-multiple: true
+    - name: Check that every updater asset exists
+      shell: bash
+      run: |
+        set -euo pipefail
+        . packaging/bundle-identity.env
+        ls -l "$RUNNER_TEMP/assets"
+        for f in "$FOTELLA_ARTIFACT_BASE-macos-arm64.dmg" "$FOTELLA_ARTIFACT_BASE-macos-arm64.app.tar.gz" "$FOTELLA_ARTIFACT_BASE-windows-x86_64.msi" "$FOTELLA_ARTIFACT_BASE-linux-x86_64.AppImage"; do
+          if [[ ! -f "$RUNNER_TEMP/assets/$f" ]]; then
+            echo "::error::missing release asset $f (the macOS updater archive needs the signed macos-dmg path)"
+            exit 1
+          fi
+        done
+    - name: Sign the update feed
+      shell: bash
+      env:
+        UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+      run: |
+        set -euo pipefail
+        if [[ -z "$UPDATE_SIGNING_KEY" ]]; then
+          echo "::error::UPDATE_SIGNING_KEY is not set"
+          exit 1
+        fi
+        . packaging/bundle-identity.env
+        KEY="$RUNNER_TEMP/update-signing.key"
+        trap 'rm -f "$KEY"' EXIT
+        (umask 077 && printf '%s\n' "$UPDATE_SIGNING_KEY" > "$KEY")
+        NOTES="packaging/release/notes/v$FOTELLA_VERSION.md"
+        if [[ ! -f "$NOTES" ]]; then
+          echo "::warning::$NOTES not found; the feed notes say only the version"
+          NOTES="$RUNNER_TEMP/notes.md"
+          printf 'Fotella %s\n' "$FOTELLA_VERSION" > "$NOTES"
+        fi
+        bash packaging/release/make-update-feed.sh "$RUNNER_TEMP/assets" "$FOTELLA_VERSION" "$NOTES" "$KEY" "$RUNNER_TEMP/feed"
+        test -f "$RUNNER_TEMP/feed/latest.json"
+        test -f "$RUNNER_TEMP/feed/latest.json.minisig"
+        test "$(ls "$RUNNER_TEMP/feed"/*.minisig | wc -l)" -eq 4
+        cp "$RUNNER_TEMP/assets"/* "$RUNNER_TEMP/feed/"
+        ls -l "$RUNNER_TEMP/feed"
+    - name: Remove the signing key file
+      if: always()
+      shell: bash
+      run: rm -f "$RUNNER_TEMP/update-signing.key"
+    - name: Upload the release assets and the signed feed
+      uses: actions/upload-artifact@v4
+      with:
+        name: fotella-release
+        path: ${{ runner.temp }}/feed/*
+        if-no-files-found: error
+YAML
+
+# Every approved build job and its exact definition.
+APPROVED_JOBS = {
+  "macos-dmg" => EXPECTED_MACOS_DMG,
+  "windows-msi" => EXPECTED_WINDOWS_MSI,
+  "linux-appimage" => EXPECTED_LINUX_APPIMAGE,
+  "update-feed" => EXPECTED_UPDATE_FEED
+}.freeze
+
 def fail_contract(message)
   warn "release-workflow-guard: FAIL: #{message}"
   exit 1
@@ -151,8 +306,13 @@ end
 def validate_jobs(value)
   jobs = require_hash(value, "jobs")
   job_keys = jobs.keys.map(&:to_s).sort
-  unless job_keys == ["contract-guard"] || job_keys == ["contract-guard", "macos-dmg"]
-    raise ContractError, "jobs keys must be contract-guard or contract-guard, macos-dmg and were #{job_keys.join(', ')}"
+  allowed = [
+    ["contract-guard"],
+    ["contract-guard", "macos-dmg"],
+    APPROVED_JOBS.keys.unshift("contract-guard").sort
+  ]
+  unless allowed.include?(job_keys)
+    raise ContractError, "jobs keys must be one of #{allowed.map { |k| k.join(', ') }.join(' | ')} and were #{job_keys.join(', ')}"
   end
   job = require_hash(jobs["contract-guard"], "jobs.contract-guard")
   require_exact_keys(job, ["runs-on", "steps", "timeout-minutes"], "jobs.contract-guard")
@@ -179,8 +339,10 @@ def validate_jobs(value)
   }
   raise ContractError, "the second step must run the release workflow guard" unless guard == expected_guard
 
-  if jobs.key?("macos-dmg")
-    raise ContractError, "macos-dmg must match the approved definition" unless jobs["macos-dmg"] == EXPECTED_MACOS_DMG
+  APPROVED_JOBS.each do |name, expected|
+    next unless jobs.key?(name)
+
+    raise ContractError, "#{name} must match the approved definition" unless jobs[name] == expected
   end
 end
 
@@ -218,5 +380,5 @@ rescue ContractError => error
   fail_contract(error.message)
 end
 
-puts "Fotella release artifacts build on the LAN hosts."
+puts "Every release job matches its approved definition."
 puts "release-workflow-guard: PASS"
