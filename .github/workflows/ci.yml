@@ -41,6 +41,16 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
 
+      # The 100 MP budget test (fotella-edit increment7_budget) needs 3.36 GB of
+      # temporary disk. The hosted Linux runner leaves about 2.2 GB free after the
+      # build, so the governor refuses (InsufficientTemporaryDisk, run 45138729456).
+      # Delete preinstalled toolchains this workflow never uses.
+      - name: Free disk space on the Linux runner
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - name: Install pinned Rust toolchain
         id: toolchain
         uses: actions-rust-lang/setup-rust-toolchain@v2
