@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fotella_app::fixtures::write_photo;
 use fotella_app::library_ui::LibraryController;
-use fotella_catalog::{CatalogIndex, DirectDevice, VolumeSource};
+use fotella_catalog::{CatalogIndex, DirectDevice, ImportJournal, ImportState, VolumeSource};
 use fotella_ui::gallery::{LibrarySnapshot, LibrarySurface};
 
 /// The test entry points, in a module whose path holds `import`, so that
@@ -136,7 +136,14 @@ fn cancel_midway_leaves_catalog_consistent_and_never_erases() {
 
     // Erase is requested, so the test shows a cancel never runs it.
     LibrarySurface::import_folder(&lib.ui, &lib.card, true).unwrap();
-    // Cancel once the first photo is cataloged, so the cancel falls midway.
+    // Cancel once the engine has cataloged its first photo, so the cancel
+    // falls midway. The signal is the engine's own journal entry
+    // (`cataloged`), not a catalog row: a row can also come from the folder
+    // watcher, which catalogs a destination the moment it is published, while
+    // the engine still holds that entry at `published` or `verified`. A cancel
+    // then lands with no photo cataloged by the import ("Imported 0"), which
+    // is the documented contract (a published destination stays) and not a
+    // product fault. The watcher's rows stay covered by the checks below.
     let dest = lib.library.join("Imported Photos");
     let rows_in = |dest: &Path| -> Vec<String> {
         CatalogIndex::open(&lib.db)
@@ -146,8 +153,19 @@ fn cancel_midway_leaves_catalog_consistent_and_never_erases() {
             .filter(|p| Path::new(p).starts_with(dest))
             .collect()
     };
+    let journal_dir = lib.root.join("import-journal");
+    let first_cataloged = || -> bool {
+        let Ok(journal) = ImportJournal::open(&journal_dir) else {
+            return false;
+        };
+        journal.shoots().into_iter().any(|shoot| {
+            journal
+                .view(shoot)
+                .is_ok_and(|view| view.entries.contains(&ImportState::Cataloged))
+        })
+    };
     let deadline = Instant::now() + Duration::from_secs(60);
-    while rows_in(&dest).is_empty() {
+    while !first_cataloged() {
         assert!(Instant::now() < deadline, "no photo was ever cataloged");
         std::thread::sleep(Duration::from_millis(1));
     }
