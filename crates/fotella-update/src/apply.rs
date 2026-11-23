@@ -346,7 +346,10 @@ mod windows_impl {
     /// Helper-mode entry point (binary calls this on `--update-helper`).
     /// Each step is appended to `log`.
     pub fn run_helper(args: &HelperArgs, log: &Path) -> Result<(), UpdateError> {
-        helper_log(log, &format!("waiting for process {} to exit", args.wait_pid));
+        helper_log(
+            log,
+            &format!("waiting for process {} to exit", args.wait_pid),
+        );
         poll_until_gone(
             &format!("PID eq {}", args.wait_pid),
             Duration::from_secs(120),
@@ -519,12 +522,20 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("keep.txt"), "x").unwrap();
         let script = dir.join("handoff.sh");
-        std::fs::write(&script, format!("#!/bin/sh\n{}exit 0\n", script_dir_cleanup())).unwrap();
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\n{}exit 0\n", script_dir_cleanup()),
+        )
+        .unwrap();
         let out = std::process::Command::new("/bin/sh")
             .arg(&script)
             .output()
             .unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let kept = dir.exists();
         std::fs::remove_dir_all(&parent).unwrap();
         kept
@@ -566,7 +577,10 @@ mod tests {
     #[test]
     fn helper_failure_message_names_error_and_log() {
         let log = Path::new("C:\\Temp\\fotella-update-helper.log");
-        let m = helper_failure_message(&UpdateError::Install("the installer failed (code 1603)".into()), log);
+        let m = helper_failure_message(
+            &UpdateError::Install("the installer failed (code 1603)".into()),
+            log,
+        );
         assert!(m.starts_with("Fotella could not install the update."));
         assert!(m.contains("code 1603"));
         assert!(m.ends_with("C:\\Temp\\fotella-update-helper.log"));

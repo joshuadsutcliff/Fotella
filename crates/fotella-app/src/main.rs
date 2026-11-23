@@ -325,9 +325,26 @@ fn main() -> Result<()> {
     match helper_dispatch(&raw) {
         HelperDispatch::NotHelper => {}
         HelperDispatch::Malformed => {
-            eprintln!(
-                "fotella: --update-helper needs --wait-pid, --installer, --minisig and --relaunch"
-            );
+            let message =
+                "fotella: --update-helper needs --wait-pid, --installer, --minisig and --relaunch";
+            eprintln!("{message}");
+            // A windowless helper has no stderr: log it and show it too.
+            #[cfg(windows)]
+            {
+                use fotella_update::apply::{helper_failure_message, helper_log, helper_log_path};
+                use fotella_update::UpdateError;
+                let log = helper_log_path();
+                helper_log(&log, message);
+                rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_title("Fotella update failed")
+                    .set_description(helper_failure_message(
+                        &UpdateError::Install(message.into()),
+                        &log,
+                    ))
+                    .set_buttons(rfd::MessageButtons::Ok)
+                    .show();
+            }
             std::process::exit(1);
         }
         HelperDispatch::Run(helper) => std::process::exit(run_update_helper(&helper)),
