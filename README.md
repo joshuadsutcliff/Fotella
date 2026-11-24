@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.0.2-blue" alt="Version: 1.0.2">
+  <img src="https://img.shields.io/badge/version-1.1.0-blue" alt="Version: 1.1.0">
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey" alt="Platforms: macOS | Windows | Linux">
   <img src="https://img.shields.io/badge/rust-1.95%2B-blue" alt="Rust 1.95 or newer">
   <img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0">
@@ -28,14 +28,15 @@ and runs without a network connection. It is a desktop application, not a server
 ## Status
 
 > [!NOTE]
-> **Fotella v1.0.2 is shipped and verified across macOS, Windows, and Linux.**
-> First-run packages carry an ad-hoc signature on macOS and no publisher signature on Windows or Linux; see
-> [packaging/FIRST-RUN-UNSIGNED.txt](packaging/FIRST-RUN-UNSIGNED.txt) and
+> **Fotella v1.1.0 is shipped on macOS, Windows, and Linux, and verified most fully on macOS.**
+> The macOS DMG is Developer ID signed and notarized. The Windows MSI and the Linux AppImage are unsigned. Downloads are on the
+> [1.1.0 release page](https://github.com/joshuadsutcliff/fotella-releases/releases/tag/v1.1.0); see [packaging/FIRST-RUN-UNSIGNED.txt](packaging/FIRST-RUN-UNSIGNED.txt) and
 > [docs/releases/1.0-release-ledger.md](docs/releases/1.0-release-ledger.md).
 
-- **macOS (`aarch64-apple-darwin`):** `Fotella-1.0.2-macos-arm64.dmg` (ad-hoc signed `codesign -s -`, unnotarised; `ACCEPTANCE: PASS` and `RELEASE-SMOKE: PASS` S01-S12 on `sigmamini`).
-- **Windows (`x86_64-pc-windows-msvc`):** `Fotella-1.0.2-windows-x86_64.msi` (per-user installer with statically linked MSVC C runtime, `AllowSameVersionUpgrades="yes"`, no `VCRUNTIME140.dll` dependency, unsigned `NotSigned`; `ACCEPTANCE: PASS` and `RELEASE-SMOKE: PASS` S01-S12 on `sigmagamehostvm`).
-- **Linux (`x86_64-unknown-linux-gnu`):** `fotella_1.0.2_amd64.deb` and `Fotella-1.0.2-linux-x86_64.AppImage` (unsigned, glibc 2.35 floor, automatic `tiny-skia` CPU renderer fallback on software Vulkan adapters; `ACCEPTANCE: PASS` and `RELEASE-SMOKE: PASS` S01-S12 on `plex` Ubuntu 24.04).
+- **macOS (`aarch64-apple-darwin`):** `Fotella-1.1.0-macos-arm64.dmg` (Developer ID signed, team `RRMTRVNMT4`, notarized and stapled; Gatekeeper accepted a quarantined launch; `RELEASE-SMOKE` S01-S12 passed on `sigmamini` against a local 1.1.0 build; test suite at `2221c56`: 2623 passed, 0 failed). A `.app.tar.gz` is also published.
+- **Windows (`x86_64-pc-windows-msvc`):** `Fotella-1.1.0-windows-x86_64.msi` (unsigned, so Windows SmartScreen shows a warning; test suite at `2221c56`: 2551 passed, 0 failed on the Windows Server VM; release smoke was not run on the 1.1.0 MSI).
+- **Linux (`x86_64-unknown-linux-gnu`):** `Fotella-1.1.0-linux-x86_64.AppImage` (unsigned; test suite at `fd32dde`: 2611 passed on CachyOS, and 6 GPU tests fail when run in parallel but pass with `--test-threads=1`; release smoke was not run on the 1.1.0 AppImage). There is no `.deb` in 1.1.0.
+- **New in 1.1.0:** in-app updates (Help > Check for Updates) with a minisign-signed feed. Version 1.0.2 has no updater, so 1.0.2 users install 1.1.0 by hand once.
 
 The 1.0 scope is set in the [ratified design and build plan](docs/2026-10-15-Ratified-Design-and-Build-Plan.md).
 Remaining work is listed under **Still planned** below and in [docs/TODO.md](docs/TODO.md) and the
@@ -102,18 +103,18 @@ Also in 1.0.1: pixel-scaled RAW reservation (`decode_reservation_pixel_scaled`) 
 - Ship `fotella-agent` in the installers and reach the proposal review queue from the UI.
 - Linux ICC through the colord service or X11 `_ICC_PROFILE`; arm `COMPOSITOR_OBSERVATIONS`.
 - Use pixel-scaled RAW reservations; activate GPU preview kernels.
-- Apple Developer ID signing and notarisation, Windows Authenticode signing, Linux Flatpak and Ubuntu 22.04 packaging.
+- Windows Authenticode signing, Linux Flatpak and Ubuntu 22.04 packaging.
 
 See [docs/features.md](docs/features.md) and [docs/wiki/Roadmap.md](docs/wiki/Roadmap.md) for details.
 
-## Known limitations in v1.0.2
+## Known limitations in v1.1.0
 
 1. **Auto Color near-neutral subjects:** Auto Color can leave a visible colour cast on some near-neutral subjects, for example shaded snow or paper under mixed light. It was not checked against a calibrated grey card for 1.0. On Picasa parity checks `band_chroma` (`b04`, `b06`, `b08`), Fotella v6 matches Picasa's own sub-0.5 chroma ratio ceiling.
 2. **Flat RAW memory reservation floors:** RAW decode reserves a flat per-format ceiling (RW2 561 MiB / ~4.4 GiB RAM floor, CR3 531 MiB / ~4.15 GiB, ARW 407 MiB / ~3.2 GiB), conservatively refusing small-body files on low memory budgets. A pixel-scaled reservation function exists in the source but is not used yet.
 3. **CPU preview and sRGB display fallback:** Preview nodes run on the CPU (`fotella-gpu` WGSL kernels disabled in preview pending GPU memory accounting) and display output uses the sRGB fallback (`COMPOSITOR_OBSERVATIONS` unarmed).
 4. **System printer spooling:** CUPS and GDI spooling are verified against hold/virtual queues and PDF output, not physical printer hardware.
 5. **Delete to system Trash:** Supported with durable journaled Undo Delete on macOS and Linux (home Trash). On Windows, Delete stages the Undo Delete copy and sends a copy to the Recycle Bin; the release smoke does not exercise that path.
-6. **Linux glibc 2.35 floor stderr line:** The `.deb` and `.AppImage` built on Ubuntu 24.04 carry weak `GLIBC_2.39` `pidfd` symbols that print a harmless stderr line on glibc 2.35 (Ubuntu 22.04) hosts.
+6. **Linux glibc 2.35 floor stderr line:** The `.AppImage` built on Ubuntu 24.04 carries weak `GLIBC_2.39` `pidfd` symbols that print a harmless stderr line on glibc 2.35 (Ubuntu 22.04) hosts.
 
 ## Build from source
 
@@ -153,14 +154,14 @@ Fotella writes three things into your photo folders: a small `.fotella-root` mar
 
 ## Platforms
 
-All three desktop platforms pass Round 5 (`ad8216e`) acceptance and smoke gates (`S01-S12`). Details and evidence:
+The 1.1.0 verification differs by platform, as the table shows. Details and evidence:
 [docs/features.md](docs/features.md#platforms) and [docs/releases/1.0-release-ledger.md](docs/releases/1.0-release-ledger.md).
 
-| Platform | v1.0.2 status |
+| Platform | v1.1.0 status |
 |---|---|
-| macOS | `Fotella-1.0.2-macos-arm64.dmg` (`ACCEPTANCE: PASS`, `RELEASE-SMOKE: PASS` S01-S12 on `sigmamini`). Ad-hoc signed (`codesign -s -`), unnotarised. Delete to system Trash with durable Undo Delete works. |
-| Linux | `fotella_1.0.2_amd64.deb` and `Fotella-1.0.2-linux-x86_64.AppImage` (`ACCEPTANCE: PASS`, `RELEASE-SMOKE: PASS` S01-S12 on `plex` Ubuntu 24.04). Unsigned, glibc 2.35 floor, automatic `tiny-skia` CPU fallback on software Vulkan adapters. Delete to home Trash with durable Undo Delete works. |
-| Windows | `Fotella-1.0.2-windows-x86_64.msi` (`ACCEPTANCE: PASS` including clippy, `RELEASE-SMOKE: PASS` S01-S12 on `sigmagamehostvm`). Unsigned (`NotSigned`), per-user install, `AllowSameVersionUpgrades="yes"`, statically linked MSVC C runtime (no `VCRUNTIME140.dll`). Delete stages a durable Undo Delete copy and sends a copy to the Recycle Bin (implemented; not exercised by the release smoke). |
+| macOS | `Fotella-1.1.0-macos-arm64.dmg`. Developer ID signed (team `RRMTRVNMT4`), notarized and stapled. Gatekeeper accepted a quarantined launch. `RELEASE-SMOKE` S01-S12 passed on `sigmamini` against a local 1.1.0 build. Test suite at `2221c56`: 2623 passed, 0 failed. Delete to system Trash with durable Undo Delete works. |
+| Linux | `Fotella-1.1.0-linux-x86_64.AppImage` (no `.deb` in 1.1.0). Unsigned, glibc 2.35 floor, automatic `tiny-skia` CPU fallback on software Vulkan adapters. Test suite at `fd32dde`: 2611 passed on CachyOS; 6 GPU tests fail in parallel and pass with `--test-threads=1`. Release smoke was not run on the 1.1.0 AppImage. Delete to home Trash with durable Undo Delete works. |
+| Windows | `Fotella-1.1.0-windows-x86_64.msi`. Unsigned, so SmartScreen shows a warning. Per-user install, `AllowSameVersionUpgrades="yes"`, statically linked MSVC C runtime (no `VCRUNTIME140.dll`). Test suite at `2221c56`: 2551 passed, 0 failed on the Windows Server VM. Release smoke was not run on the 1.1.0 MSI. Delete stages a durable Undo Delete copy and sends a copy to the Recycle Bin (implemented; not exercised by the release smoke). |
 
 Hosted CI is defined in `.github/workflows/ci.yml` and runs when triggered manually. The Round 5 LAN runs and
 [docs/decisions/2026-11-01-lan-verification-of-record.md](docs/decisions/2026-11-01-lan-verification-of-record.md) are the
