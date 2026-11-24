@@ -1,37 +1,42 @@
 # FAQ
 
-**Is there an installer or package?** Yes. Fotella v1.0.0 artifacts for macOS (`.dmg`), Windows (`.msi`), and Linux
-(`.deb` and `.AppImage`) are prepared and smoke-tested at Round 5 (`ad8216e` / `87a74d7`). The macOS `.dmg` is ad-hoc
-signed and unnotarised; Windows and Linux packages are unsigned. See
-[FIRST-RUN-UNSIGNED.txt](https://github.com/joshuadsutcliff/Fotella/blob/main/packaging/FIRST-RUN-UNSIGNED.txt) for
-first-run steps, or [Getting Started](Getting-Started.md) to build from source.
+**Where do I download it?** From the
+[latest release](https://github.com/joshuadsutcliff/fotella-releases/releases/latest). Fotella 1.1.0 ships a macOS
+arm64 `.dmg` and `.app.tar.gz`, a Windows x86-64 `.msi`, and a Linux x86-64 `.AppImage`. See
+[Getting Started](Getting-Started.md).
 
-**Does it send anything over the network?** `crates/fotella-app` and `crates/fotella-ui` link no HTTP or socket clients.
-E-Mail handoff (`Cmd+E` or the bottom-tray Email button) opens your local mail client (`Mail.app` on macOS, `xdg-email`
-on Linux) or Explorer folder handoff on Windows. Controls that would require cloud services (Cloud drives, Sync to Web)
-are drawn disabled in 1.0.0 and planned for [1.0.1](Roadmap.md). See
-[SECURITY.md](https://github.com/joshuadsutcliff/Fotella/blob/main/SECURITY.md).
+**Is it signed?** The macOS build is signed with an Apple Developer ID and notarized by Apple. `spctl -a -vv` on the
+installed app reports `source=Notarized Developer ID`. The Windows `.msi` and the Linux `.AppImage` are not signed, so
+SmartScreen warns on first run on Windows. The update feed is signed on every system. See [Updates](Updates.md).
 
-**Will it change my original photos?** Editing does not rewrite the original file; edits are data in a `.fotella.ini`
-sidecar. The commands that move, rename, or remove an original are the ones you run on purpose (Delete, Rename, Batch
-Rename, Move to New Folder, Cut/Paste, and Import with optional verified erase). See
+**Does it send anything over the network?** Only the update check. Fotella fetches the signed `latest.json` feed from
+the project's GitHub releases once a day at launch, and when you choose Help > Check for Updates. Clear "Check for
+updates on launch" in Settings to switch the launch check off. Online album and upload commands are drawn disabled with
+the reason "fotella has no web services". E-Mail hands photos to your local mail client. See [Updates](Updates.md).
+
+**Will it change my original photos?** Editing does not rewrite the original file. Edits are data in a `.fotella.ini`
+sidecar. The commands that move, rename or remove an original are the ones you run on purpose: Delete from Disk,
+Rename, Batch Rename, Move to New Folder, Cut and Paste, and Import with its optional erase after a verified copy. See
 [Files Fotella Writes](Files-Fotella-Writes.md).
 
-**Why is a menu item greyed out?** Controls scoped to [1.0.1](Roadmap.md) (People, Places, Cloud drives, Video
-playback, direct PTP/MTP import) have no backend wired in 1.0.0 yet. They are drawn disabled, and the reason shows on
-hover.
+**Why is a menu item greyed out?** Fotella draws a command disabled when it has no backend in this build, and the reason
+shows on hover. Examples are People ("No face recognition yet"), Places, Movie, and the online album commands. See
+[Known Limits](Known-Limits.md).
 
-**Does it work on Windows or Linux?** Yes. At Round 5 (`ad8216e`), macOS, Windows, and Linux all pass
-`ACCEPTANCE: PASS` and `RELEASE-SMOKE: PASS` S01-S12. Linux switches automatically to the `tiny-skia` CPU renderer when
-launched on a software Vulkan adapter (`llvmpipe`). One platform difference remains in 1.0.0: Delete to system Trash
-with Undo works on macOS and Linux, while Windows refuses Delete without unlinking until Recycle Bin parity lands in
-1.0.1. See [Status and Platforms](Status-and-Platforms.md).
+**Does it work on Windows and Linux?** Yes, there are 1.1.0 builds for both. The 1.1.0 Windows and Linux builds were
+not hand-tested on hardware, and the macOS build has the most testing. Delete from Disk works on all three. On macOS
+and Linux it moves the photo to the system Trash. On Windows it keeps an Undo Delete copy and sends a copy to the
+Recycle Bin. See [Status and Platforms](Status-and-Platforms.md).
 
-**Can I open HEIC or iPhone Live Photos?** Not in 1.0.0. Native HEIC still decode, `.MOV` motion playback, and Live
-Photo content-identifier UUID pairing are all planned for [1.0.1](Roadmap.md).
+**Can I open HEIC photos?** On macOS and Windows, yes. On macOS Fotella decodes HEIC and HEIF stills through the system
+`sips` tool. On Windows it uses the Windows Imaging Component, which needs the Microsoft Store "HEIF Image Extensions"
+and "HEVC Video Extensions". HEIC does not decode on Linux in 1.1.0. Video and Live Photo motion do not play on any
+system.
 
-**Is there a dark theme?** Yes. Settings offers Follow system, Classic Light, Dark, Pro grey (18% neutral), and OLED
-Black, and a `theme.toml` beside the settings file can override colours (`crates/fotella-ui/src/theme.rs`).
+**Can I open camera RAW files?** Yes. See [RAW Support](RAW-Support.md).
+
+**Is there a dark theme?** Yes. Settings offers Follow system, Classic Light, Dark, Pro grey and OLED Black, and a
+`theme.toml` file can change any colour. See [Themes](Themes.md).
 
 **Is this a Lightroom replacement?** No. It does not aim to be one.
 
