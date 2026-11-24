@@ -1,200 +1,344 @@
-<h1 align="center">Fotella</h1>
+# Fotella
+
+**Organize and edit the photos in your folders, on your own computer. Editing never rewrites your originals.**
+
+[![Latest release](https://img.shields.io/github/v/release/joshuadsutcliff/fotella-releases?label=release)](https://github.com/joshuadsutcliff/fotella-releases/releases/latest)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#licence)
+[![Platforms: macOS | Windows | Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#install)
+[![Rust 1.95 or newer](https://img.shields.io/badge/rust-1.95%2B-orange)](#build-from-source)
+
+Fotella is a desktop photo organizer and editor for macOS, Windows and Linux, written in Rust. It reads your photo
+folders where they already are, shows them in a folder-grouped thumbnail grid, and lets you tag, sort, edit, print
+and export them. Every edit is saved as data in a small `.fotella.ini` file beside the photo. The original file stays
+as it was.
+
+![The Fotella library: folder rail on the left and a thumbnail grid grouped by folder](assets/screenshots/library.png)
 
 <p align="center">
-  A native, offline-first desktop photo manager and non-destructive editor, written in Rust.
+  <a href="#install">Install</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#build-from-source">Build from source</a> ·
+  <a href="#keyboard-shortcuts">Shortcuts</a> ·
+  <a href="#known-limits">Known limits</a> ·
+  <a href="#faq">FAQ</a> ·
+  <a href="#documentation">Documentation</a>
 </p>
 
-<p align="center">
-  <img src="https://img.shields.io/badge/version-1.1.0-blue" alt="Version: 1.1.0">
-  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey" alt="Platforms: macOS | Windows | Linux">
-  <img src="https://img.shields.io/badge/rust-1.95%2B-blue" alt="Rust 1.95 or newer">
-  <img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0">
-</p>
+## Why Fotella
 
-<p align="center">
-  <a href="#status">Status</a> ·
-  <a href="#screenshots">Screenshots</a> ·
-  <a href="#build-from-source">Build</a> ·
-  <a href="#platforms">Platforms</a> ·
-  <a href="#documentation">Documentation</a> ·
-  <a href="#licence">Licence</a>
-</p>
+- **Your originals stay as they are.** Crops, effects, stars, captions and keywords go into a `.fotella.ini` sidecar
+  in the photo's folder. Undo and redo history survives a restart.
+- **Your photos stay where they are.** Fotella indexes folders in place. It does not copy them into a library of its
+  own, and it moves or renames a file only when you run a command that says so.
+- **It works without an internet connection.** There is no account and no cloud sync. The only network use is the
+  update check, which you can turn off in Settings.
+- **A broken RAW file cannot crash the app.** Camera RAW files decode in a separate worker process with a timeout and
+  a memory ceiling.
+- **The catalogue can always be rebuilt.** The index is a SQLite file in your user cache folder, built from your
+  folders and sidecars. If it is damaged, Fotella moves it aside and builds a fresh one.
 
-Fotella indexes your photo folders where they already are and shows them in a folder-grouped thumbnail grid. You
-edit a photo with sliders and effects; the edits are stored as data in a sidecar file beside the photo, and the
-original file is not rewritten. It decodes JPEG, PNG, TIFF and camera RAW, exports edited copies as JPEG or PNG,
-and runs without a network connection. It is a desktop application, not a server and not a web service.
+## What's new in 1.1.0
 
-## Status
+- **In-app updates.** Help > Check for Updates (also in Settings) reads a signed update feed, downloads the new
+  version, checks its minisign signature, and installs it. Fotella checks once a day at launch unless you switch
+  "Check for updates on launch" off.
+- **A signed Mac app.** The macOS build is signed with an Apple Developer ID and notarized by Apple, so it opens
+  without the "unidentified developer" warning.
 
-> [!NOTE]
-> **Fotella v1.1.0 is shipped on macOS, Windows, and Linux, and verified most fully on macOS.**
-> The macOS DMG is Developer ID signed and notarized. The Windows MSI and the Linux AppImage are unsigned. Downloads are on the
-> [1.1.0 release page](https://github.com/joshuadsutcliff/fotella-releases/releases/tag/v1.1.0); see [packaging/FIRST-RUN-UNSIGNED.txt](packaging/FIRST-RUN-UNSIGNED.txt) and
-> [docs/releases/1.0-release-ledger.md](docs/releases/1.0-release-ledger.md).
+Fotella 1.0.2 and earlier have no updater. Install 1.1.0 by hand once. Later versions update from inside the app.
 
-- **macOS (`aarch64-apple-darwin`):** `Fotella-1.1.0-macos-arm64.dmg` (Developer ID signed, team `RRMTRVNMT4`, notarized and stapled; Gatekeeper accepted a quarantined launch; `RELEASE-SMOKE` S01-S12 passed on `sigmamini` against a local 1.1.0 build; test suite at `2221c56`: 2623 passed, 0 failed). A `.app.tar.gz` is also published.
-- **Windows (`x86_64-pc-windows-msvc`):** `Fotella-1.1.0-windows-x86_64.msi` (unsigned, so Windows SmartScreen shows a warning; test suite at `2221c56`: 2551 passed, 0 failed on the Windows Server VM; release smoke was not run on the 1.1.0 MSI).
-- **Linux (`x86_64-unknown-linux-gnu`):** `Fotella-1.1.0-linux-x86_64.AppImage` (unsigned; test suite at `fd32dde`: 2611 passed on CachyOS, and 6 GPU tests fail when run in parallel but pass with `--test-threads=1`; release smoke was not run on the 1.1.0 AppImage). There is no `.deb` in 1.1.0.
-- **New in 1.1.0:** in-app updates (Help > Check for Updates) with a minisign-signed feed. Version 1.0.2 has no updater, so 1.0.2 users install 1.1.0 by hand once.
+## Features
 
-The 1.0 scope is set in the [ratified design and build plan](docs/2026-10-15-Ratified-Design-and-Build-Plan.md).
-Remaining work is listed under **Still planned** below and in [docs/TODO.md](docs/TODO.md) and the
-[release ledger](docs/releases/1.0-release-ledger.md).
+### Library
 
-## Screenshots
+Open a folder and Fotella scans it, watches it for changes, and groups the thumbnails by folder. The folder rail has a
+Tree View and a Flat List. You can filter by a capture-date range, show starred photos only, filter duplicates, and
+search.
 
-Every image is drawn from a generated sample library, never from personal photos. They are macOS captures made on
-2026-11-07; Windows and Linux screenshots are planned in [docs/wiki/Screenshot-Plan.md](docs/wiki/Screenshot-Plan.md).
+- Stars, captions, keywords and hidden photos.
+- Virtual albums. A photo can be in an album without moving.
+- Inline rename (`F2`), Batch Rename with Revert Last Batch Rename, and Move to New Folder.
+- Adjust Date and Time sets a capture date in the sidecar without rewriting EXIF.
+- Import a Picasa library (File > Import Picasa Library...) with a preview, then apply or undo.
+- Five themes (Follow system, Classic Light, Dark, Pro grey, OLED Black), plus your own colours in `theme.toml`.
 
-![The library: folder rail and folder-grouped thumbnail grid](assets/screenshots/library.png)
-
-| Edit | Edit (Sepia) | Compare |
+| Dark theme | Timeline (`Cmd+5`) | File menu |
 |---|---|---|
-| ![B&W applied on the Edit screen](assets/screenshots/edit.png) | ![Sepia effect and RGB histogram on the Edit screen](assets/screenshots/edit-sepia.png) | ![Before and After](assets/screenshots/compare.png) |
+| ![The library in the Dark theme](assets/screenshots/theme-dark.png) | ![The capture-month timeline over the library](assets/screenshots/timeline.png) | ![The File menu with album, import, export and print commands](assets/screenshots/file-menu.png) |
 
-| Dark theme | Timeline | Collage |
+### Import from a camera or card
+
+Import From... (`Cmd+M`) copies a shoot from a mounted card or camera's DCIM folder into a library folder. You pick
+the photos, set dated subfolder rules, and can skip duplicates by content. The copy is journaled, so an interrupted
+import can resume. Fotella offers to erase the card only after it has verified the copy.
+
+### Editing
+
+The Edit screen has three tool groups.
+
+- **Basic Fixes:** Crop with aspect presets, Straighten, Red Eye (manual and automatic), I'm Feeling Lucky, Auto
+  Contrast, Auto Color, Retouch, Text, Rotate and Flip.
+- **Tuning:** Fill Light, Highlights, Shadows, Color Temperature and a Neutral Color Picker.
+- **Effects:** 36 effects in three tabs, from Sepia, B&W and Film Grain to Lomo-ish, Cross Process, Polaroid,
+  Pencil Sketch and Vignette.
+
+Batch Edit applies the same adjustments to many selected photos at once.
+
+![Applying Sepia, then Glow, then Film Grain to one photo on the Edit screen](assets/screenshots/effect-apply.gif)
+
+| Tuning tab | Sepia with RGB histogram |
+|---|---|
+| ![The Tuning tab on the Edit screen with Fill Light 0.35, Shadows +0.25 and Color Temperature +0.20](assets/screenshots/edit.png) | ![The Sepia effect applied on the Edit screen, with the effect tiles and the RGB histogram](assets/screenshots/edit-sepia.png) |
+
+### Compare before and after
+
+Compare (`AB`) shows Before on the left and After on the right. Before keeps your crop, rotation and straightening
+and drops every other edit. Hold Before shows the Before view for as long as you hold the button. Pan and zoom move
+both panes together.
+
+![The Compare view with Before in colour and After in black and white](assets/screenshots/compare.png)
+
+![Pressing Hold Before twice on a black and white edit to show the colour Before view](assets/screenshots/compare-toggle.gif)
+
+### Print, collage and export
+
+- Print a single photo, several per page, or a contact sheet. Output goes to a PDF, a JPEG or PNG file, or your
+  system printer.
+- Picture Collage lays out the selected photos as a grid, mosaic, framed mosaic or contact sheet.
+- Export Picture to Folder writes edited copies as JPEG or PNG with resize, quality and watermark options. Metadata
+  (EXIF, XMP and IPTC) is kept by default, and you can mark single photos to strip it.
+- Export an album, make a poster, or export a folder as an HTML page.
+- E-Mail hands the photos to your local mail client. Set as Desktop makes a photo your wallpaper (macOS and Linux
+  GNOME).
+
+![The Picture Collage dialog with mode, paper and DPI settings](assets/screenshots/collage.png)
+
+### Delete with Undo
+
+On macOS and Linux, Delete moves photos to the system Trash and records the move in a journal, so Edit > Undo Delete
+puts them back, even after a restart. On Windows, Delete keeps an Undo Delete copy and sends a copy to the Recycle
+Bin.
+
+![The Edit menu with Undo Delete (1 photo) after a photo was moved to the Trash](assets/screenshots/macos-trash-undo.png)
+
+### Supported files
+
+| Kind | Formats |
+|---|---|
+| Still images | JPEG, PNG, TIFF, WebP |
+| HEIC and HEIF stills | macOS (through the system `sips` tool) and Windows (needs the Microsoft Store "HEIF Image Extensions" and "HEVC Video Extensions"). Not on Linux in 1.1.0. |
+| Camera RAW | Canon CR2, CR3 and CRW, Nikon NEF, Sony ARW, Fujifilm RAF, Panasonic RW2, Olympus ORF, Pentax PEF, Adobe DNG, and more |
+
+Embedded ICC profiles are honoured. Untagged files are treated as sRGB.
+
+## Install
+
+Download the file for your system from the
+**[latest release](https://github.com/joshuadsutcliff/fotella-releases/releases/latest)**.
+
+| System | File | Signing |
 |---|---|---|
-| ![The library in the Dark theme](assets/screenshots/theme-dark.png) | ![Capture-month timeline](assets/screenshots/timeline.png) | ![The collage settings panel](assets/screenshots/collage.png) |
+| macOS, Apple silicon | `Fotella-1.1.0-macos-arm64.dmg` | Developer ID signed and notarized |
+| Windows, x86-64 | `Fotella-1.1.0-windows-x86_64.msi` | Not signed (SmartScreen warns) |
+| Linux, x86-64 | `Fotella-1.1.0-linux-x86_64.AppImage` | Not signed |
 
-| File menu | Undo delete |
-|---|---|
-| ![The File menu](assets/screenshots/file-menu.png) | ![Edit menu showing Undo Delete after moving a photo to Trash](assets/screenshots/macos-trash-undo.png) |
+The release also has `Fotella-1.1.0-macos-arm64.app.tar.gz`, `.minisig` signature files, and the `latest.json`
+update feed that the in-app updater reads.
 
-## What it does today
+**macOS.** Open the `.dmg` and drag Fotella into Applications. To confirm the signature, run:
 
-Each line is backed by [docs/features.md](docs/features.md). The [wiki pages](docs/wiki/Home.md) explain how to use
-each feature.
+```sh
+spctl -a -vv /Applications/Fotella.app
+```
 
-| Area | Shipped in v1.0.0 (`87a74d7`) |
-|---|---|
-| Library and Catalogue | In-place folder scan into a rebuildable SQLite index, live filesystem folder watcher (`watcher_wiring`), Tree View (`Cmd+Shift+T`) and Flat List (`Cmd+Shift+L`) folder rail with folder sorting, toolbar Date Filter range slider over effective capture dates, and 5 thumbnail caption modes (`None`, `Filename`, `Caption`, `Resolution`, `Tags`). Inline photo rename (`F2`, `File > Rename...`), Batch Rename and Revert Last Batch Rename, Move to New Folder, Delete to system Trash with durable journaled Undo Delete on macOS and Linux (Windows refuses Delete without unlinking), Picasa `.picasa.ini` one-way courtesy metadata/filter seeding plus `File > Import Picasa Library...` (preview, apply, undo), virtual albums (create, delete, orphan-token recovery), stars, captions, keywords, hidden photos, duplicate filter, capture-month timeline (`Cmd+5`), slideshow (`Cmd+4`), Picture Properties, and capture-date override. |
-| Guided Import | Mounted-volume DCIM import (`Cmd+M` and toolbar Import button) with durable crash-recovery journal, content-hash duplicate detection (`Detect duplicates while importing`), per-photo selection, dated destination subfolder rules, cancellable progress, and post-verification source erase. |
-| Editing | Non-destructive `.fotella.ini` sidecars (`V4` byte, `V5` float, and `V6` Auto Color parity pipelines, plus `V1`->`V3` straighten-before-crop promotion) and persistent undo/redo across restarts. Basic Fixes: Crop with aspect presets, Straighten with auto-zoom, manual and automatic Red Eye, I'm Feeling Lucky, Auto Contrast, Auto Color v6, adapted Retouch, height-scaled Text, and Flip Horizontal/Vertical (`Cmd+Shift+H`/`V`). Tuning: Fill Light, Highlights, Shadows, Color Temperature, Neutral Color Picker. **36 Effects** across `Tabs 1-3` (12), `Tab 4` (12), and `Tab 5` (12). Batch Edit across multiple selected photos and Compare (`AB`, `AA`, `Hold Before`). |
-| Export and Desktop Actions | Export Picture to Folder dialog (resize, quality, watermark), Save As / Save a Copy, Export Album, HTML Web Gallery export (`Create > Web Page...`), Poster export (`Create > Make a Poster...`), E-Mail handoff (`Cmd+E` and bottom-tray Email button via Mail.app on macOS, `xdg-email` on Linux, Explorer folder handoff on Windows), Set as Desktop wallpaper (macOS and Linux GNOME), and global/menu Screenshot capture (`Cmd+Option+Shift+S`, `Tools > Take Screenshot`, macOS). |
-| RAW | Isolated `fotella-raw-worker` with startup version handshake, 30-second timeout, memory ceiling, and floating-point linear-light develop. |
-| Print and Collage | PDF, raster (JPEG/PNG), and system-printer spool output (CUPS on macOS/Linux, GDI on Windows) for Single, Multi-Up, Contact Sheet (`File > Print Contact Sheet...`), and Picture Collage. |
-| Appearance | First-run Setup Wizard, Follow system, Classic Light, Dark, Pro grey, and OLED Black themes, Reduce Motion, `theme.toml` colour overlay, and File Types filter settings. |
-| Compute | Settings offers Automatic, CPU, and GPU choice with a per-node compute report. Preview, edit, and thumbnail nodes run on the CPU in 1.0.0 (`fotella-gpu` kernels off in preview; display colour management LUT unarmed / sRGB fallback). |
+The output should include `accepted` and `source=Notarized Developer ID`.
 
-## What shipped in 1.0.1
+**Windows.** Run the `.msi`. It installs for the current user under `%LOCALAPPDATA%\Programs\Fotella` and does not
+ask for administrator rights. When SmartScreen shows "Windows protected your PC", click **More info**, then **Run
+anyway**.
 
-Verified against the build tree `35142ac`. "Library" means the code exists and is tested; "in the app" means a user can reach it in the installers.
+**Linux.** Make the AppImage executable and run it:
 
-**Windows freeze, CPU and RAM fixes (in the app):** folder-cached sidecar conflict checking in the gallery filter, an instant cached startup projection before the window opens, single-instance `FOCUS` handoff with stuck-owner recovery, persistent decode worker reuse with 100 ms idle polling, batched post-scan SQLite transactions, and asynchronous folder pickers.
+```sh
+chmod +x Fotella-1.1.0-linux-x86_64.AppImage
+./Fotella-1.1.0-linux-x86_64.AppImage
+```
 
-**Features:**
-
-1. **Video and Live Photo motion:** `fotella-video` (audio through `symphonia`, transport, trim, Live Photo motion) is library code with tests. The People, Places and video controls in the app stay disabled.
-2. **HEIC/HEIF:** native container parsing and still decode are wired into the image decoder (`crates/fotella-image/src/heif.rs`).
-3. **Faces:** `fotella-faces` (YuNet and AuraFace-v1, SHA-256-pinned, opt-in model download) is library code. The People view is not wired; the app shows "No face recognition yet".
-4. **Places:** `fotella-geo` (clustering, bounding-box filter, gazetteer) is library code. The Places view is not wired; the app shows "No places yet".
-5. **Cloud drives:** `fotella-cloud` discovers drive roots and classifies placeholder files. Thumbnail generation refuses cloud placeholders instead of forcing a download. There is no cloud sync UI.
-6. **Direct PTP and MTP:** devices that the OS exposes as mounted PTP/MTP directories (for example GVFS) are discovered and imported through the DCIM path. Fotella has no native USB protocol stack.
-7. **Per-monitor ICC:** real on Windows (`GetICMProfileW`) and macOS (ColorSync). On Linux, Fotella reads ICC profile directories (`~/.local/share/icc`, `~/.color/icc`, `/var/lib/colord/icc`, `/usr/share/color/icc`) or the file named by `FOTELLA_LINUX_ICC_PROFILE`. It does not read X11 `_ICC_PROFILE` and does not talk to the colord service. `COMPOSITOR_OBSERVATIONS` stays unarmed, so display output still uses the sRGB fallback.
-8. **MCP agent (preview, not in the installers):** `fotella-agent` is a standalone stdio MCP server binary in the source tree. The installers do not include it. The in-app proposal review queue exists as library and UI-state code but no screen reaches it. `fotella --mcp-tools` prints the tool list.
-9. **Windows Recycle Bin and upgrades:** on Windows, Delete stages a durable Undo Delete copy and also sends a copy to the Recycle Bin (`SHFileOperationW`); the release smoke does not exercise this path. The MSI sets `AllowSameVersionUpgrades="yes"`.
-
-Also in 1.0.1: pixel-scaled RAW reservation (`decode_reservation_pixel_scaled`) exists but no caller uses it, so RAW admission still uses the flat per-format floors. GPU preview kernels stay off.
-
-## Still planned
-
-- Wire the People, Places, Cloud drives and video playback views into the app.
-- Ship `fotella-agent` in the installers and reach the proposal review queue from the UI.
-- Linux ICC through the colord service or X11 `_ICC_PROFILE`; arm `COMPOSITOR_OBSERVATIONS`.
-- Use pixel-scaled RAW reservations; activate GPU preview kernels.
-- Windows Authenticode signing, Linux Flatpak and Ubuntu 22.04 packaging.
-
-See [docs/features.md](docs/features.md) and [docs/wiki/Roadmap.md](docs/wiki/Roadmap.md) for details.
-
-## Known limitations in v1.1.0
-
-1. **Auto Color near-neutral subjects:** Auto Color can leave a visible colour cast on some near-neutral subjects, for example shaded snow or paper under mixed light. It was not checked against a calibrated grey card for 1.0. On Picasa parity checks `band_chroma` (`b04`, `b06`, `b08`), Fotella v6 matches Picasa's own sub-0.5 chroma ratio ceiling.
-2. **Flat RAW memory reservation floors:** RAW decode reserves a flat per-format ceiling (RW2 561 MiB / ~4.4 GiB RAM floor, CR3 531 MiB / ~4.15 GiB, ARW 407 MiB / ~3.2 GiB), conservatively refusing small-body files on low memory budgets. A pixel-scaled reservation function exists in the source but is not used yet.
-3. **CPU preview and sRGB display fallback:** Preview nodes run on the CPU (`fotella-gpu` WGSL kernels disabled in preview pending GPU memory accounting) and display output uses the sRGB fallback (`COMPOSITOR_OBSERVATIONS` unarmed).
-4. **System printer spooling:** CUPS and GDI spooling are verified against hold/virtual queues and PDF output, not physical printer hardware.
-5. **Delete to system Trash:** Supported with durable journaled Undo Delete on macOS and Linux (home Trash). On Windows, Delete stages the Undo Delete copy and sends a copy to the Recycle Bin; the release smoke does not exercise that path.
-6. **Linux glibc 2.35 floor stderr line:** The `.AppImage` built on Ubuntu 24.04 carries weak `GLIBC_2.39` `pidfd` symbols that print a harmless stderr line on glibc 2.35 (Ubuntu 22.04) hosts.
+If your system has no FUSE 2, run `./Fotella-1.1.0-linux-x86_64.AppImage --appimage-extract-and-run` instead.
 
 ## Build from source
 
-Fotella needs Rust 1.95 or newer (`rust-version` in `Cargo.toml`); `rust-toolchain.toml` pins `1.99.1`.
+You need Rust 1.95 or newer (`rust-version` in `Cargo.toml`). The repository pins Rust 1.99.1 in
+`rust-toolchain.toml`, so `rustup` installs that version on the first build.
 
 ```sh
 git clone https://github.com/joshuadsutcliff/Fotella.git
 cd Fotella
-scripts/build-app.sh             # debug build of fotella and fotella-raw-worker
-scripts/build-app.sh --release   # optimised build; the first build is slower
+scripts/build-app.sh --release
 ```
 
-`scripts/build-app.sh` builds the `fotella` executable and the `fotella-raw-worker` beside it, and fails unless
-both exist. A plain `cargo build -p fotella-app` builds the application alone, without RAW support, and says so at
-startup.
+`scripts/build-app.sh` builds the `fotella` app and the `fotella-raw-worker` RAW decoder, and places the worker
+beside the app. Run it without `--release` for a debug build in `target/debug`. A plain `cargo build -p fotella-app`
+builds the app without RAW support and says so at startup.
 
-## Run
+To build and open a folder in one step on macOS or Linux:
 
 ```sh
-./run-fotella.sh [--release] [folder]     # macOS and Linux; builds first, then opens the folder
-target/debug/fotella <folder>             # after a build; adds the folder to the library
-target/debug/fotella <photo>              # opens the photo's folder with the photo selected
-target/debug/fotella --help               # every option
+./run-fotella.sh --release ~/Pictures
 ```
 
-On Windows, run `powershell -ExecutionPolicy Bypass -File .\run-fotella.ps1 [folder]`; it needs Git for Windows.
-With no folder, Fotella opens the folders it already holds, or your Pictures folder.
+On Windows, install Git for Windows, then run `powershell -ExecutionPolicy Bypass -File .\run-fotella.ps1` from the
+repository folder.
 
-To try it without your own photos, generate the sample library the screenshots use:
+### Try it with the sample library
+
+Every screenshot in this README comes from a generated sample library, not from personal photos. Make the same
+library and open it:
 
 ```sh
 python3 scripts/make-sample-photos.py /tmp/fotella-samples
-target/debug/fotella /tmp/fotella-samples
+target/release/fotella /tmp/fotella-samples
 ```
 
-Fotella writes three things into your photo folders: a small `.fotella-root` marker when you open a folder, `.fotella.ini` beside the photos when you edit, star, caption, tag or hide one, and a `fotella-exports` folder (with a `.fotella-exports` marker inside) when you export. Saving `.fotella.ini` goes through a short-lived `.tmp` file beside it, which a crash can leave behind. The index, thumbnails and album titles live in your user cache directory and the settings in your user config directory, never in the photo folder.
+The script writes 17 generated images in three folders, plus a `PROVENANCE.txt`. Nothing is downloaded, and the
+images contain no faces and no text. On macOS it converts most files to JPEG and some to TIFF with `sips`. Where
+`sips` is absent it keeps them as PNG.
 
-## Platforms
+Other command-line forms:
 
-The 1.1.0 verification differs by platform, as the table shows. Details and evidence:
-[docs/features.md](docs/features.md#platforms) and [docs/releases/1.0-release-ledger.md](docs/releases/1.0-release-ledger.md).
-
-| Platform | v1.1.0 status |
+| Command | What it does |
 |---|---|
-| macOS | `Fotella-1.1.0-macos-arm64.dmg`. Developer ID signed (team `RRMTRVNMT4`), notarized and stapled. Gatekeeper accepted a quarantined launch. `RELEASE-SMOKE` S01-S12 passed on `sigmamini` against a local 1.1.0 build. Test suite at `2221c56`: 2623 passed, 0 failed. Delete to system Trash with durable Undo Delete works. |
-| Linux | `Fotella-1.1.0-linux-x86_64.AppImage` (no `.deb` in 1.1.0). Unsigned, glibc 2.35 floor, automatic `tiny-skia` CPU fallback on software Vulkan adapters. Test suite at `fd32dde`: 2611 passed on CachyOS; 6 GPU tests fail in parallel and pass with `--test-threads=1`. Release smoke was not run on the 1.1.0 AppImage. Delete to home Trash with durable Undo Delete works. |
-| Windows | `Fotella-1.1.0-windows-x86_64.msi`. Unsigned, so SmartScreen shows a warning. Per-user install, `AllowSameVersionUpgrades="yes"`, statically linked MSVC C runtime (no `VCRUNTIME140.dll`). Test suite at `2221c56`: 2551 passed, 0 failed on the Windows Server VM. Release smoke was not run on the 1.1.0 MSI. Delete stages a durable Undo Delete copy and sends a copy to the Recycle Bin (implemented; not exercised by the release smoke). |
+| `target/release/fotella FOLDER` | Adds the folder to the library and opens it |
+| `target/release/fotella PHOTO` | Opens the photo's folder with that photo selected |
+| `target/release/fotella` | Opens the folders already in the library, or your Pictures folder |
+| `target/release/fotella --help` | Prints every option |
 
-Hosted CI is defined in `.github/workflows/ci.yml` and runs when triggered manually. The Round 5 LAN runs and
-[docs/decisions/2026-11-01-lan-verification-of-record.md](docs/decisions/2026-11-01-lan-verification-of-record.md) are the
-verification of record.
+## Requirements
 
-## Guarantees
+| System | Requirement |
+|---|---|
+| macOS | macOS 11.0 or later on Apple silicon (arm64). There is no Intel build. |
+| Windows | Windows on x86-64. HEIC needs the two Microsoft Store extensions named above. |
+| Linux | x86-64 with glibc 2.35 or newer (Ubuntu 22.04 or later). |
+| Source build | Rust 1.95 or newer and Bash. Python 3 for the sample library. |
 
-- **Non-destructive editing.** Edits, stars, captions, keywords, hidden state, album membership and capture-date
-  overrides are stored in `.fotella.ini` in the photo's folder. Editing does not rewrite the original file
-  (test: `crates/fotella-app/src/edits.rs:1053`).
-- **File operations are explicit.** The only commands that move or remove an original are the ones you run: Delete
-  (system Trash with durable Undo on macOS and Linux; Recycle Bin copy plus Undo staging on Windows), Cut and Paste (a move),
-  Move to New Folder, Inline/Batch Rename, and Import with its optional erase after a verified copy.
-- **Offline-first.** `crates/fotella-app` and `crates/fotella-ui` link no HTTP or socket clients; E-Mail handoff
-  delegates to the local mail client (`Mail.app` on macOS, `xdg-email` on Linux) or Explorer on Windows. Menu items
-  for cloud drives and web upload are still disabled in 1.0.1. See [SECURITY.md](SECURITY.md).
-- **Untrusted RAW files are contained.** The RAW decoder is a separate process bounded by a timeout and a memory
-  ceiling, so a bad file cannot take the application down.
+## Keyboard shortcuts
+
+On Windows and Linux, use `Ctrl` where this table shows `Cmd`.
+
+| Action | Shortcut |
+|---|---|
+| Import From... (camera or card) | `Cmd+M` |
+| Slideshow | `Cmd+4` |
+| Timeline | `Cmd+5` |
+| New Album | `Cmd+N` |
+| Add File to Library | `Cmd+O` |
+| Open in an external editor | `Cmd+Shift+O` |
+| Search | `Cmd+F` |
+| Folder rail: Tree View / Flat List | `Cmd+Shift+T` / `Cmd+Shift+L` |
+| Edit View | `Enter` |
+| Rename | `F2` |
+| Locate on Disk | `Cmd+Enter` |
+| Delete from Disk | `Delete` |
+| Undo / Redo | `Cmd+Z` / `Cmd+Shift+Z` or `Cmd+Y` |
+| Cut / Copy / Paste photos | `Cmd+X` / `Cmd+C` / `Cmd+V` |
+| Select All / Invert Selection | `Cmd+A` / `Cmd+I` |
+| Mark to Strip Metadata | `M` |
+| Flip Horizontal / Flip Vertical | `Cmd+Shift+H` / `Cmd+Shift+V` |
+| Print | `Cmd+P` |
+| E-Mail | `Cmd+E` |
+| Performance settings | `Cmd+,` |
+| Close Photo | `Cmd+W` |
+| Quit | `Cmd+Q` |
+
+## Known limits
+
+- **No video.** Video, MOV files and Live Photo motion do not play in 1.1.0. The video controls and the Movie command
+  are disabled.
+- **People, Places and cloud drives are not available.** The People and Places entries are drawn disabled ("No face
+  recognition yet", "No places yet"). There is no cloud drive or cloud sync view.
+- **No HEIC on Linux.** HEIC and HEIF decode only on macOS and Windows in 1.1.0.
+- **The Windows installer is not signed.** SmartScreen warns on first run. The Linux AppImage is not signed either.
+  The update feed is signed on every system, and Fotella checks that signature before it installs anything.
+- **Windows and Linux 1.1.0 builds were not hand-tested on hardware.** The release smoke test was not run on the
+  1.1.0 MSI or AppImage. The macOS build has the most testing.
+- **Auto Color can leave a cast.** On some near-neutral subjects, for example shaded snow or paper under mixed light,
+  Auto Color can leave a visible colour cast. It was not checked against a calibrated grey card.
+- **Preview runs on the CPU.** The GPU option in Settings is disabled in this build, and display output uses an sRGB
+  fallback rather than your monitor's profile.
+- **Printing** was verified with PDF output and virtual print queues, not with physical printers.
+- **Large RAW files need memory.** RAW decode reserves a fixed amount of memory per format, so on a machine with
+  little free memory Fotella can refuse a RAW file that would fit.
+
+## FAQ
+
+**Will Fotella change my original photos?**
+Editing does not rewrite the original file. The commands that move, rename or remove an original are ones you run on
+purpose: Delete, Rename, Batch Rename, Move to New Folder, Cut and Paste, and Import with its optional erase after a
+verified copy.
+
+**What does Fotella write into my folders?**
+A small `.fotella-root` marker in each folder you add, a `.fotella.ini` sidecar when you edit, star, caption, tag or
+hide a photo, and a `fotella-exports` folder when you export. The index, thumbnails and album titles live in your user
+cache folder, and settings live in your user config folder. See
+[Files Fotella Writes](docs/wiki/Files-Fotella-Writes.md).
+
+**Does Fotella send anything over the network?**
+Only the update check. It fetches the signed `latest.json` feed from this project's GitHub releases once a day at
+launch, and when you choose Check for Updates. Switch the launch check off in Settings with "Check for updates on
+launch". Online album and upload commands are drawn disabled with the reason "fotella has no web services".
+
+**How do updates work?**
+From 1.1.0 on, Fotella downloads the new version, checks its minisign signature against a public key built into the
+app, and installs it. If this install cannot update itself, Fotella shows a notice with a link to the release page.
+
+**Is it a Lightroom replacement?**
+No. It does not aim to be one.
+
+**Where do I report a security problem?**
+Privately, as [SECURITY.md](SECURITY.md) describes. Do not open a public issue.
 
 ## Documentation
 
-- [Wiki pages](docs/wiki/Home.md): getting started, using each feature, command line, files Fotella writes,
-  architecture and roadmap. See [docs/wiki-publishing.md](docs/wiki-publishing.md) for how they reach the GitHub Wiki.
-- [docs/features.md](docs/features.md): the claim ledger, with source and test for every statement.
-- [docs/](docs/): design plan, contracts, build reports, reviews and [TODO.md](docs/TODO.md).
-- `book/`: technical documentation as an mdBook (`mdbook serve book`). Its status page is older than this one.
-- [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+- [Wiki home](docs/wiki/Home.md): [Getting Started](docs/wiki/Getting-Started.md),
+  [Library and Albums](docs/wiki/Library-and-Albums.md), [Importing Photos](docs/wiki/Importing-Photos.md),
+  [Editing](docs/wiki/Editing.md), [Export and Metadata](docs/wiki/Export-and-Metadata.md),
+  [Print and Collage](docs/wiki/Print-and-Collage.md), [Command Line](docs/wiki/Command-Line.md),
+  [Architecture](docs/wiki/Architecture.md) and [Roadmap](docs/wiki/Roadmap.md).
+- [docs/features.md](docs/features.md): the feature ledger, with a source file or test for each statement.
+- [docs/theme-customisation.md](docs/theme-customisation.md): your own colours with `theme.toml`.
+- [docs/releases/1.0-release-ledger.md](docs/releases/1.0-release-ledger.md): build and verification records.
+- `book/`: technical documentation as an mdBook (`mdbook serve book`).
+
+## Contributing
+
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. Build with
+`scripts/build-app.sh` so the RAW worker is in place, and use the sample library above for screenshots and bug
+reports, never personal photos.
 
 ## Licence
 
-The workspace is licensed MIT OR Apache-2.0, as declared in `Cargo.toml`. The texts are in
-[LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE). Third-party notices are in
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md); the licence gates are in [docs/licence-gates.md](docs/licence-gates.md).
+Fotella is licensed under either of
 
-The RAW decoder engine, rawler, is LGPL-2.1. It is linked only into the separate `fotella-raw-worker` executable,
-behind the off-by-default `rawler` feature of `fotella-image`; the `fotella` executable does not link it.
+- MIT licence ([LICENSE-MIT](LICENSE-MIT))
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+
+at your option.
+
+The RAW decoder engine, rawler `0.8.0`, is licensed LGPL-2.1. It is linked only into the separate
+`fotella-raw-worker` program, behind the off-by-default `rawler` feature of `fotella-image`. The `fotella` app itself
+does not link it. Third-party notices are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), and the licence
+checks are in [docs/licence-gates.md](docs/licence-gates.md).
+
+## Credits
+
+- The interface is built with [iced](https://github.com/iced-rs/iced).
+- RAW decoding uses rawler, run in its own process.
+- The catalogue uses SQLite through [rusqlite](https://github.com/rusqlite/rusqlite), and folder watching uses
+  [notify](https://github.com/notify-rs/notify).
+- Embedded fonts: Liberation 2.1.5. Full attributions are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+**Sample photos.** Every image in this README and in `assets/screenshots/` comes from
+`scripts/make-sample-photos.py`. Every pixel is generated by the script, with no photographs, downloads, faces or
+text. The images are distributed under the repository licence (MIT OR Apache-2.0), as `PROVENANCE.txt` records. See
+[assets/screenshots/README.md](assets/screenshots/README.md) for how each screenshot was made.
