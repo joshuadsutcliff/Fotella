@@ -756,7 +756,7 @@ fn main() -> Result<()> {
     arm_exit_summary(edits.clone(), loader.clone());
     gallery::run(gallery::Config {
         // The gallery appends the live library count to this.
-        title: format!("fotella: {}", root.display()),
+        title: format!("Fotella: {}", root.display()),
         entries,
         folders,
         loader: loader.clone(),

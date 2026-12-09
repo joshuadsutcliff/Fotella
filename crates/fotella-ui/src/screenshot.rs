@@ -27,6 +27,37 @@ pub const PERMISSION_MESSAGE: &str = "Fotella needs Screen Recording permission.
 /// Whether this build can take screenshots.
 pub const SUPPORTED: bool = cfg!(target_os = "macos");
 
+/// Format a stored hotkey string for display in menus and dialogs, using macOS
+/// glyphs (`⌘`, `⌥`, `⌃`, `⇧`) on macOS while keeping canonical storage unchanged.
+pub fn display_hotkey(hotkey: &str) -> String {
+    if !cfg!(target_os = "macos") {
+        return hotkey.to_owned();
+    }
+    let parts: Vec<&str> = hotkey.split('+').map(str::trim).collect();
+    if parts.len() <= 1 {
+        return hotkey.to_owned();
+    }
+    let mut out = String::new();
+    for (i, part) in parts.iter().enumerate() {
+        let last = i + 1 == parts.len();
+        if last {
+            out.push_str(part);
+        } else {
+            match part.to_ascii_lowercase().as_str() {
+                "cmd" | "command" | "super" | "meta" => out.push('\u{2318}'),
+                "option" | "opt" | "alt" => out.push('\u{2325}'),
+                "ctrl" | "control" => out.push('\u{2303}'),
+                "shift" => out.push('\u{21e7}'),
+                _ => {
+                    out.push_str(part);
+                    out.push('+');
+                }
+            }
+        }
+    }
+    out
+}
+
 /// What the screenshot controls and the hotkey ask the gallery to do.
 #[derive(Debug, Clone)]
 pub enum ScreenshotMsg {
@@ -294,7 +325,7 @@ impl ScreenshotState {
     pub fn menu_shortcut(&self) -> Option<String> {
         self.settings
             .hotkey_enabled
-            .then(|| self.settings.hotkey.clone())
+            .then(|| display_hotkey(&self.settings.hotkey))
     }
 
     /// The Take Screenshot row of the Keyboard Shortcuts window: its group,
@@ -305,7 +336,7 @@ impl ScreenshotState {
         let keys = if !SUPPORTED {
             "Not available".to_owned()
         } else if self.settings.hotkey_enabled {
-            self.settings.hotkey.clone()
+            display_hotkey(&self.settings.hotkey)
         } else {
             "Off".to_owned()
         };
@@ -321,7 +352,7 @@ impl ScreenshotState {
             None if !self.settings.hotkey_enabled => ("The hotkey is off.".to_owned(), false),
             None if !self.live => (HELP.to_owned(), false),
             None => (
-                format!("{} is registered. {HELP}", self.settings.hotkey),
+                format!("{} is registered. {HELP}", display_hotkey(&self.settings.hotkey)),
                 false,
             ),
         }
@@ -879,7 +910,14 @@ mod tests {
             ]
         );
         assert_eq!(state.settings.hotkey, "Ctrl+Shift+9");
-        assert_eq!(state.menu_shortcut().as_deref(), Some("Ctrl+Shift+9"));
+        assert_eq!(
+            state.menu_shortcut().as_deref(),
+            Some(if cfg!(target_os = "macos") {
+                "\u{2303}\u{21e7}9"
+            } else {
+                "Ctrl+Shift+9"
+            })
+        );
     }
 
     #[test]
@@ -967,8 +1005,9 @@ mod tests {
         let (state, _) = booted(true);
         let (line, bad) = state.hotkey_status();
         assert!(!bad);
+        let expected = format!("{} is registered.", display_hotkey("Cmd+Option+Shift+S"));
         assert!(
-            line.starts_with("Cmd+Option+Shift+S is registered."),
+            line.starts_with(&expected),
             "{line}"
         );
     }

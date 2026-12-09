@@ -160,8 +160,6 @@ const SEARCH_ID: &str = "gallery-search";
 /// Why the library's Undo and Redo are off with several photos selected:
 /// each photo keeps its own history.
 const ONE_AT_A_TIME: &str = "Undo and Redo act on one photo at a time; select just one";
-/// Why rotating is off with several photos selected.
-const ROTATE_ONE: &str = "Rotating several photos at once is not built yet; select just one";
 const CELL_MIN: f32 = 64.0;
 const CELL_MAX: f32 = 256.0;
 const CELL_DEFAULT: f32 = 160.0;
@@ -333,7 +331,7 @@ const PIXELATE_TILE_FRACTION: f32 = 0.02;
 /// `edit::EFFECT_KEYS`) and widen the range of the tab it belongs to; the
 /// ranges must tile `0..EFFECTS.len()` in order, which a test holds.
 const EFFECT_TABS: [(&str, std::ops::Range<usize>); 3] =
-    [("Tabs 1-3", 0..12), ("Tab 4", 12..24), ("Tab 5", 24..36)];
+    [("Classic", 0..12), ("Artistic", 12..24), ("Stylize", 24..36)];
 
 /// The tab of [`EFFECT_TABS`] that shows tile `e`.
 fn effect_tab_of(e: usize) -> usize {
@@ -832,6 +830,74 @@ pub struct Performance {
     pub load_error: Option<String>,
 }
 
+/// Category tabs in the Settings panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SettingsTab {
+    #[default]
+    General,
+    Library,
+    ScreenshotsOutput,
+    Advanced,
+}
+
+impl SettingsTab {
+    const ALL: [SettingsTab; 4] = [
+        SettingsTab::General,
+        SettingsTab::Library,
+        SettingsTab::ScreenshotsOutput,
+        SettingsTab::Advanced,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            SettingsTab::General => "General & Appearance",
+            SettingsTab::Library => "Library & Import",
+            SettingsTab::ScreenshotsOutput => "Screenshots & Output",
+            SettingsTab::Advanced => "Advanced",
+        }
+    }
+
+    fn first_row(self) -> PanelRow {
+        match self {
+            SettingsTab::General => PanelRow::Labels,
+            SettingsTab::Library => PanelRow::DetectDuplicates,
+            SettingsTab::ScreenshotsOutput => PanelRow::SlideshowLoop,
+            SettingsTab::Advanced => PanelRow::Backend,
+        }
+    }
+}
+
+/// How photos within each folder are ordered in the library grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum PhotoSort {
+    #[default]
+    CaptureDate,
+    FileName,
+    FileSize,
+}
+
+impl PhotoSort {
+    pub(crate) const ALL: [PhotoSort; 3] = [
+        PhotoSort::CaptureDate,
+        PhotoSort::FileName,
+        PhotoSort::FileSize,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            PhotoSort::CaptureDate => "Capture Date",
+            PhotoSort::FileName => "File Name",
+            PhotoSort::FileSize => "File Size",
+        }
+    }
+}
+
+impl std::fmt::Display for PhotoSort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
 /// The settings panel's rows, top to bottom, which the keyboard moves through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PanelRow {
@@ -843,7 +909,6 @@ enum PanelRow {
     Budget,
     Workers,
     EmailSize,
-    EmailPrompt,
     SlideshowLoop,
     /// Options > File Types: one checkbox per optional type.
     FileType(fotella_core::FileKind),
@@ -852,7 +917,18 @@ enum PanelRow {
 }
 
 impl PanelRow {
-    const ALL: [PanelRow; 21] = [
+    fn tab(self) -> SettingsTab {
+        match self {
+            PanelRow::Labels | PanelRow::Captions | PanelRow::Theme | PanelRow::Motion => {
+                SettingsTab::General
+            }
+            PanelRow::DetectDuplicates | PanelRow::FileType(_) => SettingsTab::Library,
+            PanelRow::EmailSize | PanelRow::SlideshowLoop => SettingsTab::ScreenshotsOutput,
+            PanelRow::Backend | PanelRow::Budget | PanelRow::Workers => SettingsTab::Advanced,
+        }
+    }
+
+    const ALL: [PanelRow; 20] = [
         PanelRow::Labels,
         PanelRow::Captions,
         PanelRow::Theme,
@@ -861,7 +937,6 @@ impl PanelRow {
         PanelRow::Budget,
         PanelRow::Workers,
         PanelRow::EmailSize,
-        PanelRow::EmailPrompt,
         PanelRow::SlideshowLoop,
         PanelRow::DetectDuplicates,
         PanelRow::FileType(fotella_core::FileKind::Bmp),
@@ -944,7 +1019,8 @@ fn field_passes_through(key: &Key, modifiers: keyboard::Modifiers) -> bool {
     if !modifiers.command() || commands::find(key, modifiers).is_none() {
         return false;
     }
-    !matches!(key, Key::Character(c) if FIELD_CHORDS.iter().any(|f| c.eq_ignore_ascii_case(f)))
+    !matches!(key, Key::Named(Named::Backspace | Named::Delete))
+        && !matches!(key, Key::Character(c) if FIELD_CHORDS.iter().any(|f| c.eq_ignore_ascii_case(f)))
 }
 
 /// The keyboard events the gallery hears. Every event no widget took, as
@@ -959,6 +1035,10 @@ fn key_message(event: Event, status: event::Status, _window: window::Id) -> Opti
         event::Status::Ignored => Some(Message::Key(k)),
         event::Status::Captured => match &k {
             keyboard::Event::ModifiersChanged(_) => Some(Message::Key(k)),
+            keyboard::Event::KeyReleased {
+                key: Key::Character(c),
+                ..
+            } if c.as_str() == "\\" => Some(Message::Key(k)),
             keyboard::Event::KeyPressed { key, modifiers, .. }
                 if field_passes_through(key, *modifiers) =>
             {
@@ -3450,6 +3530,26 @@ pub(super) enum GradField {
     Split,
 }
 
+/// Which effect shape slider's Reset button was pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ShapeReset {
+    Focal(FocalField),
+    Soft(FocalField),
+    GlowRadius,
+    Grad(GradField),
+}
+
+/// How long an export completion toast stays visible before auto-dismissing.
+const TOAST_LIFETIME: Duration = Duration::from_secs(12);
+
+/// An export completion toast with an optional path to reveal in Finder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ExportToast {
+    pub message: String,
+    pub reveal: Option<PathBuf>,
+    pub shown_at: Instant,
+}
+
 #[derive(Debug, Clone)]
 enum Message {
     /// The screenshot hotkey, capture and settings (`screenshot_ui.rs`).
@@ -3539,6 +3639,12 @@ enum Message {
     Commit,
     /// A slider's reset: set its op back to neutral, as one edit.
     Reset(OpKind),
+    /// Reset one effect shape slider to its default.
+    ResetShape(ShapeReset),
+    /// Reset one Text panel slider to its default.
+    ResetTextField(TextField),
+    /// Reset one Retouch panel slider to its default.
+    ResetRetouchField(RetouchField),
     /// An effect tile was pressed, by index into [`EFFECTS`].
     Effect(usize),
     /// An Effects tab was chosen, by index into [`EFFECT_TABS`].
@@ -3670,6 +3776,8 @@ enum Message {
     PrintContactSheetOpen,
     PrintClose,
     PrintField(PrintField),
+    PrintChoosePath,
+    PrintPathPicked(Option<PathBuf>),
     /// Discovery answered for the modal with this serial.
     PrintDiscovered(u64, SpoolAvailability),
     PrintSavePdf,
@@ -3678,6 +3786,8 @@ enum Message {
     CollageOpen,
     CollageClose,
     CollageField(CollageField),
+    CollageChoosePath,
+    CollagePathPicked(Option<PathBuf>),
     CollageExport,
     /// The enqueue running off the UI thread has an answer.
     OutputEnqueueDone,
@@ -3719,10 +3829,20 @@ enum Message {
     Search(String),
     /// Select a folder in the left panel, or every folder.
     PickFolder(Option<usize>),
+    /// Jump from the Inspector drawer to filter/select a folder in the library.
+    JumpToFolder(usize),
+    /// Change how displayed photos are sorted within each folder.
+    PhotoSort(PhotoSort),
     /// Clear the search: show every photo.
     ShowAll,
     /// Select an album under the rail's Albums header, or none.
     PickAlbum(Option<String>),
+    /// Open the Add to Album picker modal for selected/held photos.
+    OpenAlbumPicker,
+    /// Close the Add to Album picker modal.
+    CloseAlbumPicker,
+    /// Add the picker's target photos to the chosen album token.
+    AddToAlbumPick(String),
     /// Open the New Album dialog.
     NewAlbum,
     /// Open the Album Title and Description dialog on the selected album.
@@ -3757,7 +3877,13 @@ enum Message {
     ResizeTo(f32),
     ResizeEnd,
     Hold,
+    /// Toggle hold state for the open photo or selected photos.
+    ToggleHold,
     ClearTray,
+    /// Click a tray thumbnail to focus/jump to that photo.
+    SelectTrayPhoto(usize),
+    /// Click `x` on a held thumbnail to un-hold that single photo.
+    Unhold(usize),
     ExportTray,
     Rotate(RotateDir),
     /// Mirror the open photo (Edit > Flip Horizontal / Flip Vertical).
@@ -3840,8 +3966,6 @@ enum Message {
     EmailDone(Result<(usize, Option<u32>, desk::MailHandoff), String>),
     /// The settings panel's E-mail size: a long edge, 0 for Original.
     EmailSize(u32),
-    /// The settings panel's E-mail "Do not ask again".
-    EmailNoPrompt(bool),
     /// Create > Set as Desktop for the photo at this index.
     SetDesktop(usize),
     /// Set as Desktop finished: the rendered file, or why it failed.
@@ -3873,6 +3997,12 @@ enum Message {
     QuarantineRemove(PathBuf),
     /// Move the panel's keyboard focus to this row.
     PanelFocus(PanelRow),
+    /// Switch the Settings modal's left-rail category tab.
+    SettingsTab(SettingsTab),
+    /// Toggle the Diagnostics disclosure inside Settings > Advanced.
+    ToggleDiagnostics,
+    /// Clear all active filters (star, duplicates, date range, small, tree, search, album).
+    ClearFilters,
     /// A performance setting changed in the panel: apply it and save it.
     Perf(PerfSet),
     /// A scripted screenshot came back.
@@ -3883,6 +4013,10 @@ enum Message {
     Moved(iced::Point),
     /// Help > Show the Error Log.
     ErrorLog,
+    /// Reveal the completed export's file or folder in Finder.
+    ToastReveal,
+    /// Dismiss the active export completion toast.
+    ToastDismiss,
 }
 
 struct Gallery {
@@ -3985,6 +4119,8 @@ struct Gallery {
     found: Option<std::collections::HashSet<PathBuf>>,
     /// The New Album or Album Title and Description dialog, while open.
     album_dialog: Option<albums::AlbumDialog>,
+    /// The Add to Album picker modal, holding the target entry indices.
+    album_picker: Option<Vec<usize>>,
     /// The rename field, while open (WI-22).
     rename: Option<rename::RenameField>,
     /// The Move to New Folder dialog, while open.
@@ -4134,6 +4270,12 @@ struct Gallery {
     perf_default: PerformanceSettings,
     /// The settings panel's focused row, while the panel is open.
     panel: Option<PanelRow>,
+    /// The Settings panel's active category tab.
+    settings_tab: SettingsTab,
+    /// Whether the Diagnostics paths disclosure in Settings > Advanced is expanded.
+    diagnostics_open: bool,
+    /// Active photo sort order within each folder.
+    photo_sort: PhotoSort,
     /// Quarantined index files past retention, read when Settings opens.
     quarantine: Vec<QuarantinedIndexFile>,
     /// The outcome of the last removal, or why it was refused.
@@ -4181,6 +4323,12 @@ struct Gallery {
     /// The in-app update check and its dialog; its state file sits beside
     /// the settings file.
     updates: crate::update::UpdateController,
+    /// Active export completion toast with optional reveal path.
+    toast: Option<ExportToast>,
+    /// Output jobs queued in this session (eligible for completion toasts).
+    session_output_jobs: std::collections::HashSet<OutputJobId>,
+    /// Output jobs whose completion toast was already displayed.
+    toasted_output_jobs: std::collections::HashSet<OutputJobId>,
 }
 
 /// The session a launch restores: none for a scripted or smoke run, which
@@ -4338,6 +4486,7 @@ impl Gallery {
             albums: Vec::new(),
             found: None,
             album_dialog: None,
+            album_picker: None,
             rename: None,
             new_folder: None,
             hidden_folders: None,
@@ -4411,6 +4560,9 @@ impl Gallery {
             perf,
             perf_default: PerformanceSettings::default(),
             panel: None,
+            settings_tab: SettingsTab::default(),
+            diagnostics_open: false,
+            photo_sort: PhotoSort::default(),
             quarantine: Vec::new(),
             quarantine_note: String::new(),
             status: perf_note.clone(),
@@ -4438,6 +4590,9 @@ impl Gallery {
             shots: Default::default(),
             setup: None,
             updates: crate::update::UpdateController::new(None),
+            toast: None,
+            session_output_jobs: std::collections::HashSet::new(),
+            toasted_output_jobs: std::collections::HashSet::new(),
         };
         g.updates = crate::update::UpdateController::new(
             g.config
@@ -5293,7 +5448,6 @@ impl Gallery {
                 let n = sizes.len();
                 Message::EmailSize(sizes[if up { (at + 1) % n } else { (at + n - 1) % n }])
             }
-            PanelRow::EmailPrompt => Message::EmailNoPrompt(!self.email_prefs.do_not_prompt),
             PanelRow::SlideshowLoop => Message::SlideshowLoop(!self.slideshow_prefs.loop_show),
             PanelRow::DetectDuplicates => {
                 Message::DetectDuplicates(!self.import_prefs.detect_duplicates)
@@ -5303,11 +5457,23 @@ impl Gallery {
     }
 
     /// Move the keyboard to row `to` and bring it into view, by its place among
-    /// the rows, since the panel's body scrolls. A mouse press does not scroll:
-    /// the row it hit is already showing.
+    /// the rows of its tab, since the active tab's body scrolls. A mouse press
+    /// does not scroll: the row it hit is already showing.
     fn panel_step(&mut self, to: usize) -> Task<Message> {
-        let focus = self.update(Message::PanelFocus(PanelRow::ALL[to]));
-        let y = to as f32 / (PanelRow::ALL.len() - 1) as f32;
+        let row = PanelRow::ALL[to];
+        let tab = row.tab();
+        let tab_rows: Vec<PanelRow> = PanelRow::ALL
+            .iter()
+            .copied()
+            .filter(|r| r.tab() == tab)
+            .collect();
+        let tab_pos = tab_rows.iter().position(|&r| r == row).unwrap_or(0);
+        let y = if tab_rows.len() <= 1 {
+            0.0
+        } else {
+            tab_pos as f32 / (tab_rows.len() - 1) as f32
+        };
+        let focus = self.update(Message::PanelFocus(row));
         Task::batch([
             focus,
             operation::snap_to(PANEL_SCROLL_ID, RelativeOffset { x: 0.0, y }),
@@ -5343,9 +5509,6 @@ impl Gallery {
                 PanelRow::EmailSize => {
                     Some(Message::EmailSize(fotella_core::EmailPrefs::default().size))
                 }
-                PanelRow::EmailPrompt => Some(Message::EmailNoPrompt(
-                    fotella_core::EmailPrefs::default().do_not_prompt,
-                )),
                 PanelRow::SlideshowLoop => Some(Message::SlideshowLoop(
                     fotella_core::SlideshowPrefs::default().loop_show,
                 )),
@@ -5469,7 +5632,7 @@ impl Gallery {
     }
 
     /// The library's count as the user reads it: the untrashed photos, or,
-    /// with a search narrowing the grid, `n of total` as a folder header
+    /// with a filter narrowing the grid, `n of total` as a folder header
     /// states it. The title and the unselected status line both read this.
     fn library_count_line(&self) -> String {
         let total = self.library_count(0..self.config.entries.len());
@@ -5481,10 +5644,86 @@ impl Gallery {
         !self.search.trim().is_empty()
     }
 
-    /// A shown count against its total: `n of total photos` whenever a
-    /// search is active, full match included; plain `N photos` otherwise.
-    fn count_of(&self, n: usize, total: usize) -> String {
+    /// Whether any filter predicate is active on the grid.
+    pub(super) fn any_filter_active(&self) -> bool {
+        self.searching()
+            || self.album.is_some()
+            || self.meta_filter.starred_only
+            || self.dupes_only
+            || self.date.filter.is_some()
+            || !self.show_small
+            || (self.tree.on && self.tree.node.is_some())
+    }
+
+    /// Active filter chips shown above the grid: `(label, clear_message, tooltip)`.
+    pub(super) fn active_filter_chips(&self) -> Vec<(String, Message, String)> {
+        let mut chips = Vec::new();
+        if self.meta_filter.starred_only {
+            chips.push((
+                "Starred".to_owned(),
+                Message::StarredOnly(false),
+                "Clear starred filter".to_owned(),
+            ));
+        }
+        if self.dupes_only {
+            chips.push((
+                "Duplicates".to_owned(),
+                Message::DuplicatesOnly(false),
+                "Clear duplicates filter".to_owned(),
+            ));
+        }
+        if let Some(f) = self.date.filter {
+            chips.push((
+                format!("Date Range: {}", f.label()),
+                Message::Date(DateMsg::Reset),
+                self.date_banner()
+                    .unwrap_or_else(|| "Clear date range filter".to_owned()),
+            ));
+        }
+        if let Some(token) = &self.album {
+            chips.push((
+                format!("Album: {}", self.album_title(token)),
+                Message::PickAlbum(None),
+                "Clear album filter".to_owned(),
+            ));
+        }
+        if self.tree.on {
+            if let Some(node) = &self.tree.node {
+                let name = node
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| node.display().to_string());
+                chips.push((
+                    format!("Folder: {name}"),
+                    Message::Tree(TreeMsg::Clear),
+                    format!("Clear folder filter ({})", node.display()),
+                ));
+            }
+        }
+        if !self.show_small {
+            chips.push((
+                "Hide Small".to_owned(),
+                Message::SmallPictures(true),
+                "Show small pictures again".to_owned(),
+            ));
+        }
         if self.searching() {
+            chips.push((
+                format!("Search: \"{}\"", self.search.trim()),
+                Message::Search(String::new()),
+                self.search_banner()
+                    .unwrap_or_else(|| "Clear search query".to_owned()),
+            ));
+        }
+        chips
+    }
+
+    /// A shown count against its total: `n of total photos` whenever any
+    /// filter is active (or hidden photos reduce the shown count), plain
+    /// `N photos` otherwise.
+    fn count_of(&self, n: usize, total: usize) -> String {
+        if self.any_filter_active() || n < total {
             format!("{n} of {}", photos(total))
         } else {
             photos(n)
@@ -5943,6 +6182,13 @@ impl Gallery {
                     v.pump();
                 }
                 self.measure_pump();
+                if self
+                    .toast
+                    .as_ref()
+                    .is_some_and(|t| t.shown_at.elapsed() >= TOAST_LIFETIME)
+                {
+                    self.toast = None;
+                }
                 let output = if self.output_polling()
                     && self.output_poll_at.elapsed() >= OUTPUT_POLL_EVERY
                 {
@@ -6002,6 +6248,7 @@ impl Gallery {
                 key,
                 modifiers,
                 physical_key,
+                repeat,
                 ..
             }) => {
                 // A hotkey field that is recording takes the key first.
@@ -6080,10 +6327,9 @@ impl Gallery {
                         self.album_dialog = None;
                     }
                     Task::none()
-                } else if self.props.is_some() && self.menu.is_none() {
-                    // The Properties panel is modal: Escape closes it.
+                } else if self.album_picker.is_some() && self.menu.is_none() {
                     if key == Key::Named(Named::Escape) {
-                        self.close_properties();
+                        self.album_picker = None;
                     }
                     Task::none()
                 } else if self.shortcuts && self.menu.is_none() {
@@ -6092,18 +6338,57 @@ impl Gallery {
                         self.shortcuts = false;
                     }
                     Task::none()
+                } else if !quit
+                    && ((self.batch_rename.is_some()
+                        || self.export_dialog.is_some()
+                        || self.html_dialog.is_some()
+                        || self.poster_dialog.is_some()
+                        || self.album_delete.is_some()
+                        || self.batch_edit.ask)
+                        || (self.unsaved_open()
+                            && self.menu.is_none()
+                            && matches!(
+                                key,
+                                Key::Named(Named::Enter | Named::Delete | Named::Backspace)
+                            )))
+                {
+                    self.on_key(&key)
                 } else {
+                    if matches!(key, Key::Character(ref c) if c.as_str() == "\\")
+                        && !repeat
+                        && !modifiers.command()
+                        && !modifiers.alt()
+                        && !modifiers.control()
+                        && self.lightbox.is_some()
+                        && self.menu.is_none()
+                        && !self.modal_open()
+                    {
+                        return self.hold_before(true);
+                    }
                     match hit {
-                        Some(c) if !c.screen => run(self, c.id),
+                        Some(c)
+                            if !c.screen
+                                && (modifiers.command()
+                                    || (self.menu.is_none() && !self.modal_open())) =>
+                        {
+                            run(self, c.id)
+                        }
                         _ => self.on_key(&key),
                     }
                 }
+            }
+            Message::Key(keyboard::Event::KeyReleased { key, .. }) => {
+                if matches!(key, Key::Character(ref c) if c.as_str() == "\\")
+                    && self.lightbox.as_ref().is_some_and(|lb| lb.hold)
+                {
+                    return self.hold_before(false);
+                }
+                Task::none()
             }
             Message::Key(keyboard::Event::ModifiersChanged(m)) => {
                 self.modifiers = m;
                 Task::none()
             }
-            Message::Key(_) => Task::none(),
             Message::Close => self.close(),
             Message::Slide(kind, v) => {
                 if self.lightbox.as_ref().is_none_or(|lb| !lb.editable()) {
@@ -6303,6 +6588,9 @@ impl Gallery {
                     None => Task::none(),
                 }
             }
+            Message::ResetShape(which) => self.reset_shape(which),
+            Message::ResetTextField(field) => self.reset_text_field(field),
+            Message::ResetRetouchField(field) => self.reset_retouch_field(field),
             Message::EffectTab(t) => {
                 if let Some(lb) = self.lightbox.as_mut().filter(|_| t < EFFECT_TABS.len()) {
                     lb.effect_tab = t;
@@ -6817,6 +7105,12 @@ impl Gallery {
                 };
                 lb.exporting = false;
                 let raw = is_raw_photo(&self.config.entries[lb.index].path);
+                let toast = r.as_ref().ok().map(|f| {
+                    (
+                        format!("Exported {}", file_name(&f.path)),
+                        Some(f.path.clone()),
+                    )
+                });
                 lb.status = match r {
                     Ok(f) => format!(
                         "Exported to {}{}{}",
@@ -6828,6 +7122,9 @@ impl Gallery {
                 };
                 if self.script.is_some() {
                     println!("EDIT export status={:?}", lb.status);
+                }
+                if let Some((msg, path)) = toast {
+                    self.show_toast(msg, path);
                 }
                 self.script_idle()
             }
@@ -6871,6 +7168,25 @@ impl Gallery {
                 }
                 Task::none()
             }
+            Message::PrintChoosePath => {
+                let current = self
+                    .print
+                    .as_ref()
+                    .map(|d| PathBuf::from(d.form.save_path.trim()))
+                    .filter(|p| !p.as_os_str().is_empty());
+                Task::perform(
+                    setup_wizard::pick_save_pdf("Save Print as PDF", current, "fotella-print.pdf"),
+                    Message::PrintPathPicked,
+                )
+            }
+            Message::PrintPathPicked(Some(p)) => {
+                if let Some(d) = self.print.as_mut() {
+                    d.form.save_path = p.display().to_string();
+                    d.notice.clear();
+                }
+                Task::none()
+            }
+            Message::PrintPathPicked(None) => Task::none(),
             Message::PrintDiscovered(serial, availability) => {
                 if let Some(d) = self.print.as_mut().filter(|d| d.serial == serial) {
                     d.found(availability);
@@ -6896,6 +7212,27 @@ impl Gallery {
                 }
                 Task::none()
             }
+            Message::CollageChoosePath => {
+                let current = self
+                    .collage
+                    .as_ref()
+                    .map(|d| PathBuf::from(d.form.path.trim()))
+                    .filter(|p| !p.as_os_str().is_empty());
+                Task::perform(
+                    setup_wizard::pick_save_pdf("Save Collage PDF", current, "fotella-collage.pdf"),
+                    Message::CollagePathPicked,
+                )
+            }
+            Message::CollagePathPicked(Some(p)) => {
+                if let Some(d) = self.collage.as_mut() {
+                    d.form.path = p.display().to_string();
+                    if d.can_export() {
+                        d.notice.clear();
+                    }
+                }
+                Task::none()
+            }
+            Message::CollagePathPicked(None) => Task::none(),
             Message::CollageExport => self.collage_export(),
             Message::OutputEnqueueDone => self.output_enqueue_done(),
             Message::OutputPoll => self.poll_output(),
@@ -6992,8 +7329,16 @@ impl Gallery {
                 Task::none()
             }
             Message::FocusSearch => operation::focus(SEARCH_ID),
-            Message::ToggleStar => self.toggle_star(),
-            Message::ToggleHidden => self.toggle_hidden(),
+            Message::ToggleStar => {
+                let task = self.toggle_star();
+                self.sync_properties();
+                task
+            }
+            Message::ToggleHidden => {
+                let task = self.toggle_hidden();
+                self.sync_properties();
+                task
+            }
             Message::StarredOnly(on) => {
                 self.meta_filter.starred_only = on;
                 self.apply_meta_filter()
@@ -7013,6 +7358,7 @@ impl Gallery {
             }
             Message::CaptionSubmit => {
                 self.save_caption();
+                self.sync_properties();
                 Task::none()
             }
             Message::KeywordInput(t) => {
@@ -7021,10 +7367,12 @@ impl Gallery {
             }
             Message::KeywordAdd => {
                 self.add_keywords();
+                self.sync_properties();
                 Task::none()
             }
             Message::KeywordRemove(k) => {
                 self.remove_keyword(k);
+                self.sync_properties();
                 Task::none()
             }
             Message::Search(q) => {
@@ -7041,6 +7389,35 @@ impl Gallery {
                 self.folder = if f == self.folder { None } else { f };
                 self.scroll_to_folder()
             }
+            Message::JumpToFolder(f) => {
+                if f >= self.folders.len() {
+                    return Task::none();
+                }
+                let keep = self.current();
+                if self.lightbox.is_some() {
+                    let _ = self.close();
+                    if self.lightbox.is_some() {
+                        return Task::none();
+                    }
+                }
+                let path = self.folders[f].path.clone();
+                let task = if self.tree.on {
+                    self.tree_update(TreeMsg::Pick(path))
+                } else {
+                    self.folder = Some(f);
+                    self.scroll_to_folder()
+                };
+                if let Some(idx) = keep.filter(|&i| self.pos_of(i).is_some()) {
+                    self.select(idx);
+                }
+                self.sync_properties();
+                task
+            }
+            Message::PhotoSort(sort) => {
+                self.photo_sort = sort;
+                self.apply_photo_sort(true);
+                Task::none()
+            }
             Message::ShowAll => {
                 // Only a search or an album narrows the grid; the selected
                 // folder stays.
@@ -7048,7 +7425,48 @@ impl Gallery {
                 self.album = None;
                 self.filter_changed()
             }
+            Message::ClearFilters => {
+                let any_primary = self.meta_filter.starred_only
+                    || self.dupes_only
+                    || self.date.filter.is_some()
+                    || !self.show_small
+                    || (self.tree.on && self.tree.node.is_some())
+                    || self.search_active();
+                if !any_primary && !self.meta_filter.show_hidden {
+                    self.meta_filter.show_hidden = true;
+                }
+                self.meta_filter.starred_only = false;
+                self.dupes_only = false;
+                self.date.filter = None;
+                self.show_small = true;
+                self.tree.node = None;
+                self.search.clear();
+                self.album = None;
+                self.found = None;
+                let task = self.apply_meta_filter();
+                self.refilter();
+                task
+            }
             Message::PickAlbum(t) => self.pick_album(t),
+            Message::OpenAlbumPicker => {
+                let targets = self.targets();
+                if targets.is_empty() {
+                    self.set_status("Select or hold a photo first".into());
+                } else {
+                    self.menu = None;
+                    self.album_picker = Some(targets);
+                }
+                Task::none()
+            }
+            Message::CloseAlbumPicker => {
+                self.album_picker = None;
+                Task::none()
+            }
+            Message::AddToAlbumPick(token) => {
+                let targets = self.album_picker.take().unwrap_or_else(|| self.targets());
+                self.apply_album_membership(&token, &targets, true);
+                Task::none()
+            }
             Message::NewAlbum => self.new_album(),
             Message::EditAlbum => self.edit_album(),
             Message::AlbumTitle(t) => {
@@ -7069,6 +7487,7 @@ impl Gallery {
             }
             Message::AlbumCancel => {
                 self.album_dialog = None;
+                self.album_picker = None;
                 Task::none()
             }
             Message::NewFolder(msg) => self.new_folder_msg(msg),
@@ -7113,8 +7532,43 @@ impl Gallery {
                 self.hold();
                 Task::none()
             }
+            Message::ToggleHold => {
+                self.toggle_hold();
+                Task::none()
+            }
             Message::ClearTray => {
                 self.held.clear();
+                Task::none()
+            }
+            Message::SelectTrayPhoto(i) => {
+                if i >= self.config.entries.len() || self.trashed[i] {
+                    return Task::none();
+                }
+                if self.lightbox.is_some() {
+                    return self.open(i);
+                }
+                let Some(p) = self.pos_of(i) else {
+                    self.set_status("That photo is hidden by active filters".into());
+                    return Task::none();
+                };
+                self.select(i);
+                let facts = self.read_facts(i);
+                let scroll = if self.visible.width <= 0.0 {
+                    self.reveal = Some(p);
+                    Task::none()
+                } else {
+                    let y = self.layout().scroll_to_reveal(
+                        self.visible.width,
+                        p,
+                        self.visible.top,
+                        self.visible.height,
+                    );
+                    operation::scroll_to(GRID_ID, AbsoluteOffset { x: 0.0, y })
+                };
+                Task::batch([facts, scroll])
+            }
+            Message::Unhold(i) => {
+                self.held.retain(|&h| h != i);
                 Task::none()
             }
             Message::Rotate(dir) => self.rotate(dir),
@@ -7164,13 +7618,6 @@ impl Gallery {
             Message::EmailSize(size) => {
                 self.remember_email_choices(fotella_core::EmailPrefs {
                     size,
-                    ..self.email_prefs.clone()
-                });
-                Task::none()
-            }
-            Message::EmailNoPrompt(on) => {
-                self.remember_email_choices(fotella_core::EmailPrefs {
-                    do_not_prompt: on,
                     ..self.email_prefs.clone()
                 });
                 Task::none()
@@ -7239,6 +7686,7 @@ impl Gallery {
             Message::Facts(i, f) => {
                 if self.current() == Some(i) {
                     self.facts = Some((i, f));
+                    self.sync_properties();
                 }
                 Task::none()
             }
@@ -7247,6 +7695,7 @@ impl Gallery {
                     (self.selected, self.picked) = (None, None);
                     self.selection.clear();
                     self.anchor = None;
+                    self.sync_properties();
                 }
                 Task::none()
             }
@@ -7305,6 +7754,9 @@ impl Gallery {
                 let scale = window::latest()
                     .and_then(window::scale_factor)
                     .map(Message::ScaleFactor);
+                if let Some(index) = self.lightbox.as_ref().map(|lb| lb.index) {
+                    self.request_strip(index);
+                }
                 Task::batch([self.view_resized(), scale])
             }
             Message::ScaleFactor(sf) => {
@@ -7377,8 +7829,10 @@ impl Gallery {
             }
             Message::Panel(open) => {
                 self.menu = None;
-                self.panel = open.then_some(self.panel.unwrap_or(PanelRow::Labels));
+                let focus = self.panel.unwrap_or(PanelRow::Labels);
+                self.panel = open.then_some(focus);
                 if open {
+                    self.settings_tab = focus.tab();
                     self.quarantine_note.clear();
                     self.refresh_quarantine();
                 }
@@ -7387,6 +7841,18 @@ impl Gallery {
             Message::PanelAt(row) => {
                 let _ = self.update(Message::Panel(true));
                 self.panel = Some(row);
+                self.settings_tab = row.tab();
+                Task::none()
+            }
+            Message::SettingsTab(tab) => {
+                self.settings_tab = tab;
+                if self.panel.is_some_and(|r| r.tab() != tab) {
+                    self.panel = Some(tab.first_row());
+                }
+                operation::snap_to(PANEL_SCROLL_ID, RelativeOffset { x: 0.0, y: 0.0 })
+            }
+            Message::ToggleDiagnostics => {
+                self.diagnostics_open = !self.diagnostics_open;
                 Task::none()
             }
             Message::QuarantineRemove(path) => {
@@ -7407,6 +7873,7 @@ impl Gallery {
             Message::PanelFocus(row) => {
                 if self.panel.is_some() {
                     self.panel = Some(row);
+                    self.settings_tab = row.tab();
                 }
                 Task::none()
             }
@@ -7488,6 +7955,18 @@ impl Gallery {
                     Err(e) => println!("EDIT screenshot path={} failed={e:?}", path.display()),
                 }
                 self.script_idle()
+            }
+            Message::ToastReveal => {
+                if let Some(path) = self.toast.take().and_then(|t| t.reveal) {
+                    let name = path.display().to_string();
+                    let r = self.desk.reveal(std::slice::from_ref(&path));
+                    self.say(launch_note("Revealed", "reveal", &name, r));
+                }
+                Task::none()
+            }
+            Message::ToastDismiss => {
+                self.toast = None;
+                Task::none()
             }
         }
     }
@@ -7585,6 +8064,7 @@ impl Gallery {
             self.learn_turns(i, s);
         }
         self.picked = Some(stack);
+        self.sync_properties();
     }
 
     /// Shift-click on grid position `to`: select every shown photo from the
@@ -7909,6 +8389,257 @@ impl Gallery {
                 self.held.push(i);
             }
         }
+    }
+
+    /// Toggle hold state for the open photo or selected photos. If all target
+    /// photos are already held, unhold them; otherwise hold the missing ones.
+    fn toggle_hold(&mut self) {
+        let targets = self.targets();
+        if targets.is_empty() {
+            return;
+        }
+        let all_held = targets.iter().all(|i| self.held.contains(i));
+        if all_held {
+            self.held.retain(|i| !targets.contains(i));
+        } else {
+            for i in targets {
+                if !self.held.contains(&i) {
+                    self.held.push(i);
+                }
+            }
+        }
+    }
+
+    /// Whether any modal dialog or overlay is currently open, blocking plain
+    /// single-key shortcuts.
+    fn modal_open(&self) -> bool {
+        let update_open = !matches!(
+            self.updates.phase,
+            crate::update::Phase::Idle | crate::update::Phase::Checking { manual: false }
+        );
+        self.viewer.is_some()
+            || self.slideshow.is_some()
+            || self.timeline.is_some()
+            || self.panel.is_some()
+            || self.output_retry.is_some()
+            || self.print.is_some()
+            || self.collage.is_some()
+            || self.output_panel
+            || self.confirm_trash.is_some()
+            || self.new_folder.is_some()
+            || self.rename.is_some()
+            || self.album_dialog.is_some()
+            || self.album_picker.is_some()
+            || self.shortcuts
+            || self.batch_rename.is_some()
+            || self.export_dialog.is_some()
+            || self.html_dialog.is_some()
+            || self.poster_dialog.is_some()
+            || self.album_delete.is_some()
+            || self.batch_edit.ask
+            || self.folder_manager
+            || self.guided_import
+            || self.picasa_import.is_some()
+            || self.about
+            || self.setup.is_some()
+            || update_open
+    }
+
+    /// Record an export completion toast with an optional path for Finder reveal.
+    pub(super) fn show_toast(&mut self, message: String, reveal: Option<PathBuf>) {
+        self.toast = Some(ExportToast {
+            message,
+            reveal,
+            shown_at: Instant::now(),
+        });
+    }
+
+    /// Which zoom preset (`Fit`, `Fill`, or `1:1`) currently matches the
+    /// Edit viewport, or `None` once the user zooms away with slider or wheel.
+    pub(super) fn active_zoom_preset(&self, lb: &Lightbox) -> Option<ScaleMode> {
+        if (lb.viewport.relative - 1.0).abs() < 0.01 {
+            Some(lb.viewport.mode)
+        } else {
+            None
+        }
+    }
+
+    /// Live zoom readout beside the Edit zoom slider (e.g. `Fit (42%)` or `100%`).
+    pub(super) fn zoom_readout(&self, lb: &Lightbox) -> String {
+        let pct = self.stage_space(lb).map(|space| {
+            let scale_1to1 = space.base_scale(ScaleMode::Pixel1To1);
+            let shown_scale = lb.viewport.layout_in(&space).shown.0 / space.frame.0.max(1.0);
+            if scale_1to1 > 0.0 {
+                ((shown_scale / scale_1to1) * 100.0).round().max(1.0) as u32
+            } else {
+                100
+            }
+        });
+        match self.active_zoom_preset(lb) {
+            Some(ScaleMode::Fit) => match pct {
+                Some(p) => format!("Fit ({p}%)"),
+                None => "Fit".to_owned(),
+            },
+            Some(ScaleMode::Fill) => match pct {
+                Some(p) => format!("Fill ({p}%)"),
+                None => "Fill".to_owned(),
+            },
+            Some(ScaleMode::Pixel1To1) => "100%".to_owned(),
+            None => match pct {
+                Some(p) => format!("{p}%"),
+                None => format!("{}%", (lb.viewport.relative * 100.0).round() as u32),
+            },
+        }
+    }
+
+    /// Reset a single effect shape slider back to its default without altering
+    /// other adjustments. Commits one undo step if the effect is active.
+    fn reset_shape(&mut self, which: ShapeReset) -> Task<Message> {
+        self.commit();
+        match which {
+            ShapeReset::Focal(field) => {
+                if self
+                    .lightbox
+                    .as_ref()
+                    .is_none_or(|lb| !lb.op_editable(OpKind::FocalBw))
+                {
+                    return Task::none();
+                }
+                let Some(lb) = self.lightbox.as_mut() else {
+                    return Task::none();
+                };
+                let [cx, cy] = lb.focal.centre();
+                let [dx, dy] = FocalBw::DEFAULT.centre();
+                let (mut size, mut sharpness, mut cx, mut cy) =
+                    (lb.focal.size(), lb.focal.sharpness(), cx, cy);
+                match field {
+                    FocalField::Size => size = FocalBw::DEFAULT.size(),
+                    FocalField::Sharpness => sharpness = FocalBw::DEFAULT.sharpness(),
+                    FocalField::CentreX => cx = dx,
+                    FocalField::CentreY => cy = dy,
+                }
+                let Ok(shape) = FocalBw::new(0.0, size, sharpness, cx, cy) else {
+                    return Task::none();
+                };
+                lb.focal = shape;
+                let amount = value_of(lb, OpKind::FocalBw);
+                if amount > 0.0 {
+                    lb.drag = op_for(lb, OpKind::FocalBw, amount);
+                    self.commit();
+                    return self.render();
+                }
+                Task::none()
+            }
+            ShapeReset::Soft(field) => {
+                if self
+                    .lightbox
+                    .as_ref()
+                    .is_none_or(|lb| !lb.op_editable(OpKind::SoftFocus))
+                {
+                    return Task::none();
+                }
+                let Some(lb) = self.lightbox.as_mut() else {
+                    return Task::none();
+                };
+                let [cx, cy] = lb.soft.centre();
+                let [dx, dy] = SoftFocus::DEFAULT.centre();
+                let (mut size, mut sharpness, mut cx, mut cy) =
+                    (lb.soft.size(), lb.soft.sharpness(), cx, cy);
+                match field {
+                    FocalField::Size => size = SoftFocus::DEFAULT.size(),
+                    FocalField::Sharpness => sharpness = SoftFocus::DEFAULT.sharpness(),
+                    FocalField::CentreX => cx = dx,
+                    FocalField::CentreY => cy = dy,
+                }
+                let Ok(shape) = SoftFocus::new(0.0, size, sharpness, cx, cy) else {
+                    return Task::none();
+                };
+                lb.soft = shape;
+                let amount = value_of(lb, OpKind::SoftFocus);
+                if amount > 0.0 {
+                    lb.drag = op_for(lb, OpKind::SoftFocus, amount);
+                    self.commit();
+                    return self.render();
+                }
+                Task::none()
+            }
+            ShapeReset::GlowRadius => {
+                if self
+                    .lightbox
+                    .as_ref()
+                    .is_none_or(|lb| !lb.op_editable(OpKind::Glow))
+                {
+                    return Task::none();
+                }
+                let Some(lb) = self.lightbox.as_mut() else {
+                    return Task::none();
+                };
+                let Ok(shape) = Glow::new(0.0, Glow::DEFAULT.radius()) else {
+                    return Task::none();
+                };
+                lb.glow = shape;
+                let intensity = value_of(lb, OpKind::Glow);
+                if intensity > 0.0 {
+                    lb.drag = op_for(lb, OpKind::Glow, intensity);
+                    self.commit();
+                    return self.render();
+                }
+                Task::none()
+            }
+            ShapeReset::Grad(field) => {
+                if self
+                    .lightbox
+                    .as_ref()
+                    .is_none_or(|lb| !lb.op_editable(OpKind::GraduatedTint))
+                {
+                    return Task::none();
+                }
+                let Some(lb) = self.lightbox.as_mut() else {
+                    return Task::none();
+                };
+                let (mut shade, mut feather, mut split) =
+                    (lb.grad.shade(), lb.grad.feather(), lb.grad.split());
+                match field {
+                    GradField::Shade => shade = GraduatedTint::DEFAULT.shade(),
+                    GradField::Feather => feather = GraduatedTint::DEFAULT.feather(),
+                    GradField::Split => split = GraduatedTint::DEFAULT.split(),
+                }
+                let Ok(shape) = GraduatedTint::new(lb.grad_colour, 0.0, shade, feather, split)
+                else {
+                    return Task::none();
+                };
+                lb.grad = shape;
+                let amount = value_of(lb, OpKind::GraduatedTint);
+                if amount > 0.0 {
+                    lb.drag = op_for(lb, OpKind::GraduatedTint, amount);
+                    self.commit();
+                    return self.render();
+                }
+                Task::none()
+            }
+        }
+    }
+
+    /// Reset one Text panel slider back to its default as one undo step.
+    fn reset_text_field(&mut self, field: TextField) -> Task<Message> {
+        self.text_change(true, |t| match field {
+            TextField::Size => t.with_size(TextBox::DEFAULT_SIZE),
+            TextField::Rotation => t.with_rotation(0.0),
+            TextField::Outline => t.with_outline_width(0.06),
+        })
+    }
+
+    /// Reset one Retouch tool slider back to its default.
+    fn reset_retouch_field(&mut self, field: RetouchField) -> Task<Message> {
+        if let Some(lb) = self.lightbox.as_mut() {
+            match field {
+                RetouchField::Radius => lb.retouch_radius = Patch::RADIUS_BOUNDS.identity,
+                RetouchField::Feather => lb.retouch_feather = Patch::FEATHER_BOUNDS.identity,
+                RetouchField::Opacity => lb.retouch_opacity = Patch::OPACITY_BOUNDS.identity,
+            }
+            lb.retouch_preview = None;
+        }
+        self.retouch_hover()
     }
 
     /// The tray: held photos, then the selected photos not held.
@@ -9721,13 +10452,22 @@ impl Gallery {
         } else {
             format!("{stripped}, {unconfirmed} written but with the folder write not confirmed")
         };
+        let ok_count = results.len() - failed.len();
+        if let Some(first_out) = results.iter().find_map(|r| r.outcome.as_ref().ok().cloned()) {
+            let msg = if ok_count == 1 {
+                format!("Exported {}", file_name(&first_out))
+            } else {
+                format!("Exported {}", photos(ok_count))
+            };
+            self.show_toast(msg, Some(first_out));
+        }
         self.album_status = format!(
             "{}: {} exported{into}{stripped}, {} failed{}{}",
             match batch {
                 Batch::Album => "Album",
                 Batch::Tray => "Tray",
             },
-            results.len() - failed.len(),
+            ok_count,
             failed.len(),
             if failed.is_empty() { "" } else { ". " },
             failed.join("; ")
@@ -10384,17 +11124,18 @@ impl Gallery {
         if self.unsaved_open() && self.menu.is_none() {
             match named {
                 Named::Enter => return self.retry_unsaved(),
-                Named::Delete => return self.discard_unsaved(),
+                Named::Delete | Named::Backspace => return self.discard_unsaved(),
                 _ => {}
             }
         }
-        // The Batch Rename dialog and the Delete Album confirmation are
-        // modal: Esc closes them and no other key reaches the grid.
+        // The Batch Rename dialog, Album Picker, and the Delete Album confirmation
+        // are modal: Esc closes them and no other key reaches the grid.
         if self.batch_rename.is_some()
             || self.export_dialog.is_some()
             || self.html_dialog.is_some()
             || self.poster_dialog.is_some()
             || self.album_delete.is_some()
+            || self.album_picker.is_some()
             || self.batch_edit.ask
         {
             if *named == Named::Escape {
@@ -10404,6 +11145,7 @@ impl Gallery {
                 self.html_dialog = None;
                 self.poster_dialog = None;
                 self.album_delete = None;
+                self.album_picker = None;
             }
             return Task::none();
         }
@@ -10432,6 +11174,10 @@ impl Gallery {
             // About box, then the photo.
             (Named::Escape, _) if self.about => {
                 self.about = false;
+                Task::none()
+            }
+            (Named::Escape, _) if self.props.is_some() => {
+                self.close_properties();
                 Task::none()
             }
             (Named::Escape, true) => self.close(),
@@ -10653,6 +11399,7 @@ impl Gallery {
             return Task::none();
         }
         let (serial, path) = self.open_lightbox(index);
+        self.sync_properties();
         let (tx, rx) = oneshot::channel();
         let loader = self.config.loader.clone();
         std::thread::spawn(move || {
@@ -10865,6 +11612,7 @@ impl Gallery {
         if let Ok(s) = &lb.stack {
             self.picked = Some(Ok(s.clone()));
         }
+        self.sync_properties();
         let Some(p) = self.pos_of(lb.index) else {
             return Task::none();
         };
@@ -10947,7 +11695,8 @@ impl Gallery {
     /// which the grid, hidden behind the Edit screen, does not ask for.
     fn request_strip(&mut self, index: usize) {
         let Some(p) = self.pos_of(index) else { return };
-        let around = p.saturating_sub(STRIP_REACH)..(p + STRIP_REACH + 1).min(self.shown.len());
+        let reach = STRIP_REACH.max(self.filmstrip_count() + 2);
+        let around = p.saturating_sub(reach)..(p + reach + 1).min(self.shown.len());
         let todo: Vec<usize> = around
             .clone()
             .map(|q| self.shown[q])
@@ -11098,7 +11847,7 @@ impl Gallery {
         {
             subs.push(window::frames().map(|_| Message::Frame));
         }
-        if self.library_polling() || self.output_polling() {
+        if self.library_polling() || self.output_polling() || self.toast.is_some() {
             subs.push(Subscription::run(poll_ticks).map(|()| Message::Frame));
         }
         // WI-11: the poll tick runs only while the library is busy, so an
@@ -11160,6 +11909,29 @@ fn watch_ticks() -> impl iced::futures::Stream<Item = ()> {
     rx
 }
 
+impl Gallery {
+    /// A folder's display name: its basename, or `name · parent` when two or
+    /// more listed folders share the same basename.
+    pub(super) fn folder_display_name(&self, f: usize) -> String {
+        let folder = &self.folders[f];
+        let dupes = (0..self.folders.len())
+            .filter(|&i| self.folder_listed(i) && self.folders[i].name == folder.name)
+            .count();
+        if dupes > 1 {
+            if let Some(parent) = folder
+                .path
+                .parent()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy())
+                .filter(|s| !s.is_empty())
+            {
+                return format!("{} \u{00b7} {parent}", folder.name);
+            }
+        }
+        folder.name.clone()
+    }
+}
+
 /// The grid's cells are positions in [`Gallery::shown`], not entry indices.
 impl CellSource for Gallery {
     fn cell(&self, pos: usize) -> Tile {
@@ -11199,9 +11971,7 @@ impl CellSource for Gallery {
         0
     }
 
-    /// the legacy app's folder header: title, date, the folder's actions, the
-    /// description prompt and Sync to Web. Play is live; no other action has
-    /// an engine yet, so each carries the reason it is disabled.
+    /// Folder header: title, date/count, and working folder actions.
     fn header(&self, section: usize) -> SectionHeader {
         let Some(&(f, n)) = self.sections.get(section) else {
             return SectionHeader::default();
@@ -11209,42 +11979,18 @@ impl CellSource for Gallery {
         let folder = &self.folders[f];
         let total = self.folder_library_count(f);
         let count = self.count_of(n, total);
-        let action = |label, glyph, why| HeaderAction {
-            label,
-            glyph,
-            why,
-            live: false,
-        };
-        // Collage, Movie and Save have no icon in fotella's set, so they
-        // stay as text rather than as a guessed picture. Share is text in
-        // the legacy app's own header, per `library-folder-header.png`.
         SectionHeader {
-            title: folder.name.clone(),
+            title: self.folder_display_name(f),
             detail: format!("{}    {count}", date_label(folder.date)),
-            actions: vec![
-                HeaderAction {
-                    label: "Play",
-                    glyph: Some(Glyph::Play),
-                    why: "Start a slideshow of this folder",
-                    live: true,
-                },
-                action(
-                    "Collage",
-                    None,
-                    "Use Create > Picture Collage... on the photo tray",
-                ),
-                action("Movie", None, "No movie maker yet"),
-                action("Star", Some(Glyph::Star), "Stars have no model yet"),
-                action(
-                    "Save",
-                    None,
-                    "Edits save themselves to the sidecar as you make them",
-                ),
-                action("Share", None, shell::NO_WEB),
-            ],
-            prompt: "Add a description".into(),
-            prompt_why: "Folder descriptions are not stored yet",
-            right: Some(action("Sync to Web", None, shell::NO_WEB)),
+            actions: vec![HeaderAction {
+                label: "Play",
+                glyph: Some(Glyph::Play),
+                why: "Start a slideshow of this folder",
+                live: true,
+            }],
+            prompt: String::new(),
+            prompt_why: "",
+            right: None,
         }
     }
 }
@@ -12332,6 +13078,24 @@ impl Gallery {
         };
         self.output_poll_at = Instant::now();
         self.output_jobs = out.jobs();
+        let completed_toast: Option<(OutputJobId, String, PathBuf)> = self
+            .output_jobs
+            .iter()
+            .filter(|v| {
+                self.session_output_jobs.contains(&v.id)
+                    && !self.toasted_output_jobs.contains(&v.id)
+            })
+            .find_map(|v| match &v.outcome {
+                Some(OutputOutcome::Published { path, .. })
+                | Some(OutputOutcome::Unconfirmed { path, .. }) => {
+                    Some((v.id, format!("Saved {}", file_name(path)), path.clone()))
+                }
+                _ => None,
+            });
+        if let Some((id, msg, path)) = completed_toast {
+            self.toasted_output_jobs.insert(id);
+            self.show_toast(msg, Some(path));
+        }
         // What the journal restored as `unknown` shows at launch.
         if !self.output_restored_shown {
             self.output_restored_shown = true;
@@ -12468,6 +13232,7 @@ impl Gallery {
         self.output_enqueue = None;
         match answer {
             Ok(id) => {
+                self.session_output_jobs.insert(id);
                 self.print = None;
                 self.collage = None;
                 self.output_panel = true;
@@ -12738,6 +13503,23 @@ mod tests {
         }
         // A Command chord no command uses stays in the field.
         assert!(!heard(char_press("j", cmd), event::Status::Captured));
+        // Backspace and Delete captured by a focused text field stay in the field.
+        for k in [Key::Named(Named::Backspace), Key::Named(Named::Delete)] {
+            for m in [none, cmd] {
+                let ev = Event::Keyboard(keyboard::Event::KeyPressed {
+                    modified_key: k.clone(),
+                    key: k.clone(),
+                    physical_key: keyboard::key::Physical::Unidentified(
+                        keyboard::key::NativeCode::Unidentified,
+                    ),
+                    location: keyboard::Location::Standard,
+                    modifiers: m,
+                    text: None,
+                    repeat: false,
+                });
+                assert!(!heard(ev, event::Status::Captured), "{k:?} {m:?}");
+            }
+        }
         // Keys no widget took reach the gallery, as before.
         assert!(heard(char_press("4", none), event::Status::Ignored));
         assert!(heard(
@@ -15893,9 +16675,12 @@ mod tests {
         let _ = g.open(0);
         assert!(file_menu_item(&g, "Save a Copy").0);
         assert!(file_menu_item(&g, "Save As...").0);
-        let (on, why) = file_menu_item(&g, "Save");
-        assert!(!on);
-        assert!(why.contains("product ruling"), "{why}");
+        assert!(
+            !g.menu_entries(MenuId::File)
+                .into_iter()
+                .any(|e| matches!(e, shell::MenuEntry::Item(l, ..) if l == "Save")),
+            "disabled Save stub is removed"
+        );
         let wait = |done: &dyn Fn() -> bool| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while !done() && std::time::Instant::now() < deadline {
@@ -17609,7 +18394,7 @@ mod tests {
                 "New Album...",
                 "File Types...",
                 "Keep Metadata on Export",
-                "Exit"
+                "Quit"
             ]
         );
         assert_eq!(
@@ -17738,7 +18523,7 @@ mod tests {
             assert!(row.bound);
             assert_eq!(
                 row.keys[0].text(),
-                format!("{}Shift+{key}", commands::COMMAND_KEY)
+                format!("{}{}{key}", commands::COMMAND_KEY, commands::SHIFT_KEY)
             );
             assert!(commands::listed().iter().any(|(_, l, _)| *l == label));
         }
@@ -17831,10 +18616,12 @@ mod tests {
         assert!(g.lightbox.is_some());
         let _ = g.update(chord("w", false));
         assert!(g.lightbox.is_none(), "Cmd+W closes the open photo");
-        let (_, on, why) = g.command(commands::Cmd::ClosePhoto);
+        assert!(!g.exit_issued, "Cmd+W on Edit returns to Library without quitting");
+        let (label, on, _) = g.command(commands::Cmd::ClosePhoto);
+        assert_eq!(label, "Close Window");
         assert!(
-            on.is_none() && !why.is_empty(),
-            "with no photo open, Close Photo is disabled with a reason"
+            matches!(on, Some(Message::Exit)),
+            "in Library mode, Cmd+W closes the window"
         );
 
         assert!(
@@ -17912,14 +18699,7 @@ mod tests {
             .filter(|c| !c.bound)
             .map(|c| c.id)
             .collect();
-        assert_eq!(
-            unbound,
-            vec![
-                commands::Cmd::Save,
-                commands::Cmd::Tags,
-                commands::Cmd::HelpContents,
-            ]
-        );
+        assert!(unbound.is_empty(), "expected no unbound commands: {unbound:?}");
         // Every unbound row is disabled whatever the state.
         for c in commands::COMMANDS.iter().filter(|c| !c.bound) {
             assert!(
@@ -17989,9 +18769,9 @@ mod tests {
     }
 
     /// B1: a two-photo selection reaches the tray's export, which a single
-    /// selection fed one photo: both go out in one batch. Hold and the strip
-    /// mark take both too; Rotate and the library's Undo, which act on one
-    /// photo's history, are disabled with their reason.
+    /// selection fed one photo: both go out in one batch. Hold, the strip
+    /// mark, and Picture > Rotate take both too; the library's Undo, which
+    /// acts on one photo's history, is disabled with its reason.
     #[test]
     fn a_two_photo_selection_reaches_the_tray_export() {
         let mut g = menu_gallery(4);
@@ -18031,7 +18811,7 @@ mod tests {
         let (_, on, why) = g.command(commands::Cmd::Undo);
         assert!(on.is_none());
         assert_eq!(why, ONE_AT_A_TIME);
-        let rotate = g
+        let rotate_cw = g
             .menu_entries(MenuId::Picture)
             .into_iter()
             .find_map(|e| match e {
@@ -18039,8 +18819,26 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        assert!(rotate.0.is_none());
-        assert_eq!(rotate.1, ROTATE_ONE);
+        assert!(matches!(
+            rotate_cw.0,
+            Some(Message::BatchEdit(BatchEditMsg::Run(BatchCmd::RotateCw)))
+        ));
+        assert_eq!(rotate_cw.1, "");
+        let rotate_ccw = g
+            .menu_entries(MenuId::Picture)
+            .into_iter()
+            .find_map(|e| match e {
+                shell::MenuEntry::Item(l, on, why, _) if l == "Rotate Counter-Clockwise" => {
+                    Some((on, why))
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(matches!(
+            rotate_ccw.0,
+            Some(Message::BatchEdit(BatchEditMsg::Run(BatchCmd::RotateCcw)))
+        ));
+        assert_eq!(rotate_ccw.1, "");
         let _ = g.update(Message::Rotate(RotateDir::Right));
         assert_eq!(g.turns, vec![0; 4], "a stray Rotate message turns nothing");
     }
@@ -18330,13 +19128,19 @@ mod tests {
         let check = |g: &Gallery, ids: &[Option<commands::Cmd>], folder: bool| {
             let menu = g.menu.expect("a menu is open");
             let entries = g.menu_entries(menu);
-            // A folder menu ends with a separator and Hide Folder (E15).
-            assert_eq!(entries.len(), ids.len() + if folder { 2 } else { 0 });
+            // A folder menu ends with a separator and Hide Folder (E15);
+            // a photo context menu ends with a separator and Add to Album...
+            assert_eq!(entries.len(), ids.len() + 2);
+            assert!(matches!(&entries[ids.len()], shell::MenuEntry::Sep));
             if folder {
-                assert!(matches!(&entries[ids.len()], shell::MenuEntry::Sep));
                 assert!(matches!(
                     &entries[ids.len() + 1],
                     shell::MenuEntry::Item(l, _, _, _) if l == "Hide Folder"
+                ));
+            } else {
+                assert!(matches!(
+                    &entries[ids.len() + 1],
+                    shell::MenuEntry::Item(l, _, _, _) if l == "Add to Album..."
                 ));
             }
             for (e, id) in entries.into_iter().zip(ids) {
@@ -18426,10 +19230,9 @@ mod tests {
         );
     }
 
-    /// A9 fix: a folder's right-click menu gives folder reasons for Rename,
-    /// Locate on Disk and Delete from Disk, from its header band and its rail
-    /// row alike, while the thumbnail menu keeps the photo reasons; labels and
-    /// shortcuts are the table's in both.
+    /// A9 fix: a folder's right-click menu gives folder reasons for Locate on
+    /// Disk from its header band and its rail row alike, while the thumbnail
+    /// menu keeps the photo reasons; labels and shortcuts are the table's in both.
     #[test]
     fn folder_menus_give_folder_reasons() {
         let mut g = menu_gallery(3);
@@ -18446,23 +19249,11 @@ mod tests {
                 })
                 .collect()
         };
-        let folder = vec![
-            (
-                "Rename...".to_owned(),
-                false,
-                "Renaming folders is not built yet",
-            ),
-            (
-                "Locate on Disk".to_owned(),
-                false,
-                "fotella was not given this folder's path",
-            ),
-            (
-                "Delete from Disk".to_owned(),
-                false,
-                "Deleting folders is not built yet",
-            ),
-        ];
+        let folder = vec![(
+            "Locate on Disk".to_owned(),
+            false,
+            "fotella was not given this folder's path",
+        )];
         let _ = g.update(Message::Press(Press::HeaderContext(0, at)));
         assert_eq!(reasons(&g), folder, "header band");
         let _ = g.update(Message::RailContext(0));
@@ -18610,6 +19401,23 @@ mod tests {
         let _ = g.update(press(Key::Named(Named::Delete), false));
         let _ = g.update(press(Key::Named(Named::Escape), false));
         assert!(g.confirm_trash.is_none());
+        // MacBook Delete key (Named::Backspace, and Cmd+Backspace on macOS)
+        // dispatches DeleteFromDisk when no text field or modal is active.
+        let _ = g.update(press(Key::Named(Named::Backspace), false));
+        assert_eq!(g.confirm_trash, Some(vec![1, 2]));
+        let _ = g.update(press(Key::Named(Named::Escape), false));
+        if cfg!(target_os = "macos") {
+            let _ = g.update(press(Key::Named(Named::Backspace), true));
+            assert_eq!(g.confirm_trash, Some(vec![1, 2]));
+            let _ = g.update(press(Key::Named(Named::Escape), false));
+        }
+        // Modal dialogs (e.g. Export dialog) swallow Backspace/Delete.
+        let _ = g.update(Message::ExportDialog(ExportDialogMsg::Open));
+        assert!(g.export_dialog.is_some());
+        let _ = g.update(press(Key::Named(Named::Backspace), false));
+        let _ = g.update(press(Key::Named(Named::Delete), false));
+        assert!(g.confirm_trash.is_none());
+        let _ = g.update(Message::ExportDialog(ExportDialogMsg::Cancel));
 
         let _ = g.update(press(Key::Named(Named::Delete), false));
         let _ = g.update(Message::TrashConfirm(vec![1, 2]));
@@ -18762,6 +19570,110 @@ mod tests {
             g.header(0).detail
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn filtered_title_count_and_active_filter_chips_cover_every_filter() {
+        let store = Arc::new(MemMeta::default());
+        store.put(
+            "/lib/A/a1.jpg",
+            PhotoMeta {
+                star: true,
+                capture: Some(dated(
+                    "2024-01-01T10:00:00",
+                    crate::metadata::CaptureSource::Exif,
+                )),
+                ..Default::default()
+            },
+        );
+        store.put(
+            "/lib/A/a2.jpg",
+            PhotoMeta {
+                hidden: true,
+                capture: Some(dated(
+                    "2024-01-02T10:00:00",
+                    crate::metadata::CaptureSource::Exif,
+                )),
+                ..Default::default()
+            },
+        );
+        store.albums.lock().unwrap().push((
+            crate::metadata::AlbumInfo {
+                token: "t0".into(),
+                title: "Trip".into(),
+                description: String::new(),
+                members: 2,
+            },
+            vec![
+                PathBuf::from("/lib/A/a1.jpg"),
+                PathBuf::from("/lib/B/b1.jpg"),
+            ],
+        ));
+        *store.dups.lock().unwrap() = Some(vec![vec![
+            PathBuf::from("/lib/A/a1.jpg"),
+            PathBuf::from("/lib/B/b1.jpg"),
+        ]]);
+
+        let mut g = meta_gallery(store);
+        g.config.title = "fotella: lib".into();
+        let serial = g.date.serial;
+        let d1 = crate::gallery::date_filter::capture_day("2024-01-01T10:00:00");
+        let d2 = crate::gallery::date_filter::capture_day("2024-01-02T10:00:00");
+        let _ = g.update(Message::Date(DateMsg::Loaded(
+            serial,
+            Some(vec![
+                (PathBuf::from("/lib/A/a1.jpg"), d1),
+                (PathBuf::from("/lib/A/a2.jpg"), d2),
+            ]),
+        )));
+        // Hidden photo a2.jpg is excluded by default -> 3 of 4 photos.
+        assert_eq!(g.window_title(), "fotella: lib (3 of 4 photos)");
+        assert!(g.active_filter_chips().is_empty());
+
+        // Show hidden -> all 4 photos shown, no active filters.
+        let _ = g.update(Message::ShowHidden(true));
+        assert_eq!(g.window_title(), "fotella: lib (4 photos)");
+        assert!(g.active_filter_chips().is_empty());
+
+        // Activate Starred, Duplicates, Date Range, Album, Tree Folder, Small Pictures, and Search.
+        let _ = g.update(Message::StarredOnly(true));
+        assert_eq!(g.window_title(), "fotella: lib (1 of 4 photos)");
+        let _ = g.update(Message::DuplicatesOnly(true));
+        let _ = g.update(Message::Date(DateMsg::From(d1.unwrap())));
+        let _ = g.update(Message::PickAlbum(Some("t0".into())));
+        let _ = g.update(Message::Tree(TreeMsg::Mode(true)));
+        let _ = g.update(Message::Tree(TreeMsg::Pick(PathBuf::from("/lib/A"))));
+        let _ = g.update(Message::SmallPictures(false));
+        let _ = g.update(Message::Search("a1".into()));
+
+        let chips = g.active_filter_chips();
+        let labels: Vec<&str> = chips.iter().map(|(l, _, _)| l.as_str()).collect();
+        assert_eq!(labels.len(), 7, "{labels:?}");
+        assert!(labels.contains(&"Starred"));
+        assert!(labels.contains(&"Duplicates"));
+        assert!(labels.iter().any(|l| l.starts_with("Date Range:")));
+        assert!(labels.contains(&"Album: Trip"));
+        assert!(labels.contains(&"Folder: A"));
+        assert!(labels.contains(&"Hide Small"));
+        assert!(labels.contains(&"Search: \"a1\""));
+        assert_eq!(g.window_title(), "fotella: lib (1 of 4 photos)");
+        let _ = g.view();
+
+        // Dismiss one chip (Starred) without clearing the rest.
+        let (_, clear_star, _) = g
+            .active_filter_chips()
+            .into_iter()
+            .find(|(l, _, _)| l == "Starred")
+            .unwrap();
+        let _ = g.update(clear_star);
+        assert!(!g.meta_filter.starred_only);
+        assert_eq!(g.active_filter_chips().len(), 6);
+
+        // Clear All resets every active filter.
+        let _ = g.update(Message::ClearFilters);
+        assert!(g.active_filter_chips().is_empty());
+        assert_eq!(g.window_title(), "fotella: lib (4 photos)");
+        let _ = g.view();
     }
 
     /// C5: when one photo of a delete cannot move, the status line names the
@@ -18986,6 +19898,48 @@ mod tests {
         assert_eq!(g.shown, vec![0, 1]);
         assert!(dir.join("0.png").exists() && dir.join("1.png").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn star_filter_empty_state_offers_clear_filters_and_resets() {
+        let (mut g, _) = desk_gallery(3, None);
+        assert!(g.empty_state().is_none());
+        let _ = g.update(Message::StarredOnly(true));
+        assert!(g.shown.is_empty());
+        let (say, action, on, why) = g.empty_state().expect("filtered empty state");
+        assert_eq!(say, "No photos match the active filter");
+        assert_eq!(action, "Clear Filters");
+        assert_eq!(why, "");
+        let _ = g.view();
+        let _ = g.update(on.expect("Clear Filters is live"));
+        assert!(!g.meta_filter.starred_only);
+        assert_eq!(g.shown.len(), 3);
+        assert!(g.empty_state().is_none());
+    }
+
+    #[test]
+    fn duplicate_folder_headers_disambiguate_with_parent_name() {
+        let mut c = menu_gallery(0).config;
+        for (f, parent) in ["Desktop", "Documents"].iter().enumerate() {
+            let path = PathBuf::from(format!("/tmp/{parent}/Screenshots"));
+            let p = path.join(format!("{f}.png"));
+            c.entries.push(Entry {
+                caption: file_name(&p),
+                path: p,
+            });
+            c.folders.push(Folder {
+                name: "Screenshots".to_owned(),
+                path,
+                date: None,
+                range: f..(f + 1),
+            });
+        }
+        let (g, _) = Gallery::new(c);
+        assert_eq!(g.folder_display_name(0), "Screenshots \u{00b7} Desktop");
+        assert_eq!(g.folder_display_name(1), "Screenshots \u{00b7} Documents");
+        assert_eq!(g.header(0).title, "Screenshots \u{00b7} Desktop");
+        assert_eq!(g.header(1).title, "Screenshots \u{00b7} Documents");
+        assert!(g.header(0).right.is_none());
     }
 
     /// A library of two real folders of `n` photos each under a scratch
@@ -20008,7 +20962,11 @@ mod tests {
         let mut g = meta_gallery(store.clone());
         g.focus(0);
         let _ = g.update(chord("i", false));
-        assert_eq!(g.selected_set(), vec![1, 2, 3], "Cmd+I inverts");
+        assert!(g.props.is_some(), "Cmd+I opens the Inspector drawer");
+        let _ = g.update(chord("i", false));
+        assert!(g.props.is_none(), "Cmd+I toggles the Inspector drawer closed");
+        let _ = g.update(chord("i", true));
+        assert_eq!(g.selected_set(), vec![1, 2, 3], "Cmd+Shift+I inverts");
         let _ = g.update(chord("c", false));
         assert_eq!(
             g.clipboard.as_ref().unwrap().mode,
@@ -20848,11 +21806,9 @@ mod tests {
         g.email_done(Ok(done));
         assert_eq!(g.status, "E-mail: 2 photos attached at 480 px long edge");
 
-        // The settings panel: Original, persisted; the toggle too.
+        // The settings panel: Original, persisted.
         let _ = g.update(Message::EmailSize(0));
         assert_eq!(g.email_prefs.long_edge(), None);
-        let _ = g.update(Message::EmailNoPrompt(true));
-        assert!(g.email_prefs.do_not_prompt);
         assert_eq!(
             g.session().email,
             g.email_prefs,
@@ -21588,6 +22544,174 @@ mod tests {
         assert!(g.script.as_ref().is_none_or(|s| s.is_empty()));
     }
 
+    #[test]
+    fn inspector_drawer_stays_live_across_arrow_stepping_and_jumps_to_folder() {
+        let store = Arc::new(MemMeta::default());
+        let mut g = meta_gallery(store.clone());
+        g.focus(0);
+        let _ = g.update(chord("i", false));
+        assert_eq!(g.props.as_ref().map(|p| p.index), Some(0));
+        let _ = g.view();
+
+        let _ = g.update(press(Key::Named(Named::ArrowRight), false));
+        assert_eq!(g.selected, Some(1));
+        assert_eq!(
+            g.props.as_ref().map(|p| p.index),
+            Some(1),
+            "ArrowRight steps focus and updates open Inspector drawer"
+        );
+        let _ = g.update(press(Key::Named(Named::ArrowLeft), false));
+        assert_eq!(g.selected, Some(0));
+        assert_eq!(g.props.as_ref().map(|p| p.index), Some(0));
+
+        // Edit mode renders Inspector beside stage and syncs across stepping.
+        let _ = g.open(1);
+        assert_eq!(g.props.as_ref().map(|p| p.index), Some(1));
+        let _ = g.view();
+
+        // Clicking folder jump in Inspector returns to Library and selects that folder.
+        let _ = g.update(Message::JumpToFolder(1));
+        assert!(g.lightbox.is_none());
+        if g.tree.on {
+            assert_eq!(g.tree.node.as_ref(), Some(&g.folders[1].path));
+        } else {
+            assert_eq!(g.folder, Some(1));
+        }
+        assert!(g.props.is_some());
+
+        let _ = g.update(chord("i", false));
+        assert!(g.props.is_none(), "second Cmd+I toggles Inspector closed");
+    }
+
+    #[test]
+    fn close_window_shortcut_and_menu_renames() {
+        let mut g = menu_gallery(2);
+        let (settings_label, settings_on, _) = g.command(commands::Cmd::Performance);
+        assert_eq!(settings_label, "Settings...");
+        assert!(settings_on.is_some());
+
+        let (quit_label, _, _) = g.command(commands::Cmd::Quit);
+        assert_eq!(quit_label, "Quit");
+
+        let _ = g.update(chord("w", false));
+        assert!(
+            g.exit_issued,
+            "Cmd+W in Library mode closes the window cleanly"
+        );
+    }
+
+    #[test]
+    fn dialogs_have_human_labels_and_render_cleanly() {
+        assert_eq!(crate::collage_view::mode_label("grid"), "Grid");
+        assert_eq!(crate::collage_view::mode_label("mosaic"), "Mosaic");
+        assert_eq!(
+            crate::collage_view::mode_label("frame_mosaic"),
+            "Frame Mosaic"
+        );
+        assert_eq!(
+            crate::collage_view::mode_label("contact_sheet"),
+            "Contact Sheet"
+        );
+
+        let mut g = menu_gallery(2);
+        g.focus(0);
+        let _ = g.update(Message::ExportDialog(ExportDialogMsg::Open));
+        let _ = g.view();
+        let _ = g.update(Message::ExportDialog(ExportDialogMsg::Cancel));
+
+        let _ = g.update(Message::HtmlDialog(HtmlDialogMsg::Open));
+        let _ = g.view();
+        let _ = g.update(Message::HtmlDialog(HtmlDialogMsg::Cancel));
+
+        let _ = g.update(Message::PrintOpen);
+        let _ = g.view();
+        let _ = g.update(Message::PrintClose);
+
+        let _ = g.update(Message::CollageOpen);
+        let _ = g.view();
+        let _ = g.update(Message::CollageClose);
+    }
+
+    #[test]
+    fn settings_reorganized_tabs_and_diagnostics_disclosure() {
+        assert_eq!(
+            SettingsTab::ALL.map(SettingsTab::label),
+            [
+                "General & Appearance",
+                "Library & Import",
+                "Screenshots & Output",
+                "Advanced",
+            ]
+        );
+        let mut g = menu_gallery(1);
+        assert!(!g.diagnostics_open, "Diagnostics collapsed by default");
+        let _ = g.update(Message::Panel(true));
+        for tab in SettingsTab::ALL {
+            let _ = g.update(Message::SettingsTab(tab));
+            let _ = g.view();
+        }
+        let _ = g.update(Message::ToggleDiagnostics);
+        assert!(g.diagnostics_open);
+        let _ = g.view();
+    }
+
+    #[test]
+    fn library_workflow_sort_add_to_album_and_hold_tray_controls() {
+        let store = Arc::new(MemMeta::default());
+        store.albums.lock().unwrap().push((
+            crate::metadata::AlbumInfo {
+                token: "trip".into(),
+                title: "Summer Trip".into(),
+                description: String::new(),
+                members: 0,
+            },
+            Vec::new(),
+        ));
+        *store.order.lock().unwrap() = Some(paths(&[
+            "/lib/A/a2.jpg",
+            "/lib/A/a1.jpg",
+            "/lib/B/b2.jpg",
+            "/lib/B/b1.jpg",
+        ]));
+        let mut g = meta_gallery(store.clone());
+        g.resort();
+        assert_eq!(g.shown, vec![1, 0, 3, 2], "initial CaptureDate order");
+
+        let _ = g.update(Message::PhotoSort(PhotoSort::FileName));
+        assert_eq!(g.shown, vec![0, 1, 2, 3], "FileName sorts within folders");
+
+        let _ = g.update(Message::PhotoSort(PhotoSort::CaptureDate));
+        assert_eq!(
+            g.shown,
+            vec![1, 0, 3, 2],
+            "CaptureDate restores capture order"
+        );
+
+        // Add to Album picker works from any selected photo without selecting album first.
+        g.focus(0);
+        let _ = g.update(chord("i", false));
+        let _ = g.update(Message::OpenAlbumPicker);
+        assert_eq!(g.album_picker, Some(vec![0]));
+        let _ = g.view();
+        let _ = g.update(Message::AddToAlbumPick("trip".into()));
+        assert!(g.album_picker.is_none());
+        assert_eq!(
+            g.props.as_ref().map(|p| p.albums.clone()),
+            Some(vec!["Summer Trip".to_owned()])
+        );
+
+        // Hold Tray thumbnail selection & single un-hold.
+        g.focus(0);
+        let _ = g.update(Message::Hold);
+        g.focus(2);
+        let _ = g.update(Message::Hold);
+        assert_eq!(g.held, vec![0, 2]);
+        let _ = g.update(Message::SelectTrayPhoto(0));
+        assert_eq!(g.selected, Some(0));
+        let _ = g.update(Message::Unhold(0));
+        assert_eq!(g.held, vec![2]);
+    }
+
     // Lane G acceptance tests, one module per item so each plan gate's
     // filter selects them by module path.
     mod batch;
@@ -21601,4 +22725,5 @@ mod tests {
     mod poster_dialog;
     mod screenshot_hotkey;
     mod script_verbs;
+    mod ux_improvements;
 }

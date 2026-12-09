@@ -104,7 +104,7 @@ pub enum SetupEffect {
 #[derive(Debug, Clone)]
 pub struct SetupWizard {
     pub page: SetupPage,
-    /// The theme in force now; `Pro` and `Oled` have no button.
+    /// The theme in force now; all five themes are selectable.
     pub theme: ThemeChoice,
     /// The theme active when the window opened; Close puts it back.
     pub original_theme: ThemeChoice,
@@ -176,13 +176,9 @@ impl SetupWizard {
         }
     }
 
-    /// The theme button that is selected: none for `Pro` and `Oled`.
+    /// The theme button that is selected.
     pub fn selected_theme(&self) -> Option<ThemeChoice> {
-        matches!(
-            self.theme,
-            ThemeChoice::Auto | ThemeChoice::ClassicLight | ThemeChoice::Dark
-        )
-        .then_some(self.theme)
+        Some(self.theme)
     }
 
     /// The text of the hotkey status line and whether it is an error.
@@ -575,14 +571,14 @@ impl Gallery {
         let (title, desc, body): (&str, &str, Element<'_, Message>) = match w.page {
             SetupPage::Theme => {
                 let sel = w.selected_theme();
-                let mut c = column![row![
+                let c = column![row![
                     pick(
-                        "System",
+                        "Follow system",
                         sel == Some(ThemeChoice::Auto),
                         SetupMsg::Theme(ThemeChoice::Auto)
                     ),
                     pick(
-                        "Light",
+                        "Classic Light",
                         sel == Some(ThemeChoice::ClassicLight),
                         SetupMsg::Theme(ThemeChoice::ClassicLight)
                     ),
@@ -591,13 +587,21 @@ impl Gallery {
                         sel == Some(ThemeChoice::Dark),
                         SetupMsg::Theme(ThemeChoice::Dark)
                     ),
+                    pick(
+                        "Pro grey",
+                        sel == Some(ThemeChoice::Pro),
+                        SetupMsg::Theme(ThemeChoice::Pro)
+                    ),
+                    pick(
+                        "OLED Black",
+                        sel == Some(ThemeChoice::Oled),
+                        SetupMsg::Theme(ThemeChoice::Oled)
+                    ),
                 ]
-                .spacing(m.pad),]
+                .spacing(m.pad)
+                .wrap()]
                 .spacing(m.pad);
-                if sel.is_none() {
-                    c = c.push(small(&format!("Current: {}", theme_name(w.theme))));
-                }
-                ("Choose a look", "Pick how Fotella looks. You can change it later in Preferences.", c.into())
+                ("Choose a look", "Pick how Fotella looks. You can change it later in Settings.", c.into())
             }
             SetupPage::Screenshot => {
                 let (line, bad) = w.hotkey_line();
@@ -764,15 +768,15 @@ impl Gallery {
 
 fn theme_name(t: ThemeChoice) -> &'static str {
     match t {
-        ThemeChoice::Auto => "System",
-        ThemeChoice::ClassicLight => "Light",
+        ThemeChoice::Auto => "Follow system",
+        ThemeChoice::ClassicLight => "Classic Light",
         ThemeChoice::Dark => "Dark",
-        ThemeChoice::Pro => "Pro",
-        ThemeChoice::Oled => "Oled",
+        ThemeChoice::Pro => "Pro grey",
+        ThemeChoice::Oled => "OLED Black",
     }
 }
 
-async fn pick_folder(title: &'static str, start: Option<PathBuf>) -> Option<PathBuf> {
+pub(super) async fn pick_folder(title: &'static str, start: Option<PathBuf>) -> Option<PathBuf> {
     let mut dialog = rfd::AsyncFileDialog::new().set_title(title);
     if let Some(dir) = start
         .as_deref()
@@ -781,6 +785,30 @@ async fn pick_folder(title: &'static str, start: Option<PathBuf>) -> Option<Path
         dialog = dialog.set_directory(dir);
     }
     dialog.pick_folder().await.map(|h| h.path().to_path_buf())
+}
+
+pub(super) async fn pick_save_pdf(
+    title: &'static str,
+    current: Option<PathBuf>,
+    default_name: &str,
+) -> Option<PathBuf> {
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title(title)
+        .add_filter("PDF", &["pdf"]);
+    let file_name = current
+        .as_deref()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or(default_name);
+    dialog = dialog.set_file_name(file_name);
+    if let Some(dir) = current
+        .as_deref()
+        .and_then(|p| p.ancestors().find(|a| a.is_dir()))
+    {
+        dialog = dialog.set_directory(dir);
+    }
+    dialog.save_file().await.map(|h| h.path().to_path_buf())
 }
 
 #[cfg(test)]
@@ -861,17 +889,20 @@ mod tests {
     }
 
     #[test]
-    fn pro_theme_has_no_selection_until_a_click() {
+    fn all_five_themes_are_selectable_in_setup() {
         let mut r = rig("pro", false, true);
-        r.w.theme = ThemeChoice::Pro;
-        assert_eq!(r.w.selected_theme(), None);
-        assert_eq!(
-            r.w.theme,
+        for choice in [
+            ThemeChoice::Auto,
+            ThemeChoice::ClassicLight,
+            ThemeChoice::Dark,
             ThemeChoice::Pro,
-            "nothing changes without a click"
-        );
-        r.send(SetupMsg::Theme(ThemeChoice::ClassicLight));
-        assert_eq!(r.w.selected_theme(), Some(ThemeChoice::ClassicLight));
+            ThemeChoice::Oled,
+        ] {
+            r.w.theme = choice;
+            assert_eq!(r.w.selected_theme(), Some(choice));
+        }
+        r.send(SetupMsg::Theme(ThemeChoice::Oled));
+        assert_eq!(r.disk().presentation.theme, ThemeChoice::Oled);
     }
 
     #[test]

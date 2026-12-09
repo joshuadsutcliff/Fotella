@@ -221,6 +221,55 @@ impl Metrics {
         }
         Some(format!("{}\u{2026}", out.trim_end()))
     }
+
+    /// `s` cut in the middle to fit `width` at `size`, keeping both the start
+    /// and end around an ellipsis, or `None` if it fits whole.
+    pub fn middle_ellipsize(s: &str, width: f32, size: f32) -> Option<String> {
+        if Self::text_width(s, size) <= width {
+            return None;
+        }
+        let ellipsis = "\u{2026}";
+        let room = (width - Self::text_width(ellipsis, size)).max(0.0);
+        let chars: Vec<char> = s.chars().collect();
+        let mut lo = 0;
+        let mut hi = chars.len();
+        let mut used = 0.0;
+        let mut take_front = true;
+        while lo < hi {
+            let idx = if take_front { lo } else { hi - 1 };
+            let mut buf = [0u8; 4];
+            let ch_str = chars[idx].encode_utf8(&mut buf);
+            let cw = Self::text_width(ch_str, size);
+            if used + cw > room {
+                if take_front {
+                    take_front = false;
+                    let idx = hi - 1;
+                    let cw_back = Self::text_width(chars[idx].encode_utf8(&mut buf), size);
+                    if lo < hi && used + cw_back <= room {
+                        used += cw_back;
+                        hi -= 1;
+                        continue;
+                    }
+                }
+                break;
+            }
+            used += cw;
+            if take_front {
+                lo += 1;
+            } else {
+                hi -= 1;
+            }
+            take_front = !take_front;
+        }
+        let prefix: String = chars[..lo].iter().collect();
+        let suffix: String = chars[hi..].iter().collect();
+        Some(format!(
+            "{}{}{}",
+            prefix.trim_end(),
+            ellipsis,
+            suffix.trim_start()
+        ))
+    }
 }
 
 impl Default for Metrics {
@@ -369,5 +418,20 @@ mod tests {
         assert!(cut.ends_with('\u{2026}'), "{cut}");
         assert!(Metrics::text_width(&cut, 12.0) <= 120.0, "{cut}");
         assert!(cut.starts_with("Year 12"), "{cut}");
+    }
+
+    #[test]
+    fn long_labels_middle_ellipsise_and_short_ones_do_not() {
+        assert_eq!(Metrics::middle_ellipsize("Screenshots", 200.0, 12.0), None);
+        let cut = Metrics::middle_ellipsize(
+            "Screenshot-Archive-2026-Desktop",
+            120.0,
+            12.0,
+        )
+        .unwrap();
+        assert!(cut.contains('\u{2026}'), "{cut}");
+        assert!(Metrics::text_width(&cut, 12.0) <= 120.0, "{cut}");
+        assert!(cut.starts_with("Screen"), "{cut}");
+        assert!(cut.ends_with("top"), "{cut}");
     }
 }

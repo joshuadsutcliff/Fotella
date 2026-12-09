@@ -88,7 +88,7 @@ impl Space {
 
     /// The scale of `mode` before the relative multiplier: logical points
     /// per frame pixel.
-    fn base_scale(&self, mode: ScaleMode) -> f32 {
+    pub(super) fn base_scale(&self, mode: ScaleMode) -> f32 {
         let (fw, fh) = (self.frame.0.max(1.0), self.frame.1.max(1.0));
         match mode {
             ScaleMode::Fit => (self.room.0 / fw)

@@ -9,7 +9,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use iced::widget::{
-    button, column, container, opaque, progress_bar, row, scrollable, text, text_input,
+    button, column, container, opaque, progress_bar, row, scrollable, space, text, text_input,
 };
 use iced::{Element, Length};
 
@@ -576,10 +576,12 @@ pub fn choice_row<'a, M: Clone + 'a>(
 
 /// A modal sheet centred over a scrim.
 pub fn sheet<'a, M: Clone + 'a>(m: &Metrics, body: Element<'a, M>, wide: f32) -> Element<'a, M> {
+    let max_h = (m.window.height - m.menu_h * 2.0 - m.gutter * 2.0).max(320.0);
     opaque(
         container(
             container(body)
                 .width(m.menu_list_w * wide)
+                .max_height(max_h)
                 .padding(m.gutter * 2.0)
                 .style(theme::popup),
         )
@@ -591,6 +593,7 @@ pub fn sheet<'a, M: Clone + 'a>(m: &Metrics, body: Element<'a, M>, wide: f32) ->
 /// The message constructors the print modal sends.
 pub struct PrintMsgs<M> {
     pub field: fn(PrintField) -> M,
+    pub choose_path: M,
     pub save: M,
     pub print: M,
     pub close: M,
@@ -638,8 +641,7 @@ pub fn print_modal<'a, M: Clone + 'a>(
         .iter()
         .map(|d| (d.to_string(), f.dpi == *d, field(PrintField::Dpi(*d))))
         .collect();
-    let mut body = column![
-        text(format!("Print {} photos", d.sources.len())).size(m.text.title + 4.0),
+    let mut fields = column![
         choice_row(m, "Template", templates),
         choice_row(m, "Paper", papers),
         choice_row(
@@ -694,7 +696,7 @@ pub fn print_modal<'a, M: Clone + 'a>(
     ]
     .spacing(m.pad);
     if let PrintTemplate::ContactSheet { rows, cols, .. } = f.template {
-        body = body.push(choice_row(
+        fields = fields.push(choice_row(
             m,
             "Columns",
             CONTACT_COLS
@@ -708,7 +710,7 @@ pub fn print_modal<'a, M: Clone + 'a>(
                 })
                 .collect(),
         ));
-        body = body.push(choice_row(
+        fields = fields.push(choice_row(
             m,
             "Rows",
             CONTACT_ROWS
@@ -722,22 +724,25 @@ pub fn print_modal<'a, M: Clone + 'a>(
                 })
                 .collect(),
         ));
-        body = body.push(
+        fields = fields.push(
             text_input("Title (optional)", &f.title)
                 .size(m.text.body)
                 .on_input(move |s| field(PrintField::Title(s))),
         );
     }
-    body = body.push(
-        text_input("File to save as", &f.save_path)
-            .size(m.text.body)
-            .on_input(move |s| field(PrintField::SavePath(s))),
-    );
-    body = body.push(
-        button(text("Save as PDF").size(m.text.body))
-            .padding([m.pad * 0.5, m.pad * 2.0])
-            .style(theme::raised)
-            .on_press_maybe(actions.save.then(|| msgs.save.clone())),
+    fields = fields.push(
+        row![
+            text_input("File to save as", &f.save_path)
+                .size(m.text.body)
+                .width(Length::Fill)
+                .on_input(move |s| field(PrintField::SavePath(s))),
+            button(text("Choose...").size(m.text.small))
+                .padding([m.pad * 0.25, m.pad])
+                .style(theme::raised)
+                .on_press(msgs.choose_path.clone()),
+        ]
+        .spacing(m.pad)
+        .align_y(iced::Alignment::Center),
     );
     if let SpoolState::Found(SpoolAvailability::Reachable { destinations, .. }) = &d.spool {
         let opts = destinations
@@ -750,35 +755,70 @@ pub fn print_modal<'a, M: Clone + 'a>(
                 )
             })
             .collect();
-        body = body.push(choice_row(m, "Print to", opts));
+        fields = fields.push(choice_row(m, "Print to", opts));
     }
-    let mut print_row = row![button(text("Print").size(m.text.body))
-        .padding([m.pad * 0.5, m.pad * 2.0])
-        .style(on_off_style(actions.print))
-        .on_press_maybe(actions.print.then(|| msgs.print.clone()))]
-    .spacing(m.pad)
-    .align_y(iced::Alignment::Center);
     if !actions.print {
-        print_row = print_row.push(
+        fields = fields.push(
             text(format!("Print is off: {}", actions.print_reason))
                 .size(m.text.small)
                 .color(theme::tokens().warn),
         );
     }
-    body = body.push(print_row);
     if !d.notice.is_empty() {
-        body = body.push(
+        fields = fields.push(
             text(d.notice.clone())
                 .size(m.text.small)
                 .color(theme::tokens().warn),
         );
     }
-    body = body.push(
-        button(text("Close").size(m.text.body))
+    let save_btn = button(text("Save as PDF").size(m.text.body))
+        .padding([m.pad * 0.5, m.pad * 2.0])
+        .style(if actions.print {
+            theme::raised
+        } else {
+            theme::share
+        })
+        .on_press_maybe(actions.save.then(|| msgs.save.clone()));
+    let print_btn = button(text("Print").size(m.text.body))
+        .padding([m.pad * 0.5, m.pad * 2.0])
+        .style(if actions.print {
+            theme::share
+        } else {
+            on_off_style(actions.print)
+        })
+        .on_press_maybe(actions.print.then(|| msgs.print.clone()));
+    let footer = row![
+        space().width(Length::Fill),
+        button(text("Cancel").size(m.text.body))
             .padding([m.pad * 0.5, m.pad * 2.0])
             .style(theme::raised)
             .on_press(msgs.close.clone()),
-    );
+        save_btn,
+        print_btn,
+    ]
+    .spacing(m.pad)
+    .align_y(iced::Alignment::Center);
+    let count = if d.sources.len() == 1 {
+        "1 photo".to_owned()
+    } else {
+        format!("{} photos", d.sources.len())
+    };
+    let body = column![
+        text(format!("Print {count}")).size(m.text.title + 4.0),
+        scrollable(
+            container(fields)
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: m.gutter,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .width(Length::Fill),
+        )
+        .width(Length::Fill),
+        footer,
+    ]
+    .spacing(m.pad);
     sheet(m, body.into(), 2.4)
 }
 

@@ -12,18 +12,24 @@
 
 use iced::keyboard::{key::Named, Key, Modifiers};
 
-use super::shell::{check, NO_TAGS};
+use super::shell::check;
 use super::slideshow::SlideSource;
 use super::{Gallery, Message};
 use crate::edit::FlipDir;
 
 /// The modifier the table's shortcuts use, as it is printed. macOS reads
-/// Command where other systems read Control; the key handler matches either
+/// `⌘` where other systems read `Ctrl+`; the key handler matches either
 /// through [`Modifiers::command`]. This is the only place it is spelled.
 pub(super) const COMMAND_KEY: &str = if cfg!(target_os = "macos") {
-    "Cmd+"
+    "\u{2318}"
 } else {
     "Ctrl+"
+};
+
+pub(super) const SHIFT_KEY: &str = if cfg!(target_os = "macos") {
+    "\u{21e7}"
+} else {
+    "Shift+"
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +39,6 @@ pub(super) enum Cmd {
     ImportFrom,
     OpenInEditor,
     Rename,
-    Save,
     LocateOnDisk,
     DeleteFromDisk,
     Print,
@@ -49,16 +54,19 @@ pub(super) enum Cmd {
     InvertSelection,
     MarkStrip,
     EditView,
-    Tags,
     Slideshow,
     Timeline,
     TreeView,
     FlatList,
+    Properties,
     FocusSearch,
-    HelpContents,
     Performance,
+    RotateCw,
+    RotateCcw,
     FlipHorizontal,
     FlipVertical,
+    Star,
+    Hold,
 }
 
 /// A key the table names: a character, or one of the named keys it uses.
@@ -67,7 +75,7 @@ pub(super) enum KeyName {
     Char(&'static str),
     Enter,
     Delete,
-    F1,
+    Backspace,
     F2,
 }
 
@@ -104,34 +112,45 @@ const fn cmd_shift(c: &'static str) -> Shortcut {
 }
 
 impl Shortcut {
-    /// As printed: `Cmd+Shift+Z` on macOS, `Ctrl+Shift+Z` elsewhere.
+    /// As printed: `⌘⇧Z` on macOS, `Ctrl+Shift+Z` elsewhere.
     pub(super) fn text(self) -> String {
         let key = match self.key {
             KeyName::Char(",") => ",".to_owned(),
             KeyName::Char(c) => c.to_uppercase(),
             KeyName::Enter => "Enter".to_owned(),
             KeyName::Delete => "Delete".to_owned(),
-            KeyName::F1 => "F1".to_owned(),
+            KeyName::Backspace => {
+                if cfg!(target_os = "macos") {
+                    "\u{232b}".to_owned()
+                } else {
+                    "Backspace".to_owned()
+                }
+            }
             KeyName::F2 => "F2".to_owned(),
         };
         format!(
             "{}{}{key}",
             if self.command { COMMAND_KEY } else { "" },
-            if self.shift { "Shift+" } else { "" }
+            if self.shift { SHIFT_KEY } else { "" }
         )
     }
 
     /// Whether this press is this shortcut. Command and Shift must match
-    /// exactly, so Cmd+Z and Cmd+Shift+Z stay apart.
+    /// exactly, so Cmd+Z and Cmd+Shift+Z stay apart, and Alt/Control never
+    /// bleed into a plain shortcut.
     pub(super) fn matches(self, key: &Key, mods: Modifiers) -> bool {
-        if self.command != mods.command() || self.shift != mods.shift() {
+        if self.command != mods.command()
+            || self.shift != mods.shift()
+            || mods.alt()
+            || (mods.control() && !mods.command())
+        {
             return false;
         }
         match (self.key, key) {
             (KeyName::Char(c), Key::Character(k)) => k.eq_ignore_ascii_case(c),
             (KeyName::Enter, Key::Named(Named::Enter)) => true,
             (KeyName::Delete, Key::Named(Named::Delete)) => true,
-            (KeyName::F1, Key::Named(Named::F1)) => true,
+            (KeyName::Backspace, Key::Named(Named::Backspace)) => true,
             (KeyName::F2, Key::Named(Named::F2)) => true,
             _ => false,
         }
@@ -172,7 +191,21 @@ const fn row(
     }
 }
 
-pub(super) const COMMANDS: [Command; 31] = [
+const DELETE_KEYS: &[Shortcut] = if cfg!(target_os = "macos") {
+    &[
+        plain(KeyName::Backspace),
+        Shortcut {
+            key: KeyName::Backspace,
+            command: true,
+            shift: false,
+        },
+        plain(KeyName::Delete),
+    ]
+} else {
+    &[plain(KeyName::Delete), plain(KeyName::Backspace)]
+};
+
+pub(super) const COMMANDS: [Command; 33] = [
     row(Cmd::NewAlbum, "New Album...", &[cmd("n")], true, "File"),
     row(
         Cmd::AddFile,
@@ -196,7 +229,6 @@ pub(super) const COMMANDS: [Command; 31] = [
         true,
         "File",
     ),
-    row(Cmd::Save, "Save", &[cmd("s")], false, "File"),
     row(
         Cmd::LocateOnDisk,
         "Locate on Disk",
@@ -211,14 +243,14 @@ pub(super) const COMMANDS: [Command; 31] = [
     row(
         Cmd::DeleteFromDisk,
         "Delete from Disk",
-        &[plain(KeyName::Delete)],
+        DELETE_KEYS,
         true,
         "File",
     ),
     row(Cmd::Print, "Print...", &[cmd("p")], true, "File"),
     row(Cmd::Email, "E-Mail...", &[cmd("e")], true, "File"),
     row(Cmd::ClosePhoto, "Close Photo", &[cmd("w")], true, "File"),
-    row(Cmd::Quit, "Exit", &[cmd("q")], true, "File"),
+    row(Cmd::Quit, "Quit", &[cmd("q")], true, "File"),
     row(Cmd::Undo, "Undo", &[cmd("z")], true, "Edit"),
     row(Cmd::Redo, "Redo", &[cmd_shift("z"), cmd("y")], true, "Edit"),
     row(Cmd::Cut, "Cut", &[cmd("x")], true, "Edit"),
@@ -228,7 +260,7 @@ pub(super) const COMMANDS: [Command; 31] = [
     row(
         Cmd::InvertSelection,
         "Invert Selection",
-        &[cmd("i")],
+        &[cmd_shift("i")],
         true,
         "Edit",
     ),
@@ -247,7 +279,6 @@ pub(super) const COMMANDS: [Command; 31] = [
         screen: true,
         group: "View",
     },
-    row(Cmd::Tags, "Tags", &[cmd("t")], false, "View"),
     row(Cmd::Slideshow, "Slideshow", &[cmd("4")], true, "View"),
     row(Cmd::Timeline, "Timeline", &[cmd("5")], true, "View"),
     row(
@@ -264,20 +295,28 @@ pub(super) const COMMANDS: [Command; 31] = [
         true,
         "View",
     ),
+    row(Cmd::Properties, "Properties", &[cmd("i")], true, "View"),
     row(Cmd::FocusSearch, "Search", &[cmd("f")], true, "View"),
     row(
-        Cmd::HelpContents,
-        "Help Contents and Index",
-        &[plain(KeyName::F1)],
-        false,
-        "Help",
-    ),
-    row(
         Cmd::Performance,
-        "Performance...",
+        "Settings...",
         &[cmd(",")],
         true,
         "Tools",
+    ),
+    row(
+        Cmd::RotateCw,
+        "Rotate Clockwise",
+        &[plain(KeyName::Char("]"))],
+        true,
+        "Picture",
+    ),
+    row(
+        Cmd::RotateCcw,
+        "Rotate Counter-Clockwise",
+        &[plain(KeyName::Char("["))],
+        true,
+        "Picture",
     ),
     row(
         Cmd::FlipHorizontal,
@@ -290,6 +329,20 @@ pub(super) const COMMANDS: [Command; 31] = [
         Cmd::FlipVertical,
         "Flip Vertical",
         &[cmd_shift("v")],
+        true,
+        "Picture",
+    ),
+    row(
+        Cmd::Star,
+        "Star",
+        &[plain(KeyName::Char("s"))],
+        true,
+        "Picture",
+    ),
+    row(
+        Cmd::Hold,
+        "Hold in Tray",
+        &[plain(KeyName::Char("h"))],
         true,
         "Picture",
     ),
@@ -321,9 +374,7 @@ pub(super) const PHOTO_CONTEXT: &[Option<Cmd>] = &[
 pub(super) const FOLDER_CONTEXT: &[Option<Cmd>] = &[
     Some(Cmd::Slideshow),
     None,
-    Some(Cmd::Rename),
     Some(Cmd::LocateOnDisk),
-    Some(Cmd::DeleteFromDisk),
 ];
 
 /// The table row for `id`.
@@ -375,7 +426,6 @@ impl Gallery {
     ) -> (String, Option<Message>, &'static str) {
         let label = command_row(id).label.to_owned();
         match id {
-            Cmd::Rename => (label, None, "Renaming folders is not built yet"),
             Cmd::LocateOnDisk => {
                 let path = self
                     .folders
@@ -388,7 +438,6 @@ impl Gallery {
                     "fotella was not given this folder's path",
                 )
             }
-            Cmd::DeleteFromDisk => (label, None, "Deleting folders is not built yet"),
             Cmd::Slideshow => (
                 label,
                 self.sections
@@ -484,12 +533,6 @@ impl Gallery {
                     Some(why) => off(why),
                 }
             }
-            // Saving over the original contradicts the README's guarantee that
-            // the original file is not rewritten, so it waits for a product
-            // ruling. The store has the backup-first engine ready.
-            Cmd::Save => off(
-                "Edits save to the sidecar as you make them; saving over the original needs a product ruling. Use Save a Copy",
-            ),
             // The modal prints the focused photo, or every selected one.
             Cmd::Print => {
                 let targets = self.targets();
@@ -558,7 +601,6 @@ impl Gallery {
                     "No photos are showing"
                 },
             ),
-            Cmd::Tags => off(NO_TAGS),
             Cmd::Slideshow => {
                 if in_edit || !self.shown.is_empty() {
                     let start = Message::SlideshowStart(SlideSource::Current);
@@ -584,11 +626,18 @@ impl Gallery {
                 Some(Message::Tree(super::TreeMsg::Mode(false))),
                 "",
             ),
-            Cmd::HelpContents => off("No help pages yet"),
             Cmd::ClosePhoto => (
-                label,
-                in_edit.then_some(Message::Close),
-                "No photo is open; the library is fotella's only window, and Exit quits",
+                if in_edit {
+                    label
+                } else {
+                    "Close Window".to_owned()
+                },
+                Some(if in_edit {
+                    Message::Close
+                } else {
+                    Message::Exit
+                }),
+                "",
             ),
             Cmd::Quit => (label, Some(Message::Exit), ""),
             Cmd::Undo | Cmd::Redo => {
@@ -633,12 +682,43 @@ impl Gallery {
                     no_pick
                 },
             ),
+            Cmd::Properties => {
+                let open = self.props.is_some();
+                let on = if open {
+                    Some(Message::Properties(false))
+                } else {
+                    current.map(|_| Message::Properties(true))
+                };
+                (
+                    if open {
+                        format!("{}{label}", check(true))
+                    } else {
+                        label
+                    },
+                    on,
+                    no_pick,
+                )
+            }
             Cmd::FocusSearch => (
                 label,
                 (!in_edit).then_some(Message::FocusSearch),
                 "The search field is in the library; go back to it first",
             ),
             Cmd::Performance => (label, Some(Message::Panel(self.panel.is_none())), ""),
+            Cmd::RotateCw | Cmd::RotateCcw => {
+                let dir = if id == Cmd::RotateCw {
+                    crate::edit::RotateDir::Right
+                } else {
+                    crate::edit::RotateDir::Left
+                };
+                let single_why = if in_edit {
+                    "Editing is off for this photo"
+                } else {
+                    no_pick
+                };
+                let (on, why) = self.rotate_action(dir, single_why);
+                (label, on, why)
+            }
             // The open photo only: a flip is one edit on the Edit screen.
             Cmd::FlipHorizontal | Cmd::FlipVertical => {
                 let dir = if id == Cmd::FlipHorizontal {
@@ -654,6 +734,20 @@ impl Gallery {
                     } else {
                         "Open a photo on the Edit screen first"
                     },
+                )
+            }
+            Cmd::Star => (
+                format!("{}{label}", check(self.star_on())),
+                current.map(|_| Message::ToggleStar),
+                no_pick,
+            ),
+            Cmd::Hold => {
+                let targets = self.targets();
+                let all_held = !targets.is_empty() && targets.iter().all(|i| self.held.contains(i));
+                (
+                    format!("{}{label}", check(all_held)),
+                    (!targets.is_empty()).then_some(Message::ToggleHold),
+                    no_pick,
                 )
             }
         }

@@ -10,7 +10,7 @@ x86_64/aarch64-unknown-linux-gnu. Dev-only edges and crates reachable only on
 other targets (android, wasm, UEFI, redox) are excluded. Fotella's own crates
 are MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE).
 
-Licence elections for OR expressions (licence-gates gate 8) are recorded in
+Licence elections for OR expressions are recorded in
 THIRD-PARTY-NOTICES.md. Elected: self_cell Apache-2.0, bytemuck MIT (r-efi MIT is also elected there; r-efi is UEFI-only and outside this closure).
 The objc2 family and block, dispatch declare MIT or 'Zlib OR Apache-2.0 OR MIT' and are
 elected MIT below. rawler 0.8.0 is LGPL-2.1 and is linked only into
@@ -18,9 +18,7 @@ fotella-raw-worker; see LICENSE-LGPL-2.1.txt and RAWLER-SOURCE-OFFER.txt.
 
 ACCEPTANCE RULE: v3 (ordered full-text fingerprint, bound overrides). A text counts only when it contains the full canonical text
 of a declared licence (SPDX license-list-data, packaging/licenses/spdx-canonical/).
-A text that names a licence or links to it does not count. Round 1 used a
-licence-name pattern (rule v1) and counted pointer documents as licence text.
-Rule v1 would pass 505 of 511 packages; rule v2 (unordered paragraphs) passes 474; rule v3 (ordered) passes 474.
+A text that names a licence or links to it does not count.
 
 Packages: 513.
 Rule v3 on the text found in the package or upstream: 474 pass, 37 fail, 2 have no text (39 unresolved before review).
@@ -35,7 +33,7 @@ Rule version: v3 (ordered full-text fingerprint, bound overrides). Counts from a
 
 RESOLVED BY REVIEWED OVERRIDE (22)
 ------------------------------------------------------------------------
-Reasons per crate are in packaging/licenses/notice-overrides.json, each bound to the crate name, version, declared expression and a SHA-256 of the reviewed text. Each takes the
+Each override row is bound to the crate name, version, declared expression, and a SHA-256 of the reviewed text, and takes the
 unedited SPDX text of the elected or declared licence. The holder line comes from
 the crate's own package metadata or pinned workspace metadata, which states no year,
 so none is written. The objc2 family LICENSE.md is a pointer document: it names

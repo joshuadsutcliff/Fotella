@@ -21,7 +21,9 @@ use std::path::{Path, PathBuf};
 
 use fotella_core::{ExportPrefs, ExportQualityType};
 use fotella_export::{ExportOptions, JPEG_QUALITY_AUTOMATIC};
-use iced::widget::{button, checkbox, column, container, opaque, row, slider, text, text_input};
+use iced::widget::{
+    button, checkbox, column, container, opaque, row, slider, space, text, text_input,
+};
 use iced::{Alignment, Element, Length, Task};
 
 use super::{file_name, Gallery, Message};
@@ -36,6 +38,8 @@ pub(crate) enum ExportDialogMsg {
     /// File > Export Picture to Folder...
     Open,
     Location(String),
+    ChooseLocation,
+    LocationPicked(Option<PathBuf>),
     Folder(String),
     /// "Use original size" (false) or "Resize to" (true).
     Resize(bool),
@@ -205,6 +209,21 @@ impl Gallery {
             }
             ExportDialogMsg::Cancel => self.export_dialog = None,
             ExportDialogMsg::Location(t) => self.export_field(|d| d.location = t),
+            ExportDialogMsg::ChooseLocation => {
+                let start = self
+                    .export_dialog
+                    .as_ref()
+                    .map(|d| PathBuf::from(d.location.trim()))
+                    .filter(|p| !p.as_os_str().is_empty());
+                return Task::perform(
+                    super::setup_wizard::pick_folder("Choose Export Location", start),
+                    |p| Message::ExportDialog(ExportDialogMsg::LocationPicked(p)),
+                );
+            }
+            ExportDialogMsg::LocationPicked(Some(p)) => {
+                self.export_field(|d| d.location = p.display().to_string());
+            }
+            ExportDialogMsg::LocationPicked(None) => {}
             ExportDialogMsg::Folder(t) => self.export_field(|d| d.folder = t),
             ExportDialogMsg::Resize(on) => self.export_field(|d| d.resize = on),
             ExportDialogMsg::Size(i) => {
@@ -325,47 +344,71 @@ impl Gallery {
             text_input("", value)
                 .on_input(move |t| Message::ExportDialog(on(t)))
                 .size(m.text.small)
-                .width(Length::Fixed(m.icon * 20.0))
+                .width(Length::Fill)
+        };
+        let seg = |face: &'static str, on: bool, action: ExportDialogMsg| {
+            button(text(face).size(m.text.small))
+                .padding([m.pad * 0.25, m.pad])
+                .style(if on { theme::tool_on } else { theme::raised })
+                .on_press(msg(action))
         };
         let size_line = format!("{} px", EXPORT_SIZES[d.size_step]);
-        let size = row![
-            label("Image size"),
-            checkbox(!d.resize)
-                .label("Use original size")
-                .on_toggle(move |on| msg(ExportDialogMsg::Resize(!on)))
-                .size(m.text.small)
-                .text_size(m.text.small),
-            checkbox(d.resize)
-                .label("Resize to")
-                .on_toggle(move |on| msg(ExportDialogMsg::Resize(on)))
-                .size(m.text.small)
-                .text_size(m.text.small),
+        let size_slider: Element<'_, Message> = if d.resize {
             slider(
                 0..=(EXPORT_SIZES.len() - 1) as u8,
                 d.size_step as u8,
-                move |v| { msg(ExportDialogMsg::Size(usize::from(v))) }
+                move |v| msg(ExportDialogMsg::Size(usize::from(v))),
             )
-            .width(Length::Fixed(m.icon * 8.0)),
+            .width(Length::Fixed(m.icon * 8.0))
+            .into()
+        } else {
+            super::shell::off_slider(
+                d.size_step as f32 / (EXPORT_SIZES.len() - 1) as f32,
+                m.icon * 8.0,
+                m,
+            )
+        };
+        let size = row![
+            label("Image size"),
+            row![
+                seg("Original Size", !d.resize, ExportDialogMsg::Resize(false)),
+                seg("Resize to", d.resize, ExportDialogMsg::Resize(true)),
+            ]
+            .spacing(m.hairline * 2.0),
+            size_slider,
             text(if d.resize { size_line } else { String::new() }).size(m.text.small),
         ]
         .spacing(m.pad)
         .align_y(Alignment::Center);
+        let quality_slider: Element<'_, Message> = if d.custom_quality {
+            slider(1..=100u8, d.quality, move |v| {
+                msg(ExportDialogMsg::Quality(v))
+            })
+            .width(Length::Fixed(m.icon * 8.0))
+            .into()
+        } else {
+            super::shell::off_slider(
+                (d.quality.saturating_sub(1)) as f32 / 99.0,
+                m.icon * 8.0,
+                m,
+            )
+        };
         let quality = row![
             label("Image quality"),
-            checkbox(!d.custom_quality)
-                .label("Automatic")
-                .on_toggle(move |on| msg(ExportDialogMsg::CustomQuality(!on)))
-                .size(m.text.small)
-                .text_size(m.text.small),
-            checkbox(d.custom_quality)
-                .label("Quality")
-                .on_toggle(move |on| msg(ExportDialogMsg::CustomQuality(on)))
-                .size(m.text.small)
-                .text_size(m.text.small),
-            slider(1..=100u8, d.quality, move |v| msg(
-                ExportDialogMsg::Quality(v)
-            ))
-            .width(Length::Fixed(m.icon * 8.0)),
+            row![
+                seg(
+                    "Automatic",
+                    !d.custom_quality,
+                    ExportDialogMsg::CustomQuality(false)
+                ),
+                seg(
+                    "Custom Quality",
+                    d.custom_quality,
+                    ExportDialogMsg::CustomQuality(true)
+                ),
+            ]
+            .spacing(m.hairline * 2.0),
+            quality_slider,
             text(if d.custom_quality {
                 d.quality.to_string()
             } else {
@@ -379,7 +422,11 @@ impl Gallery {
             text(title).size(m.text.title + 4.0),
             row![
                 label("Export location"),
-                input(&d.location, ExportDialogMsg::Location)
+                input(&d.location, ExportDialogMsg::Location),
+                button(text("Choose...").size(m.text.small))
+                    .padding([m.pad * 0.25, m.pad])
+                    .style(theme::raised)
+                    .on_press(msg(ExportDialogMsg::ChooseLocation)),
             ]
             .spacing(m.pad)
             .align_y(Alignment::Center),
@@ -409,21 +456,26 @@ impl Gallery {
         }
         content = content.push(
             row![
-                button(text("Export").size(m.text.body))
-                    .style(theme::raised)
-                    .on_press_maybe(d.problem().is_none().then(|| msg(ExportDialogMsg::Export))),
+                space().width(Length::Fill),
                 button(text("Cancel").size(m.text.body))
+                    .padding([m.pad * 0.5, m.pad * 2.0])
                     .style(theme::raised)
                     .on_press(msg(ExportDialogMsg::Cancel)),
+                button(text("Export").size(m.text.body))
+                    .padding([m.pad * 0.5, m.pad * 2.0])
+                    .style(theme::share)
+                    .on_press_maybe(d.problem().is_none().then(|| msg(ExportDialogMsg::Export))),
             ]
-            .spacing(m.pad),
+            .spacing(m.pad)
+            .align_y(Alignment::Center),
         );
         opaque(
             container(
                 container(content)
                     .padding(m.gutter * 2.0)
                     .style(theme::popup)
-                    .max_width(m.icon * 40.0),
+                    .width(Length::Fixed(m.icon * 38.0))
+                    .max_width(m.icon * 42.0),
             )
             .center(Length::Fill)
             .style(|_| container::Style::default().background(theme::tokens().scrim)),

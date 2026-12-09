@@ -21,29 +21,32 @@
 
 use iced::widget::tooltip::Position;
 use iced::widget::{
-    button, column, container, image, mouse_area, pick_list, row, slider, space, stack, text,
-    text_input,
+    button, column, container, image, mouse_area, pick_list, row, scrollable, slider, space,
+    stack, text, text_input,
 };
 use iced::{mouse, Alignment, ContentFit, Element, Length};
 
 use super::batch::{self, CropPreset};
 use super::compare::{visible_image, CompareMode, PaneRole};
-use super::shell::{band, off_slider, NO_WEB};
+use super::shell::{band, off_slider};
 use super::viewport::{Layout, Viewport};
 use super::{
     retouch_list, text_of, value_of, Effect, FocalField, Gallery, GradField, Lightbox, Message,
-    RetouchField, Slot, TextField, EFFECTS, EFFECT_TABS, FILTER_SWATCHES, HIST_BINS, TEXT_SWATCHES,
-    TINT_SWATCHES,
+    RetouchField, ShapeReset, Slot, TextField, EFFECTS, EFFECT_TABS, FILTER_SWATCHES, HIST_BINS,
+    TEXT_SWATCHES, TINT_SWATCHES,
 };
 use crate::edit::EditTab;
 use crate::icons::{icon, Glyph};
 use crate::metrics::Metrics;
 use crate::theme;
-use fotella_edit::{Bounds, Coverage, Op, OpKind, Patch, TextAlign, TextBox, MAX_RETOUCH_PATCHES};
+use fotella_edit::{
+    Bounds, Coverage, FocalBw, Glow, GraduatedTint, Op, OpKind, Patch, SoftFocus, TextAlign,
+    TextBox, MAX_RETOUCH_PATCHES,
+};
 
 /// The Basic Fixes tools other than Fill Light, in capture order, with why
 /// each is disabled.
-const BASIC: [(&str, &str); 9] = [
+pub(super) const BASIC: [(&str, &str); 8] = [
     ("Crop", NO_PICK),
     ("Straighten", NO_PICK),
     ("Redeye", NO_PICK),
@@ -52,20 +55,16 @@ const BASIC: [(&str, &str); 9] = [
     ("Auto Color", NO_PICK),
     ("Retouch", NO_PICK),
     ("Text", NO_PICK),
-    (
-        "Edit in Picnik",
-        "fotella has no web services; Picnik closed in 2012",
-    ),
 ];
 
 /// The Tuning tab's sliders under Fill Light, top to bottom.
-pub(super) const TUNING: [(&str, OpKind); 3] = [
+pub(super) const TUNING: [(&str, OpKind); 4] = [
+    ("Exposure", OpKind::Exposure),
     ("Highlights", OpKind::Highlights),
     ("Shadows", OpKind::Shadows),
     ("Color Temperature", OpKind::ColorTemperature),
 ];
 const PICKER: &str = "Neutral Color Picker";
-const AUTO_TUNING: (&str, &str) = ("Auto Tuning", "No automatic tuning analysis yet");
 
 const NO_COMPARE: &str = "Close the open tool, or wait for the photo to render, to compare";
 const NO_EDIT: &str = "Editing is off for this photo";
@@ -96,7 +95,6 @@ impl Gallery {
         let (prev, next) = self.neighbours(lb);
         let mut c = vec![
             on("Back to Library"),
-            off("Upload", NO_WEB),
             on("Play"),
             maybe("Previous", prev.is_some(), "This is the first photo shown"),
             on("Filmstrip"),
@@ -132,7 +130,6 @@ impl Gallery {
             lb.op_editable(OpKind::NeutralBalance) && lb.base.is_some(),
             NO_PICK,
         ));
-        c.push(off(AUTO_TUNING.0, AUTO_TUNING.1));
         c.extend(EFFECTS.map(|(n, _)| maybe(n, editable, NO_EDIT)));
         let (reset, reset_why) = self.reset_all_offer();
         c.push(maybe("Reset All", reset.is_some(), reset_why));
@@ -222,7 +219,7 @@ impl Gallery {
                     .on_press(Message::HoldBefore(true))
                     .on_release(Message::HoldBefore(false))
                     .on_exit(Message::HoldBefore(false)),
-                "Press and hold to see the photo before its edits",
+                "Press and hold (or hold \\) to see the photo before its edits",
                 Position::Bottom,
             )
         } else {
@@ -249,11 +246,15 @@ impl Gallery {
             "Play: a slideshow from this photo",
             Position::Bottom,
         );
+        let info_btn = self.toggle_icon(
+            Glyph::Info,
+            self.props.is_some(),
+            Message::Properties(self.props.is_none()),
+            "Inspector: show or hide photo details",
+        );
         let bar = row![
             back,
             space().width(Length::FillPortion(3)),
-            self.text_tool("\u{21ea}", "Upload", None, NO_WEB),
-            space().width(m.gutter * 2.0),
             play,
             space().width(m.gutter),
             arrow(Glyph::Back, prev, "This is the first photo shown"),
@@ -272,6 +273,7 @@ impl Gallery {
             ]
             .spacing(m.hairline * 2.0),
             space().width(Length::FillPortion(4)),
+            info_btn,
         ]
         .spacing(m.pad)
         .padding([0.0, m.gutter])
@@ -280,7 +282,51 @@ impl Gallery {
         band(bar, theme::tokens().toolbar)
     }
 
-    /// Four shown photos around the open one, the open one outlined.
+    /// How many filmstrip thumbnails fit cleanly in the Edit nav bar for the
+    /// current window width.
+    pub(super) fn filmstrip_count(&self) -> usize {
+        let m = self.m();
+        let h = (m.toolbar_h - m.pad * 2.0).max(m.icon);
+        let w = (h * 1.4).round();
+        let step = w + 2.0 + m.pad * 0.5;
+        let label_room = if self.prefs.labels {
+            Metrics::text_width("Previous", m.text.small)
+                + Metrics::text_width("Next", m.text.small)
+                + Metrics::text_width("Play", m.text.small)
+                + Metrics::text_width("Info", m.text.small)
+                + m.pad * 4.0
+        } else {
+            0.0
+        };
+        let back_w = m.icon + Metrics::text_width("Back to Library", m.text.body) + m.pad * 4.0;
+        let play_w = m.icon + m.pad * 6.0;
+        let arrows_w = (m.icon + m.pad) * 2.0;
+        let compare_w = Metrics::text_width("A", m.text.small)
+            + Metrics::text_width("A B", m.text.small)
+            + Metrics::text_width("A A", m.text.small)
+            + Metrics::text_width("Hold Before", m.text.small)
+            + m.pad * 8.0
+            + m.hairline * 6.0;
+        let info_w = m.icon + m.pad;
+        let chrome =
+            back_w + play_w + arrows_w + compare_w + info_w + label_room + m.gutter * 8.0 + m.pad * 8.0;
+        let avail = (self.window.width - chrome).max(step * 3.0);
+        ((avail / step).floor() as usize).clamp(3, 15)
+    }
+
+    /// Which shown photo positions the filmstrip displays around `pos`.
+    pub(super) fn filmstrip_window(&self, pos: usize) -> std::ops::Range<usize> {
+        let n = self.shown.len();
+        let count = self.filmstrip_count().min(n);
+        if count == 0 {
+            return 0..0;
+        }
+        let start = pos.saturating_sub(count / 2).min(n.saturating_sub(count));
+        start..(start + count).min(n)
+    }
+
+    /// Shown photos around the open one, dynamically sized to the bar width,
+    /// with the open one outlined.
     fn filmstrip(&self, lb: &Lightbox) -> Element<'_, Message> {
         let m = self.m();
         let Some(p) = self.pos_of(lb.index) else {
@@ -289,8 +335,8 @@ impl Gallery {
         // The thumbnails fill the band as `edit-filmstrip.png` shows them.
         let h = (m.toolbar_h - m.pad * 2.0).max(m.icon);
         let w = (h * 1.4).round();
-        let start = p.saturating_sub(1).min(self.shown.len().saturating_sub(4));
-        let cells = self.shown[start..(start + 4).min(self.shown.len())]
+        let range = self.filmstrip_window(p);
+        let cells = self.shown[range]
             .iter()
             .map(|&i| {
                 let thumb: Element<'_, Message> = match self.strip_thumb(lb, i) {
@@ -340,19 +386,21 @@ impl Gallery {
         .spacing(m.pad);
         let sidebar = column![
             self.tab_row(lb),
-            container(
-                column![
-                    tab,
-                    history,
-                    text(lb.status.clone())
-                        .size(m.text.small)
-                        .color(theme::tokens().hist_text)
-                ]
-                .extend(self.unsaved_choice(lb))
-                .spacing(m.pad * 3.0)
+            scrollable(
+                container(
+                    column![
+                        tab,
+                        history,
+                        text(lb.status.clone())
+                            .size(m.text.small)
+                            .color(theme::tokens().hist_text)
+                    ]
+                    .extend(self.unsaved_choice(lb))
+                    .spacing(m.pad * 3.0)
+                )
+                .padding(m.gutter),
             )
-            .padding(m.gutter),
-            space().height(Length::Fill),
+            .height(Length::Fill),
             container(self.histogram_box(lb)).padding(m.gutter),
         ]
         .width(m.side_w)
@@ -360,7 +408,7 @@ impl Gallery {
         let stage = column![self.stage(lb), self.caption_row()]
             .width(Length::Fill)
             .height(Length::Fill);
-        row![
+        let mut r = row![
             container(sidebar)
                 .height(Length::Fill)
                 .style(theme::fill(theme::tokens().toolbar)),
@@ -368,8 +416,11 @@ impl Gallery {
                 .style(theme::fill(theme::tokens().rule)),
             stage,
         ]
-        .height(Length::Fill)
-        .into()
+        .height(Length::Fill);
+        if let Some(p) = &self.props {
+            r = r.push(self.inspector_drawer(p));
+        }
+        r.into()
     }
 
     /// The Edit sidebar's three tabs (`EditTab::ALL`: Basic Fixes, Tuning,
@@ -412,12 +463,13 @@ impl Gallery {
         container(r).padding([m.pad, m.pad]).into()
     }
 
-    /// The tool icon size: three tiles to a row across the sidebar.
+    /// The tool icon size: two tiles to a row across the sidebar.
     fn tile_icon(&self) -> (f32, f32) {
         let m = self.m();
-        let w = ((m.side_w - m.gutter * 2.0) / 3.0 - m.pad * 2.0)
-            .min(m.icon * 3.0)
-            .round();
+        let w = ((m.side_w - m.gutter * 2.0) / 2.0 - m.pad * 2.0)
+            .min(m.icon * 4.5)
+            .round()
+            .max(m.icon);
         (w, (w * 0.66).round())
     }
 
@@ -434,7 +486,9 @@ impl Gallery {
             return self.tile(lb, name, why);
         };
         let m = self.m();
-        let (w, h) = self.tile_icon();
+        let (w, _) = self.tile_icon();
+        let icon_h = (m.icon * 2.25).round();
+        let glyph_edge = (m.icon * 1.75).round();
         let armed = match name {
             "Redeye" => lb.red_eye,
             "Crop" => lb.crop.is_some(),
@@ -443,14 +497,10 @@ impl Gallery {
             "Retouch" => lb.retouch_tool,
             _ => false,
         };
-        let icon: Element<'_, Message> = match &lb.small {
-            Some(t) => image(t.handle.clone())
-                .width(w)
-                .height(h)
-                .content_fit(ContentFit::Cover)
-                .into(),
-            None => space().width(w).height(h).into(),
-        };
+        let tile_glyph: Element<'_, Message> = container(icon(basic_glyph(name), glyph_edge, false))
+            .center_x(w)
+            .center_y(icon_h)
+            .into();
         let tip = match name {
             "Redeye" if armed => "Redeye: click to stop; drag a box around each red eye",
             "Redeye" => "Redeye: click, then drag a box around each red eye",
@@ -470,59 +520,62 @@ impl Gallery {
         };
         self.hint(
             button(
-                column![
-                    container(icon).style(move |_| container::Style::default().border(
-                        iced::Border {
-                            width: if armed { 2.0 } else { 0.0 },
-                            color: theme::tokens().selection,
-                            radius: 0.0.into(),
-                        }
-                    )),
-                    text(name)
-                        .size(m.text.small)
-                        .color(theme::tokens().tool_text)
-                        .center()
-                ]
-                .spacing(m.pad * 0.5)
-                .align_x(Alignment::Center),
+                container(
+                    column![
+                        container(tile_glyph).style(move |_| container::Style::default().border(
+                            iced::Border {
+                                width: if armed { 2.0 } else { 0.0 },
+                                color: theme::tokens().selection,
+                                radius: 2.0.into(),
+                            }
+                        )),
+                        text(name)
+                            .size(m.text.small)
+                            .color(theme::tokens().tool_text)
+                            .center()
+                    ]
+                    .spacing(m.pad * 0.5)
+                    .align_x(Alignment::Center),
+                )
+                .center_x(Length::Fill),
             )
             .on_press(press)
             .width(Length::Fill)
-            .padding([m.pad, m.hairline])
+            .padding([m.pad, m.pad])
             .style(theme::tool),
             tip.to_string(),
             Position::Right,
         )
     }
 
-    /// A disabled tool tile: the current photo as its icon, dimmed, and the
-    /// tool's name, with the reason on hover.
-    fn tile<'a>(&'a self, lb: &'a Lightbox, name: &'a str, why: &'a str) -> Element<'a, Message> {
+    /// A disabled tool tile: the tool's icon dimmed, and the tool's name,
+    /// with the reason on hover.
+    fn tile<'a>(&'a self, _lb: &'a Lightbox, name: &'a str, why: &'a str) -> Element<'a, Message> {
         let m = self.m();
-        let (w, h) = self.tile_icon();
-        let icon: Element<'_, Message> = match &lb.small {
-            Some(t) => image(t.handle.clone())
-                .width(w)
-                .height(h)
-                .content_fit(ContentFit::Cover)
-                .opacity(0.4_f32)
-                .into(),
-            None => space().width(w).height(h).into(),
-        };
+        let (w, _) = self.tile_icon();
+        let icon_h = (m.icon * 2.25).round();
+        let glyph_edge = (m.icon * 1.75).round();
+        let tile_glyph: Element<'_, Message> = container(icon(basic_glyph(name), glyph_edge, true))
+            .center_x(w)
+            .center_y(icon_h)
+            .into();
         self.hint(
             button(
-                column![
-                    icon,
-                    text(name)
-                        .size(m.text.small)
-                        .color(theme::tokens().tool_text)
-                        .center()
-                ]
-                .spacing(m.pad * 0.5)
-                .align_x(Alignment::Center),
+                container(
+                    column![
+                        tile_glyph,
+                        text(name)
+                            .size(m.text.small)
+                            .color(theme::tokens().disabled)
+                            .center()
+                    ]
+                    .spacing(m.pad * 0.5)
+                    .align_x(Alignment::Center),
+                )
+                .center_x(Length::Fill),
             )
             .width(Length::Fill)
-            .padding([m.pad, m.hairline])
+            .padding([m.pad, m.pad])
             .style(theme::tool),
             format!("{name}: {why}"),
             Position::Right,
@@ -565,7 +618,9 @@ impl Gallery {
         let m = self.m();
         let b = kind.bounds().expect("every slider's op is a scalar op");
         let v = value_of(lb, kind);
-        let shown = if b.min < 0.0 {
+        let shown = if kind == OpKind::Exposure {
+            format!("{v:+.2} EV")
+        } else if b.min < 0.0 {
             format!("{v:+.2}")
         } else {
             format!("{v:.2}")
@@ -586,7 +641,7 @@ impl Gallery {
                 Position::Top,
             )
         };
-        let reset = (lb.editable() && v != b.identity).then_some(Message::Reset(kind));
+        let reset = (lb.editable() && (v - b.identity).abs() > 1e-4).then_some(Message::Reset(kind));
         column![
             row![
                 text(name).size(m.text.body),
@@ -608,18 +663,23 @@ impl Gallery {
         .into()
     }
 
-    /// One effect shape slider over 0 to 1: its name left, its value right,
-    /// the slider under; off, with the reason on hover, when editing is off.
+    /// One effect shape slider over 0 to 1: its name left, its value and a
+    /// reset to its default right, the slider under; off, with the reason on
+    /// hover, when editing is off.
+    #[allow(clippy::too_many_arguments)]
     fn shape_slider<'a>(
         &'a self,
         lb: &'a Lightbox,
         kind: OpKind,
         name: &'a str,
         v: f32,
+        default: f32,
         on_move: impl Fn(f32) -> Message + 'a,
+        on_reset: Message,
     ) -> Element<'a, Message> {
         let m = self.m();
-        let control: Element<'_, Message> = if lb.op_editable(kind) {
+        let editable = lb.op_editable(kind);
+        let control: Element<'_, Message> = if editable {
             slider(0.0..=1.0, v, on_move)
                 .step(0.01f32)
                 .on_release(Message::Commit)
@@ -631,6 +691,7 @@ impl Gallery {
                 Position::Top,
             )
         };
+        let reset = (editable && (v - default).abs() > 1e-4).then_some(on_reset);
         column![
             row![
                 text(name).size(m.text.body),
@@ -638,7 +699,13 @@ impl Gallery {
                 text(format!("{v:.2}"))
                     .size(m.text.small)
                     .color(theme::tokens().hist_text),
+                self.small_button(
+                    "Reset",
+                    reset,
+                    if editable { AT_NEUTRAL } else { NO_EDIT }
+                ),
             ]
+            .spacing(m.pad)
             .align_y(Alignment::Center),
             control,
         ]
@@ -652,8 +719,8 @@ impl Gallery {
 
     fn basic_fixes<'a>(&'a self, lb: &'a Lightbox) -> Element<'a, Message> {
         let m = self.m();
-        let grid = column(BASIC.chunks(3).map(|three| {
-            row(three.iter().map(|&(name, why)| {
+        let grid = column(BASIC.chunks(2).map(|pair| {
+            row(pair.iter().map(|&(name, why)| {
                 let live = lb.base.is_some() && tool_editable(lb, name);
                 let press = match name {
                     "Crop" => Some(Message::CropTool(lb.crop.is_none())),
@@ -671,10 +738,10 @@ impl Gallery {
                     None => self.tile(lb, name, why),
                 }
             }))
-            .spacing(m.pad)
+            .spacing(m.pad * 1.5)
             .into()
         }))
-        .spacing(m.pad * 2.0);
+        .spacing(m.pad * 1.5);
         let (w, h) = self.tile_icon();
         let icon: Element<'_, Message> = match &lb.small {
             Some(t) => image(t.handle.clone())
@@ -743,28 +810,39 @@ impl Gallery {
                 .color(theme::tokens().hist_text),
             );
         }
-        let slide = |name: &'a str, shown: String, range, v: f32, step: f32, f: TextField| {
-            column![
-                row![
-                    text(name).size(m.text.body),
-                    space().width(Length::Fill),
-                    text(shown)
-                        .size(m.text.small)
-                        .color(theme::tokens().hist_text),
+        let has_text = t.is_some();
+        let slide =
+            |name: &'a str, shown: String, range, v: f32, default: f32, step: f32, f: TextField| {
+                let reset = (editable && has_text && (v - default).abs() > 1e-4)
+                    .then_some(Message::ResetTextField(f));
+                column![
+                    row![
+                        text(name).size(m.text.body),
+                        space().width(Length::Fill),
+                        text(shown)
+                            .size(m.text.small)
+                            .color(theme::tokens().hist_text),
+                        self.small_button(
+                            "Reset",
+                            reset,
+                            if editable { AT_NEUTRAL } else { NO_EDIT }
+                        ),
+                    ]
+                    .spacing(m.pad)
+                    .align_y(Alignment::Center),
+                    slider(range, v, move |v| Message::TextSlide(f, v))
+                        .step(step)
+                        .on_release(Message::Commit),
                 ]
-                .align_y(Alignment::Center),
-                slider(range, v, move |v| Message::TextSlide(f, v))
-                    .step(step)
-                    .on_release(Message::Commit),
-            ]
-            .spacing(m.pad)
-        };
+                .spacing(m.pad)
+            };
         col = col
             .push(slide(
                 "Size",
                 format!("{size:.0} pt"),
                 6.0..=200.0,
                 size,
+                TextBox::DEFAULT_SIZE,
                 1.0,
                 TextField::Size,
             ))
@@ -773,6 +851,7 @@ impl Gallery {
                 format!("{rotation:+.0} deg"),
                 -180.0..=180.0,
                 rotation,
+                0.0,
                 1.0,
                 TextField::Rotation,
             ))
@@ -781,6 +860,7 @@ impl Gallery {
                 format!("{outline_width:.2}"),
                 0.0..=0.25,
                 outline_width,
+                0.06,
                 0.01,
                 TextField::Outline,
             ));
@@ -843,6 +923,7 @@ impl Gallery {
             "Click the blemish"
         };
         let slide = |name: &'a str, b: Bounds, v: f32, f: RetouchField| {
+            let reset = ((v - b.identity).abs() > 1e-4).then_some(Message::ResetRetouchField(f));
             column![
                 row![
                     text(name).size(m.text.body),
@@ -850,7 +931,9 @@ impl Gallery {
                     text(format!("{v:.2}"))
                         .size(m.text.small)
                         .color(theme::tokens().hist_text),
+                    self.small_button("Reset", reset, AT_NEUTRAL),
                 ]
+                .spacing(m.pad)
                 .align_y(Alignment::Center),
                 slider(b.min..=b.max, v, move |v| Message::RetouchSlide(f, v)).step(0.001f32),
             ]
@@ -1168,15 +1251,7 @@ impl Gallery {
         for (name, kind) in TUNING {
             col = col.push(self.op_slider(lb, name, kind));
         }
-        col.push(
-            row![
-                picker,
-                space().width(Length::Fill),
-                self.text_tool("Auto", AUTO_TUNING.0, None, AUTO_TUNING.1)
-            ]
-            .align_y(Alignment::End),
-        )
-        .into()
+        col.push(picker).into()
     }
 
     /// The effects of the chosen tab in a three-column grid, each showing its render of
@@ -1318,29 +1393,57 @@ impl Gallery {
                 }
                 if kind == OpKind::FocalBw {
                     let [cx, cy] = lb.focal.centre();
-                    for (name, field, v) in [
-                        ("Size", FocalField::Size, lb.focal.size()),
-                        ("Sharpness", FocalField::Sharpness, lb.focal.sharpness()),
-                        ("Centre X", FocalField::CentreX, cx),
-                        ("Centre Y", FocalField::CentreY, cy),
+                    let [dx, dy] = FocalBw::DEFAULT.centre();
+                    for (name, field, v, def) in [
+                        ("Size", FocalField::Size, lb.focal.size(), FocalBw::DEFAULT.size()),
+                        (
+                            "Sharpness",
+                            FocalField::Sharpness,
+                            lb.focal.sharpness(),
+                            FocalBw::DEFAULT.sharpness(),
+                        ),
+                        ("Centre X", FocalField::CentreX, cx, dx),
+                        ("Centre Y", FocalField::CentreY, cy, dy),
                     ] {
-                        col = col.push(self.shape_slider(lb, OpKind::FocalBw, name, v, move |v| {
-                            Message::FocalShape(field, v)
-                        }));
+                        col = col.push(self.shape_slider(
+                            lb,
+                            OpKind::FocalBw,
+                            name,
+                            v,
+                            def,
+                            move |v| Message::FocalShape(field, v),
+                            Message::ResetShape(ShapeReset::Focal(field)),
+                        ));
                     }
                 }
                 if kind == OpKind::SoftFocus {
                     let [cx, cy] = lb.soft.centre();
-                    for (name, field, v) in [
-                        ("Size", FocalField::Size, lb.soft.size()),
-                        ("Sharpness", FocalField::Sharpness, lb.soft.sharpness()),
-                        ("Centre X", FocalField::CentreX, cx),
-                        ("Centre Y", FocalField::CentreY, cy),
+                    let [dx, dy] = SoftFocus::DEFAULT.centre();
+                    for (name, field, v, def) in [
+                        (
+                            "Size",
+                            FocalField::Size,
+                            lb.soft.size(),
+                            SoftFocus::DEFAULT.size(),
+                        ),
+                        (
+                            "Sharpness",
+                            FocalField::Sharpness,
+                            lb.soft.sharpness(),
+                            SoftFocus::DEFAULT.sharpness(),
+                        ),
+                        ("Centre X", FocalField::CentreX, cx, dx),
+                        ("Centre Y", FocalField::CentreY, cy, dy),
                     ] {
-                        col =
-                            col.push(self.shape_slider(lb, OpKind::SoftFocus, name, v, move |v| {
-                                Message::SoftShape(field, v)
-                            }));
+                        col = col.push(self.shape_slider(
+                            lb,
+                            OpKind::SoftFocus,
+                            name,
+                            v,
+                            def,
+                            move |v| Message::SoftShape(field, v),
+                            Message::ResetShape(ShapeReset::Soft(field)),
+                        ));
                     }
                 }
                 if kind == OpKind::Glow {
@@ -1349,7 +1452,9 @@ impl Gallery {
                         OpKind::Glow,
                         "Radius",
                         lb.glow.radius(),
+                        Glow::DEFAULT.radius(),
                         Message::GlowRadius,
+                        Message::ResetShape(ShapeReset::GlowRadius),
                     ));
                 }
                 if kind == OpKind::GraduatedTint {
@@ -1365,17 +1470,34 @@ impl Gallery {
                             .into()
                     });
                     col = col.push(row(swatches).spacing(m.pad));
-                    for (name, field, v) in [
-                        ("Shade", GradField::Shade, lb.grad.shade()),
-                        ("Feather", GradField::Feather, lb.grad.feather()),
-                        ("Split", GradField::Split, lb.grad.split()),
+                    for (name, field, v, def) in [
+                        (
+                            "Shade",
+                            GradField::Shade,
+                            lb.grad.shade(),
+                            GraduatedTint::DEFAULT.shade(),
+                        ),
+                        (
+                            "Feather",
+                            GradField::Feather,
+                            lb.grad.feather(),
+                            GraduatedTint::DEFAULT.feather(),
+                        ),
+                        (
+                            "Split",
+                            GradField::Split,
+                            lb.grad.split(),
+                            GraduatedTint::DEFAULT.split(),
+                        ),
                     ] {
                         col = col.push(self.shape_slider(
                             lb,
                             OpKind::GraduatedTint,
                             name,
                             v,
+                            def,
                             move |v| Message::GradShape(field, v),
+                            Message::ResetShape(ShapeReset::Grad(field)),
                         ));
                     }
                 }
@@ -1614,10 +1736,36 @@ impl Gallery {
                         .on_scroll(wheel)
                         .into()
                 };
-                container(img)
+                let framed = container(img)
                     .padding(1)
-                    .style(theme::fill(theme::tokens().rule))
+                    .style(theme::fill(theme::tokens().rule));
+                if lb.hold {
+                    let badge = container(
+                        text("Before (Original)")
+                            .size(m.text.small)
+                            .color(theme::tokens().on_accent),
+                    )
+                    .padding([m.pad * 0.4, m.pad * 1.2])
+                    .style(|_| container::Style {
+                        background: Some(theme::tokens().photo_ink.scale_alpha(0.72).into()),
+                        border: iced::Border {
+                            color: theme::tokens().selection,
+                            width: 1.0,
+                            radius: 3.0.into(),
+                        },
+                        ..container::Style::default()
+                    });
+                    stack![
+                        framed,
+                        container(badge)
+                            .padding(m.pad * 1.5)
+                            .align_x(iced::alignment::Horizontal::Left)
+                            .align_y(iced::alignment::Vertical::Top),
+                    ]
                     .into()
+                } else {
+                    framed.into()
+                }
             }
             (Some(Err(e)), _) => text(format!("Could not open this photo: {e}"))
                 .size(m.text.body)
@@ -1733,6 +1881,21 @@ fn tab_glyph(t: EditTab) -> Glyph {
         EditTab::BasicFixes => Glyph::Wrench,
         EditTab::Tuning => Glyph::Sun,
         EditTab::Effects => Glyph::Brush,
+    }
+}
+
+/// Each Basic Fixes tool's distinct icon.
+pub(super) fn basic_glyph(name: &str) -> Glyph {
+    match name {
+        "Crop" => Glyph::ToolCrop,
+        "Straighten" => Glyph::ToolStraighten,
+        "Redeye" => Glyph::ToolRedeye,
+        "I'm Feeling Lucky" => Glyph::ToolLucky,
+        "Auto Contrast" => Glyph::ToolAutoContrast,
+        "Auto Color" => Glyph::ToolAutoColor,
+        "Retouch" => Glyph::ToolRetouch,
+        "Text" => Glyph::ToolText,
+        _ => Glyph::Wrench,
     }
 }
 

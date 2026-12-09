@@ -6,10 +6,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use iced::widget::{button, column, container, opaque, row, text, text_input};
-use iced::{Element, Length, Task};
+use iced::widget::{button, column, container, opaque, row, scrollable, space, text, text_input};
+use iced::{Alignment, Element, Length, Task};
 
-use super::{operation, AbsoluteOffset, Gallery, Message, GRID_ID};
+use super::{file_name, operation, AbsoluteOffset, Gallery, Message, PhotoSort, GRID_ID};
 use crate::metadata::SearchQuery;
 use crate::theme;
 
@@ -146,7 +146,11 @@ impl Gallery {
                 self.load_albums();
                 let what = if created { "Created" } else { "Updated" };
                 self.set_status(format!("{what} the album {}", info.title));
-                self.requery();
+                if let Some(targets) = self.album_picker.take() {
+                    self.apply_album_membership(&info.token, &targets, true);
+                } else {
+                    self.requery();
+                }
             }
             Err(e) => self.set_status(e),
         }
@@ -215,25 +219,19 @@ impl Gallery {
         self.script_idle()
     }
 
-    /// Add or remove the selected photos for the selected album, one store
-    /// call per photo. The first refusal stops the run and goes on the
-    /// status line.
-    pub(super) fn album_membership(&mut self, add: bool) {
-        let Some(token) = self.album.clone() else {
-            return;
-        };
-        let targets = self.targets();
+    /// Add or remove `targets` for album `token`, one store call per photo.
+    pub(super) fn apply_album_membership(&mut self, token: &str, targets: &[usize], add: bool) {
         if targets.is_empty() {
             return;
         }
         let mut done = 0;
         let mut refused = None;
-        for i in targets {
+        for &i in targets {
             let path = self.config.entries[i].path.clone();
             let r = if add {
-                self.config.metadata.add_to_album(&path, &token)
+                self.config.metadata.add_to_album(&path, token)
             } else {
-                self.config.metadata.remove_from_album(&path, &token)
+                self.config.metadata.remove_from_album(&path, token)
             };
             match r {
                 Ok(()) => done += 1,
@@ -246,7 +244,7 @@ impl Gallery {
         if done > 0 {
             self.load_albums();
         }
-        let title = self.album_title(&token);
+        let title = self.album_title(token);
         match refused {
             Some(e) => self.set_status(e),
             None if add => self.set_status(format!("Added {} to {title}", super::photos(done))),
@@ -254,48 +252,87 @@ impl Gallery {
         }
         if done > 0 {
             self.requery();
+            self.sync_properties();
         }
     }
 
-    /// Ask the store for the capture-date order and follow it within each
-    /// folder. Folders keep their order and bounds; a photo the order does
-    /// not list keeps its place after the listed ones. Only the display
-    /// rank moves, so every per-photo state stays with its photo.
-    pub(super) fn resort(&mut self) {
-        match self.config.metadata.capture_order() {
-            Ok(Some(order)) => {
-                let at: HashMap<&Path, usize> = order
-                    .iter()
-                    .enumerate()
-                    .map(|(k, p)| (p.as_path(), k))
-                    .collect();
-                // Group by the folder each entry is in now, not by the
-                // ranges the grid was built with: a moved photo ranks among
-                // its destination's photos, and a copy ranks too. Each folder
-                // keeps the set of ranks it holds, so folders keep their
-                // order.
-                let mut rank = self.rank.clone();
-                for f in 0..self.folders.len() {
-                    let mut ids: Vec<usize> = (0..self.folder_of.len())
-                        .filter(|&i| self.folder_of[i] == f)
+    /// Add or remove the selected photos for the selected album, one store
+    /// call per photo. The first refusal stops the run and goes on the
+    /// status line.
+    pub(super) fn album_membership(&mut self, add: bool) {
+        let Some(token) = self.album.clone() else {
+            return;
+        };
+        let targets = self.targets();
+        self.apply_album_membership(&token, &targets, add);
+    }
+
+    /// Reorder each folder's photos according to `self.photo_sort`.
+    /// Folders keep their order and bounds; only the display rank moves.
+    pub(super) fn apply_photo_sort(&mut self, restore_default_if_none: bool) {
+        match self.photo_sort {
+            PhotoSort::CaptureDate => match self.config.metadata.capture_order() {
+                Ok(Some(order)) => {
+                    let at: HashMap<&Path, usize> = order
+                        .iter()
+                        .enumerate()
+                        .map(|(k, p)| (p.as_path(), k))
                         .collect();
-                    let mut slots: Vec<usize> = ids.iter().map(|&i| self.rank[i]).collect();
-                    slots.sort_unstable();
-                    ids.sort_by_key(|&i| {
-                        let p = self.config.entries[i].path.as_path();
-                        (at.get(p).copied().unwrap_or(usize::MAX), self.rank[i])
+                    self.sort_folders_by(|g, i| {
+                        let p = g.config.entries[i].path.as_path();
+                        (at.get(p).copied().unwrap_or(usize::MAX), g.rank[i])
                     });
-                    for (&i, &r) in ids.iter().zip(&slots) {
-                        rank[i] = r;
+                }
+                Ok(None) => {
+                    if restore_default_if_none {
+                        self.sort_folders_by(|_, i| i);
                     }
                 }
-                self.rank = rank;
-                self.refilter();
-                self.request_visible();
+                Err(e) => self.set_status(format!("Could not reorder the library: {e}")),
+            },
+            PhotoSort::FileName => {
+                self.sort_folders_by(|g, i| (file_name(&g.config.entries[i].path).to_lowercase(), i));
             }
-            Ok(None) => {}
-            Err(e) => self.set_status(format!("Could not reorder the library: {e}")),
+            PhotoSort::FileSize => {
+                let sizes: Vec<u64> = self
+                    .config
+                    .entries
+                    .iter()
+                    .map(|e| std::fs::metadata(&e.path).map(|m| m.len()).unwrap_or(0))
+                    .collect();
+                self.sort_folders_by(|g, i| {
+                    (
+                        std::cmp::Reverse(sizes[i]),
+                        file_name(&g.config.entries[i].path).to_lowercase(),
+                        i,
+                    )
+                });
+            }
         }
+    }
+
+    fn sort_folders_by<K: Ord>(&mut self, mut key: impl FnMut(&Self, usize) -> K) {
+        let mut rank = self.rank.clone();
+        for f in 0..self.folders.len() {
+            let mut ids: Vec<usize> = (0..self.folder_of.len())
+                .filter(|&i| self.folder_of[i] == f)
+                .collect();
+            let mut slots: Vec<usize> = ids.iter().map(|&i| self.rank[i]).collect();
+            slots.sort_unstable();
+            ids.sort_by_key(|&i| key(self, i));
+            for (&i, &r) in ids.iter().zip(&slots) {
+                rank[i] = r;
+            }
+        }
+        self.rank = rank;
+        self.refilter();
+        self.request_visible();
+    }
+
+    /// Ask the store for the active sort order and follow it within each
+    /// folder.
+    pub(super) fn resort(&mut self) {
+        self.apply_photo_sort(false);
     }
 
     /// The Albums section of the rail: All Photos, each album with its
@@ -387,6 +424,61 @@ impl Gallery {
             container(
                 container(list)
                     .width(m.menu_list_w * 1.5)
+                    .padding(m.gutter * 2.0)
+                    .style(theme::popup),
+            )
+            .center(Length::Fill)
+            .style(|_| container::Style::default().background(theme::tokens().scrim)),
+        )
+    }
+
+    /// The picker modal for adding selected photos to any existing or new album.
+    pub(super) fn album_picker_panel<'a>(&'a self, targets: &'a [usize]) -> Element<'a, Message> {
+        let m = self.m();
+        let mut albums_col = column![].spacing(m.pad * 0.5);
+        if self.albums.is_empty() {
+            albums_col = albums_col.push(
+                text("No albums yet. Create one below.")
+                    .size(m.text.small)
+                    .color(theme::tokens().faint),
+            );
+        } else {
+            for a in &self.albums {
+                let label = format!("{} ({})", super::album_delete::shown_title(a), a.members);
+                albums_col = albums_col.push(
+                    button(text(label).size(m.text.body))
+                        .width(Length::Fill)
+                        .padding([m.pad * 0.5, m.gutter])
+                        .style(theme::raised)
+                        .on_press(Message::AddToAlbumPick(a.token.clone())),
+                );
+            }
+        }
+        let body = column![
+            text(format!("Add {} to Album", super::photos(targets.len())))
+                .size(m.text.title + 4.0),
+            scrollable(albums_col).height(Length::Shrink),
+            row![
+                button(text("New Album...").size(m.text.body))
+                    .padding([m.pad * 0.5, m.pad * 1.5])
+                    .style(theme::raised)
+                    .on_press(Message::NewAlbum),
+                space().width(Length::Fill),
+                button(text("Cancel").size(m.text.body))
+                    .padding([m.pad * 0.5, m.pad * 2.0])
+                    .style(theme::raised)
+                    .on_press(Message::CloseAlbumPicker),
+            ]
+            .spacing(m.pad)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(m.pad);
+        let max_h = (self.window.height - m.menu_h * 2.0).max(280.0);
+        opaque(
+            container(
+                container(body)
+                    .width(m.menu_list_w * 1.6)
+                    .max_height(max_h)
                     .padding(m.gutter * 2.0)
                     .style(theme::popup),
             )

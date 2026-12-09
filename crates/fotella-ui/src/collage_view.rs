@@ -6,8 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
-use iced::widget::{button, column, row, text, text_input};
-use iced::Element;
+use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
+use iced::{Alignment, Element, Length};
 
 use fotella_print::collage::CollageMode;
 use fotella_print::layout::{
@@ -28,6 +28,17 @@ pub const SPACINGS: [f32; 4] = [0.0, 3.0, 6.0, 12.0];
 
 /// The four collage modes, by token.
 pub const MODES: [&str; 4] = ["grid", "mosaic", "frame_mosaic", "contact_sheet"];
+
+/// Human-readable label for a collage mode token.
+pub fn mode_label(token: &str) -> &'static str {
+    match token {
+        "grid" => "Grid",
+        "mosaic" => "Mosaic",
+        "frame_mosaic" => "Frame Mosaic",
+        "contact_sheet" => "Contact Sheet",
+        _ => "Grid",
+    }
+}
 
 /// Where the export field starts: beside the first photo.
 pub fn default_collage_path(first: Option<&Path>) -> String {
@@ -210,6 +221,7 @@ impl CollageDialog {
 /// The message constructors the workspace sends.
 pub struct CollageMsgs<M> {
     pub field: fn(CollageField) -> M,
+    pub choose_path: M,
     pub export: M,
     pub close: M,
 }
@@ -224,7 +236,13 @@ pub fn collage_workspace<'a, M: Clone + 'a>(
     let field = msgs.field;
     let modes = MODES
         .iter()
-        .map(|t| (t.to_string(), f.mode == *t, field(CollageField::Mode(t))))
+        .map(|t| {
+            (
+                mode_label(t).to_owned(),
+                f.mode == *t,
+                field(CollageField::Mode(t)),
+            )
+        })
         .collect();
     let papers = PAPERS
         .iter()
@@ -244,8 +262,7 @@ pub fn collage_workspace<'a, M: Clone + 'a>(
             )
         })
         .collect();
-    let mut body = column![
-        text(format!("Picture collage from {} photos", d.sources.len())).size(m.text.title + 4.0),
+    let mut fields = column![
         choice_row(m, "Mode", modes),
         choice_row(m, "Paper", papers),
         choice_row(m, "DPI", dpis),
@@ -253,38 +270,67 @@ pub fn collage_workspace<'a, M: Clone + 'a>(
     ]
     .spacing(m.pad);
     if matches!(f.mode, "mosaic" | "frame_mosaic") {
-        body = body.push(
+        fields = fields.push(
             button(text("Shuffle").size(m.text.small))
                 .padding([m.pad * 0.25, m.pad])
                 .style(theme::raised)
                 .on_press(field(CollageField::Shuffle)),
         );
     }
-    body = body.push(
-        text_input("File to export to", &f.path)
-            .size(m.text.body)
-            .on_input(move |s| field(CollageField::Path(s))),
+    fields = fields.push(
+        row![
+            text_input("File to export to", &f.path)
+                .size(m.text.body)
+                .width(Length::Fill)
+                .on_input(move |s| field(CollageField::Path(s))),
+            button(text("Choose...").size(m.text.small))
+                .padding([m.pad * 0.25, m.pad])
+                .style(theme::raised)
+                .on_press(msgs.choose_path.clone()),
+        ]
+        .spacing(m.pad)
+        .align_y(Alignment::Center),
     );
     if !d.notice.is_empty() {
-        body = body.push(
+        fields = fields.push(
             text(d.notice.clone())
                 .size(m.text.small)
                 .color(theme::tokens().warn),
         );
     }
-    body = body.push(
+    let count = if d.sources.len() == 1 {
+        "1 photo".to_owned()
+    } else {
+        format!("{} photos", d.sources.len())
+    };
+    let body = column![
+        text(format!("Picture collage from {count}")).size(m.text.title + 4.0),
+        scrollable(
+            container(fields)
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: m.gutter,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .width(Length::Fill),
+        )
+        .width(Length::Fill),
         row![
-            button(text("Export").size(m.text.body))
-                .padding([m.pad * 0.5, m.pad * 2.0])
-                .style(theme::raised)
-                .on_press_maybe(d.can_export().then(|| msgs.export.clone())),
-            button(text("Close").size(m.text.body))
+            space().width(Length::Fill),
+            button(text("Cancel").size(m.text.body))
                 .padding([m.pad * 0.5, m.pad * 2.0])
                 .style(theme::raised)
                 .on_press(msgs.close.clone()),
+            button(text("Export").size(m.text.body))
+                .padding([m.pad * 0.5, m.pad * 2.0])
+                .style(theme::share)
+                .on_press_maybe(d.can_export().then(|| msgs.export.clone())),
         ]
-        .spacing(m.pad),
-    );
+        .spacing(m.pad)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(m.pad);
     sheet(m, body.into(), 2.4)
 }
 

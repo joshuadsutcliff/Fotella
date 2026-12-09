@@ -11,8 +11,9 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use iced::widget::tooltip::Position;
 use iced::widget::{button, container, mouse_area, row, text, Column};
-use iced::{Alignment, Length, Task};
+use iced::{Alignment, Element, Length, Task};
 
 use super::folder_tree::{
     ancestors, build_tree_with, in_subtree, sort_order, tree_key, visible_rows, FolderMeta,
@@ -20,6 +21,7 @@ use super::folder_tree::{
 };
 use super::{Gallery, Message};
 use crate::icons::Glyph;
+use crate::metrics::Metrics;
 use crate::theme;
 use fotella_core::{FolderSort, FolderViewPrefs};
 
@@ -37,6 +39,8 @@ pub(crate) enum TreeMsg {
     Simplified(bool),
     /// Pick a node: the grid shows it and its descendants.
     Pick(PathBuf),
+    /// Clear the picked node so every folder shows again.
+    Clear,
     /// Expand or collapse one node, from its arrow.
     Toggle(PathBuf),
 }
@@ -265,6 +269,10 @@ impl Gallery {
                 self.save_tree();
                 self.filter_changed()
             }
+            TreeMsg::Clear => {
+                self.tree.node = None;
+                self.filter_changed()
+            }
             TreeMsg::Toggle(path) => {
                 if !self.tree.expanded.remove(&path) {
                     self.tree.expanded.insert(path);
@@ -313,10 +321,12 @@ impl Gallery {
         let rows = self.tree_rows();
         let indent = m.gutter;
         let arrow_w = m.row_h * 0.7;
+        let folder_icon = (m.row_h * 0.7).round();
+        let rail_w = self.rail_width();
         for i in visible_rows(&rows, &self.tree.expanded) {
             let r = &rows[i];
             let open = self.tree.expanded.contains(&r.path);
-            let arrow: iced::Element<'_, Message> = if r.has_children {
+            let arrow: Element<'_, Message> = if r.has_children {
                 button(text(if open { "\u{25be}" } else { "\u{25b8}" }).size(m.text.body))
                     .padding(0)
                     .width(arrow_w)
@@ -327,10 +337,23 @@ impl Gallery {
                 container(text("")).width(arrow_w).into()
             };
             let picked = self.tree.node.as_ref() == Some(&r.path);
+            let count = format!(" ({})", r.total);
+            let row_indent = indent * (r.depth as f32 + 0.5);
+            let name_room = (rail_w
+                - row_indent
+                - arrow_w
+                - 2.0 * m.pad
+                - folder_icon
+                - m.pad
+                - m.gutter * 1.5
+                - Metrics::text_width(&count, m.text.body))
+            .max(m.text.body * 3.0);
+            let shown_name = Metrics::middle_ellipsize(&r.name, name_room, m.text.body)
+                .unwrap_or_else(|| r.name.clone());
             let name = button(
                 row![
-                    crate::icons::icon(Glyph::Folder, (m.row_h * 0.7).round(), false),
-                    text(format!("{} ({})", r.name, r.total))
+                    crate::icons::icon(Glyph::Folder, folder_icon, false),
+                    text(format!("{shown_name}{count}"))
                         .size(m.text.body)
                         .wrapping(text::Wrapping::None),
                 ]
@@ -343,17 +366,23 @@ impl Gallery {
             .style(theme::rail_row(picked))
             .on_press(Message::Tree(TreeMsg::Pick(r.path.clone())));
             let line = row![
-                container(text("")).width(indent * (r.depth as f32 + 0.5)),
+                container(text("")).width(row_indent),
                 arrow,
                 name,
             ]
             .align_y(Alignment::Center);
-            col = col.push(match r.folder {
+            let row_widget: Element<'_, Message> = match r.folder {
                 Some(f) => mouse_area(line)
                     .on_right_press(Message::RailContext(f))
                     .into(),
-                None => iced::Element::from(line),
-            });
+                None => Element::from(line),
+            };
+            let tip = if r.path.as_os_str().is_empty() {
+                r.name.clone()
+            } else {
+                r.path.display().to_string()
+            };
+            col = col.push(self.hint(row_widget, tip, Position::Right));
         }
         col
     }

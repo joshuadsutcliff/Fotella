@@ -1309,23 +1309,3 @@ fn the_straighten_grid_writes_nothing_and_panning_still_moves_the_view() {
     harness.close_stage_tool("straighten");
     assert!(harness.straighten_grid().is_none());
 }
-
-// ---------------------------------------------------------------- Auto Tuning
-
-#[test]
-fn auto_tuning_stays_off_with_its_reason() {
-    for v3 in [false, true] {
-        let dir = tempdir("tuning");
-        let photo = wave(&dir);
-        let edits = if v3 {
-            save_v3(&photo, [Op::Exposure(0.25)])
-        } else {
-            save_v1(&photo, [Op::Exposure(0.25)])
-        };
-        let harness = opened(&photo, edits);
-        assert_eq!(
-            harness.control_reason("Auto Tuning"),
-            Some("No automatic tuning analysis yet")
-        );
-    }
-}

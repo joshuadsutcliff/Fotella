@@ -1,6 +1,5 @@
-//! The settings panel: the presentation choices and the performance
-//! settings, in one place, opened from the gear menu's Performance... item
-//! or with Cmd/Ctrl+comma.
+//! The settings panel: the presentation, library, screenshots/output, and
+//! advanced settings, in one place, opened from Settings... or Cmd/Ctrl+comma.
 //!
 //! The panel says what each setting really does. The decode threads and the
 //! memory budget apply at once, and the panel shows what is running and what
@@ -22,9 +21,12 @@ use fotella_core::{
     ComputeBackend, MotionChoice, ThemeChoice, GPU_CHOICE_FACE, GPU_NOT_IN_BUILD_REASON,
 };
 
-use super::{budget_step, Gallery, Message, PanelRow, BUDGET_MAX, BUDGET_MIN, WORKERS_MAX};
+use super::commands::COMMAND_KEY;
+use super::{
+    budget_step, Gallery, Message, PanelRow, SettingsTab, BUDGET_MAX, BUDGET_MIN, WORKERS_MAX,
+};
 use crate::edit::PerfSet;
-use crate::screenshot::{ScreenshotMsg, MAC_ONLY};
+use crate::screenshot::{display_hotkey, ScreenshotMsg, MAC_ONLY};
 use crate::theme;
 use crate::update::UpdateMsg;
 
@@ -34,6 +36,10 @@ impl Gallery {
         let small = |s: String| text(s).size(m.text.small).color(theme::tokens().hist_text);
         let heading = |s: &'static str| text(s).size(m.text.header).color(theme::tokens().title);
         let mib = |b: u64| format!("{:.1} MiB", b as f64 / (1024.0 * 1024.0));
+        let rule = || {
+            container(space().width(Length::Fill).height(m.hairline))
+                .style(theme::fill(theme::tokens().rule))
+        };
 
         // One row: its name, its control, and a line on what it does, framed
         // in the selection blue while the keyboard is on it.
@@ -59,7 +65,7 @@ impl Gallery {
             .on_press(Message::PanelFocus(r))
             .into()
         };
-        let name_w = m.side_w * 0.55;
+        let name_w = m.side_w * 0.5;
         let label = move |s: &'static str| text(s).size(m.text.body).width(name_w);
         let toggle = |on: bool, msg: Message| {
             button(text(if on { "On" } else { "Off" }).size(m.text.body))
@@ -298,8 +304,7 @@ impl Gallery {
             .into(),
         );
 
-        // E-mail: the long edge File > E-mail shrinks the copies to, and the
-        // remembered "do not ask again" (Picasa DoNotPromptForEmailPref).
+        // E-mail: the long edge File > E-mail shrinks the copies to.
         let size_pick = |size: u32| {
             let face: String = if size == 0 {
                 "Original".into()
@@ -329,26 +334,6 @@ impl Gallery {
                     "The long edge, in pixels, of the copies File > E-mail attaches (default 480). \
                      Photos already smaller are not enlarged, and your originals are never changed. \
                      Fotella opens your system mail client; Google Mail is not supported yet."
-                        .into()
-                ),
-            ]
-            .spacing(m.pad * 0.5)
-            .into(),
-        );
-        let email_prompt = framed(
-            PanelRow::EmailPrompt,
-            column![
-                row![
-                    label("Do not ask again"),
-                    toggle(
-                        self.email_prefs.do_not_prompt,
-                        Message::EmailNoPrompt(!self.email_prefs.do_not_prompt)
-                    )
-                ]
-                .align_y(Alignment::Center),
-                small(
-                    "Remembered for the Select Email choice. Fotella has only the native mail client, \
-                     so E-mail never asks today."
                         .into()
                 ),
             ]
@@ -558,11 +543,19 @@ impl Gallery {
                                 text("Press the new hotkey (Esc to stop)...").size(m.text.body),
                             )
                         } else {
-                            text_input("Cmd+Option+Shift+S", &shots.hotkey_draft)
-                                .size(m.text.body)
-                                .on_input(|t| Message::Screenshot(ScreenshotMsg::HotkeyDraft(t)))
-                                .on_submit(Message::Screenshot(apply.clone()))
-                                .into()
+                            text_input(
+                                if cfg!(target_os = "macos") {
+                                    "\u{2318}\u{2325}\u{21e7}S"
+                                } else {
+                                    "Cmd+Option+Shift+S"
+                                },
+                                &shots.hotkey_draft,
+                            )
+                            .size(m.text.body)
+                            .width(Length::Fill)
+                            .on_input(|t| Message::Screenshot(ScreenshotMsg::HotkeyDraft(t)))
+                            .on_submit(Message::Screenshot(apply.clone()))
+                            .into()
                         },
                         button(
                             text(if shots.recording { "Stop" } else { "Record" }).size(m.text.body)
@@ -613,84 +606,151 @@ impl Gallery {
             Some(p) => format!("{what} are saved to {}.", p.display()),
             None => format!("{what} are kept for this session only."),
         };
-        let mut body = column![
-            row![
-                text("Settings").size(m.text.title + 2.0),
-                space().width(Length::Fill),
-                button(text("Close").size(m.text.body))
-                    .style(theme::raised)
-                    .padding([m.pad * 0.5, m.pad * 2.0])
-                    .on_press(Message::Panel(false)),
-            ]
-            .align_y(Alignment::Center),
-            heading("Presentation"),
-            labels,
-            captions,
-            palette,
-            reduced_motion,
-            heading("Performance"),
-            backend,
-            budget,
-            workers,
-            heading("E-mail"),
-            email_size,
-            email_prompt,
-            slideshow_loop,
-            heading("Import"),
-            detect_duplicates,
-            heading("File Types"),
-            file_types,
-            heading("Watched Folders"),
-            watched,
-            heading("Screenshots"),
-            screenshots,
-            heading("Setup"),
-            row![
-                text("Theme, screenshots and watched folders.")
-                    .size(m.text.small)
-                    .width(Length::Fill),
-                button(text("Run Setup Again...").size(m.text.body))
-                    .padding([m.pad * 0.25, m.pad])
-                    .style(theme::raised)
-                    .on_press(Message::OpenSetupWizard),
-            ]
-            .spacing(m.pad * 0.5)
-            .align_y(Alignment::Center),
-            heading("Updates"),
-            row![
-                checkbox(self.updates.state.auto_check)
-                    .label("Check for updates on launch")
-                    .on_toggle(|on| Message::Update(UpdateMsg::AutoCheck(on)))
-                    .size(m.text.body)
-                    .text_size(m.text.body)
-                    .width(Length::Fill),
-                button(text("Check for Updates...").size(m.text.body))
-                    .padding([m.pad * 0.25, m.pad])
-                    .style(theme::raised)
-                    .on_press(Message::Update(UpdateMsg::Check { manual: true })),
-            ]
-            .spacing(m.pad * 0.5)
-            .align_y(Alignment::Center),
-            heading("Backends"),
-            backends,
-            heading("Display"),
-            display,
-            heading("Old index files"),
-            small(
-                "Damaged library indexes are set aside and kept. Those older than 30 days are listed here. \
-                 Fotella removes one only when you press Remove."
-                    .into()
-            ),
-            quarantine,
+
+        let header = row![
+            text("Settings").size(m.text.title + 2.0),
+            space().width(Length::Fill),
+            button(text("Close").size(m.text.body))
+                .style(theme::raised)
+                .padding([m.pad * 0.5, m.pad * 2.0])
+                .on_press(Message::Panel(false)),
         ]
+        .align_y(Alignment::Center);
+
+        let rail_w = (m.side_w * 0.72).max(168.0);
+        let mut rail = column![].spacing(m.hairline);
+        for tab in SettingsTab::ALL {
+            let active = self.settings_tab == tab;
+            rail = rail.push(
+                button(
+                    text(tab.label())
+                        .size(m.text.body)
+                        .wrapping(text::Wrapping::None)
+                        .color(if active {
+                            theme::tokens().ink
+                        } else {
+                            theme::tokens().rail_text
+                        }),
+                )
+                .width(Length::Fill)
+                .padding([m.pad * 1.25, m.gutter])
+                .style(theme::rail_row(active))
+                .on_press(Message::SettingsTab(tab)),
+            );
+        }
+
+        let diag_arrow = if self.diagnostics_open {
+            "\u{25be}"
+        } else {
+            "\u{25b8}"
+        };
+        let mut diagnostics = column![button(
+            text(format!("{diag_arrow} Diagnostics"))
+                .size(m.text.header)
+                .color(theme::tokens().title),
+        )
+        .padding([m.pad * 0.25, 0.0])
+        .style(theme::tool)
+        .on_press(Message::ToggleDiagnostics)]
+        .spacing(m.pad * 0.5);
+        if self.diagnostics_open {
+            diagnostics = diagnostics
+                .push(small(saved_to(
+                    "Performance settings",
+                    self.config.performance.path.as_ref(),
+                )))
+                .push(small(saved_to(
+                    "Presentation choices",
+                    self.config.prefs_path.as_ref(),
+                )))
+                .push(small(format!(
+                    "Hotkey display: {}.",
+                    display_hotkey(&self.shots.settings.hotkey)
+                )));
+        }
+
+        let mut tab_body = match self.settings_tab {
+            SettingsTab::General => column![
+                heading("Appearance"),
+                labels,
+                captions,
+                palette,
+                reduced_motion,
+            ],
+            SettingsTab::Library => column![
+                heading("Import"),
+                detect_duplicates,
+                heading("Watched Folders"),
+                watched,
+                heading("File Types"),
+                file_types,
+            ],
+            SettingsTab::ScreenshotsOutput => column![
+                heading("Screenshots"),
+                screenshots,
+                heading("Slideshow"),
+                slideshow_loop,
+                heading("E-mail"),
+                email_size,
+            ],
+            SettingsTab::Advanced => column![
+                heading("Performance"),
+                backend,
+                budget,
+                workers,
+                heading("Setup"),
+                row![
+                    text("Theme, screenshots and watched folders.")
+                        .size(m.text.small)
+                        .width(Length::Fill),
+                    button(text("Run Setup Again...").size(m.text.body))
+                        .padding([m.pad * 0.25, m.pad])
+                        .style(theme::raised)
+                        .on_press(Message::OpenSetupWizard),
+                ]
+                .spacing(m.pad * 0.5)
+                .align_y(Alignment::Center),
+                heading("Updates"),
+                row![
+                    checkbox(self.updates.state.auto_check)
+                        .label("Check for updates on launch")
+                        .on_toggle(|on| Message::Update(UpdateMsg::AutoCheck(on)))
+                        .size(m.text.body)
+                        .text_size(m.text.body)
+                        .width(Length::Fill),
+                    button(text("Check for Updates...").size(m.text.body))
+                        .padding([m.pad * 0.25, m.pad])
+                        .style(theme::raised)
+                        .on_press(Message::Update(UpdateMsg::Check { manual: true })),
+                ]
+                .spacing(m.pad * 0.5)
+                .align_y(Alignment::Center),
+                heading("Old index files"),
+                small(
+                    "Damaged library indexes are set aside and kept. Those older than 30 days are listed here. \
+                     Fotella removes one only when you press Remove."
+                        .into()
+                ),
+                quarantine,
+                heading("Backends"),
+                backends,
+                heading("Display"),
+                display,
+                diagnostics,
+            ],
+        }
         .spacing(m.pad);
+
         // The last change's outcome. A backend change is already spelled out
         // under the backend row, so it is not said twice.
-        if !self.perf_note.is_empty() && !self.perf_note.contains(" requested.") {
+        if self.settings_tab == SettingsTab::Advanced
+            && !self.perf_note.is_empty()
+            && !self.perf_note.contains(" requested.")
+        {
             let warn = self.perf_note.contains("unreadable")
                 || self.perf_note.contains("Could not")
                 || self.perf_note.contains("not applied");
-            body = body.push(
+            tab_body = tab_body.push(
                 text(self.perf_note.clone())
                     .size(m.text.small)
                     .color(if warn {
@@ -700,33 +760,64 @@ impl Gallery {
                     }),
             );
         }
-        if !self.theme_note.is_empty() {
-            body = body.push(
+        if self.settings_tab == SettingsTab::General && !self.theme_note.is_empty() {
+            tab_body = tab_body.push(
                 text(self.theme_note.clone())
                     .size(m.text.small)
                     .color(theme::tokens().warn),
             );
         }
-        body = body
-            .push(small(format!(
-                "{} {}",
-                saved_to("Performance settings", self.config.performance.path.as_ref()),
-                saved_to("Presentation choices", self.config.prefs_path.as_ref())
-            )))
-            .push(small(
-                "Keys: Cmd+comma opens and closes this panel. Up and Down choose a row, Left and Right change it, \
-                 D restores its default, Esc closes."
-                    .into(),
-            ));
+
+        let scroll_right = (m.gutter * 1.5).max(18.0);
+        let scroll_content = scrollable(
+            container(tab_body)
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: scroll_right,
+                    bottom: m.gutter,
+                    left: 0.0,
+                })
+                .width(Length::Fill),
+        )
+        .id(super::PANEL_SCROLL_ID)
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        let split = row![
+            container(rail)
+                .width(rail_w)
+                .height(Length::Fill)
+                .style(theme::fill(theme::tokens().rail)),
+            container(space().width(m.hairline).height(Length::Fill))
+                .style(theme::fill(theme::tokens().rule)),
+            scroll_content,
+        ]
+        .spacing(m.gutter)
+        .height(Length::Fill);
+
+        let footer = small(format!(
+            "Keys: {COMMAND_KEY}, opens and closes Settings. Up and Down choose a row, \
+             Left and Right change it, D restores its default, Esc closes."
+        ));
+
+        let modal_w = (m.side_w * 3.1).min((self.window.width - m.gutter * 4.0).max(480.0));
+        let modal_h = (self.window.height * 0.72)
+            .clamp(440.0, 680.0)
+            .min((self.window.height - m.menu_h * 2.0).max(320.0));
+
         opaque(
             mouse_area(
                 container(
                     mouse_area(
-                        container(scrollable(body).id(super::PANEL_SCROLL_ID))
-                            .width(m.side_w * 2.6)
-                            .max_height(self.window.height - m.menu_h)
-                            .padding(m.gutter * 1.5)
-                            .style(theme::popup),
+                        container(
+                            column![header, rule(), split, rule(), footer]
+                                .spacing(m.pad * 1.5)
+                                .height(Length::Fill),
+                        )
+                        .width(modal_w)
+                        .height(modal_h)
+                        .padding(m.gutter * 1.5)
+                        .style(theme::popup),
                     )
                     .on_press(Message::PanelFocus(focus)),
                 )

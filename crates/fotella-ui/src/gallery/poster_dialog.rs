@@ -126,13 +126,18 @@ impl Gallery {
     pub(super) fn poster_done(&mut self, result: Result<Vec<PathBuf>, String>) {
         self.album_running = false;
         self.album_status = match result {
-            Ok(files) => match (files.first(), files.last()) {
-                (Some(first), Some(last)) => format!(
-                    "Poster: wrote {} tiles, {} to {}",
-                    files.len(),
-                    first.display(),
-                    last.display()
-                ),
+            Ok(files) => match (files.first().cloned(), files.last()) {
+                (Some(first), Some(last)) => {
+                    let msg = format!("Saved {} poster tiles", files.len());
+                    let summary = format!(
+                        "Poster: wrote {} tiles, {} to {}",
+                        files.len(),
+                        first.display(),
+                        last.display()
+                    );
+                    self.show_toast(msg, Some(first));
+                    summary
+                }
                 _ => "Poster: no tiles were written".into(),
             },
             Err(e) => format!("Poster: failed. {e}"),

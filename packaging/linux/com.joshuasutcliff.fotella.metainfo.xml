@@ -3,10 +3,10 @@
   AppStream metadata for Fotella.
   Tokens substituted by build-appimage.sh / build-deb.sh from bundle-identity.env
   and the build date:
-    @VERSION@ -> FOTELLA_VERSION (1.0.0)
+    @VERSION@ -> FOTELLA_VERSION
     @DATE@    -> build date, YYYY-MM-DD
   The component id, launchable and .desktop filename all use the canonical lowercase
-  app id com.joshuasutcliff.fotella (Fable/Astra ruling 18).
+  app id com.joshuasutcliff.fotella.
 -->
 <component type="desktop-application">
   <id>com.joshuasutcliff.fotella</id>

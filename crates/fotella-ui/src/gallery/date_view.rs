@@ -11,11 +11,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use iced::widget::{column, mouse_area, row, slider, text};
-use iced::{Element, Length, Task};
+use iced::{Alignment, Element, Length, Task};
 
 use super::date_filter::{capture_day, undated_line, DateFilter, DateSpan};
 use super::{Gallery, Message};
 use crate::metadata::MetadataStore;
+use crate::theme;
 
 /// What the date filter does.
 #[derive(Debug, Clone)]
@@ -208,20 +209,26 @@ impl Gallery {
             .width(Length::Fixed(width / 2.0))
         };
         let m = self.m();
+        let (label_text, label_color) = match self.date.filter {
+            Some(f) => (f.label(), theme::tokens().ink),
+            None => ("Date Range".to_owned(), theme::tokens().faint),
+        };
         let body = column![
             row![handle(f.from, DateMsg::From), handle(f.to, DateMsg::To)].spacing(m.hairline),
+            text(label_text)
+                .size(m.text.small * 0.85)
+                .color(label_color),
         ]
-        .push(
-            text(if self.date.filter.is_some() {
-                f.label()
-            } else {
-                String::new()
-            })
-            .size(m.text.small * 0.85),
-        );
+        .align_x(Alignment::Center);
         let tip = match self.date.filter {
-            Some(f) => format!("Date filter: {}. Double-click or Esc resets", f.label()),
-            None => format!("Date filter: drag to narrow {} by capture date", f.label()),
+            Some(f) => format!(
+                "Filter photos by date range: {}. Double-click or Esc resets",
+                f.label()
+            ),
+            None => format!(
+                "Filter photos by date range ({} available)",
+                f.label()
+            ),
         };
         Some((
             mouse_area(body)

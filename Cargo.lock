@@ -2020,6 +2020,7 @@ name = "fotella-ui"
 version = "1.1.0"
 dependencies = [
  "bytes",
+ "chrono",
  "eframe",
  "egui",
  "fotella-agent",

@@ -214,9 +214,25 @@ fn the_shortcuts_window_lists_the_screenshot_hotkey_or_off() {
         assert_eq!(screenshot_row(&g), ["Tools: Not available"]);
         return;
     }
-    assert_eq!(screenshot_row(&g), ["Tools: Cmd+Option+Shift+S"], "default");
+    assert_eq!(
+        screenshot_row(&g),
+        [if cfg!(target_os = "macos") {
+            "Tools: \u{2318}\u{2325}\u{21e7}S"
+        } else {
+            "Tools: Cmd+Option+Shift+S"
+        }],
+        "default"
+    );
     g.shots.settings.hotkey = "Ctrl+Shift+9".to_owned();
-    assert_eq!(screenshot_row(&g), ["Tools: Ctrl+Shift+9"], "configured");
+    assert_eq!(
+        screenshot_row(&g),
+        [if cfg!(target_os = "macos") {
+            "Tools: \u{2303}\u{21e7}9"
+        } else {
+            "Tools: Ctrl+Shift+9"
+        }],
+        "configured"
+    );
     g.shots.settings.hotkey_enabled = false;
     assert_eq!(screenshot_row(&g), ["Tools: Off"]);
     // The table's own rows are all still there, in order.
@@ -236,7 +252,14 @@ fn a_gallery_without_the_service_lists_the_default_hotkey() {
     let g = Gallery::new(three_photos(edits)).0;
     let rows = screenshot_row(&g);
     if crate::screenshot::SUPPORTED {
-        assert_eq!(rows, ["Tools: Cmd+Option+Shift+S"]);
+        assert_eq!(
+            rows,
+            [if cfg!(target_os = "macos") {
+                "Tools: \u{2318}\u{2325}\u{21e7}S"
+            } else {
+                "Tools: Cmd+Option+Shift+S"
+            }]
+        );
     } else {
         assert_eq!(rows, ["Tools: Not available"]);
     }

@@ -48,10 +48,18 @@ pub enum Glyph {
     Wrench,
     Sun,
     Brush,
+    ToolCrop,
+    ToolStraighten,
+    ToolRedeye,
+    ToolLucky,
+    ToolAutoContrast,
+    ToolAutoColor,
+    ToolRetouch,
+    ToolText,
 }
 
 impl Glyph {
-    pub const ALL: [Glyph; 27] = [
+    pub const ALL: [Glyph; 35] = [
         Glyph::Import,
         Glyph::AddToAlbum,
         Glyph::Flat,
@@ -79,6 +87,14 @@ impl Glyph {
         Glyph::Wrench,
         Glyph::Sun,
         Glyph::Brush,
+        Glyph::ToolCrop,
+        Glyph::ToolStraighten,
+        Glyph::ToolRedeye,
+        Glyph::ToolLucky,
+        Glyph::ToolAutoContrast,
+        Glyph::ToolAutoColor,
+        Glyph::ToolRetouch,
+        Glyph::ToolText,
     ];
 
     /// The button's name: its tooltip, and its label when labels are on.
@@ -111,6 +127,14 @@ impl Glyph {
             Glyph::Wrench => "Basic Fixes",
             Glyph::Sun => "Tuning",
             Glyph::Brush => "Effects",
+            Glyph::ToolCrop => "Crop",
+            Glyph::ToolStraighten => "Straighten",
+            Glyph::ToolRedeye => "Redeye",
+            Glyph::ToolLucky => "I'm Feeling Lucky",
+            Glyph::ToolAutoContrast => "Auto Contrast",
+            Glyph::ToolAutoColor => "Auto Color",
+            Glyph::ToolRetouch => "Retouch",
+            Glyph::ToolText => "Text",
         }
     }
 
@@ -144,6 +168,14 @@ impl Glyph {
             Glyph::Wrench => (&WRENCH, false),
             Glyph::Sun => (&SUN, false),
             Glyph::Brush => (&BRUSH, false),
+            Glyph::ToolCrop => (&TOOL_CROP, false),
+            Glyph::ToolStraighten => (&TOOL_STRAIGHTEN, false),
+            Glyph::ToolRedeye => (&TOOL_REDEYE, false),
+            Glyph::ToolLucky => (&TOOL_LUCKY, false),
+            Glyph::ToolAutoContrast => (&TOOL_AUTO_CONTRAST, false),
+            Glyph::ToolAutoColor => (&TOOL_AUTO_COLOR, false),
+            Glyph::ToolRetouch => (&TOOL_RETOUCH, false),
+            Glyph::ToolText => (&TOOL_TEXT, false),
         }
     }
 }
@@ -738,6 +770,158 @@ const BRUSH: Mask = [
     "..####..........",
     ".###............",
     "................",
+    "................",
+];
+
+const TOOL_CROP: Mask = [
+    "................",
+    "...##...........",
+    "...##...........",
+    ".############...",
+    ".##llllllll##...",
+    "...##llllll##...",
+    "...##llllll##...",
+    "...##llllll##...",
+    "...##llllll##...",
+    "...##llllll##...",
+    "...##llllll##...",
+    "...############.",
+    "...############.",
+    "...........##...",
+    "...........##...",
+    "................",
+];
+
+const TOOL_STRAIGHTEN: Mask = [
+    "................",
+    ".##############.",
+    ".#llllllllllll#.",
+    ".#llllllll#lll#.",
+    ".#llllll###lll#.",
+    ".#llll###lllll#.",
+    ".#ll###bbbbbbb#.",
+    ".####bbbbbbbbb#.",
+    ".#bbbbbbbbbbbb#.",
+    ".##############.",
+    "................",
+    "....#..#..#.....",
+    "..############..",
+    "....#..#..#.....",
+    "................",
+    "................",
+];
+
+const TOOL_REDEYE: Mask = [
+    "................",
+    "................",
+    "................",
+    "....########....",
+    "..##wwwwwwww##..",
+    ".#wwwwrrrrwwww#.",
+    "#wwwwrrrrrrwwww#",
+    "#wwwrrr##rrrwww#",
+    "#wwwrrr##rrrwww#",
+    "#wwwwrrrrrrwwww#",
+    ".#wwwwrrrrwwww#.",
+    "..##wwwwwwww##..",
+    "....########....",
+    "..........bb....",
+    ".........bbbb...",
+    "................",
+];
+
+const TOOL_LUCKY: Mask = [
+    "................",
+    ".......y........",
+    "..y...yyy...y...",
+    ".......y........",
+    ".........yy.....",
+    "........yyyy....",
+    "....y...y##y....",
+    "........###.....",
+    ".......###......",
+    "......###.......",
+    ".....###........",
+    "....###.........",
+    "...###..........",
+    "..###...........",
+    "................",
+    "................",
+];
+
+const TOOL_AUTO_CONTRAST: Mask = [
+    "................",
+    ".....######.....",
+    "...##wwww####...",
+    "..#wwwwww#####..",
+    ".#wwwwwww######.",
+    ".#wwwwwww######.",
+    "#wwwwwwww#######",
+    "#wwwwwwww#######",
+    "#wwwwwwww#######",
+    "#wwwwwwww#######",
+    ".#wwwwwww######.",
+    ".#wwwwwww######.",
+    "..#wwwwww#####..",
+    "...##wwww####...",
+    ".....######.....",
+    "................",
+];
+
+const TOOL_AUTO_COLOR: Mask = [
+    "................",
+    ".....######.....",
+    "....#rrrrrr#....",
+    "...#rrrrrrrr#...",
+    "...#rrrrrrrr#...",
+    "....#rrrrrr#....",
+    "..####....####..",
+    ".#gggg#..#bbbb#.",
+    "#gggggg##bbbbbb#",
+    "#gggggg##bbbbbb#",
+    "#gggggg##bbbbbb#",
+    ".#gggg#..#bbbb#.",
+    "..####....####..",
+    "................",
+    "................",
+    "................",
+];
+
+const TOOL_RETOUCH: Mask = [
+    "................",
+    "................",
+    ".........####...",
+    "........#oooo#..",
+    ".......#oooooo#.",
+    "......#oo####oo#",
+    ".....#oo#dddd#o#",
+    "....#oo#dddddd#.",
+    "...#oo#dddddd#..",
+    "..#oo#dddddd#...",
+    ".#oo#dddddd#....",
+    ".#o#dddd#oo#....",
+    "..#oooo#oo#.....",
+    "...######.......",
+    "................",
+    "................",
+];
+
+const TOOL_TEXT: Mask = [
+    "................",
+    "................",
+    "..############..",
+    "..############..",
+    "..##...##...##..",
+    ".......##.......",
+    ".......##.......",
+    ".......##.......",
+    ".......##.......",
+    ".......##.......",
+    ".......##.......",
+    ".......##.......",
+    ".....######.....",
+    ".....######.....",
+    "..bbbbbbbbbbbb..",
     "................",
 ];
 

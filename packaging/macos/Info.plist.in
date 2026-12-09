@@ -2,13 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   Fotella.app Info.plist template, rendered by packaging/macos/build-app.sh from
-  packaging/bundle-identity.env. Tokens: the app id, the version, and the macOS
-  minimum version (the emitted LC_BUILD_VERSION minos read with otool -l, no
-  override; ruling 20).
+  packaging/bundle-identity.env. Tokens: @APP_ID@, @VERSION@, and
+  @MACOS_MIN_VERSION@ (emitted LC_BUILD_VERSION minos read with otool -l).
 
-  No document-type registration for 1.0: Finder "Open With" delivers files via
-  Apple Events, not argv, and the UI has no Apple Event open-file handler yet
-  (layout note KL-8). No application category: bundle-identity.env provides none.
+  No CFBundleDocumentTypes registration: Finder "Open With" delivers files via
+  Apple Events, not argv, and the UI has no Apple Event open-file handler yet.
 -->
 <plist version="1.0">
 <dict>
@@ -30,9 +28,13 @@
     <string>@VERSION@</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.photography</string>
     <key>LSMinimumSystemVersion</key>
     <string>@MACOS_MIN_VERSION@</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026 Joshua Sutcliff. All rights reserved.</string>
 </dict>
 </plist>

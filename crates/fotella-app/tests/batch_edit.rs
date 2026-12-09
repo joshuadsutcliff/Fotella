@@ -318,9 +318,8 @@ fn the_menu_is_off_with_no_photo_selected_and_on_with_one() {
     lib.harness.select(0);
     assert!(lib.harness.menu_item("Batch Edit").unwrap().0);
     assert!(lib.harness.batch_item("Sepia").unwrap().0);
-    // Text visibility does not exist in fotella, so those two stay off.
-    assert!(!lib.harness.batch_item("Show Text").unwrap().0);
-    assert!(!lib.harness.batch_item("Hide Text").unwrap().0);
+    assert!(lib.harness.batch_item("Show Text").is_none());
+    assert!(lib.harness.batch_item("Hide Text").is_none());
     lib.harness.batch_press("Sepia");
     assert_eq!(lib.ops(0), vec![Op::Sepia(1.0)]);
     assert!(lib.ops(1).is_empty());

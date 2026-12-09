@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use fotella_export::html::{HtmlTemplate, DEFAULT_HTML_SIZE, HTML_SIZES};
-use iced::widget::{button, column, container, opaque, row, text, text_input};
+use iced::widget::{button, column, container, opaque, row, space, text, text_input};
 use iced::{Alignment, Element, Length, Task};
 
 use super::{Gallery, Message};
@@ -31,6 +31,8 @@ pub(crate) enum HtmlDialogMsg {
     Size(usize),
     Template(HtmlTemplate),
     Location(String),
+    ChooseLocation,
+    LocationPicked(Option<PathBuf>),
     Folder(String),
     Export,
     Cancel,
@@ -153,6 +155,21 @@ impl Gallery {
             }
             HtmlDialogMsg::Template(t) => self.html_field(|d| d.template = t),
             HtmlDialogMsg::Location(t) => self.html_field(|d| d.location = t),
+            HtmlDialogMsg::ChooseLocation => {
+                let start = self
+                    .html_dialog
+                    .as_ref()
+                    .map(|d| PathBuf::from(d.location.trim()))
+                    .filter(|p| !p.as_os_str().is_empty());
+                return Task::perform(
+                    super::setup_wizard::pick_folder("Choose HTML Export Location", start),
+                    |p| Message::HtmlDialog(HtmlDialogMsg::LocationPicked(p)),
+                );
+            }
+            HtmlDialogMsg::LocationPicked(Some(p)) => {
+                self.html_field(|d| d.location = p.display().to_string());
+            }
+            HtmlDialogMsg::LocationPicked(None) => {}
             HtmlDialogMsg::Folder(t) => self.html_field(|d| d.folder = t),
             HtmlDialogMsg::Export => {
                 let Some(d) = self.html_dialog.as_mut() else {
@@ -210,11 +227,17 @@ impl Gallery {
     pub(super) fn html_export_done(&mut self, result: Result<HtmlExported, String>) {
         self.album_running = false;
         self.album_status = match result {
-            Ok(done) => format!(
-                "HTML page: {} exported to {}",
-                super::photos(done.photos),
-                done.index.display()
-            ),
+            Ok(done) => {
+                self.show_toast(
+                    format!("Exported HTML page ({})", super::photos(done.photos)),
+                    Some(done.index.clone()),
+                );
+                format!(
+                    "HTML page: {} exported to {}",
+                    super::photos(done.photos),
+                    done.index.display()
+                )
+            }
             Err(e) => format!("HTML page: export failed. {e}"),
         };
     }
@@ -232,12 +255,13 @@ impl Gallery {
             text_input("", value)
                 .on_input(move |t| Message::HtmlDialog(on(t)))
                 .size(m.text.small)
-                .width(Length::Fixed(m.icon * 20.0))
+                .width(Length::Fill)
         };
         let choice = |name: String, on: bool, press: HtmlDialogMsg| {
-            let b = button(text(name).size(m.text.small)).style(theme::raised);
+            let b = button(text(name).size(m.text.small))
+                .padding([m.pad * 0.25, m.pad])
+                .style(if on { theme::tool_on } else { theme::raised });
             if on {
-                // The chosen one has no press, so it reads as set.
                 b
             } else {
                 b.on_press(msg(press))
@@ -276,7 +300,11 @@ impl Gallery {
             templates,
             row![
                 label("Location"),
-                input(&d.location, HtmlDialogMsg::Location)
+                input(&d.location, HtmlDialogMsg::Location),
+                button(text("Choose...").size(m.text.small))
+                    .padding([m.pad * 0.25, m.pad])
+                    .style(theme::raised)
+                    .on_press(msg(HtmlDialogMsg::ChooseLocation)),
             ]
             .spacing(m.pad)
             .align_y(Alignment::Center),
@@ -293,21 +321,26 @@ impl Gallery {
         }
         content = content.push(
             row![
-                button(text("Export").size(m.text.body))
-                    .style(theme::raised)
-                    .on_press_maybe(d.problem().is_none().then(|| msg(HtmlDialogMsg::Export))),
+                space().width(Length::Fill),
                 button(text("Cancel").size(m.text.body))
+                    .padding([m.pad * 0.5, m.pad * 2.0])
                     .style(theme::raised)
                     .on_press(msg(HtmlDialogMsg::Cancel)),
+                button(text("Export").size(m.text.body))
+                    .padding([m.pad * 0.5, m.pad * 2.0])
+                    .style(theme::share)
+                    .on_press_maybe(d.problem().is_none().then(|| msg(HtmlDialogMsg::Export))),
             ]
-            .spacing(m.pad),
+            .spacing(m.pad)
+            .align_y(Alignment::Center),
         );
         opaque(
             container(
                 container(content)
                     .padding(m.gutter * 2.0)
                     .style(theme::popup)
-                    .max_width(m.icon * 40.0),
+                    .width(Length::Fixed(m.icon * 38.0))
+                    .max_width(m.icon * 42.0),
             )
             .center(Length::Fill)
             .style(|_| container::Style::default().background(theme::tokens().scrim)),

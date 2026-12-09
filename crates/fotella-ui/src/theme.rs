@@ -757,7 +757,7 @@ fn share_with(t: Tokens, status: button::Status) -> button::Style {
     }
 }
 
-/// The green Share button, and the Edit screen's green Play.
+/// The primary green CTA button (bottom-bar Export... and Setup Next/Done).
 pub fn share(_: &Theme, status: button::Status) -> button::Style {
     share_with(tokens(), status)
 }

@@ -49,13 +49,17 @@ fn is_adjustment(kind: OpKind) -> bool {
 ///   `Lightbox::op_editable`, which is on for version 3, so those paste too.
 /// - Film Grain's seed has no control on any record, so a version 2 or 3
 ///   paste would set a seed no control shows. Levels, Neutral Balance,
-///   Exposure, Contrast and White Balance have no `op_slider` at all.
+///   Contrast and White Balance have no `op_slider` at all.
 ///
 /// A test below holds this to `TUNING`, `EFFECTS` and the `op_slider` call sites.
 fn pastable(version: u32, kind: OpKind) -> bool {
     let tuning = matches!(
         kind,
-        OpKind::FillLight | OpKind::Highlights | OpKind::Shadows | OpKind::ColorTemperature
+        OpKind::Exposure
+            | OpKind::FillLight
+            | OpKind::Highlights
+            | OpKind::Shadows
+            | OpKind::ColorTemperature
     );
     match version {
         1 => true,

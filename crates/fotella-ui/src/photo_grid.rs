@@ -255,7 +255,7 @@ impl SectionHeader {
             .find(|(r, _)| r.contains(p))
             .map(|(_, a)| format!("{}: {}", a.label, a.why))
             .or_else(|| {
-                (b.prompt.contains(p) && !self.prompt_why.is_empty())
+                (!self.prompt.is_empty() && b.prompt.contains(p) && !self.prompt_why.is_empty())
                     .then(|| self.prompt_why.to_owned())
             })
             .or_else(|| {
@@ -602,15 +602,17 @@ fn draw_header<R: renderer::Renderer + text::Renderer<Font = Font>>(
             );
         }
     }
-    label(
-        renderer,
-        &h.prompt,
-        Point::new(b.prompt.x, b.prompt.y),
-        st.body,
-        font,
-        theme::tokens().prompt,
-        band,
-    );
+    if !h.prompt.is_empty() {
+        label(
+            renderer,
+            &h.prompt,
+            Point::new(b.prompt.x, b.prompt.y),
+            st.body,
+            font,
+            theme::tokens().prompt,
+            band,
+        );
+    }
     if let Some(a) = &h.right {
         let r = b.right;
         label(

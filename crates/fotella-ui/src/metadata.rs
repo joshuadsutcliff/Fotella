@@ -117,9 +117,8 @@ pub struct SearchQuery {
     pub filter: MetaFilter,
 }
 
-/// Why Delete Album is refused by a store without the WI-36 album backend.
-pub const ALBUM_DELETE_OFF: &str =
-    "Deleting albums needs the WI-36 album backend, which this build does not have yet";
+/// Why Delete Album is refused by a store that does not support album deletion.
+pub const ALBUM_DELETE_OFF: &str = "Deleting albums is not supported by this metadata store";
 
 /// Where the gallery reads and writes durable metadata. The app implements it over the folder sidecar and the catalog index.
 pub trait MetadataStore: Send + Sync + 'static {
@@ -190,6 +189,28 @@ pub trait MetadataStore: Send + Sync + 'static {
 
     fn albums(&self) -> Result<Vec<AlbumInfo>, String> {
         Ok(Vec::new())
+    }
+    /// Every album `photo` belongs to, derived from [`MetadataStore::albums`]
+    /// and [`MetadataStore::search`].
+    fn photo_albums(&self, photo: &Path) -> Result<Vec<AlbumInfo>, String> {
+        let albums = self.albums()?;
+        let mut out = Vec::new();
+        for album in albums {
+            let query = SearchQuery {
+                text: String::new(),
+                album: Some(album.token.clone()),
+                filter: MetaFilter {
+                    starred_only: false,
+                    show_hidden: true,
+                },
+            };
+            if let Some(paths) = self.search(&query)? {
+                if paths.iter().any(|p| p == photo) {
+                    out.push(album);
+                }
+            }
+        }
+        Ok(out)
     }
     /// Create an album with `title` and `description` and return it.
     fn create_album(&self, _title: &str, _description: &str) -> Result<AlbumInfo, String> {
