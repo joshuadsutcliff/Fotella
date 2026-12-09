@@ -1,8 +1,0 @@
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.27s
-     Running unittests src\main.rs (C:\fotella-ci\target\debug\deps\fotella-9585b49831948332.exe)
-
-running 1 test
-test raw::tests::corpus_raw_families_map_to_the_isolated_worker ... ok
-
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 48 filtered out; finished in 0.01s
-

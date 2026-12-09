@@ -28,7 +28,7 @@ The Codex seat is barred until 2026-11-04 00:19 MST. Claude Code therefore carri
 
 ## Verification
 
-Run on sigmamini on 2026-11-03 by the conductor, against the committed bytes.
+Run on macos-build-host on 2026-11-03 by the conductor, against the committed bytes.
 
 - `cargo test -p fotella-app --test catalog_metadata_roundtrip`: `ok. 22 passed; 0 failed`, exit 0.
 - `cargo test --workspace`: 80 result lines, 926 passed, 0 failed, 9 ignored, exit 0. That is 893 from increment 6, plus 29 `import_journal` tests and 4 `fs_ops` tests. The run was not in the foreground. A first run with `--exclude fotella-edit` was stopped by the tool limit after 32 result lines with 0 failed. The full run was then detached and watched in 580 s foreground slices. It took about 39 minutes, not 419 s.

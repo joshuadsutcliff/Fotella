@@ -41,7 +41,7 @@ The Codex seat was barred this round. Hermes sampled the weekly sink at seven_da
 
 ## Verification
 
-Run on the macOS host (sigmamini) on 2026-11-01.
+Run on the macOS host (macos-build-host) on 2026-11-01.
 
 - `cargo clippy --workspace --all-targets -- -D warnings`. Outcome: `Finished`, exit 0. The only warning is the existing future-incompatibility notice for `block v0.1.6`.
 - `cargo test -p fotella-catalog -p fotella-edit -p fotella-app --no-fail-fast`. Outcome: exit 0, every binary `test result: ok`; `catalog_metadata_roundtrip` 6 passed, `fotella-catalog` unit 33 passed, `fotella-edit` unit 15 passed, `phase0_integrity_e2e` 13 passed with 4 ignored as before.

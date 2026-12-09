@@ -1,6 +1,6 @@
 # Entry criterion 3: performance reproduction
 
-Verified by the coordinator 2026-10-16 on sigmamini against the round 3 release binary
+Verified by the coordinator 2026-10-16 on macos-build-host against the round 3 release binary
 (`/tmp/gf-app-target/release/fotella`, built 2026-10-16 02:58 from commit `86899b7`), using the same
 corpus round 3 used: `/tmp/gf-photos`, 1,127 `.jpeg` files in 4 folders, plus 63 `.THM` files that the
 scanner does not count as decodable. Cache `/tmp/gf-perf-thumbs`, index `/tmp/gf-perf-index.sqlite`,

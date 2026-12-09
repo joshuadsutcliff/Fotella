@@ -2,7 +2,7 @@
 
 Plan row 8: "Managed SDR display: OS profile adapters, iced and wgpu surface proof, sRGB fallback report." Acceptance test: `display_patch_set_matches_monitor_transform`.
 
-Claude Code built this increment alone, from HEAD 7906c35, on sigmamini (macOS, Darwin 27.0.0). Codex verified it (`docs/reviews/2026-10-23-increment8-managed-display-verification.md`) and ruled the increment-level acceptance claim not met, while confirming the engine defect and its fix. The same builder then closed the gaps that review named. This report is updated in place; the spike sections below are unchanged as a record, and where they call the macOS path managed, the "Result" and "Gap closure" sections supersede them.
+Claude Code built this increment alone, from HEAD 7906c35, on macos-build-host (macOS, Darwin 27.0.0). Codex verified it (`docs/reviews/2026-10-23-increment8-managed-display-verification.md`) and ruled the increment-level acceptance claim not met, while confirming the engine defect and its fix. The same builder then closed the gaps that review named. This report is updated in place; the spike sections below are unchanged as a record, and where they call the macOS path managed, the "Result" and "Gap closure" sections supersede them.
 
 ## Status
 
@@ -195,7 +195,7 @@ Display memory: colour transform tables 65536 bytes estimated, not leased; displ
 
 It needs a window server and a display, so it is `#[ignore]`d in headless runs with that reason and listed as ignored. Run with `cargo test -p fotella-app --test display_e2e -- --ignored --nocapture`; run that way, a missing window or display fails it.
 
-Output on sigmamini:
+Output on macos-build-host:
 
 ```text
 surface: Surface: WgpuObserverLayer@0x104c11490 BGRA8Unorm, layer colorspace nil (not colour-matched), EDR off, window colorspace unnamed (ICC-based), display 1
@@ -304,7 +304,7 @@ The version 1 dispatcher, kernels and writers are unchanged. The display transfo
 After the gap closure:
 
 - `cargo test --workspace --no-fail-fast`: 58 result lines, 561 passed, 0 failed, 4 ignored. The four ignored are `thumb_bench` (bench), `display_patch_set_matches_monitor_transform` (end to end, needs a window server), `unported_v2_op_returns_not_in_render_version` and `measure_isolation_cost`, the last two from before this increment. `increment7_budget` passed its 8 tests, including `carried_metadata_bomb_stays_within_budget` and `hundred_megapixel_image_stays_within_budget`, whose `/usr/bin/time -l` parents failed in the verifier's sandbox; they did not fail here. No nested child summary appears in the log, so the sum is the top-level count. The three tests added since the earlier 558 are `only_a_recorded_measurement_covers_a_declaration`, `a_refused_display_frame_is_reported_and_not_shown` and `a_lookup_table_monitor_profile_falls_back_with_its_reason`.
-- `cargo test -p fotella-app --test display_e2e -- --ignored --nocapture`: 1 passed, output under "Acceptance test", run on sigmamini's display after the falsification files were restored.
+- `cargo test -p fotella-app --test display_e2e -- --ignored --nocapture`: 1 passed, output under "Acceptance test", run on macos-build-host's display after the falsification files were restored.
 - `cargo clippy --workspace --all-targets`: no warnings or errors, after one `Iterator::last` warning in the new end-to-end test was fixed.
 
 Before the review (kept as the record): `cargo test --workspace` gave 558 passed, 0 failed, 3 ignored, and the live run's rows read `Display: managed (Display, display 1)`. The verifier did not reproduce that run in its own process, and the managed label is now withdrawn.
@@ -341,7 +341,7 @@ Increment 8 is OPEN, not met (see "Status"). Every display path now reports the 
 
 `crates/fotella-image/examples/display_probe.rs` previously built `SurfacePassThrough::Proven("display_probe: no window, assumed for the probe")` and so printed `Display: managed`, a managed label beyond its evidence (round 2 finding 1 residual; the council ballot required the fix before shipping). It now builds an `Unproven` verdict whose reason says the probe has no window, so no surface declaration is read, and the shipped compositor observation table is empty. It prints the sRGB fallback. The `[out.icc]` argument no longer depends on a managed target: it writes the main display's profile bytes straight from the adapter, and the probe prints that profile's character as an observation of the monitor.
 
-Real output on sigmamini (macOS), `cargo run -q -p fotella-image --example display_probe`:
+Real output on macos-build-host (macOS), `cargo run -q -p fotella-image --example display_probe`:
 
 ```text
 adapter: macOS ColorSync

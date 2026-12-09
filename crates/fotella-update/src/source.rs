@@ -236,7 +236,7 @@ mod tests {
         assert!(validate_url("ftp://example.com/x").is_err());
         assert!(validate_url("file:///etc/passwd").is_err());
         assert_eq!(feed_url_from(None).unwrap(), crate::DEFAULT_FEED_URL);
-        assert!(feed_url_from(Some("http://10.0.0.5/latest.json")).is_err());
+        assert!(feed_url_from(Some("http://192.0.2.10/latest.json")).is_err());
         assert!(feed_url_from(Some("http://127.0.0.1/latest.json")).is_ok());
     }
 

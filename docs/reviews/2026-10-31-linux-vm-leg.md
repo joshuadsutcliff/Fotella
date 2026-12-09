@@ -11,13 +11,13 @@ On a real Ubuntu 24.04 host with Rust 1.95.0, `cargo build --workspace --all-tar
 
 ## Host and transport
 
-- **Host:** `plex` (`10.0.0.21`), the homelab Ubuntu 24.04.4 LTS VMware VM, x86_64, 12 vCPU, 15 GiB RAM.
+- **Host:** `plex` (`192.0.2.10`), the homelab Ubuntu 24.04.4 LTS VMware VM, x86_64, 12 vCPU, 15 GiB RAM.
   `System/Claude-Memory/` holds no Ubuntu VM record (its only Ubuntu hits are the HKDA NUCs), so access came
   from `System/References/plex-server.md:19-25` in the vault. It is the only remaining homelab Ubuntu VM; the
   Monitoring VM was decommissioned (`System/References/game-server-vm.md:28`). It is also the production Plex
   server, so the run was niced (`nice -n 10`). The local-VM fallback was not needed.
-- **Transport:** OpenSSH over the LAN, `josh@10.0.0.21`, key auth with `-o BatchMode=yes`. Proof:
-  `ssh -o BatchMode=yes -o ConnectTimeout=10 josh@10.0.0.21 'hostname; whoami; ...'` returned `plex`, `josh`,
+- **Transport:** OpenSSH over the LAN, `josh@192.0.2.10`, key auth with `-o BatchMode=yes`. Proof:
+  `ssh -o BatchMode=yes -o ConnectTimeout=10 josh@192.0.2.10 'hostname; whoami; ...'` returned `plex`, `josh`,
   `Ubuntu 24.04.4 LTS`, `x86_64`, `12`.
 - **The tree:** `git -C /Users/josh/Github/fotella archive --format=tar.gz -o /tmp/fotella-1bf4a4d.tgz 1bf4a4d`
   produced 9,268,125 bytes. It went over ssh stdin (`ssh ... 'cat > ~/fotella-ci/fotella-1bf4a4d.tgz'`), and the
@@ -125,7 +125,7 @@ I did not re-run macOS this pass. The 9-test macOS baseline is the brief's figur
 ## Logs brought back
 
 The logs were brought back to `/Users/josh/.hermes/cache/scratch/phase0-2026-10-30/linux-vm/`, each with
-`ssh josh@10.0.0.21 'cat ~/fotella-ci/logs/<name>.log' > <local>`. The sizes below are from
+`ssh josh@192.0.2.10 'cat ~/fotella-ci/logs/<name>.log' > <local>`. The sizes below are from
 `wc -c ~/fotella-ci/logs/*.log` on the host.
 
 | File | Bytes | Content |

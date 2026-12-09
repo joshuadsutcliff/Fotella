@@ -4,7 +4,7 @@ Date 2026-11-06. Authority: Phase 6 plan sections 3.3 to 3.11 (`Areas/Work/Proje
 
 **Citation base.** Every `path:line` without a prefix is at commit `e590bf120432191b36e66c8dfe5ea57a0de8b11d` on branch `p6a-i0-skeleton` (the compile-only skeleton, parent `3c03adf`). It is not on `main`. Citations marked `main:` are at `main` head `6ebb094`. Skeleton paths are verified with `git show p6a-i0-skeleton:<path> | sed -n '<line>p'`.
 
-**Status of the three-host skeleton gate.** Passed on 2026-11-06 at `e590bf1`. `cargo check --workspace --locked` printed `Finished` and `cargo deny --locked check licenses bans` printed `bans ok, licenses ok` on `sigmamini`, on `plex` (ssh) and on `sigmagamehostvm` (ssh). `plex` and `sigmagamehostvm` report `rustc 1.99.1`, and both ran from a `git archive` of that commit.
+**Status of the three-host skeleton gate.** Passed on 2026-11-06 at `e590bf1`. `cargo check --workspace --locked` printed `Finished` and `cargo deny --locked check licenses bans` printed `bans ok, licenses ok` on `macos-build-host`, on `plex` (ssh) and on `sigmagamehostvm` (ssh). `plex` and `sigmagamehostvm` report `rustc 1.99.1`, and both ran from a `git archive` of that commit.
 
 ## 1. Decisions flagged for Josh
 
@@ -159,7 +159,7 @@ A page passes only when every line holds. Negatives and margins: wrong photo fai
 
 ## 11. Evidence of the spool rows
 
-The spool rows of the freeze rest on three `acknowledged` receipts (spike, Spool legs): `sigmamini` (macOS 27.0.1, queue `fotella-hold`, job `fotella-hold-2`), `plex` (Ubuntu 24.04.4, same queue and job id) and `sigmagamehostvm` (Windows Server 2022, `Microsoft Print to PDF`, job `8`). Receipts and oracle logs are under `ci/lan-logs/2026-11-06/p6a-i0a/`.
+The spool rows of the freeze rest on three `acknowledged` receipts (spike, Spool legs): `macos-build-host` (macOS 27.0.1, queue `fotella-hold`, job `fotella-hold-2`), `plex` (Ubuntu 24.04.4, same queue and job id) and `sigmagamehostvm` (Windows Server 2022, `Microsoft Print to PDF`, job `8`). Receipts and oracle logs are under `ci/lan-logs/2026-11-06/p6a-i0a/`.
 
 Limits:
 
@@ -203,12 +203,12 @@ Each changes a frozen row above because the code could not honour it as written.
 - **`plan_document(doc, sources, budget_bytes)`.** New. Each source plans under `max(budget * 3 / 4 - rasters - band, samples + 24 MiB)`. `DocumentPlan.minimum_budget_bytes` is the stated minimum. A fixed per-source budget refused 12 MP and 24 MP photos under a 1 GiB governor, recorded in `crates/fotella-print/tests/large_sources.rs`. Sinks use `BandComposer::with_plan`, the admitting plan's decision.
 - **Permit mode.** A document with any tiled source runs one Exclusive permit for the whole job, because `plan_image_work` serializes every non-contiguous plan and `execute_plan_admitted` requires it. So section 6's unit and yield policy applies only to contiguous documents. Under a generous budget ordinary photos run Shared and yield; a test proves it. Falsifier: a real job starves the UI for longer than the operator accepts, which then needs an exclusive hold per photo in core.
 - **`edit_record`.** The bytes of the photo's whole `.fotella.ini` sidecar captured at enqueue, keyed by the source path's file name. Empty means identity. Read by `fotella_edit::sidecar::read_record_bytes`. I3 captures these bytes.
-- **Captions.** Bundled faces only, through `render_text_float_governed_bundled`, so a caption cannot change with the host's fonts. Section 7's `.notdef` clause is tested in `crates/fotella-print/tests/rulings.rs` against the font's own cmap, on `sigmamini` only.
+- **Captions.** Bundled faces only, through `render_text_float_governed_bundled`, so a caption cannot change with the host's fonts. Section 7's `.notdef` clause is tested in `crates/fotella-print/tests/rulings.rs` against the font's own cmap, on `macos-build-host` only.
 - **Raster route.** `write_raster` is single-page, always spills, and refuses Display P3 with `layout_bounds` because `export_tiled` embeds sRGB. The final hash recheck precedes `export_tiled`, so the window between that recheck and its publish stays open, as in section 12's validation gap.
 - **Collage margins** equal `spacing_pt`, since `CollageSpec` has no margin field. Background alpha is ignored, since bands are RGB8.
 - **Decision D1** was not reviewed by Josh before I1 opened. The lane brief ordered I1 and replaced Josh's decisions with the rulings, so Fable's route stands as frozen in section 5.
 
-**Measurements on `sigmamini`, debug build.** 16 pages from 64 inputs under 64 MiB: peak leased 44,274,720 bytes against the 48 MiB bar, longest band 956 ms and 946 ms over two runs, longest photo 576 ms, worst cancel latency 2.68 ms and 26.1 ms over two runs, between units. Section 6's 1 s unit target has no margin here, and it is unmeasured on `sigmagamehostvm`, so Fable item 7(c)'s wait bound is still not repriced. A single render is not interruptible: cancel is observed between photos and bands.
+**Measurements on `macos-build-host`, debug build.** 16 pages from 64 inputs under 64 MiB: peak leased 44,274,720 bytes against the 48 MiB bar, longest band 956 ms and 946 ms over two runs, longest photo 576 ms, worst cancel latency 2.68 ms and 26.1 ms over two runs, between units. Section 6's 1 s unit target has no margin here, and it is unmeasured on `sigmagamehostvm`, so Fable item 7(c)'s wait bound is still not repriced. A single render is not interruptible: cancel is observed between photos and bands.
 
 ## 16. Amendments at P6A-I2a (2026-11-06)
 
@@ -220,7 +220,7 @@ Each changes a frozen row above because the code could not honour it as written.
 - **Orientation.** The probe does not expose orientation, so each source plans for its stored size and its transpose, taking the worse. An orientation-6 JPEG and a `Rotate` record complete at exactly the minimum.
 - **Limit: free disk.** Planning and rendering read free temporary disk separately. A flip can move a tiled render to a larger edge, and then the permit's child governor refuses it with `memory_refused`. It fails cleanly with no output. Untested.
 
-**Evidence on `sigmamini`, debug build.** 16 pages from 64 files under 64 MiB: peak leased 45,331,904 bytes against the 48 MiB bar. Oracle pypdfium2 5.15.0 on pdfium 159.0.8146.0, frozen tolerances unchanged: control `best_shift` 0,0, `max_tile_mad` 0.3333, `patch_max_delta` 0, `frac_over_8` 0. Wrong photo fails `max_tile_mad` by 24.7x and `patch_max_delta` by 63.75x; wrong crop fails `best_shift` at 1,1 and `max_tile_mad` by 6.38x; wrong colour fails `patch_max_delta` by 3x and `frac_over_8` by 2.52x. Oracle coverage is `Srgb` at 100 DPI on this host only: Display P3 is checked for its ICC bytes and was not rasterised, and `plex` and `sigmagamehostvm` have not run this gate. Oracle tests are ignored unless `--include-ignored` is passed, and then an unset `FOTELLA_ORACLE_PYTHON` panics.
+**Evidence on `macos-build-host`, debug build.** 16 pages from 64 files under 64 MiB: peak leased 45,331,904 bytes against the 48 MiB bar. Oracle pypdfium2 5.15.0 on pdfium 159.0.8146.0, frozen tolerances unchanged: control `best_shift` 0,0, `max_tile_mad` 0.3333, `patch_max_delta` 0, `frac_over_8` 0. Wrong photo fails `max_tile_mad` by 24.7x and `patch_max_delta` by 63.75x; wrong crop fails `best_shift` at 1,1 and `max_tile_mad` by 6.38x; wrong colour fails `patch_max_delta` by 3x and `frac_over_8` by 2.52x. Oracle coverage is `Srgb` at 100 DPI on this host only: Display P3 is checked for its ICC bytes and was not rasterised, and `plex` and `sigmagamehostvm` have not run this gate. Oracle tests are ignored unless `--include-ignored` is passed, and then an unset `FOTELLA_ORACLE_PYTHON` panics.
 
 ## 17. Amendments at P6A-I3 (2026-11-06)
 

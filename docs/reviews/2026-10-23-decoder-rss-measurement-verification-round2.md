@@ -3,7 +3,7 @@
 Verified 2026-10-23 against `5c2069b` by Kiro, the independent verifier for round 2 of the measurement
 that gates increment 7. The builder was Codex. Claude Code attacked round 1. This review attacks round 2.
 
-Everything below is from code I read and commands I ran on sigmamini. Repo HEAD confirmed
+Everything below is from code I read and commands I ran on macos-build-host. Repo HEAD confirmed
 `5c2069b6f51c4ac2f03fc3c86f26a08af44cb329`, working tree clean apart from the deliberate untracked
 bootstraps and the four measurement files. Workspace tests: 509 passed, 0 failed, 3 ignored, with
 `--features rawler`. Worker SHA-256 from my run of `scripts/verify-decoder-rss.sh` was

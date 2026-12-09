@@ -77,18 +77,18 @@ Windows run the launches directly. No row below has been run on its host unless 
 
 ### macOS
 
-Host: `sigmamini` (Apple silicon, live WindowServer).
+Host: `macos-build-host` (Apple silicon, live WindowServer).
 
 | File | OS | Host | Feature shown | Sample library | Capture command | State |
 |---|---|---|---|---|---|---|
-| `library.png` | macOS | `sigmamini` | Library, folder rail and grid | `/tmp/fotella-samples` | `FOTELLA_SKIP_BUILD=1 bash scripts/capture-screenshots.sh` | Captured 2026-11-07 on sigmamini (script) |
-| `edit.png` | macOS | `sigmamini` | Edit screen with B&W applied | `/tmp/fotella-samples` | `FOTELLA_SKIP_BUILD=1 bash scripts/capture-screenshots.sh` | Captured 2026-11-07 on sigmamini (script) |
-| `compare.png` | macOS | `sigmamini` | Before and After compare | `/tmp/fotella-samples` | Manual recipe (Manual images) | Captured 2026-11-07 on sigmamini. The edit script staged B&W and waited; `cliclick` clicked the A B button; the app's `screenshot=` step saved the frame |
-| `theme-dark.png` | macOS | `sigmamini` | Library in the Dark theme | `/tmp/fotella-samples` | `FOTELLA_SKIP_BUILD=1 bash scripts/capture-screenshots.sh`, or the seeded `--prefs` launch above | Captured 2026-11-07 on sigmamini (standalone launch with seeded prefs `{"presentation":{"theme":"dark"}}`) |
-| `timeline.png` | macOS | `sigmamini` | Capture-month timeline | `/tmp/fotella-samples` | Manual recipe (Manual images) | Captured 2026-11-07 on sigmamini. The script waited; `cliclick` sent Cmd+5; the app's `screenshot=` step saved the frame. One bucket (2026-11, 17 photos), no undated bucket |
-| `collage.png` | macOS | `sigmamini` | Collage workspace | `/tmp/fotella-samples` | Manual recipe (Manual images) | Captured 2026-11-07 on sigmamini. Four photos held with `hold`; `cliclick` clicked Create > Picture Collage...; shows the settings panel, Export not pressed, no PDF written |
-| `file-menu.png` | macOS | `sigmamini` | File menu open | `/tmp/fotella-samples` | `FOTELLA_SKIP_BUILD=1 bash scripts/capture-screenshots.sh` | Captured 2026-11-07 on sigmamini (script, `menu=file`) |
-| `macos-trash-undo.png` | macOS | `sigmamini` | Delete moves a sample photo to the system Trash and Edit > Undo is offered (Trash with Undo works on macOS and Linux in v1.0.0) | `/tmp/fotella-samples` | Manual recipe (Manual images), then Delete and open the Edit menu | Captured 2026-11-07 on sigmamini. `cliclick` pressed forward-delete and clicked Move to Trash on `Patterns/05-squares.jpg`; the Edit menu was then opened by script |
+| `library.png` | macOS | `macos-build-host` | Library, folder rail and grid | `/tmp/fotella-samples` | `FOTELLA_SKIP_BUILD=1 bash scripts/capture-screenshots.sh` | Captured 2026-11-07 on macos-build-host (script) |
+| `edit.png` | macOS | `macos-build-host` | Edit screen with B&W applied | `/tmp/fotella-samples` | `FOTELLA_SKIP_BUILD=1 bash scripts/capture-screenshots.sh` | Captured 2026-11-07 on macos-build-host (script) |
+| `compare.png` | macOS | `macos-build-host` | Before and After compare | `/tmp/fotella-samples` | Manual recipe (Manual images) | Captured 2026-11-07 on macos-build-host. The edit script staged B&W and waited; `cliclick` clicked the A B button; the app's `screenshot=` step saved the frame |
+| `theme-dark.png` | macOS | `macos-build-host` | Library in the Dark theme | `/tmp/fotella-samples` | `FOTELLA_SKIP_BUILD=1 bash scripts/capture-screenshots.sh`, or the seeded `--prefs` launch above | Captured 2026-11-07 on macos-build-host (standalone launch with seeded prefs `{"presentation":{"theme":"dark"}}`) |
+| `timeline.png` | macOS | `macos-build-host` | Capture-month timeline | `/tmp/fotella-samples` | Manual recipe (Manual images) | Captured 2026-11-07 on macos-build-host. The script waited; `cliclick` sent Cmd+5; the app's `screenshot=` step saved the frame. One bucket (2026-11, 17 photos), no undated bucket |
+| `collage.png` | macOS | `macos-build-host` | Collage workspace | `/tmp/fotella-samples` | Manual recipe (Manual images) | Captured 2026-11-07 on macos-build-host. Four photos held with `hold`; `cliclick` clicked Create > Picture Collage...; shows the settings panel, Export not pressed, no PDF written |
+| `file-menu.png` | macOS | `macos-build-host` | File menu open | `/tmp/fotella-samples` | `FOTELLA_SKIP_BUILD=1 bash scripts/capture-screenshots.sh` | Captured 2026-11-07 on macos-build-host (script, `menu=file`) |
+| `macos-trash-undo.png` | macOS | `macos-build-host` | Delete moves a sample photo to the system Trash and Edit > Undo is offered (Trash with Undo works on macOS and Linux in v1.0.0) | `/tmp/fotella-samples` | Manual recipe (Manual images), then Delete and open the Edit menu | Captured 2026-11-07 on macos-build-host. `cliclick` pressed forward-delete and clicked Move to Trash on `Patterns/05-squares.jpg`; the Edit menu was then opened by script |
 
 ### Windows
 
@@ -106,15 +106,15 @@ surface setup, so it cannot capture. Generate the sample library on any host wit
 
 ### Linux
 
-Host: `sigmaGAMING` booted into CachyOS (KDE Plasma, bare metal, real monitor and NVIDIA GPU). The Fotella toolchain
+Host: `windows-build-host` booted into CachyOS (KDE Plasma, bare metal, real monitor and NVIDIA GPU). The Fotella toolchain
 state there is unverified (Rust 1.95 or newer is needed). Print and collage write PDF on every OS. The sample library
 is PNG on Linux, for the same reason as on Windows.
 
 | File | OS | Host | Feature shown | Sample library | Capture command | State |
 |---|---|---|---|---|---|---|
-| `linux-library.png` | Linux | `sigmaGAMING` | Library on the sample set | `/tmp/fotella-samples` | `target/debug/fotella /tmp/fotella-samples --index /tmp/fotella-capture/idx.sqlite --thumbs /tmp/fotella-capture/thumbs --settings /tmp/fotella-capture/settings.json --prefs /tmp/fotella-capture/prefs.json --window 1440x900 --edit-script back,library,wait=4000,screenshot=assets/screenshots/linux-library.png,wait=1000` | Unverified, not run |
-| `linux-theme-dark.png` | Linux | `sigmaGAMING` | Library in the Dark theme | `/tmp/fotella-samples` | The same launch with a seeded `--prefs` file (see theme-dark.png) and `screenshot=assets/screenshots/linux-theme-dark.png` | Unverified, not run |
-| `linux-collage.png` | Linux | `sigmaGAMING` | Collage workspace writing a PDF | `/tmp/fotella-samples` | Same launch without an edit script, then the manual collage steps | Unverified, not run |
+| `linux-library.png` | Linux | `windows-build-host` | Library on the sample set | `/tmp/fotella-samples` | `target/debug/fotella /tmp/fotella-samples --index /tmp/fotella-capture/idx.sqlite --thumbs /tmp/fotella-capture/thumbs --settings /tmp/fotella-capture/settings.json --prefs /tmp/fotella-capture/prefs.json --window 1440x900 --edit-script back,library,wait=4000,screenshot=assets/screenshots/linux-library.png,wait=1000` | Unverified, not run |
+| `linux-theme-dark.png` | Linux | `windows-build-host` | Library in the Dark theme | `/tmp/fotella-samples` | The same launch with a seeded `--prefs` file (see theme-dark.png) and `screenshot=assets/screenshots/linux-theme-dark.png` | Unverified, not run |
+| `linux-collage.png` | Linux | `windows-build-host` | Collage workspace writing a PDF | `/tmp/fotella-samples` | Same launch without an edit script, then the manual collage steps | Unverified, not run |
 
 ### Linux on plex
 
@@ -126,7 +126,7 @@ to the `tiny-skia` CPU renderer.
 
 Because `plex` renders under Xvfb and `tiny-skia` rather than a real physical display compositor, any Linux screenshot
 captured on `plex` must be labelled `"virtual display, software renderer, plex"` in its caption and in
-`assets/screenshots/README.md`, and `sigmaGAMING` (real monitor and GPU) remains the preferred host for front-page
+`assets/screenshots/README.md`, and `windows-build-host` (real monitor and GPU) remains the preferred host for front-page
 Linux captures.
 
 ## Scripted images

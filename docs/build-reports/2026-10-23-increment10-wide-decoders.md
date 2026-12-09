@@ -2,7 +2,7 @@
 
 Plan row 10: "Wide still decoder contract: add one codec family per fixture set, then expose the video frame contract." Acceptance test: `wide_decoder_contract_preserves_depth_and_colour`.
 
-Claude Code built this increment alone, from HEAD 4cd079a, on sigmamini (macOS, Darwin 27.0.0, Apple M4). A second agent verifies it.
+Claude Code built this increment alone, from HEAD 4cd079a, on macos-build-host (macOS, Darwin 27.0.0, Apple M4). A second agent verifies it.
 
 ## Result
 

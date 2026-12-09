@@ -9,7 +9,7 @@ This report replaces the blocked-pass version in place.
 The workspace builds on Windows with the CI pin, Rust 1.95.0 MSVC. On Windows, `cargo test --workspace --no-fail-fast`
 passes every target except `fotella-app --test phase0_integrity_e2e`. That target's 3 failures all report the
 same thing: the RAW corpus is not present on the VM. Six Windows failures in the first run were real
-portability defects. All six are fixed in the sigmamini tree, proven on the host, and green on macOS.
+portability defects. All six are fixed in the macos-build-host tree, proven on the host, and green on macOS.
 
 ## Step 1: host and transport (unchanged from the blocked pass)
 
@@ -122,7 +122,7 @@ the final run uses the CI pin.
 
 ## Step 4: fixes
 
-All edits were made in the sigmamini tree, which is canonical, and the files were pushed to the host as
+All edits were made in the macos-build-host tree, which is canonical, and the files were pushed to the host as
 described in Step 2. The host copy is therefore the same content, and nothing needed porting back by hand. Three workers
 made the edits (one Opus, two Sonnet, explicit models, no git, no nested spawns), and I reviewed the library
 diffs.

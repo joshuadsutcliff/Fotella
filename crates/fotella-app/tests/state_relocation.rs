@@ -5,7 +5,7 @@
 //! The binary tests spawn the real `fotella` with the startup trace seam on
 //! (see `src/instance.rs`), so no test needs a window. Each test gives the
 //! child its own fake home, so the real user directories are never touched.
-//! The three-host run belongs to the conductor. Only `sigmamini` runs these.
+//! The three-host run belongs to the conductor. Only `macos-build-host` runs these.
 
 use std::fs;
 use std::path::{Path, PathBuf};

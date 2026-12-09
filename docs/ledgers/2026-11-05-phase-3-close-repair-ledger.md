@@ -33,7 +33,7 @@ macOS, on the final tree, in order: `cargo test -p fotella-app --test import_cra
 
 Hosts: snapshot `63439f4` by `git archive`, tar SHA-256 `b473c0a41434bd046ab10e600d43c4d4dda8b52d5729abe2518ace0badb35026`, manifest 567 rows matching `git ls-tree`, checked on each host before building. Rust 1.95.0 pinned. Linux ran under `nice -n 19`.
 
-| | Linux (`josh@10.0.0.21`) | Windows (`josh@100.76.137.28`) |
+| | Linux (`josh@192.0.2.10`) | Windows (`josh@100.76.137.28`) |
 |---|---|---|
 | Integrity | 567 of 567 | 567 of 567 |
 | Acceptance | 148 passed, 0 failed, exit 0 | 147 passed, 0 failed, exit 0 |

@@ -38,7 +38,7 @@ A cross-folder move touches four things, in this order: the image file, the dest
 
 ## Verification
 
-Run on sigmamini on 2026-11-03 by the conductor, on the bytes that were committed.
+Run on macos-build-host on 2026-11-03 by the conductor, on the bytes that were committed.
 
 - `cargo test -p fotella-app --test catalog_metadata_roundtrip`: `test result: ok. 14 passed; 0 failed`, exit 0.
 - `cargo test --workspace`: 79 result lines, summing to 880 passed, 0 failed and 9 ignored, exit 0. The first run was stopped by the tool's time limit after 32 result lines with no failure, and the rerun passed.

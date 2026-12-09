@@ -1,7 +1,0 @@
-rustc 1.99.1 (58cf8f9c3 2026-10-13)
-+ cargo clippy --workspace --all-targets -- -D warnings
-error: failed to create directory `/home/josh/fotella-ci/target-3cb2977/debug/.fingerprint/fotella-faces-05994ea63dcf37fa`
-
-Caused by:
-  No space left on device (os error 28)
-clippy_exit=101

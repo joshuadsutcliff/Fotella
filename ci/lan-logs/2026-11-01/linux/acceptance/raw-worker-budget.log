@@ -1,9 +1,0 @@
-   Compiling fotella-image v0.1.0 (/home/josh/fotella-ci/lan/src/crates/fotella-image)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.22s
-     Running tests/raw_worker.rs (target/debug/deps/raw_worker-fdd1ba7b8f54ecbe)
-
-running 1 test
-test worker_memory_ceiling_is_enforced ... ok
-
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.39s
-

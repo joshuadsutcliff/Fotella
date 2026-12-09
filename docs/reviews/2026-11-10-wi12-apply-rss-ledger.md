@@ -119,7 +119,7 @@ Reading: the decode peak sets the per-photo admission cost. It is 4.75 times the
 
 Lane F added the row `raw_output_cost_rows_per_family` to `crates/fotella-app/tests/raw_output.rs`. It probes one corpus file per RAW family through `RawSources::output_probe`, the same call the print plan makes. The figures are governor bytes, as above.
 
-Source: `RAW_COST` lines from `cargo test -p fotella-app --test raw_output raw_output_cost_rows -- --nocapture` with `FOTELLA_RAW_CORPUS=/Users/josh/Fotella-Corpus/raw-2026-11-10`, run on `sigmamini` on 2026-11-11.
+Source: `RAW_COST` lines from `cargo test -p fotella-app --test raw_output raw_output_cost_rows -- --nocapture` with `FOTELLA_RAW_CORPUS=/Users/josh/Fotella-Corpus/raw-2026-11-10`, run on `macos-build-host` on 2026-11-11.
 
 | Family | Photo (corpus `cc0/`) | Developed size | Decode peak (bytes) | Retained during render (bytes) |
 |---|---|---|---|---|

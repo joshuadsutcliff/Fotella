@@ -1,1 +1,0 @@
-{"host":"sigmagamehostvm","os":"windows","account":"josh","session_type":"ssh-session-0","queue":"Fotella Validation (Discard)","queue_kind":"virtual","nonce":"fotella-1-61c-18e5b2fd0e7b4c58-0","job_id":"14","submitted_utc":"2026-11-07T07:33:46Z","outcome":"spooled","lookup":"Found { job_id: \"14\", state: \"status:0x80\" }","commit":"9d954a1"}

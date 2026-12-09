@@ -40,7 +40,7 @@
 | M14 | zero bound checked before cancel | `a_token_already_set_wins_over_a_zero_bound` |
 | M15 | any stat error counts as absent | `a_denied_stat_in_an_excluded_directory_is_not_an_absent_file` |
 
-**Verification.** Run on sigmamini on 2026-11-04.
+**Verification.** Run on macos-build-host on 2026-11-04.
 1. `cargo test -p fotella-catalog`, first signal, one test short of the final bytes: 195 passed, 0 failed, exit 0.
 2. `cargo test --workspace --no-fail-fast`, final bytes: 1189 passed, 0 failed, 40 ignored, 85 binaries, exit 0, about 37 minutes. An earlier run hit the 1-hour background limit the conductor had set, with 48 binaries reporting and no failure. Why that run took longer is not known.
 3. `cargo clippy --workspace --all-targets -- -D warnings`: exit 0.

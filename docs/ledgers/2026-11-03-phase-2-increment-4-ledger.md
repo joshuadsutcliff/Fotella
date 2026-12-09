@@ -35,7 +35,7 @@ The Codex seat is barred until 2026-11-04 00:19 MST. Claude Code carried both ha
 
 ## Verification
 
-Run on sigmamini on 2026-11-03 by the conductor, on the bytes that were committed.
+Run on macos-build-host on 2026-11-03 by the conductor, on the bytes that were committed.
 
 - `cargo test -p fotella-app --test catalog_metadata_roundtrip`: `test result: ok. 11 passed; 0 failed`, exit 0. The 8 earlier tests are unchanged.
 - `cargo test --workspace`: 79 result lines, summing to 865 passed, 0 failed and 9 ignored, exit 0. The first attempt was stopped by the background time limit inside the existing `hundred_megapixel_image_stays_within_budget` test, on a loaded host. It did not fail, and the rerun passed.

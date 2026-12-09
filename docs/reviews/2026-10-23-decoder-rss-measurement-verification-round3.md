@@ -4,7 +4,7 @@ Verified 2026-10-23 against `5c2069b` by Kiro, the independent verifier. I verif
 single-channel DNG floor breach (D1) and the false pre-lease probe premise (section 9). Round 3 claims to
 have closed both. This review checks that claim. The builder was Codex. Round 1 was attacked by Claude Code.
 
-Everything below is from code I read and commands I ran on sigmamini. Repo HEAD confirmed
+Everything below is from code I read and commands I ran on macos-build-host. Repo HEAD confirmed
 `5c2069b6f51c4ac2f03fc3c86f26a08af44cb329`. HEAD commit time `1792763177`. Worker SHA-256
 `d47ee68014862b983e02bb7cf20e1e6d45a622886b07e8f41a93749c4bcd835d`, equal to the report's recorded digest
 and unchanged after I rebuilt from source (`cargo build` reported nothing to do, 0.57s, same hash). Worker

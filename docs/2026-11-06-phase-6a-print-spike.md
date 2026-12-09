@@ -6,7 +6,7 @@ Run on 2026-11-06 from `3c03adf`. Authority: Phase 6 plan sections 3.4, 3.7 and 
 
 | OS | Host, account, session | Queue | Job id | Outcome |
 |---|---|---|---|---|
-| macOS 27.0.1 | `sigmamini`, `josh`, console (Aqua domain, no tty) | `fotella-hold`, disabled | `fotella-hold-2` | acknowledged |
+| macOS 27.0.1 | `macos-build-host`, `josh`, console (Aqua domain, no tty) | `fotella-hold`, disabled | `fotella-hold-2` | acknowledged |
 | Ubuntu 24.04.4 | `plex`, `josh`, ssh | `fotella-hold`, disabled | `fotella-hold-2` | acknowledged |
 | Windows Server 2022 | `sigmagamehostvm`, `sigmagamehostvm\josh`, ssh, session 0 | `Microsoft Print to PDF` | `8` | acknowledged |
 

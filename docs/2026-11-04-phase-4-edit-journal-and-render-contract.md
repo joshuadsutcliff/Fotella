@@ -564,7 +564,7 @@ Three-OS legs at `b1ea45a`: `cargo test -p fotella-app --test editor_viewer_e2e`
 
 | Host | Account | Session | Toolchain | Test | Clippy |
 |---|---|---|---|---|---|
-| `sigmamini` (macOS) | `josh` | local shell, console GUI session logged in | stable (clippy 0.1.99) | `ok. 5 passed; 0 failed` | exit 0 |
+| `macos-build-host` (macOS) | `josh` | local shell, console GUI session logged in | stable (clippy 0.1.99) | `ok. 5 passed; 0 failed` | exit 0 |
 | `plex` (Ubuntu 24.04) | `josh` | ssh, non-interactive, no graphical session | `cargo +1.95` | `ok. 5 passed; 0 failed` | exit 0 |
 | `sigmagamehostvm` (Windows Server 2022) | `sigmagamehostvm\josh` | ssh, session 0, non-interactive | `cargo +1.95` | `ok. 5 passed; 0 failed` | exit 0 |
 

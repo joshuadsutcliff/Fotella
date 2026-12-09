@@ -20,7 +20,7 @@ Milestones (updated 2026-11-20, `87a74d7` / `ad8216e`): core 1.0.0 photo managem
 
 - [ ] [1.0.1] CI on every push builds and runs the tests on Windows, macOS and Linux, with `cargo deny` as 16.5 states.
 - [x] [1.0] Keep edits in `.fotella.ini`, Fotella's own per-folder store. Each save reads the current store, applies one record change, publishes durably, and leaves every other file untouched. Done 2026-10-31.
-- [x] [1.0] A versioned, installable macOS artifact (an `.app` in a disk image) with the application and the RAW worker, ad-hoc signed (`codesign -s -`), verified at Round 5 (`ad8216e`: `ACCEPTANCE: PASS`, `RELEASE-SMOKE: PASS` S01-S12 on `sigmamini`, `rawler` notices and `RAWLER-SOURCE-OFFER.txt` included).
+- [x] [1.0] A versioned, installable macOS artifact (an `.app` in a disk image) with the application and the RAW worker, ad-hoc signed (`codesign -s -`), verified at Round 5 (`ad8216e`: `ACCEPTANCE: PASS`, `RELEASE-SMOKE: PASS` S01-S12 on `macos-build-host`, `rawler` notices and `RAWLER-SOURCE-OFFER.txt` included).
 - [ ] [1.0.1] Display probing in `crates/fotella-image/src/display.rs` for Windows and Linux and arming `COMPOSITOR_OBSERVATIONS` (currently sRGB fallback on all platforms).
 - [x] [1.0] Windows desktop parity and artifact: `.msi` with static MSVC CRT (`ACCEPTANCE: PASS` including clippy, `RELEASE-SMOKE: PASS` S01-S12 on `sigmagamehostvm` at `ad8216e`).
 - [x] [1.0] Linux desktop parity and artifacts: `.deb` and `.AppImage` with `tiny-skia` software-adapter fallback (`ACCEPTANCE: PASS`, `RELEASE-SMOKE: PASS` S01-S12 on `plex` Ubuntu 24.04 at `ad8216e`).

@@ -31,7 +31,7 @@ Catalog side: no catalog file changed. The projections in the authority table (`
 
 ## Verification
 
-Run on the macOS host (sigmamini) on 2026-11-03, in this order.
+Run on the macOS host (macos-build-host) on 2026-11-03, in this order.
 
 - `cargo test -p fotella-app --test catalog_metadata_roundtrip`: `test result: ok. 7 passed; 0 failed`, exit 0.
 - `cargo test --workspace`: 79 test result lines, 810 passed, 0 failed, 9 ignored, exit 0.

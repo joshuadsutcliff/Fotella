@@ -2,7 +2,7 @@
 #
 # workflow_dispatch only. The 2026-11-01 "LAN verification of record" decision ruled
 # hosted minutes out for the verification of record (J1, Fable 24, Astra 24). The
-# smoke tests of record still run on the LAN hosts (sigmamini, sigmagamehostvm, plex)
+# smoke tests of record still run on the LAN hosts (macos-build-host, sigmagamehostvm, plex)
 # through scripts/release-artifact-smoke.sh. The guard job below fails if any job
 # differs from its approved definition in .github/scripts/release-workflow-guard.rb.
 #

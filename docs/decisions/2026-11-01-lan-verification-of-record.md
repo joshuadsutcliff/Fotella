@@ -7,11 +7,11 @@ Decided by: Josh
 
 The cross-OS (macOS, Linux, Windows) verification of record runs on Josh's homelab hosts over the LAN:
 
-- Linux: `plex` (josh@10.0.0.21)
+- Linux: `plex` (josh@192.0.2.10)
 - Windows: `sigmagamehostvm` (josh@100.76.137.28, ESXi VM 11)
-- macOS: sigmamini
+- macOS: macos-build-host
 
-The sigmaGAMING bare-metal desktop is the escalation path, used only for real-hardware GPU and real display checks. The hosted GitHub Actions matrix is not the gate.
+The windows-build-host bare-metal desktop is the escalation path, used only for real-hardware GPU and real display checks. The hosted GitHub Actions matrix is not the gate.
 
 ## Reasons
 

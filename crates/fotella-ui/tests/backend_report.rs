@@ -85,7 +85,7 @@ fn record() -> StackRecord {
 }
 
 /// The production verdict's input: the declaration increment 8 read from the
-/// live window on sigmamini.
+/// live window on macos-build-host.
 fn declaration() -> SurfaceDeclaration {
     SurfaceDeclaration {
         layer_class: "WgpuObserverLayer".into(),

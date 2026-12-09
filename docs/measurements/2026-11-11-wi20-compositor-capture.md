@@ -1,4 +1,4 @@
-# WI-20 compositor capture on sigmamini, 2026-11-11
+# WI-20 compositor capture on macos-build-host, 2026-11-11
 
 Step 31 of the Fotella 1.0 plan (WI-20), host half. Lane E ran it.
 
@@ -8,7 +8,7 @@ The capture ran. It shows that the macOS compositor colour-matches a `CAMetalLay
 
 ## Conditions
 
-- Host: `sigmamini`, macOS, the Aqua session of Josh's own account (`launchctl managername` printed `Aqua`). The session was the lane's Claude Code session. No SSH session.
+- Host: `macos-build-host`, macOS, the Aqua session of Josh's own account (`launchctl managername` printed `Aqua`). The session was the lane's Claude Code session. No SSH session.
 - Display: Dell S2716DG, display id 1, UUID `C0717BA2-F87D-4792-ADAF-A787EE679985`, main display, online.
 - Monitor input: not checked by the lane. The capture reads the composited framebuffer, so the input the panel shows does not change the reading.
 - Screen Recording permission: present. A probe `screencapture -x` returned the desktop with window content.

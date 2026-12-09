@@ -1,4 +1,0 @@
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.33s
-   Compiling fotella-image v0.1.0 (C:\fotella-ci\lan\src\crates\fotella-image)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 11.63s
-Error: no HOME or XDG_CACHE_HOME to place the cache in; pass --index and --thumbs

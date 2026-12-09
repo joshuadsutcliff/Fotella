@@ -1,5 +1,0 @@
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.04s
-     Running tests\phase0_integrity_e2e.rs (C:\fotella-ci\target\debug\deps\phase0_integrity_e2e-6794de20f519747d.exe)
-
-running 1 test
-test row_0_4_preview_to_export_pixel_check_raf has been running for over 60 seconds

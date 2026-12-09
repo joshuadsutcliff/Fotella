@@ -1,7 +1,0 @@
-host: plex  head: 4bf2fa7
-rustc 1.99.1 (58cf8f9c3 2026-10-13)
-env: RUSTUP_TOOLCHAIN=1.99.1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
-+ timeout 1800 cargo clippy --workspace --all-targets -- -D warnings
-    Finished `dev` profile [unoptimized] target(s) in 2.45s
-elapsed_s=10
-clippy_exit=0

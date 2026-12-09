@@ -1,9 +1,0 @@
-+ python3 scripts/raw-corpus.py verify --corpus ~/fotella-ci/lan/corpus/raw --manifest ci/raw-corpus/manifest.json
-missing file: fullframe/canon-eos-r5-4693.cr3
-missing file: fullframe/canon-eos-r5-4698.cr3
-missing file: fullframe/canon-eos-r5-mark-ii-7881.cr3
-missing file: fullframe/canon-eos-r5-mark-ii-7882.cr3
-exit=1
-+ python3 scripts/raw-corpus.py verify --corpus ~/fotella-ci/lan/corpus/raw --manifest ci/raw-corpus/manifest-2026-11-03.json
-verified 48 files with /home/josh/fotella-ci/src-3cb2977/ci/raw-corpus/manifest-2026-11-03.json
-exit=0

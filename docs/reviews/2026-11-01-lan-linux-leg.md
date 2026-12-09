@@ -14,10 +14,10 @@ installed) and passes in round 2 on the tree being committed. `run-fotella.sh` b
 
 ## Host and transport
 
-- **Host:** `plex` (`10.0.0.21`), the homelab Ubuntu 24.04 VMware VM (also the production Plex server, so every
+- **Host:** `plex` (`192.0.2.10`), the homelab Ubuntu 24.04 VMware VM (also the production Plex server, so every
   long run was niced with `nice -n 10`).
 - **Transport:** OpenSSH over the LAN, key auth, `-o BatchMode=yes`.
-- **Proof:** `ssh -o BatchMode=yes -o ConnectTimeout=10 josh@10.0.0.21 'hostname; whoami; . ~/.cargo/env; rustc -V; nproc; free -g | sed -n 2p; df -h ~ | tail -1; command -v git python3 cargo-deny; ls ~/fotella-ci'`
+- **Proof:** `ssh -o BatchMode=yes -o ConnectTimeout=10 josh@192.0.2.10 'hostname; whoami; . ~/.cargo/env; rustc -V; nproc; free -g | sed -n 2p; df -h ~ | tail -1; command -v git python3 cargo-deny; ls ~/fotella-ci'`
   printed:
 
   ```text
@@ -47,7 +47,7 @@ installed) and passes in round 2 on the tree being committed. `run-fotella.sh` b
   was shipped because `run-fotella.sh` exists only there.
 - **Tarball:** `git -C /Users/josh/Github/fotella archive --format=tar.gz -o target/lan-2026-11-01/fotella-129c276.tgz HEAD`,
   9,381,276 bytes, with a clean working tree. `scp` was refused by the local permission layer, so the file went
-  over ssh stdin: `ssh josh@10.0.0.21 'cat > ~/fotella-ci/lan/fotella-129c276.tgz' < .../fotella-129c276.tgz`.
+  over ssh stdin: `ssh josh@192.0.2.10 'cat > ~/fotella-ci/lan/fotella-129c276.tgz' < .../fotella-129c276.tgz`.
   The host reported 9381276 bytes. `tar -xzf` exited 0 and gave 351 files, which equals the 351 rows of
   `git ls-tree -r HEAD`.
 - **Integrity check (blob ids):** `git ls-tree -r HEAD --format='%(objectname) %(path)'` went to the host as
@@ -55,7 +55,7 @@ installed) and passes in round 2 on the tree being committed. `run-fotella.sh` b
   was compared with the oid column, which printed `INTEGRITY: all 351 blob ids match`. This compares the host
   tree with the commit itself, not with a working copy.
 - **Files changed after the transfer** (the fixes of this round, see the Windows leg), sent the same way and
-  checked by blob id on the host, each matching the sigmamini tree:
+  checked by blob id on the host, each matching the macos-build-host tree:
   - `Cargo.lock` `37b3a2700cfed4dca0a3555081a96e9acf796f0e`
   - `crates/fotella-edit/Cargo.toml` `b2145c24d0a0d5de11518c3d97623b4a8f0f2279`
   - `crates/fotella-image/tests/display_transform.rs` `1db82e17630b901471f8c7903138e65665e997c8`
@@ -91,7 +91,7 @@ installed) and passes in round 2 on the tree being committed. `run-fotella.sh` b
    `crates/fotella-gpu/tests/cost_model.rs` now returns early on a non-hardware adapter (see the Windows leg).
    The re-send to plex and the clippy re-run with `-D warnings` on that tree were not done. Every ssh from this
    session was refused by the local permission layer, with no one present to approve it. Rounds 2 and 3's clippy
-   passes cover 129c276 plus the four fixed files, not the cost-model edit. On sigmamini the final tree passes
+   passes cover 129c276 plus the four fixed files, not the cost-model edit. On macos-build-host the final tree passes
    `cargo clippy --workspace --all-targets -- -D warnings`. That is a macOS result, not a Linux one.
 
 All logs are under `ci/lan-logs/2026-11-01/linux/`. The host scripts are under `ci/lan-logs/2026-11-01/scripts/`.
@@ -176,11 +176,11 @@ graphics adapter class: none reported
 
 ## RAW corpus
 
-- **Route.** The brief's route was to copy `/Users/josh/Fotella-Corpus/raw` from sigmamini, and the local
+- **Route.** The brief's route was to copy `/Users/josh/Fotella-Corpus/raw` from macos-build-host, and the local
   permission layer blocked it: the directory is outside this session's allowed directories, and both `tar` and
   `ls` on it were refused. I did not route around that block.
 - **Substitute** (recorded as a deviation): `gh release download raw-corpus-2026-10-31 --repo joshuadsutcliff/Fotella --pattern fotella-raw-corpus-2026-10-31.tar`
-  fetched the published asset to sigmamini. This is a release download, not Actions minutes. The asset then went
+  fetched the published asset to macos-build-host. This is a release download, not Actions minutes. The asset then went
   to plex over the LAN on ssh stdin.
 - **Checks on the host:**
   - 685486080 bytes and `sha256sum` `5a0f24263127c26b7cd3de77dac5eb0d6a63bcda22a94827eb4aa2e40c761acf`, both
@@ -190,7 +190,7 @@ graphics adapter class: none reported
   - `scripts/raw-corpus.py verify --corpus ... --manifest ci/raw-corpus/manifest.json` then passed inside the
     harness.
 - The corpus bytes are therefore the published asset, verified file by file against the manifest. They are not
-  a copy of the sigmamini directory. Nothing stalled.
+  a copy of the macos-build-host directory. Nothing stalled.
 
 ## Tester shortcut: `run-fotella.sh`
 
@@ -224,7 +224,7 @@ Observation, not fixed this round: with no display, the app panics in `iced_wini
   - `corpus/` and the corpus tar;
   - `logs/` and the run scripts.
 - `cargo-deny` 0.20.2 in `~/.cargo/bin`, and the clippy and rustfmt components on the 1.95 toolchain.
-- An `http.server` on `10.0.0.21:8765`, started to serve the tree to the Windows VM. It was unused, because the
+- An `http.server` on `192.0.2.10:8765`, started to serve the tree to the Windows VM. It was unused, because the
   Windows VM could not connect to that port, and it exits by itself under `timeout 1800`.
 - The prior leg's `~/fotella-ci/src` and `~/fotella-ci/logs`, untouched.
 

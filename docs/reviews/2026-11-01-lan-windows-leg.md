@@ -40,8 +40,8 @@ the host.
     harness header `MINGW64_NT-10.0-20348`).
 - **Transport:**
   - OpenSSH, key auth, to launch the wrapper scripts.
-  - Tree and fix files pulled by the host with `curl.exe` from an `http.server` on sigmamini: port 8766 at
-    `10.0.0.40` in `win-prep.ps1`, and at `100.127.187.17` over the tailnet in `win-fix1.ps1` and
+  - Tree and fix files pulled by the host with `curl.exe` from an `http.server` on macos-build-host: port 8766 at
+    `192.0.2.10` in `win-prep.ps1`, and at `100.127.187.17` over the tailnet in `win-fix1.ps1` and
     `win-fix2.ps1`. The VM could not reach plex's port 8765 (see the Linux leg).
 - **Detached runs:**
   - Each round was started with `Invoke-CimMethod Win32_Process Create` running `win-run.ps1`, with output
@@ -58,7 +58,7 @@ the host.
 - `win-prep.ps1` fetched `fotella-129c276.tgz` and the `git ls-tree -r HEAD` listing, untarred it into
   `C:\fotella-ci\lan\src`, and ran `git hash-object --no-filters --stdin-paths` over the paths to compare every
   blob id with the commit. That step's printed result (`INTEGRITY: ...`) was not saved to a log that came back to
-  sigmamini, so it is recorded here as **unverified**.
+  macos-build-host, so it is recorded here as **unverified**.
 - `win-fix1.ps1` and `win-fix2.ps1` each re-hash the files they replace, with the same blob-id method. Their output
   was not saved either.
 - The repository evidence that r2 ran on the Cargo fixes is indirect: `cargo build --workspace --all-targets`
@@ -138,8 +138,8 @@ capability=worker_rss os=windows status=available ceiling_bytes=4296015872 measu
 capability=print_spool os=windows status=available outcome=reachable destinations=2 default=Microsoft_Print_to_PDF endpoint=spooler
 ```
 
-**On sigmaGAMING bare metal**, the escalation host, with a real monitor and GPU
-(`ci/lan-logs/2026-11-01/sigmagaming/capability-probe.log:4-13`):
+**On windows-build-host bare metal**, the escalation host, with a real monitor and GPU
+(`ci/lan-logs/2026-11-01/windows-build-host/capability-probe.log:4-13`):
 
 ```text
 capability=display_icc os=windows status=available display=1 profile_bytes=2600 profile_name=DELL_S2716DG_Color_Profile,D6500
@@ -244,7 +244,7 @@ justified by evidence yet.
 - **raw-worker-budget:** no Windows test exists. This is a coverage gap.
 - **`run-fotella.ps1`:** the toolchain check, the build and the launch.
 - **A window opening and display-e2e:** headless over ssh.
-- **The GPU path on a hardware adapter on Windows:** the VM's adapter is software. sigmaGAMING has the RTX 4070
+- **The GPU path on a hardware adapter on Windows:** the VM's adapter is software. windows-build-host has the RTX 4070
   Ti SUPER and is the escalation host.
 - **The integrity checks of the transfers:** the printed blob-id results were not saved.
 
@@ -424,7 +424,7 @@ script needed no change.
 **Still unproven about it:**
 
 - **That a window opens.** Every run was in an ssh session with no interactive desktop, so each launch ended in
-  the surface panic. A run from a logged-on desktop (RDP or console on the VM, or sigmaGAMING) is the missing
+  the surface panic. A run from a logged-on desktop (RDP or console on the VM, or windows-build-host) is the missing
   proof, and is also the only place the `Alt+F4` and `Ctrl+C` quit lines can be checked.
 - **The failure branches:** Rust older than 1.95, no `rustc`, no Git for Windows, and a WSL-only `bash` were not
   exercised.
@@ -483,7 +483,7 @@ script needed no change.
 - **Clippy-clean on Windows.** It is not. Clearing it needs a product decision on `ThumbError`.
 - **raw-worker-budget:** no Windows test exists.
 - **A window opening, display-e2e and the quit keys:** every run was headless over ssh and ended in the
-  `Surface::configure` panic. This needs a logged-on desktop (the VM's console or RDP, or sigmaGAMING).
+  `Surface::configure` panic. This needs a logged-on desktop (the VM's console or RDP, or windows-build-host).
 - **The GPU path on a hardware adapter:** the VM's adapter is software, and the cost model now skips it.
 - **The corpus rows on r4's tree:** they passed in r3; not re-run.
 - **The tester script's failure branches, `-Release`, and PowerShell 7** (see the tester section).
@@ -497,7 +497,7 @@ script needed no change.
 - Nothing on the host was changed by these reads.
 - Neither the homelab secrets file nor the game-server VM note (System/References/game-server-vm.md in the vault) holds a Windows account password for the VM; they hold only the SSH key used for key-based ssh.
 - So no window has opened on Windows. Every run so far was headless over ssh (see the sections above, which end in the `Surface::configure` panic).
-- The Windows window check is blocked on one of: Josh signing in at the VM console; an account password for one bounded RDP attempt; or a run on the sigmaGAMING bare-metal desktop.
+- The Windows window check is blocked on one of: Josh signing in at the VM console; an account password for one bounded RDP attempt; or a run on the windows-build-host bare-metal desktop.
 
 [claude-code 2026-11-02, window check blocked]
 
@@ -507,7 +507,7 @@ script needed no change.
   `ADMIN_USERNAME` and `ADMIN_PASSWORD`. Only key names were read into this session's output; no value was
   printed, logged or written. The previous section's statement that the file holds no Windows password is now out
   of date.
-- **RDP clients on sigmamini.** `which xfreerdp xfreerdp3 sdl-freerdp sdl-freerdp3 wlfreerdp rdesktop` returned
+- **RDP clients on macos-build-host.** `which xfreerdp xfreerdp3 sdl-freerdp sdl-freerdp3 wlfreerdp rdesktop` returned
   `/opt/homebrew/bin/xfreerdp` and `/opt/homebrew/bin/sdl-freerdp` (FreeRDP 3, Homebrew `freerdp`); the other
   four were `not found`. `xfreerdp` is the X11 client and would also need XQuartz; `sdl-freerdp` is the native one.
 - **The attempt.** `sdl-freerdp /help` and `xfreerdp /version` were each refused by the local permission layer
@@ -531,7 +531,7 @@ script needed no change.
 - **A window opening** in an interactive desktop, and the `Alt+F4` and `Ctrl+C` quit lines.
 - **Whether `ADMIN_USERNAME` is the ssh account (`josh`)**, which decides whether the scheduled task can run
   without a password on its command line.
-- **Whether this session can open an SDL window** on sigmamini's WindowServer at all.
+- **Whether this session can open an SDL window** on macos-build-host's WindowServer at all.
 - Everything listed as unproven after r4 (clippy on Windows, raw-worker-budget, the hardware GPU path).
 
 [claude-code 2026-11-02, window check with credentials]
@@ -543,7 +543,7 @@ level authentication step, so no interactive session was created and the app was
 
 **Credentials.** The vault secrets file's `## Sigmagamehostvm` section holds `IP`, `ADMIN_USERNAME` and
 `ADMIN_PASSWORD`. The attempt used `ADMIN_USERNAME` and `ADMIN_PASSWORD`; it connected to the tailnet address
-`100.76.137.28` (the ssh address of every earlier round) rather than `IP`, to stay off sigmamini's LAN egress
+`100.76.137.28` (the ssh address of every earlier round) rather than `IP`, to stay off macos-build-host's LAN egress
 gate. No credential value is in this note, the client log, a script or a commit.
 
 **Pre-reads over ssh** (key auth, account `sigmagamehostvm\josh`, nothing changed):
@@ -567,7 +567,7 @@ session existed they would run inside it: the first starts `fotella.exe C:\fotel
 `HOME` removed and stdout and stderr to log files, the second saves a screen capture. Both registered as `Ready`.
 Neither was ever started.
 
-**The attempt.** One run, from sigmamini, the password piped from the secrets file on stdin so that it was on no
+**The attempt.** One run, from macos-build-host, the password piped from the secrets file on stdin so that it was on no
 command line:
 
 ```text
@@ -587,7 +587,7 @@ Logon failed.
 The VM's Security log has the matching event 4625:
 
 ```text
-2026-11-02T11:08:34.2415115-07:00 user=-\josh logonType=3 status=0xc000006d sub=0xc000006a auth=NTLM ws=sigmamini ip=100.127.187.17
+2026-11-02T11:08:34.2415115-07:00 user=-\josh logonType=3 status=0xc000006d sub=0xc000006a auth=NTLM ws=macos-build-host ip=100.127.187.17
 ```
 
 `0xC000006A` means the account name was valid and the password was not.
@@ -670,7 +670,7 @@ for every file. Host: the tailnet address `100.76.137.28`, as before.
   the logon below shows the stored value is this account's current password regardless.
 - `C:\Users\Administrator\AppData\Local\Fotella\Logs\fotella-panic.log`: absent.
 
-**The logon: delivery method 1, `/from-stdin:force`.** Run from sigmamini in the background so the session would
+**The logon: delivery method 1, `/from-stdin:force`.** Run from macos-build-host in the background so the session would
 hold:
 
 ```text

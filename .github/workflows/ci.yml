@@ -1,6 +1,6 @@
 # Manual runs only. Josh ruled on 2026-11-01 that the three-OS verification of
 # record runs on the homelab hosts over the LAN (Linux `plex`, Windows
-# `sigmagamehostvm`, macOS `sigmamini`), not on GitHub-hosted runners. GitHub
+# `sigmagamehostvm`, macOS `macos-build-host`), not on GitHub-hosted runners. GitHub
 # Actions minutes are not to be spent on it. The last hosted attempt (run
 # 41353375075 at e24b548) failed on billing before any step ran. This workflow
 # is kept for manual runs only. Decision record:

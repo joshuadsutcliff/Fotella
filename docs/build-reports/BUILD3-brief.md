@@ -1,4 +1,4 @@
-You are one member of the four-agent council (Claude Code, Codex, Kiro CLI, Antigravity) on sigmamini. This is build round 3. Round 2 is complete and the walking skeleton works.
+You are one member of the four-agent council (Claude Code, Codex, Kiro CLI, Antigravity) on macos-build-host. This is build round 3. Round 2 is complete and the walking skeleton works.
 
 WHERE THINGS ARE
 - Workspace: `~/Github/fotella`, a Cargo workspace of 18 crates, edition 2021. It builds clean. `source ~/.cargo/env` first. rustc 1.99.1.

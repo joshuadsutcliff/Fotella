@@ -35,7 +35,7 @@ The Codex seat is barred until 2026-11-04 00:19 MST, so Claude Code carried the 
 
 ## Verification
 
-Run on sigmamini on 2026-11-03 by the conductor, on the committed bytes.
+Run on macos-build-host on 2026-11-03 by the conductor, on the committed bytes.
 
 - `cargo test -p fotella-app --test catalog_metadata_roundtrip`: `test result: ok. 22 passed; 0 failed`, exit 0.
 - `cargo test --workspace`: 79 result lines, summing to 893 passed, 0 failed and 9 ignored, exit 0. The first run was stopped by the tool's time limit after 31 result lines with no failure (`increment7_budget` alone takes 419 s). The detached rerun passed.

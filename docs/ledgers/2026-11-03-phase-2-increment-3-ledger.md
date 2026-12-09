@@ -31,7 +31,7 @@ The Codex seat is barred until 2026-11-04 00:19 MST. Claude Code carried both ha
 
 ## Verification
 
-Run on sigmamini on 2026-11-03, by the conductor in the main loop.
+Run on macos-build-host on 2026-11-03, by the conductor in the main loop.
 
 - `cargo test -p fotella-app --test catalog_metadata_roundtrip`: `test result: ok. 8 passed; 0 failed`, exit 0, before and after the lint fix. The 7 earlier tests are unchanged apart from `.unwrap()` on `write_metadata`, which is now fallible.
 - `cargo test --workspace`: 79 result lines, which sum to 843 passed, 0 failed and 9 ignored, exit 0. The 28 zero-test lines are doc-tests and lib targets that hold no tests. This ran before the one-line `#[allow(dead_code)]` in the example, which has no runtime effect.

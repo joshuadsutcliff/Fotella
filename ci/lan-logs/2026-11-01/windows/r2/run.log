@@ -1,7 +1,0 @@
-== cargo-deny install 2026-11-02T01:01:05Z
-cargo-deny 0.20.2
-cargo-deny 0.20.2
-== build 2026-11-02T01:01:05Z
-build_exit=0
-== waiting for corpus 2026-11-02T01:03:45Z
-== acceptance 2026-11-02T01:03:45Z

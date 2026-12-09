@@ -24,7 +24,7 @@ Delivered against the package at this opening position: the corpus baseline only
 
 **Verified macOS acceptance baseline (delivered)**
 
-Hermes ran `bash scripts/platform-ci-acceptance.sh` on the macOS host (sigmamini, Apple M4) at commit `c637d8a` on 2026-11-01, between 13:13 and 13:33 MST. Result lines:
+Hermes ran `bash scripts/platform-ci-acceptance.sh` on the macOS host (macos-build-host, Apple M4) at commit `c637d8a` on 2026-11-01, between 13:13 and 13:33 MST. Result lines:
 
 - build-binaries PASS 119s
 - workspace-suite PASS 856s

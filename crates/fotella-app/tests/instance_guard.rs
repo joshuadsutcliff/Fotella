@@ -7,7 +7,7 @@
 //! this test binary.
 //!
 //! The real two-process confirmation on `plex` and `sigmagamehostvm` belongs
-//! to WI-27. Only `sigmamini` runs these.
+//! to WI-27. Only `macos-build-host` runs these.
 
 use std::fs;
 use std::io::{BufRead, BufReader};

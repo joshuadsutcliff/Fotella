@@ -21,7 +21,7 @@ Opened 2026-11-07 from `3c03adf` for P4-I3 onward; P4-I0 to P4-I2b are carried f
 
 ## The I9 three-OS gate
 All three legs ran at `b1ea45a`: `-p fotella-app --test editor_viewer_e2e` (5 passed, 0 failed) and `cargo clippy -p fotella-ui -p fotella-app --all-targets -- -D warnings` (exit 0). Source: contract section 18.
-- `sigmamini`: macOS, local shell with the console GUI session logged in, stable toolchain (clippy 0.1.99).
+- `macos-build-host`: macOS, local shell with the console GUI session logged in, stable toolchain (clippy 0.1.99).
 - `plex`: Ubuntu 24.04, ssh, non-interactive, no graphical session, `cargo +1.95`.
 - `sigmagamehostvm`: Windows Server 2022, ssh, session 0, non-interactive, `cargo +1.95`.
 
@@ -36,7 +36,7 @@ Known limits, each recorded in contract section 18 unless noted.
 - **Auto Tuning was never built.** `auto_color` and `auto_levels` (`crates/fotella-edit/src/op.rs`) are the only estimators, and the contract names no operation kinds for it. The stub stays off with its reason, "No automatic tuning analysis yet", at `crates/fotella-ui/src/gallery/edit_screen.rs:68` (line read on this tree, 2026-11-07).
 - **The `pastable` narrowing on V2 and V3** (`crates/fotella-ui/src/gallery/batch.rs:53-63`, read on this tree) narrows the contract's section 10 sentence. Section 18 records the narrowing, but section 10 itself does not move to match. It is one UI edit to change, or one contract edit to ratify; the planner rules which.
 - **No window or GPU has shown any of P4-I4 to P4-I8b.** Every pixel and state check is headless. The manual check list (ten items) is carried in contract section 18 and owes a live pass on every item.
-- **Toolchain skew.** `sigmamini` runs stable clippy (0.1.99) and the LAN hosts run 1.95, so a lint can pass on `sigmamini` and fail on the LAN hosts, as happened at `fde8f80`. Worth pinning, or installing clippy for 1.95 on `sigmamini`. Whether either is done is unverified.
+- **Toolchain skew.** `macos-build-host` runs stable clippy (0.1.99) and the LAN hosts run 1.95, so a lint can pass on `macos-build-host` and fail on the LAN hosts, as happened at `fde8f80`. Worth pinning, or installing clippy for 1.95 on `macos-build-host`. Whether either is done is unverified.
 - **Gates for P4-I3 to P4-I8b are not recorded in the repo.** Their commit messages carry none, and neither does an increment ledger. Their test counts are unverified here.
 - **Phase 5 and the video work are not opened.**
 - **Phase 7:** the release harness skeleton, packaging and rights work landed earlier (`813fbcf`, `c79a7e1`, `cea6b8d`). Its artifact builds and candidate run have not.

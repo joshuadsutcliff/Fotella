@@ -1,6 +1,0 @@
-   Compiling fotella-app v0.1.0 (C:\fotella-ci\lan\src\crates\fotella-app)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 17.29s
-   Compiling fotella-image v0.1.0 (C:\fotella-ci\lan\src\crates\fotella-image)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.59s
-built: C:\fotella-ci\target/debug/fotella.exe
-built: C:\fotella-ci\target/debug/fotella-raw-worker.exe

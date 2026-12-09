@@ -28,7 +28,7 @@ The Codex seat is barred until 2026-11-04 00:19 MST. Claude Code therefore carri
 
 ## Verification
 
-Run on sigmamini on 2026-11-03 by the conductor, sequential, against the committed bytes, with no concurrent cargo.
+Run on macos-build-host on 2026-11-03 by the conductor, sequential, against the committed bytes, with no concurrent cargo.
 
 - `cargo test -p fotella-app --test import_crash_resume`: `ok. 6 passed; 0 failed`, exit 0.
 - `cargo test -p fotella-app --test catalog_metadata_roundtrip`: `ok. 22 passed; 0 failed`, exit 0.

@@ -2,7 +2,7 @@
 
 Plan row 9: "GPU previews and per-operation report: pixel-local ops first, display LUT, actual fallback reasons." Acceptance test: `backend_report_matches_executed_nodes`.
 
-Claude Code built this increment alone, from HEAD 39c7548, on sigmamini (macOS, Darwin 27.0.0, Apple M4). A second agent verifies it.
+Claude Code built this increment alone, from HEAD 39c7548, on macos-build-host (macOS, Darwin 27.0.0, Apple M4). A second agent verifies it.
 
 The increment started under the increment sequencing ballot (`docs/reviews/2026-10-23-council-ballot-increment-sequencing.md`), both members voting (a). Increment 8 stays open. The increment 8 build report's gate sentence now records that outcome (its "Status" section and the first bullet of "For increments 9 and 10"); nothing else in that file changed.
 
@@ -50,7 +50,7 @@ The tests that proved the managed path now prove the gate without a managed labe
 - `moving_to_another_monitor_reloads_its_profile` (fotella-image): the tracker follows displays under an unproven verdict, and the profile the managed path would load for the tracked display is checked through `profile_transform`, the step `resolve` uses.
 - `the_display_lut_refuses_a_profile_transform` (fotella-gpu): a fixture Display P3 transform is refused with `PROFILE_TRANSFORM_IS_NOT_A_DISPLAY`, nothing dispatched, governor settled.
 
-The fallback reason strings are byte-identical to before; the acceptance test and the display end-to-end test compare them verbatim. `cargo test -p fotella-app --test display_e2e -- --ignored --nocapture` ran on sigmamini's display on 2026-10-24 and passed (1 passed), with the same fallback rows as increment 8 and `patch 1: [0, 255, 0] 19917 px; the other target's [1, 255, 0] 0 px`.
+The fallback reason strings are byte-identical to before; the acceptance test and the display end-to-end test compare them verbatim. `cargo test -p fotella-app --test display_e2e -- --ignored --nocapture` ran on macos-build-host's display on 2026-10-24 and passed (1 passed), with the same fallback rows as increment 8 and `patch 1: [0, 255, 0] 19917 px; the other target's [1, 255, 0] 0 px`.
 
 The cost of the gate: no test can build `Proven`, so `resolve`'s proven arm, `DisplayTransform::presented`, and the adapter-missing branch that omits a surface reason (`{platform}: {missing}`) have no test coverage. They run for the first time when a retained observation is entered. The profile step that arm calls (`profile_transform`) is tested directly.
 
@@ -286,7 +286,7 @@ The original run, 2026-10-23:
 
 - `cargo test --workspace --no-fail-fast`: exit 0, 63 result lines, 571 passed, 0 failed, 4 ignored. The four ignored are the same four as at increment 8: `thumb_bench`, `display_patch_set_matches_monitor_transform`, `unported_v2_op_returns_not_in_render_version` and `measure_isolation_cost`. `increment7_budget` passed its 8 tests in 353.55 s. Increment 8 recorded 561 passed, and this increment adds 11 tests that ran in that run (backend schema 3, adapter probe 1, parity 4, cost model 1, acceptance 2), so 572 was expected. 571 was observed. The one-test difference was not traced. The GPU tests (`parity` 4, `cost_model` 1 in its debug form, the adapter probe) and both acceptance tests ran on the M4 inside that run.
 - `an_export_records_its_nodes_for_the_backend_report` was added after that run compiled. Run on its own, it passed (1 passed), printing `Decode: CPU (...)`, `Exposure export: CPU canonical (...)`, `Sharpen export: CPU canonical (...)` and `Export: CPU canonical (fallback: export ignores the backend preference in year one)`.
-- `cargo test -p fotella-app --test display_e2e -- --ignored --nocapture`: 1 passed on sigmamini's display, with the same fallback rows as increment 8 and `patch 1: [0, 255, 0] 19917 px; the other target's [1, 255, 0] 0 px`.
+- `cargo test -p fotella-app --test display_e2e -- --ignored --nocapture`: 1 passed on macos-build-host's display, with the same fallback rows as increment 8 and `patch 1: [0, 255, 0] 19917 px; the other target's [1, 255, 0] 0 px`.
 - `cargo test --release -p fotella-gpu --test cost_model`: passed, with the winner assertion active.
 - `cargo clippy --workspace --all-targets`: no warnings or errors apart from the existing future-incompatibility note on the third-party `block` crate. One `unnecessary_mut_passed` warning in the new `stage_tables` was fixed.
 - `Cargo.lock` gains the `fotella-gpu` package and edges from `fotella-ui` and `fotella-app` to it. No external package was added: wgpu 27.0.1 (default features, as iced resolves it), pollster 1.0.1 and bytemuck 1.25.2 were already locked.
