@@ -35,9 +35,9 @@ canonical_notices = [
 
 forbidden_extensions = [".onnx", ".pt", ".safetensors", ".bin"]
 
-# --- macOS: Fotella-1.2.0-macos-arm64.dmg ------------------------------------
+# --- macOS: Fotella-Mac-Apple-Silicon-1.2.0.dmg ------------------------------
 [macos]
-artifact = "Fotella-1.2.0-macos-arm64.dmg"
+artifact = "Fotella-Mac-Apple-Silicon-1.2.0.dmg"
 volume_name = "Fotella 1.2.0"
 
 # The dmg root notice depends on the build. An ad-hoc (unsigned) dmg carries
@@ -112,10 +112,10 @@ path = "Fotella.app/Contents/Resources/Licenses/FIRST-RUN.txt"
 kind = "notice"
 variant = "signed"
 
-# --- Windows: Fotella-1.2.0-windows-x86_64.msi -------------------------------
+# --- Windows: Fotella-Windows-Installer-1.2.0.msi ----------------------------
 # Paths relative to <InstallRoot>\Fotella\ (perUser default under %LOCALAPPDATA%\Programs).
 [windows]
-artifact = "Fotella-1.2.0-windows-x86_64.msi"
+artifact = "Fotella-Windows-Installer-1.2.0.msi"
 
 [[windows.entries]]
 path = "fotella.exe"
@@ -165,10 +165,10 @@ kind = "notice"
 path = "Licenses/FIRST-RUN-UNSIGNED.txt"
 kind = "notice"
 
-# --- Linux AppImage: Fotella-1.2.0-linux-x86_64.AppImage ---------------------
+# --- Linux AppImage: Fotella-Linux-1.2.0.AppImage ----------------------------
 # Paths relative to the extracted AppDir root.
 [linux-appimage]
-artifact = "Fotella-1.2.0-linux-x86_64.AppImage"
+artifact = "Fotella-Linux-1.2.0.AppImage"
 icon_sizes = ["16x16", "22x22", "24x24", "32x32", "48x48", "64x64", "128x128", "256x256", "512x512"]
 
 [[linux-appimage.entries]]

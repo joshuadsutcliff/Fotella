@@ -101,7 +101,7 @@ codesign --verify --strict --verbose=2 "$dmg_root/Fotella.app"
 
 # --- Build the disk image. ----------------------------------------------------
 vol_name="$FOTELLA_DISPLAY_NAME $FOTELLA_VERSION"
-dmg_path="$out_dir/${FOTELLA_ARTIFACT_BASE}-macos-arm64.dmg"
+dmg_path="$out_dir/${FOTELLA_DISPLAY_NAME}-Mac-Apple-Silicon-${FOTELLA_VERSION}.dmg"
 echo "==> building $dmg_path (volume: $vol_name)"
 rm -f "$dmg_path"
 hdiutil create \
@@ -118,8 +118,8 @@ echo "bytes: $(wc -c < "$dmg_path" | tr -d ' ')"
 echo "==> built $dmg_path"
 
 # --- In-app update payload: tar.gz holding the top-level Fotella.app. ---------
-tgz_path="$out_dir/${FOTELLA_ARTIFACT_BASE}-macos-arm64.app.tar.gz"
+tgz_path="$out_dir/${FOTELLA_DISPLAY_NAME}-Mac-Apple-Silicon-Portable-${FOTELLA_VERSION}.tar.gz"
 echo "==> building $tgz_path"
 rm -f "$tgz_path"
 COPYFILE_DISABLE=1 tar -czf "$tgz_path" -C "$dmg_root" Fotella.app
-echo "app.tar.gz: $tgz_path"
+echo "tar.gz: $tgz_path"

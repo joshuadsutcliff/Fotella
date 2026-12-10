@@ -90,7 +90,7 @@ Copy-Item (Join-Path $RepoRoot "packaging\FIRST-RUN-UNSIGNED.txt") (Join-Path $l
 
 # --- Compile the MSI with WiX v5. ---------------------------------------------
 $wxs = Join-Path $RepoRoot "packaging\windows\fotella.wxs"
-$msiPath = Join-Path $OutDir ("{0}-windows-x86_64.msi" -f $artifactBase)
+$msiPath = Join-Path $OutDir ("Fotella-Windows-Installer-{0}.msi" -f $version)
 if (Test-Path $msiPath) { Remove-Item -Force $msiPath }
 
 if (-not (Get-Command wix -ErrorAction SilentlyContinue)) {

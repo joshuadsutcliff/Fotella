@@ -136,7 +136,7 @@ jobs:
           name: fotella-macos-dmg
           path: |
             ${{ runner.temp }}/signed/*.dmg
-            ${{ runner.temp }}/signed/*.app.tar.gz
+            ${{ runner.temp }}/signed/*.tar.gz
           if-no-files-found: error
       - name: Clean up the signing keychain
         if: always() && env.MACOS_CERT_P12_BASE64 != ''
@@ -248,7 +248,7 @@ jobs:
           set -euo pipefail
           . packaging/bundle-identity.env
           ls -l "$RUNNER_TEMP/assets"
-          for f in "$FOTELLA_ARTIFACT_BASE-macos-arm64.dmg" "$FOTELLA_ARTIFACT_BASE-macos-arm64.app.tar.gz" "$FOTELLA_ARTIFACT_BASE-windows-x86_64.msi" "$FOTELLA_ARTIFACT_BASE-linux-x86_64.AppImage"; do
+          for f in "Fotella-Mac-Apple-Silicon-$FOTELLA_VERSION.dmg" "Fotella-Mac-Apple-Silicon-Portable-$FOTELLA_VERSION.tar.gz" "Fotella-Windows-Installer-$FOTELLA_VERSION.msi" "Fotella-Linux-$FOTELLA_VERSION.AppImage"; do
             if [[ ! -f "$RUNNER_TEMP/assets/$f" ]]; then
               echo "::error::missing release asset $f (the macOS updater archive needs the signed macos-dmg path)"
               exit 1

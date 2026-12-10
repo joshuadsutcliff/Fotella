@@ -196,7 +196,7 @@ jobs:
           name: fotella-macos-dmg
           path: |
             ${{ runner.temp }}/signed/*.dmg
-            ${{ runner.temp }}/signed/*.app.tar.gz
+            ${{ runner.temp }}/signed/*.tar.gz
           if-no-files-found: error
 
   windows-msi:
@@ -262,7 +262,7 @@ jobs:
           set -euo pipefail
           . packaging/bundle-identity.env
           ls -l "$RUNNER_TEMP/assets"
-          for f in "$FOTELLA_ARTIFACT_BASE-macos-arm64.dmg" "$FOTELLA_ARTIFACT_BASE-macos-arm64.app.tar.gz" "$FOTELLA_ARTIFACT_BASE-windows-x86_64.msi" "$FOTELLA_ARTIFACT_BASE-linux-x86_64.AppImage"; do
+          for f in "Fotella-Mac-Apple-Silicon-$FOTELLA_VERSION.dmg" "Fotella-Mac-Apple-Silicon-Portable-$FOTELLA_VERSION.tar.gz" "Fotella-Windows-Installer-$FOTELLA_VERSION.msi" "Fotella-Linux-$FOTELLA_VERSION.AppImage"; do
             if [[ ! -f "$RUNNER_TEMP/assets/$f" ]]; then
               echo "::error::missing release asset $f (the macOS updater archive needs the signed macos-dmg path)"
               exit 1
@@ -322,7 +322,7 @@ jobs:
           fi
           cd "$RUNNER_TEMP/feed"
           n=0
-          for f in latest.json *.msi *.app.tar.gz *.AppImage; do
+          for f in latest.json *.msi *.tar.gz *.AppImage; do
             if ! minisign -V -m "$f" -x "$f.minisig" -P "$PUB"; then
               echo "::error::signature check failed for $f against the client public key"
               exit 1

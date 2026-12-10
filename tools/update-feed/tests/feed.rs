@@ -9,12 +9,12 @@ fn setup(tag: &str) -> (std::path::PathBuf, minisign::KeyPair, Config) {
     let out = root.join("out");
     fs::create_dir_all(&assets).unwrap();
     fs::write(
-        assets.join("Fotella-9.9.9-linux-x86_64.AppImage"),
+        assets.join("Fotella-Linux-9.9.9.AppImage"),
         b"appimage bytes",
     )
     .unwrap();
     fs::write(
-        assets.join("Fotella-9.9.9-windows-x86_64.msi"),
+        assets.join("Fotella-Windows-Installer-9.9.9.msi"),
         b"zip bytes",
     )
     .unwrap();
@@ -46,16 +46,16 @@ fn feed_round_trips_and_verifies() {
     let a = &feed.assets["linux-x86_64-appimage"];
     assert_eq!(
         a.url,
-        "https://example.test/dl/Fotella-9.9.9-linux-x86_64.AppImage"
+        "https://example.test/dl/Fotella-Linux-9.9.9.AppImage"
     );
     assert_eq!(a.size, 14);
     assert!(!feed.assets.contains_key("macos-aarch64-app"));
 
     // Per-asset .minisig verifies with minisign-verify.
-    let data = fs::read(cfg.assets_dir.join("Fotella-9.9.9-linux-x86_64.AppImage")).unwrap();
+    let data = fs::read(cfg.assets_dir.join("Fotella-Linux-9.9.9.AppImage")).unwrap();
     let sig_file = fs::read_to_string(
         cfg.out_dir
-            .join("Fotella-9.9.9-linux-x86_64.AppImage.minisig"),
+            .join("Fotella-Linux-9.9.9.AppImage.minisig"),
     )
     .unwrap();
     assert_eq!(sig_file, a.minisig);

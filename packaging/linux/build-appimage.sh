@@ -169,7 +169,7 @@ if ! command -v appimagetool >/dev/null 2>&1; then
     echo "error: appimagetool not found on PATH (J6 tool)" >&2
     exit 2
 fi
-appimage_path="$out_dir/${FOTELLA_ARTIFACT_BASE}-linux-x86_64.AppImage"
+appimage_path="$out_dir/${FOTELLA_DISPLAY_NAME}-Linux-${FOTELLA_VERSION}.AppImage"
 echo "==> building $appimage_path"
 rm -f "$appimage_path"
 ARCH=x86_64 appimagetool --runtime-file "$runtime" "$appdir" "$appimage_path" || {
