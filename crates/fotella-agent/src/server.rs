@@ -281,7 +281,7 @@ impl AgentServer {
 #[tool_handler(
     router = self.tool_router,
     name = "fotella-agent",
-    version = "1.2.0",
+    version = "1.2.1",
     instructions = "Read the Fotella library and submit review proposals. This MCP server cannot confirm or apply a proposal."
 )]
 impl ServerHandler for AgentServer {}

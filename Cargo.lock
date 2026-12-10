@@ -1811,7 +1811,7 @@ dependencies = [
 
 [[package]]
 name = "fotella-agent"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "fotella-ai-core",
  "fotella-catalog",
@@ -1830,7 +1830,7 @@ version = "0.0.0"
 
 [[package]]
 name = "fotella-ai-core"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "arc-swap",
  "serde",
@@ -1844,7 +1844,7 @@ version = "0.0.0"
 
 [[package]]
 name = "fotella-app"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anyhow",
  "fotella-agent",
@@ -1874,7 +1874,7 @@ dependencies = [
 
 [[package]]
 name = "fotella-catalog"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "blake3",
  "fotella-cloud",
@@ -1888,7 +1888,7 @@ dependencies = [
 
 [[package]]
 name = "fotella-cloud"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1897,7 +1897,7 @@ dependencies = [
 
 [[package]]
 name = "fotella-core"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "blake3",
  "libc",
@@ -1909,7 +1909,7 @@ dependencies = [
 
 [[package]]
 name = "fotella-edit"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "cosmic-text",
  "crc32fast",
@@ -1926,7 +1926,7 @@ dependencies = [
 
 [[package]]
 name = "fotella-export"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -1938,7 +1938,7 @@ dependencies = [
 
 [[package]]
 name = "fotella-faces"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1951,7 +1951,7 @@ version = "0.0.0"
 
 [[package]]
 name = "fotella-geo"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1960,7 +1960,7 @@ dependencies = [
 
 [[package]]
 name = "fotella-gpu"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "bytemuck",
  "fotella-core",
@@ -1972,7 +1972,7 @@ dependencies = [
 
 [[package]]
 name = "fotella-image"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "fotella-core",
  "fotella-image",
@@ -1986,7 +1986,7 @@ dependencies = [
 
 [[package]]
 name = "fotella-legacy"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "serde",
  "thiserror 1.0.69",
@@ -1994,7 +1994,7 @@ dependencies = [
 
 [[package]]
 name = "fotella-print"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "fotella-core",
  "fotella-edit",
@@ -2005,7 +2005,7 @@ dependencies = [
 
 [[package]]
 name = "fotella-thumb"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "fotella-cloud",
  "fotella-core",
@@ -2017,7 +2017,7 @@ dependencies = [
 
 [[package]]
 name = "fotella-ui"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "bytes",
  "chrono",
@@ -2048,7 +2048,7 @@ dependencies = [
 
 [[package]]
 name = "fotella-update"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "minisign",
  "minisign-verify",
@@ -2060,7 +2060,7 @@ dependencies = [
 
 [[package]]
 name = "fotella-video"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "fotella-core",
  "fotella-edit",
@@ -6409,7 +6409,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "update-feed"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "fotella-update",
  "minisign",
