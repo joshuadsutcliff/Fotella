@@ -5,7 +5,7 @@
   packaging/bundle-identity.env. Tokens: @APP_ID@, @VERSION@, and
   @MACOS_MIN_VERSION@ (emitted LC_BUILD_VERSION minos read with otool -l).
 
-  No CFBundleDocumentTypes registration: Finder "Open With" delivers files via
+  No document-type registration: Finder "Open With" delivers files via
   Apple Events, not argv, and the UI has no Apple Event open-file handler yet.
 -->
 <plist version="1.0">
