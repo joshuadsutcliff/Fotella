@@ -1,6 +1,6 @@
-FOTELLA 1.1.0: APPIMAGE RUNTIME, SOURCE OFFER AND RELINK STEPS
+FOTELLA 1.2.0: APPIMAGE RUNTIME, SOURCE OFFER AND RELINK STEPS
 
-This file applies to the Linux AppImage only (Fotella-1.1.0-linux-x86_64.AppImage).
+This file applies to the Linux AppImage only (Fotella-1.2.0-linux-x86_64.AppImage).
 The first 944632 bytes of that file are the AppImage "runtime", a small program
 that mounts the rest of the file (a squashfs image) and starts Fotella. The
 runtime is not Fotella code. It statically links libfuse, which is licensed
@@ -75,8 +75,8 @@ Relinking: replace the runtime in your copy of Fotella
 ------------------------------------------------------
 You need appimagetool (https://github.com/AppImage/appimagetool). Then:
 
-  chmod +x Fotella-1.1.0-linux-x86_64.AppImage
-  ./Fotella-1.1.0-linux-x86_64.AppImage --appimage-extract
+  chmod +x Fotella-1.2.0-linux-x86_64.AppImage
+  ./Fotella-1.2.0-linux-x86_64.AppImage --appimage-extract
   chmod -R a+rX squashfs-root
   ARCH=x86_64 appimagetool --runtime-file <your-runtime> squashfs-root Fotella-relinked.AppImage
 
