@@ -93,12 +93,12 @@ fn request(pipeline: &Pipeline, rx: &mut mpsc::UnboundedReceiver<Loaded>) -> Dec
     }
 }
 
-fn expected(record: &StackRecord, path: &Path) -> Vec<u8> {
+fn expected_over(record: &StackRecord, path: &Path, base: &[u8]) -> Vec<u8> {
     match fotella_edit::render(
         record,
         WIDTH,
         HEIGHT,
-        &fixture_rgba(),
+        base,
         fotella_edit::source_fingerprint(path).unwrap_or(0),
     )
     .unwrap()
@@ -106,6 +106,10 @@ fn expected(record: &StackRecord, path: &Path) -> Vec<u8> {
         fotella_edit::Rendered::Byte { rgba, .. } => rgba,
         fotella_edit::Rendered::Float(image) => image.to_srgb8(),
     }
+}
+
+fn expected(record: &StackRecord, path: &Path) -> Vec<u8> {
+    expected_over(record, path, &fixture_rgba())
 }
 
 fn passes(actual: &[u8], expected: &[u8]) -> bool {
@@ -172,17 +176,24 @@ fn outside_sidecar_write_and_normal_save_each_invalidate_rendered_thumbnail() {
     let first = StackRecord::V2(FloatStack::from_ops([Op::Exposure(0.7)]).unwrap());
     store.save_record(&path, &first).unwrap();
     let loader = thumbnail_loader(&dir.join("thumbs"), gov.clone());
-    let (pipeline, mut rx) = pipeline(&path, loader, store.clone(), Some(gov.clone()));
+    let (pipeline, mut rx) = pipeline(&path, loader.clone(), store.clone(), Some(gov.clone()));
 
     let baseline = request(&pipeline, &mut rx);
     pixel_oracle(&baseline.rgba, &expected(&first, &path));
+
+    // Subsequent loads from the same loader hit the JPEG q85 thumbnail cache, so
+    // the pipeline renders subsequent edits over that cached base.
+    let cached_base = loader.load(&path, EDGE).unwrap().rgba;
 
     let outside = StackRecord::V2(FloatStack::from_ops([Op::Exposure(-0.6)]).unwrap());
     SidecarEdits::with_governor(gov.clone())
         .save_record(&path, &outside)
         .unwrap();
     let after_outside = request(&pipeline, &mut rx);
-    pixel_oracle(&after_outside.rgba, &expected(&outside, &path));
+    pixel_oracle(
+        &after_outside.rgba,
+        &expected_over(&outside, &path, &cached_base),
+    );
     assert_ne!(
         baseline.rgba, after_outside.rgba,
         "outside write reused stale pixels"
@@ -191,7 +202,10 @@ fn outside_sidecar_write_and_normal_save_each_invalidate_rendered_thumbnail() {
     let saved = StackRecord::V2(FloatStack::from_ops([Op::Exposure(0.2)]).unwrap());
     store.save_record(&path, &saved).unwrap();
     let after_save = request(&pipeline, &mut rx);
-    pixel_oracle(&after_save.rgba, &expected(&saved, &path));
+    pixel_oracle(
+        &after_save.rgba,
+        &expected_over(&saved, &path, &cached_base),
+    );
     assert_ne!(
         after_outside.rgba, after_save.rgba,
         "save reused stale pixels"

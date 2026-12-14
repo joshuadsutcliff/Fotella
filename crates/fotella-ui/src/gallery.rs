@@ -222,9 +222,11 @@ pub(crate) fn settled_frame(frame: (u32, u32), edges: (u32, u32)) -> (f32, f32) 
 
 /// Rows beyond the viewport, each side, that are prefetched and kept.
 const PREFETCH_ROWS: usize = 3;
-/// Decoded thumbnails held at once. Beyond this, the ones furthest from the
-/// viewport are dropped and decoded again if the user scrolls back.
-const THUMB_BUDGET: usize = 4000;
+/// Minimum and maximum self-managed byte budget for decoded thumbnails in `Gallery::slots`.
+const SLOT_BUDGET_MIN: u64 = 32 * fotella_core::MIB;
+const SLOT_BUDGET_MAX: u64 = 128 * fotella_core::MIB;
+/// Nominal per-slot byte overhead (also used for `Pending` and `Failed` slots).
+const SLOT_NOMINAL_BYTES: u64 = 16_384;
 /// Histogram bins per channel in the Edit screen's histogram box.
 pub(super) const HIST_BINS: usize = 64;
 /// The long edge of the effect tile previews and the tool icons.
@@ -4017,6 +4019,10 @@ enum Message {
     ToastReveal,
     /// Dismiss the active export completion toast.
     ToastDismiss,
+    /// The window lost focus; hold-before ends and minimized state is checked.
+    Unfocused,
+    /// Result of `window::is_minimized` after an unfocus or zero-size resize.
+    MinimizedCheck(Option<bool>),
 }
 
 struct Gallery {
@@ -4049,6 +4055,10 @@ struct Gallery {
     /// The executor run that made the newest Before frame, for the test harness.
     render_before: Option<u64>,
     slots: Vec<Slot>,
+    slot_bytes: u64,
+    slot_budget_bytes: u64,
+    slot_ticks: Vec<u64>,
+    slot_clock: u64,
     pipeline: Pipeline,
     /// Loader results, drained once per frame rather than one message per
     /// result: each message costs an `update` and a `view`, which bounded a
@@ -4418,6 +4428,11 @@ impl Gallery {
             d
         });
         config.edits.set_backend(perf.backend);
+        let slot_budget_bytes = config
+            .display
+            .as_ref()
+            .map(|d| slot_budget_for_governor(&d.governor))
+            .unwrap_or(SLOT_BUDGET_MAX);
         let mut g = Gallery {
             decoder_notices: Vec::new(),
             library_snapshot: config.library.as_ref().map(|library| library.snapshot()),
@@ -4449,6 +4464,10 @@ impl Gallery {
             keep_stage: false,
             render_before: None,
             slots: vec![Slot::Empty; n],
+            slot_bytes: 0,
+            slot_budget_bytes,
+            slot_ticks: vec![0; n],
+            slot_clock: 0,
             pipeline,
             results: rx,
             pending: 0,
@@ -4805,6 +4824,7 @@ impl Gallery {
             .and_then(|f| self.folders.get(f))
             .map(|folder| folder.path.clone());
         let (mut slots, mut strip) = (vec![Slot::Empty; n], vec![false; n]);
+        let mut slot_ticks = vec![0u64; n];
         let (mut turns, mut turns_known) = (vec![0; n], vec![false; n]);
         let mut trashed = vec![false; n];
         let mut meta = vec![None; n];
@@ -4817,6 +4837,7 @@ impl Gallery {
             // A loading slot belonged to the pipeline just replaced.
             if matches!(self.slots[old], Slot::Ready(_) | Slot::Failed) {
                 slots[new] = self.slots[old].clone();
+                slot_ticks[new] = self.slot_ticks.get(old).copied().unwrap_or(0);
             }
             strip[new] = self.strip[old];
             turns[new] = self.turns[old];
@@ -4832,7 +4853,9 @@ impl Gallery {
             .collect();
         self.ready = slots.iter().filter(|s| matches!(s, Slot::Ready(_))).count();
         self.failed = slots.iter().filter(|s| matches!(s, Slot::Failed)).count();
+        self.slot_bytes = slots.iter().map(slot_byte_cost).sum();
         self.slots = slots;
+        self.slot_ticks = slot_ticks;
         self.strip = strip;
         self.turns = turns;
         self.turns_known = turns_known;
@@ -5345,11 +5368,19 @@ impl Gallery {
             }
             PerfSet::Budget(mb) => {
                 next.memory_budget_mb = mb.unwrap_or(self.perf_default.memory_budget_mb).max(1);
-                match self
+                let result = self
                     .config
                     .loader
-                    .set_memory_budget_mb(next.memory_budget_mb)
-                {
+                    .set_memory_budget_mb(next.memory_budget_mb);
+                if let Some(d) = self.config.display.as_ref() {
+                    self.slot_budget_bytes = slot_budget_for_governor(&d.governor);
+                } else if result.is_ok() {
+                    let budget_bytes = next.memory_budget_mb.saturating_mul(fotella_core::MIB);
+                    self.slot_budget_bytes = (budget_bytes / fotella_core::THUMBNAIL_SHARE_DIVISOR)
+                        .clamp(SLOT_BUDGET_MIN, SLOT_BUDGET_MAX);
+                }
+                self.evict();
+                match result {
                     Ok(()) => format!(
                         "Pixel-pipeline budget now {} MiB; thumbnails receive {} MiB, applied at once.",
                         next.memory_budget_mb,
@@ -7754,10 +7785,17 @@ impl Gallery {
                 let scale = window::latest()
                     .and_then(window::scale_factor)
                     .map(Message::ScaleFactor);
+                let min_check = if size.width <= 0.0 || size.height <= 0.0 {
+                    window::latest()
+                        .and_then(window::is_minimized)
+                        .map(Message::MinimizedCheck)
+                } else {
+                    Task::none()
+                };
                 if let Some(index) = self.lightbox.as_ref().map(|lb| lb.index) {
                     self.request_strip(index);
                 }
-                Task::batch([self.view_resized(), scale])
+                Task::batch([self.view_resized(), scale, min_check])
             }
             Message::ScaleFactor(sf) => {
                 if sf != self.metrics.scale_factor {
@@ -7968,6 +8006,18 @@ impl Gallery {
                 self.toast = None;
                 Task::none()
             }
+            Message::Unfocused => {
+                let hold = self.hold_before(false);
+                let min_check = window::latest()
+                    .and_then(window::is_minimized)
+                    .map(Message::MinimizedCheck);
+                Task::batch([hold, min_check])
+            }
+            Message::MinimizedCheck(Some(true)) => {
+                self.relieve_minimized_pressure();
+                Task::none()
+            }
+            Message::MinimizedCheck(_) => Task::none(),
         }
     }
 
@@ -8145,7 +8195,10 @@ impl Gallery {
             self.ready -= 1;
         }
         if matches!(self.slots[i], Slot::Ready(_) | Slot::Failed) {
-            self.slots[i] = Slot::Empty;
+            self.set_slot(i, Slot::Empty);
+            if let Some(tick) = self.slot_ticks.get_mut(i) {
+                *tick = 0;
+            }
         }
     }
 
@@ -11676,13 +11729,19 @@ impl Gallery {
             .start;
         let mut order: Vec<usize> = positions.collect();
         order.sort_by_key(|&p| (p < first, p.abs_diff(first)));
+        for &p in &order {
+            let i = self.shown[p];
+            if matches!(self.slots[i], Slot::Ready(_)) {
+                self.touch_slot(i);
+            }
+        }
         let todo: Vec<usize> = order
             .into_iter()
             .map(|p| self.shown[p])
             .filter(|&i| matches!(self.slots[i], Slot::Empty))
             .collect();
         for &i in &todo {
-            self.slots[i] = Slot::Pending;
+            self.set_slot(i, Slot::Pending);
         }
         self.pending += todo.len();
         if !todo.is_empty() {
@@ -11697,6 +11756,12 @@ impl Gallery {
         let Some(p) = self.pos_of(index) else { return };
         let reach = STRIP_REACH.max(self.filmstrip_count() + 2);
         let around = p.saturating_sub(reach)..(p + reach + 1).min(self.shown.len());
+        for q in around.clone() {
+            let i = self.shown[q];
+            if matches!(self.slots[i], Slot::Ready(_)) {
+                self.touch_slot(i);
+            }
+        }
         let todo: Vec<usize> = around
             .clone()
             .map(|q| self.shown[q])
@@ -11706,7 +11771,7 @@ impl Gallery {
             return;
         }
         for &i in &todo {
-            self.slots[i] = Slot::Pending;
+            self.set_slot(i, Slot::Pending);
         }
         self.pending += todo.len();
         self.pipeline.request(&todo, self.covering(around));
@@ -11723,21 +11788,110 @@ impl Gallery {
         }
     }
 
-    /// Keep decoded thumbnails within budget by dropping the furthest ones.
+    fn touch_slot(&mut self, i: usize) {
+        self.slot_clock = self.slot_clock.saturating_add(1);
+        if let Some(tick) = self.slot_ticks.get_mut(i) {
+            *tick = self.slot_clock;
+        }
+    }
+
+    fn set_slot(&mut self, i: usize, next: Slot) {
+        let prev_cost = slot_byte_cost(&self.slots[i]);
+        let next_cost = slot_byte_cost(&next);
+        self.slot_bytes = self
+            .slot_bytes
+            .saturating_sub(prev_cost)
+            .saturating_add(next_cost);
+        self.slots[i] = next;
+    }
+
+    pub(super) fn push_slot(&mut self, next: Slot) {
+        let cost = slot_byte_cost(&next);
+        let tick = if matches!(next, Slot::Ready(_)) {
+            self.slot_clock = self.slot_clock.saturating_add(1);
+            self.slot_clock
+        } else {
+            0
+        };
+        self.slot_bytes = self.slot_bytes.saturating_add(cost);
+        self.slots.push(next);
+        self.slot_ticks.push(tick);
+    }
+
+    fn strip_keep(&self) -> Range<usize> {
+        let Some(index) = self.lightbox.as_ref().map(|lb| lb.index) else {
+            return 0..0;
+        };
+        let Some(p) = self.pos_of(index) else {
+            return 0..0;
+        };
+        let reach = STRIP_REACH.max(self.filmstrip_count() + 2);
+        let around = p.saturating_sub(reach)..(p + reach + 1).min(self.shown.len());
+        self.covering(around)
+    }
+
+    fn drop_evicted_slot(&mut self, i: usize) {
+        self.set_slot(i, Slot::Empty);
+        if let Some(tick) = self.slot_ticks.get_mut(i) {
+            *tick = 0;
+        }
+        self.ready -= 1;
+    }
+
+    /// Keep decoded thumbnails within the self-managed byte budget, evicting
+    /// oldest/furthest `Ready` slots outside `keep` down to 90% hysteresis.
     fn evict(&mut self) {
-        if self.ready <= THUMB_BUDGET {
+        if self.slot_bytes <= self.slot_budget_bytes {
             return;
         }
+        let target = self.slot_budget_bytes * 9 / 10;
         let keep = self.covering(self.wanted());
-        let centre = (keep.start + keep.end) / 2;
+        let strip_keep = self.strip_keep();
+        let centre = if !keep.is_empty() {
+            (keep.start + keep.end) / 2
+        } else {
+            (strip_keep.start + strip_keep.end) / 2
+        };
         let mut far: Vec<usize> = (0..self.slots.len())
-            .filter(|&i| !keep.contains(&i) && matches!(self.slots[i], Slot::Ready(_)))
+            .filter(|&i| {
+                !keep.contains(&i)
+                    && !strip_keep.contains(&i)
+                    && matches!(self.slots[i], Slot::Ready(_))
+            })
             .collect();
-        far.sort_by_key(|&i| std::cmp::Reverse(i.abs_diff(centre)));
-        for i in far.into_iter().take(self.ready - THUMB_BUDGET) {
-            self.slots[i] = Slot::Empty;
-            self.ready -= 1;
+        far.sort_by_key(|&i| {
+            (
+                self.slot_ticks.get(i).copied().unwrap_or(0),
+                std::cmp::Reverse(i.abs_diff(centre)),
+            )
+        });
+        for i in far {
+            if self.slot_bytes <= target {
+                break;
+            }
+            self.drop_evicted_slot(i);
         }
+    }
+
+    fn evict_offscreen(&mut self) {
+        let keep = self.covering(self.wanted());
+        let strip_keep = self.strip_keep();
+        for i in 0..self.slots.len() {
+            if !keep.contains(&i)
+                && !strip_keep.contains(&i)
+                && matches!(self.slots[i], Slot::Ready(_))
+            {
+                self.drop_evicted_slot(i);
+            }
+        }
+    }
+
+    fn relieve_minimized_pressure(&mut self) {
+        self.evict_offscreen();
+        if let Some(d) = self.config.display.as_ref() {
+            let _ = d.governor.relieve_pressure();
+        }
+        fotella_core::trim_process_working_set();
     }
 
     fn on_loaded(&mut self, batch: Vec<Loaded>) -> Task<Message> {
@@ -11745,8 +11899,12 @@ impl Gallery {
         for l in batch {
             match l {
                 Loaded::Done(i, Ok(d)) => {
-                    self.slots[i] = Slot::Ready(to_thumb(d));
-                    self.ready += 1;
+                    let was_ready = matches!(self.slots[i], Slot::Ready(_));
+                    self.set_slot(i, Slot::Ready(to_thumb(d)));
+                    self.touch_slot(i);
+                    if !was_ready {
+                        self.ready += 1;
+                    }
                 }
                 Loaded::Done(i, Err(e)) => {
                     eprintln!(
@@ -11754,12 +11912,20 @@ impl Gallery {
                         self.config.entries[i].path.display()
                     );
                     decoder_notice::note(&mut self.decoder_notices, &e);
-                    self.slots[i] = Slot::Failed;
-                    self.failed += 1;
+                    let was_failed = matches!(self.slots[i], Slot::Failed);
+                    self.set_slot(i, Slot::Failed);
+                    if !was_failed {
+                        self.failed += 1;
+                    }
                 }
-                Loaded::Skipped(i) => self.slots[i] = Slot::Empty,
+                Loaded::Skipped(i) => {
+                    if matches!(self.slots[i], Slot::Pending) {
+                        self.set_slot(i, Slot::Empty);
+                    }
+                }
             }
         }
+        self.evict();
         self.smoke_progress()
     }
 
@@ -11831,7 +11997,7 @@ impl Gallery {
             // A move may cross to another monitor, whose profile differs.
             event::listen_with(|e, _, _| match e {
                 Event::Window(window::Event::Moved(at)) => Some(Message::Moved(at)),
-                Event::Window(window::Event::Unfocused) => Some(Message::HoldBefore(false)),
+                Event::Window(window::Event::Unfocused) => Some(Message::Unfocused),
                 _ => None,
             }),
         ];
@@ -13051,6 +13217,23 @@ fn histogram(rgba: &[u8]) -> Box<Histogram> {
         }
     }
     h
+}
+
+fn slot_budget_for_governor(governor: &fotella_core::MemoryGovernor) -> u64 {
+    governor
+        .thumbnail_share_bytes()
+        .clamp(SLOT_BUDGET_MIN, SLOT_BUDGET_MAX)
+}
+
+fn slot_byte_cost(slot: &Slot) -> u64 {
+    match slot {
+        Slot::Empty => 0,
+        Slot::Pending | Slot::Failed => SLOT_NOMINAL_BYTES,
+        Slot::Ready(t) => u64::from(t.width)
+            .saturating_mul(u64::from(t.height))
+            .saturating_mul(4)
+            .saturating_add(SLOT_NOMINAL_BYTES),
+    }
 }
 
 pub(crate) fn to_thumb(d: Decoded) -> Thumb {
@@ -22710,6 +22893,250 @@ mod tests {
         assert_eq!(g.selected, Some(0));
         let _ = g.update(Message::Unhold(0));
         assert_eq!(g.held, vec![2]);
+    }
+
+    #[test]
+    fn slots_budget_clamps_to_32_128_mib_and_updates_on_perf_budget() {
+        let make = |budget_mib: u64| {
+            let gov = fotella_core::MemoryGovernor::new(budget_mib * fotella_core::MIB).unwrap();
+            let (g, _) = Gallery::new(Config {
+                title: String::new(),
+                entries: Vec::new(),
+                folders: Vec::new(),
+                loader: Arc::new(Budgeted(std::sync::Mutex::new(64))),
+                edits: Arc::new(Memory(Default::default())),
+                workers: 1,
+                smoke: false,
+                root: None,
+                edit_script: Vec::new(),
+                prefs_path: None,
+                performance: Performance::default(),
+                window: None,
+                snapshot: None,
+                display: Some(crate::display::DisplayConfig {
+                    governor: gov,
+                    source: Arc::new(TwoDisplays),
+                    gpu: Err(NO_TEST_GPU.into()),
+                }),
+                metadata: Arc::new(crate::metadata::NoMetadata),
+                library: None,
+                output: None,
+                viewer: None,
+            });
+            g.slot_budget_bytes
+        };
+
+        assert_eq!(make(64), 32 * fotella_core::MIB);
+        assert_eq!(make(512), 64 * fotella_core::MIB);
+        assert_eq!(make(2048), 128 * fotella_core::MIB);
+
+        let mut g = two_ready(Arc::new(Memory(Default::default())), 1);
+        assert_eq!(g.slot_budget_bytes, 128 * fotella_core::MIB);
+        let _ = g.update(Message::Perf(PerfSet::Budget(Some(512))));
+        assert_eq!(g.slot_budget_bytes, 64 * fotella_core::MIB);
+    }
+
+    #[test]
+    fn slots_lru_evicts_to_ninety_percent_and_protects_pending_failed_keep_and_strip() {
+        let entries: Vec<Entry> = (0..60)
+            .map(|i| Entry {
+                path: format!("p{i:02}.jpg").into(),
+                caption: format!("p{i:02}.jpg"),
+            })
+            .collect();
+        let (mut g, _) = Gallery::new(Config {
+            title: String::new(),
+            entries,
+            folders: Vec::new(),
+            loader: Arc::new(Budgeted(std::sync::Mutex::new(64))),
+            edits: Arc::new(Memory(Default::default())),
+            workers: 1,
+            smoke: false,
+            root: None,
+            edit_script: Vec::new(),
+            prefs_path: None,
+            performance: Performance::default(),
+            window: None,
+            snapshot: None,
+            display: None,
+            metadata: Arc::new(crate::metadata::NoMetadata),
+            library: None,
+            output: None,
+            viewer: None,
+        });
+        g.window = Size::new(900.0, 200.0);
+        g.visible = Visible {
+            width: 900.0,
+            top: 0.0,
+            height: 200.0,
+        };
+        g.refilter();
+
+        let keep = g.covering(g.wanted());
+        assert!(!keep.is_empty());
+        let first_offscreen = keep.end;
+        assert!(first_offscreen + 10 < 50);
+
+        // 50x50 RGBA = 10_000 + 16_384 = 26_384 bytes per Ready slot.
+        let thumb_cost = 50u64 * 50 * 4 + SLOT_NOMINAL_BYTES;
+        let mk_thumb = || Decoded {
+            width: 50,
+            height: 50,
+            rgba: vec![0; 50 * 50 * 4],
+            source: None,
+        };
+
+        // Mark one Pending and one Failed offscreen: each counts 16_384 bytes and is never evicted.
+        g.set_slot(first_offscreen, Slot::Pending);
+        g.set_slot(first_offscreen + 1, Slot::Pending);
+        let _ = g.on_loaded(vec![Loaded::Done(
+            first_offscreen + 1,
+            Err("decode failed".into()),
+        )]);
+        assert_eq!(g.slot_bytes, 2 * SLOT_NOMINAL_BYTES);
+
+        // Open lightbox on index 58 so its filmstrip range is protected too.
+        let _ = g.open(58);
+        let strip_keep = g.strip_keep();
+        assert!(strip_keep.contains(&58));
+        assert!(!strip_keep.contains(&(first_offscreen + 6)));
+
+        // Load 6 Ready slots: 1 in keep (0), 1 in strip_keep (58), and 4 offscreen unprotected.
+        let ready_indices = [
+            0,
+            first_offscreen + 2,
+            first_offscreen + 3,
+            first_offscreen + 4,
+            first_offscreen + 5,
+            58,
+        ];
+        for &idx in &ready_indices {
+            if !matches!(g.slots[idx], Slot::Pending) {
+                g.set_slot(idx, Slot::Pending);
+            }
+            let _ = g.on_loaded(vec![Loaded::Done(idx, Ok(mk_thumb()))]);
+        }
+        let expected_before: u64 = g.slots.iter().map(slot_byte_cost).sum();
+        assert_eq!(g.slot_bytes, expected_before);
+        // Set budget just above current usage so hysteresis holds, and one more Ready slot overflows it.
+        g.slot_budget_bytes = expected_before + 1_000;
+        assert!(g.slot_bytes <= g.slot_budget_bytes);
+        // Under budget: nothing evicted.
+        g.evict();
+        assert_eq!(g.slot_bytes, expected_before);
+        let _ = thumb_cost;
+
+        // Touch `first_offscreen + 2` so it is newer than `first_offscreen + 3` and `+ 4`.
+        g.touch_slot(first_offscreen + 2);
+
+        // Load one more Ready slot (`first_offscreen + 6`) pushing slot_bytes > 200_000.
+        let extra = first_offscreen + 6;
+        g.set_slot(extra, Slot::Pending);
+        let _ = g.on_loaded(vec![Loaded::Done(extra, Ok(mk_thumb()))]);
+
+        // One-batch eviction drops down to <= 90% (180_000).
+        assert!(g.slot_bytes <= g.slot_budget_bytes * 9 / 10, "slot_bytes={}", g.slot_bytes);
+        assert!(matches!(g.slots[first_offscreen], Slot::Pending), "Pending never evicted");
+        assert!(matches!(g.slots[first_offscreen + 1], Slot::Failed), "Failed never evicted");
+        assert!(matches!(g.slots[0], Slot::Ready(_)), "keep protected");
+        assert!(matches!(g.slots[58], Slot::Ready(_)), "filmstrip protected");
+        assert!(
+            !matches!(g.slots[first_offscreen + 3], Slot::Ready(_)),
+            "oldest unprotected Ready slot must be evicted first"
+        );
+        assert!(
+            matches!(g.slots[first_offscreen + 2], Slot::Ready(_)),
+            "recently touched slot survives over older slots"
+        );
+        // Recomputed sum matches incremental `slot_bytes`.
+        let recomputed: u64 = g.slots.iter().map(slot_byte_cost).sum();
+        assert_eq!(g.slot_bytes, recomputed);
+    }
+
+    #[test]
+    fn minimized_check_relieves_pressure_only_when_minimized() {
+        struct MockRelief(std::sync::atomic::AtomicUsize);
+        impl fotella_core::PressureRelief for MockRelief {
+            fn relieve(&self) -> u64 {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                1024
+            }
+        }
+
+        let gov = fotella_core::MemoryGovernor::new(256 * fotella_core::MIB).unwrap();
+        let relief = Arc::new(MockRelief(std::sync::atomic::AtomicUsize::new(0)));
+        let relief_trait: Arc<dyn fotella_core::PressureRelief> = relief.clone();
+        gov.register_relief(&relief_trait);
+
+        let entries: Vec<Entry> = (0..60)
+            .map(|i| Entry {
+                path: format!("m{i:02}.jpg").into(),
+                caption: format!("m{i:02}.jpg"),
+            })
+            .collect();
+        let (mut g, _) = Gallery::new(Config {
+            title: String::new(),
+            entries,
+            folders: Vec::new(),
+            loader: Arc::new(Budgeted(std::sync::Mutex::new(64))),
+            edits: Arc::new(Memory(Default::default())),
+            workers: 1,
+            smoke: false,
+            root: None,
+            edit_script: Vec::new(),
+            prefs_path: None,
+            performance: Performance::default(),
+            window: None,
+            snapshot: None,
+            display: Some(crate::display::DisplayConfig {
+                governor: gov,
+                source: Arc::new(TwoDisplays),
+                gpu: Err(NO_TEST_GPU.into()),
+            }),
+            metadata: Arc::new(crate::metadata::NoMetadata),
+            library: None,
+            output: None,
+            viewer: None,
+        });
+        g.window = Size::new(900.0, 200.0);
+        g.visible = Visible {
+            width: 900.0,
+            top: 0.0,
+            height: 200.0,
+        };
+        g.refilter();
+
+        let keep = g.covering(g.wanted());
+        let offscreen = keep.end + 1;
+        assert!(offscreen + 2 < 60);
+
+        let mk_thumb = || Decoded {
+            width: 64,
+            height: 64,
+            rgba: vec![0; 64 * 64 * 4],
+            source: None,
+        };
+        for idx in [0, offscreen] {
+            g.set_slot(idx, Slot::Pending);
+            let _ = g.on_loaded(vec![Loaded::Done(idx, Ok(mk_thumb()))]);
+        }
+        g.set_slot(offscreen + 1, Slot::Pending);
+        g.set_slot(offscreen + 2, Slot::Failed);
+
+        // Bare unfocus (not minimized) must NOT evict or relieve pressure.
+        let _ = g.update(Message::MinimizedCheck(Some(false)));
+        let _ = g.update(Message::MinimizedCheck(None));
+        assert_eq!(relief.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(matches!(g.slots[offscreen], Slot::Ready(_)));
+
+        // Minimized == true evicts offscreen Ready slots, keeps keep/Pending/Failed, relieves governor.
+        let _ = g.update(Message::MinimizedCheck(Some(true)));
+        assert_eq!(relief.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(matches!(g.slots[0], Slot::Ready(_)), "keep stays ready");
+        assert!(matches!(g.slots[offscreen], Slot::Empty), "offscreen Ready evicted");
+        assert!(matches!(g.slots[offscreen + 1], Slot::Pending), "Pending preserved");
+        assert!(matches!(g.slots[offscreen + 2], Slot::Failed), "Failed preserved");
+        assert_eq!(g.slot_bytes, g.slots.iter().map(slot_byte_cost).sum::<u64>());
     }
 
     // Lane G acceptance tests, one module per item so each plan gate's

@@ -1706,6 +1706,20 @@ pub fn plan_image_work(
     Err(refuse(smallest_peak.unwrap_or(contiguous)))
 }
 
+/// Ask the operating system to trim unused pages from this process's working
+/// set. No-op on non-Windows targets.
+pub fn trim_process_working_set() {
+    #[cfg(windows)]
+    {
+        // SAFETY: `GetCurrentProcess` returns the current-process pseudo-handle,
+        // and `K32EmptyWorkingSet` safely trims working-set pages for that handle.
+        unsafe {
+            let proc = windows_sys::Win32::System::Threading::GetCurrentProcess();
+            let _ = windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet(proc);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

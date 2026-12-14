@@ -31,6 +31,8 @@
 //! from the RAW route's shared worker decode (src/raw.rs), the one its export
 //! also uses, and carry that decode's note in [`Decoded::source`].
 
+mod jpeg_fast;
+
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -155,12 +157,18 @@ impl ThumbLoader {
     }
 
     /// Pixels for `path` at most `max_edge` on a side: a RAW through the
-    /// shared worker decode, anything else through the governed decode.
+    /// shared worker decode, JPEG thumbnails through the fast JPEG paths
+    /// when applicable, and anything else through the governed decode.
     fn decode(&self, path: &Path, max_edge: u32) -> Result<Decoded, String> {
         if is_video(path) {
             return self.video(path, max_edge).map(|(d, _)| d);
         }
         if !is_raw(path) {
+            if max_edge <= self.edge.max(512) {
+                if let Some(d) = jpeg_fast::try_decode(path, max_edge, &self.governor) {
+                    return Ok(d);
+                }
+            }
             return decode_governed(path, max_edge, &self.governor);
         }
         match &self.raw {
@@ -256,7 +264,7 @@ impl ThumbLoader {
         }
 
         let made = self.decode_persist(path, max_edge).and_then(|(d, persist)| {
-            let png = to_png(&d)?;
+            let png = encode_cached_thumb(&d)?;
             Ok((
                 Thumbnail {
                     width: d.width,
@@ -523,6 +531,26 @@ fn is_video(path: &Path) -> bool {
         == Some(fotella_image::MediaKind::Video)
 }
 
+fn encode_cached_thumb(d: &Decoded) -> Result<Vec<u8>, String> {
+    let pixels = d.rgba.as_chunks::<4>().0;
+    if pixels.iter().all(|p| p[3] == 255) {
+        use image::codecs::jpeg::JpegEncoder;
+        use image::ImageEncoder;
+        let pixel_count = (d.width as usize).saturating_mul(d.height as usize);
+        let mut rgb = Vec::with_capacity(pixel_count.saturating_mul(3));
+        for p in pixels {
+            rgb.extend_from_slice(&p[..3]);
+        }
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, 85)
+            .write_image(&rgb, d.width, d.height, image::ExtendedColorType::Rgb8)
+            .map_err(|e| e.to_string())?;
+        Ok(jpeg)
+    } else {
+        to_png(d)
+    }
+}
+
 fn to_png(d: &Decoded) -> Result<Vec<u8>, String> {
     use image::codecs::png::{CompressionType, FilterType, PngEncoder};
     use image::ImageEncoder;
@@ -595,9 +623,21 @@ mod tests {
         let l = ThumbLoader::open(&cache, 256, &settings()).unwrap();
         let again = l.load(&photo, 256).unwrap();
         assert_eq!((again.width, again.height), (256, 128));
-        assert_eq!(
-            again.rgba, d.rgba,
-            "the hit returns the pixels the miss produced"
+        assert_eq!(again.rgba.len(), d.rgba.len());
+        let max_diff = again
+            .rgba
+            .iter()
+            .zip(d.rgba.iter())
+            .map(|(&a, &b)| a.abs_diff(b))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_diff <= 4,
+            "opaque cache hit uses JPEG q85 within tolerance <= 4, got {max_diff}"
+        );
+        assert!(
+            again.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
+            "opaque cache hit stays opaque"
         );
         assert_eq!(
             summary(&l),
@@ -610,6 +650,35 @@ mod tests {
                 status: CacheStatus::default(),
             }
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn transparent_thumbnail_uses_png_and_round_trips_exact_alpha() {
+        let dir = tempdir("alpha-png");
+        let photo = dir.join("alpha.png");
+        let mut img = image::RgbaImage::from_pixel(600, 400, image::Rgba([20, 100, 200, 255]));
+        for y in 0..200 {
+            for x in 0..300 {
+                img.put_pixel(x, y, image::Rgba([220, 40, 80, 120]));
+            }
+        }
+        img.save(&photo).unwrap();
+        let cache = dir.join("cache");
+
+        let l = ThumbLoader::open(&cache, 256, &settings()).unwrap();
+        let d = l.load(&photo, 256).unwrap();
+        assert_eq!((d.width, d.height), (256, 171));
+        assert!(d.rgba.as_chunks::<4>().0.iter().any(|p| p[3] < 255));
+        let encoded = encode_cached_thumb(&d).unwrap();
+        assert!(encoded.starts_with(b"\x89PNG\r\n\x1a\n"), "alpha < 255 must encode as PNG");
+        assert_eq!(summary(&l).entries, 1);
+        drop(l);
+
+        let l = ThumbLoader::open(&cache, 256, &settings()).unwrap();
+        let again = l.load(&photo, 256).unwrap();
+        assert_eq!(again.rgba, d.rgba, "PNG cache hit must round-trip exact alpha and RGB");
+        assert_eq!(summary(&l).hits, 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -818,7 +887,9 @@ mod tests {
                         (seed >> 24) as u8,
                         (seed >> 16) as u8,
                         (seed >> 8) as u8,
-                        255,
+                        // Sub-opaque alpha keeps the cache on lossless PNG so each
+                        // noise tile stays ~256 KiB and 6 tiles exceed the 1 MiB share.
+                        254,
                     ])
                 })
                 .save(&p)
@@ -918,6 +989,179 @@ mod tests {
         println!("heic thumb {}x{}", d.width, d.height);
         assert!(d.width.max(d.height) <= 256 && d.width > 0);
         drop(l);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn quadrant_jpeg(w: u32, h: u32, orientation: Option<u16>) -> Vec<u8> {
+        let img = image::RgbImage::from_fn(w, h, |x, y| {
+            match (x < w / 2, y < h / 2) {
+                (true, true) => image::Rgb([220, 30, 30]),     // top-left: red
+                (false, true) => image::Rgb([30, 220, 30]),    // top-right: green
+                (true, false) => image::Rgb([30, 30, 220]),    // bottom-left: blue
+                (false, false) => image::Rgb([220, 220, 30]),  // bottom-right: yellow
+            }
+        });
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 92)
+            .encode_image(&img)
+            .unwrap();
+        let Some(orient) = orientation else {
+            return jpeg;
+        };
+        let mut tiff = b"MM\x00\x2a\x00\x00\x00\x08\x00\x01".to_vec();
+        tiff.extend_from_slice(&0x0112u16.to_be_bytes());
+        tiff.extend_from_slice(&3u16.to_be_bytes());
+        tiff.extend_from_slice(&1u32.to_be_bytes());
+        tiff.extend_from_slice(&orient.to_be_bytes());
+        tiff.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        let mut app1 = b"Exif\0\0".to_vec();
+        app1.extend_from_slice(&tiff);
+        let len = (app1.len() + 2) as u16;
+        let mut out = jpeg[..2].to_vec();
+        out.extend_from_slice(&[0xff, 0xe1]);
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(&app1);
+        out.extend_from_slice(&jpeg[2..]);
+        out
+    }
+
+    #[test]
+    fn fast_dc_jpeg_applies_all_eight_exif_orientations_and_leases_governor() {
+        let dir = tempdir("dc-orient");
+        let cache = dir.join("cache");
+        let gov = MemoryGovernor::new(1 << 30).unwrap();
+        let loader = ThumbLoader::open_with_governor(&cache, 128, gov.clone()).unwrap();
+
+        for orient in 1u16..=8 {
+            let p = dir.join(format!("q_{orient}.jpg"));
+            // 1024x512 -> 1/8 DC is 128x64, so DC-only serves max_edge = 128.
+            std::fs::write(&p, quadrant_jpeg(1024, 512, Some(orient))).unwrap();
+
+            let fast = jpeg_fast::try_decode(&p, 128, &gov)
+                .unwrap_or_else(|| panic!("DC fast path should handle orientation {orient}"));
+            let ref_img = decode_governed(&p, 128, &gov).unwrap();
+            assert_eq!(
+                (fast.width, fast.height),
+                (ref_img.width, ref_img.height),
+                "dimensions mismatch for orientation {orient}"
+            );
+
+            // Sample centers of all 4 quadrants and verify colors match reference.
+            let sample = |d: &Decoded, x: u32, y: u32| -> [u8; 3] {
+                let idx = ((y * d.width + x) * 4) as usize;
+                [d.rgba[idx], d.rgba[idx + 1], d.rgba[idx + 2]]
+            };
+            for (qx, qy) in [
+                (fast.width / 4, fast.height / 4),
+                (fast.width * 3 / 4, fast.height / 4),
+                (fast.width / 4, fast.height * 3 / 4),
+                (fast.width * 3 / 4, fast.height * 3 / 4),
+            ] {
+                let a = sample(&fast, qx, qy);
+                let b = sample(&ref_img, qx, qy);
+                let diff = a[0].abs_diff(b[0]).max(a[1].abs_diff(b[1])).max(a[2].abs_diff(b[2]));
+                assert!(
+                    diff <= 20,
+                    "orientation {orient} quadrant ({qx},{qy}) fast={a:?} ref={b:?}"
+                );
+            }
+
+            // Full load at thumbnail edge succeeds and leaves governor balanced.
+            let loaded = loader.load(&p, 128).unwrap();
+            assert_eq!((loaded.width, loaded.height), (ref_img.width, ref_img.height));
+        }
+
+        // Lightbox edge (> edge.max(512)) must bypass fast paths cleanly.
+        let p = dir.join("q_6.jpg");
+        let full = loader.load(&p, 2560).unwrap();
+        assert_eq!((full.width, full.height), (512, 1024));
+
+        drop(loader);
+        let snap = gov.snapshot();
+        assert_eq!((snap.active_bytes, snap.active_leases), (0, 0), "{snap:?}");
+        assert_eq!(snap.granted_bytes, snap.returned_bytes);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn build_mpf_jpeg(main_w: u32, main_h: u32, main_orient: u16, preview: &[u8], kind: u32) -> Vec<u8> {
+        let main = quadrant_jpeg(main_w, main_h, None);
+        let mut tiff = b"MM\x00\x2a\x00\x00\x00\x08\x00\x01".to_vec();
+        tiff.extend_from_slice(&0x0112u16.to_be_bytes());
+        tiff.extend_from_slice(&3u16.to_be_bytes());
+        tiff.extend_from_slice(&1u32.to_be_bytes());
+        tiff.extend_from_slice(&main_orient.to_be_bytes());
+        tiff.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        let mut app1 = b"Exif\0\0".to_vec();
+        app1.extend_from_slice(&tiff);
+        let app1_seg_len = (app1.len() + 2) as u16;
+
+        let mut mpf = b"II\x2a\0\x08\0\0\0".to_vec();
+        mpf.extend_from_slice(&1u16.to_le_bytes());
+        mpf.extend_from_slice(&0xB002u16.to_le_bytes());
+        mpf.extend_from_slice(&7u16.to_le_bytes());
+        mpf.extend_from_slice(&32u32.to_le_bytes());
+        mpf.extend_from_slice(&26u32.to_le_bytes());
+        mpf.extend_from_slice(&0u32.to_le_bytes());
+        let seg_len = 2 + 4 + mpf.len() + 32;
+        let mpf_base = 2 + 2 + app1_seg_len as usize + 8;
+        let preview_at = 2 + 2 + app1_seg_len as usize + 2 + seg_len + (main.len() - 2);
+        for (k, size, offset) in [
+            (0x03_0000u32, main.len() as u32, 0u32),
+            (kind, preview.len() as u32, (preview_at - mpf_base) as u32),
+        ] {
+            mpf.extend_from_slice(&k.to_le_bytes());
+            mpf.extend_from_slice(&size.to_le_bytes());
+            mpf.extend_from_slice(&offset.to_le_bytes());
+            mpf.extend_from_slice(&0u32.to_le_bytes());
+        }
+
+        let mut file = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        file.extend_from_slice(&app1_seg_len.to_be_bytes());
+        file.extend_from_slice(&app1);
+        file.extend_from_slice(&[0xFF, 0xE2]);
+        file.extend_from_slice(&(seg_len as u16).to_be_bytes());
+        file.extend_from_slice(b"MPF\0");
+        file.extend_from_slice(&mpf);
+        file.extend_from_slice(&main[2..]);
+        assert_eq!(file.len(), preview_at);
+        file.extend_from_slice(preview);
+        file
+    }
+
+    #[test]
+    fn fast_embedded_mpf_preview_uses_preview_and_respects_shape_and_orientation() {
+        let dir = tempdir("mpf-preview");
+        let gov = MemoryGovernor::new(1 << 30).unwrap();
+
+        // Preview has no EXIF orientation of its own (NoTransforms), so main IFD0 (6) applies.
+        let preview = quadrant_jpeg(600, 400, None);
+        let p_main_orient = dir.join("mpf_main_orient.jpg");
+        std::fs::write(&p_main_orient, build_mpf_jpeg(1200, 800, 6, &preview, 0x01_0002)).unwrap();
+        let d = jpeg_fast::try_decode(&p_main_orient, 256, &gov).expect("MPF preview fits");
+        assert_eq!((d.width, d.height), (171, 256));
+        // Red (top-left before Rotate90) moves to top-right after Rotate90.
+        let tr = ((d.height / 4) * d.width + (d.width * 3 / 4)) as usize * 4;
+        assert!(d.rgba[tr] > 170 && d.rgba[tr + 1] < 80, "top-right should be red: {:?}", &d.rgba[tr..tr + 4]);
+
+        // Preview carries its own EXIF orientation (8 = Rotate270); preview's own takes precedence.
+        let preview_own = quadrant_jpeg(600, 400, Some(8));
+        let p_prev_orient = dir.join("mpf_prev_orient.jpg");
+        std::fs::write(&p_prev_orient, build_mpf_jpeg(1200, 800, 6, &preview_own, 0x01_0002)).unwrap();
+        let d2 = jpeg_fast::try_decode(&p_prev_orient, 256, &gov).expect("MPF preview fits");
+        assert_eq!((d2.width, d2.height), (171, 256));
+        // Red (top-left before Rotate270) moves to bottom-left after Rotate270.
+        let bl = ((d2.height * 3 / 4) * d2.width + (d2.width / 4)) as usize * 4;
+        assert!(d2.rgba[bl] > 170 && d2.rgba[bl + 1] < 80, "bottom-left should be red: {:?}", &d2.rgba[bl..bl + 4]);
+
+        // Mismatched shape preview and small main image (< 8 * 256) must skip fast paths.
+        let bad_shape = quadrant_jpeg(400, 400, None);
+        let p_mismatch = dir.join("mpf_mismatch.jpg");
+        std::fs::write(&p_mismatch, build_mpf_jpeg(1200, 800, 1, &bad_shape, 0x01_0002)).unwrap();
+        assert!(jpeg_fast::try_decode(&p_mismatch, 256, &gov).is_none());
+
+        let snap = gov.snapshot();
+        assert_eq!((snap.active_bytes, snap.active_leases), (0, 0), "{snap:?}");
+        assert_eq!(snap.granted_bytes, snap.returned_bytes);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

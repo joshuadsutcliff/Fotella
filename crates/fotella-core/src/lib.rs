@@ -21,10 +21,10 @@ pub use file_types::{
 };
 pub use fs_ops::{rename_no_replace, rename_no_replace_with};
 pub use memory::{
-    disk_refusal, free_disk_bytes, plan_image_work, MemoryError, MemoryEstimate,
-    MemoryEstimateKind, MemoryGovernor, MemoryKind, MemoryLease, MemoryReport, MemorySnapshot,
-    PixelPath, PressureDecision, PressureRelief, PressureStep, TiledCost, WorkCost, WorkRequest,
-    MIB, THUMBNAIL_SHARE_DIVISOR,
+    disk_refusal, free_disk_bytes, plan_image_work, trim_process_working_set, MemoryError,
+    MemoryEstimate, MemoryEstimateKind, MemoryGovernor, MemoryKind, MemoryLease, MemoryReport,
+    MemorySnapshot, PixelPath, PressureDecision, PressureRelief, PressureStep, TiledCost, WorkCost,
+    WorkRequest, MIB, THUMBNAIL_SHARE_DIVISOR,
 };
 pub use performance::{
     default_path, load, recommended_setup_answers, resolve_backend, try_load, BackendSelection,

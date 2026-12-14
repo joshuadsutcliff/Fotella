@@ -207,7 +207,7 @@ impl Gallery {
             }
             _ => Slot::Empty,
         };
-        self.slots.push(slot);
+        self.push_slot(slot);
         self.strip.push(false);
         self.trashed.push(false);
         self.turns.push(source.map_or(0, |s| self.turns[s]));

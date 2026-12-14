@@ -1868,6 +1868,7 @@ dependencies = [
  "iced",
  "image",
  "kamadak-exif",
+ "memchr",
  "rfd",
  "wgpu 27.0.1",
 ]
