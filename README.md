@@ -1,41 +1,68 @@
-# Fotella
+<a id="readme-top"></a>
 
-**Organize and edit the photos in your folders, on your own computer. Editing never rewrites your originals.**
+<div align="center">
+  <img src="assets/icon/fotella-master-1254.png" width="96" alt="Fotella icon">
+  <h1>Fotella</h1>
+  <p><strong>A native, offline-first desktop photo organizer and non-destructive editor in Rust for macOS, Windows, and Linux.</strong></p>
 
-[![Latest release](https://img.shields.io/github/v/release/joshuadsutcliff/fotella-releases?label=release)](https://github.com/joshuadsutcliff/fotella-releases/releases/latest)
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#licence)
-[![Platforms: macOS | Windows | Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#install)
-[![Rust 1.95 or newer](https://img.shields.io/badge/rust-1.95%2B-orange)](#build-from-source)
+[![Latest release][release-shield]][release-url]
+[![License][license-shield]][license-url]
+[![Platforms][platforms-shield]][install-anchor]
+[![Rust][rust-shield]][build-anchor]
 
-Fotella is a desktop photo organizer and editor for macOS, Windows and Linux, written in Rust. It reads your photo
-folders where they already are, shows them in a folder-grouped thumbnail grid, and lets you tag, sort, edit, print
-and export them. Every edit is saved as data in a small `.fotella.ini` file beside the photo. The original file stays
-as it was.
-
-![The Fotella library: folder rail on the left and a thumbnail grid grouped by folder](assets/screenshots/library.png)
+  <p>
+    <a href="#install"><strong>Download</strong></a>
+    &nbsp;&middot;&nbsp;
+    <a href="https://joshuasutcliff.com/projects/fotella"><strong>Project Page</strong></a>
+    &nbsp;&middot;&nbsp;
+    <a href="docs/wiki/Home.md"><strong>Docs</strong></a>
+    &nbsp;&middot;&nbsp;
+    <a href="https://github.com/joshuadsutcliff/Fotella/issues/new?template=bug_report.md"><strong>Report Bug</strong></a>
+    &nbsp;&middot;&nbsp;
+    <a href="https://github.com/joshuadsutcliff/Fotella/issues/new?template=feature_request.md"><strong>Request Feature</strong></a>
+  </p>
+</div>
 
 <p align="center">
-  <a href="#install">Install</a> ·
-  <a href="#features">Features</a> ·
-  <a href="#build-from-source">Build from source</a> ·
-  <a href="#keyboard-shortcuts">Shortcuts</a> ·
-  <a href="#known-limits">Known limits</a> ·
-  <a href="#faq">FAQ</a> ·
-  <a href="#documentation">Documentation</a>
+  <img src="assets/screenshots/library.png" alt="The Fotella library: folder rail on the left and a thumbnail grid grouped by folder">
+  <br>
+  <sub>The Fotella library: folder rail on the left and a thumbnail grid grouped by folder.</sub>
 </p>
 
-## Why Fotella
+<details>
+  <summary><strong>Table of Contents</strong></summary>
+  <ol>
+    <li><a href="#what-fotella-does">What Fotella Does</a></li>
+    <li><a href="#why-use-fotella">Why Use Fotella</a></li>
+    <li><a href="#features">Features</a></li>
+    <li><a href="#install">Install</a></li>
+    <li><a href="#build-from-source">Build from source</a></li>
+    <li><a href="#requirements">Requirements</a></li>
+    <li><a href="#keyboard-shortcuts">Keyboard shortcuts</a></li>
+    <li><a href="#known-limits">Known limits</a></li>
+    <li><a href="#faq">FAQ</a></li>
+    <li><a href="#documentation">Documentation</a></li>
+    <li><a href="#licence">Licence &amp; Credits</a></li>
+  </ol>
+</details>
 
-- **Your originals stay as they are.** Crops, effects, stars, captions and keywords go into a `.fotella.ini` sidecar
-  in the photo's folder. Undo and redo history survives a restart.
-- **Your photos stay where they are.** Fotella indexes folders in place. It does not copy them into a library of its
-  own, and it moves or renames a file only when you run a command that says so.
-- **It works without an internet connection.** There is no account and no cloud sync. The only network use is the
-  update check, which you can turn off in Settings.
-- **A broken RAW file cannot crash the app.** Camera RAW files decode in a separate worker process with a timeout and
-  a memory ceiling.
-- **The catalogue can always be rebuilt.** The index is a SQLite file in your user cache folder, built from your
-  folders and sidecars. If it is damaged, Fotella moves it aside and builds a fresh one.
+---
+
+## What Fotella Does
+
+1. **Organize your existing folders:** Browse photos where they already live with a folder-grouped thumbnail grid, Tree View, Flat List, Timeline, stars, captions, keywords, virtual albums, and duplicate filtering.
+2. **Edit without rewriting originals:** Crop, straighten, fix red-eye, tune light and colour, apply 36 effects, and batch-edit while saving changes to a small `.fotella.ini` sidecar beside each photo.
+3. **Compare before and after:** View Before and After side by side or hold to peek at the original while panning and zooming both panes together.
+4. **Import safely from cameras and cards:** Copy shoots into dated subfolders with content deduplication, crash-safe resume, and card erase only after copy verification.
+5. **Print, collage, export, and undo deletes:** Output PDFs, contact sheets, collages, and resized JPEG/PNG files with EXIF/XMP/IPTC control, plus journaled Undo Delete across restarts.
+
+## Why Use Fotella
+
+- **Your originals stay untouched:** Crops, effects, stars, captions, and keywords save to `.fotella.ini` sidecars, with undo and redo history that survives a restart.
+- **No forced library copy or cloud lock-in:** Fotella indexes folders in place and moves or renames files only when you run a command that asks for it.
+- **Offline by default:** No account, no cloud sync, and no telemetry. The only network call is an optional signed update check you can switch off in Settings.
+- **A broken RAW file cannot crash the app:** Camera RAW files decode in a separate worker process with a timeout and a memory ceiling.
+- **The catalogue can always be rebuilt:** The SQLite index lives in your user cache folder and rebuilds cleanly from your folders and sidecars if ever damaged.
 
 ## What's new in 1.1.0
 
@@ -138,11 +165,11 @@ Download the file for your system from the
 
 | System | File | Signing |
 |---|---|---|
-| macOS, Apple silicon | `Fotella-1.1.0-macos-arm64.dmg` | Developer ID signed and notarized |
-| Windows, x86-64 | `Fotella-1.1.0-windows-x86_64.msi` | Not signed (SmartScreen warns) |
-| Linux, x86-64 | `Fotella-1.1.0-linux-x86_64.AppImage` | Not signed |
+| macOS, Apple silicon | `Fotella-Mac-Apple-Silicon-<version>.dmg` | Developer ID signed and notarized |
+| Windows, x86-64 | `Fotella-Windows-Installer-<version>.msi` | Not signed (SmartScreen warns) |
+| Linux, x86-64 | `Fotella-Linux-<version>.AppImage` | Not signed |
 
-The release also has `Fotella-1.1.0-macos-arm64.app.tar.gz`, `.minisig` signature files, and the `latest.json`
+The release also ships `Fotella-Mac-Apple-Silicon-Portable-<version>.tar.gz`, `.minisig` signature files, and the `latest.json`
 update feed that the in-app updater reads.
 
 **macOS.** Open the `.dmg` and drag Fotella into Applications. To confirm the signature, run:
@@ -160,11 +187,11 @@ anyway**.
 **Linux.** Make the AppImage executable and run it:
 
 ```sh
-chmod +x Fotella-1.1.0-linux-x86_64.AppImage
-./Fotella-1.1.0-linux-x86_64.AppImage
+chmod +x Fotella-Linux-<version>.AppImage
+./Fotella-Linux-<version>.AppImage
 ```
 
-If your system has no FUSE 2, run `./Fotella-1.1.0-linux-x86_64.AppImage --appimage-extract-and-run` instead.
+If your system has no FUSE 2, run `./Fotella-Linux-<version>.AppImage --appimage-extract-and-run` instead.
 
 ## Build from source
 
@@ -342,3 +369,15 @@ checks are in [docs/licence-gates.md](docs/licence-gates.md).
 `scripts/make-sample-photos.py`. Every pixel is generated by the script, with no photographs, downloads, faces or
 text. The images are distributed under the repository licence (MIT OR Apache-2.0), as `PROVENANCE.txt` records. See
 [assets/screenshots/README.md](assets/screenshots/README.md) for how each screenshot was made.
+
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
+<!-- MARKDOWN LINKS & IMAGES -->
+[release-shield]: https://img.shields.io/github/v/release/joshuadsutcliff/fotella-releases?label=release
+[release-url]: https://github.com/joshuadsutcliff/fotella-releases/releases/latest
+[license-shield]: https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue
+[license-url]: #licence
+[platforms-shield]: https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey
+[install-anchor]: #install
+[rust-shield]: https://img.shields.io/badge/rust-1.95%2B-orange
+[build-anchor]: #build-from-source
