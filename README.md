@@ -3,7 +3,7 @@
 <div align="center">
   <img src="assets/icon/fotella-master-1254.png" width="96" alt="Fotella icon">
   <h1>Fotella</h1>
-  <p><strong>A native, offline-first desktop photo organizer and non-destructive editor in Rust for macOS, Windows, and Linux.</strong></p>
+  <p><strong>An offline desktop photo organizer and editor that never touches your original files.</strong></p>
 
 [![Latest release][release-shield]][release-url]
 [![License][license-shield]][license-url]
@@ -50,19 +50,26 @@
 
 ## What Fotella Does
 
-1. **Organize your existing folders:** Browse photos where they already live with a folder-grouped thumbnail grid, Tree View, Flat List, Timeline, stars, captions, keywords, virtual albums, and duplicate filtering.
-2. **Edit without rewriting originals:** Crop, straighten, fix red-eye, tune light and colour, apply 36 effects, and batch-edit while saving changes to a small `.fotella.ini` sidecar beside each photo.
-3. **Compare before and after:** View Before and After side by side or hold to peek at the original while panning and zooming both panes together.
-4. **Import safely from cameras and cards:** Copy shoots into dated subfolders with content deduplication, crash-safe resume, and card erase only after copy verification.
-5. **Print, collage, export, and undo deletes:** Output PDFs, contact sheets, collages, and resized JPEG/PNG files with EXIF/XMP/IPTC control, plus journaled Undo Delete across restarts.
+- **Organizes photos in place:** Browses existing folders with grids, timelines, stars, tags, and virtual albums.
+- **Edits non-destructively:** Crops, fixes light and color, and applies 36 effects into small sidecar files.
+- **Compares before and after:** Shows original and edited photos side by side with synced zoom.
+- **Imports safely from cards:** Copies camera shoots into dated folders and verifies before erasing.
+- **Prints, collages, and exports:** Creates PDFs, contact sheets, collages, and resized images with metadata control.
+- **Recovers deleted photos:** Moves deletes to the system Trash with undo that survives restarts.
+
+### Supported File Types
+
+- Standard images: JPEG, PNG, TIFF, and WebP
+- HEIC and HEIF stills (macOS and Windows)
+- Camera RAW files (Canon, Nikon, Sony, Fujifilm, Panasonic, Olympus, Pentax, DNG)
 
 ## Why Use Fotella
 
-- **Your originals stay untouched:** Crops, effects, stars, captions, and keywords save to `.fotella.ini` sidecars, with undo and redo history that survives a restart.
-- **No forced library copy or cloud lock-in:** Fotella indexes folders in place and moves or renames files only when you run a command that asks for it.
-- **Offline by default:** No account, no cloud sync, and no telemetry. The only network call is an optional signed update check you can switch off in Settings.
-- **A broken RAW file cannot crash the app:** Camera RAW files decode in a separate worker process with a timeout and a memory ceiling.
-- **The catalogue can always be rebuilt:** The SQLite index lives in your user cache folder and rebuilds cleanly from your folders and sidecars if ever damaged.
+- **Your originals stay untouched:** Every edit saves beside the photo so nothing rewrites your files.
+- **No library lock-in:** Indexes your folders where they live instead of copying them away.
+- **Offline-first, no tracking:** No account, cloud sync, or telemetry. Optional update checks toggle off.
+- **Broken RAW files cannot crash it:** Decodes camera RAW files inside an isolated worker process.
+- **Always rebuildable:** Rebuilds its local index cleanly from your folders and sidecars anytime.
 
 ## What's new in 1.1.0
 
