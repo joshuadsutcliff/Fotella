@@ -39,7 +39,7 @@ flate2 = "=1.1.10"
 # serde_json: tests/auto_color_real_photos.rs reads the real-photo manifest and
 # writes one JSON line per fixture. Same exact pin as fotella-core and
 # fotella-ai-core, so Cargo.lock gains an edge, not a package.
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 
 # windows-sys: tests/increment7_budget.rs includes fotella-image's
 # src/peak_rss.rs by path, and its Windows reader calls K32GetProcessMemoryInfo

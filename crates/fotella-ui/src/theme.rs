@@ -542,6 +542,57 @@ pub fn motion(full: Duration) -> Duration {
     }
 }
 
+/// The stored reduced-transparency override: 0 Auto (query OS), 1 Force On, 2 Force Off.
+static REDUCED_TRANSPARENCY: AtomicU8 = AtomicU8::new(0);
+
+/// Override the reduced-transparency state (`None` follows the OS setting).
+pub fn set_reduced_transparency(choice: Option<bool>) {
+    let v = match choice {
+        None => 0,
+        Some(true) => 1,
+        Some(false) => 2,
+    };
+    REDUCED_TRANSPARENCY.store(v, Ordering::Relaxed);
+}
+
+/// Whether translucent glass chrome should swap to an opaque elevated surface.
+/// In Auto mode (`None`) this queries the OS on each call so Accessibility changes apply live.
+pub fn reduced_transparency() -> bool {
+    match REDUCED_TRANSPARENCY.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => os_prefers_reduced_transparency(),
+    }
+}
+
+/// The opaque elevated surface token used in place of translucent glass chrome
+/// when Reduced Transparency is active.
+pub fn elevated_surface(t: Tokens) -> Color {
+    Color {
+        a: 1.0,
+        ..t.menu_bar
+    }
+}
+
+/// Pure selector: returns `glass` normally, or an opaque `elevated` surface
+/// when `reduced` is enabled.
+pub fn resolve_chrome_surface(reduced: bool, glass: Color, elevated: Color) -> Color {
+    if reduced {
+        Color {
+            a: 1.0,
+            ..elevated
+        }
+    } else {
+        glass
+    }
+}
+
+/// Returns `glass` normally, or the active theme's opaque elevated surface when
+/// Reduced Transparency is enabled.
+pub fn chrome_surface(glass: Color) -> Color {
+    resolve_chrome_surface(reduced_transparency(), glass, elevated_surface(tokens()))
+}
+
 #[cfg(target_os = "macos")]
 #[link(name = "AppKit", kind = "framework")]
 extern "C" {}
@@ -565,9 +616,34 @@ fn os_prefers_reduced_motion() -> bool {
     }
 }
 
+/// NSWorkspace's Reduce Transparency accessibility setting.
+#[cfg(target_os = "macos")]
+fn os_prefers_reduced_transparency() -> bool {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+    let Some(class) = AnyClass::get(c"NSWorkspace") else {
+        return false;
+    };
+    // SAFETY: both selectors are NSWorkspace's documented API; the shared
+    // workspace is an unowned singleton and the getter returns a BOOL.
+    unsafe {
+        let workspace: *mut AnyObject = msg_send![class, sharedWorkspace];
+        if workspace.is_null() {
+            return false;
+        }
+        msg_send![workspace, accessibilityDisplayShouldReduceTransparency]
+    }
+}
+
 /// No probe on this platform yet: the setting's On and Off still apply.
 #[cfg(not(target_os = "macos"))]
 fn os_prefers_reduced_motion() -> bool {
+    false
+}
+
+/// No probe on this platform yet.
+#[cfg(not(target_os = "macos"))]
+fn os_prefers_reduced_transparency() -> bool {
     false
 }
 
@@ -1196,6 +1272,34 @@ mod tests {
         set_motion(MotionChoice::Auto);
         let reduced = reduced_motion();
         assert_eq!(motion(full).is_zero(), reduced);
+    }
+
+    #[test]
+    fn reduced_transparency_swaps_glass_to_opaque_elevated_surface() {
+        let _guard = test_lock();
+        set_active(Preset::Dark);
+        let glass = Color::from_rgba(0.15, 0.15, 0.18, 0.65);
+        let elevated = elevated_surface(tokens());
+        assert_eq!(elevated.a, 1.0);
+        assert_eq!(resolve_chrome_surface(false, glass, elevated), glass);
+        assert_eq!(resolve_chrome_surface(true, glass, elevated), elevated);
+
+        set_reduced_transparency(Some(true));
+        assert!(reduced_transparency());
+        assert_eq!(chrome_surface(glass), elevated);
+
+        set_reduced_transparency(Some(false));
+        assert!(!reduced_transparency());
+        assert_eq!(chrome_surface(glass), glass);
+
+        // Auto queries NSWorkspace.accessibilityDisplayShouldReduceTransparency on macOS.
+        set_reduced_transparency(None);
+        let os_reduced = reduced_transparency();
+        assert_eq!(
+            chrome_surface(glass),
+            resolve_chrome_surface(os_reduced, glass, elevated)
+        );
+        set_active(Preset::ClassicLight);
     }
 
     fn generated() -> (String, Vec<Color>) {

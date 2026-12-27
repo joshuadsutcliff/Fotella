@@ -1029,14 +1029,14 @@ impl SidecarMetadata {
     pub fn rename_photo(&self, photo: &Path, base: &str) -> Result<PathBuf, String> {
         let (folder, old) = folder_and_name(photo)?;
         let new_name = fotella_ui::gallery::check_photo_name(old, base)?;
-        let wanted = new_name.to_lowercase();
+        let mut wanted_lower: Option<String> = None;
         let entries = std::fs::read_dir(folder)
             .map_err(|e| format!("cannot rename {old}: {}: {e}", folder.display()))?;
         for entry in entries {
             let entry = entry.map_err(|e| format!("cannot rename {old}: {e}"))?;
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name != old && name.to_lowercase() == wanted {
+            if name != old && eq_ignore_case(&name, &new_name, &mut wanted_lower) {
                 return Err(format!(
                     "cannot rename {old}: {name} already exists in {}",
                     folder.display()
@@ -1044,7 +1044,7 @@ impl SidecarMetadata {
             }
         }
         let dest = folder.join(&new_name);
-        if new_name.to_lowercase() != old.to_lowercase() {
+        if !eq_ignore_case(old, &new_name, &mut wanted_lower) {
             return self.move_photo_to(photo, &dest);
         }
         let temp = folder.join(format!(
@@ -1167,9 +1167,9 @@ impl MetadataStore for SidecarMetadata {
         let needle = q.text.trim();
         let mut text_albums = Vec::new();
         if !needle.is_empty() {
-            let lowered = needle.to_lowercase();
+            let mut lowered_needle: Option<String> = None;
             for info in self.albums()? {
-                if info.title.to_lowercase().contains(&lowered) {
+                if contains_ignore_case(&info.title, needle, &mut lowered_needle) {
                     text_albums.push(info.token);
                 }
             }
@@ -1547,4 +1547,63 @@ pub fn legacy_path(folder: &Path, name: &str) -> Option<PathBuf> {
         .collect();
     hits.sort();
     hits.into_iter().next().map(|(_, p)| p)
+}
+
+/// Case-insensitive string equality with a zero-allocation ASCII fast path and
+/// full Unicode fallback when either string contains non-ASCII bytes.
+fn eq_ignore_case(candidate: &str, target: &str, target_lower: &mut Option<String>) -> bool {
+    if candidate.is_ascii() && target.is_ascii() {
+        return candidate.eq_ignore_ascii_case(target);
+    }
+    let lowered = target_lower.get_or_insert_with(|| target.to_lowercase());
+    candidate.to_lowercase() == *lowered
+}
+
+/// Case-insensitive substring check with a zero-allocation ASCII fast path and
+/// full Unicode fallback when either string contains non-ASCII bytes.
+fn contains_ignore_case(haystack: &str, needle: &str, needle_lower: &mut Option<String>) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle.is_ascii() {
+        let nb = needle.as_bytes();
+        return haystack
+            .as_bytes()
+            .windows(nb.len())
+            .any(|w| w.eq_ignore_ascii_case(nb));
+    }
+    let lowered = needle_lower.get_or_insert_with(|| needle.to_lowercase());
+    haystack.to_lowercase().contains(lowered.as_str())
+}
+
+#[cfg(test)]
+mod case_folding_tests {
+    use super::*;
+
+    #[test]
+    fn eq_ignore_case_handles_ascii_and_unicode() {
+        let mut cache = None;
+        assert!(eq_ignore_case("IMG_001.JPG", "img_001.jpg", &mut cache));
+        assert!(cache.is_none(), "ASCII fast path must not allocate cache");
+        assert!(!eq_ignore_case("IMG_001.JPG", "img_002.jpg", &mut cache));
+        assert!(eq_ignore_case("Caf\u{00e9}.jpg", "CAF\u{00c9}.JPG", &mut cache));
+        assert!(cache.is_some());
+
+        let mut kelvin_cache = None;
+        assert!(eq_ignore_case("\u{212a}.jpg", "k.jpg", &mut kelvin_cache));
+    }
+
+    #[test]
+    fn contains_ignore_case_handles_ascii_and_unicode() {
+        let mut cache = None;
+        assert!(contains_ignore_case("Summer Trip 2026", "trip", &mut cache));
+        assert!(!contains_ignore_case("Summer", "Summer Trip", &mut cache));
+        assert!(cache.is_none(), "ASCII fast path must not allocate cache");
+        assert!(contains_ignore_case(
+            "Montr\u{00e9}al 2026",
+            "MONTR\u{00c9}AL",
+            &mut cache
+        ));
+        assert!(cache.is_some());
+    }
 }
