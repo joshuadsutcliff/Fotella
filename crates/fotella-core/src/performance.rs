@@ -64,13 +64,7 @@ impl PerformanceSettings {
             std::fs::create_dir_all(parent)?;
         }
         let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, bytes)?;
-        #[cfg(target_os = "windows")]
-        if path.exists() {
-            std::fs::remove_file(path)?;
-        }
-        std::fs::rename(tmp, path)
+        write_atomic(path, &bytes)
     }
 
     /// Resolve the requested backend to an implementation available today.
@@ -90,6 +84,19 @@ impl PerformanceSettings {
         }
         Ok(())
     }
+}
+
+/// The UI layout and chrome style. Classic Picasa stays the default for fresh
+/// installs and existing users without the field; Darkroom Gallery is the
+/// opt-in modernized workspace.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiStyle {
+    /// Cleaned-up Google Picasa layout and visual identity (default).
+    #[default]
+    ClassicPicasa,
+    /// Opt-in Darkroom Gallery modernized workspace.
+    DarkroomGallery,
 }
 
 /// The palette the user chose. The default is Classic Light, so an upgrade
@@ -139,6 +146,9 @@ pub struct PresentationSettings {
     pub caption_mode: Option<CaptionMode>,
     /// An unrecognised value reads as the default and keeps the rest of the file.
     #[serde(deserialize_with = "lenient")]
+    pub ui_style: UiStyle,
+    /// An unrecognised value reads as the default and keeps the rest of the file.
+    #[serde(deserialize_with = "lenient")]
     pub theme: ThemeChoice,
     /// An unrecognised value reads as the default and keeps the rest of the file.
     #[serde(deserialize_with = "lenient")]
@@ -154,6 +164,7 @@ impl Default for PresentationSettings {
             button_labels: false,
             filename_captions: false,
             caption_mode: None,
+            ui_style: UiStyle::default(),
             theme: ThemeChoice::default(),
             reduced_motion: MotionChoice::default(),
             color_management: true,
@@ -371,10 +382,21 @@ impl Default for SlideshowPrefs {
     }
 }
 
+/// Current schema version written to `settings.json`.
+pub const SETTINGS_SCHEMA_VERSION: u32 = 2;
+
+fn default_schema_version() -> u32 {
+    SETTINGS_SCHEMA_VERSION
+}
+
 /// The one settings file: performance, presentation and the last session.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Versioned settings schema; older files without this field migrate safely
+    /// via additive serde defaults.
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     pub performance: PerformanceSettings,
     pub presentation: PresentationSettings,
     /// A hand-edited or damaged session section reads as the defaults and
@@ -392,6 +414,20 @@ pub struct Settings {
     /// Folders the user ticked in setup. They are scanned and watched at launch.
     #[serde(default, deserialize_with = "lenient")]
     pub watched_folders: Vec<PathBuf>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            schema_version: SETTINGS_SCHEMA_VERSION,
+            performance: PerformanceSettings::default(),
+            presentation: PresentationSettings::default(),
+            session: SessionSettings::default(),
+            screenshot: crate::screenshot::ScreenshotSettings::default(),
+            setup_version: 0,
+            watched_folders: Vec::new(),
+        }
+    }
 }
 
 /// The setup version this build writes when setup is finished. Raise it to
@@ -517,14 +553,23 @@ impl Settings {
             std::fs::create_dir_all(parent)?;
         }
         let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, bytes)?;
-        #[cfg(target_os = "windows")]
-        if path.exists() {
-            std::fs::remove_file(path)?;
-        }
-        std::fs::rename(tmp, path)
+        write_atomic(path, &bytes)
     }
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("json.tmp");
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    if let Err(e) = fotella_platform::durable::atomic_replace(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// A typed settings-read failure. [`load`] converts every variant to defaults;
@@ -914,5 +959,48 @@ mod tests {
             resolve_backend(ComputeBackend::Auto).active,
             ComputeBackend::Cpu
         );
+    }
+
+    #[test]
+    fn ui_style_defaults_to_classic_picasa_and_round_trips_darkroom_gallery() {
+        let p = path("ui-style-roundtrip");
+        // Missing ui_style in an older settings file boots into ClassicPicasa.
+        std::fs::write(
+            &p,
+            r#"{"performance":{"backend":"auto","memory_budget_mb":512,"worker_threads":2},
+                "presentation":{"button_labels":false,"captions":false,"theme":"dark","reduced_motion":"auto"}}"#,
+        )
+        .unwrap();
+        let legacy = Settings::try_load(&p).unwrap();
+        assert_eq!(legacy.presentation.ui_style, UiStyle::ClassicPicasa);
+        assert_eq!(legacy.schema_version, SETTINGS_SCHEMA_VERSION);
+
+        // Saving DarkroomGallery persists schema_version and round-trips cleanly.
+        let mut modern = legacy.clone();
+        modern.presentation.ui_style = UiStyle::DarkroomGallery;
+        modern.save(&p).unwrap();
+        let raw = std::fs::read_to_string(&p).unwrap();
+        assert!(raw.contains("\"schema_version\""));
+        assert!(raw.contains("\"darkroom_gallery\""));
+        let loaded = Settings::try_load(&p).unwrap();
+        assert_eq!(loaded.presentation.ui_style, UiStyle::DarkroomGallery);
+        assert_eq!(loaded.schema_version, SETTINGS_SCHEMA_VERSION);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn unrecognised_ui_style_falls_back_to_classic_picasa() {
+        let p = path("ui-style-junk");
+        std::fs::write(
+            &p,
+            r#"{"performance":{"backend":"cpu","memory_budget_mb":512,"worker_threads":2},
+                "presentation":{"button_labels":true,"ui_style":"future_chrome","theme":"dark"}}"#,
+        )
+        .unwrap();
+        let loaded = Settings::try_load(&p).unwrap();
+        assert_eq!(loaded.presentation.ui_style, UiStyle::ClassicPicasa);
+        assert_eq!(loaded.presentation.theme, ThemeChoice::Dark);
+        assert!(loaded.presentation.button_labels);
+        let _ = std::fs::remove_file(&p);
     }
 }

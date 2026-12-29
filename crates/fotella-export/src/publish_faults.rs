@@ -164,7 +164,7 @@ impl Case<'_> {
         format!("{:?}/{:?}", self.route, self.format)
     }
 
-    fn run(&self, hooks: PublishHooks<'_>) -> Result<ColourRecord, ExportError> {
+    fn run(&self, hooks: PublishHooks<'static>) -> Result<ColourRecord, ExportError> {
         with_publish_faults(hooks, || {
             export(self.fx, self.route, self.format, &self.dest)
         })
@@ -248,7 +248,7 @@ fn fault_at<'a>(cp: Cp, fault: PublishFault) -> PublishHooks<'a> {
 fn row1_destination_race_at_the_rename() {
     on_every_path("row1", |c| {
         let dest = c.dest.clone();
-        let hooks = at(|cp, _| {
+        let hooks = at(move |cp, _| {
             if cp == Cp::BeforeRename {
                 std::fs::write(&dest, SENTINEL).unwrap();
             }
@@ -268,10 +268,11 @@ fn row1_destination_race_at_the_rename() {
 fn row2_destination_existing_before_the_call() {
     on_every_path("row2", |c| {
         std::fs::write(&c.dest, SENTINEL).unwrap();
-        let fired = Cell::new(0u32);
+        let fired = std::rc::Rc::new(Cell::new(0u32));
+        let fired_hook = std::rc::Rc::clone(&fired);
         let err = c
-            .run(at(|_, _| {
-                fired.set(fired.get() + 1);
+            .run(at(move |_, _| {
+                fired_hook.set(fired_hook.get() + 1);
                 None
             }))
             .unwrap_err();
@@ -309,12 +310,13 @@ fn row3_write_failure_on_the_first_write() {
 #[test]
 fn row3_write_failure_after_some_bytes_were_accepted() {
     on_every_path("row3b", |c| {
-        let calls = Cell::new(0u32);
+        let calls = std::rc::Rc::new(Cell::new(0u32));
+        let calls_hook = std::rc::Rc::clone(&calls);
         let hooks = PublishHooks {
-            write: Box::new(|_| {
-                calls.set(calls.get() + 1);
+            write: Box::new(move |_| {
+                calls_hook.set(calls_hook.get() + 1);
                 // The first call accepts 10 bytes at most, every later one fails.
-                if calls.get() == 1 {
+                if calls_hook.get() == 1 {
                     WriteFault::Short(10)
                 } else {
                     WriteFault::Fail(std::io::ErrorKind::Other)
@@ -711,12 +713,13 @@ fn row11_no_exclusive_rename() {}
 #[test]
 fn row12_sharing_violation_retries_then_succeeds_or_gives_up() {
     on_every_path("row12", |c| {
-        let calls = Cell::new(0u32);
+        let calls = std::rc::Rc::new(Cell::new(0u32));
+        let calls_hook = std::rc::Rc::clone(&calls);
         let hooks = PublishHooks {
-            at: Box::new(|cp, _| {
+            at: Box::new(move |cp, _| {
                 if cp == Cp::BeforeRename {
-                    calls.set(calls.get() + 1);
-                    if calls.get() <= 3 {
+                    calls_hook.set(calls_hook.get() + 1);
+                    if calls_hook.get() <= 3 {
                         return Some(PublishFault::RawOs(99));
                     }
                 }
@@ -740,11 +743,12 @@ fn row12_sharing_violation_retries_then_succeeds_or_gives_up() {
     });
 
     on_every_path("row12-exhausted", |c| {
-        let calls = Cell::new(0u32);
+        let calls = std::rc::Rc::new(Cell::new(0u32));
+        let calls_hook = std::rc::Rc::clone(&calls);
         let hooks = PublishHooks {
-            at: Box::new(|cp, _| {
+            at: Box::new(move |cp, _| {
                 if cp == Cp::BeforeRename {
-                    calls.set(calls.get() + 1);
+                    calls_hook.set(calls_hook.get() + 1);
                     return Some(PublishFault::RawOs(99));
                 }
                 None
@@ -901,14 +905,16 @@ fn row13_kill_and_restart_at_each_checkpoint() {
 #[test]
 fn row14_a_live_stage_is_spared() {
     on_every_path("row14", |c| {
-        let observed: RefCell<Vec<(bool, SweepReport, SweepReport)>> = RefCell::new(Vec::new());
+        let observed =
+            std::rc::Rc::new(RefCell::new(Vec::<(bool, SweepReport, SweepReport)>::new()));
+        let observed_hook = std::rc::Rc::clone(&observed);
         let dir = c.dir.to_path_buf();
-        let hooks = at(|cp, stage| {
+        let hooks = at(move |cp, stage| {
             if cp == Cp::Written {
                 let same_thread = sweep_output_stages(&dir);
                 let other_thread =
                     std::thread::scope(|s| s.spawn(|| sweep_output_stages(&dir)).join().unwrap());
-                observed
+                observed_hook
                     .borrow_mut()
                     .push((stage.exists(), same_thread, other_thread));
             }
@@ -918,7 +924,7 @@ fn row14_a_live_stage_is_spared() {
             .run(hooks)
             .unwrap_or_else(|e| panic!("{}: {e:?}", c.label()));
         assert_eq!(record.durability, Durability::Confirmed);
-        let observed = observed.into_inner();
+        let observed = observed.borrow();
         assert_eq!(
             observed.len(),
             1,
@@ -1027,9 +1033,10 @@ fn p6g_validation_read_cost() {
         for run in 1..=3 {
             let tmp = TempDir::new();
             let dest = tmp.0.join(format!("big.{}", ext(format)));
-            let stamps: RefCell<Vec<(Cp, Instant)>> = RefCell::new(Vec::new());
-            let hooks = at(|cp, _| {
-                stamps.borrow_mut().push((cp, Instant::now()));
+            let stamps = std::rc::Rc::new(RefCell::new(Vec::<(Cp, Instant)>::new()));
+            let stamps_hook = std::rc::Rc::clone(&stamps);
+            let hooks = at(move |cp, _| {
+                stamps_hook.borrow_mut().push((cp, Instant::now()));
                 None
             });
             let record = with_publish_faults(hooks, || {
@@ -1045,7 +1052,7 @@ fn p6g_validation_read_cost() {
             .unwrap();
             let end = Instant::now();
             assert_eq!(record.durability, Durability::Confirmed);
-            let s = stamps.into_inner();
+            let s = stamps.borrow();
             let t = |cp: Cp| s.iter().find(|(c, _)| *c == cp).unwrap().1;
             let len = std::fs::metadata(&dest).unwrap().len();
             println!(

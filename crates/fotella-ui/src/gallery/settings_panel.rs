@@ -1,29 +1,21 @@
-//! The settings panel: the presentation, library, screenshots/output, and
-//! advanced settings, in one place, opened from Settings... or Cmd/Ctrl+comma.
-//!
-//! The panel says what each setting really does. The decode threads and the
-//! memory budget apply at once, and the panel shows what is running and what
-//! the cache holds so that can be checked. The budget caps the thumbnail
-//! cache only, not the whole program, and the panel says that too. The GPU
-//! choice is drawn disabled as "GPU (not available in this build)" with the
-//! reason, and a GPU value kept from an older settings file reads as Using
-//! CPU. The Backends section lists every node of the last preview and the
-//! last export, as the executors recorded them, each on the CPU. The Display section reports the display path:
-//! managed or the sRGB fallback with its reason, the transform that runs,
-//! and the surface the window declares.
+//! The settings panel: searchable two-column settings with live Appearance
+//! style switching (`Classic Picasa` default + opt-in `Darkroom Gallery`),
+//! capsule toggles, per-card `"Reset to defaults"`, and full `Tab` / `Shift+Tab`
+//! keyboard navigation with `2px` focus rings.
 
 use iced::widget::{
-    button, checkbox, column, container, mouse_area, opaque, row, scrollable, space, text, text_input,
+    button, column, container, mouse_area, opaque, row, scrollable, space, text, text_input,
 };
 use iced::{Alignment, Color, Element, Length};
 
 use fotella_core::{
-    ComputeBackend, MotionChoice, ThemeChoice, GPU_CHOICE_FACE, GPU_NOT_IN_BUILD_REASON,
+    ComputeBackend, MotionChoice, ThemeChoice, UiStyle, GPU_CHOICE_FACE, GPU_NOT_IN_BUILD_REASON,
 };
 
 use super::commands::COMMAND_KEY;
 use super::{
-    budget_step, Gallery, Message, PanelRow, SettingsTab, BUDGET_MAX, BUDGET_MIN, WORKERS_MAX,
+    budget_step, Gallery, Message, PanelRow, SettingsCard, SettingsTab, BUDGET_MAX, BUDGET_MIN,
+    WORKERS_MAX,
 };
 use crate::edit::PerfSet;
 use crate::screenshot::{display_hotkey, ScreenshotMsg, MAC_ONLY};
@@ -31,7 +23,7 @@ use crate::theme;
 use crate::update::UpdateMsg;
 
 impl Gallery {
-    pub(super) fn settings_panel(&self, focus: PanelRow) -> Element<'_, Message> {
+    pub(super) fn settings_panel<'a>(&'a self, focus: PanelRow) -> Element<'a, Message> {
         let m = self.m();
         let small = |s: String| text(s).size(m.text.small).color(theme::tokens().hist_text);
         let heading = |s: &'static str| text(s).size(m.text.header).color(theme::tokens().title);
@@ -40,10 +32,30 @@ impl Gallery {
             container(space().width(Length::Fill).height(m.hairline))
                 .style(theme::fill(theme::tokens().rule))
         };
+        let card_header = |title: &'static str, reset_card: Option<SettingsCard>| {
+            let mut h =
+                row![heading(title), space().width(Length::Fill)].align_y(Alignment::Center);
+            if let Some(c) = reset_card {
+                h = h.push(
+                    button(text("Reset to defaults").size(m.text.small))
+                        .padding([m.pad * 0.25, m.pad])
+                        .style(theme::raised)
+                        .on_press(Message::ResetSettingsCard(c)),
+                );
+            }
+            h
+        };
+        let card_box = |inner: iced::widget::Column<'a, Message>| {
+            container(inner.spacing(m.pad * 0.75))
+                .width(Length::Fill)
+                .padding(m.pad * 1.5)
+                .style(theme::card)
+        };
 
-        // One row: its name, its control, and a line on what it does, framed
-        // in the selection blue while the keyboard is on it.
-        let framed = |r: PanelRow, body: Element<'static, Message>| -> Element<'static, Message> {
+        let inner_r = theme::inner_radius(theme::popup_radius(), m.pad);
+
+        // One row: framed in a 2px selection focus ring when keyboard focus is on it.
+        let framed = |r: PanelRow, body: Element<'a, Message>| -> Element<'a, Message> {
             let on = focus == r;
             mouse_area(
                 container(body)
@@ -57,7 +69,7 @@ impl Gallery {
                                 Color::TRANSPARENT
                             },
                             width: if on { 2.0 } else { 0.0 },
-                            radius: 2.0.into(),
+                            radius: inner_r.into(),
                         },
                         ..container::Style::default()
                     }),
@@ -65,14 +77,18 @@ impl Gallery {
             .on_press(Message::PanelFocus(r))
             .into()
         };
-        let name_w = m.side_w * 0.5;
+        let name_w = (m.side_w * 0.5).min(180.0);
         let label = move |s: &'static str| text(s).size(m.text.body).width(name_w);
-        let toggle = |on: bool, msg: Message| {
-            button(text(if on { "On" } else { "Off" }).size(m.text.body))
-                .padding([m.pad * 0.25, m.pad])
-                .style(if on { theme::tool_on } else { theme::raised })
+
+        // Capsule toggle switch replacing plain On/Off buttons and stock checkboxes.
+        let capsule = |on: bool, focused: bool, msg: Message| {
+            let face = if on { "On  \u{25cf}" } else { "\u{25cb}  Off" };
+            button(text(face).size(m.text.small).wrapping(text::Wrapping::None))
+                .padding([m.pad * 0.35, m.pad * 1.25])
+                .style(theme::capsule_toggle(on, focused))
                 .on_press(msg)
         };
+
         let stepper =
             |value: String, down: Option<Message>, up: Option<Message>, reset: Option<Message>| {
                 row![
@@ -97,11 +113,57 @@ impl Gallery {
                 .align_y(Alignment::Center)
             };
 
+        let style_btn = |face: &'static str, style: UiStyle| {
+            let chosen = self.prefs.ui_style == style;
+            button(
+                container(text(face).size(m.text.small).wrapping(text::Wrapping::None))
+                    .center_x(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([m.pad * 0.5, m.pad])
+            .style(theme::segmented(
+                chosen,
+                focus == PanelRow::UiStyle && chosen,
+            ))
+            .on_press(Message::UiStyle(style))
+        };
+        let ui_style = framed(
+            PanelRow::UiStyle,
+            column![
+                row![
+                    label("Appearance style"),
+                    container(
+                        row![
+                            style_btn("Classic Picasa (Default)", UiStyle::ClassicPicasa),
+                            style_btn("Darkroom Gallery", UiStyle::DarkroomGallery),
+                        ]
+                        .spacing(m.pad * 0.5)
+                    )
+                    .width(Length::Fill)
+                    .padding(m.pad * 0.4)
+                    .style(theme::card),
+                ]
+                .spacing(m.pad * 0.5)
+                .align_y(Alignment::Center),
+                small(
+                    "Switches live without restart. Works with all color palettes, theme.toml, \
+                     Reduce Motion, and Reduce Transparency."
+                        .into()
+                ),
+            ]
+            .spacing(m.pad * 0.5)
+            .into(),
+        );
+
         let labels = framed(
             PanelRow::Labels,
             row![
                 label("Show button labels"),
-                toggle(self.prefs.labels, Message::Labels(!self.prefs.labels))
+                capsule(
+                    self.prefs.labels,
+                    focus == PanelRow::Labels,
+                    Message::Labels(!self.prefs.labels),
+                )
             ]
             .align_y(Alignment::Center)
             .into(),
@@ -110,30 +172,37 @@ impl Gallery {
             PanelRow::Captions,
             row![
                 label("Show file names under thumbnails"),
-                toggle(
+                capsule(
                     self.prefs.caption_mode == fotella_core::CaptionMode::Filename,
+                    focus == PanelRow::Captions,
                     Message::Captions(
                         self.prefs.caption_mode != fotella_core::CaptionMode::Filename
-                    )
+                    ),
                 )
             ]
             .align_y(Alignment::Center)
             .into(),
         );
 
-        // A choice among named values, shown like the backend row's buttons.
-        let pick = |face: &'static str, chosen: bool, msg: Message| {
+        let pick = |face: &'static str, chosen: bool, focused: bool, msg: Message| {
             button(text(face).size(m.text.small))
                 .padding([m.pad * 0.25, m.pad])
-                .style(if chosen {
-                    theme::tool_on
-                } else {
-                    theme::raised
+                .style(move |t, s| {
+                    if chosen {
+                        theme::tool_on_focused(focused)(t, s)
+                    } else {
+                        theme::raised_focused(false)(t, s)
+                    }
                 })
                 .on_press(msg)
         };
         let theme_pick = |face: &'static str, c: ThemeChoice| {
-            pick(face, self.prefs.theme == c, Message::ThemeChoice(c))
+            pick(
+                face,
+                self.prefs.theme == c,
+                focus == PanelRow::Theme && self.prefs.theme == c,
+                Message::ThemeChoice(c),
+            )
         };
         let palette = framed(
             PanelRow::Theme,
@@ -160,6 +229,7 @@ impl Gallery {
             pick(
                 face,
                 self.prefs.reduced_motion == c,
+                focus == PanelRow::Motion && self.prefs.reduced_motion == c,
                 Message::MotionChoice(c),
             )
         };
@@ -174,15 +244,14 @@ impl Gallery {
                 ]
                 .spacing(m.pad * 0.5)
                 .align_y(Alignment::Center),
-                small("Slideshow transitions switch photos instantly instead of fading.".into()),
+                small(
+                    "Slideshow and micro-transitions switch instantly instead of animating.".into()
+                ),
             ]
             .spacing(m.pad * 0.5)
             .into(),
         );
 
-        // The backend: Automatic and CPU are real choices. GPU is drawn
-        // disabled with the reason, since this build has no GPU path. A GPU
-        // value kept from an older settings file reads as Using CPU.
         let sel = self.perf.backend_selection();
         let choice = |b: ComputeBackend, face: String| {
             let chosen = self.perf.backend == b;
@@ -193,10 +262,12 @@ impl Gallery {
                 theme::tokens().ink
             }))
             .padding([m.pad * 0.25, m.pad])
-            .style(if chosen {
-                theme::tool_on
-            } else {
-                theme::raised
+            .style(move |t, s| {
+                if chosen {
+                    theme::tool_on_focused(focus == PanelRow::Backend)(t, s)
+                } else {
+                    theme::raised_focused(false)(t, s)
+                }
             });
             if gpu {
                 face
@@ -256,15 +327,18 @@ impl Gallery {
                     label("Memory budget"),
                     stepper(
                         format!("{mb} MiB"),
-                        (mb > BUDGET_MIN).then(|| Message::Perf(PerfSet::Budget(Some(budget_step(mb, false))))),
-                        (mb < BUDGET_MAX).then(|| Message::Perf(PerfSet::Budget(Some(budget_step(mb, true))))),
-                        (mb != self.perf_default.memory_budget_mb).then_some(Message::Perf(PerfSet::Budget(None))),
+                        (mb > BUDGET_MIN)
+                            .then(|| Message::Perf(PerfSet::Budget(Some(budget_step(mb, false))))),
+                        (mb < BUDGET_MAX)
+                            .then(|| Message::Perf(PerfSet::Budget(Some(budget_step(mb, true))))),
+                        (mb != self.perf_default.memory_budget_mb)
+                            .then_some(Message::Perf(PerfSet::Budget(None))),
                     ),
                 ]
                 .align_y(Alignment::Center),
                 small(format!(
-                    "Default {} MiB: an eighth of this machine's memory, kept within 256 to 4096 MiB. This is the one resident-pixel ceiling for decode, render, caches and queues. \
-                     Thumbnails receive a {} MiB share. Applies at once: lowering it evicts the least recently used thumbnails first.",
+                    "Default {} MiB: an eighth of this machine's memory, kept within 256 to 4096 MiB. \
+                     Thumbnails receive a {} MiB share. Applies at once.",
                     self.perf_default.memory_budget_mb,
                     mb / fotella_core::THUMBNAIL_SHARE_DIVISOR
                 )),
@@ -290,13 +364,13 @@ impl Gallery {
                         n.to_string(),
                         (n > 1).then(|| Message::Perf(PerfSet::Workers(Some(n - 1)))),
                         (n < WORKERS_MAX).then(|| Message::Perf(PerfSet::Workers(Some(n + 1)))),
-                        (n != self.perf_default.worker_threads).then_some(Message::Perf(PerfSet::Workers(None))),
+                        (n != self.perf_default.worker_threads)
+                            .then_some(Message::Perf(PerfSet::Workers(None))),
                     ),
                 ]
                 .align_y(Alignment::Center),
                 small(format!(
-                    "Default {}, one per core where the core count can be read. Threads that decode thumbnails; the Edit screen's preview renders \
-                     on its own thread. Applies at once. {running}",
+                    "Default {}, one per core where the core count can be read. Applies at once. {running}",
                     self.perf_default.worker_threads
                 )),
             ]
@@ -304,19 +378,21 @@ impl Gallery {
             .into(),
         );
 
-        // E-mail: the long edge File > E-mail shrinks the copies to.
         let size_pick = |size: u32| {
             let face: String = if size == 0 {
                 "Original".into()
             } else {
                 size.to_string()
             };
+            let selected = self.email_prefs.size == size;
             button(text(face).size(m.text.small))
                 .padding([m.pad * 0.25, m.pad])
-                .style(if self.email_prefs.size == size {
-                    theme::tool_on
-                } else {
-                    theme::raised
+                .style(move |t, s| {
+                    if selected {
+                        theme::tool_on_focused(focus == PanelRow::EmailSize)(t, s)
+                    } else {
+                        theme::raised_focused(false)(t, s)
+                    }
                 })
                 .on_press(Message::EmailSize(size))
         };
@@ -332,8 +408,7 @@ impl Gallery {
                 sizes,
                 small(
                     "The long edge, in pixels, of the copies File > E-mail attaches (default 480). \
-                     Photos already smaller are not enlarged, and your originals are never changed. \
-                     Fotella opens your system mail client; Google Mail is not supported yet."
+                     Originals are never changed."
                         .into()
                 ),
             ]
@@ -346,16 +421,15 @@ impl Gallery {
             column![
                 row![
                     label("Slideshow loop"),
-                    toggle(
+                    capsule(
                         self.slideshow_prefs.loop_show,
-                        Message::SlideshowLoop(!self.slideshow_prefs.loop_show)
+                        focus == PanelRow::SlideshowLoop,
+                        Message::SlideshowLoop(!self.slideshow_prefs.loop_show),
                     )
                 ]
                 .align_y(Alignment::Center),
                 small(
-                    "On (the default): the slideshow goes from the last photo back to the first. \
-                     Off: it ends after the last photo. Press L during a show to change it. \
-                     Slideshow music is not built."
+                    "On (default): wraps from the last photo back to the first. Press L during a show to toggle."
                         .into()
                 ),
             ]
@@ -368,15 +442,15 @@ impl Gallery {
             column![
                 row![
                     label("Detect duplicates while importing"),
-                    toggle(
+                    capsule(
                         self.import_prefs.detect_duplicates,
-                        Message::DetectDuplicates(!self.import_prefs.detect_duplicates)
+                        focus == PanelRow::DetectDuplicates,
+                        Message::DetectDuplicates(!self.import_prefs.detect_duplicates),
                     )
                 ]
                 .align_y(Alignment::Center),
                 small(
-                    "On (the default): a photo whose bytes are already in the library is not copied again. \
-                     Off: it is copied under a free name."
+                    "On (default): a photo whose bytes are already in the library is not copied again."
                         .into()
                 ),
             ]
@@ -384,40 +458,39 @@ impl Gallery {
             .into(),
         );
 
-        // File Types: one toggle per optional type. JPEG has none. Off keeps the
-        // files on disk and takes them out of the library on the next scan.
-        let mut file_types = column![small(
+        let mut file_types_list = column![small(
             "JPEG is always included. A type switched off is left out of the library; \
-             the files stay on disk and come back when it is switched on."
+             files stay on disk and return when switched back on."
                 .into()
         )]
         .spacing(m.pad * 0.25);
         for kind in fotella_core::FileKind::ALL {
             let on = self.file_types.get(kind);
-            file_types = file_types.push(framed(
+            file_types_list = file_types_list.push(framed(
                 PanelRow::FileType(kind),
                 row![
                     label(kind.label()),
-                    toggle(on, Message::FileType(kind, !on))
+                    capsule(
+                        on,
+                        focus == PanelRow::FileType(kind),
+                        Message::FileType(kind, !on),
+                    )
                 ]
                 .align_y(Alignment::Center)
                 .into(),
             ));
         }
 
-        // Watched Folders: the library's roots, read from the same snapshot as
-        // the Folder Manager and changed by the same messages, so an edit here
-        // reaches the roots file and the index exactly as it does there.
-        let mut watched = column![small(
+        let mut watched_inner = column![small(
             "The folders in the library, kept in the library's roots file. \
-             Adding or removing one here is the same as in the Folder Manager."
+             Adding or removing one here matches the Folder Manager."
                 .into()
         )]
         .spacing(m.pad * 0.25);
         match &self.library_snapshot {
-            None => watched = watched.push(small("No library is open.".into())),
+            None => watched_inner = watched_inner.push(small("No library is open.".into())),
             Some(snapshot) if snapshot.roots.is_empty() => {
-                watched = watched.push(small("No folders are in this library.".into()))
+                watched_inner = watched_inner.push(small("No folders are in this library.".into()))
             }
             Some(snapshot) => {
                 for root in &snapshot.roots {
@@ -430,7 +503,6 @@ impl Gallery {
                     .width(Length::Fill)]
                     .spacing(m.pad)
                     .align_y(Alignment::Center);
-                    // A library that could not be read has no row to act on.
                     if !root.id.is_empty() {
                         line = line.push(
                             button(text("Remove").size(m.text.small))
@@ -439,14 +511,14 @@ impl Gallery {
                                 .on_press(Message::LibraryRemoveRoot(root.id.clone())),
                         );
                     }
-                    watched = watched.push(line);
+                    watched_inner = watched_inner.push(line);
                 }
             }
         }
-        watched = watched.push(
+        watched_inner = watched_inner.push(
             button(text("Add Folder...").size(m.text.body))
                 .padding([m.pad * 0.25, m.pad])
-                .style(theme::raised)
+                .style(theme::raised_focused(focus == PanelRow::WatchedFolders))
                 .on_press_maybe(
                     self.config
                         .library
@@ -454,37 +526,32 @@ impl Gallery {
                         .map(|_| Message::LibraryAddFolder),
                 ),
         );
+        let watched = framed(PanelRow::WatchedFolders, watched_inner.into());
 
-        // The display path names the transform that actually runs and, on a
-        // fallback, why: one row each, as the backend report requires.
         let display_rows = self.display_rows();
         let mut display = column![].spacing(m.pad * 0.25);
-        for row in display_rows {
-            let warn = row.contains("fallback")
-                || row.contains("refused")
-                || row.contains("unreadable")
-                || row.contains("unmanaged");
-            display = display.push(text(row).size(m.text.small).color(if warn {
+        for row_text in display_rows {
+            let warn = row_text.contains("fallback")
+                || row_text.contains("refused")
+                || row_text.contains("unreadable")
+                || row_text.contains("unmanaged");
+            display = display.push(text(row_text).size(m.text.small).color(if warn {
                 theme::tokens().warn
             } else {
                 theme::tokens().hist_text
             }));
         }
 
-        // One row per node the last preview and export ran, from the
-        // executors' own records; a row that fell back carries its reason.
         let mut backends = column![].spacing(m.pad * 0.25);
-        for row in self.backend_rows() {
-            let warn = row.contains("(fallback:");
-            backends = backends.push(text(row).size(m.text.small).color(if warn {
+        for row_text in self.backend_rows() {
+            let warn = row_text.contains("(fallback:");
+            backends = backends.push(text(row_text).size(m.text.small).color(if warn {
                 theme::tokens().warn
             } else {
                 theme::tokens().hist_text
             }));
         }
 
-        // Quarantined index files past retention: listed here, removed only
-        // by the button on their row. An empty list is a normal state.
         let mut quarantine = column![].spacing(m.pad * 0.25);
         if self.quarantine.is_empty() {
             quarantine = quarantine.push(small("No old quarantined index files.".into()));
@@ -515,21 +582,21 @@ impl Gallery {
                     },
                 ));
         }
-        // Screenshots: mouse-only rows, so the keyboard rows above are
-        // unchanged. Off macOS the section says why it does nothing.
-        let mut screenshots = column![].spacing(m.pad);
+
+        let mut screenshots_inner = column![].spacing(m.pad);
         if !crate::screenshot::SUPPORTED {
-            screenshots = screenshots.push(small(MAC_ONLY.into()));
+            screenshots_inner = screenshots_inner.push(small(MAC_ONLY.into()));
         } else {
             let shots = &self.shots;
             let saved = &shots.settings;
             let apply = ScreenshotMsg::ApplyHotkey;
-            screenshots = screenshots
+            screenshots_inner = screenshots_inner
                 .push(
                     row![
                         label("Screenshot hotkey"),
-                        toggle(
+                        capsule(
                             saved.hotkey_enabled,
+                            focus == PanelRow::Screenshots,
                             Message::Screenshot(ScreenshotMsg::Enabled(!saved.hotkey_enabled)),
                         ),
                     ]
@@ -576,12 +643,12 @@ impl Gallery {
                     .align_y(Alignment::Center),
                 );
             let (line, bad) = shots.hotkey_status();
-            screenshots = screenshots.push(if bad {
+            screenshots_inner = screenshots_inner.push(if bad {
                 text(line).size(m.text.small).color(theme::tokens().warn)
             } else {
                 small(line)
             });
-            screenshots = screenshots.push(
+            screenshots_inner = screenshots_inner.push(
                 row![
                     label("Save screenshots to"),
                     text(match &saved.folder {
@@ -599,62 +666,69 @@ impl Gallery {
                 .align_y(Alignment::Center),
             );
             if !shots.notice.is_empty() {
-                screenshots = screenshots.push(small(shots.notice.clone()));
+                screenshots_inner = screenshots_inner.push(small(shots.notice.clone()));
             }
         }
+        let screenshots = framed(PanelRow::Screenshots, screenshots_inner.into());
+
+        let setup_row = framed(
+            PanelRow::Setup,
+            row![
+                text("Theme, screenshots and watched folders.")
+                    .size(m.text.small)
+                    .color(theme::tokens().hist_text)
+                    .width(Length::Fill),
+                button(text("Run Setup Again...").size(m.text.body))
+                    .padding([m.pad * 0.25, m.pad])
+                    .style(theme::raised_focused(focus == PanelRow::Setup))
+                    .on_press(Message::OpenSetupWizard),
+            ]
+            .spacing(m.pad * 0.5)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+
+        let updates_row = framed(
+            PanelRow::Updates,
+            row![
+                label("Check for updates on launch"),
+                capsule(
+                    self.updates.state.auto_check,
+                    focus == PanelRow::Updates,
+                    Message::Update(UpdateMsg::AutoCheck(!self.updates.state.auto_check)),
+                ),
+                space().width(Length::Fill),
+                button(text("Check for Updates...").size(m.text.body))
+                    .padding([m.pad * 0.25, m.pad])
+                    .style(theme::raised)
+                    .on_press(Message::Update(UpdateMsg::Check { manual: true })),
+            ]
+            .spacing(m.pad * 0.5)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+
         let saved_to = |what: &str, p: Option<&std::path::PathBuf>| match p {
             Some(p) => format!("{what} are saved to {}.", p.display()),
             None => format!("{what} are kept for this session only."),
         };
-
-        let header = row![
-            text("Settings").size(m.text.title + 2.0),
-            space().width(Length::Fill),
-            button(text("Close").size(m.text.body))
-                .style(theme::raised)
-                .padding([m.pad * 0.5, m.pad * 2.0])
-                .on_press(Message::Panel(false)),
-        ]
-        .align_y(Alignment::Center);
-
-        let rail_w = (m.side_w * 0.72).max(168.0);
-        let mut rail = column![].spacing(m.hairline);
-        for tab in SettingsTab::ALL {
-            let active = self.settings_tab == tab;
-            rail = rail.push(
-                button(
-                    text(tab.label())
-                        .size(m.text.body)
-                        .wrapping(text::Wrapping::None)
-                        .color(if active {
-                            theme::tokens().ink
-                        } else {
-                            theme::tokens().rail_text
-                        }),
-                )
-                .width(Length::Fill)
-                .padding([m.pad * 1.25, m.gutter])
-                .style(theme::rail_row(active))
-                .on_press(Message::SettingsTab(tab)),
-            );
-        }
 
         let diag_arrow = if self.diagnostics_open {
             "\u{25be}"
         } else {
             "\u{25b8}"
         };
-        let mut diagnostics = column![button(
+        let mut diagnostics_inner = column![button(
             text(format!("{diag_arrow} Diagnostics"))
                 .size(m.text.header)
                 .color(theme::tokens().title),
         )
-        .padding([m.pad * 0.25, 0.0])
-        .style(theme::tool)
+        .padding([m.pad * 0.25, m.pad * 0.5])
+        .style(theme::tool_focused(focus == PanelRow::Diagnostics))
         .on_press(Message::ToggleDiagnostics)]
         .spacing(m.pad * 0.5);
         if self.diagnostics_open {
-            diagnostics = diagnostics
+            diagnostics_inner = diagnostics_inner
                 .push(small(saved_to(
                     "Performance settings",
                     self.config.performance.path.as_ref(),
@@ -668,99 +742,226 @@ impl Gallery {
                     display_hotkey(&self.shots.settings.hotkey)
                 )));
         }
+        let diagnostics = framed(PanelRow::Diagnostics, diagnostics_inner.into());
 
-        let mut tab_body = match self.settings_tab {
-            SettingsTab::General => column![
-                heading("Appearance"),
-                labels,
-                captions,
-                palette,
-                reduced_motion,
-            ],
-            SettingsTab::Library => column![
-                heading("Import"),
-                detect_duplicates,
-                heading("Watched Folders"),
-                watched,
-                heading("File Types"),
-                file_types,
-            ],
-            SettingsTab::ScreenshotsOutput => column![
-                heading("Screenshots"),
-                screenshots,
-                heading("Slideshow"),
-                slideshow_loop,
-                heading("E-mail"),
-                email_size,
-            ],
-            SettingsTab::Advanced => column![
-                heading("Performance"),
-                backend,
-                budget,
-                workers,
-                heading("Setup"),
-                row![
-                    text("Theme, screenshots and watched folders.")
-                        .size(m.text.small)
-                        .width(Length::Fill),
-                    button(text("Run Setup Again...").size(m.text.body))
-                        .padding([m.pad * 0.25, m.pad])
-                        .style(theme::raised)
-                        .on_press(Message::OpenSetupWizard),
-                ]
-                .spacing(m.pad * 0.5)
-                .align_y(Alignment::Center),
-                heading("Updates"),
-                row![
-                    checkbox(self.updates.state.auto_check)
-                        .label("Check for updates on launch")
-                        .on_toggle(|on| Message::Update(UpdateMsg::AutoCheck(on)))
-                        .size(m.text.body)
-                        .text_size(m.text.body)
-                        .width(Length::Fill),
-                    button(text("Check for Updates...").size(m.text.body))
-                        .padding([m.pad * 0.25, m.pad])
-                        .style(theme::raised)
-                        .on_press(Message::Update(UpdateMsg::Check { manual: true })),
-                ]
-                .spacing(m.pad * 0.5)
-                .align_y(Alignment::Center),
-                heading("Old index files"),
-                small(
-                    "Damaged library indexes are set aside and kept. Those older than 30 days are listed here. \
-                     Fotella removes one only when you press Remove."
-                        .into()
-                ),
-                quarantine,
-                heading("Backends"),
-                backends,
-                heading("Display"),
-                display,
-                diagnostics,
-            ],
+        // Header + top search filter box.
+        let mut search_bar = row![text_input("Search settings...", &self.settings_search)
+            .size(m.text.body)
+            .padding([m.pad * 0.4, m.pad])
+            .width(Length::Fill)
+            .on_input(Message::SettingsSearch)]
+        .spacing(m.pad * 0.5)
+        .align_y(Alignment::Center);
+        if !self.settings_search.is_empty() {
+            search_bar = search_bar.push(
+                button(text("\u{00d7}").size(m.text.body))
+                    .padding([m.pad * 0.25, m.pad * 0.75])
+                    .style(theme::raised)
+                    .on_press(Message::SettingsSearch(String::new())),
+            );
         }
-        .spacing(m.pad);
 
-        // The last change's outcome. A backend change is already spelled out
-        // under the backend row, so it is not said twice.
-        if self.settings_tab == SettingsTab::Advanced
+        let header = row![
+            text("Settings").size(m.text.title + 2.0),
+            space().width(m.gutter),
+            container(search_bar).width(Length::FillPortion(3)),
+            space().width(m.gutter),
+            button(text("Close").size(m.text.body))
+                .style(theme::raised_focused(focus == PanelRow::Close))
+                .padding([m.pad * 0.5, m.pad * 2.0])
+                .on_press(Message::Panel(false)),
+        ]
+        .align_y(Alignment::Center);
+
+        let rail_w = (m.side_w * 0.72).clamp(150.0, 210.0);
+        let mut rail = column![].spacing(m.hairline * 2.0);
+        for tab in SettingsTab::ALL {
+            let active = self.settings_tab == tab && self.settings_search.trim().is_empty();
+            rail = rail.push(
+                button(
+                    text(tab.label())
+                        .size(m.text.body)
+                        .wrapping(text::Wrapping::None)
+                        .color(if active {
+                            theme::tokens().rail_selected_text
+                        } else {
+                            theme::tokens().rail_text
+                        }),
+                )
+                .width(Length::Fill)
+                .padding([m.pad * 1.1, m.gutter])
+                .style(theme::rail_row_focused(active, false))
+                .on_press(Message::SettingsTab(tab)),
+            );
+        }
+
+        let query = self.settings_search.trim().to_ascii_lowercase();
+        let mut tab_body = if !query.is_empty() {
+            let mut results = column![small(format!(
+                "Filtering all settings for \"{}\"",
+                self.settings_search.trim()
+            ))]
+            .spacing(m.pad * 0.75);
+            let mut hits = 0usize;
+            let matches = |r: PanelRow| r.search_text().to_ascii_lowercase().contains(&query);
+            if matches(PanelRow::UiStyle) {
+                results = results.push(ui_style);
+                hits += 1;
+            }
+            if matches(PanelRow::Labels) {
+                results = results.push(labels);
+                hits += 1;
+            }
+            if matches(PanelRow::Captions) {
+                results = results.push(captions);
+                hits += 1;
+            }
+            if matches(PanelRow::Theme) {
+                results = results.push(palette);
+                hits += 1;
+            }
+            if matches(PanelRow::Motion) {
+                results = results.push(reduced_motion);
+                hits += 1;
+            }
+            if matches(PanelRow::DetectDuplicates) {
+                results = results.push(detect_duplicates);
+                hits += 1;
+            }
+            if matches(PanelRow::WatchedFolders) {
+                results = results.push(watched);
+                hits += 1;
+            }
+            if fotella_core::FileKind::ALL
+                .iter()
+                .any(|&k| matches(PanelRow::FileType(k)))
+                || "file types".contains(&query)
+            {
+                results = results.push(card_box(column![
+                    card_header("File Types", Some(SettingsCard::FileTypes)),
+                    file_types_list,
+                ]));
+                hits += 1;
+            }
+            if matches(PanelRow::Screenshots) {
+                results = results.push(screenshots);
+                hits += 1;
+            }
+            if matches(PanelRow::SlideshowLoop) {
+                results = results.push(slideshow_loop);
+                hits += 1;
+            }
+            if matches(PanelRow::EmailSize) {
+                results = results.push(email_size);
+                hits += 1;
+            }
+            if matches(PanelRow::Backend) {
+                results = results.push(backend);
+                hits += 1;
+            }
+            if matches(PanelRow::Budget) {
+                results = results.push(budget);
+                hits += 1;
+            }
+            if matches(PanelRow::Workers) {
+                results = results.push(workers);
+                hits += 1;
+            }
+            if matches(PanelRow::Setup) {
+                results = results.push(setup_row);
+                hits += 1;
+            }
+            if matches(PanelRow::Updates) {
+                results = results.push(updates_row);
+                hits += 1;
+            }
+            if matches(PanelRow::Diagnostics) {
+                results = results.push(diagnostics);
+                hits += 1;
+            }
+            if hits == 0 {
+                results = results.push(
+                    container(small(format!(
+                        "No settings match \"{}\". Clear the search to see every section.",
+                        self.settings_search.trim()
+                    )))
+                    .padding(m.gutter),
+                );
+            }
+            results
+        } else {
+            match self.settings_tab {
+                SettingsTab::General => column![card_box(column![
+                    card_header("Appearance", Some(SettingsCard::Appearance)),
+                    ui_style,
+                    labels,
+                    captions,
+                    palette,
+                    reduced_motion,
+                ])],
+                SettingsTab::Library => column![
+                    card_box(column![
+                        card_header("Import", Some(SettingsCard::Import)),
+                        detect_duplicates,
+                    ]),
+                    card_box(column![heading("Watched Folders"), watched]),
+                    card_box(column![
+                        card_header("File Types", Some(SettingsCard::FileTypes)),
+                        file_types_list,
+                    ]),
+                ],
+                SettingsTab::ScreenshotsOutput => column![
+                    card_box(column![heading("Screenshots"), screenshots]),
+                    card_box(column![
+                        card_header("Slideshow & E-mail", Some(SettingsCard::Output)),
+                        slideshow_loop,
+                        email_size,
+                    ]),
+                ],
+                SettingsTab::Advanced => column![
+                    card_box(column![
+                        card_header("Performance", Some(SettingsCard::Performance)),
+                        backend,
+                        budget,
+                        workers,
+                    ]),
+                    card_box(column![heading("Setup"), setup_row]),
+                    card_box(column![heading("Updates"), updates_row]),
+                    card_box(column![
+                        heading("Old index files"),
+                        small(
+                            "Damaged library indexes older than 30 days are listed here. \
+                             Fotella removes one only when you press Remove."
+                                .into()
+                        ),
+                        quarantine,
+                    ]),
+                    card_box(column![heading("Backends"), backends]),
+                    card_box(column![heading("Display"), display]),
+                    card_box(column![diagnostics]),
+                ],
+            }
+            .spacing(m.pad)
+        };
+
+        if (self.settings_tab == SettingsTab::Advanced || !query.is_empty())
             && !self.perf_note.is_empty()
             && !self.perf_note.contains(" requested.")
         {
             let warn = self.perf_note.contains("unreadable")
                 || self.perf_note.contains("Could not")
                 || self.perf_note.contains("not applied");
-            tab_body = tab_body.push(
-                text(self.perf_note.clone())
-                    .size(m.text.small)
-                    .color(if warn {
-                        theme::tokens().warn
-                    } else {
-                        theme::tokens().ink
-                    }),
-            );
+            tab_body = tab_body.push(text(self.perf_note.clone()).size(m.text.small).color(
+                if warn {
+                    theme::tokens().warn
+                } else {
+                    theme::tokens().ink
+                },
+            ));
         }
-        if self.settings_tab == SettingsTab::General && !self.theme_note.is_empty() {
+        if (self.settings_tab == SettingsTab::General || !query.is_empty())
+            && !self.theme_note.is_empty()
+        {
             tab_body = tab_body.push(
                 text(self.theme_note.clone())
                     .size(m.text.small)
@@ -768,7 +969,7 @@ impl Gallery {
             );
         }
 
-        let scroll_right = (m.gutter * 1.5).max(18.0);
+        let scroll_right = (m.gutter * 1.5).max(16.0);
         let scroll_content = scrollable(
             container(tab_body)
                 .padding(iced::Padding {
@@ -787,6 +988,7 @@ impl Gallery {
             container(rail)
                 .width(rail_w)
                 .height(Length::Fill)
+                .padding(if theme::is_modern() { m.pad * 0.5 } else { 0.0 })
                 .style(theme::fill(theme::tokens().rail)),
             container(space().width(m.hairline).height(Length::Fill))
                 .style(theme::fill(theme::tokens().rule)),
@@ -796,14 +998,14 @@ impl Gallery {
         .height(Length::Fill);
 
         let footer = small(format!(
-            "Keys: {COMMAND_KEY}, opens and closes Settings. Up and Down choose a row, \
-             Left and Right change it, D restores its default, Esc closes."
+            "Keys: {COMMAND_KEY}, opens Settings. Tab / Shift+Tab / Up / Down move, \
+             Left / Right / Space change, D restores default, Esc closes."
         ));
 
-        let modal_w = (m.side_w * 3.1).min((self.window.width - m.gutter * 4.0).max(480.0));
-        let modal_h = (self.window.height * 0.72)
-            .clamp(440.0, 680.0)
-            .min((self.window.height - m.menu_h * 2.0).max(320.0));
+        let max_w = (self.window.width - m.gutter * 4.0).max(280.0);
+        let modal_w = (m.side_w * 3.1).min(max_w);
+        let max_h = (self.window.height - m.menu_h * 2.0).max(280.0);
+        let modal_h = (self.window.height * 0.78).clamp(320.0, 720.0).min(max_h);
 
         opaque(
             mouse_area(

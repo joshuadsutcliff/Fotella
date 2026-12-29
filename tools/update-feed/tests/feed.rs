@@ -53,11 +53,8 @@ fn feed_round_trips_and_verifies() {
 
     // Per-asset .minisig verifies with minisign-verify.
     let data = fs::read(cfg.assets_dir.join("Fotella-Linux-9.9.9.AppImage")).unwrap();
-    let sig_file = fs::read_to_string(
-        cfg.out_dir
-            .join("Fotella-Linux-9.9.9.AppImage.minisig"),
-    )
-    .unwrap();
+    let sig_file =
+        fs::read_to_string(cfg.out_dir.join("Fotella-Linux-9.9.9.AppImage.minisig")).unwrap();
     assert_eq!(sig_file, a.minisig);
     let vpk = minisign_verify::PublicKey::from_base64(&pk).unwrap();
     let vsig = minisign_verify::Signature::decode(&sig_file).unwrap();

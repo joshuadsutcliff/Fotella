@@ -25,14 +25,14 @@
 //! needs a restart, and it is never written. Any error refuses the whole file.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
 use iced::widget::{button, container};
 use iced::{Border, Color, Theme};
 
-pub use fotella_core::{MotionChoice, ThemeChoice};
+pub use fotella_core::{MotionChoice, ThemeChoice, UiStyle};
 /// What the OS reports for its appearance. Named here so a crate without a
 /// direct iced dependency can speak it.
 pub use iced::theme::Mode as OsMode;
@@ -148,8 +148,9 @@ tokens! {
     date: hex(0x161616), hex(0xe0e0e0), hex(0x0c0c0c), hex(0xe6e6e6);
     /// `Add a description`: darkest in box (268,218)-(362,228).
     prompt: hex(0x3d3d3d), hex(0xc8c8c8), hex(0x121212), hex(0xd0d0d0);
-    /// `Sync to Web`, and every faint secondary label: box (2479,128)-(2534,137).
-    faint: hex(0x808080), hex(0x9a9a9a), hex(0x2e2e2e), hex(0x9a9a9a);
+    /// `Sync to Web`, and every faint secondary label: sampled #808080,
+    /// darkened for WCAG 2.2 AA (>= 4.5:1) across Classic Light and Pro Grey.
+    faint: hex(0x555555), hex(0x9a9a9a), hex(0x141414), hex(0x9a9a9a);
     /// The folder icon's edge and fill: box (256,128)-(288,154).
     folder_edge: hex(0xbaa088), hex(0xa89078), hex(0x4a3a2a), hex(0xa89078);
     folder_fill: hex(0xfff9e3), hex(0xc9b88a), hex(0xd6cdb0), hex(0xc9b88a);
@@ -172,8 +173,9 @@ tokens! {
 
     // The status bar, `library-full.png`.
 
-    /// The facts strip: column x=128, rows 1336 to 1351.
-    strip: hex(0x568fb7), hex(0x2f5673), hex(0x2f4a5f), hex(0x1a3a55);
+    /// The facts strip: sampled #568fb7, darkened in the same Picasa sky-blue
+    /// hue to #3a6d91 so white strip_text and strip_notes clear WCAG 2.2 AA (>= 4.5:1).
+    strip: hex(0x3a6d91), hex(0x2f5673), hex(0x2f4a5f), hex(0x1a3a55);
     /// Its text: box (1100,1338)-(1203,1348), sampled #fcfdfe.
     strip_text: hex(0xffffff), hex(0xffffff), hex(0xffffff), hex(0xffffff);
     /// The selection tray, left: column x=128, rows 1357 to 1434.
@@ -185,8 +187,9 @@ tokens! {
     tray_label: hex(0x707070), hex(0xb0b0b0), hex(0x101010), hex(0xb8b8b8);
     /// The labels under Email, Print and Export: box (1089,1417)-(1114,1427).
     button_label: hex(0x5d5d5d), hex(0xc0c0c0), hex(0x101010), hex(0xc8c8c8);
-    /// The Share button: box (935,1398)-(1069,1428).
-    share: hex(0x3b8f00), hex(0x358a00), hex(0x1f5a00), hex(0x2f7a00);
+    /// The Share/Export CTA: sampled #3b8f00, darkened in the same Picasa green
+    /// hue so white on_accent clears WCAG 2.2 AA (>= 4.5:1) on Light and Dark.
+    share: hex(0x2f7800), hex(0x2f7a00), hex(0x1f5a00), hex(0x2f7a00);
 
     // The Edit screen, `edit-basic-fixes.png`.
 
@@ -196,16 +199,14 @@ tokens! {
     tab_off: hex(0xcac5bc), hex(0x3a3834), hex(0x7c7c7c), hex(0x1a1a1a);
     /// Tool names under the tiles: darkest in box (40,205)-(75,215).
     tool_text: hex(0x2f2f2f), hex(0xe0e0e0), hex(0x0c0c0c), hex(0xe6e6e6);
-    /// The camera information text: box (32,1265)-(140,1282).
-    hist_text: hex(0x777777), hex(0xa8a8a8), hex(0x262626), hex(0xa8a8a8);
+    /// The camera information text: sampled #777777, darkened for WCAG 2.2 AA (>= 4.5:1).
+    hist_text: hex(0x525252), hex(0xa8a8a8), hex(0x141414), hex(0xa8a8a8);
     /// The caption field: box (1300,1316)-(1500,1332).
     caption_field: hex(0xf5f5f5), hex(0x2a2a2a), hex(0x949494), hex(0x101010);
-    /// Disabled text. Sampled #b9b9b9 on Undo in box (20,415)-(120,430); on the
-    /// sidebar that is 1.60:1, which the disabled Undo can afford in the legacy app
-    /// because nothing explains it. Here every disabled control carries a
-    /// reason on hover that is worth finding, so it is darkened to #8c8c8c,
-    /// 2.74:1 on the sidebar, still plainly off.
-    disabled: hex(0x8c8c8c), hex(0x808080), hex(0x3f3f3f), hex(0x7a7a7a);
+    /// Disabled text (WCAG 2.2 SC 1.4.3 inactive component exemption). Darkened
+    /// from sampled #b9b9b9 to #767676 so disabled controls remain legible on hover
+    /// while staying visibly off next to active text.
+    disabled: hex(0x767676), hex(0x808080), hex(0x3f3f3f), hex(0x7a7a7a);
 
     /// A placeholder cell while its thumbnail decodes: between the canvas and
     /// the rule, not sampled (the legacy app draws nothing).
@@ -215,7 +216,7 @@ tokens! {
     /// The STRIP badge: not in any capture; fotella's own mark.
     strip_badge: hex(0xc62828), hex(0xc62828), hex(0x7a0f0f), hex(0xc62828);
     /// A held photo's frame in the tray: the Share green.
-    held: hex(0x3b8f00), hex(0x358a00), hex(0x1f5a00), hex(0x2f7a00);
+    held: hex(0x2f7800), hex(0x2f7a00), hex(0x1f5a00), hex(0x2f7a00);
 
     // Overlays, buttons and marks that are fotella's own.
 
@@ -226,10 +227,9 @@ tokens! {
     warn: Color::from_rgb(0.62, 0.32, 0.0), hex(0xffb74d), hex(0x3a1c00), hex(0xffb74d);
     /// The palette's warning hue: not in any capture; fotella's own.
     warning: hex(0xf2c230), hex(0xf2c230), hex(0xf2c230), hex(0xf2c230);
-    /// The facts strip's right-hand notes, a paler blue-white than its facts.
-    /// Not in any capture; fotella's own. Was #e4eef6, 2.96:1 on [`Tokens::strip`];
-    /// lightened in the same hue to #eaf3fa.
-    strip_notes: hex(0xeaf3fa), hex(0xd6e4ef), hex(0xdfe9f2), hex(0xd6e4ef);
+    /// The facts strip's right-hand notes, a paler blue-white than its facts
+    /// clearing WCAG 2.2 AA (>= 4.5:1) against [`Tokens::strip`].
+    strip_notes: hex(0xedf5fb), hex(0xd6e4ef), hex(0xdfe9f2), hex(0xd6e4ef);
     /// Text and glyphs on a saturated fill (Share, a hovered menu item, the
     /// STRIP badge): not in any capture; fotella's own.
     on_accent: hex(0xffffff), hex(0xffffff), hex(0xffffff), hex(0xffffff);
@@ -252,8 +252,8 @@ tokens! {
     raised: hex(0xf0f0f0), hex(0x363636), hex(0x929292), hex(0x1f1f1f);
     /// A tool button shown as on: not in any capture; fotella's own.
     tool_on: hex(0xd4dde6), hex(0x3b5166), hex(0x9fb0c0), hex(0x274056);
-    /// The Share button hovered: not in any capture; fotella's own.
-    share_hover: hex(0x46a300), hex(0x42a000), hex(0x277000), hex(0x358a00);
+    /// The Share button hovered: cleared for WCAG 2.2 AA (>= 4.5:1) with white text.
+    share_hover: hex(0x358300), hex(0x358300), hex(0x277000), hex(0x358300);
     /// The Share button disabled: not in any capture; fotella's own.
     share_disabled: hex(0x7fb35a), hex(0x3d5a2a), hex(0x4f6f3f), hex(0x2f4a1f);
     /// The Share button's edge: not in any capture; fotella's own.
@@ -578,10 +578,7 @@ pub fn elevated_surface(t: Tokens) -> Color {
 /// when `reduced` is enabled.
 pub fn resolve_chrome_surface(reduced: bool, glass: Color, elevated: Color) -> Color {
     if reduced {
-        Color {
-            a: 1.0,
-            ..elevated
-        }
+        Color { a: 1.0, ..elevated }
     } else {
         glass
     }
@@ -593,58 +590,132 @@ pub fn chrome_surface(glass: Color) -> Color {
     resolve_chrome_surface(reduced_transparency(), glass, elevated_surface(tokens()))
 }
 
-#[cfg(target_os = "macos")]
-#[link(name = "AppKit", kind = "framework")]
-extern "C" {}
+/// Active UI appearance style: 0 ClassicPicasa (default), 1 DarkroomGallery.
+static UI_STYLE: AtomicU8 = AtomicU8::new(0);
 
-/// NSWorkspace's Reduce Motion accessibility setting.
-#[cfg(target_os = "macos")]
-fn os_prefers_reduced_motion() -> bool {
-    use objc2::msg_send;
-    use objc2::runtime::{AnyClass, AnyObject};
-    let Some(class) = AnyClass::get(c"NSWorkspace") else {
-        return false;
+/// Set the active UI appearance style live without restarting.
+pub fn set_ui_style(style: UiStyle) {
+    let v = match style {
+        UiStyle::ClassicPicasa => 0,
+        UiStyle::DarkroomGallery => 1,
     };
-    // SAFETY: both selectors are NSWorkspace's documented API; the shared
-    // workspace is an unowned singleton and the getter returns a BOOL.
-    unsafe {
-        let workspace: *mut AnyObject = msg_send![class, sharedWorkspace];
-        if workspace.is_null() {
-            return false;
-        }
-        msg_send![workspace, accessibilityDisplayShouldReduceMotion]
+    UI_STYLE.store(v, Ordering::Relaxed);
+}
+
+/// Read the active UI appearance style.
+pub fn ui_style() -> UiStyle {
+    match UI_STYLE.load(Ordering::Relaxed) {
+        1 => UiStyle::DarkroomGallery,
+        _ => UiStyle::ClassicPicasa,
     }
 }
 
-/// NSWorkspace's Reduce Transparency accessibility setting.
-#[cfg(target_os = "macos")]
-fn os_prefers_reduced_transparency() -> bool {
-    use objc2::msg_send;
-    use objc2::runtime::{AnyClass, AnyObject};
-    let Some(class) = AnyClass::get(c"NSWorkspace") else {
-        return false;
-    };
-    // SAFETY: both selectors are NSWorkspace's documented API; the shared
-    // workspace is an unowned singleton and the getter returns a BOOL.
-    unsafe {
-        let workspace: *mut AnyObject = msg_send![class, sharedWorkspace];
-        if workspace.is_null() {
-            return false;
-        }
-        msg_send![workspace, accessibilityDisplayShouldReduceTransparency]
+/// True when the opt-in Darkroom Gallery modern appearance is active.
+pub fn is_modern() -> bool {
+    ui_style() == UiStyle::DarkroomGallery
+}
+
+/// Whether the main application window currently has focus (Main/Key vs. Inactive).
+static WINDOW_FOCUSED: AtomicBool = AtomicBool::new(true);
+
+/// Record window focus state so inactive windows visibly recede per macOS HIG.
+pub fn set_window_focused(focused: bool) {
+    WINDOW_FOCUSED.store(focused, Ordering::Relaxed);
+}
+
+/// Whether the main application window is currently active/key.
+pub fn window_focused() -> bool {
+    WINDOW_FOCUSED.load(Ordering::Relaxed)
+}
+
+/// Nested corner radius math: `R_inner = max(0, R_outer - padding)`.
+pub fn inner_radius(outer: f32, padding: f32) -> f32 {
+    (outer - padding).max(0.0)
+}
+
+/// Outer corner radius for popups, cards, and modal dialogs.
+pub fn popup_radius() -> f32 {
+    if is_modern() {
+        12.0
+    } else {
+        10.0
     }
 }
 
-/// No probe on this platform yet: the setting's On and Off still apply.
-#[cfg(not(target_os = "macos"))]
-fn os_prefers_reduced_motion() -> bool {
-    false
+/// Standard corner radius for buttons and interactive controls.
+pub fn control_radius() -> f32 {
+    if is_modern() {
+        6.0
+    } else {
+        3.0
+    }
 }
 
-/// No probe on this platform yet.
-#[cfg(not(target_os = "macos"))]
+/// Blend `a` toward `b` by factor `t` (`0.0..=1.0`).
+fn mix_color(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    Color {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+}
+
+/// Gently mute chrome surfaces when the window is Inactive so it visually recedes
+/// while keeping white-text accent buttons at >= 4.5:1 WCAG contrast.
+pub fn inactive_tint(c: Color) -> Color {
+    if window_focused() {
+        c
+    } else {
+        let t = tokens();
+        // High-contrast accent fills with white text (`share`, `rail_selected`) darken
+        // gently toward `photo_ink` so contrast stays >= 4.5:1 even when unfocused.
+        if c == t.share || c == t.rail_selected {
+            mix_color(c, t.photo_ink, 0.14)
+        } else {
+            let target = if c == t.toolbar { t.canvas } else { t.toolbar };
+            mix_color(c, target, 0.22)
+        }
+    }
+}
+
+/// Floating functional chrome surface helper.
+///
+/// In `DarkroomGallery`, applies a high-opacity translucent RGBA fill
+/// (`a = 0.92`, explicitly a flat translucent approximation because `iced 0.14`
+/// lacks per-widget backdrop blur) routed through [`chrome_surface`] so macOS
+/// Reduced Transparency swaps immediately to an opaque elevated surface.
+/// Content surfaces (photos, grid canvas, Edit stage, inspector cards) never
+/// call this helper and remain 100% opaque.
+pub fn chrome_band(base: Color) -> Color {
+    let tinted = inactive_tint(base);
+    if is_modern() {
+        chrome_surface(Color { a: 0.92, ..tinted })
+    } else {
+        Color { a: 1.0, ..tinted }
+    }
+}
+
+/// Apply a `2px` selection-color keyboard focus ring when `focused` is true.
+pub fn focus_border(border: Border, focused: bool) -> Border {
+    if focused {
+        Border {
+            color: tokens().selection,
+            width: 2.0,
+            radius: border.radius,
+        }
+    } else {
+        border
+    }
+}
+
+fn os_prefers_reduced_motion() -> bool {
+    fotella_platform::accessibility::os_prefers_reduced_motion()
+}
+
 fn os_prefers_reduced_transparency() -> bool {
-    false
+    fotella_platform::accessibility::os_prefers_reduced_transparency()
 }
 
 /// Apply what a settings file chose, as the app starts. A write happens only
@@ -711,7 +782,7 @@ fn popup_with(t: Tokens) -> container::Style {
         .border(Border {
             color: t.rule,
             width: 1.0,
-            radius: 2.0.into(),
+            radius: popup_radius().into(),
         })
 }
 
@@ -720,14 +791,34 @@ pub fn popup(_: &Theme) -> container::Style {
     popup_with(tokens())
 }
 
+/// A clean opaque card container for Settings groups and Inspector sections.
+pub fn card(_: &Theme) -> container::Style {
+    let t = tokens();
+    container::Style::default()
+        .background(t.menu_bar)
+        .color(t.ink)
+        .border(Border {
+            color: t.rule_soft,
+            width: 1.0,
+            radius: popup_radius().into(),
+        })
+}
+
+/// Floating functional chrome band style (respects `reduced_transparency()`
+/// and active/inactive window state).
+pub fn chrome_fill(base: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style::default().background(chrome_band(base))
+}
+
 fn tool_with(t: Tokens, status: button::Status) -> button::Style {
+    let r = control_radius();
     let raised = |bg: Color| button::Style {
         background: Some(bg.into()),
         text_color: t.ink,
         border: Border {
             color: t.rule,
             width: 1.0,
-            radius: 3.0.into(),
+            radius: r.into(),
         },
         ..button::Style::default()
     };
@@ -736,10 +827,20 @@ fn tool_with(t: Tokens, status: button::Status) -> button::Style {
         button::Status::Pressed => raised(t.pressed),
         button::Status::Active => button::Style {
             text_color: t.ink,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: r.into(),
+            },
             ..button::Style::default()
         },
         button::Status::Disabled => button::Style {
             text_color: t.disabled,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: r.into(),
+            },
             ..button::Style::default()
         },
     }
@@ -752,14 +853,23 @@ pub fn tool(_: &Theme, status: button::Status) -> button::Style {
     tool_with(tokens(), status)
 }
 
+/// Flat tool button with a `2px` keyboard focus ring when `focused`.
+pub fn tool_focused(focused: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let mut s = tool_with(tokens(), status);
+        s.border = focus_border(s.border, focused);
+        s
+    }
+}
+
 fn tool_on_with(t: Tokens) -> button::Style {
     button::Style {
-        background: Some(t.tool_on.into()),
+        background: Some(inactive_tint(t.tool_on).into()),
         text_color: t.ink,
         border: Border {
-            color: t.field_border,
+            color: inactive_tint(t.field_border),
             width: 1.0,
-            radius: 3.0.into(),
+            radius: control_radius().into(),
         },
         ..button::Style::default()
     }
@@ -768,6 +878,124 @@ fn tool_on_with(t: Tokens) -> button::Style {
 /// A tool button shown as on: the flat view toggle, the open menu title.
 pub fn tool_on(_: &Theme, _: button::Status) -> button::Style {
     tool_on_with(tokens())
+}
+
+/// Active tool button with a `2px` keyboard focus ring when `focused`.
+pub fn tool_on_focused(focused: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, _| {
+        let mut s = tool_on_with(tokens());
+        s.border = focus_border(s.border, focused);
+        s
+    }
+}
+
+/// Capsule toggle track button for Settings boolean switches.
+pub fn capsule_toggle(on: bool, focused: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let t = tokens();
+        let bg = match (on, status) {
+            (true, button::Status::Hovered) => t.share_hover,
+            (true, _) => inactive_tint(t.share),
+            (false, button::Status::Hovered) => t.raised_hover,
+            (false, _) => t.tab_off,
+        };
+        let border = Border {
+            color: if on { t.share_edge } else { t.rule },
+            width: 1.0,
+            radius: 999.0.into(),
+        };
+        button::Style {
+            background: Some(bg.into()),
+            text_color: if on { t.on_accent } else { t.ink },
+            border: focus_border(border, focused),
+            ..button::Style::default()
+        }
+    }
+}
+
+/// Segmented control button (Appearance selector, Modern Edit tabs).
+pub fn segmented(
+    selected: bool,
+    focused: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let t = tokens();
+        let r = inner_radius(popup_radius(), 4.0);
+        let bg = match (selected, status) {
+            (true, _) => inactive_tint(t.rail_selected),
+            (false, button::Status::Hovered) => t.tool_hover,
+            (false, _) => Color::TRANSPARENT,
+        };
+        let border = Border {
+            color: if selected {
+                inactive_tint(t.rail_selected)
+            } else {
+                Color::TRANSPARENT
+            },
+            width: if selected { 1.0 } else { 0.0 },
+            radius: r.into(),
+        };
+        button::Style {
+            background: Some(bg.into()),
+            text_color: if selected {
+                t.rail_selected_text
+            } else {
+                t.ink
+            },
+            border: focus_border(border, focused),
+            ..button::Style::default()
+        }
+    }
+}
+
+/// Danger button with `strip_badge` fill for irreversible destructive actions (`Erase`).
+pub fn danger(focused: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let t = tokens();
+        let bg = match status {
+            button::Status::Hovered => mix_color(t.strip_badge, t.photo_ink, 0.14),
+            button::Status::Pressed => mix_color(t.strip_badge, t.photo_ink, 0.26),
+            button::Status::Disabled => t.failed,
+            button::Status::Active => t.strip_badge,
+        };
+        let border = Border {
+            color: t.strip_badge,
+            width: 1.0,
+            radius: control_radius().into(),
+        };
+        button::Style {
+            background: Some(bg.into()),
+            text_color: t.on_accent,
+            border: focus_border(border, focused),
+            ..button::Style::default()
+        }
+    }
+}
+
+/// Active danger container fill for hold-to-confirm controls wrapped in `mouse_area`
+/// (avoids `iced` treating a no-`on_press` button as `Status::Disabled`).
+pub fn danger_box(holding: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let t = tokens();
+        let bg = if holding {
+            mix_color(t.strip_badge, t.photo_ink, 0.24)
+        } else {
+            t.strip_badge
+        };
+        container::Style {
+            background: Some(bg.into()),
+            text_color: Some(t.on_accent),
+            border: focus_border(
+                Border {
+                    color: t.strip_badge,
+                    width: 1.0,
+                    radius: control_radius().into(),
+                },
+                holding,
+            ),
+            ..container::Style::default()
+        }
+    }
 }
 
 fn menu_item_with(t: Tokens, status: button::Status) -> button::Style {
@@ -795,9 +1023,15 @@ pub fn menu_item(_: &Theme, status: button::Status) -> button::Style {
 
 fn rail_row_with(t: Tokens, selected: bool, status: button::Status) -> button::Style {
     let background = match (selected, status) {
-        (true, _) => t.rail_selected,
+        (true, _) => inactive_tint(t.rail_selected),
         (false, button::Status::Hovered) => t.raised_hover,
-        (false, _) => t.rail_row,
+        (false, _) => {
+            if is_modern() {
+                Color::TRANSPARENT
+            } else {
+                t.rail_row
+            }
+        }
     };
     button::Style {
         background: Some(background.into()),
@@ -805,6 +1039,11 @@ fn rail_row_with(t: Tokens, selected: bool, status: button::Status) -> button::S
             t.rail_selected_text
         } else {
             t.rail_text
+        },
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: if is_modern() { 6.0 } else { 0.0 }.into(),
         },
         ..button::Style::default()
     }
@@ -815,11 +1054,23 @@ pub fn rail_row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
     move |_, status| rail_row_with(tokens(), selected, status)
 }
 
+/// Rail row with a `2px` keyboard focus ring when `focused`.
+pub fn rail_row_focused(
+    selected: bool,
+    focused: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let mut s = rail_row_with(tokens(), selected, status);
+        s.border = focus_border(s.border, focused);
+        s
+    }
+}
+
 fn share_with(t: Tokens, status: button::Status) -> button::Style {
     let bg = match status {
         button::Status::Hovered => t.share_hover,
         button::Status::Disabled => t.share_disabled,
-        _ => t.share,
+        _ => inactive_tint(t.share),
     };
     button::Style {
         background: Some(bg.into()),
@@ -827,7 +1078,7 @@ fn share_with(t: Tokens, status: button::Status) -> button::Style {
         border: Border {
             color: t.share_edge,
             width: 1.0,
-            radius: 2.0.into(),
+            radius: if is_modern() { 6.0 } else { 2.0 }.into(),
         },
         ..button::Style::default()
     }
@@ -836,6 +1087,15 @@ fn share_with(t: Tokens, status: button::Status) -> button::Style {
 /// The primary green CTA button (bottom-bar Export... and Setup Next/Done).
 pub fn share(_: &Theme, status: button::Status) -> button::Style {
     share_with(tokens(), status)
+}
+
+/// Primary green CTA button with a `2px` keyboard focus ring when `focused`.
+pub fn share_focused(focused: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let mut s = share_with(tokens(), status);
+        s.border = focus_border(s.border, focused);
+        s
+    }
 }
 
 fn raised_with(t: Tokens, status: button::Status) -> button::Style {
@@ -854,7 +1114,7 @@ fn raised_with(t: Tokens, status: button::Status) -> button::Style {
         border: Border {
             color: t.rule,
             width: 1.0,
-            radius: 3.0.into(),
+            radius: control_radius().into(),
         },
         ..button::Style::default()
     }
@@ -863,6 +1123,15 @@ fn raised_with(t: Tokens, status: button::Status) -> button::Style {
 /// A raised box button: Back to Library, Undo, Redo, the sidebar tabs.
 pub fn raised(_: &Theme, status: button::Status) -> button::Style {
     raised_with(tokens(), status)
+}
+
+/// Raised button with a `2px` keyboard focus ring when `focused`.
+pub fn raised_focused(focused: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let mut s = raised_with(tokens(), status);
+        s.border = focus_border(s.border, focused);
+        s
+    }
 }
 
 fn tab_with(t: Tokens, selected: bool, status: button::Status) -> button::Style {
@@ -876,7 +1145,7 @@ fn tab_with(t: Tokens, selected: bool, status: button::Status) -> button::Style 
         border: Border {
             color: t.rule,
             width: 1.0,
-            radius: 2.0.into(),
+            radius: if is_modern() { 6.0 } else { 2.0 }.into(),
         },
         ..button::Style::default()
     }
@@ -886,6 +1155,18 @@ fn tab_with(t: Tokens, selected: bool, status: button::Status) -> button::Style 
 /// the legacy app's warm grey.
 pub fn tab(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| tab_with(tokens(), selected, status)
+}
+
+/// Sidebar tab with a `2px` keyboard focus ring when `focused`.
+pub fn tab_focused(
+    selected: bool,
+    focused: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let mut s = tab_with(tokens(), selected, status);
+        s.border = focus_border(s.border, focused);
+        s
+    }
 }
 
 /// Serialises the tests that change the process's active tokens or motion.
@@ -924,10 +1205,11 @@ mod tests {
                     ("tray label", t.tray_label, t.tray, 4.5),
                     ("button label", t.button_label, t.tray_actions, 4.5),
                     ("tool", t.tool_text, t.toolbar, 4.5),
-                    ("strip, kept", t.strip_text, t.strip, 3.0),
-                    ("share, kept", t.on_accent, t.share, 3.0),
-                    ("camera info, kept", t.hist_text, t.toolbar, 3.0),
-                    ("faint, kept", t.faint, t.active_header, 3.0),
+                    ("strip", t.strip_text, t.strip, 4.5),
+                    ("share", t.on_accent, t.share, 4.5),
+                    ("share hover", t.on_accent, t.share_hover, 4.5),
+                    ("camera info", t.hist_text, t.toolbar, 4.5),
+                    ("faint", t.faint, t.active_header, 4.5),
                     ("disabled", t.disabled, t.toolbar, 2.5),
                 ],
                 preset,
@@ -947,7 +1229,7 @@ mod tests {
                     ("warning", t.warn, t.menu_bar, 4.5),
                     ("stage", t.stage_text, t.stage, 4.5),
                     ("strip badge", t.on_accent, t.strip_badge, 4.5),
-                    ("strip notes, kept", t.strip_notes, t.strip, 3.0),
+                    ("strip notes", t.strip_notes, t.strip, 4.5),
                 ],
                 preset,
             );
@@ -976,10 +1258,10 @@ mod tests {
                     ("selected row", t.rail_text, t.raised_hover, 4.5),
                     ("rail header", t.rail_text, t.rail_header, 4.5),
                     ("panel heading", t.title, t.menu_bar, 4.5),
-                    ("panel small", t.hist_text, t.menu_bar, 3.0),
-                    ("faint on a popup", t.faint, t.menu_bar, 3.0),
-                    ("faint on the rail", t.faint, t.rail, 3.0),
-                    ("faint on the toolbar", t.faint, t.toolbar, 3.0),
+                    ("panel small", t.hist_text, t.menu_bar, 4.5),
+                    ("faint on a popup", t.faint, t.menu_bar, 4.5),
+                    ("faint on the rail", t.faint, t.rail, 4.5),
+                    ("faint on the toolbar", t.faint, t.toolbar, 4.5),
                     ("edit sidebar text", t.tool_text, t.toolbar, 4.5),
                     ("disabled on raised", t.disabled, t.raised, 2.5),
                     ("disabled on the rail", t.disabled, t.rail, 2.5),
@@ -1050,13 +1332,13 @@ mod tests {
             ("title", t.title, rgb(0x634b45)),
             ("selection", t.selection, rgb(0x009eff)),
             ("menu_hover", t.menu_hover, rgb(0x0073c4)),
-            ("strip", t.strip, rgb(0x568fb7)),
+            ("strip", t.strip, rgb(0x3a6d91)),
             ("tray_label", t.tray_label, rgb(0x707070)),
-            ("share", t.share, rgb(0x3b8f00)),
-            ("held", t.held, rgb(0x3b8f00)),
+            ("share", t.share, rgb(0x2f7800)),
+            ("held", t.held, rgb(0x2f7800)),
             ("stage", t.stage, rgb(0x808080)),
-            ("disabled", t.disabled, rgb(0x8c8c8c)),
-            ("strip_notes", t.strip_notes, rgb(0xeaf3fa)),
+            ("disabled", t.disabled, rgb(0x767676)),
+            ("strip_notes", t.strip_notes, rgb(0xedf5fb)),
             ("stage_text", t.stage_text, rgb(0x101010)),
             ("glyph_folder_edge", t.glyph_folder_edge, rgb(0xab8981)),
             ("scrim", t.scrim, Color::from_rgba(0.0, 0.0, 0.0, 0.35)),
@@ -1154,6 +1436,8 @@ mod tests {
     /// draw the same style.
     #[test]
     fn every_style_produces_its_presets_tokens() {
+        let _guard = test_lock();
+        set_window_focused(true);
         use button::Status::{Active, Disabled, Hovered, Pressed};
         let bg = |s: button::Style| s.background;
         for preset in Preset::ALL {
@@ -1626,5 +1910,51 @@ mod tests {
         assert_eq!(former_constant("theme::tokens().ink"), None);
         assert_eq!(former_constant("theme::tool_on"), None);
         assert_eq!(former_constant("theme::"), None);
+    }
+
+    #[test]
+    fn darkroom_gallery_chrome_band_and_window_focus_state() {
+        let _guard = test_lock();
+        let any = Theme::Dark;
+        set_active(Preset::Dark);
+        set_ui_style(fotella_core::UiStyle::DarkroomGallery);
+        assert!(is_modern());
+        set_window_focused(true);
+        assert!(window_focused());
+
+        // Reduced transparency off -> translucent floating band; on -> opaque elevated surface.
+        set_reduced_transparency(Some(false));
+        let translucent = chrome_fill(tokens().toolbar)(&any);
+        let alpha_off = match translucent.background {
+            Some(iced::Background::Color(c)) => c.a,
+            other => panic!("expected color background, got {other:?}"),
+        };
+        assert!(
+            alpha_off < 1.0,
+            "expected translucent band when RT is off, got a={alpha_off}"
+        );
+
+        set_reduced_transparency(Some(true));
+        let opaque = chrome_fill(tokens().toolbar)(&any);
+        let alpha_on = match opaque.background {
+            Some(iced::Background::Color(c)) => c.a,
+            other => panic!("expected color background, got {other:?}"),
+        };
+        assert_eq!(alpha_on, 1.0, "RT must force opaque elevated surface");
+
+        // Inactive window tints chrome distinctly and nested radius clamps cleanly to 0.
+        set_window_focused(false);
+        assert!(!window_focused());
+        let active_bar = tokens().toolbar;
+        let inactive_bar = inactive_tint(active_bar);
+        assert_ne!(inactive_bar, active_bar);
+        assert_eq!(inner_radius(10.0, 4.0), 6.0);
+        assert_eq!(inner_radius(2.0, 6.0), 0.0);
+
+        // Restore defaults for other tests.
+        set_window_focused(true);
+        set_reduced_transparency(None);
+        set_ui_style(fotella_core::UiStyle::ClassicPicasa);
+        set_active(Preset::ClassicLight);
     }
 }

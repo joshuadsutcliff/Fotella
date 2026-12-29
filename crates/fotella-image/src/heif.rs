@@ -51,39 +51,35 @@ pub fn parse_heif_header(bytes: &[u8], path: &Path) -> Result<HeifHeader> {
     let mut icc = None;
     let mut exif = None;
 
-    scan_boxes(
-        bytes,
-        0,
-        &mut |kind, payload| match kind {
-            b"ispe" if payload.len() >= 12 => {
-                let w = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]);
-                let h = u32::from_be_bytes([payload[8], payload[9], payload[10], payload[11]]);
-                if w * h > coded_width * coded_height {
-                    coded_width = w;
-                    coded_height = h;
-                }
+    scan_boxes(bytes, 0, &mut |kind, payload| match kind {
+        b"ispe" if payload.len() >= 12 => {
+            let w = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]);
+            let h = u32::from_be_bytes([payload[8], payload[9], payload[10], payload[11]]);
+            if w * h > coded_width * coded_height {
+                coded_width = w;
+                coded_height = h;
             }
-            b"irot" if !payload.is_empty() => {
-                irot_ccw = payload[0] & 3;
+        }
+        b"irot" if !payload.is_empty() => {
+            irot_ccw = payload[0] & 3;
+        }
+        b"imir" if !payload.is_empty() => {
+            imir_axis = Some(payload[0] & 1);
+        }
+        b"pixi" if payload.len() >= 6 => {
+            let channels = payload[4] as usize;
+            if channels > 0 && payload.len() >= 5 + channels {
+                bits_per_sample = payload[5].max(8);
             }
-            b"imir" if !payload.is_empty() => {
-                imir_axis = Some(payload[0] & 1);
+        }
+        b"colr" if payload.len() > 4 => {
+            let sub = &payload[..4];
+            if (sub == b"prof" || sub == b"rICC") && icc.is_none() {
+                icc = Some(payload[4..].to_vec());
             }
-            b"pixi" if payload.len() >= 6 => {
-                let channels = payload[4] as usize;
-                if channels > 0 && payload.len() >= 5 + channels {
-                    bits_per_sample = payload[5].max(8);
-                }
-            }
-            b"colr" if payload.len() > 4 => {
-                let sub = &payload[..4];
-                if (sub == b"prof" || sub == b"rICC") && icc.is_none() {
-                    icc = Some(payload[4..].to_vec());
-                }
-            }
-            _ => {}
-        },
-    );
+        }
+        _ => {}
+    });
 
     // Search for embedded Exif TIFF header inside item payloads (`Exif\0\0II*\0` or `MM\0*`).
     if let Some(pos) = find_subslice(bytes, b"Exif\0\0") {
@@ -127,12 +123,9 @@ fn scan_boxes(bytes: &[u8], depth: u8, visit: &mut dyn FnMut(&[u8; 4], &[u8])) {
     }
     let mut pos = 0usize;
     while pos + 8 <= bytes.len() {
-        let size32 = u32::from_be_bytes([
-            bytes[pos],
-            bytes[pos + 1],
-            bytes[pos + 2],
-            bytes[pos + 3],
-        ]) as usize;
+        let size32 =
+            u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+                as usize;
         let Ok(kind): std::result::Result<&[u8; 4], _> = bytes[pos + 4..pos + 8].try_into() else {
             break;
         };
@@ -339,9 +332,9 @@ fn upright_from_coded(rgba: Vec<u8>, w: u32, h: u32, header: &HeifHeader) -> (Ve
 mod wic {
     use std::path::Path;
 
+    use std::sync::OnceLock;
     use windows::core::{GUID, HRESULT};
     use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
-    use std::sync::OnceLock;
 
     use windows::core::Interface;
     use windows::Win32::Graphics::Imaging::{
@@ -352,12 +345,11 @@ mod wic {
     };
     use windows::Win32::Media::MediaFoundation::{
         IMFActivate, MFMediaType_Video, MFShutdown, MFStartup, MFTEnumEx, MFVideoFormat_HEVC,
-        MFSTARTUP_NOSOCKET, MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_ALL,
-        MFT_REGISTER_TYPE_INFO, MF_VERSION,
+        MFSTARTUP_NOSOCKET, MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_ALL, MFT_REGISTER_TYPE_INFO,
+        MF_VERSION,
     };
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER,
-        COINIT_MULTITHREADED,
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
     };
 
     use super::{heif_decoder_unavailable, upright_from_coded, HeifHeader, WINDOWS_HEIF_HINT};
@@ -423,7 +415,10 @@ mod wic {
             let factory: IWICImagingFactory =
                 CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
             let items = factory
-                .CreateComponentEnumerator(WICDecoder.0 as u32, WICComponentEnumerateDefault.0 as u32)
+                .CreateComponentEnumerator(
+                    WICDecoder.0 as u32,
+                    WICComponentEnumerateDefault.0 as u32,
+                )
                 .ok()?;
             loop {
                 let mut one = [None];
@@ -507,9 +502,7 @@ mod wic {
                     WICDecodeMetadataCacheOnDemand,
                 )
                 .map_err(|e| map_err(path, "decoder", e))?;
-            let frame = decoder
-                .GetFrame(0)
-                .map_err(|e| map_err(path, "frame", e))?;
+            let frame = decoder.GetFrame(0).map_err(|e| map_err(path, "frame", e))?;
             let converter = factory
                 .CreateFormatConverter()
                 .map_err(|e| map_err(path, "converter", e))?;
@@ -527,11 +520,13 @@ mod wic {
             converter
                 .GetSize(&mut w, &mut h)
                 .map_err(|e| map_err(path, "size", e))?;
-            let stride = w.checked_mul(4).ok_or_else(|| ImageError::UnsupportedFormat {
-                path: path.to_path_buf(),
-                format: "HEIF".into(),
-                reason: "HEIF dimensions overflow RGBA8 buffer".into(),
-            })?;
+            let stride = w
+                .checked_mul(4)
+                .ok_or_else(|| ImageError::UnsupportedFormat {
+                    path: path.to_path_buf(),
+                    format: "HEIF".into(),
+                    reason: "HEIF dimensions overflow RGBA8 buffer".into(),
+                })?;
             let len = (stride as usize).checked_mul(h as usize).ok_or_else(|| {
                 ImageError::UnsupportedFormat {
                     path: path.to_path_buf(),

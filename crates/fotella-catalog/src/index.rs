@@ -239,7 +239,9 @@ impl CatalogIndex {
         let mut stmt = self
             .conn
             .prepare("SELECT path, mtime_unix FROM photos ORDER BY path")?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)))?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
+        })?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
@@ -507,9 +509,8 @@ impl CatalogIndex {
             let mut ins_kw = tx.prepare(
                 "INSERT OR IGNORE INTO photo_keywords (photo_id, keyword) VALUES (?1, ?2)",
             )?;
-            let mut ins_al = tx.prepare(
-                "INSERT OR IGNORE INTO album_members (photo_id, album) VALUES (?1, ?2)",
-            )?;
+            let mut ins_al = tx
+                .prepare("INSERT OR IGNORE INTO album_members (photo_id, album) VALUES (?1, ?2)")?;
             for (path, meta, derived_capture, derived_gps, has_edits) in items {
                 let id: Option<i64> = find_id
                     .query_row([path.to_string_lossy().as_ref()], |r| r.get(0))

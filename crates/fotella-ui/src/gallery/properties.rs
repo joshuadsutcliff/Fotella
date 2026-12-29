@@ -293,11 +293,8 @@ impl Gallery {
             container(space().width(Length::Fill).height(m.hairline))
                 .style(theme::fill(theme::tokens().rule))
         };
-        let section = |title: &'static str| {
-            text(title)
-                .size(m.text.header)
-                .color(theme::tokens().title)
-        };
+        let section =
+            |title: &'static str| text(title).size(m.text.header).color(theme::tokens().title);
         let line = |label: &str, value: String| -> Element<'a, Message> {
             row![
                 text(label.to_owned())
@@ -397,7 +394,11 @@ impl Gallery {
         .spacing(m.pad * 0.75);
 
         if p.adjusting {
-            list = list.push(text("Adjust Date").size(m.text.small).color(theme::tokens().title));
+            list = list.push(
+                text("Adjust Date")
+                    .size(m.text.small)
+                    .color(theme::tokens().title),
+            );
             list = list.push(
                 text_input("YYYY-MM-DD HH:MM:SS", &p.date_draft)
                     .id(DATE_ID)
@@ -430,9 +431,19 @@ impl Gallery {
         list = list.push(rule());
         list = list.push(section("Camera & EXIF"));
         match &p.info.camera {
-            None => list = list.push(text("No EXIF metadata").size(m.text.small).color(theme::tokens().faint)),
+            None => {
+                list = list.push(
+                    text("No EXIF metadata")
+                        .size(m.text.small)
+                        .color(theme::tokens().faint),
+                )
+            }
             Some(fields) if fields.is_empty() => {
-                list = list.push(text("No EXIF metadata").size(m.text.small).color(theme::tokens().faint));
+                list = list.push(
+                    text("No EXIF metadata")
+                        .size(m.text.small)
+                        .color(theme::tokens().faint),
+                );
             }
             Some(fields) => {
                 for (k, v) in fields {

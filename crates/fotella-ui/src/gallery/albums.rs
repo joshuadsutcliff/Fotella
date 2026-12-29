@@ -291,7 +291,9 @@ impl Gallery {
                 Err(e) => self.set_status(format!("Could not reorder the library: {e}")),
             },
             PhotoSort::FileName => {
-                self.sort_folders_by(|g, i| (file_name(&g.config.entries[i].path).to_lowercase(), i));
+                self.sort_folders_by(|g, i| {
+                    (file_name(&g.config.entries[i].path).to_lowercase(), i)
+                });
             }
             PhotoSort::FileSize => {
                 let sizes: Vec<u64> = self
@@ -455,8 +457,7 @@ impl Gallery {
             }
         }
         let body = column![
-            text(format!("Add {} to Album", super::photos(targets.len())))
-                .size(m.text.title + 4.0),
+            text(format!("Add {} to Album", super::photos(targets.len()))).size(m.text.title + 4.0),
             scrollable(albums_col).height(Length::Shrink),
             row![
                 button(text("New Album...").size(m.text.body))

@@ -22,7 +22,8 @@ pub const YUNET_SIZE_BYTES: u64 = 232_589;
 pub const YUNET_URL: &str = "https://github.com/opencv/opencv_zoo/raw/131637e6d8fb4fa1fb0fd4fcfa6ec3fbcfbe2c91/models/face_detection_yunet/face_detection_yunet_2023mar.onnx";
 
 /// Exact SHA-256 digest of the cleared AuraFace-v1 face recognition embedder (`auraface_v1.onnx`, Apache-2.0).
-pub const AURAFACE_SHA256: &str = "a7933ea5330113b01c9b60351d8f4c33003f145d8470ac5f0e52ee2effe25c60";
+pub const AURAFACE_SHA256: &str =
+    "a7933ea5330113b01c9b60351d8f4c33003f145d8470ac5f0e52ee2effe25c60";
 /// Exact file size of `auraface_v1.onnx`.
 pub const AURAFACE_SIZE_BYTES: u64 = 261_046_037;
 /// Canonical download URL for AuraFace-v1 (`Apache-2.0`).
@@ -384,14 +385,15 @@ pub fn normalize_embedding(raw: &[f32]) -> Result<Vec<f32>, FaceError> {
             "embedding must be non-empty and finite".into(),
         ));
     }
-    let norm = raw.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>().sqrt();
+    let norm = raw
+        .iter()
+        .map(|&v| f64::from(v).powi(2))
+        .sum::<f64>()
+        .sqrt();
     if !norm.is_finite() || norm < 1e-9 {
         return Err(FaceError::InvalidInput("embedding norm is zero".into()));
     }
-    Ok(raw
-        .iter()
-        .map(|&v| (f64::from(v) / norm) as f32)
-        .collect())
+    Ok(raw.iter().map(|&v| (f64::from(v) / norm) as f32).collect())
 }
 
 /// Cosine similarity of two unit embedding vectors.
@@ -468,7 +470,9 @@ impl PeopleDirectory {
             let top = &sims[..sims.len().min(TOP_FACES)];
             let score = top.iter().sum::<f32>() / top.len() as f32;
             if score >= similarity_threshold
-                && best.as_ref().is_none_or(|(_, best_score)| score > *best_score)
+                && best
+                    .as_ref()
+                    .is_none_or(|(_, best_score)| score > *best_score)
             {
                 best = Some((cid.clone(), score));
             }
@@ -572,7 +576,9 @@ impl PeopleDirectory {
             new_id.clone(),
             PersonCluster {
                 id: new_id.clone(),
-                name: new_name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()),
+                name: new_name
+                    .map(|n| n.trim().to_owned())
+                    .filter(|n| !n.is_empty()),
                 face_ids: moved,
             },
         );
@@ -652,7 +658,8 @@ mod tests {
 
     #[test]
     fn model_cache_enforces_opt_in_consent_gate() {
-        let dir = std::env::temp_dir().join(format!("fotella-faces-consent-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("fotella-faces-consent-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let cache = ModelCache::new(&dir, false);
         let spec = &cleared_models()[0];
@@ -669,14 +676,17 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let cache = ModelCache::new(&dir, true);
         let spec = &cleared_models()[0];
-        let err = cache.stage_verified_bytes(spec, b"wrong bytes").unwrap_err();
+        let err = cache
+            .stage_verified_bytes(spec, b"wrong bytes")
+            .unwrap_err();
         assert!(matches!(err, FaceError::DigestMismatch { .. }));
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn model_cache_offline_fallback_when_weights_absent() {
-        let dir = std::env::temp_dir().join(format!("fotella-faces-offline-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("fotella-faces-offline-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let cache = ModelCache::new(&dir, true);
         let spec = &cleared_models()[0];

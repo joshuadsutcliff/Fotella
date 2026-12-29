@@ -365,12 +365,8 @@ impl Gallery {
             .padding([0.0, m.pad])
             .style(theme::rail_row(picked))
             .on_press(Message::Tree(TreeMsg::Pick(r.path.clone())));
-            let line = row![
-                container(text("")).width(row_indent),
-                arrow,
-                name,
-            ]
-            .align_y(Alignment::Center);
+            let line = row![container(text("")).width(row_indent), arrow, name,]
+                .align_y(Alignment::Center);
             let row_widget: Element<'_, Message> = match r.folder {
                 Some(f) => mouse_area(line)
                     .on_right_press(Message::RailContext(f))

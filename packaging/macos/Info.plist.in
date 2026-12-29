@@ -34,6 +34,8 @@
     <string>@MACOS_MIN_VERSION@</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSPrefersDisplaySafeAreaCompatibilityMode</key>
+    <true/>
     <key>NSHumanReadableCopyright</key>
     <string>Copyright © 2026 Joshua Sutcliff. All rights reserved.</string>
 </dict>

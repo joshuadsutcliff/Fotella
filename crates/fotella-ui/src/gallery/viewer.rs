@@ -103,11 +103,9 @@ impl Viewer {
             }
             if pos == self.at {
                 let name = file_name(&self.files[pos]);
-                self.image = Some(
-                    result
-                        .map(to_thumb)
-                        .map_err(|e| super::decoder_notice::shown_error(&format!("Cannot show {name}: {e}"))),
-                );
+                self.image = Some(result.map(to_thumb).map_err(|e| {
+                    super::decoder_notice::shown_error(&format!("Cannot show {name}: {e}"))
+                }));
             }
         }
         if self.loading.is_none() && self.image.is_none() {

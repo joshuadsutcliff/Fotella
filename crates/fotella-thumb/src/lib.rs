@@ -54,5 +54,8 @@ pub mod pool;
 
 pub use cache::{CacheUsage, ThumbCache};
 pub use error::{Result, ThumbError};
-pub use gen::{generate, generate_for_cache, thumbnail_from_rgba, Generated, ThumbKey, Thumbnail, THUMB_CACHE_VERSION};
+pub use gen::{
+    generate, generate_for_cache, thumbnail_from_rgba, Generated, ThumbKey, Thumbnail,
+    THUMB_CACHE_VERSION,
+};
 pub use pool::{key_for, ThumbJob, ThumbPool, ThumbResult};

@@ -91,6 +91,8 @@ struct State {
     last_request_poll: Option<std::time::Instant>,
     /// The folder watcher's worker thread (WI-11), while a library is open.
     watch: Option<WatchWorker>,
+    /// Optional event-driven wake callback registered by the UI.
+    wake: Option<WakeHook>,
 }
 
 /// Reads and removes the files and folders second launches handed over.
@@ -147,10 +149,14 @@ pub struct WatchStats {
     pub watching: usize,
 }
 
+type WakeHook = Arc<dyn Fn() + Send + Sync>;
+
 #[derive(Default)]
 struct WatchShared {
     delta: WatchDelta,
     stats: WatchStats,
+    wake: Option<WakeHook>,
+    request_dir: Option<PathBuf>,
 }
 
 /// The folder watcher's worker thread (WI-11 change 2). It owns its own
@@ -168,9 +174,16 @@ struct WatchWorker {
 }
 
 impl WatchWorker {
-    fn spawn(db_path: PathBuf, source: Arc<dyn VolumeSource>) -> WatchWorker {
+    fn spawn(
+        db_path: PathBuf,
+        source: Arc<dyn VolumeSource>,
+        wake: Option<WakeHook>,
+    ) -> WatchWorker {
         let (commands, rx) = mpsc::channel();
-        let shared = Arc::new(Mutex::new(WatchShared::default()));
+        let shared = Arc::new(Mutex::new(WatchShared {
+            wake,
+            ..WatchShared::default()
+        }));
         let thread = {
             let shared = Arc::clone(&shared);
             std::thread::Builder::new()
@@ -236,6 +249,14 @@ fn lock_shared(shared: &Mutex<WatchShared>) -> std::sync::MutexGuard<'_, WatchSh
     shared.lock().unwrap_or_else(|error| error.into_inner())
 }
 
+fn has_pending_open_requests(dir: &Path) -> bool {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    read.filter_map(Result::ok)
+        .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("req"))
+}
+
 /// The last component of the root's path, for a banner line.
 fn root_name(app: &AppLibrary, id: &RootId) -> String {
     app.roots()
@@ -270,6 +291,7 @@ fn run_watch_worker(
     // Roots already announced as offline: a re-armed watch reports a missing
     // root again, and that must not repeat the banner.
     let mut offline: BTreeSet<RootId> = BTreeSet::new();
+    let mut last_req_check = std::time::Instant::now();
     loop {
         let mut batch = Vec::new();
         loop {
@@ -332,15 +354,34 @@ fn run_watch_worker(
         for event in &batch {
             apply_watch(&mut app, event, &mut delta, &mut stats, &mut offline);
         }
-        let mut out = lock_shared(shared);
-        out.delta.changed |= delta.changed;
-        out.delta.roots_changed |= delta.roots_changed;
-        out.delta.banners.extend(delta.banners);
-        out.stats.applied += stats.applied;
-        out.stats.echoes += stats.echoes;
-        out.stats.rescans += stats.rescans;
-        out.stats.watching = watched.len();
-        out.stats.offline = watched.iter().filter(|id| app.is_held(id)).count();
+        let req_pending = if last_req_check.elapsed() >= REQUEST_POLL {
+            last_req_check = std::time::Instant::now();
+            let dir = lock_shared(shared).request_dir.clone();
+            dir.as_deref().is_some_and(has_pending_open_requests)
+        } else {
+            false
+        };
+        let notify =
+            delta.changed || delta.roots_changed || !delta.banners.is_empty() || req_pending;
+        let wake = {
+            let mut out = lock_shared(shared);
+            out.delta.changed |= delta.changed;
+            out.delta.roots_changed |= delta.roots_changed;
+            out.delta.banners.extend(delta.banners);
+            out.stats.applied += stats.applied;
+            out.stats.echoes += stats.echoes;
+            out.stats.rescans += stats.rescans;
+            out.stats.watching = watched.len();
+            out.stats.offline = watched.iter().filter(|id| app.is_held(id)).count();
+            if notify {
+                out.wake.clone()
+            } else {
+                None
+            }
+        };
+        if let Some(cb) = wake {
+            cb();
+        }
     }
 }
 
@@ -456,6 +497,7 @@ impl State {
             focus_requested: false,
             last_request_poll: None,
             watch: None,
+            wake: None,
         }
     }
 
@@ -467,7 +509,8 @@ impl State {
         }
         let Some(app) = &self.app else { return };
         let ids: Vec<RootId> = app.roots().iter().map(|root| root.id.clone()).collect();
-        let mut worker = WatchWorker::spawn(db_path.to_path_buf(), Arc::clone(source));
+        let mut worker =
+            WatchWorker::spawn(db_path.to_path_buf(), Arc::clone(source), self.wake.clone());
         for id in ids {
             worker.watch(id);
         }
@@ -498,6 +541,9 @@ impl State {
 
     fn bump(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+        if let Some(cb) = self.wake.as_ref() {
+            cb();
+        }
     }
 
     /// Stop a running pass so a mutation is not answered `ScanActive`
@@ -693,7 +739,17 @@ impl LibraryController {
     /// Serve the files and folders second launches hand over (WI-40). `source`
     /// reads and removes them. The window's snapshot tick calls it.
     pub fn set_open_request_source(&self, source: OpenRequestSource) {
-        self.lock().open_requests = Some(source);
+        let req_dir = self
+            .state_dir
+            .get()
+            .cloned()
+            .or_else(|| self.db_path.parent().map(Path::to_path_buf))
+            .map(|d| d.join("open-requests"));
+        let mut state = self.lock();
+        state.open_requests = Some(source);
+        if let Some(worker) = state.watch.as_ref() {
+            lock_shared(&worker.shared).request_dir = req_dir;
+        }
     }
 
     /// Open each handed-over path as a launch with that argument would. A
@@ -1254,7 +1310,12 @@ async fn pick_path(kind: fotella_ui::gallery::PickKind) -> Option<PathBuf> {
     use fotella_ui::gallery::PickKind;
     let dialog = rfd::AsyncFileDialog::new();
     let handle = match kind {
-        PickKind::AddFolder => dialog.set_title("Add Folder to Library").pick_folder().await,
+        PickKind::AddFolder => {
+            dialog
+                .set_title("Add Folder to Library")
+                .pick_folder()
+                .await
+        }
         PickKind::AddFile => dialog.set_title("Add Photo").pick_file().await,
         PickKind::RootFolder => {
             dialog
@@ -1274,6 +1335,15 @@ async fn pick_path(kind: fotella_ui::gallery::PickKind) -> Option<PathBuf> {
 }
 
 impl LibrarySurface for LibraryController {
+    fn set_wake_hook(&self, wake: Arc<dyn Fn() + Send + Sync>) -> bool {
+        let mut state = self.lock();
+        state.wake = Some(Arc::clone(&wake));
+        if let Some(worker) = state.watch.as_ref() {
+            lock_shared(&worker.shared).wake = Some(wake);
+        }
+        true
+    }
+
     fn snapshot(&self) -> LibrarySnapshot {
         self.serve_open_requests();
         let mut state = self.lock();

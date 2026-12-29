@@ -12,9 +12,9 @@ const MAX_DEPTH: usize = 8;
 
 /// File extensions the import offers, lower case.
 const IMPORT_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "png", "tif", "tiff", "heic", "heif", "hif", "webp", "gif", "bmp", "dng", "cr2", "cr3",
-    "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "rw2", "raf", "pef", "srw", "x3f", "3fr",
-    "erf", "kdc", "mrw", "mos", "iiq", "rwl",
+    "jpg", "jpeg", "png", "tif", "tiff", "heic", "heif", "hif", "webp", "gif", "bmp", "dng", "cr2",
+    "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "rw2", "raf", "pef", "srw", "x3f",
+    "3fr", "erf", "kdc", "mrw", "mos", "iiq", "rwl",
     // Video (v1.0.2): imported with an OS poster-frame thumbnail; no playback.
     "mov", "mp4", "m4v",
 ];

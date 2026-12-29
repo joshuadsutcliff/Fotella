@@ -23,11 +23,7 @@ const PREVIEW_MAX_BYTES: usize = 24 << 20;
 
 /// Try the fast JPEG thumbnail paths (embedded EXIF/MPF preview first, then 1/8 DC-only).
 /// Returns `None` for non-JPEGs, too-small JPEGs, unsupported variants, or any failure.
-pub(super) fn try_decode(
-    path: &Path,
-    max_edge: u32,
-    governor: &MemoryGovernor,
-) -> Option<Decoded> {
+pub(super) fn try_decode(path: &Path, max_edge: u32, governor: &MemoryGovernor) -> Option<Decoded> {
     let max_edge = max_edge.max(1);
     let mut file = File::open(path).ok()?;
     let total = file.metadata().ok()?.len();
@@ -138,7 +134,9 @@ fn try_embedded_preview(
     let small_bytes = u64::from(w.min(max_edge))
         .checked_mul(u64::from(h.min(max_edge)))?
         .checked_mul(4)?;
-    lease.upgrade_to(lease.bytes().checked_add(small_bytes)?).ok()?;
+    lease
+        .upgrade_to(lease.bytes().checked_add(small_bytes)?)
+        .ok()?;
     let small = img.thumbnail(max_edge, max_edge).into_rgba8();
     Some(Decoded {
         width: small.width(),

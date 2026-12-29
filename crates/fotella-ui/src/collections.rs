@@ -137,11 +137,7 @@ impl CollectionsWorkspace {
     }
 
     /// Split a face instance out of `cluster_id` into a new cluster.
-    pub fn split_person_observation(
-        &mut self,
-        cluster_id: &str,
-        face_id: &str,
-    ) -> Option<String> {
+    pub fn split_person_observation(&mut self, cluster_id: &str, face_id: &str) -> Option<String> {
         self.people
             .split_cluster(cluster_id, &[face_id.to_owned()], None)
             .ok()
@@ -190,9 +186,7 @@ impl CollectionsWorkspace {
 
     /// Scrub active video timeline to `target_ms`.
     pub fn scrub_video(&mut self, target_ms: u64) -> Option<usize> {
-        self.video_player
-            .as_mut()
-            .map(|p| p.scrub_to_ms(target_ms))
+        self.video_player.as_mut().map(|p| p.scrub_to_ms(target_ms))
     }
 
     /// Set trim range on the active video clip.
@@ -231,7 +225,9 @@ pub fn describe_proposed_change(change: &ProposedChange) -> String {
     match change {
         ProposedChange::SetRating { stars } => format!("Set rating to {stars} stars"),
         ProposedChange::SetCaption { caption } => format!("Set caption to {caption:?}"),
-        ProposedChange::AddKeywords { keywords } => format!("Add keywords: {}", keywords.join(", ")),
+        ProposedChange::AddKeywords { keywords } => {
+            format!("Add keywords: {}", keywords.join(", "))
+        }
         ProposedChange::SuggestEdit { edit } => format!("Suggest edit: {edit:?}"),
     }
 }

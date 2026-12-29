@@ -1406,12 +1406,9 @@ pub mod linux_icc {
                     .map(|e| e.path())
                     .filter(|p| {
                         p.is_file()
-                            && p.extension()
-                                .and_then(|e| e.to_str())
-                                .is_some_and(|ext| {
-                                    ext.eq_ignore_ascii_case("icc")
-                                        || ext.eq_ignore_ascii_case("icm")
-                                })
+                            && p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+                                ext.eq_ignore_ascii_case("icc") || ext.eq_ignore_ascii_case("icm")
+                            })
                     })
                     .collect();
                 files.sort();

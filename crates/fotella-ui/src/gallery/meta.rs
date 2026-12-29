@@ -200,12 +200,8 @@ impl Gallery {
     /// library adoption or metadata change, without running disk I/O inside
     /// `refilter()`.
     pub(super) fn refresh_conflicts(&mut self) {
-        let all: Vec<std::path::PathBuf> = self
-            .config
-            .entries
-            .iter()
-            .map(|e| e.path.clone())
-            .collect();
+        let all: Vec<std::path::PathBuf> =
+            self.config.entries.iter().map(|e| e.path.clone()).collect();
         match self.config.metadata.conflicts(&all) {
             Ok(c) => {
                 self.conflict_paths = c.into_iter().collect();

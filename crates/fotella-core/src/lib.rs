@@ -1,5 +1,7 @@
 //! Shared application policy that has no UI dependency.
 
+#![forbid(unsafe_code)]
+
 pub mod backend;
 pub mod cancel;
 pub mod durable;
@@ -30,9 +32,9 @@ pub use performance::{
     default_path, load, recommended_setup_answers, resolve_backend, try_load, BackendSelection,
     CaptionMode, ComputeBackend, EmailPrefs, ExportPrefs, ExportQualityType, FolderSort,
     FolderViewPrefs, MotionChoice, PerformanceSettings, PresentationSettings, SessionSettings,
-    SessionView, Settings, SettingsLoadError, SetupAnswers, SlideshowPrefs, ThemeChoice,
+    SessionView, Settings, SettingsLoadError, SetupAnswers, SlideshowPrefs, ThemeChoice, UiStyle,
     WindowFrame, CURRENT_SETUP_VERSION, GPU_CHOICE_FACE, GPU_NOT_IN_BUILD_REASON,
-    GPU_UNAVAILABLE_REASON, USING_CPU,
+    GPU_UNAVAILABLE_REASON, SETTINGS_SCHEMA_VERSION, USING_CPU,
 };
 pub use platform_capability::{
     AdapterClass, Capability, CapabilityReport, CapabilityStatus, CiFields, GpuAdapter,

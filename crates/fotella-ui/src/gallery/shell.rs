@@ -83,18 +83,41 @@ impl Gallery {
             return self.viewer_view(v);
         }
         let m = self.m();
+        let modern = theme::is_modern();
         let (top, body) = match &self.lightbox {
             Some(lb) => (self.edit_nav(lb), self.edit_body(lb)),
-            None => (self.toolbar(), self.body()),
+            None => (
+                if modern {
+                    self.darkroom_toolbar()
+                } else {
+                    self.toolbar()
+                },
+                self.body(),
+            ),
         };
-        let shell = column![
-            self.menu_bar(),
-            self.rule(),
-            top,
-            self.rule(),
-            body,
+        let bottom = if modern {
+            self.darkroom_status_bar()
+        } else {
             self.status_bar()
-        ];
+        };
+        // In Darkroom Gallery on macOS, the native NSMenu owns the menu bar so
+        // no redundant in-window menu bar takes vertical space. Classic Picasa
+        // preserves the authentic in-window menu bar alongside native NSMenu.
+        let shell = if modern && cfg!(target_os = "macos") {
+            column![top, self.rule(), body, self.rule(), bottom]
+        } else if modern {
+            column![
+                self.menu_bar(),
+                self.rule(),
+                top,
+                self.rule(),
+                body,
+                self.rule(),
+                bottom
+            ]
+        } else {
+            column![self.menu_bar(), self.rule(), top, self.rule(), body, bottom]
+        };
         let mut layers = stack![shell].width(Length::Fill).height(Length::Fill);
         if let Some(menu) = self.menu {
             let list = opaque(self.menu_list(menu));
@@ -140,24 +163,29 @@ impl Gallery {
             layers = layers.push(self.settings_panel(focus));
         }
         if self.about {
+            let max_w = (self.window.width - m.gutter * 4.0).max(280.0);
             layers = layers.push(opaque(
                 mouse_area(
                     container(
-                        container(
-                            column![
-                                text("Fotella").size(m.text.title + 4.0),
-                                text(format!("Version {}", env!("CARGO_PKG_VERSION"))).size(m.text.body),
-                                text("Fotella is a photo organiser with no database; it keeps lossless edits in a sidecar beside your photos.")
-                                    .size(m.text.small),
-                                button(text("Close").size(m.text.body))
-                                    .style(theme::raised)
-                                    .padding([m.pad * 0.5, m.pad * 2.0])
-                                    .on_press(Message::About(false)),
-                            ]
-                            .spacing(m.pad * 2.0),
+                        mouse_area(
+                            container(
+                                column![
+                                    text("Fotella").size(m.text.title + 4.0),
+                                    text(format!("Version {}", env!("CARGO_PKG_VERSION"))).size(m.text.body),
+                                    text("Fotella is a photo organiser with no database; it keeps lossless edits in a sidecar beside your photos.")
+                                        .size(m.text.small),
+                                    button(text("Close").size(m.text.body))
+                                        .style(theme::raised)
+                                        .padding([m.pad * 0.5, m.pad * 2.0])
+                                        .on_press(Message::About(false)),
+                                ]
+                                .spacing(m.pad * 2.0),
+                            )
+                            .max_width((m.icon * 28.0).min(max_w))
+                            .padding(m.gutter * 2.0)
+                            .style(theme::popup),
                         )
-                        .padding(m.gutter * 2.0)
-                        .style(theme::popup),
+                        .on_press(Message::Noop),
                     )
                     .center(Length::Fill)
                     .style(|_| container::Style::default().background(theme::tokens().scrim)),
@@ -509,15 +537,32 @@ impl Gallery {
                     && import.erase_offered
                     && !snapshot.importing
                 {
+                    let hold_pct = self.erase_hold_progress(&import.shoot);
+                    let erase_label = match hold_pct {
+                        Some(p) => format!("Holding to Erase ({:.0}%)", p * 100.0),
+                        None => "Hold to Erase".to_owned(),
+                    };
+                    let erase_btn = mouse_area(
+                        container(text(erase_label).size(m.text.small))
+                            .padding([m.pad * 0.4, m.pad * 1.2])
+                            .style(theme::danger_box(hold_pct.is_some())),
+                    )
+                    .interaction(mouse::Interaction::Pointer)
+                    .on_press(Message::EraseHoldStart(import.shoot.clone()))
+                    .on_release(Message::EraseHoldCancel)
+                    .on_exit(Message::EraseHoldCancel);
                     content = content.push(
                         row![
                             text(erase_question(&import.shoot))
                                 .size(m.text.small)
                                 .width(Length::Fill),
-                            button(text("Erase").size(m.text.small))
-                                .style(theme::raised)
-                                .on_press(Message::LibraryErase(import.shoot.clone())),
+                            self.hint(
+                                erase_btn,
+                                "Press and hold for 0.7 s to permanently erase verified card sources",
+                                Position::Top,
+                            ),
                             button(text("Cancel").size(m.text.small))
+                                .padding([m.pad * 0.4, m.pad])
                                 .style(theme::raised)
                                 .on_press(Message::Import(super::ImportMsg::EraseCancel)),
                         ]
@@ -604,6 +649,7 @@ impl Gallery {
     /// The delete dialog: states the count before anything moves.
     fn trash_dialog(&self, items: &[usize]) -> Element<'_, Message> {
         let m = self.m();
+        let max_w = (self.window.width - m.gutter * 4.0).max(280.0);
         opaque(
             container(
                 container(
@@ -612,7 +658,7 @@ impl Gallery {
                         text("Edit > Undo Delete puts them back.").size(m.text.small),
                         row![
                             button(text("Move to Trash").size(m.text.body))
-                                .style(theme::raised)
+                                .style(theme::danger(false))
                                 .padding([m.pad * 0.5, m.pad * 2.0])
                                 .on_press(Message::TrashConfirm(items.to_vec())),
                             button(text("Cancel").size(m.text.body))
@@ -624,7 +670,7 @@ impl Gallery {
                     ]
                     .spacing(m.pad * 2.0),
                 )
-                .width(m.menu_list_w * 1.5)
+                .width((m.menu_list_w * 1.5).min(max_w))
                 .padding(m.gutter * 2.0)
                 .style(theme::popup),
             )
@@ -728,13 +774,19 @@ impl Gallery {
                 .padding([m.pad * 0.5, m.pad * 2.0])
                 .on_press(Message::Shortcuts(false)),
         );
+        let max_w = (self.window.width - m.gutter * 4.0).max(280.0);
+        let max_h = (self.window.height - m.menu_h * 2.0).max(280.0);
         opaque(
             mouse_area(
                 container(
-                    container(list)
-                        .width(m.menu_list_w * 1.5)
-                        .padding(m.gutter * 2.0)
-                        .style(theme::popup),
+                    mouse_area(
+                        container(scrollable(list).height(Length::Shrink))
+                            .width((m.menu_list_w * 1.5).min(max_w))
+                            .max_height(max_h)
+                            .padding(m.gutter * 2.0)
+                            .style(theme::popup),
+                    )
+                    .on_press(Message::Noop),
                 )
                 .center(Length::Fill)
                 .style(|_| container::Style::default().background(theme::tokens().scrim)),
@@ -789,15 +841,18 @@ impl Gallery {
     ) -> (Option<Message>, &'static str) {
         if self.lightbox.is_none() && self.several() {
             let offer = self.batch_edit_offer();
-            let msg = offer.is_ok().then_some(Message::BatchEdit(BatchEditMsg::Run(
-                match dir {
+            let msg = offer
+                .is_ok()
+                .then_some(Message::BatchEdit(BatchEditMsg::Run(match dir {
                     RotateDir::Right => BatchCmd::RotateCw,
                     RotateDir::Left => BatchCmd::RotateCcw,
-                },
-            )));
+                })));
             (msg, offer.err().unwrap_or(""))
         } else {
-            (self.rotate_offered().then_some(Message::Rotate(dir)), single_why)
+            (
+                self.rotate_offered().then_some(Message::Rotate(dir)),
+                single_why,
+            )
         }
     }
 
@@ -856,8 +911,10 @@ impl Gallery {
                         entries
                     }
                     ContextTarget::FolderHeader(_) | ContextTarget::RailRow(_) => {
-                        let mut entries: Vec<MenuEntry> =
-                            FOLDER_CONTEXT.iter().map(|id| id.map_or(MenuEntry::Sep, folder)).collect();
+                        let mut entries: Vec<MenuEntry> = FOLDER_CONTEXT
+                            .iter()
+                            .map(|id| id.map_or(MenuEntry::Sep, folder))
+                            .collect();
                         let (label, on, why) = self.hide_folder_offer(Some(f));
                         entries.push(MenuEntry::Sep);
                         entries.push(MenuEntry::Item(label, on, why, None));
@@ -870,14 +927,20 @@ impl Gallery {
                 sep(),
                 item(
                     "Add Folder to Library...",
-                    self.config.library.as_ref().map(|_| Message::LibraryAddFolder),
+                    self.config
+                        .library
+                        .as_ref()
+                        .map(|_| Message::LibraryAddFolder),
                     "No persisted library is open",
                 ),
                 cmd(Cmd::AddFile),
                 cmd(Cmd::ImportFrom),
                 item(
                     "Import Picasa Library...",
-                    self.config.library.as_ref().map(|_| Message::PicasaImportPick),
+                    self.config
+                        .library
+                        .as_ref()
+                        .map(|_| Message::PicasaImportPick),
                     crate::gallery::PICASA_IMPORT_OFF,
                 ),
                 item(
@@ -891,7 +954,9 @@ impl Gallery {
                 ),
                 item(
                     "File Types...",
-                    Some(Message::PanelAt(super::PanelRow::FileType(fotella_core::FileKind::Bmp))),
+                    Some(Message::PanelAt(super::PanelRow::FileType(
+                        fotella_core::FileKind::Bmp,
+                    ))),
                     "",
                 ),
                 sep(),
@@ -927,12 +992,20 @@ impl Gallery {
                 item(
                     "Export Picture to Folder...",
                     export_one,
-                    if in_edit { "Editing is off for this photo" } else { no_pick },
+                    if in_edit {
+                        "Editing is off for this photo"
+                    } else {
+                        no_pick
+                    },
                 ),
                 item(
                     &format!("Export Album ({n})"),
                     (!self.album_running && n > 0).then_some(Message::ExportAlbum),
-                    if self.album_running { "An export is running" } else { "No photos" },
+                    if self.album_running {
+                        "An export is running"
+                    } else {
+                        "No photos"
+                    },
                 ),
                 item(
                     &format!("{}Keep Metadata on Export", check(self.keep_metadata)),
@@ -994,20 +1067,36 @@ impl Gallery {
                 item(
                     "Select Starred",
                     (!in_edit && !self.shown.is_empty()).then_some(Message::SelectStarred),
-                    if in_edit { "Go back to the library first" } else { "No photos are shown" },
+                    if in_edit {
+                        "Go back to the library first"
+                    } else {
+                        "No photos are shown"
+                    },
                 ),
                 cmd(Cmd::InvertSelection),
                 item(
                     "Clear Selection",
                     (!in_edit && self.selected.is_some()).then_some(Message::Deselect),
-                    if in_edit { "Go back to the library first" } else { "Nothing is selected" },
+                    if in_edit {
+                        "Go back to the library first"
+                    } else {
+                        "Nothing is selected"
+                    },
                 ),
                 sep(),
                 cmd(Cmd::MarkStrip),
             ],
             MenuId::View => vec![
-                item(&format!("{}Library View", check(!in_edit)), in_edit.then_some(Message::Close), "The library is showing"),
-                item(&format!("{}Small Thumbnails", check(self.cell == CELL_MIN)), Some(Message::Zoom(CELL_MIN)), ""),
+                item(
+                    &format!("{}Library View", check(!in_edit)),
+                    in_edit.then_some(Message::Close),
+                    "The library is showing",
+                ),
+                item(
+                    &format!("{}Small Thumbnails", check(self.cell == CELL_MIN)),
+                    Some(Message::Zoom(CELL_MIN)),
+                    "",
+                ),
                 item(
                     &format!("{}Normal Thumbnails", check(self.cell == CELL_DEFAULT)),
                     Some(Message::Zoom(CELL_DEFAULT)),
@@ -1015,13 +1104,22 @@ impl Gallery {
                 ),
                 cmd(Cmd::EditView),
                 sep(),
-                item("Properties", current.map(|_| Message::Properties(true)), no_pick),
+                item(
+                    "Properties",
+                    current.map(|_| Message::Properties(true)),
+                    no_pick,
+                ),
                 sep(),
                 cmd(Cmd::Slideshow),
                 cmd(Cmd::Timeline),
                 sep(),
                 cmd(Cmd::TreeView),
                 cmd(Cmd::FlatList),
+                item(
+                    &format!("{}Show Sidebar", check(self.sidebar_open)),
+                    Some(Message::ToggleSidebar),
+                    "",
+                ),
                 sep(),
                 item(
                     &format!("{}Small Pictures", check(self.show_small)),
@@ -1042,10 +1140,12 @@ impl Gallery {
                 {
                     // WI-20: enabled only on a surface a retained compositor
                     // observation proves. Elsewhere it says why.
-                    let why = self.display.as_ref().map_or(
-                        Some(crate::display::NOT_VERIFIED_HERE),
-                        |d| d.color_management_disabled_reason(),
-                    );
+                    let why = self
+                        .display
+                        .as_ref()
+                        .map_or(Some(crate::display::NOT_VERIFIED_HERE), |d| {
+                            d.color_management_disabled_reason()
+                        });
                     item(
                         &format!("{}Use Color Management", check(self.prefs.color_management)),
                         why.is_none().then_some(Message::ToggleColorManagement),
@@ -1059,50 +1159,78 @@ impl Gallery {
                 ),
                 sep(),
                 item(
-                    &format!("{}Thumbnail Caption: None", check(self.prefs.caption_mode == CaptionMode::None)),
+                    &format!(
+                        "{}Thumbnail Caption: None",
+                        check(self.prefs.caption_mode == CaptionMode::None)
+                    ),
                     Some(Message::CaptionMode(CaptionMode::None)),
                     "",
                 ),
                 item(
-                    &format!("{}Thumbnail Caption: File Name", check(self.prefs.caption_mode == CaptionMode::Filename)),
+                    &format!(
+                        "{}Thumbnail Caption: File Name",
+                        check(self.prefs.caption_mode == CaptionMode::Filename)
+                    ),
                     Some(Message::CaptionMode(CaptionMode::Filename)),
                     "",
                 ),
                 item(
-                    &format!("{}Thumbnail Caption: Caption", check(self.prefs.caption_mode == CaptionMode::Caption)),
+                    &format!(
+                        "{}Thumbnail Caption: Caption",
+                        check(self.prefs.caption_mode == CaptionMode::Caption)
+                    ),
                     Some(Message::CaptionMode(CaptionMode::Caption)),
                     "",
                 ),
                 item(
-                    &format!("{}Thumbnail Caption: Resolution", check(self.prefs.caption_mode == CaptionMode::Resolution)),
+                    &format!(
+                        "{}Thumbnail Caption: Resolution",
+                        check(self.prefs.caption_mode == CaptionMode::Resolution)
+                    ),
                     Some(Message::CaptionMode(CaptionMode::Resolution)),
                     "",
                 ),
                 item(
-                    &format!("{}Thumbnail Caption: Tags", check(self.prefs.caption_mode == CaptionMode::Tags)),
+                    &format!(
+                        "{}Thumbnail Caption: Tags",
+                        check(self.prefs.caption_mode == CaptionMode::Tags)
+                    ),
                     Some(Message::CaptionMode(CaptionMode::Tags)),
                     "",
                 ),
             ],
             MenuId::Folder => vec![
                 item(
-                    &format!("{}Sort by Library Order", check(self.tree.view.sort == FolderSort::Library)),
+                    &format!(
+                        "{}Sort by Library Order",
+                        check(self.tree.view.sort == FolderSort::Library)
+                    ),
                     Some(Message::Tree(super::TreeMsg::Sort(FolderSort::Library))),
                     "",
                 ),
                 {
                     let sort = self.tree.view.sort;
                     item(
-                        &format!("{}Sort by Creation Date", check(sort == FolderSort::CreationDate)),
-                        Some(Message::Tree(super::TreeMsg::Sort(FolderSort::CreationDate))),
+                        &format!(
+                            "{}Sort by Creation Date",
+                            check(sort == FolderSort::CreationDate)
+                        ),
+                        Some(Message::Tree(super::TreeMsg::Sort(
+                            FolderSort::CreationDate,
+                        ))),
                         "",
                     )
                 },
                 {
                     let sort = self.tree.view.sort;
                     item(
-                        &format!("{}Sort by Recent Changes", check(sort == FolderSort::RecentChanges)),
-                        Some(Message::Tree(super::TreeMsg::Sort(FolderSort::RecentChanges))),
+                        &format!(
+                            "{}Sort by Recent Changes",
+                            check(sort == FolderSort::RecentChanges)
+                        ),
+                        Some(Message::Tree(super::TreeMsg::Sort(
+                            FolderSort::RecentChanges,
+                        ))),
                         "",
                     )
                 },
@@ -1124,12 +1252,16 @@ impl Gallery {
                 },
                 item(
                     &format!("{}Reverse Sort", check(self.tree.view.reverse)),
-                    Some(Message::Tree(super::TreeMsg::Reverse(!self.tree.view.reverse))),
+                    Some(Message::Tree(super::TreeMsg::Reverse(
+                        !self.tree.view.reverse,
+                    ))),
                     "",
                 ),
                 item(
                     &format!("{}Simplified Tree View", check(self.tree.view.simplified)),
-                    Some(Message::Tree(super::TreeMsg::Simplified(!self.tree.view.simplified))),
+                    Some(Message::Tree(super::TreeMsg::Simplified(
+                        !self.tree.view.simplified,
+                    ))),
                     "",
                 ),
                 {
@@ -1163,7 +1295,11 @@ impl Gallery {
                 item(
                     "Edit Picture",
                     current.filter(|_| !in_edit).map(Message::Edit),
-                    if in_edit { "The photo is open" } else { no_pick },
+                    if in_edit {
+                        "The photo is open"
+                    } else {
+                        no_pick
+                    },
                 ),
                 sep(),
                 cmd(Cmd::RotateCw),
@@ -1184,18 +1320,30 @@ impl Gallery {
                         .as_ref()
                         .is_some_and(|lb| lb.base.is_some() && lb.final_frame_editable())
                         .then_some(Message::AutoRedEye),
-                    if in_edit { "This photo cannot take red-eye edits" } else { "Open the photo first" },
+                    if in_edit {
+                        "This photo cannot take red-eye edits"
+                    } else {
+                        "Open the photo first"
+                    },
                 ),
                 item(
                     "Add to Album...",
                     (!in_edit && !self.targets().is_empty()).then_some(Message::OpenAlbumPicker),
-                    if in_edit { "Go back to the library first" } else { no_pick },
+                    if in_edit {
+                        "Go back to the library first"
+                    } else {
+                        no_pick
+                    },
                 ),
                 item(
                     "Batch Rename...",
                     (!in_edit && !self.targets().is_empty())
                         .then_some(Message::BatchRename(super::BatchRenameMsg::Open)),
-                    if in_edit { "Go back to the library first" } else { "Select the photos to rename first" },
+                    if in_edit {
+                        "Go back to the library first"
+                    } else {
+                        "Select the photos to rename first"
+                    },
                 ),
                 cmd(Cmd::Star),
                 cmd(Cmd::Hold),
@@ -1276,7 +1424,10 @@ impl Gallery {
                 sep(),
                 item(
                     "Folder Manager...",
-                    self.config.library.as_ref().map(|_| Message::FolderManager(true)),
+                    self.config
+                        .library
+                        .as_ref()
+                        .map(|_| Message::FolderManager(true)),
                     "No persisted library is open",
                 ),
                 {
@@ -1290,7 +1441,12 @@ impl Gallery {
                     no_pick,
                 ),
                 sep(),
-                item("Configure Buttons...", Some(Message::Menu(Some(MenuId::Settings))), ""),
+                cmd(Cmd::Performance),
+                item(
+                    "Configure Buttons...",
+                    Some(Message::PanelAt(super::PanelRow::Labels)),
+                    "",
+                ),
             ],
             MenuId::Help => vec![
                 item("Keyboard Shortcuts", Some(Message::Shortcuts(true)), ""),
@@ -1301,7 +1457,9 @@ impl Gallery {
                 sep(),
                 item(
                     "Check for Updates...",
-                    Some(Message::Update(crate::update::UpdateMsg::Check { manual: true })),
+                    Some(Message::Update(crate::update::UpdateMsg::Check {
+                        manual: true,
+                    })),
                     "",
                 ),
                 sep(),
@@ -1318,7 +1476,9 @@ impl Gallery {
                         "{}Show File Names Under Thumbnails",
                         check(self.prefs.caption_mode == CaptionMode::Filename)
                     ),
-                    Some(Message::Captions(self.prefs.caption_mode != CaptionMode::Filename)),
+                    Some(Message::Captions(
+                        self.prefs.caption_mode != CaptionMode::Filename,
+                    )),
                     "",
                 ),
                 sep(),
@@ -1386,22 +1546,23 @@ impl Gallery {
             .into()
     }
 
-    /// Per `library-toolbar.png`: Import, add to album, the two folder view
-    /// modes, a view dropdown and a people button on the left; the Filters
-    /// group and its slider in the centre; the long search field on the
-    /// right; and the gear for the toolbar settings menu at the end.
+    /// Cleaned-up Classic Picasa library toolbar: removes the HIG-violating
+    /// trailing gear icon and duplicate top-toolbar Info button while keeping
+    /// classic Picasa rhythm, responsive 960px clamping, and 2px focus rings.
     fn toolbar(&self) -> Element<'_, Message> {
         let m = self.m();
         let views = row![
-            self.toggle_icon(
+            self.toggle_icon_focused(
                 Glyph::Flat,
                 !self.tree.on,
+                self.shell_focus == Some(super::ShellFocus::FlatView),
                 Message::Tree(super::TreeMsg::Mode(false)),
                 "Flat List: every folder in one list",
             ),
-            self.toggle_icon(
+            self.toggle_icon_focused(
                 Glyph::Tree,
                 self.tree.on,
+                self.shell_focus == Some(super::ShellFocus::TreeView),
                 Message::Tree(super::TreeMsg::Mode(true)),
                 "Tree View: folders nested under their parents",
             ),
@@ -1409,21 +1570,22 @@ impl Gallery {
         .spacing(0);
         let filters = column![
             text("Filters")
-                .size(m.text.small)
+                .size(m.text.small * 0.9)
                 .color(theme::tokens().faint),
             row![
-                self.toggle_icon(
+                self.toggle_icon_focused(
                     Glyph::Star,
                     self.meta_filter.starred_only,
+                    self.shell_focus == Some(super::ShellFocus::StarFilter),
                     Message::StarredOnly(!self.meta_filter.starred_only),
                     "Show starred photos only",
                 ),
                 self.duplicate_chip(),
-                match self.date_slider(m.icon * 5.5) {
+                match self.date_slider(m.icon * 5.0) {
                     Some((slider, tip)) => self.hint(slider, tip, Position::Bottom),
                     None => self.hint(
                         column![
-                            off_slider(0.0, m.icon * 5.5, m),
+                            off_slider(0.0, m.icon * 5.0, m),
                             text("Date Range")
                                 .size(m.text.small * 0.85)
                                 .color(theme::tokens().faint),
@@ -1439,32 +1601,11 @@ impl Gallery {
                     ),
                 },
             ]
-            .spacing(m.hairline)
+            .spacing(m.hairline * 2.0)
             .align_y(Alignment::Center),
         ]
         .spacing(0)
         .align_x(Alignment::Center);
-        let settings_open = self.menu == Some(MenuId::Settings);
-        let gear_btn = button(self.glyph_label(Glyph::Settings, false))
-            .padding(m.pad * 0.5)
-            .style(if settings_open {
-                theme::tool_on
-            } else {
-                theme::tool
-            })
-            .on_press(Message::Menu(Some(MenuId::Settings)));
-        let gear: Element<'_, Message> = if settings_open {
-            gear_btn.into()
-        } else {
-            self.hint(
-                gear_btn,
-                format!(
-                    "Toolbar settings: button labels, file-name captions and performance ({})",
-                    command_row(Cmd::Performance).keys[0].text()
-                ),
-                Position::Bottom,
-            )
-        };
         let mut search_row = row![
             self.hint(
                 icon(Glyph::Zoom, m.icon, false),
@@ -1477,105 +1618,266 @@ impl Gallery {
                 .size(m.text.body)
                 .padding([m.pad * 0.5, m.pad]),
         ]
-        .spacing(m.pad)
+        .spacing(m.pad * 0.75)
         .align_y(Alignment::Center);
         if !self.search.is_empty() {
-            search_row = search_row.push(self.hint(
-                button(text("\u{00d7}").size(m.text.body))
-                    .padding([m.pad * 0.25, m.pad * 0.75])
-                    .style(theme::tool)
-                    .on_press(Message::Search(String::new())),
-                "Clear search",
-                Position::Bottom,
-            ));
+            search_row = search_row.push(
+                self.hint(
+                    button(text("\u{00d7}").size(m.text.body))
+                        .padding([m.pad * 0.25, m.pad * 0.75])
+                        .style(theme::tool)
+                        .on_press(Message::Search(String::new())),
+                    "Clear search",
+                    Position::Bottom,
+                ),
+            );
         }
-        let search = container(search_row).width(Length::FillPortion(5));
+        let search = container(search_row).width(Length::FillPortion(4));
         let sort_picker = self.hint(
             column![
-                text("Sort")
-                    .size(m.text.small)
-                    .color(theme::tokens().faint),
-                pick_list(&PhotoSort::ALL[..], Some(self.photo_sort), Message::PhotoSort)
-                    .text_size(m.text.small)
-                    .padding([m.pad * 0.25, m.pad]),
+                text("Sort").size(m.text.small).color(theme::tokens().faint),
+                pick_list(
+                    &PhotoSort::ALL[..],
+                    Some(self.photo_sort),
+                    Message::PhotoSort
+                )
+                .text_size(m.text.small)
+                .padding([m.pad * 0.25, m.pad]),
             ]
             .spacing(0)
             .align_x(Alignment::Start),
             "Sort displayed photos within each folder",
             Position::Bottom,
         );
-        let info_btn = match self.current() {
-            Some(_) => self.toggle_icon(
-                Glyph::Info,
-                self.props.is_some(),
-                Message::Properties(self.props.is_none()),
-                "Inspector: show or hide photo details",
-            ),
-            None if self.props.is_some() => self.toggle_icon(
-                Glyph::Info,
-                true,
-                Message::Properties(false),
-                "Inspector: hide photo details",
-            ),
-            None => self.icon_button(Glyph::Info, None, "Select a photo first"),
+        let gap = if self.prefs.labels && self.window.width < 1160.0 {
+            m.pad * 0.5
+        } else {
+            m.pad
         };
         let bar = row![
-            self.icon_button(
+            self.icon_button_focused(
                 Glyph::Import,
                 self.config
                     .library
                     .is_some()
                     .then_some(Message::GuidedImport(true)),
+                self.shell_focus == Some(super::ShellFocus::Import),
                 if self.config.library.is_some() {
                     "Import photos from a card or folder (File > Import From...)"
                 } else {
                     "Import needs a persisted library"
                 }
             ),
-            self.icon_button(
+            self.icon_button_focused(
                 Glyph::AddToAlbum,
                 (!self.targets().is_empty()).then_some(Message::OpenAlbumPicker),
+                self.shell_focus == Some(super::ShellFocus::AddToAlbum),
                 "Select or hold a photo first"
             ),
             views,
-            space().width(Length::FillPortion(2)),
+            space().width(Length::FillPortion(1)),
             filters,
-            space().width(m.gutter),
+            space().width(gap),
             sort_picker,
-            space().width(m.gutter),
+            space().width(gap),
             search,
-            info_btn,
-            gear,
         ]
-        .spacing(m.pad)
+        .spacing(gap)
         .padding([0.0, m.gutter])
         .height(m.toolbar_h)
         .align_y(Alignment::Center);
-        band(bar, theme::tokens().toolbar)
+        band(bar, theme::inactive_tint(theme::tokens().toolbar))
+    }
+
+    /// Opt-in Darkroom Gallery top command strip (Concept B): 3 disciplined
+    /// Operate groups (<= 4 choices each), translucent `chrome_surface(...)`
+    /// band swapping to opaque under Reduced Transparency, centered focal search.
+    fn darkroom_toolbar(&self) -> Element<'_, Message> {
+        let m = self.m();
+        let leading = row![
+            self.hint(
+                button(
+                    text(if self.sidebar_open {
+                        "\u{25e7}"
+                    } else {
+                        "\u{25a1}"
+                    })
+                    .size(m.text.body)
+                )
+                .padding([m.pad * 0.4, m.pad * 0.8])
+                .style(if self.sidebar_open {
+                    theme::tool_on
+                } else {
+                    theme::tool
+                })
+                .on_press(Message::ToggleSidebar),
+                "Toggle Sidebar",
+                Position::Bottom,
+            ),
+            self.icon_button_focused(
+                Glyph::Import,
+                self.config
+                    .library
+                    .is_some()
+                    .then_some(Message::GuidedImport(true)),
+                self.shell_focus == Some(super::ShellFocus::Import),
+                if self.config.library.is_some() {
+                    "Import photos from a card or folder"
+                } else {
+                    "Import needs a persisted library"
+                },
+            ),
+            self.icon_button_focused(
+                Glyph::AddToAlbum,
+                (!self.targets().is_empty()).then_some(Message::OpenAlbumPicker),
+                self.shell_focus == Some(super::ShellFocus::AddToAlbum),
+                "Select or hold a photo first",
+            ),
+            container(
+                row![
+                    button(text("Flat").size(m.text.small))
+                        .padding([m.pad * 0.25, m.pad * 0.75])
+                        .style(theme::segmented(
+                            !self.tree.on,
+                            self.shell_focus == Some(super::ShellFocus::FlatView)
+                        ))
+                        .on_press(Message::Tree(super::TreeMsg::Mode(false))),
+                    button(text("Tree").size(m.text.small))
+                        .padding([m.pad * 0.25, m.pad * 0.75])
+                        .style(theme::segmented(
+                            self.tree.on,
+                            self.shell_focus == Some(super::ShellFocus::TreeView)
+                        ))
+                        .on_press(Message::Tree(super::TreeMsg::Mode(true))),
+                ]
+                .spacing(2)
+            )
+            .padding(2)
+            .style(theme::card),
+        ]
+        .spacing(m.pad * 0.75)
+        .align_y(Alignment::Center);
+
+        let mut search_row = row![
+            icon(Glyph::Zoom, m.icon, false),
+            text_input("Search photos, captions, tags...", &self.search)
+                .id(SEARCH_ID)
+                .on_input(Message::Search)
+                .size(m.text.body)
+                .padding([m.pad * 0.4, m.pad]),
+        ]
+        .spacing(m.pad * 0.75)
+        .align_y(Alignment::Center);
+        if !self.search.is_empty() {
+            search_row = search_row.push(
+                button(text("\u{00d7}").size(m.text.body))
+                    .padding([m.pad * 0.2, m.pad * 0.6])
+                    .style(theme::tool)
+                    .on_press(Message::Search(String::new())),
+            );
+        }
+        let center_search = container(search_row).width(Length::FillPortion(4));
+
+        let trailing = row![
+            self.toggle_icon_focused(
+                Glyph::Star,
+                self.meta_filter.starred_only,
+                self.shell_focus == Some(super::ShellFocus::StarFilter),
+                Message::StarredOnly(!self.meta_filter.starred_only),
+                "Show starred photos only",
+            ),
+            self.duplicate_chip(),
+            self.hint(
+                pick_list(
+                    &PhotoSort::ALL[..],
+                    Some(self.photo_sort),
+                    Message::PhotoSort
+                )
+                .text_size(m.text.small)
+                .padding([m.pad * 0.3, m.pad]),
+                "Sort displayed photos",
+                Position::Bottom,
+            ),
+            match self.current() {
+                Some(_) => self.toggle_icon_focused(
+                    Glyph::Info,
+                    self.props.is_some(),
+                    self.shell_focus == Some(super::ShellFocus::Inspector),
+                    Message::Properties(self.props.is_none()),
+                    "Inspector: show or hide photo details",
+                ),
+                None if self.props.is_some() => self.toggle_icon_focused(
+                    Glyph::Info,
+                    true,
+                    self.shell_focus == Some(super::ShellFocus::Inspector),
+                    Message::Properties(false),
+                    "Inspector: hide photo details",
+                ),
+                None => self.icon_button_focused(
+                    Glyph::Info,
+                    None,
+                    self.shell_focus == Some(super::ShellFocus::Inspector),
+                    "Select a photo first",
+                ),
+            },
+        ]
+        .spacing(m.pad * 0.75)
+        .align_y(Alignment::Center);
+
+        let bar = row![
+            leading,
+            space().width(Length::FillPortion(1)),
+            center_search,
+            space().width(Length::FillPortion(1)),
+            trailing,
+        ]
+        .spacing(m.pad)
+        .padding([0.0, m.gutter * 1.25])
+        .height(44.0)
+        .align_y(Alignment::Center);
+
+        container(bar)
+            .width(Length::Fill)
+            .style(theme::chrome_fill(theme::tokens().toolbar))
+            .into()
     }
 
     fn body(&self) -> Element<'_, Message> {
         let m = self.m();
-        let divider = mouse_area(
-            row![
-                container(space().width(m.pad * 0.6).height(Length::Fill))
-                    .style(theme::fill(theme::tokens().rail)),
-                container(space().width(m.hairline).height(Length::Fill))
-                    .style(theme::fill(theme::tokens().rule)),
-            ]
-            .height(Length::Fill),
-        )
-        .on_press(Message::ResizeStart)
-        .interaction(mouse::Interaction::ResizingHorizontally);
-        let mut r = row![
-            container(self.left_panel())
-                .width(self.rail_width())
-                .height(Length::Fill)
-                .style(theme::fill(theme::tokens().rail)),
-            divider,
-            self.grid_area(),
-        ]
-        .height(Length::Fill);
+        let mut r = row![].height(Length::Fill);
+        if self.sidebar_open {
+            let divider = mouse_area(
+                row![
+                    container(space().width(m.pad * 0.6).height(Length::Fill))
+                        .style(theme::fill(theme::tokens().rail)),
+                    container(space().width(m.hairline).height(Length::Fill))
+                        .style(theme::fill(theme::tokens().rule)),
+                ]
+                .height(Length::Fill),
+            )
+            .on_press(Message::ResizeStart)
+            .interaction(mouse::Interaction::ResizingHorizontally);
+            let rail_w = self.effective_rail_width();
+            r = r
+                .push(
+                    container(self.left_panel())
+                        .width(rail_w)
+                        .height(Length::Fill)
+                        .padding(if theme::is_modern() {
+                            iced::Padding {
+                                top: m.pad,
+                                right: m.pad,
+                                bottom: m.pad,
+                                left: m.pad,
+                            }
+                        } else {
+                            iced::Padding::ZERO
+                        })
+                        .style(theme::fill(theme::tokens().rail)),
+                )
+                .push(divider);
+        }
+        r = r.push(self.grid_area());
         if let Some(p) = &self.props {
             r = r.push(self.inspector_drawer(p));
         }
@@ -1587,30 +1889,52 @@ impl Gallery {
     /// `library-full.png` shows. Albums, People and Places follow beneath, at
     /// zero, with the reason. A name too long for the rail is cut with an
     /// ellipsis and shown whole on hover.
+    fn effective_rail_width(&self) -> f32 {
+        let m = self.m();
+        if theme::is_modern() && self.panel_w.is_none() {
+            220.0_f32.clamp(m.rail_min, m.rail_max)
+        } else {
+            self.rail_width()
+        }
+    }
+
     fn left_panel(&self) -> Element<'_, Message> {
         let m = self.m();
         let folder_icon = (m.row_h * 0.7).round();
-        let room = (self.rail_width() - 2.0 * m.gutter - folder_icon - m.pad - m.gutter * 1.5)
-            .max(m.text.body * 3.0);
+        let room =
+            (self.effective_rail_width() - 2.0 * m.gutter - folder_icon - m.pad - m.gutter * 1.5)
+                .max(m.text.body * 3.0);
+        let modern = theme::is_modern();
         let header = |label: String, on: Option<Message>| {
-            button(
+            let text_label = if modern {
+                text(label.to_uppercase())
+                    .size(m.text.small)
+                    .color(theme::tokens().faint)
+            } else {
                 text(label)
                     .size(m.text.header)
-                    .color(theme::tokens().rail_text),
-            )
-            .width(Length::Fill)
-            .height(m.row_h)
-            .padding([0.0, m.gutter * 0.5])
-            .style(|_, _| button::Style {
-                background: Some(theme::tokens().rail_header.into()),
-                border: iced::Border {
-                    color: theme::tokens().rail_header_shade,
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                ..button::Style::default()
-            })
-            .on_press_maybe(on)
+                    .color(theme::tokens().rail_text)
+            };
+            button(text_label)
+                .width(Length::Fill)
+                .height(m.row_h)
+                .padding([0.0, m.gutter * 0.5])
+                .style(move |_, _| {
+                    if modern {
+                        button::Style::default()
+                    } else {
+                        button::Style {
+                            background: Some(theme::tokens().rail_header.into()),
+                            border: iced::Border {
+                                color: theme::tokens().rail_header_shade,
+                                width: 1.0,
+                                radius: 0.0.into(),
+                            },
+                            ..button::Style::default()
+                        }
+                    }
+                })
+                .on_press_maybe(on)
         };
         let arrow = if self.collapsed[0] {
             "\u{25b8}"
@@ -1659,7 +1983,10 @@ impl Gallery {
                 .width(Length::Fill)
                 .height(m.row_h)
                 .padding([0.0, m.gutter])
-                .style(theme::rail_row(self.folder == Some(f)))
+                .style(theme::rail_row_focused(
+                    self.folder == Some(f),
+                    self.shell_focus == Some(super::ShellFocus::RailFolder(f)),
+                ))
                 .on_press(Message::PickFolder(Some(f)));
                 // A right press opens the folder's menu; the left press is
                 // the button's.
@@ -2011,7 +2338,9 @@ impl Gallery {
                     .min(m.icon * 8.0),
             )
             .padding([m.pad * 0.5, m.pad])
-            .style(theme::share)
+            .style(theme::share_focused(
+                self.shell_focus == Some(super::ShellFocus::ExportCta),
+            ))
             .on_press_maybe(export_dialog),
             if export_enabled {
                 "Export selected or held photos to a folder".to_owned()
@@ -2054,18 +2383,18 @@ impl Gallery {
 
         let mut right = row![].spacing(m.pad).align_y(Alignment::Center);
         let (single, single_why) = self.single_view_offer();
-        right = right.push(self.text_tool("\u{25a2}", "Single View", single, single_why));
+        right = right.push(self.labeled_text_tool("\u{25a2}", "Single View", single, single_why));
         if let Some(lb) = &self.lightbox {
             let active = self.active_zoom_preset(lb);
             right = right
-                .push(self.text_tool_toggle(
+                .push(self.labeled_text_tool_toggle(
                     "\u{25a3}",
                     "Fit",
                     active == Some(ScaleMode::Fit),
                     Some(Message::ViewMode(ScaleMode::Fit)),
                     "",
                 ))
-                .push(self.text_tool_toggle(
+                .push(self.labeled_text_tool_toggle(
                     "\u{25a9}",
                     "Fill",
                     active == Some(ScaleMode::Fill),
@@ -2118,13 +2447,19 @@ impl Gallery {
             .push(zoom)
             .push(space().width(m.gutter))
             .push(match self.current() {
-                Some(_) => self.toggle_icon(
+                Some(_) => self.toggle_icon_focused(
                     Glyph::Info,
                     self.props.is_some(),
+                    self.shell_focus == Some(super::ShellFocus::Inspector),
                     Message::Properties(self.props.is_none()),
                     "Inspector: show or hide photo details",
                 ),
-                None => self.icon_button(Glyph::Info, None, "Select a photo first"),
+                None => self.icon_button_focused(
+                    Glyph::Info,
+                    None,
+                    self.shell_focus == Some(super::ShellFocus::Inspector),
+                    "Select a photo first",
+                ),
             });
 
         let tray_row = row![
@@ -2145,6 +2480,160 @@ impl Gallery {
         column![strip, band(tray_row, theme::tokens().tray_actions)].into()
     }
 
+    /// Opt-in Darkroom Gallery compact bottom instrument bar (Concept B):
+    /// collapses Picasa's tall double tray into one sleek 46px chrome bar,
+    /// expanding a held-photo tray row only when photos are held.
+    fn darkroom_status_bar(&self) -> Element<'_, Message> {
+        let m = self.m();
+        let in_edit = self.lightbox.is_some();
+        let tray = self.tray();
+        let facts = self.facts_line();
+        let facts_w = (self.window.width * 0.44).max(200.0);
+
+        let single_rotate_why = if in_edit {
+            "Editing is off for this photo"
+        } else {
+            "Select a photo first"
+        };
+        let (rot_left, rot_left_why) = self.rotate_action(RotateDir::Left, single_rotate_why);
+        let (rot_right, rot_right_why) = self.rotate_action(RotateDir::Right, single_rotate_why);
+        let export_dialog = if in_edit {
+            let ready = self
+                .lightbox
+                .as_ref()
+                .is_some_and(|lb| !lb.exporting && lb.base.is_some() && lb.stack.is_ok());
+            (ready && !self.album_running).then_some(Message::ExportDialog(ExportDialogMsg::Open))
+        } else {
+            (!self.album_running && !tray.is_empty())
+                .then_some(Message::ExportDialog(ExportDialogMsg::Open))
+        };
+
+        let slider_w = m.icon * 5.0;
+        let zoom: Element<'_, Message> = if let Some(lb) = &self.lightbox {
+            let relative = lb.viewport.relative;
+            let readout = self.zoom_readout(lb);
+            row![
+                icon(Glyph::Zoom, m.icon, false),
+                slider(0.0..=1.0, viewport::slider_pos(relative), |t| {
+                    Message::ViewRelative(viewport::relative_at(t))
+                })
+                .step(0.01_f32)
+                .width(slider_w),
+                text(readout)
+                    .size(m.text.small)
+                    .color(theme::tokens().ink)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(m.pad * 0.75)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            row![
+                icon(Glyph::Zoom, m.icon, false),
+                slider(CELL_MIN..=CELL_MAX, self.cell, Message::Zoom).width(slider_w),
+            ]
+            .spacing(m.pad * 0.75)
+            .align_y(Alignment::Center)
+            .into()
+        };
+
+        let (single, single_why) = self.single_view_offer();
+        let mut mid = row![
+            self.labeled_text_tool("\u{25a2}", "Single View", single, single_why),
+            zoom,
+        ]
+        .spacing(m.pad)
+        .align_y(Alignment::Center);
+        if let Some(lb) = &self.lightbox {
+            let active = self.active_zoom_preset(lb);
+            mid = mid
+                .push(self.labeled_text_tool_toggle(
+                    "\u{25a3}",
+                    "Fit",
+                    active == Some(ScaleMode::Fit),
+                    Some(Message::ViewMode(ScaleMode::Fit)),
+                    "",
+                ))
+                .push(self.labeled_text_tool_toggle(
+                    "\u{25a9}",
+                    "Fill",
+                    active == Some(ScaleMode::Fill),
+                    Some(Message::ViewMode(ScaleMode::Fill)),
+                    "",
+                ));
+        }
+
+        let actions = row![
+            match self.current() {
+                Some(_) => self.toggle_icon(
+                    Glyph::Star,
+                    self.star_on(),
+                    Message::ToggleStar,
+                    "Star or unstar selected photos",
+                ),
+                None => self.icon_button(Glyph::Star, None, "Select a photo to star it"),
+            },
+            self.icon_button(Glyph::RotateLeft, rot_left, rot_left_why),
+            self.icon_button(Glyph::RotateRight, rot_right, rot_right_why),
+            button(
+                text("Export...")
+                    .size(m.text.small)
+                    .wrapping(text::Wrapping::None),
+            )
+            .padding([m.pad * 0.45, m.pad * 1.5])
+            .style(theme::share_focused(
+                self.shell_focus == Some(super::ShellFocus::ExportCta),
+            ))
+            .on_press_maybe(export_dialog),
+        ]
+        .spacing(m.pad * 0.75)
+        .align_y(Alignment::Center);
+
+        let bar = container(
+            row![
+                self.fitted(facts, facts_w, m.text.small, theme::tokens().ink),
+                space().width(Length::Fill),
+                mid,
+                space().width(m.gutter),
+                actions,
+            ]
+            .spacing(m.pad)
+            .padding([0.0, m.gutter * 1.25])
+            .height(46.0)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .style(theme::chrome_fill(theme::tokens().tray_actions));
+
+        if self.held.is_empty() {
+            bar.into()
+        } else {
+            let held_strip = container(
+                row![
+                    text(format!("Held ({})", self.held.len()))
+                        .size(m.text.small)
+                        .color(theme::tokens().faint),
+                    scrollable(row(self.held.iter().map(|&i| self.tray_thumb(i))).spacing(m.pad))
+                        .direction(scrollable::Direction::Horizontal(
+                            scrollable::Scrollbar::new().width(3).scroller_width(3),
+                        ))
+                        .height(m.tray_thumb + 6.0)
+                        .width(Length::Fill),
+                    button(text("Clear Held").size(m.text.small))
+                        .padding([m.pad * 0.25, m.pad])
+                        .style(theme::raised)
+                        .on_press(Message::ClearTray),
+                ]
+                .spacing(m.pad)
+                .padding([m.pad * 0.5, m.gutter * 1.25])
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .style(theme::fill(theme::tokens().tray));
+            column![held_strip, self.rule(), bar].into()
+        }
+    }
+
     fn tray_thumb(&self, i: usize) -> Element<'_, Message> {
         let m = self.m();
         let held = self.held.contains(&i);
@@ -2162,7 +2651,8 @@ impl Gallery {
             .padding(0)
             .style(theme::tool)
             .on_press(Message::SelectTrayPhoto(i));
-        // A held photo is framed in green; the selection that is not held is not.
+        // Nested corner radius: outer frame radius derives cleanly from control radius.
+        let frame_r = theme::control_radius();
         let framed = container(clickable).padding(1).style(move |_| {
             container::Style::default()
                 .background(theme::tokens().tray)
@@ -2173,7 +2663,7 @@ impl Gallery {
                         theme::tokens().rule
                     },
                     width: if held { 2.0 } else { 1.0 },
-                    radius: 2.0.into(),
+                    radius: frame_r.into(),
                 })
         });
         if held {
@@ -2187,7 +2677,9 @@ impl Gallery {
             );
             stack![
                 framed,
-                container(unhold).width(Length::Fill).align_x(Alignment::End),
+                container(unhold)
+                    .width(Length::Fill)
+                    .align_x(Alignment::End),
             ]
             .into()
         } else {
@@ -2248,11 +2740,21 @@ impl Gallery {
         on: Option<Message>,
         why: &'a str,
     ) -> Element<'a, Message> {
+        self.icon_button_focused(g, on, false, why)
+    }
+
+    pub(super) fn icon_button_focused<'a>(
+        &self,
+        g: Glyph,
+        on: Option<Message>,
+        focused: bool,
+        why: &'a str,
+    ) -> Element<'a, Message> {
         let m = self.m();
         let enabled = on.is_some();
         let b = button(self.glyph_label(g, !enabled))
             .padding(m.pad * 0.5)
-            .style(theme::tool)
+            .style(theme::tool_focused(focused))
             .on_press_maybe(on);
         let tip = if enabled {
             g.name().to_owned()
@@ -2270,10 +2772,27 @@ impl Gallery {
         msg: Message,
         tip: &'a str,
     ) -> Element<'a, Message> {
+        self.toggle_icon_focused(g, on, false, msg, tip)
+    }
+
+    pub(super) fn toggle_icon_focused<'a>(
+        &self,
+        g: Glyph,
+        on: bool,
+        focused: bool,
+        msg: Message,
+        tip: &'a str,
+    ) -> Element<'a, Message> {
         let m = self.m();
         let b = button(self.glyph_label(g, false))
             .padding(m.pad * 0.5)
-            .style(if on { theme::tool_on } else { theme::tool })
+            .style(move |t, s| {
+                if on {
+                    theme::tool_on_focused(focused)(t, s)
+                } else {
+                    theme::tool_focused(focused)(t, s)
+                }
+            })
             .on_press(msg);
         let state = if on { "on" } else { "off" };
         self.hint(
@@ -2283,8 +2802,8 @@ impl Gallery {
         )
     }
 
-    /// The duplicate chip on the Filters column: a toggle while the store
-    /// keeps an index, disabled without one.
+    /// The duplicate chip on the Filters column: carries a compact "Dupes"
+    /// label so the double-square glyph is never ambiguous.
     fn duplicate_chip(&self) -> Element<'_, Message> {
         let on = self.dupes_only;
         let tip = if self.dupes.is_none() {
@@ -2301,24 +2820,83 @@ impl Gallery {
         } else {
             theme::tokens().disabled
         };
-        let b =
-            button(container(text("\u{29c9}").size(m.text.body).color(colour)).center_x(m.icon))
-                .padding(m.pad * 0.5)
-                .style(if on { theme::tool_on } else { theme::tool })
-                .on_press_maybe(self.dupes.is_some().then_some(Message::DuplicatesOnly(!on)));
+        let focused = self.shell_focus == Some(super::ShellFocus::DupesFilter);
+        let b = button(
+            row![
+                text("\u{29c9}").size(m.text.body).color(colour),
+                text("Dupes")
+                    .size(m.text.small)
+                    .color(colour)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(m.pad * 0.4)
+            .align_y(Alignment::Center),
+        )
+        .padding([m.pad * 0.35, m.pad * 0.75])
+        .style(move |t, s| {
+            if on {
+                theme::tool_on_focused(focused)(t, s)
+            } else {
+                theme::tool_focused(focused)(t, s)
+            }
+        })
+        .on_press_maybe(self.dupes.is_some().then_some(Message::DuplicatesOnly(!on)));
         self.hint(b, tip, Position::Bottom)
     }
 
-    /// A button with no icon in the set: a text glyph standing for the legacy app's
-    /// icon, its name on hover, and with labels on, the name too.
-    pub(super) fn text_tool<'a>(
+    /// Ambiguous glyph control that always displays a compact text label
+    /// (`Single View`, `Fit`, `Fill`) alongside the symbol.
+    pub(super) fn labeled_text_tool<'a>(
         &self,
         glyph: &'a str,
         name: &'a str,
         on: Option<Message>,
         why: &'a str,
     ) -> Element<'a, Message> {
-        self.text_tool_toggle(glyph, name, false, on, why)
+        self.labeled_text_tool_toggle(glyph, name, false, on, why)
+    }
+
+    pub(super) fn labeled_text_tool_toggle<'a>(
+        &self,
+        glyph: &'a str,
+        name: &'a str,
+        active: bool,
+        on: Option<Message>,
+        why: &'a str,
+    ) -> Element<'a, Message> {
+        let m = self.m();
+        let enabled = on.is_some();
+        let colour = if enabled {
+            theme::tokens().ink
+        } else {
+            theme::tokens().disabled
+        };
+        let face = row![
+            text(glyph).size(m.text.body).color(colour),
+            text(name)
+                .size(m.text.small)
+                .color(colour)
+                .wrapping(text::Wrapping::None),
+        ]
+        .spacing(m.pad * 0.4)
+        .align_y(Alignment::Center);
+        let b = button(face)
+            .padding([m.pad * 0.35, m.pad * 0.75])
+            .style(if active { theme::tool_on } else { theme::tool })
+            .on_press_maybe(on);
+        self.hint(
+            b,
+            if enabled {
+                if active {
+                    format!("{name} (active)")
+                } else {
+                    name.to_owned()
+                }
+            } else {
+                format!("{name}: {why}")
+            },
+            Position::Top,
+        )
     }
 
     /// A text-glyph button that highlights with [`theme::tool_on`] while `active`.
@@ -2448,11 +3026,9 @@ impl Gallery {
         } else {
             "Show in Folder"
         };
-        let mut content = row![
-            text(toast.message.as_str())
-                .size(m.text.body)
-                .color(theme::tokens().ink),
-        ]
+        let mut content = row![text(toast.message.as_str())
+            .size(m.text.body)
+            .color(theme::tokens().ink),]
         .spacing(m.pad * 1.5)
         .align_y(Alignment::Center);
         if toast.reveal.is_some() {

@@ -20,8 +20,21 @@
 //! [`metadata`] is the [`metadata::MetadataStore`] seam the library reads and
 //! writes stars, captions, keywords and the hidden state through.
 //!
+//! ## Native accessibility (`accesskit`) status on `iced 0.14`
+//!
+//! `iced 0.14` (`iced_winit 0.14.1`) does not expose a native `accesskit` tree
+//! bridge, and pulling `accesskit` manually would conflict with `fotella-ui`'s
+//! `objc2 0.6` dependency graph. Until upstream `iced` ships AccessKit support,
+//! `fotella-ui` maintains WCAG 2.2 AA (`>= 4.5:1`) text contrast across every
+//! palette and appearance style, full `Tab` / `Shift+Tab` keyboard reachability
+//! with `2px` focus rings across the shell and settings dialogs, explicit labels
+//! on ambiguous controls, and OS reduced-motion / reduced-transparency probes
+//! quarantined in `fotella-platform`.
+//!
 //! See the ratified design in the vault at
 //! `Areas/Work/Projects/Fotella/Design/2026-10-15-Ratified-Design-and-Build-Plan.md`.
+
+#![forbid(unsafe_code)]
 
 pub mod bench;
 pub mod caption;

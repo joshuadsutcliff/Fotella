@@ -146,10 +146,10 @@ mod screenshot_ui;
 mod settings_panel;
 mod setup_wizard;
 mod shell;
-mod update_ui;
 mod slideshow;
 mod timeline;
 mod tree_view;
+mod update_ui;
 pub(crate) use tree_view::TreeMsg;
 mod viewer;
 mod viewport;
@@ -332,8 +332,11 @@ const PIXELATE_TILE_FRACTION: f32 = 0.02;
 /// shows, as a range. To add a tile, append it to [`EFFECTS`] (and its key to
 /// `edit::EFFECT_KEYS`) and widen the range of the tab it belongs to; the
 /// ranges must tile `0..EFFECTS.len()` in order, which a test holds.
-const EFFECT_TABS: [(&str, std::ops::Range<usize>); 3] =
-    [("Classic", 0..12), ("Artistic", 12..24), ("Stylize", 24..36)];
+const EFFECT_TABS: [(&str, std::ops::Range<usize>); 3] = [
+    ("Classic", 0..12),
+    ("Artistic", 12..24),
+    ("Stylize", 24..36),
+];
 
 /// The tab of [`EFFECT_TABS`] that shows tile `e`.
 fn effect_tab_of(e: usize) -> usize {
@@ -475,6 +478,12 @@ const LIBRARY_WATCH_EVERY: Duration = Duration::from_millis(500);
 const OUTPUT_POLL_EVERY: Duration = Duration::from_millis(100);
 /// How often a running scan's rows are adopted into the grid.
 const LIBRARY_ADOPT_EVERY: Duration = Duration::from_secs(1);
+/// Debounce window for live Settings writes (flushed immediately on panel close / exit).
+const SETTINGS_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
+/// Unfocused idle duration before releasing offscreen thumbnail memory.
+const IDLE_MEMORY_RELIEF_AFTER: Duration = Duration::from_secs(30);
+/// Hold-to-confirm duration for irreversible source Erase.
+const ERASE_HOLD_DURATION: Duration = Duration::from_millis(700);
 
 /// One root status as the Folder Manager presents it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -652,6 +661,11 @@ pub trait LibrarySurface: Send + Sync {
     /// Point root `id` at the folder the dialog picked.
     fn pick_root_at(&self, _id: &str, _folder: &std::path::Path) -> Result<(), String> {
         Err("This library cannot choose a root folder".into())
+    }
+    /// Optional event-driven wake hook invoked whenever watched folders or
+    /// background state changes arrive, avoiding idle timer polling.
+    fn set_wake_hook(&self, _wake: Arc<dyn Fn() + Send + Sync>) -> bool {
+        false
     }
     fn snapshot(&self) -> LibrarySnapshot;
     fn start_scan(&self) -> Result<(), String>;
@@ -861,12 +875,37 @@ impl SettingsTab {
 
     fn first_row(self) -> PanelRow {
         match self {
-            SettingsTab::General => PanelRow::Labels,
+            SettingsTab::General => PanelRow::UiStyle,
             SettingsTab::Library => PanelRow::DetectDuplicates,
-            SettingsTab::ScreenshotsOutput => PanelRow::SlideshowLoop,
+            SettingsTab::ScreenshotsOutput => PanelRow::Screenshots,
             SettingsTab::Advanced => PanelRow::Backend,
         }
     }
+}
+
+/// Settings cards that offer an individual "Reset to defaults" button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsCard {
+    Appearance,
+    Import,
+    FileTypes,
+    Output,
+    Performance,
+}
+
+/// Keyboard focus stops cycled by Tab / Shift+Tab in the main shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShellFocus {
+    Import,
+    AddToAlbum,
+    FlatView,
+    TreeView,
+    StarFilter,
+    DupesFilter,
+    Inspector,
+    ExportCta,
+    EditTab(crate::edit::EditTab),
+    RailFolder(usize),
 }
 
 /// How photos within each folder are ordered in the library grid.
@@ -902,45 +941,87 @@ impl std::fmt::Display for PhotoSort {
 
 /// The settings panel's rows, top to bottom, which the keyboard moves through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PanelRow {
+pub(crate) enum PanelRow {
+    UiStyle,
     Labels,
     Captions,
     Theme,
     Motion,
+    DetectDuplicates,
+    WatchedFolders,
+    /// Options > File Types: one toggle per optional type.
+    FileType(fotella_core::FileKind),
+    Screenshots,
+    SlideshowLoop,
+    EmailSize,
     Backend,
     Budget,
     Workers,
-    EmailSize,
-    SlideshowLoop,
-    /// Options > File Types: one checkbox per optional type.
-    FileType(fotella_core::FileKind),
-    /// Options > General > Detect duplicates while importing.
-    DetectDuplicates,
+    Setup,
+    Updates,
+    Diagnostics,
+    Close,
 }
 
 impl PanelRow {
-    fn tab(self) -> SettingsTab {
+    pub(super) fn tab(self) -> SettingsTab {
         match self {
-            PanelRow::Labels | PanelRow::Captions | PanelRow::Theme | PanelRow::Motion => {
-                SettingsTab::General
+            PanelRow::UiStyle
+            | PanelRow::Labels
+            | PanelRow::Captions
+            | PanelRow::Theme
+            | PanelRow::Motion => SettingsTab::General,
+            PanelRow::DetectDuplicates | PanelRow::WatchedFolders | PanelRow::FileType(_) => {
+                SettingsTab::Library
             }
-            PanelRow::DetectDuplicates | PanelRow::FileType(_) => SettingsTab::Library,
-            PanelRow::EmailSize | PanelRow::SlideshowLoop => SettingsTab::ScreenshotsOutput,
-            PanelRow::Backend | PanelRow::Budget | PanelRow::Workers => SettingsTab::Advanced,
+            PanelRow::Screenshots | PanelRow::SlideshowLoop | PanelRow::EmailSize => {
+                SettingsTab::ScreenshotsOutput
+            }
+            PanelRow::Backend
+            | PanelRow::Budget
+            | PanelRow::Workers
+            | PanelRow::Setup
+            | PanelRow::Updates
+            | PanelRow::Diagnostics
+            | PanelRow::Close => SettingsTab::Advanced,
         }
     }
 
-    const ALL: [PanelRow; 20] = [
+    pub(super) fn search_text(self) -> &'static str {
+        match self {
+            PanelRow::UiStyle => {
+                "appearance style classic picasa darkroom gallery modern ui layout"
+            }
+            PanelRow::Labels => "show button labels toolbar text icons",
+            PanelRow::Captions => "show file names under thumbnails captions",
+            PanelRow::Theme => {
+                "theme color palette follow system classic light dark pro grey oled black"
+            }
+            PanelRow::Motion => "reduce motion animations transitions slideshow",
+            PanelRow::DetectDuplicates => "detect duplicates while importing library",
+            PanelRow::WatchedFolders => "watched folders library roots add folder remove",
+            PanelRow::FileType(kind) => kind.label(),
+            PanelRow::Screenshots => "screenshots hotkey save folder capture",
+            PanelRow::SlideshowLoop => "slideshow loop wrap playback",
+            PanelRow::EmailSize => "e-mail email size pixels export attach",
+            PanelRow::Backend => "compute backend automatic cpu gpu performance",
+            PanelRow::Budget => "memory budget mib thumbnail cache resident",
+            PanelRow::Workers => "decode threads workers cpu cores",
+            PanelRow::Setup => "setup wizard first run theme folders",
+            PanelRow::Updates => "updates auto check launch",
+            PanelRow::Diagnostics => "diagnostics paths settings file hotkey display",
+            PanelRow::Close => "close settings panel",
+        }
+    }
+
+    pub(super) const ALL: [PanelRow; 27] = [
+        PanelRow::UiStyle,
         PanelRow::Labels,
         PanelRow::Captions,
         PanelRow::Theme,
         PanelRow::Motion,
-        PanelRow::Backend,
-        PanelRow::Budget,
-        PanelRow::Workers,
-        PanelRow::EmailSize,
-        PanelRow::SlideshowLoop,
         PanelRow::DetectDuplicates,
+        PanelRow::WatchedFolders,
         PanelRow::FileType(fotella_core::FileKind::Bmp),
         PanelRow::FileType(fotella_core::FileKind::Gif),
         PanelRow::FileType(fotella_core::FileKind::Png),
@@ -951,6 +1032,16 @@ impl PanelRow {
         PanelRow::FileType(fotella_core::FileKind::Raw),
         PanelRow::FileType(fotella_core::FileKind::Movies),
         PanelRow::FileType(fotella_core::FileKind::Quicktime),
+        PanelRow::Screenshots,
+        PanelRow::SlideshowLoop,
+        PanelRow::EmailSize,
+        PanelRow::Backend,
+        PanelRow::Budget,
+        PanelRow::Workers,
+        PanelRow::Setup,
+        PanelRow::Updates,
+        PanelRow::Diagnostics,
+        PanelRow::Close,
     ];
 }
 
@@ -1087,6 +1178,8 @@ pub fn run(config: Config) -> iced::Result {
     let app = iced::application(
         move || {
             let (mut g, boot) = Gallery::new(config.clone());
+            // Debounce disk writes by 400 ms in the live windowed app (flushed on panel close / exit).
+            g.debounce_saves = true;
             // The first-run gate: a launch whose settings say setup is not
             // done opens the setup window. A scripted run never waits on it.
             let scripted =
@@ -1115,6 +1208,7 @@ pub fn run(config: Config) -> iced::Result {
     // behaviour live inside it; position is set after it below.
     .window(window::Settings {
         size,
+        min_size: Some(Size::new(960.0, 600.0)),
         // A close request goes through Exit, which saves the session first.
         exit_on_close_request: false,
         icon: window_icon(),
@@ -4021,8 +4115,30 @@ enum Message {
     ToastDismiss,
     /// The window lost focus; hold-before ends and minimized state is checked.
     Unfocused,
+    /// The window regained focus (Main/Key state).
+    Focused,
     /// Result of `window::is_minimized` after an unfocus or zero-size resize.
     MinimizedCheck(Option<bool>),
+    /// Unfocused idle timeout fired: release offscreen thumbnail memory.
+    IdleMemoryRelief,
+    /// Debounced settings save timer elapsed: flush dirty settings atomically.
+    FlushSettings,
+    /// Absorbs clicks inside modal dialog cards so they do not dismiss on inner click.
+    Noop,
+    /// Live UI appearance style toggle (`ClassicPicasa` vs `DarkroomGallery`).
+    UiStyle(fotella_core::UiStyle),
+    /// Search filter text inside the Settings panel.
+    SettingsSearch(String),
+    /// Reset a single Settings card back to its defaults.
+    ResetSettingsCard(SettingsCard),
+    /// Toggle the collapsible folder sidebar (View -> Toggle Sidebar / Modern toolbar).
+    ToggleSidebar,
+    /// Press-and-hold started on irreversible Erase button.
+    EraseHoldStart(String),
+    /// Pointer released or left before hold-to-confirm completed.
+    EraseHoldCancel,
+    /// Native macOS `NSMenu` bar action.
+    NativeMenu(fotella_platform::macos_menu::NativeMenuAction),
 }
 
 struct Gallery {
@@ -4339,6 +4455,30 @@ struct Gallery {
     session_output_jobs: std::collections::HashSet<OutputJobId>,
     /// Output jobs whose completion toast was already displayed.
     toasted_output_jobs: std::collections::HashSet<OutputJobId>,
+    /// Live search query inside the Settings modal.
+    settings_search: String,
+    /// Whether the folder sidebar is expanded.
+    sidebar_open: bool,
+    /// Whether the main window is currently focused (Main/Key vs. Inactive).
+    window_focused: bool,
+    /// Whether the main window is minimized (suspends frames/poll/watch ticks).
+    minimized: bool,
+    /// Timestamp when the window lost focus (drives unfocused idle memory relief).
+    unfocused_since: Option<Instant>,
+    /// True once idle memory relief has run for the current unfocused span.
+    idle_relieved: bool,
+    /// When true (live windowed app), Settings writes debounce by 400 ms and flush on close/exit.
+    debounce_saves: bool,
+    /// Pending presentation save timestamp for 400 ms debounce.
+    prefs_dirty_at: Option<Instant>,
+    /// Pending performance save timestamp for 400 ms debounce.
+    perf_dirty_at: Option<Instant>,
+    /// Active hold-to-confirm press on irreversible Erase (`(shoot, started_at)`).
+    erase_hold: Option<(String, Instant)>,
+    /// Keyboard focus target in the main shell (`Tab` / `Shift+Tab`).
+    shell_focus: Option<ShellFocus>,
+    /// True when the configured library supports event-driven watch waking.
+    library_wake_registered: bool,
 }
 
 /// The session a launch restores: none for a scripted or smoke run, which
@@ -4612,6 +4752,18 @@ impl Gallery {
             toast: None,
             session_output_jobs: std::collections::HashSet::new(),
             toasted_output_jobs: std::collections::HashSet::new(),
+            settings_search: String::new(),
+            sidebar_open: true,
+            window_focused: true,
+            minimized: false,
+            unfocused_since: None,
+            idle_relieved: false,
+            debounce_saves: false,
+            prefs_dirty_at: None,
+            perf_dirty_at: None,
+            erase_hold: None,
+            shell_focus: None,
+            library_wake_registered: false,
         };
         g.updates = crate::update::UpdateController::new(
             g.config
@@ -4630,6 +4782,13 @@ impl Gallery {
             g.theme_note = note;
         }
         theme::apply_saved(g.prefs.theme, g.prefs.reduced_motion);
+        theme::set_ui_style(g.prefs.ui_style);
+        theme::set_window_focused(true);
+        if let Some(lib) = g.config.library.as_ref() {
+            if lib.set_wake_hook(Arc::new(notify_library_wake)) {
+                g.library_wake_registered = true;
+            }
+        }
         if let Some(file) = g.config.viewer.clone() {
             if g.config.library.is_none() {
                 // The viewer alone is the whole window: no session, no
@@ -4699,9 +4858,15 @@ impl Gallery {
         // path is managed; until then the display is an sRGB fallback.
         let surface = g.probe_surface();
         // Pair the UTF-16 halves of a non-BMP character typed through VK_PACKET
-        // (remote desktop, emoji picker): winit alone drops it.
+        // (remote desktop, emoji picker): winit alone drops it. Also install
+        // the native macOS NSMenu after winit's applicationDidFinishLaunching:.
         let pairing = window::latest()
-            .and_then(|id| window::run(id, |w| crate::surrogate_input::install(w)))
+            .and_then(|id| {
+                window::run(id, |w| {
+                    crate::surrogate_input::install(w);
+                    fotella_platform::macos_menu::install_macos_menu();
+                })
+            })
             .discard();
         let os_theme = iced::system::theme().map(Message::OsTheme);
         (
@@ -4971,9 +5136,8 @@ impl Gallery {
         } else {
             window::Mode::Windowed
         };
-        window::latest().and_then(move |id| {
-            Task::batch([window::set_mode(id, mode), window::gain_focus(id)])
-        })
+        window::latest()
+            .and_then(move |id| Task::batch([window::set_mode(id, mode), window::gain_focus(id)]))
     }
 
     /// Run one library operation. A refusal goes to the status line; on success
@@ -5326,11 +5490,52 @@ impl Gallery {
         operation::scroll_to(GRID_ID, AbsoluteOffset { x: 0.0, y })
     }
 
-    /// Set the presentation preferences, save them, and say what happened.
+    /// Thumbnail cache byte budget for Guided Import, aligned with
+    /// `MemoryGovernor::thumbnail_share_bytes()`.
+    pub(super) fn import_thumb_budget_bytes(&self) -> u64 {
+        if let Some(d) = self.config.display.as_ref() {
+            d.governor.thumbnail_share_bytes().max(SLOT_BUDGET_MIN)
+        } else {
+            self.slot_budget_bytes.max(SLOT_BUDGET_MIN)
+        }
+    }
+
+    /// Progress (`0.0..=1.0`) of an active hold-to-confirm press on `shoot`.
+    pub(super) fn erase_hold_progress(&self, shoot: &str) -> Option<f32> {
+        let (active, started) = self.erase_hold.as_ref()?;
+        if active != shoot {
+            return None;
+        }
+        Some((started.elapsed().as_secs_f32() / ERASE_HOLD_DURATION.as_secs_f32()).clamp(0.0, 1.0))
+    }
+
+    /// Flush any debounced presentation or performance edits atomically to disk.
+    fn flush_settings(&mut self) {
+        if self.prefs_dirty_at.take().is_some() {
+            if let Some(path) = &self.config.prefs_path {
+                if let Err(e) = self.prefs.save(path) {
+                    self.status = format!("Preferences could not save to {}: {e}", path.display());
+                }
+            }
+        }
+        if self.perf_dirty_at.take().is_some() {
+            if let Some(path) = &self.config.performance.path {
+                if let Err(e) = fotella_core::Settings::save_performance(path, &self.perf) {
+                    self.perf_note = format!("Could not save to {}: {e}.", path.display());
+                }
+            }
+        }
+    }
+
+    /// Set the presentation preferences, save (or debounce in live mode), and say what happened.
     fn set_prefs(&mut self, p: Presentation) -> Task<Message> {
         let t = self.relayout(|g| g.prefs = p);
         let saved = match &self.config.prefs_path {
             None => "session only".to_owned(),
+            Some(_) if self.debounce_saves => {
+                self.prefs_dirty_at = Some(Instant::now());
+                "queued".to_owned()
+            }
             Some(path) => match p.save(path) {
                 Ok(()) => format!("saved to {}", path.display()),
                 Err(e) => format!("could not save to {}: {e}", path.display()),
@@ -5405,6 +5610,10 @@ impl Gallery {
         self.perf = next;
         let saved = match &self.config.performance.path {
             None => " Kept for this session only.".to_owned(),
+            Some(_) if self.debounce_saves => {
+                self.perf_dirty_at = Some(Instant::now());
+                String::new()
+            }
             // The file the presentation preferences share: keep them.
             Some(path) => match fotella_core::Settings::save_performance(path, &self.perf) {
                 Ok(()) => String::new(),
@@ -5418,6 +5627,13 @@ impl Gallery {
     /// The panel's next value for `row` in direction `up`, as a change.
     fn nudge(&self, row: PanelRow, up: bool) -> Option<Message> {
         Some(match row {
+            PanelRow::UiStyle => {
+                let next = match self.prefs.ui_style {
+                    fotella_core::UiStyle::ClassicPicasa => fotella_core::UiStyle::DarkroomGallery,
+                    fotella_core::UiStyle::DarkroomGallery => fotella_core::UiStyle::ClassicPicasa,
+                };
+                Message::UiStyle(next)
+            }
             PanelRow::Labels => Message::Labels(!self.prefs.labels),
             PanelRow::Captions => {
                 Message::Captions(self.prefs.caption_mode != CaptionMode::Filename)
@@ -5484,6 +5700,27 @@ impl Gallery {
                 Message::DetectDuplicates(!self.import_prefs.detect_duplicates)
             }
             PanelRow::FileType(kind) => Message::FileType(kind, !self.file_types.get(kind)),
+            PanelRow::WatchedFolders => {
+                return self
+                    .config
+                    .library
+                    .as_ref()
+                    .map(|_| Message::LibraryAddFolder);
+            }
+            PanelRow::Screenshots => {
+                if !crate::screenshot::SUPPORTED {
+                    return None;
+                }
+                Message::Screenshot(crate::screenshot::ScreenshotMsg::Enabled(
+                    !self.shots.settings.hotkey_enabled,
+                ))
+            }
+            PanelRow::Setup => Message::OpenSetupWizard,
+            PanelRow::Updates => Message::Update(crate::update::UpdateMsg::AutoCheck(
+                !self.updates.state.auto_check,
+            )),
+            PanelRow::Diagnostics => Message::ToggleDiagnostics,
+            PanelRow::Close => Message::Panel(false),
         })
     }
 
@@ -5511,19 +5748,46 @@ impl Gallery {
         ])
     }
 
-    /// The settings panel's keys: Up and Down move between rows, Left and
-    /// Right (or Space and Enter) change the focused one, D restores its
-    /// default, and Escape closes the panel. Every other key is swallowed.
-    fn panel_key(&mut self, row: PanelRow, key: &Key) -> Task<Message> {
-        let at = PanelRow::ALL.iter().position(|&r| r == row).unwrap_or(0);
-        let n = PanelRow::ALL.len();
+    /// The settings panel's keys: Up/Down and Tab/Shift+Tab move between rows,
+    /// Left and Right (or Space and Enter) change the focused one, D restores
+    /// its default, and Escape closes the panel.
+    fn panel_key(&mut self, row: PanelRow, key: &Key, shift: bool) -> Task<Message> {
+        let query = self.settings_search.trim().to_ascii_lowercase();
+        let rows: Vec<PanelRow> = if query.is_empty() {
+            PanelRow::ALL.to_vec()
+        } else {
+            let matched: Vec<PanelRow> = PanelRow::ALL
+                .iter()
+                .copied()
+                .filter(|r| r.search_text().to_ascii_lowercase().contains(&query))
+                .collect();
+            if matched.is_empty() {
+                vec![PanelRow::Close]
+            } else {
+                matched
+            }
+        };
+        let at = rows.iter().position(|&r| r == row).unwrap_or(0);
+        let n = rows.len();
+        let step_to = |g: &mut Self, idx: usize| {
+            let next_row = rows[idx];
+            let global_idx = PanelRow::ALL
+                .iter()
+                .position(|&r| r == next_row)
+                .unwrap_or(0);
+            g.panel_step(global_idx)
+        };
         let change = match key {
             Key::Named(Named::Escape) => return self.update(Message::Panel(false)),
-            Key::Named(Named::ArrowUp) => return self.panel_step((at + n - 1) % n),
-            Key::Named(Named::ArrowDown | Named::Tab) => return self.panel_step((at + 1) % n),
+            Key::Named(Named::ArrowUp) => return step_to(self, (at + n - 1) % n),
+            Key::Named(Named::Tab) if shift || self.modifiers.shift() => {
+                return step_to(self, (at + n - 1) % n);
+            }
+            Key::Named(Named::ArrowDown | Named::Tab) => return step_to(self, (at + 1) % n),
             Key::Named(Named::ArrowRight | Named::Space | Named::Enter) => self.nudge(row, true),
             Key::Named(Named::ArrowLeft) => self.nudge(row, false),
             Key::Character(c) if c.eq_ignore_ascii_case("d") => match row {
+                PanelRow::UiStyle => Some(Message::UiStyle(Presentation::default().ui_style)),
                 PanelRow::Labels => Some(Message::Labels(Presentation::default().labels)),
                 PanelRow::Captions => {
                     Some(Message::CaptionMode(Presentation::default().caption_mode))
@@ -5550,6 +5814,12 @@ impl Gallery {
                     kind,
                     fotella_core::FileTypes::default().get(kind),
                 )),
+                PanelRow::WatchedFolders
+                | PanelRow::Screenshots
+                | PanelRow::Setup
+                | PanelRow::Updates
+                | PanelRow::Diagnostics
+                | PanelRow::Close => None,
             },
             _ => None,
         };
@@ -6209,6 +6479,13 @@ impl Gallery {
             },
             Message::Frame => {
                 self.slideshow_frame();
+                if let Some((shoot, started)) = self.erase_hold.clone() {
+                    if started.elapsed() >= ERASE_HOLD_DURATION {
+                        self.erase_hold = None;
+                        self.import.erase_ask = None;
+                        return self.update(Message::LibraryErase(shoot));
+                    }
+                }
                 if let Some(v) = self.viewer.as_mut() {
                     v.pump();
                 }
@@ -6309,7 +6586,7 @@ impl Gallery {
                 if let Some(row) = self.panel {
                     match hit {
                         Some(c) if c.id == commands::Cmd::Performance => run(self, c.id),
-                        _ => self.panel_key(row, &key),
+                        _ => self.panel_key(row, &key, modifiers.shift()),
                     }
                 } else if self.output_retry.is_some()
                     || self.print.is_some()
@@ -7756,6 +8033,9 @@ impl Gallery {
                 Task::none()
             }
             Message::Resized(size) => {
+                if size.width > 0.0 && size.height > 0.0 {
+                    self.minimized = false;
+                }
                 self.window = size;
                 if !self.fullscreen {
                     self.windowed = size;
@@ -7867,7 +8147,11 @@ impl Gallery {
             }
             Message::Panel(open) => {
                 self.menu = None;
-                let focus = self.panel.unwrap_or(PanelRow::Labels);
+                if !open {
+                    self.flush_settings();
+                    self.settings_search.clear();
+                }
+                let focus = self.panel.unwrap_or(PanelRow::UiStyle);
                 self.panel = open.then_some(focus);
                 if open {
                     self.settings_tab = focus.tab();
@@ -8007,17 +8291,85 @@ impl Gallery {
                 Task::none()
             }
             Message::Unfocused => {
+                self.window_focused = false;
+                self.unfocused_since = Some(Instant::now());
+                self.idle_relieved = false;
+                self.erase_hold = None;
+                theme::set_window_focused(false);
                 let hold = self.hold_before(false);
                 let min_check = window::latest()
                     .and_then(window::is_minimized)
                     .map(Message::MinimizedCheck);
                 Task::batch([hold, min_check])
             }
+            Message::Focused => {
+                self.window_focused = true;
+                self.minimized = false;
+                self.unfocused_since = None;
+                self.idle_relieved = false;
+                theme::set_window_focused(true);
+                if self.library_snapshot.as_ref().is_some_and(|s| s.watching) {
+                    self.library_tick()
+                } else {
+                    Task::none()
+                }
+            }
             Message::MinimizedCheck(Some(true)) => {
+                self.minimized = true;
                 self.relieve_minimized_pressure();
                 Task::none()
             }
             Message::MinimizedCheck(_) => Task::none(),
+            Message::IdleMemoryRelief => {
+                if !self.window_focused && !self.idle_relieved {
+                    self.idle_relieved = true;
+                    self.relieve_minimized_pressure();
+                }
+                Task::none()
+            }
+            Message::FlushSettings => {
+                let latest = self.prefs_dirty_at.max(self.perf_dirty_at);
+                if let Some(at) = latest {
+                    let elapsed = at.elapsed();
+                    if elapsed < SETTINGS_SAVE_DEBOUNCE {
+                        let wait = SETTINGS_SAVE_DEBOUNCE - elapsed;
+                        return Task::perform(
+                            async move {
+                                std::thread::sleep(wait);
+                            },
+                            |()| Message::FlushSettings,
+                        );
+                    }
+                }
+                self.flush_settings();
+                Task::none()
+            }
+            Message::Noop => Task::none(),
+            Message::UiStyle(style) => {
+                theme::set_ui_style(style);
+                self.set_prefs(Presentation {
+                    ui_style: style,
+                    ..self.prefs
+                })
+            }
+            Message::SettingsSearch(query) => {
+                self.settings_search = query;
+                Task::none()
+            }
+            Message::ResetSettingsCard(card) => self.reset_settings_card(card),
+            Message::ToggleSidebar => {
+                self.sidebar_open = !self.sidebar_open;
+                self.view_resized()
+            }
+            Message::EraseHoldStart(shoot) => {
+                self.erase_hold = Some((shoot, Instant::now()));
+                Task::none()
+            }
+            Message::EraseHoldCancel => {
+                self.erase_hold = None;
+                Task::none()
+            }
+            Message::NativeMenu(action) => self.handle_native_menu(action),
         }
     }
 
@@ -9065,15 +9417,12 @@ impl Gallery {
         // consulted for the reason only: GPU preview kernels stay off until
         // their GPU memory is accounted for, so every node runs on the CPU.
         let governor = self.display.as_ref().map(|d| d.governor().clone());
-        let gpu_ctx: Result<Arc<fotella_gpu::GpuContext>, String> = match self
-            .display
-            .as_ref()
-            .map(|d| d.gpu())
-        {
-            Some(Ok(g)) => Ok(g.clone()),
-            Some(Err(e)) => Err(format!("the application opened no GPU device: {e}")),
-            None => Err("no display path is configured, so no GPU device".to_string()),
-        };
+        let gpu_ctx: Result<Arc<fotella_gpu::GpuContext>, String> =
+            match self.display.as_ref().map(|d| d.gpu()) {
+                Some(Ok(g)) => Ok(g.clone()),
+                Some(Err(e)) => Err(format!("the application opened no GPU device: {e}")),
+                None => Err("no display path is configured, so no GPU device".to_string()),
+            };
         let cost_model = if gpu_ctx.is_ok() {
             fotella_gpu::MEASURED_COST_MODEL
         } else {
@@ -9365,6 +9714,7 @@ impl Gallery {
 
     fn finish_exit(&mut self) -> Task<Message> {
         self.exit_requested = false;
+        self.flush_settings();
         // The viewer alone writes nothing, its session included; over a
         // library the library's session is saved.
         if self.viewer.is_none() || self.config.library.is_some() {
@@ -10506,7 +10856,10 @@ impl Gallery {
             format!("{stripped}, {unconfirmed} written but with the folder write not confirmed")
         };
         let ok_count = results.len() - failed.len();
-        if let Some(first_out) = results.iter().find_map(|r| r.outcome.as_ref().ok().cloned()) {
+        if let Some(first_out) = results
+            .iter()
+            .find_map(|r| r.outcome.as_ref().ok().cloned())
+        {
             let msg = if ok_count == 1 {
                 format!("Exported {}", file_name(&first_out))
             } else {
@@ -11255,6 +11608,11 @@ impl Gallery {
             (Named::End, false) => self.jump(true),
             (Named::PageUp, false) => self.page(false),
             (Named::PageDown, false) => self.page(true),
+            (Named::Tab, _) => {
+                self.step_shell_focus(!self.modifiers.shift());
+                Task::none()
+            }
+            (Named::Enter, _) if self.shell_focus.is_some() => self.activate_shell_focus(),
             (Named::Enter, false) => self.selected.map_or_else(Task::none, |i| self.open(i)),
             _ => Task::none(),
         }
@@ -11998,29 +12356,43 @@ impl Gallery {
             event::listen_with(|e, _, _| match e {
                 Event::Window(window::Event::Moved(at)) => Some(Message::Moved(at)),
                 Event::Window(window::Event::Unfocused) => Some(Message::Unfocused),
+                Event::Window(window::Event::Focused) => Some(Message::Focused),
                 _ => None,
             }),
+            Subscription::run(native_menu_stream).map(Message::NativeMenu),
         ];
         if self.shots.live {
             subs.push(crate::screenshot::subscription().map(Message::Screenshot));
         }
-        if self.pending > 0
-            || self.settle > 0
-            || self.shot.is_some()
-            || self.slideshow_wants_frames()
-            || self.measuring.is_some()
-            || self.viewer.as_ref().is_some_and(|v| v.loading())
-        {
-            subs.push(window::frames().map(|_| Message::Frame));
+        if !self.minimized {
+            if self.pending > 0
+                || self.settle > 0
+                || self.shot.is_some()
+                || self.slideshow_wants_frames()
+                || self.measuring.is_some()
+                || self.erase_hold.is_some()
+                || self.viewer.as_ref().is_some_and(|v| v.loading())
+            {
+                subs.push(window::frames().map(|_| Message::Frame));
+            }
+            if self.library_polling() || self.output_polling() || self.toast.is_some() {
+                subs.push(Subscription::run(poll_ticks).map(|()| Message::Frame));
+            }
+            if self.library_watch_ticking() {
+                if self.library_wake_registered {
+                    subs.push(
+                        Subscription::run(library_wake_stream).map(|()| Message::LibraryTick),
+                    );
+                } else {
+                    subs.push(Subscription::run(watch_ticks).map(|()| Message::LibraryTick));
+                }
+            }
         }
-        if self.library_polling() || self.output_polling() || self.toast.is_some() {
-            subs.push(Subscription::run(poll_ticks).map(|()| Message::Frame));
+        if self.prefs_dirty_at.is_some() || self.perf_dirty_at.is_some() {
+            subs.push(Subscription::run(settings_debounce_tick).map(|()| Message::FlushSettings));
         }
-        // WI-11: the poll tick runs only while the library is busy, so an
-        // idle library would never see the watcher's changes. A timer asks
-        // for a library tick while any folder is watched.
-        if self.library_watch_ticking() {
-            subs.push(Subscription::run(watch_ticks).map(|()| Message::LibraryTick));
+        if !self.window_focused && !self.idle_relieved && self.unfocused_since.is_some() {
+            subs.push(Subscription::run(idle_relief_tick).map(|()| Message::IdleMemoryRelief));
         }
         if self.resizing {
             subs.push(event::listen_with(|e, _, _| match e {
@@ -12034,6 +12406,300 @@ impl Gallery {
             }));
         }
         Subscription::batch(subs)
+    }
+}
+
+/// Zero-CPU event-driven subscription for native macOS `NSMenu` bar items.
+fn native_menu_stream(
+) -> impl iced::futures::Stream<Item = fotella_platform::macos_menu::NativeMenuAction> {
+    let (tx, rx) = mpsc::unbounded();
+    fotella_platform::macos_menu::set_action_sink(move |action| {
+        let _ = tx.unbounded_send(action);
+    });
+    rx
+}
+
+static LIBRARY_WAKE_TX: std::sync::OnceLock<std::sync::Mutex<Option<mpsc::UnboundedSender<()>>>> =
+    std::sync::OnceLock::new();
+
+fn notify_library_wake() {
+    if let Some(lock) = LIBRARY_WAKE_TX.get() {
+        if let Ok(guard) = lock.lock() {
+            if let Some(tx) = guard.as_ref() {
+                let _ = tx.unbounded_send(());
+            }
+        }
+    }
+}
+
+/// Event-driven library watcher stream; wakes only when `LibraryController` reports changes.
+fn library_wake_stream() -> impl iced::futures::Stream<Item = ()> {
+    let (tx, rx) = mpsc::unbounded();
+    let lock = LIBRARY_WAKE_TX.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some(tx);
+    }
+    rx
+}
+
+/// One-shot 400 ms timer that flushes debounced Settings saves.
+fn settings_debounce_tick() -> impl iced::futures::Stream<Item = ()> {
+    let (tx, rx) = mpsc::unbounded();
+    let _ = std::thread::Builder::new()
+        .name("fotella-settings-debounce".into())
+        .spawn(move || {
+            std::thread::sleep(SETTINGS_SAVE_DEBOUNCE);
+            let _ = tx.unbounded_send(());
+        });
+    rx
+}
+
+/// One-shot unfocused idle timer that releases offscreen thumbnail memory.
+fn idle_relief_tick() -> impl iced::futures::Stream<Item = ()> {
+    let (tx, rx) = mpsc::unbounded();
+    let _ = std::thread::Builder::new()
+        .name("fotella-idle-relief".into())
+        .spawn(move || {
+            std::thread::sleep(IDLE_MEMORY_RELIEF_AFTER);
+            let _ = tx.unbounded_send(());
+        });
+    rx
+}
+
+impl Gallery {
+    fn reset_settings_card(&mut self, card: SettingsCard) -> Task<Message> {
+        match card {
+            SettingsCard::Appearance => {
+                let d = Presentation::default();
+                theme::set_ui_style(d.ui_style);
+                theme::set_active(theme::resolve(d.theme, self.os_mode));
+                theme::set_motion(d.reduced_motion);
+                self.set_prefs(Presentation {
+                    color_management: self.prefs.color_management,
+                    ..d
+                })
+            }
+            SettingsCard::Import => {
+                let d = fotella_core::ImportPrefs::default();
+                self.update(Message::DetectDuplicates(d.detect_duplicates))
+            }
+            SettingsCard::FileTypes => {
+                let d = fotella_core::FileTypes::default();
+                let mut tasks = Vec::new();
+                for kind in fotella_core::FileKind::ALL {
+                    if self.file_types.get(kind) != d.get(kind) {
+                        tasks.push(self.update(Message::FileType(kind, d.get(kind))));
+                    }
+                }
+                Task::batch(tasks)
+            }
+            SettingsCard::Output => {
+                let s = fotella_core::SlideshowPrefs::default();
+                let e = fotella_core::EmailPrefs::default();
+                let t1 = self.update(Message::SlideshowLoop(s.loop_show));
+                let t2 = self.update(Message::EmailSize(e.size));
+                Task::batch([t1, t2])
+            }
+            SettingsCard::Performance => {
+                let b = self.perf_default.backend;
+                let t1 = self.update(Message::Perf(PerfSet::Backend(b)));
+                let t2 = self.update(Message::Perf(PerfSet::Budget(None)));
+                let t3 = self.update(Message::Perf(PerfSet::Workers(None)));
+                Task::batch([t1, t2, t3])
+            }
+        }
+    }
+
+    fn handle_native_menu(
+        &mut self,
+        action: fotella_platform::macos_menu::NativeMenuAction,
+    ) -> Task<Message> {
+        use fotella_platform::macos_menu::NativeMenuAction as A;
+        match action {
+            A::About => self.update(Message::About(true)),
+            A::Settings => self.update(Message::Panel(self.panel.is_none())),
+            A::NewAlbum => self.update(Message::NewAlbum),
+            A::AddFolder => self.update(Message::LibraryAddFolder),
+            A::AddFile => self.update(Message::LibraryAddFile),
+            A::ImportFrom => self.update(Message::GuidedImport(true)),
+            A::Export => self.update(Message::ExportDialog(ExportDialogMsg::Open)),
+            A::Print => {
+                let (_, on, _) = self.command(commands::Cmd::Print);
+                on.map_or_else(Task::none, |m| self.update(m))
+            }
+            A::Email => {
+                let (_, on, _) = self.command(commands::Cmd::Email);
+                on.map_or_else(Task::none, |m| self.update(m))
+            }
+            A::Close => {
+                let (_, on, _) = self.command(commands::Cmd::ClosePhoto);
+                on.map_or_else(Task::none, |m| self.update(m))
+            }
+            A::Quit => self.update(Message::Exit),
+            A::Undo => {
+                let (_, on, _) = self.command(commands::Cmd::Undo);
+                on.map_or_else(Task::none, |m| self.update(m))
+            }
+            A::Redo => {
+                let (_, on, _) = self.command(commands::Cmd::Redo);
+                on.map_or_else(Task::none, |m| self.update(m))
+            }
+            A::SelectAll => {
+                let (_, on, _) = self.command(commands::Cmd::SelectAll);
+                on.map_or_else(Task::none, |m| self.update(m))
+            }
+            A::InvertSelection => {
+                let (_, on, _) = self.command(commands::Cmd::InvertSelection);
+                on.map_or_else(Task::none, |m| self.update(m))
+            }
+            A::ToggleSidebar => self.update(Message::ToggleSidebar),
+            A::ToggleInspector => {
+                let (_, on, _) = self.command(commands::Cmd::Properties);
+                on.map_or_else(Task::none, |m| self.update(m))
+            }
+            A::FocusSearch => {
+                let (_, on, _) = self.command(commands::Cmd::FocusSearch);
+                on.map_or_else(Task::none, |m| self.update(m))
+            }
+            A::Slideshow => {
+                let (_, on, _) = self.command(commands::Cmd::Slideshow);
+                on.map_or_else(Task::none, |m| self.update(m))
+            }
+            A::Timeline => {
+                let (_, on, _) = self.command(commands::Cmd::Timeline);
+                on.map_or_else(Task::none, |m| self.update(m))
+            }
+            A::TreeView => self.update(Message::Tree(TreeMsg::Mode(true))),
+            A::FlatList => self.update(Message::Tree(TreeMsg::Mode(false))),
+            A::FullScreen => self.update(Message::FullScreen),
+            A::RotateCw => {
+                let (_, on, _) = self.command(commands::Cmd::RotateCw);
+                on.map_or_else(Task::none, |m| self.update(m))
+            }
+            A::RotateCcw => {
+                let (_, on, _) = self.command(commands::Cmd::RotateCcw);
+                on.map_or_else(Task::none, |m| self.update(m))
+            }
+            A::ToggleStar => {
+                let (_, on, _) = self.command(commands::Cmd::Star);
+                on.map_or_else(Task::none, |m| self.update(m))
+            }
+            A::ToggleHold => {
+                let (_, on, _) = self.command(commands::Cmd::Hold);
+                on.map_or_else(Task::none, |m| self.update(m))
+            }
+            A::FolderManager => {
+                if self.config.library.is_some() {
+                    self.update(Message::FolderManager(true))
+                } else {
+                    Task::none()
+                }
+            }
+            A::Shortcuts => self.update(Message::Shortcuts(true)),
+            A::CheckUpdates => self.update(Message::Update(crate::update::UpdateMsg::Check {
+                manual: true,
+            })),
+        }
+    }
+
+    fn shell_focus_stops(&self) -> Vec<ShellFocus> {
+        if self.lightbox.is_some() {
+            let mut stops = vec![
+                ShellFocus::EditTab(crate::edit::EditTab::BasicFixes),
+                ShellFocus::EditTab(crate::edit::EditTab::Tuning),
+                ShellFocus::EditTab(crate::edit::EditTab::Effects),
+                ShellFocus::ExportCta,
+                ShellFocus::Inspector,
+            ];
+            stops.dedup();
+            return stops;
+        }
+        let mut stops = vec![
+            ShellFocus::Import,
+            ShellFocus::AddToAlbum,
+            ShellFocus::FlatView,
+            ShellFocus::TreeView,
+            ShellFocus::StarFilter,
+            ShellFocus::DupesFilter,
+        ];
+        if self.sidebar_open && !self.collapsed[0] && !self.tree.on {
+            for f in self.rail_order() {
+                stops.push(ShellFocus::RailFolder(f));
+            }
+        }
+        stops.push(ShellFocus::ExportCta);
+        stops.push(ShellFocus::Inspector);
+        stops
+    }
+
+    fn step_shell_focus(&mut self, forward: bool) {
+        let stops = self.shell_focus_stops();
+        if stops.is_empty() {
+            self.shell_focus = None;
+            return;
+        }
+        let next = match self
+            .shell_focus
+            .and_then(|cur| stops.iter().position(|&s| s == cur))
+        {
+            Some(i) if forward => (i + 1) % stops.len(),
+            Some(i) => (i + stops.len() - 1) % stops.len(),
+            None if forward => 0,
+            None => stops.len() - 1,
+        };
+        self.shell_focus = Some(stops[next]);
+    }
+
+    fn activate_shell_focus(&mut self) -> Task<Message> {
+        let Some(target) = self.shell_focus else {
+            return Task::none();
+        };
+        match target {
+            ShellFocus::Import => {
+                if self.config.library.is_some() {
+                    self.update(Message::GuidedImport(true))
+                } else {
+                    Task::none()
+                }
+            }
+            ShellFocus::AddToAlbum => {
+                if !self.targets().is_empty() {
+                    self.update(Message::OpenAlbumPicker)
+                } else {
+                    Task::none()
+                }
+            }
+            ShellFocus::FlatView => self.update(Message::Tree(TreeMsg::Mode(false))),
+            ShellFocus::TreeView => self.update(Message::Tree(TreeMsg::Mode(true))),
+            ShellFocus::StarFilter => {
+                self.update(Message::StarredOnly(!self.meta_filter.starred_only))
+            }
+            ShellFocus::DupesFilter => {
+                if self.dupes.is_some() {
+                    self.update(Message::DuplicatesOnly(!self.dupes_only))
+                } else {
+                    Task::none()
+                }
+            }
+            ShellFocus::Inspector => {
+                if self.props.is_some() {
+                    self.update(Message::Properties(false))
+                } else if self.current().is_some() {
+                    self.update(Message::Properties(true))
+                } else {
+                    Task::none()
+                }
+            }
+            ShellFocus::ExportCta => {
+                if !self.album_running && (!self.tray().is_empty() || self.lightbox.is_some()) {
+                    self.update(Message::ExportDialog(ExportDialogMsg::Open))
+                } else {
+                    Task::none()
+                }
+            }
+            ShellFocus::EditTab(tab) => self.update(Message::Tab(tab)),
+            ShellFocus::RailFolder(f) => self.update(Message::PickFolder(Some(f))),
+        }
     }
 }
 
@@ -14475,9 +15141,15 @@ mod tests {
         });
         let named = |n| Key::Named(n);
         let _ = g.update(press(Key::Character(",".into()), true));
-        assert_eq!(g.panel, Some(PanelRow::Labels), "Cmd+comma opens the panel");
+        assert_eq!(
+            g.panel,
+            Some(PanelRow::UiStyle),
+            "Cmd+comma opens the panel"
+        );
 
-        // Labels on with Space, then down to captions and on with Right.
+        // Step down from UiStyle to Labels, turn Labels on with Space, then down to Captions.
+        let _ = g.update(press(named(Named::ArrowDown), false));
+        assert_eq!(g.panel, Some(PanelRow::Labels));
         let _ = g.update(press(named(Named::Space), false));
         let _ = g.update(press(named(Named::ArrowDown), false));
         let _ = g.update(press(named(Named::ArrowRight), false));
@@ -14496,9 +15168,8 @@ mod tests {
         let _ = g.update(press(named(Named::ArrowDown), false));
         assert_eq!(g.panel, Some(PanelRow::Motion));
 
-        // Backend: Right from Auto is CPU, again is Auto. GPU is not
-        // available in this build, so the keys never reach it.
-        let _ = g.update(press(named(Named::ArrowDown), false));
+        // Jump straight to Backend in Advanced and test Backend, Budget, and Workers.
+        let _ = g.update(Message::PanelFocus(PanelRow::Backend));
         let _ = g.update(press(named(Named::ArrowRight), false));
         assert_eq!(g.perf.backend, ComputeBackend::Cpu);
         let _ = g.update(press(named(Named::ArrowRight), false));
@@ -18799,7 +19470,10 @@ mod tests {
         assert!(g.lightbox.is_some());
         let _ = g.update(chord("w", false));
         assert!(g.lightbox.is_none(), "Cmd+W closes the open photo");
-        assert!(!g.exit_issued, "Cmd+W on Edit returns to Library without quitting");
+        assert!(
+            !g.exit_issued,
+            "Cmd+W on Edit returns to Library without quitting"
+        );
         let (label, on, _) = g.command(commands::Cmd::ClosePhoto);
         assert_eq!(label, "Close Window");
         assert!(
@@ -18882,7 +19556,10 @@ mod tests {
             .filter(|c| !c.bound)
             .map(|c| c.id)
             .collect();
-        assert!(unbound.is_empty(), "expected no unbound commands: {unbound:?}");
+        assert!(
+            unbound.is_empty(),
+            "expected no unbound commands: {unbound:?}"
+        );
         // Every unbound row is disabled whatever the state.
         for c in commands::COMMANDS.iter().filter(|c| !c.bound) {
             assert!(
@@ -21147,7 +21824,10 @@ mod tests {
         let _ = g.update(chord("i", false));
         assert!(g.props.is_some(), "Cmd+I opens the Inspector drawer");
         let _ = g.update(chord("i", false));
-        assert!(g.props.is_none(), "Cmd+I toggles the Inspector drawer closed");
+        assert!(
+            g.props.is_none(),
+            "Cmd+I toggles the Inspector drawer closed"
+        );
         let _ = g.update(chord("i", true));
         assert_eq!(g.selected_set(), vec![1, 2, 3], "Cmd+Shift+I inverts");
         let _ = g.update(chord("c", false));
@@ -23035,9 +23715,19 @@ mod tests {
         let _ = g.on_loaded(vec![Loaded::Done(extra, Ok(mk_thumb()))]);
 
         // One-batch eviction drops down to <= 90% (180_000).
-        assert!(g.slot_bytes <= g.slot_budget_bytes * 9 / 10, "slot_bytes={}", g.slot_bytes);
-        assert!(matches!(g.slots[first_offscreen], Slot::Pending), "Pending never evicted");
-        assert!(matches!(g.slots[first_offscreen + 1], Slot::Failed), "Failed never evicted");
+        assert!(
+            g.slot_bytes <= g.slot_budget_bytes * 9 / 10,
+            "slot_bytes={}",
+            g.slot_bytes
+        );
+        assert!(
+            matches!(g.slots[first_offscreen], Slot::Pending),
+            "Pending never evicted"
+        );
+        assert!(
+            matches!(g.slots[first_offscreen + 1], Slot::Failed),
+            "Failed never evicted"
+        );
         assert!(matches!(g.slots[0], Slot::Ready(_)), "keep protected");
         assert!(matches!(g.slots[58], Slot::Ready(_)), "filmstrip protected");
         assert!(
@@ -23133,10 +23823,22 @@ mod tests {
         let _ = g.update(Message::MinimizedCheck(Some(true)));
         assert_eq!(relief.0.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(matches!(g.slots[0], Slot::Ready(_)), "keep stays ready");
-        assert!(matches!(g.slots[offscreen], Slot::Empty), "offscreen Ready evicted");
-        assert!(matches!(g.slots[offscreen + 1], Slot::Pending), "Pending preserved");
-        assert!(matches!(g.slots[offscreen + 2], Slot::Failed), "Failed preserved");
-        assert_eq!(g.slot_bytes, g.slots.iter().map(slot_byte_cost).sum::<u64>());
+        assert!(
+            matches!(g.slots[offscreen], Slot::Empty),
+            "offscreen Ready evicted"
+        );
+        assert!(
+            matches!(g.slots[offscreen + 1], Slot::Pending),
+            "Pending preserved"
+        );
+        assert!(
+            matches!(g.slots[offscreen + 2], Slot::Failed),
+            "Failed preserved"
+        );
+        assert_eq!(
+            g.slot_bytes,
+            g.slots.iter().map(slot_byte_cost).sum::<u64>()
+        );
     }
 
     // Lane G acceptance tests, one module per item so each plan gate's

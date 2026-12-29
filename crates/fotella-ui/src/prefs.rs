@@ -17,6 +17,8 @@ pub struct Presentation {
     pub labels: bool,
     /// What the grid writes under each thumbnail. None by default.
     pub caption_mode: fotella_core::CaptionMode,
+    /// The UI appearance style: Classic Picasa by default, Darkroom Gallery opt-in.
+    pub ui_style: fotella_core::UiStyle,
     /// The palette, Classic Light by default.
     pub theme: fotella_core::ThemeChoice,
     /// Whether to reduce motion, following the system by default.
@@ -31,6 +33,7 @@ impl Default for Presentation {
         Presentation {
             labels: false,
             caption_mode: fotella_core::CaptionMode::None,
+            ui_style: fotella_core::UiStyle::default(),
             theme: fotella_core::ThemeChoice::default(),
             reduced_motion: fotella_core::MotionChoice::default(),
             color_management: true,
@@ -100,6 +103,7 @@ impl Presentation {
                     fotella_core::CaptionMode::None
                 },
             ),
+            ui_style: settings.presentation.ui_style,
             theme: settings.presentation.theme,
             reduced_motion: settings.presentation.reduced_motion,
             color_management: settings.presentation.color_management,
@@ -114,6 +118,7 @@ impl Presentation {
         settings.presentation.filename_captions =
             self.caption_mode == fotella_core::CaptionMode::Filename;
         settings.presentation.caption_mode = Some(self.caption_mode);
+        settings.presentation.ui_style = self.ui_style;
         settings.presentation.theme = self.theme;
         settings.presentation.reduced_motion = self.reduced_motion;
         settings.presentation.color_management = self.color_management;

@@ -48,8 +48,8 @@ impl DecodedAudio {
         }
         let total_frames = self.samples.first().map_or(0, Vec::len);
         let start = ((in_ms as u128 * u128::from(self.sample_rate)) / 1000) as usize;
-        let end = ((out_ms as u128 * u128::from(self.sample_rate)) / 1000)
-            .min(total_frames as u128) as usize;
+        let end = ((out_ms as u128 * u128::from(self.sample_rate)) / 1000).min(total_frames as u128)
+            as usize;
         let start = start.min(total_frames);
         let end = end.max(start);
         let samples = self
@@ -443,8 +443,7 @@ pub fn synthesize_preview_frame(
     if let Some((y, cb, cr)) = frame.planes8_mut() {
         for row in 0..h as usize {
             for col in 0..w as usize {
-                y[row * w as usize + col] =
-                    16 + (((col + row + usize::from(phase)) % 219) as u8);
+                y[row * w as usize + col] = 16 + (((col + row + usize::from(phase)) % 219) as u8);
             }
         }
         cb.fill(128u8.wrapping_add(phase / 8));
@@ -514,8 +513,7 @@ mod tests {
         assert_eq!((still.image().width(), still.image().height()), (32, 18));
 
         player.set_trim_range(200, 600).unwrap();
-        let out_y4m =
-            std::env::temp_dir().join(format!("fotella-trim-{}.y4m", std::process::id()));
+        let out_y4m = std::env::temp_dir().join(format!("fotella-trim-{}.y4m", std::process::id()));
         let written = player.export_trimmed_y4m(&out_y4m).unwrap();
         assert_eq!(written, 5);
         let _ = fs::remove_file(&out_y4m);

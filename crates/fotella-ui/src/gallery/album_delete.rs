@@ -94,24 +94,27 @@ impl Gallery {
             text(delete_question(&title, members)).size(m.text.body),
             row![
                 button(text("Delete Album").size(m.text.body))
-                    .style(theme::raised)
+                    .style(theme::danger(false))
+                    .padding([m.pad * 0.5, m.pad * 1.5])
                     .on_press(Message::AlbumDelete(AlbumDeleteMsg::Confirm(
                         token.to_owned()
                     ))),
                 button(text("Cancel").size(m.text.body))
                     .style(theme::raised)
+                    .padding([m.pad * 0.5, m.pad * 1.5])
                     .on_press(Message::AlbumDelete(AlbumDeleteMsg::Cancel)),
             ]
             .spacing(m.pad)
             .align_y(Alignment::Center),
         ]
         .spacing(m.pad * 2.0);
+        let max_w = (self.window.width - m.gutter * 4.0).max(280.0);
         opaque(
             container(
                 container(content)
                     .padding(m.gutter * 2.0)
                     .style(theme::popup)
-                    .max_width(m.icon * 30.0),
+                    .max_width((m.icon * 30.0).min(max_w)),
             )
             .center(Length::Fill)
             .style(|_| container::Style::default().background(theme::tokens().scrim)),

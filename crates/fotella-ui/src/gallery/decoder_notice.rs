@@ -79,7 +79,10 @@ mod tests {
         }
         .to_string();
         assert_eq!(classify(&e), Some(DecoderKind::Heif));
-        assert_eq!(shown_error(&format!("Cannot show IMG_1.HEIC: {e}")), message(DecoderKind::Heif));
+        assert_eq!(
+            shown_error(&format!("Cannot show IMG_1.HEIC: {e}")),
+            message(DecoderKind::Heif)
+        );
     }
 
     #[test]

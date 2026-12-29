@@ -27,6 +27,7 @@ fotella-print = { path = "../fotella-print" }
 # The performance settings the Performance panel shows, edits and saves, and
 # the honest backend resolution (GPU has no implementation yet).
 fotella-core = { path = "../fotella-core" }
+fotella-platform = { path = "../fotella-platform" }
 
 # The display transform: linear Rec.709 to the monitor profile, the ColorSync
 # adapter and the sRGB fallback (src/surface.rs and the settings panel). Already
@@ -57,17 +58,6 @@ chrono = "0.4"
 # Global screenshot hotkey (src/screenshot.rs): Carbon RegisterEventHotKey, no
 # Accessibility permission. One GlobalHotKeyManager per process. macOS only.
 global-hotkey = "0.10.0"
-# localtime_r for the screenshot file name stamp. Already in Cargo.lock at this
-# exact version through fotella-core and std's dependencies.
-libc = "=0.2.190"
-# Reads the CAMetalLayer's pixel format and colour space from the live window
-# (src/surface.rs). Already in Cargo.lock at 0.6.5 through winit.
-objc2 = "0.6"
-
-[target.'cfg(windows)'.dependencies]
-# Open through ShellExecuteW with the "open" verb (src/gallery/desk.rs,
-# WI-18), never cmd.exe. Same exact pin as fotella-core, already in the lock.
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 # The recorded fallback, used only by examples/egui_grid.rs so it never

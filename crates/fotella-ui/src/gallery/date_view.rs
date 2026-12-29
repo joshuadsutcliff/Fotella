@@ -225,10 +225,7 @@ impl Gallery {
                 "Filter photos by date range: {}. Double-click or Esc resets",
                 f.label()
             ),
-            None => format!(
-                "Filter photos by date range ({} available)",
-                f.label()
-            ),
+            None => format!("Filter photos by date range ({} available)", f.label()),
         };
         Some((
             mouse_area(body)

@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+fotella-platform = { path = "../fotella-platform" }
 # serde/serde_json: JSON is the persisted settings format. Both are pinned so
 # the on-disk contract and derive implementation do not drift under this core
 # API. They are already workspace dependencies, so this adds no new package
@@ -23,17 +24,5 @@ system-memory = "=0.2.1"
 blake3 = { version = "=1.8.7", default-features = false, features = ["pure"] }
 
 [target.'cfg(unix)'.dependencies]
-# libc: statvfs for the free bytes on the temporary-file filesystem, which the
-# pressure planner checks spill against. Already in the graph through
-# system-memory, so this adds an edge, not a crate.
+# Safe errno constants (ENOTSUP, ETXTBSY, etc.) only; all unsafe FFI lives in fotella-platform.
 libc = "=0.2.190"
-
-[target.'cfg(windows)'.dependencies]
-# windows-sys: GetDiskFreeSpaceExW for the same spill check on Windows.
-# Already in the graph through system-memory at this version, so this adds an
-# edge, not a crate. Win32_Graphics_Printing adds EnumPrintersW for the
-# print-spool capability probe (platform_capability.rs); Win32_System_ProcessStatus
-# and Win32_System_Threading add K32EmptyWorkingSet + GetCurrentProcess for
-# minimized working-set trimming (memory.rs); features of the same pinned crate,
-# so still no new package.
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Graphics_Printing", "Win32_System_ProcessStatus", "Win32_System_Threading"] }

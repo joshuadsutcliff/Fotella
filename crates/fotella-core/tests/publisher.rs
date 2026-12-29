@@ -776,9 +776,10 @@ fn nested_publish_inside_a_writer_does_not_double_borrow_the_hooks() {
     let dir = tmp("nested");
     let outer = dir.join("outer.bin");
     let inner = dir.join("inner.bin");
-    let fired = Cell::new(0u32);
-    let hooks = at(|_, _| {
-        fired.set(fired.get() + 1);
+    let fired = std::rc::Rc::new(Cell::new(0u32));
+    let fired_hook = std::rc::Rc::clone(&fired);
+    let hooks = at(move |_, _| {
+        fired_hook.set(fired_hook.get() + 1);
         None
     });
     let r = with_publish_faults(hooks, || {

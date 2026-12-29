@@ -387,11 +387,7 @@ impl Gallery {
             .width(Length::Fixed(m.icon * 8.0))
             .into()
         } else {
-            super::shell::off_slider(
-                (d.quality.saturating_sub(1)) as f32 / 99.0,
-                m.icon * 8.0,
-                m,
-            )
+            super::shell::off_slider((d.quality.saturating_sub(1)) as f32 / 99.0, m.icon * 8.0, m)
         };
         let quality = row![
             label("Image quality"),
@@ -469,13 +465,17 @@ impl Gallery {
             .spacing(m.pad)
             .align_y(Alignment::Center),
         );
+        let max_w = (self.window.width - m.gutter * 4.0).max(280.0);
+        let modal_w = (m.icon * 38.0).min(max_w);
+        let max_h = (self.window.height - m.menu_h * 2.0).max(280.0);
         opaque(
             container(
-                container(content)
+                container(iced::widget::scrollable(content).height(Length::Shrink))
                     .padding(m.gutter * 2.0)
                     .style(theme::popup)
-                    .width(Length::Fixed(m.icon * 38.0))
-                    .max_width(m.icon * 42.0),
+                    .width(Length::Fixed(modal_w))
+                    .max_width(max_w)
+                    .max_height(max_h),
             )
             .center(Length::Fill)
             .style(|_| container::Style::default().background(theme::tokens().scrim)),

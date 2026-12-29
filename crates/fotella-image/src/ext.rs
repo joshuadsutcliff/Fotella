@@ -166,8 +166,8 @@ pub const PHOTO_EXTENSIONS: &[&str] = &[
     // raster
     "jpg", "jpeg", "jpe", "bmp", "gif", "png", "tga", "tif", "tiff", "webp", "psd",
     // modern and lightweight stills
-    "jfif", "psb", "heic", "heif", "hif", "avif", "jxl", "exr", "hdr", "pfm", "pnm", "pbm", "pgm", "ppm",
-    "pam", "qoi", "pcx", "ico", // raw
+    "jfif", "psb", "heic", "heif", "hif", "avif", "jxl", "exr", "hdr", "pfm", "pnm", "pbm", "pgm",
+    "ppm", "pam", "qoi", "pcx", "ico", // raw
     "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "rw2", "orf", "pef", "srw", "dng",
     "raw", "rwl", "dcr", "kdc", "mrw", "x3f", "3fr", "fff", "iiq", "mef", "erf", "crw", "mos",
 ];

@@ -94,11 +94,16 @@ search.
 - Inline rename (`F2`), Batch Rename with Revert Last Batch Rename, and Move to New Folder.
 - Adjust Date and Time sets a capture date in the sidecar without rewriting EXIF.
 - Import a Picasa library (File > Import Picasa Library...) with a preview, then apply or undo.
-- Five themes (Follow system, Classic Light, Dark, Pro grey, OLED Black), plus your own colours in `theme.toml`.
+- **Two appearance styles (live switch in Settings):** starts in the cleaned-up **Classic Picasa** layout by default, with an opt-in **Darkroom Gallery** workspace featuring a slim command strip, collapsible sidebar, and sleek bottom bar.
+- Five themes (Follow system, Classic Light, Dark, Pro grey, OLED Black), WCAG 2.2 AA contrast, Reduce Motion and Reduce Transparency support, plus your own colours in `theme.toml`.
 
-| Dark theme | Timeline (`Cmd+5`) | File menu |
+| Classic Dark theme | Darkroom Gallery (opt-in) | Searchable Settings (`Cmd+,`) |
 |---|---|---|
-| ![The library in the Dark theme](assets/screenshots/theme-dark.png) | ![The capture-month timeline over the library](assets/screenshots/timeline.png) | ![The File menu with album, import, export and print commands](assets/screenshots/file-menu.png) |
+| ![The library in the Classic Dark theme](assets/screenshots/theme-dark.png) | ![The library in the opt-in Darkroom Gallery appearance](assets/screenshots/darkroom-dark.png) | ![Searchable Settings with live Appearance style toggle](assets/screenshots/settings.png) |
+
+| Timeline (`Cmd+5`) | File menu | Darkroom Edit workspace |
+|---|---|---|
+| ![The capture-month timeline over the library](assets/screenshots/timeline.png) | ![The File menu with album, import, export and print commands](assets/screenshots/file-menu.png) | ![The opt-in Darkroom Gallery Edit workspace](assets/screenshots/darkroom-edit.png) |
 
 ### Import from a camera or card
 

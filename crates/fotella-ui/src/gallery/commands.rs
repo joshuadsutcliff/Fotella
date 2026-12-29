@@ -297,13 +297,7 @@ pub(super) const COMMANDS: [Command; 33] = [
     ),
     row(Cmd::Properties, "Properties", &[cmd("i")], true, "View"),
     row(Cmd::FocusSearch, "Search", &[cmd("f")], true, "View"),
-    row(
-        Cmd::Performance,
-        "Settings...",
-        &[cmd(",")],
-        true,
-        "Tools",
-    ),
+    row(Cmd::Performance, "Settings...", &[cmd(",")], true, "Tools"),
     row(
         Cmd::RotateCw,
         "Rotate Clockwise",
@@ -371,11 +365,8 @@ pub(super) const PHOTO_CONTEXT: &[Option<Cmd>] = &[
 ];
 
 /// A folder's right-click menu, from its header band or its rail row.
-pub(super) const FOLDER_CONTEXT: &[Option<Cmd>] = &[
-    Some(Cmd::Slideshow),
-    None,
-    Some(Cmd::LocateOnDisk),
-];
+pub(super) const FOLDER_CONTEXT: &[Option<Cmd>] =
+    &[Some(Cmd::Slideshow), None, Some(Cmd::LocateOnDisk)];
 
 /// The table row for `id`.
 pub(super) fn command_row(id: Cmd) -> &'static Command {
@@ -527,12 +518,10 @@ impl Gallery {
                 (counted(label, targets.len()), on, why)
             }
             // One photo, in the library. The field edits its base name.
-            Cmd::Rename => {
-                match super::rename::rename_refusal(in_edit, self.targets().len()) {
-                    None => (label, Some(Message::RenameOpen), ""),
-                    Some(why) => off(why),
-                }
-            }
+            Cmd::Rename => match super::rename::rename_refusal(in_edit, self.targets().len()) {
+                None => (label, Some(Message::RenameOpen), ""),
+                Some(why) => off(why),
+            },
             // The modal prints the focused photo, or every selected one.
             Cmd::Print => {
                 let targets = self.targets();

@@ -84,8 +84,7 @@ impl LatLon {
         let dlon = (other.lon - self.lon).to_radians();
         let lat1 = self.lat.to_radians();
         let lat2 = other.lat.to_radians();
-        let a = (dlat * 0.5).sin().powi(2)
-            + lat1.cos() * lat2.cos() * (dlon * 0.5).sin().powi(2);
+        let a = (dlat * 0.5).sin().powi(2) + lat1.cos() * lat2.cos() * (dlon * 0.5).sin().powi(2);
         2.0 * EARTH_RADIUS_M * a.clamp(0.0, 1.0).sqrt().asin()
     }
 }
@@ -162,14 +161,32 @@ impl Default for Gazetteer {
 impl Gazetteer {
     pub fn builtin() -> Self {
         let raw = [
-            ("San Francisco", "California", "United States", 37.7749, -122.4194),
-            ("Los Angeles", "California", "United States", 34.0522, -118.2437),
+            (
+                "San Francisco",
+                "California",
+                "United States",
+                37.7749,
+                -122.4194,
+            ),
+            (
+                "Los Angeles",
+                "California",
+                "United States",
+                34.0522,
+                -118.2437,
+            ),
             ("Seattle", "Washington", "United States", 47.6062, -122.3321),
             ("Denver", "Colorado", "United States", 39.7392, -104.9903),
             ("Chicago", "Illinois", "United States", 41.8781, -87.6298),
             ("New York", "New York", "United States", 40.7128, -74.0060),
             ("Austin", "Texas", "United States", 30.2672, -97.7431),
-            ("Vancouver", "British Columbia", "Canada", 49.2827, -123.1207),
+            (
+                "Vancouver",
+                "British Columbia",
+                "Canada",
+                49.2827,
+                -123.1207,
+            ),
             ("Toronto", "Ontario", "Canada", 43.6532, -79.3832),
             ("London", "England", "United Kingdom", 51.5074, -0.1278),
             ("Paris", "Ile-de-France", "France", 48.8566, 2.3522),
@@ -275,8 +292,8 @@ pub fn cluster_places(
             east = east.max(c.lon);
             photos.push(p);
         }
-        let centroid = LatLon::new(sum_lat / n, sum_lon / n)
-            .unwrap_or(LatLon { lat: 0.0, lon: 0.0 });
+        let centroid =
+            LatLon::new(sum_lat / n, sum_lon / n).unwrap_or(LatLon { lat: 0.0, lon: 0.0 });
         let bounds = BoundingBox::new(south, west, north, east).unwrap_or(BoundingBox {
             south: centroid.lat,
             west: centroid.lon,
@@ -344,8 +361,20 @@ mod tests {
         )
         .unwrap();
         assert!(sydney.lat < 0.0 && sydney.lon > 0.0);
-        assert!(LatLon::from_exif_dms([(1, 0), (0, 1), (0, 1)], "N", [(1, 1), (0, 1), (0, 1)], "E").is_err());
-        assert!(LatLon::from_exif_dms([(1, 1), (0, 1), (0, 1)], "X", [(1, 1), (0, 1), (0, 1)], "E").is_err());
+        assert!(LatLon::from_exif_dms(
+            [(1, 0), (0, 1), (0, 1)],
+            "N",
+            [(1, 1), (0, 1), (0, 1)],
+            "E"
+        )
+        .is_err());
+        assert!(LatLon::from_exif_dms(
+            [(1, 1), (0, 1), (0, 1)],
+            "X",
+            [(1, 1), (0, 1), (0, 1)],
+            "E"
+        )
+        .is_err());
     }
 
     #[test]

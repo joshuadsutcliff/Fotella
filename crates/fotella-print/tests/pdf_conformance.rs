@@ -549,12 +549,13 @@ fn cancel_at_each_state_ends_cancelled_with_nothing_and_after_the_rename_reports
     ] {
         let w = small_job("pdfcancel", OutputProfile::Srgb);
         let cancel = CancelToken::new();
+        let cancel_hook = cancel.clone();
         let governor = MemoryGovernor::new(64 * MIB).unwrap();
         let dest = w.out.join("c.pdf");
         let result = with_publish_faults(
-            hooks(|cp, _| {
+            hooks(move |cp, _| {
                 if cp == checkpoint {
-                    cancel.cancel();
+                    cancel_hook.cancel();
                 }
                 None
             }),
@@ -572,12 +573,13 @@ fn cancel_at_each_state_ends_cancelled_with_nothing_and_after_the_rename_reports
     // A cancel after the rename loses: the file is published and reported.
     let w = small_job("pdfcancel-after", OutputProfile::Srgb);
     let cancel = CancelToken::new();
+    let cancel_hook = cancel.clone();
     let governor = MemoryGovernor::new(64 * MIB).unwrap();
     let dest = w.out.join("c.pdf");
     let report = with_publish_faults(
-        hooks(|cp, _| {
+        hooks(move |cp, _| {
             if cp == PublishCheckpoint::Renamed {
-                cancel.cancel();
+                cancel_hook.cancel();
             }
             None
         }),
@@ -593,15 +595,16 @@ fn cancel_at_each_state_ends_cancelled_with_nothing_and_after_the_rename_reports
 fn source_replacement_between_bands_is_source_changed_with_no_output_and_no_stage() {
     let w = small_job("pdfreplace", OutputProfile::Srgb);
     let victim = w.sources.0[3].path.clone();
-    let replaced = AtomicBool::new(false);
+    let replaced = std::sync::Arc::new(AtomicBool::new(false));
+    let replaced_hook = std::sync::Arc::clone(&replaced);
     let governor = MemoryGovernor::new(64 * MIB).unwrap();
     let dest = w.out.join("r.pdf");
     let result = with_publish_faults(
         PublishHooks {
-            write: Box::new(|len| {
+            write: Box::new(move |len| {
                 // Replace the file once about a megabyte (two bands) is out.
                 let total = SO_FAR.fetch_add(len, Ordering::SeqCst) + len;
-                if total > 1_000_000 && !replaced.swap(true, Ordering::SeqCst) {
+                if total > 1_000_000 && !replaced_hook.swap(true, Ordering::SeqCst) {
                     write_fixture(&victim, 420, 300, 99);
                 }
                 WriteFault::Pass
@@ -645,14 +648,16 @@ fn same_size_same_mtime_edit_is_source_changed_with_no_output_and_no_stage() {
         &|x, y| fixture_pixel(400, 300, 2, x, y),
         Some(b"note\0bbbbbbbb"),
     );
-    let done = AtomicBool::new(false);
+    let done = std::sync::Arc::new(AtomicBool::new(false));
+    let done_hook = std::sync::Arc::clone(&done);
+    let target_path = paths[2].clone();
     let governor = MemoryGovernor::new(64 * MIB).unwrap();
     let dest = out.join("i.pdf");
     let result = with_publish_faults(
         PublishHooks {
-            write: Box::new(|_| {
-                if !done.swap(true, Ordering::SeqCst) {
-                    rewrite_in_place_keeping_mtime(&paths[2], &edited);
+            write: Box::new(move |_| {
+                if !done_hook.swap(true, Ordering::SeqCst) {
+                    rewrite_in_place_keeping_mtime(&target_path, &edited);
                 }
                 WriteFault::Pass
             }),

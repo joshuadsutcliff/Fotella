@@ -512,9 +512,10 @@ pub fn decode_reservation_pixel_scaled(
             let variable_three_quarters = flagship_bytes.saturating_sub(fixed_quarter);
             let scaled_var = ((u128::from(variable_three_quarters) * u128::from(pixels))
                 .div_ceil(u128::from(limit_pixels))) as u64;
-            let scaled = fixed_quarter
-                .saturating_add(scaled_var)
-                .clamp(PIXEL_SCALED_RESERVATION_FLOOR_BYTES.min(flagship_bytes), flagship_bytes);
+            let scaled = fixed_quarter.saturating_add(scaled_var).clamp(
+                PIXEL_SCALED_RESERVATION_FLOOR_BYTES.min(flagship_bytes),
+                flagship_bytes,
+            );
             return Ok(DecodeReservation {
                 bytes: scaled,
                 evidence: base.evidence,

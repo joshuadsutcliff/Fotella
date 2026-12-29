@@ -1547,43 +1547,7 @@ pub struct WorkRequest<'a> {
 /// target with neither; pass planning errors through [`disk_refusal`] so that
 /// case is its own typed refusal.
 pub fn free_disk_bytes(dir: &std::path::Path) -> Option<u64> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
-        // SAFETY: `path` is a NUL-terminated string that outlives the call,
-        // and `stat` is a properly aligned, writable `statvfs` the call fills.
-        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-        let rc = unsafe { libc::statvfs(path.as_ptr(), &mut stat) };
-        if rc != 0 {
-            return None;
-        }
-        #[allow(clippy::unnecessary_cast)]
-        (stat.f_bavail as u64).checked_mul(stat.f_frsize as u64)
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        let path: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
-        let mut available: u64 = 0;
-        // SAFETY: `path` is a NUL-terminated wide string that outlives the
-        // call, `available` is a writable u64, and the two totals the call
-        // may skip are passed as null.
-        let ok = unsafe {
-            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
-                path.as_ptr(),
-                &mut available,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        (ok != 0).then_some(available)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = dir;
-        None
-    }
+    fotella_platform::memory::free_disk_bytes(dir)
 }
 
 /// A planning refusal, named for what the caller knew about the temporary
@@ -1709,15 +1673,7 @@ pub fn plan_image_work(
 /// Ask the operating system to trim unused pages from this process's working
 /// set. No-op on non-Windows targets.
 pub fn trim_process_working_set() {
-    #[cfg(windows)]
-    {
-        // SAFETY: `GetCurrentProcess` returns the current-process pseudo-handle,
-        // and `K32EmptyWorkingSet` safely trims working-set pages for that handle.
-        unsafe {
-            let proc = windows_sys::Win32::System::Threading::GetCurrentProcess();
-            let _ = windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet(proc);
-        }
-    }
+    fotella_platform::memory::trim_process_working_set();
 }
 
 #[cfg(test)]

@@ -22,20 +22,7 @@ use crate::{rename_no_replace_with, CancelToken, MemoryError, MemoryGovernor, Me
 /// cache. A filesystem that refuses `F_FULLFSYNC` (`ENOTSUP`, `EINVAL`) falls
 /// back to the `sync_all` result.
 pub fn flush_file(file: &File) -> io::Result<()> {
-    file.sync_all()?;
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::io::AsRawFd;
-        let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) };
-        if rc == -1 {
-            let err = io::Error::last_os_error();
-            match err.raw_os_error() {
-                Some(libc::ENOTSUP) | Some(libc::EINVAL) => {}
-                _ => return Err(err),
-            }
-        }
-    }
-    Ok(())
+    fotella_platform::durable::flush_file(file)
 }
 
 /// Sync a directory so a create, rename or unlink inside it is durable.
@@ -44,30 +31,7 @@ pub fn flush_file(file: &File) -> io::Result<()> {
 /// falling back to `fsync` when refused). Windows and other targets: the
 /// platform has no directory sync, so this is a no-op that succeeds.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::io::AsRawFd;
-        let handle = File::open(dir)?;
-        #[cfg(target_os = "macos")]
-        {
-            let rc = unsafe { libc::fcntl(handle.as_raw_fd(), libc::F_FULLFSYNC) };
-            if rc != -1 {
-                return Ok(());
-            }
-        }
-        let rc = unsafe { libc::fsync(handle.as_raw_fd()) };
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        // The platform has no directory sync; NTFS journals metadata itself.
-        let _ = dir;
-        Ok(())
-    }
+    fotella_platform::durable::sync_dir(dir)
 }
 
 /// Sync the parent directory of `path`. An error if `path` has no parent.
@@ -102,7 +66,7 @@ pub fn file_key(path: &Path) -> io::Result<[u8; 16]> {
     }
     #[cfg(windows)]
     {
-        let (serial, index) = windows::volume_serial_and_index(path)?;
+        let (serial, index) = fotella_platform::durable::windows::volume_serial_and_index(path)?;
         let mut key = [0u8; 16];
         key[..8].copy_from_slice(&serial.to_le_bytes());
         key[8..].copy_from_slice(&index.to_le_bytes());
@@ -125,47 +89,7 @@ pub fn file_key(path: &Path) -> io::Result<[u8; 16]> {
 /// `GetVolumeInformationW` file system name `FAT`, `FAT32` or `exFAT`. A
 /// filesystem that cannot be identified is fine-grained, so this returns false.
 pub fn is_two_second_volume(path: &Path) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        use std::ffi::{CStr, CString};
-        use std::os::unix::ffi::OsStrExt;
-        let Ok(c) = CString::new(path.as_os_str().as_bytes()) else {
-            return false;
-        };
-        let mut st: libc::statfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
-            return false;
-        }
-        let name = unsafe { CStr::from_ptr(st.f_fstypename.as_ptr()) };
-        matches!(name.to_bytes(), b"msdos" | b"exfat")
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use std::ffi::CString;
-        use std::os::unix::ffi::OsStrExt;
-        let Ok(c) = CString::new(path.as_os_str().as_bytes()) else {
-            return false;
-        };
-        let mut st: libc::statfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
-            return false;
-        }
-        #[allow(clippy::unnecessary_cast)]
-        let magic = st.f_type as u64;
-        magic == 0x4d44 || magic == 0x2011_BAB0
-    }
-    #[cfg(windows)]
-    {
-        match windows::fs_name(path) {
-            Some(name) => matches!(name.as_str(), "FAT" | "FAT32" | "exFAT"),
-            None => false,
-        }
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-    {
-        let _ = path;
-        false
-    }
+    fotella_platform::durable::is_two_second_volume(path)
 }
 
 /// The stat of an import source (contract section 7).
@@ -210,7 +134,7 @@ pub fn stat_source(path: &Path) -> io::Result<SourceStat> {
         meta.dev()
     };
     #[cfg(windows)]
-    let device = windows::volume_serial_and_index(&abs)?.0;
+    let device = fotella_platform::durable::windows::volume_serial_and_index(&abs)?.0;
     #[cfg(not(any(unix, windows)))]
     let device = 0u64;
     Ok(SourceStat {
@@ -255,25 +179,10 @@ const CHUNK: usize = 1 << 20;
 
 impl VerifyRead for UncachedRead {
     fn len_and_blake3(&self, path: &Path) -> io::Result<(u64, [u8; 32])> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            use std::os::unix::io::AsRawFd;
             let file = File::open(path)?;
-            let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_NOCACHE, 1) };
-            if rc == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            stream(file)
-        }
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::io::AsRawFd;
-            let file = File::open(path)?;
-            let rc =
-                unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
-            if rc != 0 {
-                return Err(io::Error::from_raw_os_error(rc));
-            }
+            fotella_platform::durable::configure_uncached_read(&file)?;
             stream(file)
         }
         #[cfg(windows)]
@@ -309,70 +218,15 @@ fn stream(mut file: File) -> io::Result<(u64, [u8; 32])> {
     Ok((total, *hasher.finalize().as_bytes()))
 }
 
-// The Windows branches below cannot be compiled on the development host; they
-// were written against the windows-sys 0.61 Win32_Storage_FileSystem API.
 #[cfg(windows)]
 mod windows {
-    use std::fs::File;
     use std::io::{self, Read};
-    use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
     use std::path::Path;
-
-    use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, GetVolumeInformationW, GetVolumePathNameW,
-        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_NO_BUFFERING,
-    };
 
     const SECTOR: usize = 4096;
 
-    pub(super) fn volume_serial_and_index(path: &Path) -> io::Result<(u64, u64)> {
-        // BACKUP_SEMANTICS lets a directory be opened too.
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(path)?;
-        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-        let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let index = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
-        Ok((info.dwVolumeSerialNumber as u64, index))
-    }
-
-    pub(super) fn fs_name(path: &Path) -> Option<String> {
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let mut root = vec![0u16; 1024];
-        if unsafe { GetVolumePathNameW(wide.as_ptr(), root.as_mut_ptr(), root.len() as u32) } == 0 {
-            return None;
-        }
-        let mut name = vec![0u16; 64];
-        let ok = unsafe {
-            GetVolumeInformationW(
-                root.as_ptr(),
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                name.as_mut_ptr(),
-                name.len() as u32,
-            )
-        };
-        if ok == 0 {
-            return None;
-        }
-        let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
-        String::from_utf16(&name[..end]).ok()
-    }
-
     pub(super) fn uncached_len_and_blake3(path: &Path) -> io::Result<(u64, [u8; 32])> {
-        let mut file: File = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_NO_BUFFERING)
-            .open(path)?;
+        let mut file = fotella_platform::durable::windows::open_unbuffered(path)?;
         let true_len = file.metadata()?.len();
         // Over-allocate and offset so the slice starts on a 4096 boundary.
         let size = super::CHUNK; // a multiple of 4096
@@ -572,29 +426,14 @@ impl UncachedReader {
                 "scratch cannot be sector aligned",
             ));
         }
-        #[cfg(target_os = "macos")]
-        let file = {
-            use std::os::unix::io::AsRawFd;
-            let file = File::open(path)?;
-            if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_NOCACHE, 1) } == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            file
-        };
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let file = {
             let file = File::open(path)?;
-            drop_cached_pages(&file)?;
+            fotella_platform::durable::configure_uncached_read(&file)?;
             file
         };
         #[cfg(windows)]
-        let file = {
-            use std::os::windows::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_NO_BUFFERING)
-                .open(path)?
-        };
+        let file = fotella_platform::durable::windows::open_unbuffered(path)?;
         #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         let file: File = {
             let _ = path;
@@ -683,16 +522,6 @@ impl UncachedReader {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn drop_cached_pages(file: &File) -> io::Result<()> {
-    use std::os::unix::io::AsRawFd;
-    let rc = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
-    if rc != 0 {
-        return Err(io::Error::from_raw_os_error(rc));
-    }
-    Ok(())
-}
-
 impl Read for UncachedReader {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         if let Some(e) = self.fail.take() {
@@ -725,7 +554,7 @@ impl Seek for UncachedReader {
         }
         self.file.seek(SeekFrom::Start(0))?;
         #[cfg(target_os = "linux")]
-        drop_cached_pages(&self.file)?;
+        fotella_platform::durable::configure_uncached_read(&self.file)?;
         self.pos = 0;
         self.filled = 0;
         self.eof = false;
@@ -943,12 +772,7 @@ impl Faults for TlsFaults {
 /// [`publish_new_verified`] inside `f` consults them; [`publish_new_verified_with`]
 /// ignores them. The previous hooks come back when `f` returns or unwinds.
 #[doc(hidden)]
-pub fn with_publish_faults<R>(hooks: PublishHooks<'_>, f: impl FnOnce() -> R) -> R {
-    // SAFETY: the thread-local needs 'static, but the hooks live only until
-    // this function returns. `Restore` takes them out of the thread-local
-    // before then, on return and on unwind alike, and nothing else can copy
-    // them out, so no borrow outlives the data it points at.
-    let hooks: PublishHooks<'static> = unsafe { std::mem::transmute(hooks) };
+pub fn with_publish_faults<R>(hooks: PublishHooks<'static>, f: impl FnOnce() -> R) -> R {
     struct Restore(Option<PublishHooks<'static>>);
     impl Drop for Restore {
         fn drop(&mut self) {

@@ -36,8 +36,14 @@ pub struct Config {
 
 /// (feed key, file name template with `{v}` for the version)
 pub const ASSET_MAP: &[(&str, &str)] = &[
-    ("windows-x86_64-installer", "Fotella-Windows-Installer-{v}.msi"),
-    ("macos-aarch64-app", "Fotella-Mac-Apple-Silicon-Portable-{v}.tar.gz"),
+    (
+        "windows-x86_64-installer",
+        "Fotella-Windows-Installer-{v}.msi",
+    ),
+    (
+        "macos-aarch64-app",
+        "Fotella-Mac-Apple-Silicon-Portable-{v}.tar.gz",
+    ),
     ("linux-x86_64-appimage", "Fotella-Linux-{v}.AppImage"),
 ];
 

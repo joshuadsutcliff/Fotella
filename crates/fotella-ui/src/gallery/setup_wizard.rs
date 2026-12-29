@@ -601,7 +601,11 @@ impl Gallery {
                 .spacing(m.pad)
                 .wrap()]
                 .spacing(m.pad);
-                ("Choose a look", "Pick how Fotella looks. You can change it later in Settings.", c.into())
+                (
+                    "Choose a look",
+                    "Pick how Fotella looks. You can change it later in Settings.",
+                    c.into(),
+                )
             }
             SetupPage::Screenshot => {
                 let (line, bad) = w.hotkey_line();
@@ -660,7 +664,11 @@ impl Gallery {
                 c = c
                     .push(status)
                     .push(small("The hotkey works while Fotella is running."));
-                ("Screenshots", "Choose where screenshots are saved and the hotkey that takes them.", c.into())
+                (
+                    "Screenshots",
+                    "Choose where screenshots are saved and the hotkey that takes them.",
+                    c.into(),
+                )
             }
             SetupPage::Folders => {
                 let mut c = column![small(
@@ -681,7 +689,11 @@ impl Gallery {
                     .push(small(
                         "Fotella puts a hidden .fotella-root file in each folder.",
                     ));
-                ("Folders to scan", "Choose the folders Fotella keeps in your library.", c.into())
+                (
+                    "Folders to scan",
+                    "Choose the folders Fotella keeps in your library.",
+                    c.into(),
+                )
             }
             SetupPage::Done => {
                 let watched = w.watched();
@@ -702,7 +714,11 @@ impl Gallery {
                     text(format!("Folders: {folders}")).size(m.text.body),
                 ]
                 .spacing(m.pad);
-                ("All set", "Check your choices, then press Done to start using Fotella.", c.into())
+                (
+                    "All set",
+                    "Check your choices, then press Done to start using Fotella.",
+                    c.into(),
+                )
             }
         };
         let last = w.page == SetupPage::Done;

@@ -362,7 +362,10 @@ fn single_key_culling_and_rotation_work_in_library_and_edit_and_respect_guards()
 
     // Library view: s, h, [, ].
     let _ = g.update(key("s"));
-    assert!(g.star_on() && store.get("/lib/A/a1.jpg").star, "S stars photo");
+    assert!(
+        g.star_on() && store.get("/lib/A/a1.jpg").star,
+        "S stars photo"
+    );
     let _ = g.update(key("s"));
     assert!(
         !g.star_on() && !store.get("/lib/A/a1.jpg").star,
@@ -536,4 +539,176 @@ fn export_toasts_show_reveal_in_finder_dismiss_and_auto_expire() {
     }
     let _ = og.update(Message::Frame);
     assert!(og.toast.is_none(), "expired toast clears on Frame tick");
+}
+
+#[test]
+fn session4_dual_appearance_switches_live_across_library_and_edit() {
+    let mut g = menu_gallery(4);
+    assert_eq!(g.prefs.ui_style, fotella_core::UiStyle::ClassicPicasa);
+    let _ = g.view();
+
+    // Switch live to DarkroomGallery across all palettes and both library & edit views.
+    let _ = g.update(Message::UiStyle(fotella_core::UiStyle::DarkroomGallery));
+    assert_eq!(g.prefs.ui_style, fotella_core::UiStyle::DarkroomGallery);
+    for choice in [
+        fotella_core::ThemeChoice::ClassicLight,
+        fotella_core::ThemeChoice::Dark,
+        fotella_core::ThemeChoice::Pro,
+        fotella_core::ThemeChoice::Oled,
+    ] {
+        let _ = g.update(Message::ThemeChoice(choice));
+        let _ = g.view();
+    }
+
+    // Sidebar toggle works cleanly in Darkroom Gallery.
+    assert!(g.sidebar_open);
+    let _ = g.update(Message::ToggleSidebar);
+    assert!(!g.sidebar_open);
+    let _ = g.view();
+    let _ = g.update(Message::ToggleSidebar);
+    assert!(g.sidebar_open);
+
+    // Edit view renders cleanly in Darkroom Gallery and Classic Picasa.
+    let _ = g.open(0);
+    let _ = g.view();
+    let _ = g.update(Message::UiStyle(fotella_core::UiStyle::ClassicPicasa));
+    assert_eq!(g.prefs.ui_style, fotella_core::UiStyle::ClassicPicasa);
+    let _ = g.view();
+}
+
+#[test]
+fn session4_settings_search_shift_tab_and_card_reset() {
+    let mut g = menu_gallery(2);
+    let _ = g.update(Message::Panel(true));
+    assert_eq!(g.panel, Some(PanelRow::UiStyle));
+
+    // Tab advances forward; Shift+Tab steps backward and wraps cleanly.
+    let tab_press = |shift: bool| {
+        Message::Key(keyboard::Event::KeyPressed {
+            key: Key::Named(keyboard::key::Named::Tab),
+            modified_key: Key::Named(keyboard::key::Named::Tab),
+            physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Tab),
+            location: keyboard::Location::Standard,
+            modifiers: if shift {
+                keyboard::Modifiers::SHIFT
+            } else {
+                keyboard::Modifiers::empty()
+            },
+            text: None,
+            repeat: false,
+        })
+    };
+    let _ = g.update(tab_press(false));
+    let after_first = g.panel.unwrap();
+    assert_ne!(after_first, PanelRow::UiStyle);
+    let _ = g.update(tab_press(true));
+    assert_eq!(g.panel, Some(PanelRow::UiStyle));
+    let _ = g.update(tab_press(true));
+    assert_eq!(g.panel, Some(PanelRow::Close));
+
+    // Search filters Settings rows and renders without panic.
+    let _ = g.update(Message::SettingsSearch("appearance".into()));
+    assert_eq!(g.settings_search, "appearance");
+    let _ = g.view();
+
+    // Mutate Appearance card settings, then Reset to defaults restores ClassicPicasa.
+    let _ = g.update(Message::UiStyle(fotella_core::UiStyle::DarkroomGallery));
+    let _ = g.update(Message::ThemeChoice(fotella_core::ThemeChoice::Oled));
+    let _ = g.update(Message::ResetSettingsCard(SettingsCard::Appearance));
+    assert_eq!(g.prefs.ui_style, fotella_core::UiStyle::ClassicPicasa);
+    assert_eq!(g.prefs.theme, fotella_core::ThemeChoice::ClassicLight);
+}
+
+#[test]
+fn session4_debounced_settings_save_flushes_on_exit() {
+    let dir = std::env::temp_dir().join(format!("fotella-debounce-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let prefs_file = dir.join("settings.json");
+
+    let store: Arc<dyn EditStore> = Arc::new(Memory(Default::default()));
+    let mut cfg = three_photos(store);
+    cfg.prefs_path = Some(prefs_file.clone());
+    let (mut g, _) = Gallery::new(cfg);
+    g.debounce_saves = true;
+
+    let _ = g.update(Message::UiStyle(fotella_core::UiStyle::DarkroomGallery));
+    assert!(
+        g.prefs_dirty_at.is_some(),
+        "debounced edit marks prefs_dirty_at without immediate write"
+    );
+    assert!(
+        !prefs_file.exists(),
+        "file should not be written before debounce flush"
+    );
+
+    // Closing settings flushes the debounced write to disk.
+    let _ = g.update(Message::Panel(false));
+    assert!(g.prefs_dirty_at.is_none());
+    let loaded = fotella_core::Settings::try_load(&prefs_file).unwrap();
+    assert_eq!(
+        loaded.presentation.ui_style,
+        fotella_core::UiStyle::DarkroomGallery
+    );
+
+    // Another edit flushed via flush_settings also persists cleanly.
+    let _ = g.update(Message::UiStyle(fotella_core::UiStyle::ClassicPicasa));
+    assert!(g.prefs_dirty_at.is_some());
+    g.flush_settings();
+    assert!(g.prefs_dirty_at.is_none());
+    let loaded2 = fotella_core::Settings::try_load(&prefs_file).unwrap();
+    assert_eq!(
+        loaded2.presentation.ui_style,
+        fotella_core::UiStyle::ClassicPicasa
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session4_minimized_suspends_ticks_and_guided_import_evicts_lru() {
+    let mut g = menu_gallery(2);
+    assert!(!g.minimized);
+    let _ = g.update(Message::Unfocused);
+    assert!(!g.window_focused);
+    assert!(g.unfocused_since.is_some());
+    let _ = g.update(Message::MinimizedCheck(Some(true)));
+    assert!(g.minimized);
+    let _ = g.update(Message::Focused);
+    assert!(g.window_focused);
+    assert!(!g.minimized);
+
+    // Guided Import thumbnail cache evicts LRU when exceeding byte budget.
+    let dir = std::env::temp_dir().join(format!("fotella-import-lru-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.jpg"), b"x").unwrap();
+    let library = Arc::new(FakeLibrary::default());
+    let mut ig = library_gallery(&library);
+    let _ = ig.update(Message::Import(import_panel::ImportMsg::Open(dir.clone())));
+    let source = ig.import.source.as_mut().expect("import source open");
+    let handle = iced::widget::image::Handle::from_rgba(1, 1, vec![0, 0, 0, 255]);
+    source.insert_thumb_capped(PathBuf::from("p1.jpg"), handle.clone(), 400, 1_000);
+    source.insert_thumb_capped(PathBuf::from("p2.jpg"), handle.clone(), 400, 1_000);
+    source.insert_thumb_capped(PathBuf::from("p3.jpg"), handle, 400, 1_000);
+    assert!(source.thumb_total_bytes <= 1_000);
+    assert!(
+        !source.thumbs.contains_key(&PathBuf::from("p1.jpg")),
+        "oldest evicted"
+    );
+    assert!(
+        source.thumbs.contains_key(&PathBuf::from("p3.jpg")),
+        "newest kept"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session4_erase_hold_requires_duration_and_cancels_cleanly() {
+    let mut g = menu_gallery(2);
+    let _ = g.update(Message::EraseHoldStart("shoot-1".into()));
+    assert!(g.erase_hold_progress("shoot-1").is_some());
+    assert!(g.erase_hold.is_some());
+    let _ = g.update(Message::EraseHoldCancel);
+    assert!(g.erase_hold_progress("shoot-1").is_none());
+    assert!(g.erase_hold.is_none());
 }

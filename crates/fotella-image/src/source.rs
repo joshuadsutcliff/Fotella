@@ -821,30 +821,30 @@ fn decode_source_file_leased(
     if file.bytes_at(0, 4).is_some_and(|h| is_psd(&h)) {
         return Err(psd_refusal(path));
     }
-    let (family, width, height, native) =
-        if file.bytes_at(0, 64).is_some_and(|h| {
-            crate::ext::detect_kind(&h) == Some(crate::ext::DetectedKind::Heif)
-        }) {
-            let bytes = std::fs::read(path).map_err(|e| ImageError::io(path, e))?;
-            let header = crate::heif::parse_heif_header(&bytes, path)?;
-            (SourceFamily::Heif, header.width, header.height, 4u64)
-        } else {
-            let reader = ImageReader::open(path)
-                .map_err(|e| ImageError::io(path, e))?
-                .with_guessed_format()
-                .map_err(|e| ImageError::io(path, e))?;
-            let family = family_of(reader.format(), path)?;
-            let decoder = reader
-                .into_decoder()
-                .map_err(|e| ImageError::decode(path, e))?;
-            let (w, h) = decoder.dimensions();
-            (
-                family,
-                w,
-                h,
-                u64::from(decoder.color_type().bytes_per_pixel()),
-            )
-        };
+    let (family, width, height, native) = if file
+        .bytes_at(0, 64)
+        .is_some_and(|h| crate::ext::detect_kind(&h) == Some(crate::ext::DetectedKind::Heif))
+    {
+        let bytes = std::fs::read(path).map_err(|e| ImageError::io(path, e))?;
+        let header = crate::heif::parse_heif_header(&bytes, path)?;
+        (SourceFamily::Heif, header.width, header.height, 4u64)
+    } else {
+        let reader = ImageReader::open(path)
+            .map_err(|e| ImageError::io(path, e))?
+            .with_guessed_format()
+            .map_err(|e| ImageError::io(path, e))?;
+        let family = family_of(reader.format(), path)?;
+        let decoder = reader
+            .into_decoder()
+            .map_err(|e| ImageError::decode(path, e))?;
+        let (w, h) = decoder.dimensions();
+        (
+            family,
+            w,
+            h,
+            u64::from(decoder.color_type().bytes_per_pixel()),
+        )
+    };
     let refuse = |source| ImageError::Memory {
         path: path.to_path_buf(),
         source,

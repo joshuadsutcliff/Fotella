@@ -423,12 +423,8 @@ mod tests {
     #[test]
     fn long_labels_middle_ellipsise_and_short_ones_do_not() {
         assert_eq!(Metrics::middle_ellipsize("Screenshots", 200.0, 12.0), None);
-        let cut = Metrics::middle_ellipsize(
-            "Screenshot-Archive-2026-Desktop",
-            120.0,
-            12.0,
-        )
-        .unwrap();
+        let cut =
+            Metrics::middle_ellipsize("Screenshot-Archive-2026-Desktop", 120.0, 12.0).unwrap();
         assert!(cut.contains('\u{2026}'), "{cut}");
         assert!(Metrics::text_width(&cut, 12.0) <= 120.0, "{cut}");
         assert!(cut.starts_with("Screen"), "{cut}");

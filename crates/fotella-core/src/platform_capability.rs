@@ -399,12 +399,7 @@ impl CiFields for DesktopAction {
 /// with `access(W_OK | X_OK)` so nothing is written.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn dir_is_writable(dir: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
-        return false;
-    };
-    // SAFETY: `path` is a NUL-terminated string that outlives the call.
-    unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+    fotella_platform::print::dir_is_writable(dir)
 }
 
 /// The first `PATH` entry holding an executable file named `program`.
@@ -1126,105 +1121,29 @@ pub fn probe_print_spool_with(config: &PrintProbeConfig) -> CapabilityReport<Pri
 }
 
 #[cfg(windows)]
-fn wide_to_string(ptr: *const u16) -> String {
-    if ptr.is_null() {
-        return String::new();
-    }
-    let mut len = 0usize;
-    // SAFETY: `ptr` is a NUL-terminated wide string owned by a live buffer.
-    unsafe {
-        while *ptr.add(len) != 0 {
-            len += 1;
-        }
-        String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
-    }
-}
-
-/// The default printer's name, or `None` when there is none
-/// (ERROR_FILE_NOT_FOUND) or the query fails; a missing default never
-/// changes reachability.
-#[cfg(windows)]
-fn windows_default_printer() -> Option<String> {
-    use windows_sys::Win32::Graphics::Printing::GetDefaultPrinterW;
-    let mut len: u32 = 0;
-    // SAFETY: a size query with a null buffer; only `len` is written.
-    unsafe { GetDefaultPrinterW(std::ptr::null_mut(), &mut len) };
-    if len == 0 {
-        return None;
-    }
-    let mut buf = vec![0u16; len as usize];
-    // SAFETY: `buf` holds `len` u16s and `len` says so.
-    let ok = unsafe { GetDefaultPrinterW(buf.as_mut_ptr(), &mut len) };
-    if ok == 0 {
-        return None;
-    }
-    let name = wide_to_string(buf.as_ptr());
-    (!name.is_empty()).then_some(name)
-}
-
-/// Windows discovery: the zero-byte `EnumPrintersW` size query, then a
-/// level-4 enumeration for names and `GetDefaultPrinterW` for the default.
-#[cfg(windows)]
 fn windows_print_outcome() -> PrintOutcome {
-    use windows_sys::Win32::Graphics::Printing::{
-        EnumPrintersW, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_INFO_4W,
-    };
-    let flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
-    let mut needed: u32 = 0;
-    let mut returned: u32 = 0;
-    // SAFETY: a size query: a null buffer of zero bytes, with `needed`
-    // and `returned` writable u32s. The call writes only those two.
-    let ok = unsafe {
-        EnumPrintersW(
-            flags,
-            std::ptr::null(),
-            4,
-            std::ptr::null_mut(),
-            0,
-            &mut needed,
-            &mut returned,
-        )
-    } != 0;
-    let last = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-    let bytes = match classify_enum_printers_query(ok, last, needed) {
-        Ok(0) => return PrintOutcome::ReachableNoDestinations,
-        Ok(n) => n,
-        Err(outcome) => return outcome,
-    };
-    // u64 storage keeps the buffer aligned for PRINTER_INFO_4W.
-    let mut buf = vec![0u64; (bytes as usize).div_ceil(8)];
-    // SAFETY: `buf` is at least `bytes` bytes long and suitably aligned.
-    let ok = unsafe {
-        EnumPrintersW(
-            flags,
-            std::ptr::null(),
-            4,
-            buf.as_mut_ptr().cast::<u8>(),
-            bytes,
-            &mut needed,
-            &mut returned,
-        )
-    } != 0;
-    if !ok {
-        let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-        return classify_enum_printers_error(code);
-    }
-    // SAFETY: on success the buffer starts with `returned` PRINTER_INFO_4W
-    // records whose strings point into the same live buffer.
-    let infos = unsafe {
-        std::slice::from_raw_parts(buf.as_ptr().cast::<PRINTER_INFO_4W>(), returned as usize)
-    };
-    let destinations: Vec<String> = infos
-        .iter()
-        .map(|i| wide_to_string(i.pPrinterName))
-        .filter(|n| !n.is_empty())
-        .collect();
-    if destinations.is_empty() {
-        return PrintOutcome::ReachableNoDestinations;
-    }
-    PrintOutcome::Reachable {
-        destinations,
-        default: windows_default_printer(),
+    use fotella_platform::print::WindowsPrintQuery;
+    match fotella_platform::print::windows_enumerate_printers() {
+        WindowsPrintQuery::SizeQueryFailed {
+            ok,
+            last_error,
+            needed,
+        } => match classify_enum_printers_query(ok, last_error, needed) {
+            Ok(0) => PrintOutcome::ReachableNoDestinations,
+            Ok(_) => PrintOutcome::ReachableNoDestinations,
+            Err(outcome) => outcome,
+        },
+        WindowsPrintQuery::EnumFailed { code } => classify_enum_printers_error(code),
+        WindowsPrintQuery::Enumerated { destinations, .. } if destinations.is_empty() => {
+            PrintOutcome::ReachableNoDestinations
+        }
+        WindowsPrintQuery::Enumerated {
+            destinations,
+            default,
+        } => PrintOutcome::Reachable {
+            destinations,
+            default,
+        },
     }
 }
 

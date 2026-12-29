@@ -568,7 +568,7 @@ fn draw_header<R: renderer::Renderer + text::Renderer<Font = Font>>(
     let off = Border {
         color: theme::tokens().rule,
         width: 1.0,
-        radius: 3.0.into(),
+        radius: theme::control_radius().into(),
     };
     for (r, a) in b.actions.iter().zip(&h.actions) {
         quad(renderer, *r, off, Color::TRANSPARENT);
@@ -666,7 +666,7 @@ fn draw_tip<R: renderer::Renderer + text::Renderer<Font = Font>>(
         Border {
             color: theme::tokens().rule,
             width: 1.0,
-            radius: 2.0.into(),
+            radius: theme::control_radius().into(),
         },
         theme::tokens().menu_bar,
     );
@@ -732,7 +732,9 @@ where
             .or(self.active);
         for p in s.placed(b.width).filter(|p| p.end > top && p.y < bottom) {
             let lit = active == Some(p.section);
-            let (head, body) = if lit {
+            let (head, body) = if theme::is_modern() {
+                (theme::tokens().canvas, theme::tokens().canvas)
+            } else if lit {
                 (theme::tokens().active_header, theme::tokens().active_body)
             } else {
                 (theme::tokens().header_band, theme::tokens().canvas)
@@ -744,6 +746,20 @@ where
                 height: p.body - p.y,
             };
             quad(renderer, band, Border::default(), head);
+            if theme::is_modern() {
+                let hairline = Rectangle {
+                    x: band.x,
+                    y: band.y + band.height - 1.0,
+                    width: band.width,
+                    height: 1.0,
+                };
+                quad(
+                    renderer,
+                    hairline,
+                    Border::default(),
+                    theme::tokens().rule_soft,
+                );
+            }
             let rest = Rectangle {
                 x: viewport.x,
                 y: b.y + p.body,
@@ -824,17 +840,19 @@ where
                 }
             };
             if self.selected == Some(i) || self.source.chosen(i) {
-                // the legacy app's outline: one white pixel, then two of blue.
+                // Nested corner radius: inner ring <= outer ring - border width.
+                let outer_r = if theme::is_modern() { 4.0 } else { 1.0 };
+                let inner_r = theme::inner_radius(outer_r, 2.0);
                 let white = Border {
                     color: theme::tokens().selection_inner,
                     width: 1.0,
-                    radius: 0.0.into(),
+                    radius: inner_r.into(),
                 };
                 quad(renderer, picture.expand(1.0), white, Color::TRANSPARENT);
                 let blue = Border {
-                    color: theme::tokens().selection,
+                    color: theme::inactive_tint(theme::tokens().selection),
                     width: 2.0,
-                    radius: 1.0.into(),
+                    radius: outer_r.into(),
                 };
                 quad(renderer, picture.expand(3.0), blue, Color::TRANSPARENT);
             }
@@ -851,10 +869,11 @@ where
                     width: (Metrics::text_width("STRIP", st.small) + st.pad).min(g.cell),
                     height: st.small * 1.35,
                 };
+                let badge_r = theme::inner_radius(theme::control_radius(), 1.0).max(1.0);
                 quad(
                     renderer,
                     badge,
-                    border::rounded((st.pad / 2.0).round()),
+                    border::rounded(badge_r),
                     theme::tokens().strip_badge,
                 );
                 renderer.fill_text(

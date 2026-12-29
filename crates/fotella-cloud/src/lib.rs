@@ -99,10 +99,7 @@ impl HydrationStatus {
 
 /// Discover configured cloud drive roots under a user home directory and optional
 /// environment overrides (`OneDrive`, `OneDriveConsumer`, `OneDriveCommercial`).
-pub fn discover_cloud_drives_in(
-    home: &Path,
-    env_vars: &[(&str, &Path)],
-) -> Vec<CloudDriveRoot> {
+pub fn discover_cloud_drives_in(home: &Path, env_vars: &[(&str, &Path)]) -> Vec<CloudDriveRoot> {
     let mut roots: Vec<CloudDriveRoot> = Vec::new();
     let mut add = |provider: CloudProvider, path: PathBuf, display_name: String| {
         if path.is_dir() && !roots.iter().any(|r| r.path == path) {
@@ -115,10 +112,7 @@ pub fn discover_cloud_drives_in(
     };
 
     for (key, val) in env_vars {
-        if matches!(
-            *key,
-            "OneDrive" | "OneDriveConsumer" | "OneDriveCommercial"
-        ) {
+        if matches!(*key, "OneDrive" | "OneDriveConsumer" | "OneDriveCommercial") {
             add(
                 CloudProvider::OneDrive,
                 val.to_path_buf(),
@@ -129,7 +123,11 @@ pub fn discover_cloud_drives_in(
 
     // macOS iCloud Drive & CloudStorage locations
     let icloud_mac = home.join("Library/Mobile Documents/com~apple~CloudDocs");
-    add(CloudProvider::ICloudDrive, icloud_mac, "iCloud Drive".into());
+    add(
+        CloudProvider::ICloudDrive,
+        icloud_mac,
+        "iCloud Drive".into(),
+    );
     add(
         CloudProvider::ICloudDrive,
         home.join("iCloudDrive"),
@@ -166,8 +164,16 @@ pub fn discover_cloud_drives_in(
     }
 
     // Standard cross-platform home-directory cloud folders
-    add(CloudProvider::OneDrive, home.join("OneDrive"), "OneDrive".into());
-    add(CloudProvider::Dropbox, home.join("Dropbox"), "Dropbox".into());
+    add(
+        CloudProvider::OneDrive,
+        home.join("OneDrive"),
+        "OneDrive".into(),
+    );
+    add(
+        CloudProvider::Dropbox,
+        home.join("Dropbox"),
+        "Dropbox".into(),
+    );
     add(
         CloudProvider::GoogleDrive,
         home.join("Google Drive"),
@@ -302,10 +308,12 @@ pub fn hydrate_on_demand(path: &Path) -> Result<PathBuf, CloudError> {
     })?;
     let mut probe = [0u8; 1];
     use std::io::Read as _;
-    let _ = file.read(&mut probe).map_err(|e| CloudError::HydrationFailed {
-        path: target.clone(),
-        reason: e.to_string(),
-    })?;
+    let _ = file
+        .read(&mut probe)
+        .map_err(|e| CloudError::HydrationFailed {
+            path: target.clone(),
+            reason: e.to_string(),
+        })?;
     Ok(target)
 }
 

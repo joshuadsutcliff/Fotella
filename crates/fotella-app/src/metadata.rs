@@ -1473,8 +1473,7 @@ impl MetadataStore for SidecarMetadata {
             let (folder, _) = folder_and_name(photo)?;
             by_folder.entry(folder).or_default().push(photo);
         }
-        let mut folder_cache: BTreeMap<&Path, (LosslessIni, Option<LosslessIni>)> =
-            BTreeMap::new();
+        let mut folder_cache: BTreeMap<&Path, (LosslessIni, Option<LosslessIni>)> = BTreeMap::new();
         for folder in by_folder.keys() {
             let ini = load_sidecar(folder)?;
             let legacy = self.load_legacy(folder);
@@ -1586,7 +1585,11 @@ mod case_folding_tests {
         assert!(eq_ignore_case("IMG_001.JPG", "img_001.jpg", &mut cache));
         assert!(cache.is_none(), "ASCII fast path must not allocate cache");
         assert!(!eq_ignore_case("IMG_001.JPG", "img_002.jpg", &mut cache));
-        assert!(eq_ignore_case("Caf\u{00e9}.jpg", "CAF\u{00c9}.JPG", &mut cache));
+        assert!(eq_ignore_case(
+            "Caf\u{00e9}.jpg",
+            "CAF\u{00c9}.JPG",
+            &mut cache
+        ));
         assert!(cache.is_some());
 
         let mut kelvin_cache = None;

@@ -565,9 +565,7 @@ impl Desk for SystemDesk {
     fn trash(&self, path: &Path) -> Result<PathBuf, String> {
         let home = std::env::var_os("LOCALAPPDATA")
             .map(|p| PathBuf::from(p).join("Fotella"))
-            .or_else(|| {
-                std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("Fotella"))
-            })
+            .or_else(|| std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("Fotella")))
             .ok_or("no LocalAppData directory for Trash staging")?;
         windows::trash(path, &home, std::time::SystemTime::now())
     }
@@ -803,49 +801,20 @@ fn explorer_select_arg(path: &Path) -> String {
 /// Never `cmd.exe /c start`, which reads shell metacharacters in file names.
 #[cfg(windows)]
 mod windows {
-    use std::os::windows::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
     use std::time::SystemTime;
-
-    use windows_sys::Win32::UI::Shell::{
-        SHFileOperationW, ShellExecuteW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
-        FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-    fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
-        s.encode_wide().chain(std::iter::once(0)).collect()
-    }
-
-    fn double_nul_wide(s: &std::ffi::OsStr) -> Vec<u16> {
-        s.encode_wide().chain([0, 0]).collect()
-    }
 
     /// Stage a byte-identical Undo Delete backup under `state_home/Trash` and
     /// send a copy to the Windows Recycle Bin (`SHFileOperationW` with
     /// `FO_DELETE | FOF_ALLOWUNDO`) so both Fotella's `Undo Delete` and
     /// Windows Explorer's Recycle Bin hold the deleted photo.
     pub fn trash(path: &Path, state_home: &Path, now: SystemTime) -> Result<PathBuf, String> {
-        // Send a duplicate to the Windows Recycle Bin when interactive shell is available
         let recycle_tmp = state_home.join("recycle-stage");
         if std::fs::create_dir_all(&recycle_tmp).is_ok() {
             if let Some(name) = path.file_name() {
                 let dup = recycle_tmp.join(name);
                 if std::fs::copy(path, &dup).is_ok() {
-                    let from_zz = double_nul_wide(dup.as_os_str());
-                    let mut op = SHFILEOPSTRUCTW {
-                        hwnd: std::ptr::null_mut(),
-                        wFunc: FO_DELETE as u32,
-                        pFrom: from_zz.as_ptr(),
-                        pTo: std::ptr::null(),
-                        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT)
-                            as u16,
-                        fAnyOperationsAborted: 0,
-                        hNameMappings: std::ptr::null_mut(),
-                        lpszProgressTitle: std::ptr::null(),
-                    };
-                    // SAFETY: `from_zz` is double-NUL terminated and outlives `SHFileOperationW`.
-                    let rc = unsafe { SHFileOperationW(&mut op) };
+                    let rc = fotella_platform::desk::windows::send_to_recycle_bin(&dup);
                     if rc != 0 && dup.exists() {
                         let _ = std::fs::remove_file(&dup);
                     }
@@ -856,54 +825,18 @@ mod windows {
     }
 
     /// Explorer with the file selected, through the shell API
-    /// `SHOpenFolderAndSelectItems`. `explorer /select,` opened the right
-    /// folder on Windows Server 2022 but did not select the file, so it is
-    /// only the fallback when the shell call fails.
+    /// `SHOpenFolderAndSelectItems`.
     pub fn reveal(path: &Path) -> Result<(), String> {
-        match shell_select(path) {
+        let sp = super::shell_path(path);
+        match fotella_platform::desk::windows::shell_select(&sp) {
             Ok(()) => Ok(()),
             Err(why) => {
-                eprintln!("SHOpenFolderAndSelectItems failed for {}: {why}", path.display());
+                eprintln!(
+                    "SHOpenFolderAndSelectItems failed for {}: {why}",
+                    path.display()
+                );
                 explorer_select(path)
             }
-        }
-    }
-
-    fn shell_select(path: &Path) -> Result<(), String> {
-        use windows_sys::Win32::Foundation::RPC_E_CHANGED_MODE;
-        use windows_sys::Win32::System::Com::{
-            CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
-        };
-        use windows_sys::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
-
-        let file = wide(super::shell_path(path).as_ref());
-        // SAFETY: `file` is a NUL-terminated UTF-16 buffer that outlives the
-        // calls; the PIDL is freed once with ILFree; CoUninitialize runs only
-        // after a successful CoInitializeEx (S_OK or S_FALSE).
-        unsafe {
-            let hr = CoInitializeEx(
-                std::ptr::null(),
-                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
-            );
-            if hr < 0 && hr != RPC_E_CHANGED_MODE {
-                return Err(format!("CoInitializeEx HRESULT 0x{:08X}", hr as u32));
-            }
-            let pidl = ILCreateFromPathW(file.as_ptr());
-            let result = if pidl.is_null() {
-                Err("ILCreateFromPathW returned null".to_owned())
-            } else {
-                let hr = SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0);
-                ILFree(pidl);
-                if hr < 0 {
-                    Err(format!("HRESULT 0x{:08X}", hr as u32))
-                } else {
-                    Ok(())
-                }
-            };
-            if hr >= 0 {
-                CoUninitialize();
-            }
-            result
         }
     }
 
@@ -911,8 +844,6 @@ mod windows {
     /// exits 1 on success), so only a failure to start counts.
     fn explorer_select(path: &Path) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
-        // raw_arg: Rust's own quoting would wrap the whole `/select,...`
-        // argument in quotes, and Explorer then opens Documents instead.
         std::process::Command::new("explorer.exe")
             .raw_arg(super::explorer_select_arg(path))
             .spawn()
@@ -922,89 +853,18 @@ mod windows {
 
     /// The shell's default verb for the file.
     pub fn open(path: &Path) -> Result<(), String> {
-        let verb = wide("open".as_ref());
-        let file = wide(path.as_os_str());
-        // SAFETY: both strings are NUL-terminated UTF-16 buffers that live
-        // across the call, the parameter, directory and window arguments are
-        // null as the function allows, and the call returns a value only.
-        let code = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                verb.as_ptr(),
-                file.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            )
-        } as isize;
-        // A value above 32 is success (ShellExecuteW documentation).
-        if code > 32 {
-            Ok(())
-        } else {
-            Err(format!(
-                "the shell could not open {} (code {code})",
-                path.display()
-            ))
-        }
+        fotella_platform::desk::windows::shell_open(path)
     }
 }
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use std::ffi::{CStr, CString};
-    use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
-
-    use objc2::msg_send;
-    use objc2::runtime::{AnyClass, AnyObject, Bool};
-
-    /// An NSString's text.
-    ///
-    /// SAFETY: `s` is null or a live NSString.
-    unsafe fn text(s: *mut AnyObject) -> Option<String> {
-        let s = s.as_ref()?;
-        let c: *const std::ffi::c_char = msg_send![s, UTF8String];
-        (!c.is_null()).then(|| CStr::from_ptr(c).to_string_lossy().into_owned())
-    }
 
     /// `-[NSFileManager trashItemAtURL:resultingItemURL:error:]`, which
     /// moves the item to the user's Trash as Finder does.
     pub(super) fn trash(path: &Path) -> Result<PathBuf, String> {
-        let c = CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-        let string = AnyClass::get(c"NSString").ok_or("NSString class not found")?;
-        let url = AnyClass::get(c"NSURL").ok_or("NSURL class not found")?;
-        let manager = AnyClass::get(c"NSFileManager").ok_or("NSFileManager class not found")?;
-        // SAFETY: each message is a documented Foundation class or instance
-        // method, every object pointer is checked for null before use, and
-        // the out-parameters are valid pointers to nil-initialised locals.
-        unsafe {
-            let s: *mut AnyObject = msg_send![string, stringWithUTF8String: c.as_ptr()];
-            let s = s.as_ref().ok_or("the path is not valid text")?;
-            let u: *mut AnyObject = msg_send![url, fileURLWithPath: s];
-            let u = u.as_ref().ok_or("no file URL for the path")?;
-            let fm: *mut AnyObject = msg_send![manager, defaultManager];
-            let fm = fm.as_ref().ok_or("no file manager")?;
-            let mut landed: *mut AnyObject = std::ptr::null_mut();
-            let mut error: *mut AnyObject = std::ptr::null_mut();
-            let ok: Bool = msg_send![
-                fm,
-                trashItemAtURL: u,
-                resultingItemURL: &mut landed as *mut *mut AnyObject,
-                error: &mut error as *mut *mut AnyObject
-            ];
-            if !ok.as_bool() {
-                let why = error.as_ref().and_then(|e| {
-                    let d: *mut AnyObject = msg_send![e, localizedDescription];
-                    text(d)
-                });
-                return Err(why.unwrap_or_else(|| "the Trash refused it".into()));
-            }
-            let landed = landed.as_ref().ok_or("the Trash gave no location")?;
-            let p: *mut AnyObject = msg_send![landed, path];
-            text(p)
-                .map(PathBuf::from)
-                .ok_or_else(|| "the Trash gave no path".into())
-        }
+        fotella_platform::desk::macos::trash(path)
     }
 }
 

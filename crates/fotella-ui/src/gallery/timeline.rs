@@ -156,17 +156,22 @@ impl Gallery {
                 .on_press(Message::TimelinePick(k))
                 .into()
         });
-        let panel = container(
-            column![
-                text("Timeline").size(m.text.title),
-                scrollable(column(rows).spacing(m.pad * 0.25)).height(Length::Fill),
-            ]
-            .spacing(m.pad),
+        let max_w = (self.window.width - m.gutter * 4.0).max(280.0);
+        let panel_w = (m.text.body * 24.0).min(max_w);
+        let panel = mouse_area(
+            container(
+                column![
+                    text("Timeline").size(m.text.title),
+                    scrollable(column(rows).spacing(m.pad * 0.25)).height(Length::Fill),
+                ]
+                .spacing(m.pad),
+            )
+            .padding(m.gutter * 2.0)
+            .width(Length::Fixed(panel_w))
+            .height(Length::Fill)
+            .style(theme::popup),
         )
-        .padding(m.gutter * 2.0)
-        .width(Length::Fixed(m.text.body * 24.0))
-        .height(Length::Fill)
-        .style(theme::popup);
+        .on_press(Message::Noop);
         opaque(
             mouse_area(
                 container(panel)

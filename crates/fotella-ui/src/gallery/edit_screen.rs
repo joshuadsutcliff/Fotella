@@ -21,8 +21,8 @@
 
 use iced::widget::tooltip::Position;
 use iced::widget::{
-    button, column, container, image, mouse_area, pick_list, row, scrollable, slider, space,
-    stack, text, text_input,
+    button, column, container, image, mouse_area, pick_list, row, scrollable, slider, space, stack,
+    text, text_input,
 };
 use iced::{mouse, Alignment, ContentFit, Element, Length};
 
@@ -252,15 +252,15 @@ impl Gallery {
             Message::Properties(self.props.is_none()),
             "Inspector: show or hide photo details",
         );
-        let bar = row![
+        let mut bar = row![
             back,
-            space().width(Length::FillPortion(3)),
+            space().width(Length::FillPortion(2)),
             play,
-            space().width(m.gutter),
+            space().width(m.pad),
             arrow(Glyph::Back, prev, "This is the first photo shown"),
             self.filmstrip(lb),
             arrow(Glyph::Next, next, "This is the last photo shown"),
-            space().width(m.gutter),
+            space().width(m.pad),
             row![
                 view("A", CompareMode::Off, "One view of the edited photo"),
                 view(
@@ -272,14 +272,25 @@ impl Gallery {
                 hold,
             ]
             .spacing(m.hairline * 2.0),
-            space().width(Length::FillPortion(4)),
-            info_btn,
+            space().width(Length::FillPortion(2)),
         ]
         .spacing(m.pad)
         .padding([0.0, m.gutter])
-        .height(m.toolbar_h)
+        .height(if theme::is_modern() {
+            m.toolbar_h.clamp(42.0, 48.0)
+        } else {
+            m.toolbar_h
+        })
         .align_y(Alignment::Center);
-        band(bar, theme::tokens().toolbar)
+        if theme::is_modern() {
+            bar = bar.push(info_btn);
+            container(bar)
+                .width(Length::Fill)
+                .style(theme::chrome_fill(theme::tokens().toolbar))
+                .into()
+        } else {
+            band(bar, theme::tokens().toolbar)
+        }
     }
 
     /// How many filmstrip thumbnails fit cleanly in the Edit nav bar for the
@@ -308,8 +319,14 @@ impl Gallery {
             + m.pad * 8.0
             + m.hairline * 6.0;
         let info_w = m.icon + m.pad;
-        let chrome =
-            back_w + play_w + arrows_w + compare_w + info_w + label_room + m.gutter * 8.0 + m.pad * 8.0;
+        let chrome = back_w
+            + play_w
+            + arrows_w
+            + compare_w
+            + info_w
+            + label_room
+            + m.gutter * 8.0
+            + m.pad * 8.0;
         let avail = (self.window.width - chrome).max(step * 3.0);
         ((avail / step).floor() as usize).clamp(3, 15)
     }
@@ -336,35 +353,33 @@ impl Gallery {
         let h = (m.toolbar_h - m.pad * 2.0).max(m.icon);
         let w = (h * 1.4).round();
         let range = self.filmstrip_window(p);
-        let cells = self.shown[range]
-            .iter()
-            .map(|&i| {
-                let thumb: Element<'_, Message> = match self.strip_thumb(lb, i) {
-                    Some(t) => image(t.handle.clone())
-                        .width(w)
-                        .height(h)
-                        .content_fit(ContentFit::Cover)
-                        .into(),
-                    None => space().width(w).height(h).into(),
-                };
-                let current = i == lb.index;
-                button(thumb)
-                    .padding(1)
-                    .style(move |_, _| button::Style {
-                        border: iced::Border {
-                            color: if current {
-                                theme::tokens().selection
-                            } else {
-                                theme::tokens().rule
-                            },
-                            width: if current { 2.0 } else { 1.0 },
-                            radius: 1.0.into(),
+        let cells = self.shown[range].iter().map(|&i| {
+            let thumb: Element<'_, Message> = match self.strip_thumb(lb, i) {
+                Some(t) => image(t.handle.clone())
+                    .width(w)
+                    .height(h)
+                    .content_fit(ContentFit::Cover)
+                    .into(),
+                None => space().width(w).height(h).into(),
+            };
+            let current = i == lb.index;
+            button(thumb)
+                .padding(1)
+                .style(move |_, _| button::Style {
+                    border: iced::Border {
+                        color: if current {
+                            theme::tokens().selection
+                        } else {
+                            theme::tokens().rule
                         },
-                        ..button::Style::default()
-                    })
-                    .on_press(Message::Edit(i))
-                    .into()
-            });
+                        width: if current { 2.0 } else { 1.0 },
+                        radius: 1.0.into(),
+                    },
+                    ..button::Style::default()
+                })
+                .on_press(Message::Edit(i))
+                .into()
+        });
         row(cells).spacing(m.pad * 0.5).into()
     }
 
@@ -384,6 +399,17 @@ impl Gallery {
             self.history_button("Redo", redo.ok().map(|()| Message::Redo), redo.err()),
         ]
         .spacing(m.pad);
+        let hist_section: Element<'_, Message> = if theme::is_modern() {
+            container(
+                container(self.histogram_box(lb))
+                    .padding(m.pad * 1.5)
+                    .style(theme::card),
+            )
+            .padding(m.gutter)
+            .into()
+        } else {
+            container(self.histogram_box(lb)).padding(m.gutter).into()
+        };
         let sidebar = column![
             self.tab_row(lb),
             scrollable(
@@ -401,7 +427,7 @@ impl Gallery {
                 .padding(m.gutter),
             )
             .height(Length::Fill),
-            container(self.histogram_box(lb)).padding(m.gutter),
+            hist_section,
         ]
         .width(m.side_w)
         .height(Length::Fill);
@@ -429,8 +455,41 @@ impl Gallery {
     /// not fit.
     fn tab_row(&self, lb: &Lightbox) -> Element<'_, Message> {
         let m = self.m();
+        if theme::is_modern() {
+            let short_label = |t: EditTab| match t {
+                EditTab::BasicFixes => "Basic",
+                EditTab::Tuning => "Tone",
+                EditTab::Effects => "Effects",
+            };
+            let mut segs = row![].spacing(m.hairline * 2.0);
+            for t in EditTab::ALL {
+                let selected = lb.tab == t;
+                let focused = self.shell_focus == Some(super::ShellFocus::EditTab(t));
+                segs = segs.push(
+                    self.hint(
+                        button(
+                            container(
+                                text(short_label(t))
+                                    .size(m.text.small)
+                                    .wrapping(text::Wrapping::None),
+                            )
+                            .center_x(Length::Fill),
+                        )
+                        .width(Length::Fill)
+                        .padding([m.pad * 0.75, m.pad * 0.5])
+                        .style(theme::segmented(selected, focused))
+                        .on_press(Message::Tab(t)),
+                        t.label(),
+                        Position::Bottom,
+                    ),
+                );
+            }
+            return container(container(segs).padding(m.pad * 0.5).style(theme::card))
+                .padding([m.gutter, m.gutter])
+                .into();
+        }
         let room = (m.side_w - m.pad * 2.0) / (EditTab::ALL.len() as f32) - m.hairline * 4.0 - 2.0;
-        let tab = |g: Glyph, on: Option<Message>, selected: bool| {
+        let tab = |g: Glyph, on: Option<Message>, selected: bool, focused: bool| {
             let mut face = column![icon(g, m.icon, on.is_none())]
                 .align_x(Alignment::Center)
                 .spacing(m.hairline * 2.0);
@@ -447,15 +506,16 @@ impl Gallery {
             button(container(face).center_x(Length::Fill))
                 .width(Length::Fill)
                 .padding([m.pad * 0.75, m.hairline])
-                .style(theme::tab(selected))
+                .style(theme::tab_focused(selected, focused))
                 .on_press_maybe(on)
         };
         let mut r = row![].spacing(m.hairline * 2.0);
         for t in EditTab::ALL {
             let g = tab_glyph(t);
             debug_assert_eq!(g.name(), t.label());
+            let focused = self.shell_focus == Some(super::ShellFocus::EditTab(t));
             r = r.push(self.hint(
-                tab(g, Some(Message::Tab(t)), lb.tab == t),
+                tab(g, Some(Message::Tab(t)), lb.tab == t, focused),
                 t.label(),
                 Position::Bottom,
             ));
@@ -497,10 +557,11 @@ impl Gallery {
             "Retouch" => lb.retouch_tool,
             _ => false,
         };
-        let tile_glyph: Element<'_, Message> = container(icon(basic_glyph(name), glyph_edge, false))
-            .center_x(w)
-            .center_y(icon_h)
-            .into();
+        let tile_glyph: Element<'_, Message> =
+            container(icon(basic_glyph(name), glyph_edge, false))
+                .center_x(w)
+                .center_y(icon_h)
+                .into();
         let tip = match name {
             "Redeye" if armed => "Redeye: click to stop; drag a box around each red eye",
             "Redeye" => "Redeye: click, then drag a box around each red eye",
@@ -641,7 +702,8 @@ impl Gallery {
                 Position::Top,
             )
         };
-        let reset = (lb.editable() && (v - b.identity).abs() > 1e-4).then_some(Message::Reset(kind));
+        let reset =
+            (lb.editable() && (v - b.identity).abs() > 1e-4).then_some(Message::Reset(kind));
         column![
             row![
                 text(name).size(m.text.body),
@@ -699,11 +761,7 @@ impl Gallery {
                 text(format!("{v:.2}"))
                     .size(m.text.small)
                     .color(theme::tokens().hist_text),
-                self.small_button(
-                    "Reset",
-                    reset,
-                    if editable { AT_NEUTRAL } else { NO_EDIT }
-                ),
+                self.small_button("Reset", reset, if editable { AT_NEUTRAL } else { NO_EDIT }),
             ]
             .spacing(m.pad)
             .align_y(Alignment::Center),
@@ -1395,7 +1453,12 @@ impl Gallery {
                     let [cx, cy] = lb.focal.centre();
                     let [dx, dy] = FocalBw::DEFAULT.centre();
                     for (name, field, v, def) in [
-                        ("Size", FocalField::Size, lb.focal.size(), FocalBw::DEFAULT.size()),
+                        (
+                            "Size",
+                            FocalField::Size,
+                            lb.focal.size(),
+                            FocalBw::DEFAULT.size(),
+                        ),
                         (
                             "Sharpness",
                             FocalField::Sharpness,

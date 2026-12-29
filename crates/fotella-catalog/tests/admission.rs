@@ -241,18 +241,8 @@ fn one_case_per_added_extension() {
             Cap::RecognisedUnsupported,
         ));
     }
-    cases.push((
-        "heic".into(),
-        ftyp(b"heic"),
-        Kind::Still,
-        Cap::Contract,
-    ));
-    cases.push((
-        "heif".into(),
-        ftyp(b"mif1"),
-        Kind::Still,
-        Cap::Contract,
-    ));
+    cases.push(("heic".into(), ftyp(b"heic"), Kind::Still, Cap::Contract));
+    cases.push(("heif".into(), ftyp(b"mif1"), Kind::Still, Cap::Contract));
     cases.push((
         "avif".into(),
         ftyp(b"avif"),

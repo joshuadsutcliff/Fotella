@@ -119,7 +119,10 @@ mod platform {
 
     pub(super) fn poster_frame(path: &Path, max_edge: u32) -> Result<PosterFrame, PosterError> {
         if !path.is_file() {
-            return Err(PosterError::Failed(format!("{} is not a file", path.display())));
+            return Err(PosterError::Failed(format!(
+                "{} is not a file",
+                path.display()
+            )));
         }
         let url = NSURL::from_file_path(path)
             .ok_or_else(|| PosterError::Failed("path is not a file URL".into()))?;
@@ -136,16 +139,16 @@ mod platform {
             // One second in skips a black first frame; a clip shorter than
             // that falls back to time zero.
             #[allow(deprecated)]
-            let first = generator.copyCGImageAtTime_actualTime_error(
-                CMTime::new(600, 600),
-                std::ptr::null_mut(),
-            );
+            let first = generator
+                .copyCGImageAtTime_actualTime_error(CMTime::new(600, 600), std::ptr::null_mut());
             match first {
                 Ok(img) => img,
                 Err(_) => {
                     #[allow(deprecated)]
-                    let zero = generator
-                        .copyCGImageAtTime_actualTime_error(CMTime::new(0, 600), std::ptr::null_mut());
+                    let zero = generator.copyCGImageAtTime_actualTime_error(
+                        CMTime::new(0, 600),
+                        std::ptr::null_mut(),
+                    );
                     zero.map_err(|e| PosterError::Failed(e.localizedDescription().to_string()))?
                 }
             }
@@ -157,7 +160,9 @@ mod platform {
         let w = CGImage::width(Some(image));
         let h = CGImage::height(Some(image));
         if w == 0 || h == 0 {
-            return Err(PosterError::Failed("decoder returned an empty frame".into()));
+            return Err(PosterError::Failed(
+                "decoder returned an empty frame".into(),
+            ));
         }
         let stride = w * 4;
         let mut buf = vec![0u8; stride * h];
@@ -196,20 +201,18 @@ mod platform {
 mod platform {
     use super::{rotate_rgba, PosterError, PosterFrame, HEVC_HINT};
     use std::path::Path;
+    use std::sync::OnceLock;
     use windows::core::HSTRING;
     use windows::Win32::Media::MediaFoundation::{
         IMFActivate, IMFAttributes, IMFSample, MFCreateAttributes, MFCreateMediaType,
         MFCreateSourceReaderFromURL, MFMediaType_Video, MFShutdown, MFStartup, MFTEnumEx,
-        MFVideoFormat_HEVC, MFVideoFormat_RGB32, MFSTARTUP_NOSOCKET,
-        MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_ALL, MFT_REGISTER_TYPE_INFO,
-        MF_E_INVALIDMEDIATYPE,
-        MF_E_TOPO_CODEC_NOT_FOUND, MF_E_UNSUPPORTED_FORMAT, MF_MT_DEFAULT_STRIDE,
-        MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_MT_VIDEO_ROTATION,
-        MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READER_ALL_STREAMS,
-        MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-        MF_VERSION,
+        MFVideoFormat_HEVC, MFVideoFormat_RGB32, MFSTARTUP_NOSOCKET, MFT_CATEGORY_VIDEO_DECODER,
+        MFT_ENUM_FLAG_ALL, MFT_REGISTER_TYPE_INFO, MF_E_INVALIDMEDIATYPE,
+        MF_E_TOPO_CODEC_NOT_FOUND, MF_E_UNSUPPORTED_FORMAT, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE,
+        MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_MT_VIDEO_ROTATION, MF_SOURCE_READERF_ENDOFSTREAM,
+        MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
+        MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_VERSION,
     };
-    use std::sync::OnceLock;
     use windows::Win32::System::Com::{
         CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_MULTITHREADED,
     };
@@ -298,7 +301,10 @@ mod platform {
 
     pub(super) fn poster_frame(path: &Path, _max_edge: u32) -> Result<PosterFrame, PosterError> {
         if !path.is_file() {
-            return Err(PosterError::Failed(format!("{} is not a file", path.display())));
+            return Err(PosterError::Failed(format!(
+                "{} is not a file",
+                path.display()
+            )));
         }
         // SAFETY: Media Foundation calls on owned COM interfaces; the buffer
         // is locked only while it is copied.
@@ -313,8 +319,8 @@ mod platform {
             attrs
                 .SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
                 .map_err(map_err)?;
-            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path), &attrs)
-                .map_err(map_err)?;
+            let reader =
+                MFCreateSourceReaderFromURL(&HSTRING::from(path), &attrs).map_err(map_err)?;
             let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
             reader
                 .SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)
@@ -327,8 +333,10 @@ mod platform {
                 .unwrap_or(0);
 
             let want = MFCreateMediaType().map_err(map_err)?;
-            want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(map_err)?;
-            want.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).map_err(map_err)?;
+            want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                .map_err(map_err)?;
+            want.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
+                .map_err(map_err)?;
             reader
                 .SetCurrentMediaType(stream, None, &want)
                 .map_err(map_err)?;
@@ -337,7 +345,9 @@ mod platform {
             let w = (size >> 32) as usize;
             let h = (size & 0xffff_ffff) as usize;
             if w == 0 || h == 0 {
-                return Err(PosterError::Failed("decoder reported an empty frame".into()));
+                return Err(PosterError::Failed(
+                    "decoder reported an empty frame".into(),
+                ));
             }
             let stride = current
                 .GetUINT32(&MF_MT_DEFAULT_STRIDE)
@@ -361,7 +371,9 @@ mod platform {
             let buffer = sample.ConvertToContiguousBuffer().map_err(map_err)?;
             let mut ptr: *mut u8 = std::ptr::null_mut();
             let mut len = 0u32;
-            buffer.Lock(&mut ptr, None, Some(&mut len)).map_err(map_err)?;
+            buffer
+                .Lock(&mut ptr, None, Some(&mut len))
+                .map_err(map_err)?;
             let row = w * 4;
             let abs = stride.unsigned_abs() as usize;
             let mut rgba = Vec::with_capacity(row * h);
@@ -380,7 +392,9 @@ mod platform {
             }
             let _ = buffer.Unlock();
             if !ok {
-                return Err(PosterError::Failed("frame buffer is smaller than its layout".into()));
+                return Err(PosterError::Failed(
+                    "frame buffer is smaller than its layout".into(),
+                ));
             }
             let (rw, rh, rgba) = rotate_rgba(&rgba, w as u32, h as u32, rotation);
             Ok(PosterFrame {

@@ -9,7 +9,7 @@
 //! set keeps the whole-folder Import and the panel says why the selection
 //! is off.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -64,8 +64,52 @@ pub(super) struct ImportSource {
     pub pick: ImportPick,
     pub erase: bool,
     pub thumbs: HashMap<PathBuf, Handle>,
+    /// Decoded RGBA byte size per cached thumbnail path, budgeted against the
+    /// governor's thumbnail share with LRU eviction.
+    pub thumb_bytes: HashMap<PathBuf, u64>,
+    pub thumb_order: VecDeque<PathBuf>,
+    pub thumb_total_bytes: u64,
     /// Set when the panel leaves this source, so the decode thread stops.
     stop: Arc<AtomicBool>,
+}
+
+impl ImportSource {
+    /// Insert a decoded thumbnail while keeping total decoded bytes within `budget_bytes`.
+    pub(super) fn insert_thumb_capped(
+        &mut self,
+        path: PathBuf,
+        handle: Handle,
+        bytes: u64,
+        budget_bytes: u64,
+    ) {
+        if let Some(prev) = self.thumb_bytes.remove(&path) {
+            self.thumb_total_bytes = self.thumb_total_bytes.saturating_sub(prev);
+            if let Some(pos) = self.thumb_order.iter().position(|p| p == &path) {
+                self.thumb_order.remove(pos);
+            }
+        }
+        let target = (budget_bytes * 9) / 10;
+        while self.thumb_total_bytes.saturating_add(bytes) > budget_bytes {
+            let Some(oldest) = self.thumb_order.pop_front() else {
+                break;
+            };
+            self.thumbs.remove(&oldest);
+            if let Some(old_bytes) = self.thumb_bytes.remove(&oldest) {
+                self.thumb_total_bytes = self.thumb_total_bytes.saturating_sub(old_bytes);
+            }
+            if self.thumb_total_bytes <= target
+                && self.thumb_total_bytes.saturating_add(bytes) <= budget_bytes
+            {
+                break;
+            }
+        }
+        if bytes <= budget_bytes {
+            self.thumbs.insert(path.clone(), handle);
+            self.thumb_bytes.insert(path.clone(), bytes);
+            self.thumb_order.push_back(path);
+            self.thumb_total_bytes = self.thumb_total_bytes.saturating_add(bytes);
+        }
+    }
 }
 
 impl Drop for ImportSource {
@@ -147,6 +191,9 @@ impl Gallery {
                             pick: ImportPick::new(candidates),
                             erase: false,
                             thumbs: HashMap::new(),
+                            thumb_bytes: HashMap::new(),
+                            thumb_order: VecDeque::new(),
+                            thumb_total_bytes: 0,
                             stop: stop.clone(),
                         });
                         return self.import_thumbs(paths, stop);
@@ -203,11 +250,13 @@ impl Gallery {
             }
             ImportMsg::Run => self.import_run(),
             ImportMsg::Thumb(path, decoded) => {
+                let budget = self.import_thumb_budget_bytes();
                 if let (Some(s), Ok(d)) = (&mut self.import.source, decoded.as_ref()) {
-                    s.thumbs.insert(
-                        path,
-                        Handle::from_rgba(d.width, d.height, Bytes::from(d.rgba.clone())),
-                    );
+                    let bytes = u64::from(d.width)
+                        .saturating_mul(u64::from(d.height))
+                        .saturating_mul(4);
+                    let handle = Handle::from_rgba(d.width, d.height, Bytes::from(d.rgba.clone()));
+                    s.insert_thumb_capped(path, handle, bytes, budget);
                 }
                 Task::none()
             }

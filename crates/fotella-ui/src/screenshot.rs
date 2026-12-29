@@ -352,7 +352,10 @@ impl ScreenshotState {
             None if !self.settings.hotkey_enabled => ("The hotkey is off.".to_owned(), false),
             None if !self.live => (HELP.to_owned(), false),
             None => (
-                format!("{} is registered. {HELP}", display_hotkey(&self.settings.hotkey)),
+                format!(
+                    "{} is registered. {HELP}",
+                    display_hotkey(&self.settings.hotkey)
+                ),
                 false,
             ),
         }
@@ -548,22 +551,14 @@ mod platform {
     use super::{run_capture, RegisterError, Registrar, ScreenshotMsg};
     use fotella_core::screenshot::Stamp;
 
-    #[link(name = "CoreGraphics", kind = "framework")]
-    extern "C" {
-        fn CGPreflightScreenCaptureAccess() -> bool;
-        fn CGRequestScreenCaptureAccess() -> bool;
-    }
-
     /// Whether this process may capture the screen.
     pub fn preflight() -> bool {
-        // SAFETY: a CoreGraphics call with no arguments and no side effects.
-        unsafe { CGPreflightScreenCaptureAccess() }
+        fotella_platform::screenshot::preflight_screen_capture()
     }
 
     /// Ask the OS for Screen Recording access: shows the system prompt.
     pub fn request_access() {
-        // SAFETY: a CoreGraphics call with no arguments; it may show a prompt.
-        let _ = unsafe { CGRequestScreenCaptureAccess() };
+        fotella_platform::screenshot::request_screen_capture_access();
     }
 
     /// The system capture tool, full main display, no sound.
@@ -573,21 +568,15 @@ mod platform {
 
     /// The local wall-clock time now.
     pub fn local_stamp() -> Stamp {
-        // SAFETY: `time` accepts a null pointer; `localtime_r` fills `tm`,
-        // which is plain data that zeroed memory validly represents.
-        let tm = unsafe {
-            let now = libc::time(std::ptr::null_mut());
-            let mut tm: libc::tm = std::mem::zeroed();
-            libc::localtime_r(&now, &mut tm);
-            tm
-        };
+        let (year, month, day, hour, minute, second) =
+            fotella_platform::screenshot::local_time_parts();
         Stamp {
-            year: tm.tm_year + 1900,
-            month: (tm.tm_mon + 1) as u32,
-            day: tm.tm_mday as u32,
-            hour: tm.tm_hour as u32,
-            minute: tm.tm_min as u32,
-            second: tm.tm_sec as u32,
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
         }
     }
 
@@ -625,7 +614,7 @@ mod platform {
     /// The process's one hotkey manager. Call it on the main thread, from
     /// inside the running event loop; it can succeed once.
     pub fn new_registrar() -> Result<Box<dyn Registrar>, String> {
-        if objc2::MainThreadMarker::new().is_none() {
+        if !fotella_platform::screenshot::is_main_thread() {
             return Err("it must start on the main thread".to_owned());
         }
         if MANAGER_MADE.swap(true, Ordering::SeqCst) {
@@ -1006,10 +995,7 @@ mod tests {
         let (line, bad) = state.hotkey_status();
         assert!(!bad);
         let expected = format!("{} is registered.", display_hotkey("Cmd+Option+Shift+S"));
-        assert!(
-            line.starts_with(&expected),
-            "{line}"
-        );
+        assert!(line.starts_with(&expected), "{line}");
     }
 
     #[test]

@@ -1,6 +1,12 @@
 # Screenshots
 
-Screenshots of the running Fotella desktop app, for the project README and the wiki. The current set was captured on 2026-11-23. Every image comes from the generated sample library rather than personal photos.
+Screenshots of the running Fotella desktop app, for the project README and the wiki. Core library, edit, and new dual-appearance views were refreshed on 2026-12-29 from the synthetic sample library (`/tmp/fotella-samples`, 1440x900). Every image comes from the generated sample library rather than personal photos.
+
+## 2026-12-29 refresh (dual appearance + WCAG / HIG revamp)
+
+- Refreshed at `1440x900`: `library.png`, `theme-dark.png`, `file-menu.png`, `edit.png`, `edit-sepia.png`.
+- Added at `1440x900`: `darkroom-dark.png` (opt-in Darkroom Gallery library), `darkroom-edit.png` (opt-in Darkroom Gallery Edit workspace), and `settings.png` (searchable Settings with live Appearance style toggle).
+- Personal-content check (2026-12-29): every refreshed and added PNG was inspected directly. Sample library only, no username, home path, hostname, or personal photos.
 
 ## Rules
 
